@@ -60,6 +60,15 @@ export interface ProcessDetailSelection {
   sourceViewRevision: number;
 }
 
+export type LoadTurnDetails = (
+  turnIds: string[],
+  requestIdentity?: string | null,
+  refreshAfterInFlight?: boolean,
+  include?: TurnHistoryInclude[],
+  toolCallIds?: string[],
+  selection?: ProcessDetailSelection,
+) => Promise<void>;
+
 export type TurnHistoryLoadRequestPayload = Omit<TurnHistoryLoadRequest, "include"> & {
   include?: TurnHistoryInclude[];
 };

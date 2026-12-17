@@ -36,6 +36,7 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 )
 from app.services.infrastructure.mcp import McpCatalogOwner
 from app.services.infrastructure.workspace_files.store import WorkspaceFileStore
+from app.services.orchestration import thread_residency
 from tests.support.api_helpers import new_message_operation_id
 from tests.support.attachment_uploads import upload
 from tests.support.resource_owners.workspace_lifespan import (
@@ -103,14 +104,15 @@ async def test_backend_shutdown_preserves_dependencies_and_retries_original_owne
         return deadline
 
     monkeypatch.setattr(inspect.getmodule(main.BackendLifespan), "timeout", backend_deadline, raising=False)
+    if phase == "runtime_timeout":
+        # 只让 Thread 排空等待先到期，外层 Runtime 和 Backend 仍观察原关闭结果。
+        monkeypatch.setattr(thread_residency, "THREAD_RUNTIME_WAIT_SECONDS", 1)
     lifetime = main.lifespan(main.app)
     _main_lifespan_state = await lifetime.__aenter__()
     await _main_lifespan_state["after_http_startup"]()
     exited = False
     entered, finish = asyncio.Event(), asyncio.Event()
-    loop = asyncio.get_running_loop()
-    original_time = loop.time
-    clock_task = None
+    deadline_task = None
     observations = []
     try:
         peer, failed = case.containers
@@ -164,22 +166,15 @@ async def test_backend_shutdown_preserves_dependencies_and_retries_original_owne
 
         if phase in {"runtime", "runtime_timeout", "backend_wait", "body_runtime"}:
             failed.thread_residency_tracker.add_unload_listener(release)
-        if phase in {"runtime_timeout", "backend_wait"}:
+        if phase == "backend_wait":
             async def advance_deadline():
                 await entered.wait()
                 backend = main.app.state.workspace_lifespan
-                peer_workspace = next(item for item in backend.workspaces if item.container is peer)
-                # 推进时钟前先核对独立挂载真实关闭，避免全局跳时误伤健康peer。
+                peer_workspace = backend.workspaces[peer.workspace_id]
                 await asyncio.wait_for(asyncio.shield(peer_workspace._owner), 5)
-                if phase == "backend_wait":
-                    assert len(backend_deadlines) == 1
-                    backend_deadlines[0].reschedule(loop.time())
-                else:
-                    # 本场景只推进runtime时域；Backend总预算由backend_wait单独验证。
-                    for deadline in backend_deadlines:
-                        deadline.reschedule(deadline.when() + 31)
-                    monkeypatch.setattr(loop, "time", lambda: original_time() + 31)
-            clock_task = asyncio.create_task(advance_deadline())
+                assert len(backend_deadlines) == 1
+                backend_deadlines[0].reschedule(asyncio.get_running_loop().time())
+            deadline_task = asyncio.create_task(advance_deadline())
         body_error = ValueError("原工作区业务错误") if phase == "body_runtime" else None
         with pytest.raises(TimeoutError if phase == "backend_wait" else BaseExceptionGroup) as failure:
             exited = True
@@ -188,9 +183,8 @@ async def test_backend_shutdown_preserves_dependencies_and_retries_original_owne
                 await asyncio.wait_for(exit_call, 10)
             else:
                 await exit_call
-        if clock_task is not None:
-            await clock_task
-        monkeypatch.setattr(loop, "time", original_time)
+        if deadline_task is not None:
+            await deadline_task
         errors = list(_causes(failure.value))
         if phase == "runtime_timeout":
             assert any(isinstance(item, TimeoutError) and "shutdown-drain" in str(item) and tid in str(item) for item in errors)
@@ -249,11 +243,10 @@ async def test_backend_shutdown_preserves_dependencies_and_retries_original_owne
             with AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True):
                 pass
     finally:
-        monkeypatch.setattr(loop, "time", original_time)
         finish.set()
-        if clock_task is not None:
-            clock_task.cancel()
-            await asyncio.gather(clock_task, return_exceptions=True)
+        if deadline_task is not None:
+            deadline_task.cancel()
+            await asyncio.gather(deadline_task, return_exceptions=True)
         if not exited:
             await lifetime.__aexit__(None, None, None)
         backend = getattr(main.app.state, "workspace_lifespan", None)
@@ -318,9 +311,9 @@ async def test_backend_close_retains_cancelled_file_stop_writer_and_retries_orig
         backend = main.app.state.workspace_lifespan
         closing = asyncio.create_task(backend.close())
         waiters.append(closing)
-        peer_lifetime = next(item for item in backend.workspaces if item.container is peer)
+        peer_lifetime = backend.workspaces[peer.workspace_id]
         await asyncio.wait_for(asyncio.shield(peer_lifetime._owner), 5)
-        selected_lifetime = next(item for item in backend.workspaces if item.container is selected)
+        selected_lifetime = backend.workspaces[selected.workspace_id]
         async with asyncio.timeout(5):
             while selected_lifetime.pending_close_stage != "workspace_service.stop":
                 await asyncio.sleep(0)
@@ -538,8 +531,8 @@ async def test_file_store_transaction_wait_keeps_peer_and_diagnostics_responsive
             while not entered.is_set():
                 await asyncio.sleep(0.001)
         assert not settled.is_set(), "文件事务锁竞争不得阻塞事件循环直到事务自行超时"
-        selected_lifetime = next(item for item in backend.workspaces if item.container is selected)
-        peer_lifetime = next(item for item in backend.workspaces if item.container is peer)
+        selected_lifetime = backend.workspaces[selected.workspace_id]
+        peer_lifetime = backend.workspaces[peer.workspace_id]
         await asyncio.wait_for(asyncio.shield(peer_lifetime._owner), 3)
         assert peer_lifetime.closed and selected_lifetime.pending_close_stage == "workspace_service.close"
         owner = backend._close_owner

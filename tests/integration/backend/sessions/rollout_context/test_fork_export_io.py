@@ -37,6 +37,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
     production_fork_container,
     remote_fork_target,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["fork_execution_message", "fork_execution_source", "fork_gateway_request_context",
            "production_fork_container", "remote_fork_target"]
@@ -69,7 +70,7 @@ async def test_public_remote_fork_transfer_failure_keeps_history_and_can_retry(
         assert head is not None
         checkpoint = context.saver.get_tuple(build_checkpoint_config(source.thread_id, checkpoint_id=head.checkpoint["id"]))
         assert checkpoint is not None
-    assemblies = context.saver._storage.assemblies.list_context_assemblies(source.session_id, source.thread_id)
+    assemblies = read_retained_request_snapshots(context.saver._storage, source.session_id, source.thread_id)
     assert assemblies
     visible = {item.session_id for item in (await target.session_service.list()).items}
     outside = tmp_path / "outside"

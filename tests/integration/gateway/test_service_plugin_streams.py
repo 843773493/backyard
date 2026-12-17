@@ -92,8 +92,16 @@ def test_declared_observation_uses_one_stream_and_releases_retired_instance(
     with plugin_realtime_socket(client) as saturated:
         for identity in range(1, REALTIME_MAX_SUBSCRIPTIONS + 1):
             subscribe_plugin_observation(saturated, identity, "/state/events")
-            assert receive_observation(saturated)["status"] == 200
-            assert receive_observation(saturated)["event"] == "snapshot"
+            try:
+                headers = receive_observation(saturated)
+            except TimeoutError:
+                raise AssertionError(f"第 {identity} 个订阅未在期限内返回响应头") from None
+            assert headers["status"] == 200, (identity, headers)
+            try:
+                snapshot = receive_observation(saturated)
+            except TimeoutError:
+                raise AssertionError(f"第 {identity} 个订阅未在期限内返回快照") from None
+            assert snapshot["event"] == "snapshot", (identity, snapshot)
         overflow = REALTIME_MAX_SUBSCRIPTIONS + 1
         subscribe_plugin_observation(saturated, overflow, "/state/events")
         rejected = receive_observation(saturated)

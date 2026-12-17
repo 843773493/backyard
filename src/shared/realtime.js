@@ -44,10 +44,13 @@ export async function runWithRealtimeReconnect(operation, signal) {
         const done = () => {
           clearTimeout(timer);
           signal?.removeEventListener("abort", done);
+          globalThis.removeEventListener?.("online", done);
           resolve();
         };
         const timer = setTimeout(done, Math.min(1000 * 2 ** attempt++, 30_000));
         signal?.addEventListener("abort", done, { once: true });
+        // 浏览器确认重新上线时立即恢复原订阅，仍使用同一重试预算。
+        globalThis.addEventListener?.("online", done, { once: true });
       });
     }
   }

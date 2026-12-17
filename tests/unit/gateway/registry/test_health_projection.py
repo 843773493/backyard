@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -125,15 +124,13 @@ async def test_backend_dtos_probe_published_contract_inside_lifecycle_lock(
 
     def response(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        payload: dict[str, object] = {"data": {"healthy": True}}
-        if request.url.path == "/api/v1/health":
-            payload = {
-                "status": "ok",
-                "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
-                "backend_generation": graph.owner.contract.generation,
-                "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
-            }
-        return httpx.Response(200, json=payload)
+        assert request.url.path == "/api/v1/health"
+        return httpx.Response(200, json={
+            "status": "ok",
+            "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
+            "backend_generation": graph.owner.contract.generation,
+            "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
+        })
 
     monkeypatch.setattr("app.gateway.registry.httpx.AsyncClient", lambda **options: client_type(
         **options, transport=httpx.MockTransport(response),
@@ -147,7 +144,7 @@ async def test_backend_dtos_probe_published_contract_inside_lifecycle_lock(
         assert all(item.affected_workspace_ids == list(graph.owner.contract.workspace_ids) for item in items)
         assert graph.owner.error is None
     assert registry.resolve_service_url(graph.targets[0].key, "workspace_api") == graph.owner.contract.backend_url
-    assert len([request for request in requests if request.url.path == "/api/v1/health"]) == 2
+    assert [request.url.path for request in requests] == ["/api/v1/health"] * 2
     assert all(registry.resolve(member_id).connection_error is None for member_id in graph.owner.contract.workspace_ids)
 
 
@@ -164,8 +161,7 @@ async def test_member_mount_rollback_does_not_poison_health_of_published_sibling
     mounted = registry.resolve_backend_mounts(owner.contract)
 
     async def response(request: httpx.Request) -> httpx.Response:
-        if request.url.path != "/api/v1/health":
-            return httpx.Response(200, json={"data": {"healthy": True}})
+        assert request.url.path == "/api/v1/health"
         admitted.set()
         await mounting.wait()
         payload = {
@@ -200,47 +196,6 @@ async def test_member_mount_rollback_does_not_poison_health_of_published_sibling
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("during_transition", [True, False])
-async def test_backend_dto_probe_failure_is_visible_and_only_stable_owner_persists_it(
-    backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph], monkeypatch: pytest.MonkeyPatch, during_transition: bool,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    registry, graph = backend_dto_case
-    client_type = httpx.AsyncClient
-
-    def response(request: httpx.Request) -> httpx.Response:
-        payload: dict[str, object] = {"data": {"healthy": True}}
-        if request.url.path == "/api/v1/health":
-            payload = {
-                "status": "ok", "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
-                "backend_generation": "wrong-generation",
-                "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
-            }
-        return httpx.Response(200, json=payload)
-
-    monkeypatch.setattr("app.gateway.registry.httpx.AsyncClient", lambda **options: client_type(
-        **options, transport=httpx.MockTransport(response),
-    ))
-    if during_transition:
-        await graph.owner.lock.acquire()
-    try:
-        items = await registry.list_dtos()
-        assert all(item.status == "offline" and item.connection_error is not None and "stage=workspace_health, error=RuntimeError" in item.connection_error for item in items)
-        assert "managed Backend 健康状态或 generation 不匹配" in caplog.text
-        if during_transition:
-            assert graph.owner.error is None
-            assert all(registry.resolve(member_id).connection_error is None for member_id in graph.owner.contract.workspace_ids)
-        else:
-            original_error = graph.owner.error
-            assert original_error is not None
-            await registry.list_dtos()
-            assert graph.owner.error == original_error
-    finally:
-        if during_transition:
-            graph.owner.lock.release()
-
-
-@pytest.mark.asyncio
 async def test_old_dto_probe_cannot_mark_newly_published_owner_failed(
     backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -250,8 +205,7 @@ async def test_old_dto_probe_cannot_mark_newly_published_owner_failed(
     client_type = httpx.AsyncClient
 
     async def response(request: httpx.Request) -> httpx.Response:
-        if request.url.path != "/api/v1/health":
-            return httpx.Response(200, json={"data": {"healthy": True}})
+        assert request.url.path == "/api/v1/health"
         entered.set()
         await release.wait()
         return httpx.Response(200, json={
@@ -290,8 +244,7 @@ async def test_dto_active_state_uses_snapshot_from_list_entry_during_health_prob
     client_type = httpx.AsyncClient
 
     async def response(request: httpx.Request) -> httpx.Response:
-        if request.url.path != "/api/v1/health":
-            return httpx.Response(200, json={"data": {"healthy": True}})
+        assert request.url.path == "/api/v1/health"
         entered.set()
         await release.wait()
         return httpx.Response(200, json={
@@ -375,16 +328,15 @@ async def test_health_timeout_keeps_published_routes_and_recovers_on_next_check(
 
     def response(request: httpx.Request) -> httpx.Response:
         requests.append(request)
+        assert request.url.path == "/api/v1/health"
         workspace_id = request.headers["X-BoxTeam-Workspace-Id"]
-        if request.url.path == "/api/v1/health":
-            if timed_out and workspace_id == target.workspace_id:
-                raise timeout_type("probe deadline exceeded", request=request)
-            return httpx.Response(200, json={
-                "status": "ok", "workspace_id": workspace_id,
-                "backend_generation": graph.owner.contract.generation,
-                "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
-            })
-        return httpx.Response(200, json={"data": {"healthy": True}})
+        if timed_out and workspace_id == target.workspace_id:
+            raise timeout_type("probe deadline exceeded", request=request)
+        return httpx.Response(200, json={
+            "status": "ok", "workspace_id": workspace_id,
+            "backend_generation": graph.owner.contract.generation,
+            "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
+        })
 
     monkeypatch.setattr("app.gateway.registry.httpx.AsyncClient", lambda **options: client_type(
         **options, transport=httpx.MockTransport(response),
@@ -397,9 +349,7 @@ async def test_health_timeout_keeps_published_routes_and_recovers_on_next_check(
     service = uncertain["services"]["workspace_api"]
     assert service["status"] == "unavailable"
     assert "未确认当前健康状态" in service["error"] and timeout_type.__name__ in service["error"]
-    assert not uncertain["config_reload"]["available"]
-    assert not any(request.url.path == "/api/v1/config/reload-status"
-        and request.headers["X-BoxTeam-Workspace-Id"] == target.workspace_id for request in requests)
+    assert [request.url.path for request in requests] == ["/api/v1/health"] * 2
     assert by_id[graph.targets[1].workspace_id]["services"]["workspace_api"]["status"] == "ready"
     assert graph.owner.error is None
     assert all(registry.resolve(member.key).connection_error is None for member in graph.targets)
@@ -416,34 +366,47 @@ async def test_health_timeout_keeps_published_routes_and_recovers_on_next_check(
     recovered = (await health_list_http(registry)).json()["data"]["items"]
     assert all(item["status"] == "ready" and item["connection_error"] is None for item in recovered)
     assert all(item["services"]["workspace_api"]["status"] == "ready"
-        and item["services"]["workspace_api"]["error"] is None and item["config_reload"]["available"] for item in recovered)
+        and item["services"]["workspace_api"]["error"] is None for item in recovered)
     assert graph.owner.error is None
     assert health_registry_state.load_workspace_registry() == before
 
 
 @pytest.mark.asyncio
-async def test_workspace_health_http_failure_does_not_retire_shared_backend(
+@pytest.mark.parametrize(("fault", "detail"), [
+    ("http", "健康检查返回 HTTP 500"),
+    ("connection", "stage=workspace_health, error=ConnectError"),
+    ("decode", "stage=workspace_health, error=JSONDecodeError"),
+    ("identity", "stage=workspace_health, error=RuntimeError"),
+])
+async def test_workspace_health_failure_does_not_retire_shared_backend(
     backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph],
     health_registry_state: GatewayStateStore,
     health_list_http: Callable[..., Awaitable[httpx.Response]],
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fault: str, detail: str,
 ) -> None:
     registry, graph = backend_dto_case
     failing, healthy = graph.targets
     client_type = httpx.AsyncClient
     before = health_registry_state.load_workspace_registry()
     leases = [registry.route_lease(member.key) for member in graph.targets]
+    revision = registry.registry_revision
     rejected = True
 
     def response(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/config/reload-status":
-            return httpx.Response(200, json={"data": {"healthy": True}})
+        assert request.url.path == "/api/v1/health"
         workspace_id = request.headers["X-BoxTeam-Workspace-Id"]
+        generation = graph.owner.contract.generation
         if rejected and workspace_id == failing.workspace_id:
-            return httpx.Response(500, json={"detail": "工作区自己的运行任务失败"})
+            if fault == "http":
+                return httpx.Response(500)
+            if fault == "connection":
+                raise httpx.ConnectError("connection refused", request=request)
+            if fault == "decode":
+                return httpx.Response(200, content=b"bad health reply")
+            generation = "wrong-generation"
         return httpx.Response(200, json={
             "status": "ok", "workspace_id": workspace_id,
-            "backend_generation": graph.owner.contract.generation,
+            "backend_generation": generation,
             "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
         })
 
@@ -455,9 +418,11 @@ async def test_workspace_health_http_failure_does_not_retire_shared_backend(
     assert by_id[failing.workspace_id]["status"] == "offline"
     assert by_id[failing.workspace_id]["connection_error"] == (
         by_id[failing.workspace_id]["services"]["workspace_api"]["error"]
-    ) == "健康检查返回 HTTP 500"
+    )
+    assert detail in by_id[failing.workspace_id]["connection_error"]
     assert by_id[healthy.workspace_id]["status"] == "ready" and by_id[healthy.workspace_id]["connection_error"] is None
     assert graph.owner.error is None and health_registry_state.load_workspace_registry() == before
+    assert registry.registry_revision == revision
     for lease in leases:
         key = (lease.gateway_id, lease.workspace_id)
         assert not lease.invalidated.is_set()
@@ -471,46 +436,37 @@ async def test_workspace_health_http_failure_does_not_retire_shared_backend(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["process-exit", "connection-refused"])
-async def test_confirmed_backend_failure_still_invalidates_group_routes(
+async def test_confirmed_backend_exit_is_published_only_at_route_admission(
     backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph],
-    health_list_http: Callable[..., Awaitable[httpx.Response]], monkeypatch: pytest.MonkeyPatch,
-    fault: str,
+    health_list_http: Callable[..., Awaitable[httpx.Response]],
 ) -> None:
     registry, graph = backend_dto_case
-    client_type = httpx.AsyncClient
     leases = [registry.route_lease(member.key) for member in graph.targets]
-    requests: list[httpx.Request] = []
-    if fault == "process-exit":
-        process = graph.owner.process
-        assert isinstance(process, ProcessProbe)
-        process.alive = False
+    revision = registry.registry_revision
+    process = graph.owner.process
+    assert isinstance(process, ProcessProbe)
+    process.alive = False
 
-    def response(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        raise httpx.ConnectError("connection refused", request=request)
-
-    monkeypatch.setattr("app.gateway.registry.httpx.AsyncClient", lambda **options: client_type(
-        **options, transport=httpx.MockTransport(response),
-    ))
     items = (await health_list_http(registry)).json()["data"]["items"]
+    assert all(item["status"] == "offline" and "进程已退出" in item["connection_error"] for item in items)
+    assert graph.owner.error is None
+    assert registry.registry_revision == revision
+    assert not any(lease.invalidated.is_set() for lease in leases)
+
+    for member in graph.targets:
+        with pytest.raises(RuntimeError, match="进程已退出"):
+            registry.resolve_service_url(member.key, "workspace_api")
+    assert registry.registry_revision == revision + 1
     assert graph.owner.error is not None
-    assert all(item["status"] == "offline" and item["services"]["workspace_api"]["status"] == "offline"
-        and item["connection_error"] == graph.owner.error for item in items)
     assert all(registry.resolve(member.key).connection_error == graph.owner.error for member in graph.targets)
     assert all(lease.invalidated.is_set() for lease in leases)
-    for member in graph.targets:
-        with pytest.raises(RuntimeError):
-            registry.resolve_service_url(member.key, "workspace_api")
-    assert bool(requests) == (fault == "connection-refused")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("fault", "stage"), [
     ("backend", "backend_runtime_health"), ("workspace", "workspace_health"),
-    ("config", "config_status"),
 ])
-async def test_health_failure_facts_cross_http_persistence_and_cold_read(
+async def test_health_failure_facts_reach_http_without_persistence(
     backend_dto_case: tuple[GatewayWorkspaceRegistry, ManagedBackendGraph], health_registry_state: GatewayStateStore,
     health_error: RuntimeError, health_sink_error: OSError | None,
     health_list_http: Callable[..., Awaitable[httpx.Response]], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
@@ -521,7 +477,6 @@ async def test_health_failure_facts_cross_http_persistence_and_cold_read(
     original_assert_healthy = graph.owner.assert_healthy
     fault_enabled = True
     before = health_registry_state.load_workspace_registry()
-    bad_urls: set[str] = set()
 
     def assert_healthy() -> None:
         if fault == "backend" and fault_enabled:
@@ -529,20 +484,13 @@ async def test_health_failure_facts_cross_http_persistence_and_cold_read(
         original_assert_healthy()
 
     def response(request: httpx.Request) -> httpx.Response:
-        if fault_enabled and (
-            fault == "workspace" and request.url.path == "/api/v1/health"
-            or fault == "config" and request.url.path == "/api/v1/config/reload-status"
-            or str(request.url) in bad_urls
-        ):
+        assert request.url.path == "/api/v1/health"
+        if fault_enabled and fault == "workspace":
             raise health_error
-        payload: dict[str, object] = {"data": {"healthy": True}}
-        if request.url.path == "/api/v1/health":
-            payload = {
-                "status": "ok", "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
-                "backend_generation": graph.owner.contract.generation,
-                "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
-            }
-        return httpx.Response(200, json=payload)
+        return httpx.Response(200, json={
+            "status": "ok", "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
+            "backend_generation": graph.owner.contract.generation,
+        })
 
     monkeypatch.setattr(graph.owner, "assert_healthy", assert_healthy)
     monkeypatch.setattr("app.gateway.registry.httpx.AsyncClient", lambda **options: original_client(**options, transport=httpx.MockTransport(response)))
@@ -551,18 +499,14 @@ async def test_health_failure_facts_cross_http_persistence_and_cold_read(
     items = listed.json()["data"]["items"]
     assert len(items) == 2
     for item in items:
-        detail = item["config_reload"]["error"] if fault == "config" else item["services"]["workspace_api"]["error"]
+        detail = item["services"]["workspace_api"]["error"]
         assert f"stage={stage}, error=RuntimeError" in detail
         assert f"reason={health_error}" in detail
         assert ("diagnostic_sink_error=OSError" in detail) == (health_sink_error is not None)
         assert item["backend_generation"] == graph.owner.contract.generation
         assert item["affected_workspace_ids"] == list(graph.owner.contract.workspace_ids)
-        if fault == "config":
-            assert item["status"] == "ready" and item["connection_error"] is None
-            assert not item["config_reload"]["available"]
-        else:
-            assert item["status"] == "offline" and item["connection_error"] == graph.owner.error
-            assert registry.resolve(item["workspace_id"]).connection_error == item["connection_error"]
+        assert item["status"] == "offline" and item["connection_error"] == detail
+        assert registry.resolve(item["workspace_id"]).connection_error is None
     if health_sink_error is None:
         assert any(
             f"\nRuntimeError: {health_error}\n" in record.getMessage()
@@ -570,34 +514,8 @@ async def test_health_failure_facts_cross_http_persistence_and_cold_read(
         )
     else:
         assert any(str(health_sink_error) in note for note in health_error.__notes__)
-    if fault == "config":
-        assert health_registry_state.load_workspace_registry() == before
-    else:
-        assert graph.owner.error and str(health_error) in graph.owner.error
-
-    # 原探针故障消失不代表完整组已恢复，必须继续保留原错误直到生命周期owner发布恢复。
     fault_enabled = False
-    if fault != "config":
-        assert all(item["status"] == "offline" for item in (await health_list_http(registry, check_health=False)).json()["data"]["items"])
-    else:
-        repaired = await health_list_http(registry)
-        assert all(item["config_reload"]["available"] and item["config_reload"]["error"] is None for item in repaired.json()["data"]["items"])
-        assert health_registry_state.load_workspace_registry() == before
-    persisted_failure = health_registry_state.load_workspace_registry()
-    path = registry._storage_path
-    registry.close()
-    health_registry_state.close()
-    with (
-        GatewayStateStore(path=health_registry_state.path) as cold_state,
-        closing(GatewayWorkspaceRegistry(storage_path=path, state_store=cold_state, gateway_id=registry.gateway_id)) as cold,
-    ):
-        assert cold_state.load_workspace_registry() == persisted_failure
-        cold_response = await health_list_http(cold, check_health=False)
-        assert "health-log-sink" not in cold_response.text
-        if fault != "config":
-            # 冷registry尚无进程，列表报告当前未运行；持久原故障不能因此被改写。
-            for item in cold_response.json()["data"]["items"]:
-                assert item["status"] == "offline"
-                assert "stage=backend_runtime_health, error=RuntimeError" in item["connection_error"]
-                assert cold.resolve(item["workspace_id"]).connection_error == items[0]["connection_error"]
-        assert cold_state.load_workspace_registry() == persisted_failure
+    repaired = await health_list_http(registry)
+    assert all(item["services"]["workspace_api"]["status"] == "ready" for item in repaired.json()["data"]["items"])
+    assert graph.owner.error is None
+    assert health_registry_state.load_workspace_registry() == before

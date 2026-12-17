@@ -47,7 +47,7 @@ async def replay_compaction_model(artifacts_dir: Path) -> AsyncIterator[BaseChat
                 "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}},
                 "proxy_routes": ProxyRoutes.from_configuration(DirectProxy()),
             },
-            runtime_config={},
+            request_overrides={},
             invocation_purpose="compaction",
         )
         cleanup.push_async_callback(model.aclose)

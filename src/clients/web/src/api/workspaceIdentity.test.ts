@@ -6,6 +6,7 @@ import {
   nullableGatewayWorkspaceKey,
   requireGatewayWorkspaceRequestTarget,
   workspaceOwnerFromKey,
+  workspaceRequestKey,
 } from "./workspaceIdentity";
 
 const workspaceId = "00000000-0000-4000-8000-000000000001";
@@ -40,6 +41,12 @@ describe("Gateway 与 UUID 的唯一工作区身份", () => {
       'X-BoxTeam-Gateway-Connection-Id': route.gateway_connection_id,
     });
     expect(gatewayWorkspaceKey(route)).toBe(gatewayWorkspaceKey(remoteWorkspace));
+    const explicit = { ...route, gateway_connection_id: "alternate-connection" };
+    const key = workspaceRequestKey(explicit);
+    expect(workspaceHeader(key)).toEqual(gatewayWorkspaceRequestHeaders(explicit));
+    expect(workspaceOwnerFromKey(key)).toEqual(gatewayWorkspaceOwner(remoteWorkspace));
+    expect(requireGatewayWorkspaceRequestTarget([localWorkspace, remoteWorkspace], key)).toEqual(explicit);
+    expect(workspaceHeader(gatewayWorkspaceKey(remoteWorkspace))["X-BoxTeam-Gateway-Connection-Id"]).toBeUndefined();
   });
 
   test("未知 Gateway 不借用同 UUID 的其他登记", () => {

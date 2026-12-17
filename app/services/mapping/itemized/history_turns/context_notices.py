@@ -33,9 +33,10 @@ def context_notice_parts(rows: list[ContextNoticeMetadata], *,
             context_kind=row.kind, context_source_id=row.source_id,
             context_model_call_id=row.model_call_id, context_before_item_id=row.before_item_id,
             context_content_ref=reference, context_source_revision=row.source_revision,
+            context_source_tracking_at_seal=row.source_tracking_at_seal,
             context_content_length=row.content_length, context_availability=row.availability,
             context_anchor=row.anchor, context_anchor_ordinal=row.anchor_ordinal,
-            context_plan_ordinal=row.plan_ordinal,
+            context_plan_ordinal=row.plan_ordinal, context_call_order=row.call_order,
             context_cursor=continuation if row is rows[-1] else None,
         ))
     return dict(owners)

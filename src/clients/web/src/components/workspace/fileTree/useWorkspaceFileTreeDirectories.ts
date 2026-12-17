@@ -13,6 +13,7 @@ import {
   type DirectoryCacheEntry,
 } from "./workspaceFileTreeCache";
 import {
+  isExpandedBranch,
   isTreePathInside,
   parentFileTreePath,
 } from "./workspaceFileTreePaths";
@@ -29,6 +30,7 @@ interface UseWorkspaceFileTreeDirectoriesOptions {
   expandedPathsRef: MutableRefObject<Set<string>>;
   shortcutTreePathsRef: MutableRefObject<Set<string>>;
   activeFilePathRef: MutableRefObject<string | null>;
+  reachableOnly?: boolean;
   onStatusChange: (text: string) => void;
 }
 
@@ -41,7 +43,7 @@ interface WorkspaceFileTreeDirectories {
     ) => Record<string, DirectoryCacheEntry>,
   ) => void;
   loadDirectory: (path: string, force?: boolean, append?: boolean) => Promise<boolean>;
-  reloadExpandedDirectories: (roots: readonly string[]) => void;
+  reloadExpandedDirectories: (roots: readonly string[], exact?: boolean) => void;
   reconcileDirectories: (directories: readonly WorkspaceDirectoryRevision[], forcePath?: string) => Promise<void>;
   acceptSnapshots: (snapshots: readonly WorkspaceFileList[], forcePath?: string) => void;
   directoryVersion: (path: string) => { key: WorkspaceDirectoryKey; revision: number } | null;
@@ -61,6 +63,7 @@ export function useWorkspaceFileTreeDirectories({
   expandedPathsRef,
   shortcutTreePathsRef,
   activeFilePathRef,
+  reachableOnly = false,
   onStatusChange,
 }: UseWorkspaceFileTreeDirectoriesOptions): WorkspaceFileTreeDirectories {
   const [directories, setDirectories] = useState<Record<string, DirectoryCacheEntry>>({});
@@ -205,24 +208,22 @@ export function useWorkspaceFileTreeDirectories({
   }, [updateDirectories]);
 
   // overflow 只使后端指定根下的已观察目录失效，cold 根不触发读取。
-  const reloadExpandedDirectories = useCallback((roots: readonly string[]) => {
-    const affected = Object.entries(directoriesRef.current).filter(([, entry]) => {
-      const key = entry.directoryKey;
-      if (!key) return false;
-      const absolute = key.path;
-      return roots.some((root) => {
-        const normalized = root.replace(/\\/g, "/").replace(/\/$/, "");
-        return absolute === normalized || absolute.startsWith(`${normalized}/`);
-      });
-    }).map(([path]) => path);
-    const cachedExpanded = affected.filter((path) => expandedPathsRef.current.has(path));
-    for (const path of affected) invalidateDirectoriesUnder(path);
+  const reloadExpandedDirectories = useCallback((roots: readonly string[], exact = false) => {
+    // 缓存键就是目标返回的规范 URI。首次读取尚未取得 directoryKey，
+    // 但若被本轮失效取消，也必须按仍可见的展开路径重新读取。
+    const affected = Object.keys(directoriesRef.current)
+      .filter(path => roots.some(root => exact ? path === root : isTreePathInside(path, root)));
+    if (!affected.length) return;
+    const expanded = expandedPathsRef.current;
+    const cachedExpanded = affected.filter(path => expanded.has(path)
+      && (!reachableOnly || isExpandedBranch(path, expanded, shortcutTreePathsRef.current)));
+    if (!exact) for (const root of roots) invalidateDirectoriesUnder(root);
     void restoreDirectoriesInOrder(
       cachedExpanded,
-      (path) => loadDirectory(path),
+      (path) => loadDirectory(path, exact),
       parentFileTreePath,
     );
-  }, [expandedPathsRef, directoriesRef, invalidateDirectoriesUnder, loadDirectory]);
+  }, [expandedPathsRef, invalidateDirectoriesUnder, loadDirectory, reachableOnly, shortcutTreePathsRef]);
 
   const reconcileDirectories = useCallback(async (revisions: readonly WorkspaceDirectoryRevision[], forcePath?: string) => {
     const reload = new Set<string>();
@@ -235,12 +236,16 @@ export function useWorkspaceFileTreeDirectories({
       if (!revision.exists) { invalidateDirectoriesUnder(path); continue; }
       const minimum = Math.max(minimumRevisionsRef.current.get(path) ?? 0, revision.directory_revision);
       minimumRevisionsRef.current.set(path, minimum);
+      if (reachableOnly && path !== forcePath && !isExpandedBranch(path, expandedPathsRef.current, shortcutTreePathsRef.current)) {
+        if ((cached?.directoryRevision ?? 0) < minimum) invalidateDirectoriesUnder(path);
+        continue;
+      }
       const request = directoryRequestsRef.current.get(path);
       if ((cached?.directoryRevision ?? 0) < minimum && (!request || request.minimumRevision < minimum)) reload.add(path);
     }
     if (forcePath !== undefined && (revisions.length === 0 || !directoriesRef.current[forcePath])) reload.add(forcePath);
     await Promise.all([...reload].map((path) => loadDirectory(path, true)));
-  }, [invalidateDirectoriesUnder, loadDirectory]);
+  }, [expandedPathsRef, invalidateDirectoriesUnder, loadDirectory, reachableOnly, shortcutTreePathsRef]);
 
   const acceptSnapshots = useCallback((snapshots: readonly WorkspaceFileList[], forcePath?: string) => {
     for (const snapshot of snapshots) {

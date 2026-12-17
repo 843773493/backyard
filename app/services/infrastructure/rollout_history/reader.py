@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import ExitStack, nullcontext
 from time import monotonic
 
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -13,13 +14,21 @@ from app.core.history_loading import (
     HistoryLoadingConfig,
     default_history_loading_config,
 )
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+)
 from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
     ContextNoticeAnchorDTO,
     ContextNoticeBatchDTO,
+    InternalExecutionHistoryDTO,
+    TranscriptContextNoticesDTO,
     TurnDetailDTO,
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
+    TurnInclude,
+    TurnResponseItemDTO,
     TurnSummaryDTO,
 )
 from app.schemas.internal_v2.turn_search import (
@@ -50,6 +59,11 @@ from app.services.infrastructure.rollout_history.errors import (
     StaleTurnCursorError,
     StaleTurnReferenceError,
 )
+from app.services.infrastructure.rollout_history.evidence import (
+    check_evidence_boundary,
+    missing_evidence,
+    read_evidence,
+)
 from app.services.infrastructure.rollout_history.message_search import (
     MessageSearchBudget,
     search_messages,
@@ -59,6 +73,7 @@ from app.services.infrastructure.rollout_history.paging import (
     HistoryPageReadMixin,
 )
 from app.services.infrastructure.rollout_history.snapshot import (
+    HistoryReadView,
     IndexedHistorySnapshots,
     IndexedTurnSpan,
 )
@@ -94,6 +109,28 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         self._tool_outputs = tool_outputs
         self._snapshots = IndexedHistorySnapshots(context_reader)
 
+    def read_evidence(self, session_id: str, thread_id: str, request: HistoryEvidenceRequest) -> HistoryEvidencePage:
+        indexed = self._snapshots.read(session_id, thread_id)
+        with indexed.snapshot if indexed is not None else nullcontext():
+            return read_evidence(self._context_reader, indexed, request, session_id=session_id, thread_id=thread_id)
+
+    def check_evidence_boundary(self, session_id: str, thread_id: str, boundary: str) -> None:
+        indexed = self._snapshots.read(session_id, thread_id)
+        with indexed.snapshot if indexed is not None else nullcontext():
+            check_evidence_boundary(
+                indexed, boundary, workspace_id=self._context_reader.workspace_id,
+                session_id=session_id, thread_id=thread_id,
+            )
+
+    def missing_evidence(
+        self, session_id: str, thread_id: str, refs: tuple[tuple[str, str], ...],
+    ) -> tuple[tuple[str, str], ...]:
+        indexed = self._snapshots.read(session_id, thread_id)
+        if indexed is None:
+            return refs
+        with indexed.snapshot:
+            return missing_evidence(indexed, refs)
+
     def transcript_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
         """只读原事务的版本，不加载视图链、Turn 或正文。"""
         try:
@@ -105,40 +142,76 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         except RolloutNotMaterializedError:
             return TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
 
+    def transcript_context_notices(
+        self, session_id: str, thread_id: str, *, execution_id: str,
+        turn_id: str, turn_stream_id: str, event_seq: int, model_call_id: str, recovery: bool,
+    ) -> TranscriptContextNoticesDTO | None:
+        """按已派发的模型调用投影元数据；快照仅回补同执行截至该调用的标记。"""
+        indexed = self._snapshots.read(session_id, thread_id)
+        if indexed is None:
+            return None
+        with indexed.snapshot as snapshot:
+            groups = read_notice_parts(
+                self._context_reader, snapshot, indexed.chain, turn_ids=[], execution_ids=[execution_id],
+                model_call_id=None if recovery else model_call_id, through_model_call_id=model_call_id,
+            )
+        items = groups.get(turn_id)
+        if not items:
+            return None
+        self._place_response_items(items, self._snapshots.inherited_item_offset(session_id, thread_id))
+        return TranscriptContextNoticesDTO(
+            turn_id=turn_id, turn_stream_id=turn_stream_id, event_seq=event_seq,
+            projection_epoch=indexed.projection_epoch, items=items,
+        )
+
     def search_messages(
         self, session_id: str, thread_id: str, request: TurnMessageSearchRequest,
         *, budget: MessageSearchBudget | None = None,
     ) -> TurnMessageSearchResultsDTO:
         indexed = self._snapshots.read(session_id, thread_id)
-        if indexed is None:
-            if request.cursor is not None:
+        with indexed.snapshot if indexed is not None else nullcontext():
+            inherited = self._context_reader.shared_fork_segments(session_id, thread_id)
+            if indexed is None and not inherited and request.cursor is not None:
                 raise InvalidTurnCursorError("尚未物化的历史不能使用搜索 cursor")
-            return TurnMessageSearchResultsDTO(
-                session_id=session_id, thread_id=thread_id, items=[], cursor=None,
-                complete=True, limited_reason=None, scanned_items=0, scanned_bytes=0,
+            return search_messages(
+                self._context_reader, session_id, thread_id, indexed, request, inherited=inherited,
+                budget=budget, tool_outputs=self._tool_outputs,
             )
-        try:
-            return search_messages(self._context_reader, indexed, request, budget=budget, tool_outputs=self._tool_outputs)
-        finally:
-            indexed.snapshot.close()
 
-    def inspect_item(self, session_id: str, thread_id: str, request: ThreadItemInspectionRequest) -> ThreadItemInspectionDTO:
-        indexed = self._snapshots.read(session_id, thread_id)
-        if indexed is None:
-            raise NotFoundError("当前 Thread 尚无已提交 Item")
-        try:
-            row = self._context_reader.inspect_item_metadata(indexed.snapshot, indexed.chain,
-                item_id=request.item_id, message_id=request.message_id) if indexed.view_id else None
+    def inspect_item(
+        self, session_id: str, thread_id: str, request: ThreadItemInspectionRequest,
+    ) -> tuple[ThreadItemInspectionDTO, str]:
+        """同时返回同 Session 内 Trace 或请求日志的读取归属。"""
+        with ExitStack() as scope:
+            indexed = self._snapshots.read(session_id, thread_id)
+            row = None
+            if indexed is not None:
+                snapshot = scope.enter_context(indexed.snapshot)
+                if indexed.view_id is not None:
+                    row = self._context_reader.inspect_item_metadata(snapshot, indexed.chain,
+                        item_id=request.item_id, message_id=request.message_id)
+            inherited = row is None
             if row is None:
-                raise NotFoundError("Item 不存在或已不在当前 Thread 的可见历史中")
-            location = ThreadItemLocationDTO(**dict(zip(("item_id", "turn_id", "execution_id", "job_id",
-                "model_call_id", "message_id", "semantic_kind", "content_hash", "byte_length", "turn_scope"), row, strict=True)))
+                scope.close()
+                hit = scope.enter_context(self._context_reader.open_inherited_history_item(
+                    session_id, thread_id, item_id=request.item_id, message_id=request.message_id,
+                    resolve_request=request.operation == "request",
+                ))
+                if hit is None:
+                    raise NotFoundError("Item 不存在或已不在当前 Thread 的可见历史中")
+                snapshot, row = hit
+            location = ThreadItemLocationDTO.model_validate(row, from_attributes=True)
+            if inherited and request.operation == "request" and location.model_call_id is None:
+                raise NotFoundError("此继承 Item 没有可核验的冻结模型请求来源")
             result = ThreadItemInspectionDTO(location=location)
             if request.operation in {"content_metadata", "content", "raw_content"}:
                 if location.byte_length > 8 * 1024 * 1024:
                     raise ValueError("单个 Item 超过 8 MiB 内容读取上限，请打开其原始资源")
-                item, = self._context_reader.read_canonical_items(indexed.snapshot, item_ids=[location.item_id])
-                output = read_tool_result_output(item, self._tool_outputs, 8 * 1024 * 1024 - location.byte_length) if item.semantic_kind == "tool_result" else None
+                item, = self._context_reader.read_canonical_items(snapshot, item_ids=[location.item_id])
+                output = read_tool_result_output(
+                    item, self._tool_outputs, 8 * 1024 * 1024 - location.byte_length,
+                    snapshot=snapshot,
+                ) if item.semantic_kind == "tool_result" else None
                 if output is not None and output[0] is None:
                     raise ValueError("此工具结果超过 8 MiB 内容读取上限，请打开其原始输出资源")
                 result.contents = item_contents(item, tool_output=output[0] if output is not None else None,
@@ -146,36 +219,61 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 if request.operation == "content_metadata":
                     # 格式沿同一 canonical 投影推导；选择打开方式不向客户端预传正文。
                     result.contents = [content.model_copy(update={"content": None}) for content in result.contents]
-            return result
-        finally:
-            indexed.snapshot.close()
+            if request.operation == "request" and row.request_log_thread_id is not None:
+                return result, row.request_log_thread_id
+            return result, snapshot.thread_id
 
-    def list_tool_results(self, session_id: str, thread_id: str, *, after: int = 0,
-                          limit: int = 100, view_id: str | None = None,
-                          view_revision: int | None = None) -> ThreadToolResultListDTO:
-        indexed = self._snapshots.read(session_id, thread_id)
-        if indexed is None or indexed.view_id is None:
-            if indexed is not None:
-                indexed.snapshot.close()
-            if view_id is not None:
+    def list_tool_results(
+        self,
+        session_id: str,
+        thread_id: str,
+        *,
+        after: int = 0,
+        limit: int = 100,
+        view_id: str | None = None,
+        view_revision: int | None = None,
+    ) -> ThreadToolResultListDTO:
+        with self._snapshots.view(session_id, thread_id) as view:
+            if view_id is not None and view.view_id is None:
                 raise InvalidTurnCursorError("当前 Thread 没有可续查的历史视图")
-            return ThreadToolResultListDTO(session_id=session_id, thread_id=thread_id, items=[],
-                source_view_id=None, source_view_revision=0)
-        try:
-            if view_id is not None and (indexed.view_id != view_id or
-                    indexed.snapshot.manifest.history_view_revision != view_revision):
-                raise StaleTurnCursorError(session_id=session_id,
-                    cursor_epoch=indexed.projection_epoch, current_epoch=indexed.projection_epoch,
+            if view_id is not None and (
+                view.view_id != view_id or view.revision != view_revision
+            ):
+                raise StaleTurnCursorError(
+                    session_id=session_id,
+                    cursor_epoch=view.projection_epoch,
+                    current_epoch=view.projection_epoch,
                     cursor_history_view_revision=view_revision,
-                    current_history_view_revision=indexed.snapshot.manifest.history_view_revision)
-            rows = self._context_reader.read_tool_result_metadata(indexed.snapshot, indexed.chain,
-                after=after, limit=limit + 1, deadline=monotonic() + 1.0)
-            return ThreadToolResultListDTO(session_id=session_id, thread_id=thread_id,
+                    current_history_view_revision=view.revision,
+                )
+            deadline = monotonic() + 1.0
+            rows = []
+            for part in view.slices:
+                upper = part.bounds.upper_logical_item_ordinal
+                if upper is None or upper + part.item_offset <= after:
+                    continue
+                history = part.history
+                results = self._context_reader.read_tool_result_metadata(
+                    history.snapshot,
+                    history.chain,
+                    after=max(-1, after - part.item_offset),
+                    limit=limit + 1 - len(rows),
+                    deadline=deadline,
+                )
+                rows.extend(
+                    (ordinal + part.item_offset, *fields)
+                    for ordinal, *fields in results
+                )
+                if len(rows) > limit:
+                    break
+            return ThreadToolResultListDTO(
+                session_id=session_id,
+                thread_id=thread_id,
                 items=[tool_result_metadata_dto(row) for row in rows[:limit]],
                 next_after=rows[limit - 1][0] if len(rows) > limit else None,
-                source_view_id=indexed.view_id, source_view_revision=indexed.snapshot.manifest.history_view_revision)
-        finally:
-            indexed.snapshot.close()
+                source_view_id=view.view_id,
+                source_view_revision=view.revision,
+            )
 
     def bootstrap(
         self,
@@ -184,75 +282,45 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         *,
         policy: HistoryLoadingConfig | None = None,
     ) -> tuple[TurnSummaryDTO | None, str | None, int]:
-        indexed = self._snapshots.read(session_id, thread_id)
-        if indexed is None:
-            return None, None, 1
-        try:
-            rollout_id = indexed.rollout_id
-            projection_epoch = indexed.projection_epoch
-            snapshot = indexed.snapshot
-            if indexed.view_id is None:
-                return None, None, projection_epoch
+        with self._snapshots.view(session_id, thread_id) as view:
+            if view.view_id is None or view.upper_turn is None:
+                return None, None, view.projection_epoch
             configured = policy or default_history_loading_config()
-            bounds = self._context_reader.read_history_snapshot_bounds(
-                snapshot,
-                indexed.chain,
-            )
-            if (
-                bounds.view_id != indexed.view_id
-                or bounds.history_view_revision
-                != snapshot.manifest.history_view_revision
-            ):
-                raise RuntimeError("bootstrap history bounds 与 snapshot owner 不一致")
-            if bounds.upper_turn_ordinal is None:
-                return None, None, projection_epoch
-            raw_spans, _ = self._context_reader.read_context_turn_page(
-                snapshot,
-                indexed.chain,
+            request = TurnHistoryLoadRequest(direction="tail", turns=1)
+            # 启动只需要最新 Turn；独立执行随普通历史页读取。
+            rows, _ = view.turn_page(
                 direction="tail",
                 anchor_ordinal=None,
-                upper_ordinal=bounds.upper_turn_ordinal,
+                upper_ordinal=view.upper_turn,
                 limit=1,
             )
-            if not raw_spans:
-                return None, None, projection_epoch
-            span = self._span_from_row(raw_spans[0])
-            # Turn/root 已由 SQL 校验可见性；bootstrap 与普通分页共用
-            # include 查询，不再为了寻找最后一条可见消息补读整轮正文。
-            page = self._indexed_page(
+            span = self._span_from_row(rows[0])
+            page = self._project_page(
                 session_id,
+                view,
                 [span],
                 include=configured.initial_include,
                 next_cursor=None,
                 has_more=False,
-                projection_epoch=projection_epoch,
-                snapshot=snapshot,
-                chain=indexed.chain,
+                projection_epoch=view.projection_epoch,
             )
-            cursor = self._encode_cursor(
-                session_id=session_id,
-                thread_id=snapshot.thread_id,
-                checkpoint_ns=snapshot.checkpoint_ns,
-                rollout_id=rollout_id,
-                projection_epoch=projection_epoch,
-                view_id=indexed.view_id,
-                history_view_revision=bounds.history_view_revision,
-                turn_read_upper_bound=bounds.upper_turn_ordinal,
-                logical_item_read_upper_bound=(bounds.upper_logical_item_ordinal),
-                # 游标沿用 snapshot SQL 返回的 1-based logical ordinal。
+            binding = self._cursor_binding(
+                request,
+                configured,
+                None,
+                history_view_revision=view.revision,
+                turn_read_upper_bound=view.upper_turn,
+                logical_item_read_upper_bound=view.upper_item,
+            )
+            cursor = self._indexed_before_cursor(
+                session_id,
+                view,
+                binding=binding,
+                stage=0,
                 turn_ordinal=span.ordinal,
                 logical_item_ordinal=None,
-                direction="before",
-                query_mode="tail",
-                effective_include=tuple(sorted(set(configured.initial_include))),
-                anchor_turn_id=None,
-                window_before_turns=None,
-                window_after_turns=None,
-                stage=0,
             )
-            return page.summaries[0], cursor, projection_epoch
-        finally:
-            indexed.snapshot.close()
+            return page.summaries[0], cursor, view.projection_epoch
 
     def load(
         self,
@@ -262,88 +330,162 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         *,
         policy: HistoryLoadingConfig | None = None,
     ) -> TurnHistoryPageDTO:
-        indexed = self._snapshots.read(session_id, thread_id)
-        if indexed is None:
-            if request.anchor_item_id is not None or request.item_ids is not None:
-                raise HistoryItemUnavailableError(session_id=session_id, thread_id=thread_id,
-                    item_id=request.anchor_item_id or request.item_ids[0])
-            if request.context_cursor is not None:
-                raise InvalidTurnCursorError("尚未物化的历史不能续读上下文元数据")
-            if request.turn_ids is not None and request.cursor is not None:
-                raise InvalidTurnCursorError("按 turn_ids 加载详情不能使用历史分页游标")
-            if request.cursor is not None:
-                raise InvalidTurnCursorError("尚未物化的历史不能使用分页游标")
-            binding = self._cursor_binding(
-                request,
-                policy or default_history_loading_config(),
-                None,
-                history_view_revision=0,
-                turn_read_upper_bound=None,
-                logical_item_read_upper_bound=None,
-            )
-            references = request.turn_ids or (
-                [binding.anchor_turn_id] if binding.anchor_turn_id is not None else []
-            )
-            if references:
-                raise StaleTurnReferenceError(
-                    session_id=session_id, turn_ids=references
+        with self._snapshots.view(session_id, thread_id) as view:
+            if view.local is None and not view.shared:
+                item_id = request.anchor_item_id or (request.item_ids or [None])[0]
+                if item_id is not None:
+                    raise HistoryItemUnavailableError(
+                        session_id=session_id, thread_id=thread_id, item_id=item_id
+                    )
+                if request.context_cursor is not None or request.cursor is not None:
+                    raise InvalidTurnCursorError("尚未物化的历史不能使用游标")
+                binding = self._cursor_binding(
+                    request,
+                    policy or default_history_loading_config(),
+                    None,
+                    history_view_revision=0,
+                    turn_read_upper_bound=None,
+                    logical_item_read_upper_bound=None,
                 )
-            return TurnHistoryPageDTO(
-                items=[], next_cursor=None, has_more=False, projection_epoch=1
-            )
-        try:
+                references = request.turn_ids or (
+                    [binding.anchor_turn_id]
+                    if binding.anchor_turn_id is not None
+                    else []
+                )
+                if references:
+                    raise StaleTurnReferenceError(
+                        session_id=session_id, turn_ids=references
+                    )
+                return TurnHistoryPageDTO(
+                    items=[], projection_epoch=view.projection_epoch
+                )
+
             if request.source_view_id is not None:
-                if request.source_view_revision != indexed.snapshot.manifest.history_view_revision:
-                    raise StaleTurnCursorError(session_id=session_id, cursor_epoch=indexed.projection_epoch,
-                        current_epoch=indexed.projection_epoch, cursor_history_view_revision=request.source_view_revision,
-                        current_history_view_revision=indexed.snapshot.manifest.history_view_revision)
-                if request.source_view_id != indexed.view_id:
+                if request.source_view_revision != view.revision:
+                    raise StaleTurnCursorError(
+                        session_id=session_id,
+                        cursor_epoch=view.projection_epoch,
+                        current_epoch=view.projection_epoch,
+                        cursor_history_view_revision=request.source_view_revision,
+                        current_history_view_revision=view.revision,
+                    )
+                if request.source_view_id != view.view_id:
                     raise InvalidTurnCursorError("详情来源不属于当前 context view")
             located_item = None
-            for item_id in ([request.anchor_item_id] if request.anchor_item_id else request.item_ids or []):
-                row = self._context_reader.inspect_item_metadata(indexed.snapshot, indexed.chain,
-                    item_id=item_id, message_id=None) if indexed.view_id else None
-                if row is None:
-                    raise HistoryItemUnavailableError(session_id=session_id, thread_id=thread_id, item_id=item_id)
-                location = ThreadItemLocationDTO(**dict(zip(("item_id", "turn_id", "execution_id", "job_id",
-                    "model_call_id", "message_id", "semantic_kind", "content_hash", "byte_length", "turn_scope"), row, strict=True)))
-                if request.item_ids is not None and (location.turn_id != (request.turn_ids[0] if request.turn_ids else None)
-                    or request.execution_id is not None and location.execution_id != request.execution_id):
+            located_item_position = None
+            for item_id in (
+                [request.anchor_item_id]
+                if request.anchor_item_id
+                else request.item_ids or []
+            ):
+                hit = view.find_item(item_id)
+                if hit is None:
+                    raise HistoryItemUnavailableError(
+                        session_id=session_id, thread_id=thread_id, item_id=item_id
+                    )
+                part, row = hit
+                location = ThreadItemLocationDTO.model_validate(row, from_attributes=True)
+                if request.item_ids is not None and (
+                    location.turn_id
+                    != (request.turn_ids[0] if request.turn_ids else None)
+                    or request.execution_id is not None
+                    and location.execution_id != request.execution_id
+                ):
                     raise InvalidTurnCursorError("所选 Item 不属于请求过程")
                 if request.anchor_item_id:
                     located_item = location
+                    located_item_position = view.item_position(part, item_id)
             if request.context_cursor is not None:
-                cursor = decode_context_cursor(request.context_cursor, indexed.snapshot, indexed.view_id)
-                notices = read_notice_parts(self._context_reader, indexed.snapshot, indexed.chain,
-                    turn_ids=cursor.turn_ids, execution_ids=cursor.execution_ids, cursor=cursor)
-                return TurnHistoryPageDTO(items=[], projection_epoch=indexed.projection_epoch,
-                    source_view_id=indexed.view_id,
-                    source_view_revision=indexed.snapshot.manifest.history_view_revision,
-                    context_notices=[ContextNoticeBatchDTO(owner_id=owner,
-                        owner_kind="turn" if owner in cursor.turn_ids else "execution", items=parts)
-                        for owner, parts in notices.items()])
-            located = (
-                verify_message_reference(self._context_reader, indexed, request.anchor_turn_id, request.anchor_message,
-                                         tool_outputs=self._tool_outputs)
-                if request.anchor_message is not None else None
-            )
+                cursor = decode_context_cursor(request.context_cursor, session_id, view)
+                part = view.slices[cursor.segment or 0]
+                history = part.history
+                notices = read_notice_parts(
+                    self._context_reader,
+                    history.snapshot,
+                    history.chain,
+                    turn_ids=cursor.turn_ids,
+                    execution_ids=cursor.execution_ids,
+                    cursor=cursor,
+                    target=view if view.shared else None,
+                    segment=cursor.segment,
+                )
+                for parts in notices.values():
+                    self._place_response_items(parts, part.item_offset)
+                return TurnHistoryPageDTO(
+                    items=[],
+                    projection_epoch=view.projection_epoch,
+                    source_view_id=view.view_id,
+                    source_view_revision=view.revision,
+                    context_notices=[
+                        ContextNoticeBatchDTO(
+                            owner_id=owner,
+                            owner_kind="turn"
+                            if owner in cursor.turn_ids
+                            else "execution",
+                            items=parts,
+                        )
+                        for owner, parts in notices.items()
+                    ],
+                )
+            located = None
             located_tool = None
-            if request.anchor_tool_result is not None:
-                rows = self._context_reader.read_tool_result_metadata(indexed.snapshot, indexed.chain,
-                    after=0, limit=1, deadline=monotonic() + 1.0, item_id=request.anchor_tool_result)
-                if not rows or rows[0][2] != request.anchor_turn_id:
-                    raise StaleTurnReferenceError(session_id=session_id, turn_ids=[request.anchor_turn_id])
-                located_tool = tool_result_metadata_dto(rows[0])
+            if (
+                request.anchor_message is not None
+                or request.anchor_tool_result is not None
+            ):
+                item_id = (
+                    request.anchor_message.item_id
+                    if request.anchor_message
+                    else request.anchor_tool_result
+                )
+                hit = view.find_item(item_id)
+                if hit is None:
+                    raise StaleTurnReferenceError(
+                        session_id=session_id, turn_ids=[request.anchor_turn_id]
+                    )
+                part, _row = hit
+                history = part.history
+                if request.anchor_message is not None:
+                    located = verify_message_reference(
+                        self._context_reader,
+                        history,
+                        request.anchor_turn_id,
+                        request.anchor_message,
+                        tool_outputs=self._tool_outputs,
+                    )
+                else:
+                    rows = self._context_reader.read_tool_result_metadata(
+                        history.snapshot,
+                        history.chain,
+                        after=0,
+                        limit=1,
+                        deadline=monotonic() + 1.0,
+                        item_id=request.anchor_tool_result,
+                    )
+                    if not rows or rows[0][2] != request.anchor_turn_id:
+                        raise StaleTurnReferenceError(
+                            session_id=session_id, turn_ids=[request.anchor_turn_id]
+                        )
+                    located_tool = tool_result_metadata_dto(rows[0])
             page = self._load_indexed_history(
                 session_id,
                 request,
-                indexed,
+                view,
                 policy=policy,
-                located_tool_call_id=located.tool_call_id if located is not None else located_tool.tool_call_id if located_tool else None,
+                located_tool_call_id=located.tool_call_id
+                if located is not None
+                else located_tool.tool_call_id
+                if located_tool
+                else None,
+                located_item_position=located_item_position,
             )
-            return page.model_copy(update={"located_message": located, "located_tool_result": located_tool, "located_item": located_item})
-        finally:
-            indexed.snapshot.close()
+            return page.model_copy(
+                update={
+                    "located_message": located,
+                    "located_tool_result": located_tool,
+                    "located_item": located_item,
+                }
+            )
 
     def _load_indexed_span(
         self,
@@ -494,31 +636,26 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             )
         return "internal" in fields
 
-    def _indexed_page(
+    def _project_slice(
         self,
         session_id: str,
         spans: list[IndexedTurnSpan],
         *,
         include: tuple[str, ...],
-        next_cursor: str | None,
-        has_more: bool,
-        before_cursor: str | None = None,
-        after_cursor: str | None = None,
-        has_before: bool = False,
-        has_after: bool = False,
-        projection_epoch: int,
+        budget: HistoryProjectionBudget,
+        summary_budget: HistoryProjectionBudget,
         snapshot: RolloutReadSnapshot,
         chain: ContextChain,
         tool_call_ids: tuple[str, ...] = (),
         internal_entries: tuple[InternalExecutionHistoryEntry, ...] = (),
-        activity_before: int | None = None, activity_limit: int | None = None,
+        activity_limit: int | None = None,
         item_ids: tuple[str, ...] | None = None,
         projections: dict[str, dict[str, object]] | None = None,
         anchor_context: ContextNoticeAnchorDTO | None = None,
         context_turn_id: str | None = None,
-    ) -> TurnHistoryPageDTO:
-        budget = HistoryProjectionBudget()
-        summary_budget = HistoryProjectionBudget()
+        target: HistoryReadView | None = None,
+        segment: int | None = None,
+    ) -> tuple[list[TurnDetailDTO], list[TurnSummaryDTO], list[InternalExecutionHistoryDTO]]:
         include_fields = set(include)
         load_tool_payload = (
             "tool_call" in include_fields or "tool_result" in include_fields
@@ -528,7 +665,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         projections = projections if projections is not None else self._context_reader.read_turn_projections(
             snapshot,
             chain,
-            [span.turn_id for span in spans], activity_before=activity_before,
+            [span.turn_id for span in spans],
             activity_limit=activity_limit, item_ids=item_ids, outline="activity_outline" in include, include=frozenset(include),
             queued_turn_ids=frozenset(queued_roots),
         )
@@ -584,7 +721,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         notices = {} if item_ids is not None else read_notice_parts(self._context_reader, snapshot, chain,
             turn_ids=[context_turn_id] if context_turn_id else [span.turn_id for span in spans],
             execution_ids=[] if context_turn_id else list(dict.fromkeys(entry.execution_id for entry in internal_entries)),
-            anchor_context=anchor_context)
+            anchor_context=anchor_context, target=target, segment=segment)
         # 先为窗口末端分配正文预算，避免旧回复耗尽预算后截空最新回复。
         # DTO 仍按请求的原顺序返回。
         for span in reversed(spans):
@@ -621,12 +758,98 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         internal_executions = build_internal_execution_history(internal_entries, include=include, budget=budget)
         for execution in internal_executions:
             execution.response_items.extend(notices.get(execution.execution_id, ()))
+        return items, summaries, internal_executions
+
+    def _project_page(
+        self,
+        session_id: str,
+        view: HistoryReadView,
+        spans: list[IndexedTurnSpan],
+        *,
+        include: tuple[TurnInclude, ...],
+        next_cursor: str | None,
+        has_more: bool,
+        projection_epoch: int,
+        before_cursor: str | None = None,
+        after_cursor: str | None = None,
+        has_before: bool = False,
+        has_after: bool = False,
+        internal_entries: tuple[InternalExecutionHistoryEntry, ...] = (),
+        anchor_context: ContextNoticeAnchorDTO | None = None,
+        context_turn_id: str | None = None,
+        tool_call_ids: tuple[str, ...] = (),
+        item_ids: tuple[str, ...] | None = None,
+        activity_limit: int | None = None,
+        projections: dict[str, dict[str, object]] | None = None,
+    ) -> TurnHistoryPageDTO:
+        budget = HistoryProjectionBudget()
+        summary_budget = HistoryProjectionBudget()
+        items, summaries, executions = {}, {}, []
+        for index, part in reversed(tuple(enumerate(view.slices))):
+            local = part is view.local_slice
+            selected = [
+                span
+                for span in spans
+                if (local and span.root_logical_item_ordinal is None)
+                or (
+                    span.root_logical_item_ordinal is not None
+                    and part.owns_turn(span.ordinal)
+                )
+            ]
+            entries = internal_entries if local else ()
+            part_anchor = (
+                anchor_context
+                if (
+                    any(span.turn_id == context_turn_id for span in selected)
+                    or context_turn_id is None
+                    and local
+                )
+                else None
+            )
+            if not selected and not entries and part_anchor is None:
+                continue
+            history = part.history
+            details, projected_summaries, projected_executions = self._project_slice(
+                session_id,
+                selected,
+                snapshot=history.snapshot,
+                chain=history.chain,
+                include=include,
+                internal_entries=entries,
+                anchor_context=part_anchor,
+                context_turn_id=context_turn_id if part_anchor else None,
+                budget=budget,
+                summary_budget=summary_budget,
+                target=view if view.shared else None,
+                segment=index if view.shared else None,
+                tool_call_ids=tool_call_ids,
+                item_ids=item_ids,
+                activity_limit=activity_limit,
+                projections=projections,
+            )
+            for collection, turns in ((items, details), (summaries, projected_summaries)):
+                for turn in turns:
+                    turn.source_view_id = (
+                        history.view_id if not view.shared else view.view_id
+                    )
+                    turn.source_view_revision = view.revision
+                    self._place_response_items(turn.response_items, part.item_offset)
+                    if part.item_offset:
+                        for message in turn.user_messages:
+                            if message.logical_item_ordinal is not None:
+                                message.logical_item_ordinal += part.item_offset
+                    collection[turn.turn_id] = turn
+            for execution in projected_executions:
+                self._place_response_items(execution.response_items, part.item_offset)
+                executions.append(execution)
         return TurnHistoryPageDTO(
-            items=items,
-            source_view_id=self._context_reader.context_view_id(chain),
-            source_view_revision=snapshot.manifest.history_view_revision,
-            summaries=summaries,
-            internal_executions=internal_executions,
+            items=[items[span.turn_id] for span in spans],
+            summaries=[
+                summaries[span.turn_id] for span in spans if span.turn_id in summaries
+            ],
+            internal_executions=executions,
+            source_view_id=view.view_id,
+            source_view_revision=view.revision,
             next_cursor=next_cursor,
             has_more=has_more,
             before_cursor=before_cursor,
@@ -635,3 +858,22 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             has_after=has_after,
             projection_epoch=projection_epoch,
         )
+
+    @staticmethod
+    def _place_response_items(parts: list[TurnResponseItemDTO], offset: int) -> None:
+        if not offset:
+            return
+        for index, part in enumerate(parts):
+            # 摘要和详情可共享原投影，平移时仅替换当前列表的引用。
+            source = part.source
+            updates = {}
+            if source.logical_item_ordinal is not None:
+                updates["source"] = source.model_copy(
+                    update={
+                        "logical_item_ordinal": source.logical_item_ordinal + offset
+                    }
+                )
+            if part.context_anchor_ordinal is not None:
+                updates["context_anchor_ordinal"] = part.context_anchor_ordinal + offset
+            if updates:
+                parts[index] = part.model_copy(update=updates)

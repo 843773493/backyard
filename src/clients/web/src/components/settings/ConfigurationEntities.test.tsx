@@ -8,6 +8,8 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ConfigurationEntities, localProfilePath } from './ConfigurationEntities';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
+import { SearchDropdownField, type SearchDropdownChoice } from '../overlays/SearchDropdownField.js';
+import { ModelOptionFields, ModelRequestParameterFields } from './ModelOptionFields.js';
 import { installGatewayFetch, restoreGatewayTestEnvironment, TEST_GATEWAY_WORKSPACE_REQUEST_TARGET } from '../../tests/fixtures/session/gatewayEnvironment.js';
 
 function sourceDocument(): ConfigSourceDocumentDTO {
@@ -38,6 +40,22 @@ const providerDraft = (options: Record<string, unknown> = {}, modelOptions: Reco
 } } } }, { provider: profile(options), main: profile(modelOptions) });
 const callbacks = { onSelect() {}, onEdit() {}, onOpenSource() {}, isNodeReady: () => true, async onPrepareOptions() {} };
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+test('重复输出参数保留原始键并可逐项恢复继承', () => {
+  const onEdit = mock(() => {});
+  const view = create(<ModelRequestParameterFields schema={{
+    'x-key-aliases': { max_tokens: 'max_output_tokens' },
+    'x-protocol-key-aliases': { responses: { max_completion_tokens: 'max_output_tokens' } },
+  }} protocol="responses" local={{ max_output_tokens: 8, max_completion_tokens: 16 }}
+    inherited={{ max_output_tokens: 32 }} disabled={false} onEdit={onEdit} />);
+  const duplicate = view.root.findByProps({ 'data-parameter': 'max_completion_tokens' });
+  expect(view.root.findByProps({ role: 'alert' }).children.join('')).toBe(t('configuration.options.parameterAliasConflict'));
+  expect(duplicate.findByType('input').props.defaultValue).toBe('16');
+  const restore = duplicate.findAllByType('button').find(button => button.children.includes(t('configuration.entities.restoreField')));
+  expect(restore).toBeDefined();
+  act(() => restore!.props.onClick());
+  expect(onEdit).toHaveBeenCalledWith('max_completion_tokens', undefined);
+});
 
 test('来源、节点准备及实际目录请求的失败均显示安全短摘要，不改原原因', async () => {
   const reason = `配置读取失败 Authorization: Bearer model-form-secret\n${'完整诊断'.repeat(100)}`;
@@ -158,7 +176,76 @@ test('稳定键列表保留继承模型，局部覆盖不会整体替换目录',
   const html = renderToStaticMarkup(<ConfigurationEntities selectedId="team" selectedModelId="alternate"
     draft={draft({ llm: { providers: { team: { models: { main: { name: '本层名称' } } } } } })} document={sourceDocument()} {...callbacks} />);
   expect(html).toContain('data-model-id="alternate"'); expect(html).toContain('placeholder="upstream-alternate"');
-  expect(html).toContain('<strong>本层名称</strong>'); expect(html).toContain('<strong>other</strong>');
+  expect(html).toContain('<strong>本层名称</strong>'); expect(html).toContain(`<strong>${t('configuration.modelPicker.unnamedProvider')}</strong>`);
+  expect(html).not.toContain('<strong>other</strong>');
+});
+
+test('Tab 只采纳空字段的有效建议，不截获反向导航、手填和只读输入', () => {
+  const onEditOptions = mock();
+  const url = 'https://inherited.example/v1';
+  const document = sourceDocument(), draft = providerDraft();
+  const render = (writable: boolean, isNodeReady = () => true) =>
+    <ConfigurationEntities selectedId="team" selectedModelId="main" draft={draft} document={{ ...document, writable }}
+      {...callbacks} isNodeReady={isNodeReady} onEditOptions={onEditOptions} readPreparedConnection={() => ({ endpoint: url })} />;
+  const view = create(render(true));
+  const endpoint = () => view.root.findAllByProps({ 'data-search-key': 'model_options.endpoint' })[0].findByType('input');
+  const event = { key: 'Tab', currentTarget: { value: '' }, nativeEvent: { isComposing: false }, preventDefault: mock() };
+  expect(endpoint().props.placeholder).toBe(url);
+  endpoint().props.onKeyDown({ ...event, shiftKey: true });
+  endpoint().props.onKeyDown({ ...event, nativeEvent: { isComposing: true } });
+  endpoint().props.onKeyDown({ ...event, currentTarget: { value: 'https://manual.example' } });
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  expect(onEditOptions).not.toHaveBeenCalled();
+  endpoint().props.onKeyDown(event);
+  expect(event.preventDefault).toHaveBeenCalledTimes(1);
+  expect(onEditOptions.mock.calls).toEqual([[{ provider_id: 'team' }, ['model_options', 'endpoint'], url]]);
+  view.update(render(false));
+  endpoint().props.onKeyDown(event);
+  view.update(render(true, () => false));
+  endpoint().props.onKeyDown(event);
+  expect(event.preventDefault).toHaveBeenCalledTimes(1);
+  expect(onEditOptions).toHaveBeenCalledTimes(1);
+  view.unmount();
+});
+
+test('Tab 补全继承的 JSON 供继续编辑，应用后才提交字段', () => {
+  const onEdit = mock(), inherited = { reasoning_content: true };
+  const view = create(<ModelOptionFields schema={{}} scope="model" disabled={false} onEdit={onEdit}
+    read={() => undefined} inherited={path => path.at(-1) === 'supports_reasoning' ? inherited : undefined} />);
+  const input = view.root.findByProps({ 'aria-label': t('configuration.options.reasoning') });
+  const element = { value: '', setCustomValidity: mock() };
+  const preventDefault = mock();
+  input.props.onKeyDown({ key: 'Tab', currentTarget: element, nativeEvent: { isComposing: false }, preventDefault });
+  expect(preventDefault).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(element.value)).toEqual(inherited);
+  expect(onEdit).not.toHaveBeenCalled();
+  element.value = '{"reasoning_content": false}';
+  view.root.findAllByType('form')[0].props.onSubmit({ preventDefault, currentTarget: { elements: { namedItem: () => element } } });
+  expect(onEdit.mock.calls).toEqual([[['api_mode', 'supports_reasoning'], { reasoning_content: false }]]);
+  view.unmount();
+});
+
+test('思考强度以单一语义键写入请求参数，原始参数列表不重复展示', () => {
+  const onEdit = mock();
+  const parameterSchema = { properties: { reasoning_effort: { enum: [null, 'none', 'low', 'medium', 'high', 'xhigh', 'max'] } } };
+  const view = create(<ModelOptionFields schema={{}} parameterSchema={parameterSchema} scope="model" disabled={false} onEdit={onEdit}
+    read={path => path.join('.') === 'request_options.parameters' ? { reasoning_effort: 'high' } : undefined}
+    inherited={() => undefined} />);
+  const select = view.root.findByType(SearchDropdownField);
+  expect(select.props.selected).toBe('high');
+  for (const id of ['xhigh', ':omit', '']) {
+    const item = [...select.props.fixed, ...select.props.items].find((item: SearchDropdownChoice) => item.id === id);
+    expect(item).toBeDefined();
+    select.props.onSelect(item);
+  }
+  expect(onEdit.mock.calls).toEqual([
+    [['request_options', 'parameters', 'reasoning_effort'], 'xhigh'],
+    [['request_options', 'parameters', 'reasoning_effort'], null],
+    [['request_options', 'parameters', 'reasoning_effort'], undefined],
+  ]);
+  // 原始参数编辑器不再重复提供同名输入，只有这一个下拉控件。
+  expect(view.root.findAllByProps({ 'aria-label': t('configuration.options.reasoningEffort') })).toHaveLength(1);
+  view.unmount();
 });
 
 test('OAuth节点不误报缺少API密钥，显式预检后重置仅移除本地端点', async () => {
@@ -169,7 +256,7 @@ test('OAuth节点不误报缺少API密钥，显式预检后重置仅移除本地
     document={sourceDocument()} {...callbacks} onEditOptions={onEditOptions} onSetSecret={onSetSecret} onInspectModel={async () => receipt} />);
   const credential = view.root.findAllByProps({ className: 'configuration-credential' })[0];
   expect(credential.findByType('h4').children).toEqual([t('configuration.entities.authentication')]);
-  expect(credential.findByType('p').children).toEqual([t('configuration.entities.oauth')]); expect(credential.findAllByType('button')).toHaveLength(0);
+  expect(credential.findByType('p').children).toEqual([t('configuration.catalog.codexAuthFile')]); expect(credential.findAllByType('button')).toHaveLength(0);
   await act(async () => { view.root.findAllByProps({ className: 'configuration-model-inspection' })[0].findAllByType('button')[0].props.onClick(); await flush(); });
   const endpoint = view.root.findAllByProps({ 'data-search-key': 'model_options.endpoint' })[0];
   endpoint.findByType('button').props.onClick();
@@ -182,7 +269,7 @@ test('配置和模型菜单传递精确身份，不在正文重复放删除按�
   const view = create(<ConfigurationEntities selectedId="team" selectedModelId="main"
     draft={providerDraft()} document={sourceDocument()} {...callbacks} onShowActions={onShowActions} />);
   const anchor = {} as HTMLElement;
-  view.root.findByProps({ 'aria-label': t('configuration.entities.definitionActions', 'team') }).props.onClick({ currentTarget: anchor });
+  view.root.findByProps({ 'aria-label': t('configuration.entities.definitionActions', 'my-model') }).props.onClick({ currentTarget: anchor });
   view.root.findByProps({ 'aria-label': t('configuration.entities.modelActions', 'my-model') }).props.onClick({ currentTarget: anchor });
   expect(onShowActions.mock.calls).toEqual([['team', undefined, anchor], ['team', 'main', anchor]]);
   expect(view.root.findAllByType('button').some(button => button.children.includes(t('configuration.entities.copyModel')))).toBe(false);
@@ -203,13 +290,14 @@ test('编辑继承模型写入精确身份，凭据操作沿相同目标', () =>
 test('协议切换替换本地reasoning整块，恢复继承保留streaming覆盖', () => {
   const onEditOptions = mock();
   const view = create(<ConfigurationEntities selectedId="team" draft={providerDraft({ api_mode: {
-    protocol: 'responses', streaming: false, supports_reasoning: { reasoning_items: { summary: true } },
+    protocol: 'responses', streaming: false, model_info: { supports_reasoning: true, supports_vision: true },
+    supports_reasoning: { reasoning_items: { summary: true } },
   } })} document={sourceDocument()} {...callbacks} onEditOptions={onEditOptions} />);
   const protocol = view.root.findAllByType('select').find(select => select.props.value === 'responses')!;
   protocol.props.onChange({ target: { value: 'anthropic_messages' } }); protocol.props.onChange({ target: { value: '' } });
   expect(onEditOptions.mock.calls).toEqual([
-    [{ provider_id: 'team' }, ['model_options', 'api_mode'], { protocol: 'anthropic_messages', streaming: false, supports_reasoning: {} }],
-    [{ provider_id: 'team' }, ['model_options', 'api_mode'], { streaming: false }],
+    [{ provider_id: 'team' }, ['model_options', 'api_mode'], { protocol: 'anthropic_messages', streaming: false, model_info: { supports_vision: true }, supports_reasoning: {} }],
+    [{ provider_id: 'team' }, ['model_options', 'api_mode'], { streaming: false, model_info: { supports_vision: true } }],
   ]); view.unmount();
 });
 

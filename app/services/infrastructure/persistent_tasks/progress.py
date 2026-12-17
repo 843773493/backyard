@@ -8,6 +8,10 @@ from contextlib import closing
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from app.domain.persistent_task_storage import (
+    STORED_TASK_APPLICATION_TYPE,
+    TASK_APPLICATION_TYPE,
+)
 from app.schemas.internal_v2.task_usage import (
     TaskDispatchDTO,
     TaskExecutionReferenceDTO,
@@ -22,7 +26,7 @@ if TYPE_CHECKING:
 
 
 def task_application(row: sqlite3.Row) -> dict[str, object]:
-    # automation 原本不需要应用状态，SQL NULL 明确表示尚无用量或投递水位。
+    # 持久任务 原本不需要应用状态，SQL NULL 明确表示尚无用量或投递水位。
     return {} if row["application_json"] is None else json.loads(row["application_json"])
 
 
@@ -68,11 +72,13 @@ class TaskProgress:
 
     def execution_owners(self, job_id: str) -> list[tuple[str, str]]:
         with closing(self._store.connection()) as connection:
-            return [(row[0], row[1]) for row in connection.execute(
+            rows = connection.execute(
                 "SELECT t.task_id,t.application_type FROM persistent_tasks t,json_each(t.application_json,'$.accounted_jobs') job "
                 "WHERE t.workspace_id=? AND (t.retired_at IS NULL OR (t.application_type='goal' "
                 "AND NOT COALESCE(json_extract(job.value,'$.settled'),0))) AND job.key=? "
-                "AND json_extract(job.value,'$.execution') IS NOT NULL", (self.workspace_id, job_id))]
+                "AND json_extract(job.value,'$.execution') IS NOT NULL", (self.workspace_id, job_id))
+            return [(task_id, TASK_APPLICATION_TYPE if application == STORED_TASK_APPLICATION_TYPE else application)
+                    for task_id, application in rows]
 
     def retired_goals_with_pending_usage(self) -> list[tuple[str, str]]:
         with closing(self._store.connection()) as connection:
@@ -106,10 +112,11 @@ class TaskProgress:
             self._write_progress(connection, row, state, now)
 
     def account_execution(self, task_id: str, *, job_id: str, tokens: int, elapsed_seconds: int,
-                          settled: bool, now: datetime, evaluation: TaskExecutionReferenceDTO | None = None) -> bool:
+                          settled: bool, now: datetime, evaluation: TaskExecutionReferenceDTO | None = None,
+                          outcome: str | None = None) -> bool:
         with self._transaction() as connection:
             row = self._progress_row(connection, task_id)
-            if row["application_type"] != "automation":
+            if row["application_type"] != STORED_TASK_APPLICATION_TYPE:
                 raise ValueError("Goal 结算必须应用原 Goal 状态规则")
             state = TaskUsageStateDTO.model_validate(task_application(row))
             if evaluation is not None:
@@ -121,6 +128,11 @@ class TaskProgress:
                 raise RuntimeError("任务用量缺少原执行归属")
             current = account_usage(state, job_id=job_id, tokens=tokens, elapsed_seconds=elapsed_seconds,
                                     close_time=settled, settled=settled)
+            if outcome is not None:
+                accounting = current.accounted_jobs[job_id]
+                current = current.model_copy(update={"accounted_jobs": {
+                    **current.accounted_jobs, job_id: accounting.model_copy(update={"outcome": outcome}),
+                }})
             if current == state:
                 return False
             self._write_progress(connection, row, current, now)

@@ -14,6 +14,7 @@ from pydantic import JsonValue
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
+    PluginSlot,
     _ProcessRecord,
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
@@ -142,9 +143,11 @@ async def test_adopted_parameters_are_rehydrated_from_owner_without_restarting(
     path.write_text(record.model_dump_json())
     assert "owner-only-value" not in path.read_text()
 
-    async def adopted(slot, _record):
-        slot.state = "ready"
-        return True
+    async def adopted(original: _ProcessRecord) -> PluginSlot:
+        slot = PluginSlot(original.binding, original.revision, case.runtime.declaration(original.binding),
+                          case.runtime.gateway_id, package_digest=None, state="ready")
+        slot.parameters_revision = original.parameters_revision
+        return slot
 
     async def unexpected_start(*_args):
         pytest.fail("同参数的原 owner 交付不应重启已接管实例")

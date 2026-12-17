@@ -4,9 +4,9 @@
 
 ```text
 设为默认：左侧工作区菜单 → Gateway registry 原子更新默认指针 → 既有工作区事件
-复制会话：左侧工作区菜单 → Gateway 核对两端身份和权限
-                          → 源 Backend 冻结会话范围 → 目标 Backend 物化、发布 catalog
-                                                     → 既有目录 revision → 列表与搜索
+预览复制：左侧工作区菜单 → Gateway 核对两端身份和权限 → 源 Backend 返回范围摘要
+确认复制：Gateway 按原路由提交 → 源 Backend 冻结范围 → 目标 Backend 推进物化、发布与恢复
+                                                   → 既有目录 revision → 列表与搜索
 ```
 
 ## Goals / Non-Goals
@@ -42,6 +42,8 @@ Gateway registry 持久保存唯一的本机默认工作区选择；不新增 JS
 复用现有跨工作区 Fork 的冻结导出、历史复制／索引物化、附件导入和会话创建/发布原语。完整会话要覆盖全部 Thread，而非对主 Thread 调一次 Fork；通过原 owner 共享传输与导入核心，不建立第二套历史格式或把多个会话伪装成一个前缀 Fork。对 pinned 或其他来源引用，目标要拥有继续对话所需的闭包；无法物化关键依赖的会话不发布并报告原因。支持的原件按已提交范围有界读写，只建立本次导入新增的索引行。不得复制源 catalog/control/附件库覆盖目标，不做全局文本替换，不对目标全库重建索引。
 
 ### 3. 合并、发布及操作恢复
+
+**源 Backend 计算预览，目标 Backend 推进复制。** 预览只从源 owner 取得确认界面所需的范围摘要，目录节点和逻辑父链在确认提交时按原合同冻结并用于本批复制。目标 owner 用现有操作身份、账本和回执推进逐节点捕获、物化、发布及失败结算，并负责取消、重试、进度及重启对账。Gateway 路由负责两端属于同一原生 Gateway 的托管工作区校验、管理准入、连接和代次，以及按原授权转发动作、领域回执及传输。它不再从完整范围计算预览，也不再读取待处理节点、解释阶段或发起下一节点。源读和目标写继续由各自准入和租约保护。 [迁移路由](../../../app/gateway/routes/workspace_migration.py#L177) · [目标复制 owner](../../../app/services/business/session_navigation/copy_target.py#L93)
 
 **合并的是目标 catalog 的新行，不是两个 SQLite 文件。** 源 Backend 读取包含归档项的权威目录范围，冻结目录版本、节点成员及逻辑父链；普通侧边栏的活动分支分页不能当作完整来源。目标在原 catalog/创建意图 owner 中为本次导入的逻辑文件夹、会话和 Thread 分配一次目标 ID，映射键包含目标工作区、本次操作 ID、原生来源工作区和源节点／Thread ID。同键不同输入拒绝。源 `parent_node_id` 只通过映射改成目标 ID；导入根挂在目标会话根，由目录 owner 处理同级文件夹重名（使用不冲突名称，不认领已有文件夹）。会话标题保留；原目标记录不动。Folder 只写目录行；Session 的主 Thread、物理 locator、创建时间与 `session.json` 按目标的创建意图生成并匹配。保留历史事件时间，不把源工作区 ID、locator 或 revision 当成目标值。派生父会话只由目标父链解析。
 

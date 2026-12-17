@@ -17,16 +17,6 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     HistoricalNamespaceBinding,
 )
-from app.services.infrastructure.rollout_context.storage.schema import (
-    ASSEMBLY_CONTENT_SCHEMA_SQL,
-    EXECUTION_QUEUE_SCHEMA_SQL,
-    EXECUTION_SCHEDULING_MIGRATION_SQL,
-    MESSAGES_VERSION_MIGRATION_SQL,
-    SKILL_SELECTION_MIGRATION_SQL,
-    TEAM_OBSERVATIONS_MIGRATION_SQL,
-    VIEW_CREATION_MIGRATION_SQL,
-    VIEW_MEMBERSHIP_MIGRATION_SQL,
-)
 from app.services.infrastructure.rollout_context.storage.schema_channel_versions import (
     CHANNEL_VALUES_MIGRATION_SQL,
 )
@@ -144,7 +134,7 @@ def test_schema19_upgrade_deduplicates_or_rejects_conflicting_history(version_ca
     value = {"large_version_probe": ["旧库正文"]}
     with _execution_scope(admission):
         root = _put(version_case, build_checkpoint_config(admission.thread_id), "migration-root", value, changed=True)
-        child = _put(version_case, root, "migration-child", value)
+        _put(version_case, root, "migration-child", value)
     with sqlite3.connect(index) as connection:
         restore_schema19(connection)
         if collision:
@@ -162,42 +152,15 @@ def test_schema19_upgrade_deduplicates_or_rejects_conflicting_history(version_ca
             assert connection.execute("SELECT count(*) FROM checkpoint_channels WHERE channel_name='state'").fetchone() == (2,)
     else:
         saver._storage.storage.migrate_schema(admission.thread_id, **arguments)
-        saver._storage.storage.migrate_schema(
-            admission.thread_id, session_id=SESSION_ID, to_version=21,
-            migration_name="canonical_message_versions", migration_sql=MESSAGES_VERSION_MIGRATION_SQL,
-        )
-        saver._storage.storage.migrate_schema(
-            admission.thread_id, session_id=SESSION_ID, to_version=22,
-            migration_name="assembly_content", migration_sql=ASSEMBLY_CONTENT_SCHEMA_SQL,
-        )
-        saver._storage.storage.migrate_schema(
-            admission.thread_id, session_id=SESSION_ID, to_version=23,
-            migration_name="view_membership", migration_sql=VIEW_MEMBERSHIP_MIGRATION_SQL,
-        )
-        saver._storage.storage.migrate_schema(
-            admission.thread_id, session_id=SESSION_ID, to_version=24,
-            migration_name="execution_queue_023_024", migration_sql=EXECUTION_QUEUE_SCHEMA_SQL,
-        )
-        saver._storage.storage.migrate_schema(
-            admission.thread_id, session_id=SESSION_ID, to_version=25,
-            migration_name="skill_selection_024_025", migration_sql=SKILL_SELECTION_MIGRATION_SQL,
-        )
-        saver._storage.storage.migrate_schema(
-            admission.thread_id, session_id=SESSION_ID, to_version=26,
-            migration_name="view_creation_025_026", migration_sql=VIEW_CREATION_MIGRATION_SQL,
-        )
-        saver._storage.storage.migrate_schema(
-            admission.thread_id, session_id=SESSION_ID, to_version=27,
-            migration_name="execution_queue_026_027", migration_sql=EXECUTION_SCHEDULING_MIGRATION_SQL,
-        )
-        saver._storage.storage.migrate_schema(
-            admission.thread_id, session_id=SESSION_ID, to_version=28,
-            migration_name="team_observations_027_028", migration_sql=TEAM_OBSERVATIONS_MIGRATION_SQL,
-        )
-        with _execution_scope(admission):
-            assert RolloutCheckpointSaver(saver._storage.storage.sessions_dir).get_tuple(child).checkpoint["channel_values"]["state"] == value
         with sqlite3.connect(index) as connection:
-            assert connection.execute("SELECT count(*) FROM checkpoint_state_values WHERE channel_name='state'").fetchone() == (1,)
+            assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (20,)
+            (value_id, serializer, body), = connection.execute(
+                "SELECT value_id,serializer_name,value_blob FROM checkpoint_state_values WHERE channel_name='state'",
+            )
+            assert JsonPlusSerializer().loads_typed((serializer, body)) == value
+            assert connection.execute(
+                "SELECT checkpoint_id,value_id FROM checkpoint_channels WHERE channel_name='state' ORDER BY checkpoint_id",
+            ).fetchall() == [("migration-child", value_id), ("migration-root", value_id)]
 
 
 def test_reference_cannot_switch_to_another_authorized_historical_owner(version_case):
@@ -214,7 +177,7 @@ def test_reference_cannot_switch_to_another_authorized_historical_owner(version_
                 "SELECT ?,?,checkpoint_ns,channel_name,channel_version,serializer_name,value_blob,value_length,value_hash "
                 "FROM checkpoint_state_values WHERE channel_name='state'", (binding.session_id, binding.thread_id),
             )
-            connection.execute("UPDATE checkpoint_channels SET value_id=? WHERE checkpoint_id='owner-root' AND channel_name='state'", (result.lastrowid,))
+            connection.execute("UPDATE checkpoint_channel_bindings SET value_id=? WHERE checkpoint_sequence=(SELECT control_sequence FROM checkpoints WHERE checkpoint_id='owner-root') AND channel_name='state'", (result.lastrowid,))
             connection.commit()
         with pytest.raises(RuntimeError, match="版本引用不匹配"):
             saver.get_tuple(root)

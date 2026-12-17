@@ -1,3 +1,4 @@
+import { chooseConfigurationScope } from '../../../support/workbench/settings.mjs';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -206,12 +207,12 @@ try {
   await command('boxteam.settings.agents', location(fixture, privateKey));
   await expect(form).toBeVisible();
   const writesBeforeTargetSwitch = result.writes.length;
-  const workspaceSelector = () => page.locator('.settings-editor:visible').getByRole('combobox', { name: '配置范围', exact: true });
+  const workspaceSelector = () => page.locator('.settings-editor:visible').getByRole('button', { name: '配置范围', exact: true });
   await expect(workspaceSelector()).toBeVisible();
   const selectedBeforeSwitch = await header().locator('details[title]').getAttribute('title');
-  await workspaceSelector().selectOption({ label: sibling.name });
+  await chooseConfigurationScope(page, workspaceSelector(), sibling.name);
   await expect(header()).toContainText(other.workspaceId);
-  await expect(workspaceSelector().locator('option:checked')).toHaveText(sibling.name);
+  await expect(workspaceSelector()).toHaveText(sibling.name);
   const selectedAfterSwitch = await header().locator('details[title]').getAttribute('title');
   await expect(form).toBeVisible();
   await expect(quick).not.toBeVisible();

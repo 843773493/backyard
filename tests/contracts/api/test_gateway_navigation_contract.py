@@ -13,7 +13,7 @@ from pydantic.json_schema import JsonSchemaValue
 
 from app.protocol import openapi
 from app.protocol.schema import descriptor_pool_from_set
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.workspaces import (
     AddLocalWorkspaceRequest,
     UpdateGatewayWorkspaceRequest,

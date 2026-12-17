@@ -11,11 +11,15 @@ from app.services.mapping.itemized.history_turns.item_content import item_conten
 
 @pytest.fixture
 def item():
-    def create(payload, *, kind="assistant_output", payload_kind="text"):
+    def create(payload, *, kind="assistant_output", payload_kind="text", **fields):
+        producer_ref = fields.pop("producer_ref", {
+            "producer_kind": "provider", "producer_id": "model", "invocation_id": "call",
+        })
         return CanonicalItemRecord.create(
             item_sequence=1, item_id="item-model:block:0", semantic_kind=kind,
             payload_kind=payload_kind, status="completed", payload=payload,
-            producer_ref={"producer_kind": "provider", "producer_id": "model", "invocation_id": "call"},
+            producer_ref=producer_ref,
+            **fields,
         )
     return create
 
@@ -86,6 +90,35 @@ def test_user_skill_has_its_own_read_only_document_alongside_attachments(item):
 def test_protected_item_is_not_exposed_by_content_open(item):
     protected = replace(item("hidden"), source_manifest=ItemSourceManifest(
         source_revision="revision", visibility="public", protection="protected",
-    ))
+   ))
     with pytest.raises(ValueError, match="受保护"):
         item_contents(protected)
+
+
+@pytest.mark.parametrize("input_value", [
+    "纯文本任务输入",
+    {
+        "prompt": "<system_reminder>\n子任务结果正文\n</system_reminder>",
+        "display_part": {"kind": "generated_session_result", "text": "委派任务已结束，正在处理返回结果。",
+                         "provenance": {}},
+    },
+])
+def test_task_input_opens_the_prompt_the_model_received(item, input_value):
+    payload = {"trigger": "follow_up", "source_id": "subagent:del:result", "input": input_value}
+    content, = item_contents(item(
+        payload, kind="task_input", payload_kind="structured_content",
+        turn_id="turn-1", turn_scope="turn_root", wire_role="user",
+        producer_ref={"producer_kind": "runtime", "producer_id": "task", "invocation_id": "task-1"},
+    ))
+    expected = input_value if isinstance(input_value, str) else input_value["prompt"]
+    assert (content.name, content.encoding, content.content) == ("task", "utf-8", expected)
+
+
+def test_runtime_notice_opens_the_prompt_the_model_received(item):
+    """协作 steer 以 runtime_notice 落盘；点开看到的就是模型收到的提示词。"""
+    prompt = "<system_reminder>\n团队协调者补充说明\n</system_reminder>"
+    notice = item(prompt, kind="runtime_notice", payload_kind="text",
+                  turn_id="turn-1", turn_scope="turn_member", wire_role="user",
+                  producer_ref={"producer_kind": "runtime", "producer_id": "steer", "invocation_id": "exec-1"})
+    content, = item_contents(notice)
+    assert (content.name, content.encoding, content.content) == ("context", "utf-8", prompt)

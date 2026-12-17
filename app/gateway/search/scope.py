@@ -11,8 +11,8 @@ from app.schemas.gateway.search import (
     GatewaySearchScopeDTO,
     GatewaySearchScopeRequest,
     GatewaySearchScopeResolutionDTO,
-    GatewaySearchWorkspaceOwnerDTO,
 )
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 
 
 class SearchScopeError(ValueError):

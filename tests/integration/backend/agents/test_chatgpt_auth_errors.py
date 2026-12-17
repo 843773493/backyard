@@ -70,7 +70,7 @@ def auth_log_failure(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     def call_handlers(logger: logging.Logger, record: logging.LogRecord) -> None:
         original(logger, record)
         if record.getMessage().startswith((
-            "OAuth 凭据访问失败:", "ChatGPT OAuth 凭据缺少 access_token:", "Codex 认证文件缺少 tokens 对象:",
+            "OAuth 凭据访问失败:", "ChatGPT OAuth 凭据缺少 access_token。artifact=", "Codex 认证文件缺少 tokens 对象: artifact=",
         )):
             # 原主错误已交现有诊断handler；本次日志写入由真实OS拒绝。
             with destination.open("a", encoding="utf-8"):
@@ -162,7 +162,8 @@ async def test_auth_failure_keeps_agent_visible_and_recovers_same_entry(
         assert "test-refresh" not in caplog.text and "test-id" not in caplog.text
         assert record["access_token"] not in caplog.text
         if failure.startswith(("read_", "publish_")):
-            assert any(r.exc_info and r.exc_info[1] is io_failure for r in caplog.records)
+            assert f"{type(io_failure).__name__}: {io_failure}" in caplog.text
+            assert all(r.exc_info is None for r in caplog.records if "OAuth 凭据访问失败" in r.getMessage())
         assert list(target.parent.glob(".auth.*.tmp")) == []
         if not failure.startswith("publish_"):
             target.write_text(json.dumps(record), encoding="utf-8")

@@ -31,7 +31,7 @@
   line-height: 1.5;
 }
 .persistent-task-count { white-space: nowrap; }
-.persistent-tasks > [role="status"], .persistent-tasks > [role="alert"]:not(.panel-feedback) { padding: 4px 10px; }
+.persistent-tasks > .list-feedback { flex: none; margin: 8px 10px 0; }
 
 .persistent-task-layout {
   display: grid;
@@ -147,15 +147,6 @@
   color: var(--bt-status-danger);
 }
 .persistent-task-row[aria-pressed="true"] .persistent-task-badge { color: inherit; }
-.persistent-task-empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 4px;
-  color: var(--bt-text-muted);
-  line-height: 1.5;
-}
-
 .persistent-task-templates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 6px; }
 .persistent-task-templates > button {
   display: grid;
@@ -211,7 +202,6 @@
 .goal-manager-metrics > span + span { border-inline-start: 1px solid var(--bt-panel-border); padding-inline-start: 6px; }
 .goal-manager-actions { margin-top: 8px; }
 .goal-manager-empty { justify-content: space-between; margin-top: 4px; }
-.goal-manager-error { margin-top: 6px; }
 
 :is(.persistent-tasks-session, .persistent-tasks.has-detail) .persistent-task-row {
   grid-template-columns: auto minmax(0, 1fr) auto auto;

@@ -1,7 +1,7 @@
 """OpenSpec 4.6：初始 instruction producer 的 typed 注册合同。
 
-设计表 R01–R07 及 R10 的说明性上下文（Agent 基础说明、runtime identity、条件化
-团队规则、Todo、Skill metadata、Filesystem、compact tool 说明及 CSM 协议）
+设计表的说明性上下文（Agent 基础说明、runtime identity、Todo、
+Skill metadata、Filesystem、compact tool 说明及 CSM 协议）
 在这里取得统一的 producer identity、root 资格声明与 ToolSet policy 绑定；
 producer 通过 typed spec 登记 provenance 给唯一
 ``ContextSourceManager``，不再直接拼 HumanMessage/system 作为隐式来源。
@@ -36,7 +36,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 
-InstructionProducerId = Literal["R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11", "R12"]
+InstructionProducerId = Literal["R01", "R02", "R04", "R05", "R06", "R07", "R10", "R11", "R12"]
 """设计表 4.6 列出的初始 instruction producer 与 CSM 协议身份。"""
 
 
@@ -183,22 +183,26 @@ def assert_toolset_policy_binding(
 
 def build_toolset_policy_keys(
     enabled_tool_names: Sequence[str],
+    *,
+    persistent_tasks: bool = False,
 ) -> tuple[SourcePolicyKey, ...]:
     """从最终可见工具名解析条件化 policy key。
 
-    判定只使用工具名这一 ToolSet 事实，producer 正文不参与；返回顺序固定，
+    判定使用可见工具和主 Thread 的 Goal 能力，producer 正文不参与；返回顺序固定，
     因此同一 ToolSet 得到逐字节一致的 policy 集合。
     """
     names = {name for name in enabled_tool_names if isinstance(name, str) and name}
     keys: list[SourcePolicyKey] = []
-    if "create_team" in names:
-        keys.append("team_coordination")
     if "write_todos" in names:
         keys.append("todo_list")
     if "compact_conversation" in names:
         keys.append("compact_conversation")
     if names & {"read_file", "write_file", "edit_file", "glob", "grep"}:
         keys.append("filesystem_rules")
+    if "skill_load" in names:
+        keys.append("skill_catalog")
+    if persistent_tasks and "manage_task" in names:
+        keys.append("persistent_tasks")
     return tuple(keys)
 
 
@@ -260,6 +264,7 @@ def runtime_instruction_producers(
         "text": runtime_identity_description,
         "runtime_facts": {
             "agent_id": agent_id, "workspace_root": ".",
+            "workspace_runtime_directory": ".boxteam/",
             "identity_scope": "configured_candidates_not_actual_call",
             "configured_candidates": [
                 {"provider_id": provider_id, "model_id": model_id}
@@ -324,7 +329,7 @@ def freeze_initial_derived_sources(
 
 
 _KNOWN_PRODUCER_IDS: frozenset[str] = frozenset(
-    {"R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11", "R12"}
+    {"R01", "R02", "R04", "R05", "R06", "R07", "R10", "R11", "R12"}
 )
 _FORBIDDEN_METADATA_KEYS: frozenset[str] = frozenset(
     {

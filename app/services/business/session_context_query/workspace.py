@@ -18,9 +18,10 @@ from app.abstractions.session_context import (
     SessionInformationSourceProtocol,
 )
 from app.abstractions.session_read import SessionListReaderProtocol
+from app.core.execution_identity import get_current_gateway_id
 from app.core.phase_observer import observe_phase
+from app.core.search_deadline import SearchDeadline
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_context import (
@@ -53,17 +54,15 @@ from app.services.business.session_context_query.projection import (
     tool_summary,
     visible_text,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     ParsedSessionContextResource,
     parse_session_context_ref,
     session_resource_identity,
     session_resource_uri,
     validate_session_context_read_view,
-    workspace_session_inventory_identity,
-)
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
-from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
-    ResourceUriResolveError,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
     ResourceIdentity,
@@ -229,7 +228,7 @@ class SessionContextQueryService:
         *,
         deadline_at: float | None = None,
     ) -> SessionContextSearchResultDTO:
-        budget = NameSearchBudget.create(deadline_at)
+        budget = SearchDeadline.create(deadline_at)
         resource = parse_session_context_ref(
             resource_identity=request.resource_identity,
             uri=request.uri,
@@ -661,19 +660,12 @@ class SessionContextQueryService:
                 "session context URI 未绑定当前后端工作区: "
                 f"scope={resource.scope!r} scope_id={resource.scope_id!r}",
             )
-        if resource.kind == "workspace_sessions":
-            expected_identity = workspace_session_inventory_identity(self._workspace_id)
-        elif resource.kind == "session" and resource.session_id is not None:
-            expected_identity = session_resource_identity(
-                self._workspace_id,
-                resource.session_id,
-            )
-        else:
+        if resource.kind == "other":
             raise ResourceUriResolveError(
                 "unsupported_view",
                 f"session context 不支持该 URI resource kind: {resource.uri!r}",
             )
-        if resource.resource_identity != expected_identity:
+        if not resource.identity_matches_uri():
             raise ValueError(
                 "resource_identity 与真实 Workspace 身份和 URI 路径不一致"
             )
@@ -690,18 +682,10 @@ class SessionContextQueryService:
                 "source-mismatch: session DTO 不属于当前 backend_workspace_id: "
                 f"session_id={session.session_id} workspace_id={session.workspace_id}"
             )
-        if session.workspace_id != resource.scope_id:
+        if session.session_id != resource.session_id:
             raise ValueError(
-                "source-mismatch: URI scope_id 与 SessionDTO.workspace_id 不一致: "
-                f"uri_scope_id={resource.scope_id} session_workspace_id={session.workspace_id}"
-            )
-        expected_identity = session_resource_identity(
-            session.workspace_id,
-            session.session_id,
-        )
-        if resource.resource_identity != expected_identity:
-            raise ValueError(
-                "resource_identity 与 SessionDTO 所属工作区和 session_id 不一致"
+                "source-mismatch: URI session_id 与 SessionDTO 不一致: "
+                f"requested_session_id={resource.session_id} returned_session_id={session.session_id}"
             )
         return session
 
@@ -724,7 +708,7 @@ class SessionContextQueryService:
     def _match_search_candidates(
         candidates: list[_SearchCandidate],
         expression: regex.Pattern[str],
-        budget: NameSearchBudget,
+        budget: SearchDeadline,
     ) -> list[tuple[_SearchCandidate, regex.Match[str]]]:
         found: list[tuple[_SearchCandidate, regex.Match[str]]] = []
         for candidate in candidates:

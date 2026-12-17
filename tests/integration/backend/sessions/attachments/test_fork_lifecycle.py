@@ -12,16 +12,16 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.container import AppContainer
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import (
     file_uri_child,
     parse_attachment_uri,
     resource_display_uri,
     thread_resource_uri,
-)
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
 )
 from app.schemas.internal_v2.session import (
     SessionCreateRequest,
@@ -212,6 +212,31 @@ async def test_published_fork_keeps_directory_after_source_delete_until_target_r
     assert await store.process_pending_directories() == ()
     reopened = await container.workspace_service.get_file_content(path=store.reference(identity))
     assert reopened.content == "冷恢复附件正文"
+
+
+@pytest.mark.parametrize("fork_execution_source", [True], indirect=True)
+async def test_fork_copies_inherited_attachment_from_cold_branch(
+    production_fork_container: AppContainer, fork_execution_source: SessionDTO,
+) -> None:
+    context = _production_fork_context(production_fork_container)
+    source_id = fork_execution_source.session_id
+    request = await _fork_request(context, source_id, creation_kind="new_child_thread")
+    shared = await context.forks.fork(request.model_copy(update={"relationship": None}))
+    resolver = context.sessions.path_resolver
+    assert shared.session.session_id == source_id
+    assert not (resolver.resolve_thread_node(source_id, shared.thread_id) / "rollout").exists()
+    attachment, = shared.resources
+    store = production_fork_container.attachment_blob_store
+    expected = "冷恢复附件正文".encode()
+    assert store.read(source_id, attachment.resource_uri, owner_thread_id=shared.thread_id).data == expected
+
+    detached = await context.forks.fork(await _fork_request(
+        context, source_id, thread_id=shared.thread_id, item_id=request.anchor_item_id,
+        creation_kind="new_session_main",
+    ))
+    copied, = detached.resources
+    await resolver.delete_subtree(idempotency_key="delete-shared-attachment-source", root_node_id=source_id)
+    assert store.read(detached.session.session_id, copied.resource_uri, owner_thread_id=detached.thread_id).data == expected
 
 
 async def _assert_unpublished_fork_rollback(

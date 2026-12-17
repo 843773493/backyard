@@ -64,7 +64,11 @@ async def test_attachment_listing_resolves_catalog_root_per_scan(
 
     monkeypatch.setattr(store, "resolve_directory_uri", observed_resolve)
     listed = await service.list_files(path=uri + "/derived", limit=500)
-    assert len(listed.items) == 256
-    assert all(item.name not in {"outside-alias", ".boxteam"} for item in listed.items)
+    assert len(listed.items) == 258
+    nodes = {item.name: item.kind for item in listed.items}
+    assert nodes[".boxteam"] == "directory"
+    assert nodes["outside-alias"] == "symlink"
+    with pytest.raises(RuntimeError, match="符号链接"):
+        await service.list_files(path=uri + "/derived/outside-alias")
     assert resolutions <= 16, f"附件根不应为每个 child 重查 catalog: {resolutions}"
     print(f"attachment directory resolutions: {resolutions}")

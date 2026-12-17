@@ -203,10 +203,7 @@ class RolloutIndexMixin:
         subject_id: str | None = None,
         idempotency_key: str | None = None,
         begin_transaction: bool = True,
-        transaction_id: str | None = None,
         timestamp: str | None = None,
-        first_message_sequence: int | None = None,
-        last_message_sequence: int | None = None,
     ) -> tuple[int, int]:
         """通过统一 coordinator 执行 v2 item-bearing 原子提交。"""
         coordinator = V2ItemCommitCoordinator(
@@ -227,10 +224,7 @@ class RolloutIndexMixin:
             subject_id=subject_id,
             idempotency_key=idempotency_key,
             begin_transaction=begin_transaction,
-            transaction_id=transaction_id,
             timestamp=timestamp,
-            first_message_sequence=first_message_sequence,
-            last_message_sequence=last_message_sequence,
         )
 
     def _checkpoint_index(self, row: Sequence[object]) -> RolloutCheckpointIndex:

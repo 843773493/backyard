@@ -24,10 +24,16 @@ class ResourceRequestNotDispatched(ValueError):
     """原传输在发出外部请求前明确拒绝了本次操作。"""
 
 
+class ResourceAdmissionTimeout(TimeoutError):
+    """本次资源操作未获准入，尚未派发到运行时。"""
+
+
 class ResourceRequestError(RuntimeError):
     """保留原请求错误；创建回执是尚待领域 owner 核验的传输数据。"""
 
     creation_receipt: object = None
+    operation_confirmed: bool = False
+    resource_id: str | None = None
 
 
 class ResourceTransportGrantRejected(RuntimeError):

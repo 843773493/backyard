@@ -45,7 +45,9 @@ def test_sqlite_failure_keeps_code_and_original_diagnostic(
 ) -> None:
     original = (sqlite_failure.args, sqlite_failure.sqlite_errorcode, sqlite_failure.sqlite_errorname)
     message = execution_failure_message(sqlite_failure)
-    assert message == "执行数据库失败: error=OperationalError, sqlite_errorcode=14, reason=" + str(sqlite_failure)
+    # 公开原因不携带本地路径；原始诊断仍由日志出口保留。
+    assert message == "执行数据库失败: error=OperationalError, sqlite_errorcode=14"
+    assert str(sqlite_failure) not in message
     with caplog.at_level(logging.ERROR):
         assert report_failure(sqlite_failure, detail=message) == message
     record, = caplog.records

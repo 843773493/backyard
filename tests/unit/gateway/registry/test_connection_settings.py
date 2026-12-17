@@ -186,7 +186,7 @@ def test_alias_listing_never_resolves_all_hosts(tmp_path: Path, monkeypatch: pyt
     config = tmp_path / 'config'
     config.write_text('Host dev broken *.template\nHost dev gpu\n', encoding='utf-8')
     process = Mock(side_effect=AssertionError('枚举别名不能执行 SSH'))
-    monkeypatch.setattr('app.gateway.ssh_config.subprocess.run', process)
+    monkeypatch.setattr('app.gateway.ssh_config.capture_ssh_command', process)
     assert list_user_ssh_hosts(config) == ['dev', 'broken', 'gpu']
     process.assert_not_called()
 
@@ -274,7 +274,7 @@ async def test_connection_owner_and_active_request_block_changes(application: Fa
 def test_failed_metadata_commit_keeps_original_connection(registry: GatewayWorkspaceRegistry, monkeypatch: pytest.MonkeyPatch) -> None:
     original = registry.remote_gateway_connection('rgw_settings')
     revision = registry.registry_revision
-    monkeypatch.setattr('app.gateway.registry.persistence.os.replace', Mock(side_effect=OSError('磁盘写入失败')))
+    monkeypatch.setattr('app.core.filesystem._atomic.os.replace', Mock(side_effect=OSError('磁盘写入失败')))
     with pytest.raises(OSError, match='磁盘写入失败'):
         registry.update_remote_gateway_metadata(replace(original, name='未保存名称'), registry.remote_connection_revision('rgw_settings'))
     assert registry.remote_gateway_connection('rgw_settings') == original
@@ -309,7 +309,7 @@ def test_resources(monkeypatch: pytest.MonkeyPatch, credential: FederationCreden
     close = Mock()
     monkeypatch.setattr(runtime.__class__, 'close', lambda _: close())
     monkeypatch.setattr(remote_connection_test, 'start_remote_gateway_tunnel', AsyncMock(return_value=runtime))
-    monkeypatch.setattr(remote_connection_test.subprocess, 'run', Mock(return_value=subprocess.CompletedProcess(['ssh'], 0, '', '')))
+    monkeypatch.setattr(remote_connection_test, 'capture_ssh_command', Mock(return_value=subprocess.CompletedProcess(['ssh'], 0, '', '')))
     monkeypatch.setattr(FederationCredentialStore, 'put', Mock(side_effect=AssertionError('测试不能保存凭据')))
     monkeypatch.setattr(FederationCredentialStore, 'get', lambda *_: credential)
     return runtime, close
@@ -321,6 +321,7 @@ async def test_new_connection_probe_does_not_pair_or_publish(registry: GatewayWo
     result = await remote_connection_test.test_remote_connection(RemoteGatewayTestRequest(connection=AddRemoteGatewayRequest(
         host='host.invalid', username='developer', private_key_path=str(tmp_path / 'key'))), registry, tmp_path / 'logs', ())
     assert [(stage.stage, stage.status) for stage in result.stages] == [('ssh', 'passed'), ('gateway', 'passed'), ('authorization', 'not_tested')]
+    assert '-n' in remote_connection_test.capture_ssh_command.call_args.args[0]
     close.assert_called_once()
     assert runtime not in registry._remote_gateway_runtimes.values()
     assert len(registry.remote_gateway_connections()) == 1

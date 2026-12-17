@@ -24,18 +24,9 @@ export const VIEW_OPTIONS: ViewOption[] = [
     description: t("views.requestsDescription"),
   },
   {
-    id: "changes",
-    label: t("views.changes"),
-    description: t("views.changesDescription"),
-  },
-  {
     id: "agent",
     label: t("views.agent"),
     description: t("views.agentDescription"),
   },
   // TODO: 后续添加更多视图时，在这里扩展菜单项并接入对应面板。
 ];
-
-export const COMPOSER_VIEW_OPTIONS = VIEW_OPTIONS.filter(
-  (option) => option.id !== "changes",
-);

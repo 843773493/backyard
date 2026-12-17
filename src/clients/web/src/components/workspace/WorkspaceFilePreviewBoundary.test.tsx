@@ -177,7 +177,6 @@ describe("文件预览区对畸形 content 不白屏", () => {
       act(() => {
         renderer = create(
           <WorkspaceFilePreviewArea
-            context="files"
             visible
             flexRatio={1}
             apiPort={PORT}

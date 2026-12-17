@@ -46,18 +46,18 @@ def saver() -> MagicMock:
     port = MagicMock(
         spec=[
             "converge_execution", "append_items",
-            "register_model_call", "consume_prepared_context_for_dispatch",
+            "register_model_call", "consume_pending_sealed_dispatch",
             "update_model_call_outcome",
             "read_canonical_items",
         ]
     )
-    port.consume_prepared_context_for_dispatch.return_value = {
+    port.consume_pending_sealed_dispatch.return_value = {
         "assembly_id": "assembly_1", "execution_id": "execution_1",
     }
-    default_prepared = port.consume_prepared_context_for_dispatch.return_value
+    default_prepared = port.consume_pending_sealed_dispatch.return_value
 
     def consume_prepared(session_id, thread_id, *, execution_id, model_call_id, checkpoint_ns):
-        prepared = port.consume_prepared_context_for_dispatch.return_value
+        prepared = port.consume_pending_sealed_dispatch.return_value
         if prepared is not default_prepared:
             return prepared
         admission = require_current_execution_admission(langgraph_thread_id=thread_id)
@@ -67,7 +67,7 @@ def saver() -> MagicMock:
             assembly_id=prepared["assembly_id"], callback_model_call_id=model_call_id,
         )}
 
-    port.consume_prepared_context_for_dispatch.side_effect = consume_prepared
+    port.consume_pending_sealed_dispatch.side_effect = consume_prepared
 
     return port
 
@@ -177,7 +177,7 @@ async def test_empty_output_only_converges_control_state(
 
 
 @pytest.mark.parametrize("name", [
-    "register_model_call", "consume_prepared_context_for_dispatch",
+    "register_model_call", "consume_pending_sealed_dispatch",
     "update_model_call_outcome", "converge_execution",
 ])
 @pytest.mark.parametrize("missing", [True, False])
@@ -210,7 +210,7 @@ async def test_registration_only_binds_prepared_assembly(
         provider="provider_1", retry_of_model_call_id=None, assembly_id="assembly_1",
         dispatch_state="dispatched", checkpoint_ns="agent",
     )
-    saver.consume_prepared_context_for_dispatch.assert_called_once_with(
+    saver.consume_pending_sealed_dispatch.assert_called_once_with(
         "session_1",
         "thread_1",
         execution_id="execution_1",
@@ -231,7 +231,7 @@ async def test_registration_only_binds_prepared_assembly(
 async def test_unsealed_dispatch_cannot_be_rebuilt(
     adapter: StepModelCallAdapter, saver: MagicMock, prepared: object,
 ) -> None:
-    saver.consume_prepared_context_for_dispatch.return_value = prepared
+    saver.consume_pending_sealed_dispatch.return_value = prepared
     with pytest.raises(RuntimeError, match="prepared context|assembly_id/execution_id"):
         await adapter.register("model_1", 1, "provider_1")
     saver.register_model_call.assert_not_called()
@@ -243,7 +243,7 @@ async def test_unsealed_dispatch_cannot_be_rebuilt(
 async def test_prepared_handle_requires_object(
     adapter: StepModelCallAdapter, saver: MagicMock,
 ) -> None:
-    saver.consume_prepared_context_for_dispatch.return_value = []
+    saver.consume_pending_sealed_dispatch.return_value = []
     with pytest.raises(TypeError, match="handle 必须是 object"):
         await adapter.register("model_1", 1, "provider_1")
     saver.register_model_call.assert_not_called()
@@ -270,7 +270,7 @@ async def test_failed_provider_attempt_reuses_sealed_binding_for_fallback(
 ) -> None:
     await adapter.register("model_1", 1, "provider_primary")
     await adapter.update_outcome("model_1", "failed")
-    saver.consume_prepared_context_for_dispatch.return_value = None
+    saver.consume_pending_sealed_dispatch.return_value = None
 
     await adapter.register("model_2", 2, "provider_fallback")
 
@@ -295,7 +295,7 @@ async def test_non_failed_outcome_cannot_reuse_previous_dispatch_binding(
 ) -> None:
     await adapter.register("model_1", 1, "provider_primary")
     await adapter.update_outcome("model_1", outcome)
-    saver.consume_prepared_context_for_dispatch.return_value = None
+    saver.consume_pending_sealed_dispatch.return_value = None
 
     with pytest.raises(RuntimeError, match="prepared context"):
         await adapter.register("model_2", 2, "provider_fallback")
@@ -309,7 +309,7 @@ async def test_failed_outcome_for_stale_call_cannot_open_retry_binding(
 ) -> None:
     await adapter.register("model_1", 1, "provider_primary")
     await adapter.update_outcome("another_model_call", "failed")
-    saver.consume_prepared_context_for_dispatch.return_value = None
+    saver.consume_pending_sealed_dispatch.return_value = None
 
     with pytest.raises(RuntimeError, match="prepared context"):
         await adapter.register("model_2", 2, "provider_fallback")
@@ -328,7 +328,7 @@ async def test_failed_outcome_commit_must_succeed_before_retry_binding_opens(
         await adapter.update_outcome("model_1", "failed")
 
     saver.update_model_call_outcome.side_effect = None
-    saver.consume_prepared_context_for_dispatch.return_value = None
+    saver.consume_pending_sealed_dispatch.return_value = None
     with pytest.raises(RuntimeError, match="prepared context"):
         await adapter.register("model_2", 2, "provider_fallback")
 
@@ -504,7 +504,7 @@ async def test_retry_final_item_keeps_current_model_call_and_shared_execution(
 ) -> None:
     await adapter.register("model_previous", 1, "provider_primary")
     await adapter.update_outcome("model_previous", "failed")
-    saver.consume_prepared_context_for_dispatch.return_value = None
+    saver.consume_pending_sealed_dispatch.return_value = None
     await adapter.register("model_current", 2, "provider_fallback")
 
     adapter.converge_final_message(

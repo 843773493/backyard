@@ -13,14 +13,17 @@ from boxteam_plugin_sdk.request_context import (
 from pydantic import ValidationError
 
 from app.container import AppContainer
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import thread_resource_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     workspace_session_inventory_uri,
 )
 from tests.integration.backend.sessions.fork_execution_source import (
@@ -54,7 +57,7 @@ async def test_invalid_source_intent_preserves_diagnostics_and_retries_original_
     production_fork_container: AppContainer,
     remote_fork_target: tuple[AppContainer, SourceForkOwnerTransport],
     fork_execution_source: SessionDTO,
-    fork_diagnostic_sink: tuple[Path, list[BaseException]] | None,
+    fork_diagnostic_sink: tuple[Path, list[str]] | None,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     native_path: str,
@@ -107,10 +110,11 @@ async def test_invalid_source_intent_preserves_diagnostics_and_retries_original_
                 "error=ValidationError",
             ))
             if fork_diagnostic_sink is None:
-                assert any(record.exc_info and record.exc_info[1] is caught.value.__cause__ for record in caplog.records)
+                assert any("stage=source_intent_validation" in record.getMessage() for record in caplog.records)
             else:
                 blocked, errors = fork_diagnostic_sink
-                assert errors == [caught.value.__cause__]
+                message, = errors
+                assert "stage=source_intent_validation" in message and "ValidationError" in message
                 assert "diagnostic_sink_error=NotADirectoryError" in str(caught.value)
                 notes = "\n".join(caught.value.__cause__.__notes__)
                 assert str(blocked) in notes and "NotADirectoryError" in notes

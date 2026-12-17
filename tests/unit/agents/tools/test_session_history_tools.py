@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -32,14 +31,17 @@ from app.agents.tools.session_history import (
     create_search_context_tool,
 )
 from app.core import failures
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.domain.communication_observation import RemoteObservationError
 from app.schemas.internal_v2.session_context import (
     SessionContextReadResultDTO,
     SessionContextSearchResultDTO,
 )
 from app.schemas.search_federation import GatewayContextSearchResultDTO
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
@@ -238,9 +240,9 @@ async def test_context_identity_rejection_keeps_path_out_of_model_result_and_all
     assert communication_probe.calls == history_context.session_context_query_service.calls == []
     assert history_context.workspace_session_context_client.calls == []
     assert invalid == {**valid, "resource_identity": identity}
-    errors = [record.exc_info[1] for record in caplog.records if record.exc_info]
-    assert len(errors) == 1 and isinstance(errors[0], ValueError)
-    assert errors[0].__notes__ == [f"被拒绝的 ResourceIdentity resource_identity: {identity!r}"]
+    diagnostic, = [record.getMessage() for record in caplog.records if record.name == failures.logger.name]
+    assert "ValueError: ResourceIdentity resource_identity 不得携带路径/URI/credential 形态" in diagnostic
+    assert f"被拒绝的 ResourceIdentity resource_identity: {identity!r}" in diagnostic
 
     call["id"] = "corrected-resource-identity"
     call["args"] = {"tool_name": target.name, "arguments": valid} if enveloped else valid
@@ -256,13 +258,11 @@ async def test_identity_diagnostic_write_failure_preserves_rejection_and_next_ca
 ):
     blocker = tmp_path / "diagnostic-private"
     blocker.write_text("普通文件不是日志目录。", encoding="utf-8")
-    captured: list[BaseException] = []
+    captured: list[str] = []
 
-    def blocked_sink(
-        *_args: object, exc_info: BaseException, extra: Mapping[str, object] | None = None,
-    ) -> None:
+    def blocked_sink(template: str, *args: str, extra: object = None) -> None:
         assert extra is None
-        captured.append(exc_info)
+        captured.append(template % args)
         (blocker / "service.log").write_text("原诊断", encoding="utf-8")
 
     monkeypatch.setattr(failures.logger, "error", blocked_sink)
@@ -276,10 +276,9 @@ async def test_identity_diagnostic_write_failure_preserves_rejection_and_next_ca
         "ResourceIdentity resource_identity 不得携带路径/URI/credential 形态, diagnostic_sink_error=NotADirectoryError"
     )
     assert "private" not in result.model_dump_json()
-    assert len(captured) == 1 and isinstance(captured[0], ValueError)
-    assert captured[0].args == ("ResourceIdentity resource_identity 不得携带路径/URI/credential 形态",)
-    assert captured[0].__notes__[0] == "被拒绝的 ResourceIdentity resource_identity: '/private/context/resource-id'"
-    assert str(blocker) in captured[0].__notes__[1] and "NotADirectoryError" in captured[0].__notes__[1]
+    diagnostic, = captured
+    assert "ValueError: ResourceIdentity resource_identity 不得携带路径/URI/credential 形态" in diagnostic
+    assert "被拒绝的 ResourceIdentity resource_identity: '/private/context/resource-id'" in diagnostic
     assert communication_probe.calls == []
     corrected = await tool.ainvoke({"type": "tool_call", "id": "after-diagnostic-failed", "name": tool.name, "args": valid})
     assert isinstance(corrected, ToolMessage) and corrected.status == "success"

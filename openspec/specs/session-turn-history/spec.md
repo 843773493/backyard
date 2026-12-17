@@ -6,9 +6,10 @@
 
 从精确 SessionThread 的 canonical rollout 和 SQLite view 提供有界历史、逻辑活动统计、稳定定位与恢复投影，保持真实来源身份、顺序和冻结请求事实。
 ## Requirements
+
 ### Requirement: Rollout 是聊天历史的唯一权威来源
 
-系统 SHALL 直接从会话 rollout 的 `index.sqlite` 和 `rollout.jsonl` 读取聊天历史。正常读取只接受 canonical 格式3语义 Item 与原 storage owner 登记的当前 SQLite 结构；本轮集成目标为 schema34，不将早期未发布的 schema31／32／33 当作兼容来源。元数据和 JSONL envelope 必须一致，旧版、未知版本或未完整发布的来源明确拒绝并保留原件，不运行已退出支持的 v1→v2 importer。上下文边界由 SQLite context view 表达，不创建物理 segment。Trace、日志和旧 turn projection MUST NOT 作为 `/bootstrap` 或 `/history` 的数据源，也不得在 rollout 缺失时静默回退。
+系统 SHALL 直接从会话 rollout 的 `index.sqlite` 和 `rollout.jsonl` 读取聊天历史。正常读取只接受 canonical 格式4语义 Item 与原 storage owner 登记的当前 SQLite 结构。元数据和 JSONL envelope 必须一致，旧版、未知版本或未完整发布的来源明确拒绝并保留原件，受支持的旧 SQLite 版本由启动升级和显式维护入口在发布前转换。上下文边界由 SQLite context view 表达，不创建物理 segment。Trace、日志和旧 turn projection MUST NOT 作为 `/bootstrap` 或 `/history` 的数据源，也不得在 rollout 缺失时静默回退。
 
 #### Scenario: 旧 Trace 不能伪造历史
 
@@ -36,7 +37,7 @@
 
 ### Requirement: Turn 是默认分页边界
 
-系统 SHALL 将用户消息、合并 steering、工具活动和模型最终状态组织为完整 Turn；内部消息和工具记录不得把 Turn 拆成独立的主时间线分页项。
+系统 SHALL 将真实任务根、显式 steer 的独立非 root 输入、工具活动和模型最终状态组织为完整 Turn；内部消息和工具记录不得把 Turn 拆成独立的主时间线分页项。
 
 默认分页完整性 SHALL 指真实 Turn envelope 与成员归属不被拆散，不代表一页必须交付该 Turn 的所有正文。过程内部的 activity_outline 和选中 Item 正文可以有界续读，响应明确所覆盖成员与未加载范围；不产生伪 Turn、不以详情片段替换整个 Turn，不影响主时间线分页坐标。
 
@@ -48,6 +49,11 @@
 #### Scenario: 大型 Turn 的内部详情分页
 - **WHEN** 一个 Turn 的工具活动或中间文本超过详情单页预算
 - **THEN** 主时间线仍展示同一个 Turn，内部轮廓与正文分片补读且保留既有成员，未加载内容不被当作已删除或完整交付
+
+#### Scenario: 多条补充输入属于原 Turn
+
+- **WHEN** 原 Turn 先后接受多条 steer，部分已应用、部分未应用
+- **THEN** 历史沿原成员身份保留各输入及其应用结果，不合并正文、不新增 Job／Turn、不覆盖 root；正文继续沿原有界窗口按需加载
 
 ### Requirement: include 策略控制内容投影
 
@@ -103,17 +109,24 @@
 
 ### Requirement: 历史 cursor 必须校验精确快照版本
 
-历史 cursor SHALL 复用 checkpoint-history-loading 的唯一 v3 复合游标合同（逻辑 Item 续点，不保留 Part 坐标或旧版本解码），绑定精确 SessionThread、view、history_view_revision、projection epoch、查询选择器与逻辑位置。成员变化、普通追加或终态更新推进该历史版本时旧 cursor MUST 明确 stale；不得把 token 内部推进阶段当成按滚动次数增加页面批次。rewind、branch 切换和删除同样不得静默切到新历史。
+聊天历史 cursor SHALL 复用 checkpoint-history-loading 的唯一 v3 复合游标合同（逻辑 Item 续点，不保留 Part 坐标或旧版本解码），绑定精确 SessionThread、view、history_view_revision、projection epoch、查询选择器与逻辑位置。成员变化、普通追加或终态更新推进该历史版本时旧 cursor MUST 明确 stale；不得把 token 内部推进阶段当成按滚动次数增加页面批次。rewind、branch 切换和删除同样不得静默切到新历史。
 
-#### Scenario: rewind 后使用旧游标
+按时间遍历原文的任务游标 SHALL 由同一历史 owner 发布并绑定该任务的冻结来源边界。与聊天分页的 cursor 不互用。其有效性以冻结范围为准。上界外的追加或只改变压缩投影而不改变冻结原文及可见资格的变更 SHALL 保持任务游标有效。编辑、回退、删除、原文丢失或授权失效若影响冻结范围，MUST 返回明确冲突或缺口。工作区搜索与聊天历史的现有快照合同继续适用各自入口。
+
+#### Scenario: rewind 后使用旧聊天游标
 
 - **WHEN** 客户端在 rewind 后提交旧游标
 - **THEN** API 返回可识别的 stale-cursor 错误，不静默返回另一条 branch
 
-#### Scenario: 同 epoch 的历史版本改变
+#### Scenario: 同 epoch 的聊天历史版本改变
 
 - **WHEN** 同一 view 或 successor 在 projection epoch 不变时因追加或终态更新推进 history_view_revision
 - **THEN** 旧 cursor 明确失效，客户端沿原刷新和定位入口重新读取，不混合两个历史快照
+
+#### Scenario: 历史任务期间追加或压缩
+
+- **WHEN** 有新消息落在任务的时间窗内但提交于冻结上界之后，或压缩只更改当前上下文投影
+- **THEN** 该任务继续读取原冻结范围，排除新消息，并从仍合法可读的原文续页
 
 ### Requirement: 历史读取有服务端硬上限
 
@@ -175,12 +188,12 @@
 #### Scenario: history_replay 与 replay_as_new_turn 分离
 
 - **WHEN** 历史服务从某个 Turn/view/anchor 执行 `history_replay`，或调用方明确选择 `replay_as_new_turn`
-- **THEN** `history_replay` 只在同一存储 owner 的不可变 history view 中登记并复用 source `turn_id`、`root_input_item_id` 和历史 ordinal，不创建 execution；它返回 `history_view_id` 并按 checkpoint-context-branching 的只读 selector 合同读取，不替换 execution active branch/head，也不改变已有 pending transition；`replay_as_new_turn` 则在 active view 登记新的 target-local Turn、`user_input` root、acceptance、initial execution 和新的 `logical_turn_ordinal`
+- **THEN** `history_replay` 只在同一存储 owner 的不可变 history view 中登记并复用 source `turn_id`、`root_input_item_id` 和历史 ordinal，不创建 execution；它返回 `history_view_id` 并按 checkpoint-context-branching 的只读 selector 合同读取，不替换 execution active branch/head，也不改变已有 pending transition；`replay_as_new_turn` 则在 active view 登记新的 target-local Turn、已接受的任务根、acceptance、initial execution 和新的 `logical_turn_ordinal`
 - **AND** `replay_as_new_turn` 可以复制或引用 source history 作为上下文前缀，但 source Turn/root 只能作为前缀或 lineage，不能成为新 Turn 的 root；对普通 cancelled 或 fork 导入的任意历史 Turn，原 Turn 的 `dispatch_replay` 仍返回 `turn_not_resumable`，不能由该错误响应隐式创建新 Turn
 
 `tool_summary`、`thinking`、final pointer 和受界限的最终 `visible_text` SHALL 从 SQLite item/index projection 读取。中间完整 `assistant_output` item、tool_call 参数和 tool_result 只在显式 include 时按 item offset 读取目标 `rollout.jsonl` 记录；普通分页不得扫描整个 rollout 文件、恢复完整 canonical item 集合或 materialize 完整 LangChain checkpoint，也不得把 request-only system context、缓存保持型 source delta 或 pending runtime notice 当作历史 Turn message；这些上下文只能通过 assembly/provenance reference 在授权详情视图中展开。`visible_text`、`reasoning` 和 `summary` 均不得包含 encrypted reasoning 或未授权工具 payload。
 
-Turn标题的`item_count` MUST只统计同一history revision、显式属于该Turn且被projection标记为`expandable_activity`的逻辑成员：每个可见 reasoning/summary Item 计1，每个独立 tool_call Item 计1，每个匹配 tool_result Item 计1，非 final 普通文本／媒体等显式可展开过程 Item 各计1，可见且以`turn_scope=turn_member`归属该Turn的`compaction_summary`计1，其它扩展类型只有显式声明相同activity语义才计数。聚合`tool_summary`行、DOM容器和checkpoint/provider carrier不另计；真实user root、final response、transport chunk、encrypted-only无正文标记、request-only contribution、CSM source/隐藏runtime notice及仅有存储metadata的记录均不计。相同持久 item_id无论被多少carrier引用只计一次，正文相同但identity不同的可展开成员分别计数。每个成员的`elapsed_ms` MUST由后端按logical order计算：首个成员相对Turn acceptance/root时间，后续成员相对前一个计数成员；`duration_ms`从acceptance到Turn terminal时间。时间缺失、倒退或membership revision不一致必须返回显式projection错误，不得由Web钳零、补默认值或使用物理相邻item代替。
+Turn标题的`item_count` MUST只统计同一history revision、显式属于该Turn且被projection标记为`expandable_activity`的逻辑成员：每个可见 reasoning/summary Item 计1，每个独立 tool_call Item 计1，每个匹配 tool_result Item 计1，非 final 普通文本／媒体等显式可展开过程 Item 各计1，可见且以`turn_scope=turn_member`归属该Turn的`compaction_summary`计1，其它扩展类型只有显式声明相同activity语义才计数。聚合`tool_summary`行、DOM容器和checkpoint/provider carrier不另计；任务根、final response、transport chunk、encrypted-only无正文标记、request-only contribution、CSM source/隐藏runtime notice及仅有存储metadata的记录均不计。相同持久 item_id无论被多少carrier引用只计一次，正文相同但identity不同的可展开成员分别计数。每个成员的`elapsed_ms` MUST由后端按logical order计算：首个成员相对 Turn 首次实际开始时间，后续成员相对前一个计数成员；`duration_ms` 从首次实际开始到权威 Turn 终态；排队耗时分开计算。开始前取消的 Turn 不应有运行耗时。时间缺失、倒退或membership revision不一致必须返回显式projection错误，不得由Web钳零、补默认值或使用物理相邻item代替。
 
 #### Scenario: 默认摘要只读取轻量投影
 
@@ -246,12 +259,17 @@ Turn 的真实 root identity 与正文可见性 SHALL 分离。有效前缀只�
 
 ### Requirement: Turn 和历史投影必须精确归属于 SessionThread
 
-Turn acceptance identity、`turn_ordinal`、root item、history view 和 `final_item_id` SHALL 在 `(session_id, thread_id)` 范围内唯一；不得再把它们解释为仅 session-local。默认 Session history 只解析 main thread，显式 thread history 只读取该 thread 的 catalog/index/rollout。child thread 的 assistant/tool/result 不得混入 main-thread Turn，跨 thread 汇报必须作为带 source-thread provenance 的独立 canonical/runtime item，由目标 thread 的 owner 提交，不得把原 item 复制为普通用户输入。
+Turn acceptance identity、`turn_ordinal`、root item、history view 和 `final_item_id` SHALL 在 `(session_id, thread_id)` 范围内唯一。默认 Session history 只解析 main thread。显式 Thread history SHALL 以目标 Thread 的目录、有效 view 与所选成员为范围。同 Session 引用型 Fork 的历史分页、搜索、around 和详情通过同一 Rollout owner 解析目标已登记的冻结引用。已选的继承成员保留原历史身份，结果定位和续页仍绑定请求的目标 Thread 与其视图。该绑定不授予访问来源 Thread 或后缀的权限。child thread 的 assistant/tool/result 不得混入 main-thread Turn，跨 thread 汇报必须作为带 source-thread provenance 的独立 canonical/runtime item，由目标 thread 的 owner 提交，不得把原 item 复制为普通用户输入。
 
 #### Scenario: delegated child history 不污染主聊天
 
 - **WHEN** delegated child thread 产生 tool result 或最终报告
 - **THEN** 主 thread 的默认历史不包含 child 的原始 Turn/item；若系统需要向主 thread 发送汇报，则该汇报保留 child `session_id/thread_id` 和 source item/execution identity，且不是新的真实 user Turn root
+
+#### Scenario: 搜索和详情定位停留在引用分支
+
+- **WHEN** 用户在引用型子 Thread 搜索继承的工具结果并打开命中，随后尝试使用该目标历史请求访问未继承的来源 Item
+- **THEN** 原 around 和详情入口在该子 Thread 的视图定位已继承结果，保留原结果身份。未继承的 Item 明确不可达，即使该 Item 的裸 ID 或来源侧原始位置已知
 
 ### Requirement: Web 正式入口支持按稳定来源坐标重复定位
 
@@ -505,7 +523,7 @@ Session Trace 的历史与 SSE 入口 SHALL 默认保留 Session 诊断聚合范
 
 ### Requirement: Turn acceptance identity 在历史层保持 thread-local 唯一
 
-历史服务和 Turn resolver SHALL 将 `accepted_ingress_id` 与 `acceptance_idempotency_key` 视为两个不同的 thread-local identity，并分别约束 `(session_id, thread_id, accepted_ingress_id)` 与 `(session_id, thread_id, acceptance_idempotency_key)` 唯一；每个 identity 只能一对一指向一个 accepted Turn。相同 ingress、相同 acceptance key、相同 payload hash 和相同 origin branch 的重复 acceptance 只能返回既有 `turn_id`、root 和 initial execution，不创建第二个历史 Turn；同 ingress 被不同 key 重用、同 key 搭配不同 ingress/payload/branch，或跨 thread 直接复用裸 identity 时，必须返回明确 acceptance idempotency conflict，且不修改原 Turn 或历史顺序。跨 owner fork 保留历史 acceptance local ID和原事实，以目标当前归属和冻结历史binding核验；新目标准入不得复用历史key，具体合同消费 checkpoint-context-branching。
+历史服务和 Turn resolver SHALL 使用原 owner 的任务 acceptance 校验 Turn。`acceptance_idempotency_key` 在目标 SessionThread 唯一；真实用户 ingress 存在时维持其原一对一关系。相同 key 不一致时保留原历史；同一来源重试不产生第二个 Turn。
 
 #### Scenario: 重复 acceptance 不产生第二个历史 Turn
 
@@ -516,6 +534,10 @@ Session Trace 的历史与 SSE 入口 SHALL 默认保留 Session 诊断聚合范
 
 - **WHEN** 同一 `accepted_ingress_id` 被不同 acceptance key 使用，或同一 key 的 payload hash/origin branch 不同
 - **THEN** 服务返回可诊断的 acceptance idempotency conflict，不创建、重编号或覆盖任何 Turn/item
+
+#### Scenario: 同一非用户任务重试后查询历史
+- **WHEN** 自动触发方重试已接受的同一派发，随后从目标 Thread 历史加载
+- **THEN** 返回唯一 Turn 与原根身份，历史保留真实来源与独立可见资格
 
 ### Requirement: Internal execution history 使用独立 envelope 和 typed display coordinate
 
@@ -566,6 +588,8 @@ Turn summary/detail MUST 投影必填非负 `root_logical_item_ordinal`，从选
 
 - **WHEN** Web 渲染 `generated_session_result` display Item
 - **THEN** 可见内容仅为安全固定文案和“会话生成”标签；DOM 不包含来源 ID、run/control ID、模型 prompt 或 source branch 正文
+
+该 envelope SHALL 只投影独立非对话业务的可公开运行记录。具有任务 acceptance 的 Goal、自动化工作和协作回复仅出现于对应 Turn 历史。
 
 ### Requirement: 历史字段在类型定义处明确业务时间语义
 
@@ -783,3 +807,116 @@ Turn 历史 summary 与 detail SHALL 以原 rollout convergence 的终态提交�
 #### Scenario: 失败执行被显式恢复
 - **WHEN** 失败后按原规则创建新 execution，并分别读取旧历史快照和新活动／成功快照
 - **THEN** 旧快照保留旧 failure，新快照使用实际所选 execution 的结果，不从最近错误事件继承旧 failure
+
+### Requirement: 对话任务的过程、来源与结果使用同一 Turn 投影
+
+历史与活动快照 SHALL 校验目标资源、SessionThread、`turn_id`、`execution_id` 和 canonical Item 关系。项目 SHALL 使用已有 Turn summary/detail 合同交付安全触发类型、可公开的来源摘要和根身份、运行阶段、权威计时及结果。非用户任务根不进入 `user_messages`，root 仅用于 backing 时维持原用途。具有来源引用不增加 Item 计数，不暴露私有 prompt、控制 ID 或未授权执行的内容。
+
+排队以接受／领取相关事实表达，运行耗时表示 Turn 从首次实际开始到最终结束的墙钟时长，恢复沿用最初起点，可以包含轮内等待时间，不累加并发子项或重新计列排队。不使用提交、页面挂载、首次 token、回执或最近工具开始替代任务起始时间。恢复更新当前 execution 与运行阶段，已有可信统计仍绑定同一 Turn；未知或损坏沿原计时与投影错误合同传递。实际开始后的快照可以给出无 Item 的活动 Turn 状态。只有 Turn 的权威最终 Item 按最终回复展示，已收敛的部分结果及旧 attempt 保留其原义。
+
+#### Scenario: Goal 在首个 Item 前重连
+- **WHEN** Goal 的独立 Turn 已实际开始，用户刷新时模型尚无正文
+- **THEN** 初始快照能从同一 Turn 返回真实活动身份、状态和可信的开始边界；流接续后补到同一过程，历史不会新增第二行
+
+#### Scenario: 恢复后旧执行的事件迟到
+- **WHEN** 同一 Turn 已恢复到新 execution，旧 execution 的已提交输出或终态事件随后到达
+- **THEN** 它只更新旧执行的事实及确有归属的历史成员，不能替换当前执行、结束 Turn 或制造第二个 final
+
+### Requirement: 历史 owner 支持按消息时间有界遍历原始对话
+
+工作区历史查询 SHALL 复用现有路由和读取检查。历史 owner SHALL 按请求的 Session 和 Thread 定位来源，并按 canonical Item 的原始业务时间查询已提交对话。相对日期 SHALL 按任务冻结的用户时区和本次触发时间解析为 UTC 半开区间 `[start, end)`。Thread 创建时间、最后更新时间和 Turn 根消息时间 MUST NOT 替代 Item 业务时间。查询 SHALL 按来源历史边界处理编辑、回退和分支可见性，并纳入压缩后仍可由原 owner 合法回读的原文。默认范围包含可读的用户输入和助手正文，工具结果须显式选入；系统指令、内部事件、reasoning 和未授权正文不属于覆盖承诺。
+
+历史 owner SHALL 复用现有 catalog 分页确定工作区成员并设置枚举预算，沿目前已有发布合同枚举 main 与已发布 child。新 Thread 不进入已经冻结的成员范围。无法核实目录成员时 SHALL 报告受影响范围，不能以当前目录替换原范围并声称完整。
+
+按需历史工具、完整历史任务和记忆提取 SHALL 复用历史 owner 的公开读取操作。按需历史工具 SHALL 在现有工具发现与策略下供普通 Agent 使用。历史读取 MUST NOT 依赖记忆服务或记忆 Skill。
+
+历史 owner SHALL 使用已有时间事实的索引定位候选，按业务时间和稳定 Item 序号确定页序，按现有 locator 物化命中项。在同一来源读快照内复用已提交 Item 上界和冻结可见范围，返回绑定来源、范围、时间窗及取材策略的不透明续点。续点不能代替对实际请求的授权。历史读取不记录记忆是否已提取或任务是否已接受该页。读取 SHALL 有明确候选、正文及时间预算，不能为得到一页逐项扫描整条历史。结果 SHALL 区分来源查询结束、预算续页、历史边界失效、读取失败和单项超限。游标只能越过已确认不符合条件的候选或已完整交付的命中项；空页可以带前进游标，超限项无法交付时必须返回缺口或错误，不能反复返回相同位置，也不能静默跳过。原文无法读取或冻结边界失效时 SHALL 显式报告，不能以摘要或当前视图冒充该范围原文。
+
+#### Scenario: 同一 Turn 跨周且已经压缩
+
+- **WHEN** 用户周日开始对话，周一在同一 Turn 中补充内容，之后该范围被压缩
+- **THEN** 查询本周范围仍能按原始时间找到周一的对话 Item，已压缩部分从合法可读的原文取材
+
+#### Scenario: 同时间戳和冻结后追加
+
+- **WHEN** 页边界上多个 Item 时间相同，且任务冻结之后又有新 Item 提交
+- **THEN** 续页按时间与稳定序号严格前进，不漏同时间戳的旧 Item，且不接纳上界后的追加
+
+#### Scenario: 冻结时尚未进入可见历史的 Item
+
+- **WHEN** 冻结上界之前已有待接受的 Item，冻结之后才被纳入当前对话
+- **THEN** 该 Item 不进入已经冻结的任务范围，即使其物理序号小于上界
+
+#### Scenario: 原文不可读或来源被改写
+
+- **WHEN** 用户请求完整历史但原文已不可用，或者编辑导致已读范围的视图边界失效
+- **THEN** 返回受影响的来源和范围，任务不得把该范围标记为完整
+
+#### Scenario: 候选预算耗尽而尚未交付正文
+
+- **WHEN** 本页候选全被证明不符合取材条件，或下一个符合条件的 Item 超过可交付上限
+- **THEN** 前者可返回空页和向前推进的游标，后者明确指出未覆盖 Item，不以空页代表来源结束，也不跳过剩余正文
+
+### Requirement: Fork 历史只投影截点已选的 Turn 事实
+
+历史 owner SHALL 用同一冻结选集投影导入的 Turn、工具声明、真实结果与活动证据。截点内的 Turn 保留原根、身份和已选成员，原历史元数据保留用于审计。仅当终态事实属于该冻结边界且最终正文入选时才投影正常最终回复。真实运行状态、耗时结算、最终指针及未选结果不得从来源 Turn 后续状态推断或补读。仍未结算的导入 Turn 在目标中按只读截断历史呈现，没有目标运行 Job 或恢复入口。请求专用回执不进入 Turn 历史正文、工具结果目录、活动计数或成功状态。
+
+截断历史的公开 Turn 状态 SHALL 为 `truncated`，完成时间及整轮耗时为空。Workbench 在所属 Turn 的过程标题显示该状态。已选实际工具结果及已提交的 `completed_empty` 任务根保留各自的原有语义。
+
+#### Scenario: 来源工具后来完成但分支保留截点
+
+- **WHEN** 源 Turn 尚在等待 B 时用户从 B 参数 Fork，源 Turn 后来完成并返回结果与最终回复，用户刷新或重新打开目标
+- **THEN** 目标 history、around 和工具详情仍只展示截至 B 参数的真实成员，可显示截点尚无结果。来源后来交付的结果、最终回复和运行状态不进入目标。目标发送新问题时只创建自己的新执行
+
+### Requirement: Thread 列表使用紧凑单行与实时操作入口
+
+Thread 编辑器右侧资源区的每个 Thread SHALL 只占一行文本高度。标题优先显示并在必要时截断，剩余宽度优先保留报告入口，再显示状态文字。完整标题、运行时是否已释放、准入原因和溢出的状态文字 SHALL 可通过行的悬停或键盘焦点查看。成员操作由独立团队标签提供。Fork 和复制 ID SHALL 通过同一右键及键盘菜单提供。
+
+行尾 SHALL 仅在该 Thread 有可定位的报告时提供「查看报告」，未读时可辨，激活后定位来源 Thread 的原报告。宽度不足时 SHALL 仍可通过打开该 Thread 后的原报告入口到达同一内容。打断操作 SHALL 在对应 Thread 的 Composer 依实际执行状态提供，沿现有精确执行合同提交。右键菜单 SHALL 无「查看报告」或「打断当前执行」的重复项。
+
+#### Scenario: 已打开菜单期间报告和执行状态变化
+
+- **WHEN** 用户在窄布局中打开某子 Thread 的菜单，随后该 Thread 完成执行并产生报告
+- **THEN** 列表仍为单行，菜单保持原目标与焦点，报告可用性随权威状态更新，Composer 退出可打断态；用户能从该 Thread 的报告入口定位原报告
+
+### Requirement: Thread 与会话共用删除确认入口
+
+有删除权限时，普通及归档列表中的子 Thread SHALL 从同一行菜单提供「删除 Thread」。归档对话保持只读，删除属于目录管理。主 Thread 的删除入口 SHALL 使用既有「删除会话」。两处 SHALL 复用删除操作反馈；显示确认时须展示目标名称、实际删除范围并允许取消。共享前缀的子 Thread 删除遵守「删除共享前缀来源须确认精确引用树」。会话确认 MUST 明确覆盖整个会话及适用的导航后代。
+
+前端 SHALL 按原操作回执显示阻断、提交与实际收尾阶段。待确认期间保留原标签和草稿，预检失败时展示具体阻断。获得已提交回执或相应权威目录事件后，按已提交范围进入删除状态。普通列表、归档列表和已打开的目标标签 SHALL 通过已有实时与精确补读收敛，即使右侧列表未打开。未结操作的身份和按需对账 SHALL 在同一 Workbench 实例中独立于发起操作的编辑器与列表。补读 SHALL 核对本次提交版本，晚到的旧页、普通列表缺项或低版本的未找到响应不得确认或撤销删除。标签 MUST 清楚显示目标已删除或已进入删除，旧链接不得切换到主 Thread 冒充原目标。其它 Thread 的选择、草稿和运行态 SHALL 保持原范围。
+
+只有原导航 owner 的权威父删除覆盖目标所属 Session 时，Workspace 才能向原操作的调用人报告父接续，并交付父删除的实际结算进度。单凭目标缺失 SHALL 保留结果未知。Workbench 确认接续后 SHALL 沿既有目录事件和精确补读跟踪父操作，直到权威完成或报告收尾失败。子回执和父回执的版本分别在原操作范围内比较，迟到的子回执 MUST NOT 撤销已确认的接续。
+
+#### Scenario: 同名子 Thread 从两个客户端打开
+
+- **WHEN** 用户从归档列表删除没有引用后代的子 Thread，另一个客户端打开了该 Thread 和同会话的同名子 Thread
+- **THEN** Workbench 直接提交，不显示确认界面。回执对应精确目标，另一个客户端收到该目标的变化，同名 Thread 和主 Thread 仍可正常使用
+
+#### Scenario: 从主 Thread 发起删除
+
+- **WHEN** 用户从主 Thread 打开删除确认
+- **THEN** 界面显示既有会话删除的范围；取消无删除副作用，确认沿已有 Session 删除入口处理
+
+#### Scenario: 删除回执与旧列表响应乱序到达
+
+- **WHEN** 已打开的子 Thread 标签收到已提交的删除回执，随后收到较早版本的普通列表或精确读取结果
+- **THEN** 标签保持原目标的删除状态，旧响应不会让它恢复可写、重新出现或打开主 Thread；重连按原操作和已提交版本补读
+
+#### Scenario: 响应丢失后关闭发起删除的编辑器
+
+- **WHEN** 删除请求已发出，浏览器尚未收到回执，用户关闭发起操作的编辑器并在同一 Workbench 实例中继续操作
+- **THEN** 原操作身份和目标仍可用于只读对账，后续打开列表时可看到原拒绝或实际收尾结果；查不到回执时保持结果未知，客户端不自动重提删除
+
+#### Scenario: 子删除回执由父 Session 接续
+
+- **WHEN** Workbench 正在跟踪未结的子删除，Workspace 确认由父 Session 的删除接续；断线期间父删除进度变化，重连后又收到迟到的子回执
+- **THEN** Workbench 继续对账父操作，看见实际收尾进度、失败原因或完成结果。迟到的子回执即使版本数值更高也不能撤销接续，客户端无需重新提交任一删除
+
+### Requirement: 删除期间的队列版本保持查询范围一致
+
+精确 Thread 的队列快照、摘要、事件和派发回执 SHALL 使用该 Thread 的权威队列水位。Session 聚合队列的版本 SHALL 反映目录成员及成员队列变化，删除成员后版本仍需推进。客户端 SHALL 只比较使用同一版本合同、同一查询范围的更新，兄弟 Thread 的队列继续收敛。
+
+#### Scenario: 删除成员后收到旧队列快照
+
+- **WHEN** 同一 Session 有两个子 Thread，队列水位较高的 Thread 被删除，兄弟 Thread 继续入队或执行，删除前的 Session 聚合快照及目标 Thread 的队列更新延迟到达
+- **THEN** 客户端接受更新的聚合及兄弟 Thread 状态，已删除成员不会被旧快照恢复。目标 Thread 的旧队列水位不会覆盖或挡住兄弟 Thread 的更新

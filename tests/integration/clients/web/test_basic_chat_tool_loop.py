@@ -41,6 +41,7 @@ from tests.support.processes.workspace import (
 FINAL_RESPONSE = (
     "浏览器 SSE 工具调用已完成。\n\n"
     "[查看说明](<README.md#L2>) · [交付报告](<交付 报告.bin>)"
+    "\n\n```sh\necho BoxTeam\n```"
 )
 
 
@@ -95,22 +96,36 @@ def chat_backend(
         # 整个服务组保留绑定，避免等待闸门或启动其它服务时被客户端临时源端口抢占。
         for offset in (0, 10, 20):
             port_block.port(offset)
-        backend = start_backend_process(
-            workspace_root=str(workspace_root),
-            port=port_block.port(0),
-            log_name="basic-chat-tool-loop-browser-backend",
-            asgi_app="tests.support.e2e_control.backend_app:app",
-            boxteam_home=chat_backend_boxteam_home,
-            env_overrides={
-                "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
-                "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
-                **replay.environment,
-            },
-        )
+        def launch_backend():
+            return start_backend_process(
+                workspace_root=str(workspace_root),
+                port=port_block.port(0),
+                log_name="basic-chat-tool-loop-browser-backend",
+                asgi_app=getattr(request, "param", "tests.support.e2e_control.backend_app:app"),
+                boxteam_home=chat_backend_boxteam_home,
+                env_overrides={
+                    "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
+                    "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
+                    **replay.environment,
+                },
+            )
+        backend = launch_backend()
+
+        def restart_owned_backend(operation: str) -> dict[str, object]:
+            nonlocal backend
+            if operation != "restart":
+                raise ValueError(f"不支持的浏览器装具操作: {operation}")
+            close_backend_process(backend)
+            backend = launch_backend()
+            return {"port": backend.port}
+
+        replay.control.bind_process_control("chat_backend", restart_owned_backend)
         try:
             yield f"http://127.0.0.1:{backend.port}", workspace_root, replay
         finally:
+            replay.control.unbind_process_control("chat_backend")
             close_backend_process(backend)
+
 
 
 @pytest.mark.asyncio
@@ -308,10 +323,14 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
                        if namespace.startswith("model_call/")) == 4
         first_request, second_request = [record["request"] for record in recorded]
         first_messages = first_request["messages"]
-        assert first_messages[0]["role"] == "system"
-        assert first_messages[1] == {"role": "user", "content": result["sentMessage"]}
-        # CSM 来源按合同使用独立 user 帧；工具续轮须逐字保留已封存前缀。
-        assert all(message["role"] == "user" for message in first_messages[1:])
+        system, *source_frames, user_message = first_messages
+        assert system["role"] == "system"
+        assert user_message == {"role": "user", "content": result["sentMessage"]}
+        # CSM 来源先于用户输入，工具续轮逐字保留已封存前缀。
+        assert source_frames
+        for frame in source_frames:
+            assert frame["role"] == "user"
+            assert parse_root_section(frame["content"], tag="context_sources")["sources"]
         assert second_request["messages"][:-2] == first_messages
         assistant, tool_result = second_request["messages"][-2:]
         assert [assistant["role"], tool_result["role"]] == ["assistant", "tool"]
@@ -366,8 +385,8 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
             user_inputs = [message["content"] for message in messages if message["role"] == "user"]
             assert call["message"] in user_inputs
             assert calls[1 - index]["message"] not in user_inputs
-            assert messages[0] == first_messages[0]
-            assert messages[1] == first_messages[1]
+            assert messages[0] == system
+            assert user_inputs.index(user_message["content"]) < user_inputs.index(call["message"])
             # fork 复制 canonical 对话，CSM 在 child 首次执行时独立激活，位置不属于继承前缀。
             assert [message for message in messages if message["role"] in {"assistant", "tool"}] == [
                 assistant, tool_result,

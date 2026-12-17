@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import sqlite3
 import zlib
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
 from pathlib import Path
 
@@ -79,21 +79,21 @@ class TraceEventStore:
             overflow_policy="fail_closed", history_size=0,
         )
 
-    @staticmethod
-    def _observation_spec(session_id: str, thread_id: str) -> EventChannelSpec:
-        return EventChannelSpec(name=channel_name("resource.observe", f"trace:{session_id}:{thread_id}"),
-                                overflow_policy="gap", max_queue_size=1, history_size=0)
+    def notify_evidence_changed(self, session_id: str) -> None:
+        observation = self._event_service.find_channel(channel_name("resource.observe", "history-evidence"))
+        if observation is not None:
+            observation.publish(session_id)
 
-    async def changes(self, session_id: str, thread_id: str):
-        spec = self._observation_spec(session_id, thread_id)
+    async def evidence_changes(self) -> AsyncIterator[str | None]:
+        spec = EventChannelSpec(name=channel_name("resource.observe", "history-evidence"),
+                                overflow_policy="gap", max_queue_size=32, history_size=0)
         channel = self._event_service.ensure_channel(spec)
-        subscription = channel.subscribe(label="thread-history")
+        subscription = channel.subscribe(label="history-evidence")
         try:
             yield None
             while True:
-                await subscription.next()
-                subscription.pending()
-                yield None
+                change = await subscription.next()
+                yield None if change.gap else change.event
         finally:
             channel.unsubscribe(subscription)
             self._event_service.remove_channel_if_unused(spec.name)
@@ -106,10 +106,11 @@ class TraceEventStore:
             / "trace.sqlite"
         )
 
-    def list_session_ids(self) -> list[str]:
-        return sorted(
-            node.node_id for node in self._path_resolver.list_nodes(kind="session")
-        )
+    def validate_storage_formats(self) -> None:
+        """保留原启动版本预检，只检查已登记节点的 Trace 格式。"""
+        for node in self._path_resolver.list_nodes(kind="session"):
+            with TraceDatabase(self._database_path(node.node_id)).connection():
+                pass
 
     def _append_event(self, session_id: str, event: Event) -> TraceStreamRecord:
         path = self._database_path(session_id)
@@ -156,11 +157,6 @@ class TraceEventStore:
                 if channel is not None:
                     channel.publish(record)
                     self._event_service.remove_channel_if_unused(channel.spec.name)
-            if record.thread_id is not None:
-                observation = self._event_service.find_channel(self._observation_spec(session_id, record.thread_id).name)
-                if observation is not None:
-                    observation.publish(True)
-
 
     def read_events(
         self,
@@ -174,36 +170,6 @@ class TraceEventStore:
             )
         )
         return events_after_cursor(session_id, events, after_event_id)
-
-    def read_terminal_job_statuses(
-        self,
-        session_id: str,
-        job_ids: set[str],
-        *,
-        tail_limit: int = 4096,
-    ) -> dict[str, str]:
-        """从持久化 Trace 尾部恢复指定 Job 的终态。
-
-        只在 rollout 中仍为 running 的 Turn 上调用，用于覆盖服务进程重启前
-        尚未来得及写入 turns.status 的失败或取消任务；正常历史读取不会扫描
-        Trace，也不会改变新的 rollout/SQLite 快路径。
-        """
-        if not job_ids:
-            return {}
-        terminal_types = {
-            "job_completed": "completed",
-            "job_failed": "failed",
-            "job_cancelled": "cancelled",
-            # 后端进程重启时没有可安全续接的 AgentLoop；它是失败终态，
-            # 不是用户主动取消，历史回放和 retry_failed 需要保留这个区别。
-            "session_interrupted": "failed",
-        }
-        statuses: dict[str, str] = {}
-        for event in self.read_events(session_id, tail_limit=tail_limit):
-            status = terminal_types.get(event.type)
-            if status is not None and event.job_id in job_ids:
-                statuses[event.job_id] = status
-        return statuses
 
     def latest_event_cursor(self, session_id: str) -> str | None:
         with TraceDatabase(self._database_path(session_id)).connection() as connection:
@@ -311,30 +277,10 @@ class TraceEventStore:
                 ),
             )
 
-    def iter_message_job_events(self, session_id: str, message_id: str) -> Iterator[Event]:
-        """只消费目标消息关联的 Job 创建与终态事实，不读取历史输出正文。"""
-        with TraceDatabase(self._database_path(session_id)).connection() as connection:
-            if connection is not None:
-                rows = connection.execute(
-                    """SELECT raw FROM trace_events
-                       WHERE job_id IN (
-                           SELECT job_id FROM trace_events
-                           WHERE event_type='job_created'
-                             AND json_extract(raw, '$.payload.message_id')=?
-                       )
-                         AND event_type IN ('job_created', 'job_completed', 'job_cancelled',
-                                            'job_failed', 'session_interrupted')
-                       ORDER BY start""",
-                    (message_id,),
-                )
-                yield from iter_trace_event_lines(
-                    session_id=session_id, lines=(row[0] for row in rows)
-                )
-
     def iter_events(
         self, session_id: str, *, tail_limit: int | None = None
     ) -> Iterator[Event]:
-        """恢复必须耗尽快照中的全部事件，完整协议与归属校验仍由原调用方执行。"""
+        """读取显式选定的诊断事件范围，按原协议解析正文。"""
         if tail_limit is not None and tail_limit < 1:
             raise ValueError("Trace tail_limit 必须大于 0")
         with TraceDatabase(self._database_path(session_id)).connection() as connection:

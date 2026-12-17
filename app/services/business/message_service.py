@@ -75,6 +75,9 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.metadata impor
     canonical_message_anchor,
     message_annotations,
 )
+from app.services.infrastructure.rollout_context.checkpoint.owner.context_replay import (
+    TurnReplacement,
+)
 from app.services.mapping.agent_state_messages import project_agent_state_records
 from app.services.mapping.itemized.message_reasoning_merge import (
     merge_canonical_reasoning,
@@ -202,7 +205,7 @@ class MessageService:
                 return message
         raise ValueError(f"Message {message_id} not found in session {session_id}")
 
-    async def create(self, session_id: str, message_create: MessageCreateRequest, *, thread_id: str | None = None,
+    async def prepare_user_input(self, session_id: str, message_create: MessageCreateRequest, *, thread_id: str | None = None,
                      retained_skill_content: object = None) -> MessageDTO:
         """创建一条用户消息 DTO。
 
@@ -250,7 +253,7 @@ class MessageService:
     def accept_user_message(
         self, message: MessageDTO, *, execution_identity: TurnExecutionIdentity,
         queue_input: ExecutionQueueInput,
-        automation_source_id: str | None = None,
+        persistent_task_source_id: str | None = None,
     ) -> ExecutionQueueRecord:
         """在 Job 入队前冻结输入，并原子建立 Turn、根与初始执行。"""
         if message.role != MessageRole.user or message.thread_id is None:
@@ -261,13 +264,13 @@ class MessageService:
         payload, extensions = self._user_input_content(message)
         accepted = accept(
             message.session_id, thread_id=message.thread_id,
-            accepted_ingress_id=message.message_id if automation_source_id is None else None,
+            accepted_ingress_id=message.message_id if persistent_task_source_id is None else None,
             acceptance_idempotency_key=f"message:{message.message_id}",
             job_id=execution_identity.job_id,
             admission_idempotency_key=execution_identity.admission_idempotency_key,
-            payload=payload if automation_source_id is None else
-            {"trigger": "automation", "source_id": automation_source_id, "input": message.content},
-            payload_kind="text" if automation_source_id is None and isinstance(payload, str) else "structured_content",
+            payload=payload if persistent_task_source_id is None else
+            {"trigger": "persistent_task", "source_id": persistent_task_source_id, "input": message.content},
+            payload_kind="text" if persistent_task_source_id is None and isinstance(payload, str) else "structured_content",
             turn_id=execution_identity.turn_id,
             root_item_id=f"item-{message.message_id}",
             extensions=extensions, queue_input=queue_input,
@@ -284,6 +287,7 @@ class MessageService:
     def enqueue_composer_input(
         self, message: MessageDTO, *, operation_id: str, submission_hash: str, delivery: ComposerDelivery,
         agent_id: str, model_plan_id: str, gateway_id: str | None, request_id: str | None,
+        reasoning_effort: str | None = None, replacement: TurnReplacement | None = None,
     ) -> ComposerQueueReceipt:
         saver = self._checkpointer
         if saver is None or message.thread_id is None:
@@ -291,9 +295,9 @@ class MessageService:
         payload, extensions = self._user_input_content(message)
         receipt = saver.enqueue_composer_input(
             message.session_id, message.thread_id, operation_id=operation_id, message_id=message.message_id,
-            submission_hash=submission_hash, delivery=delivery, frozen=ComposerQueueInput(
+            submission_hash=submission_hash, delivery=delivery, replacement=replacement, frozen=ComposerQueueInput(
                 agent_id, model_plan_id, gateway_id, request_id, message.created_at.isoformat(), payload,
-                "text" if isinstance(payload, str) else "structured_content", extensions,
+                "text" if isinstance(payload, str) else "structured_content", extensions, reasoning_effort,
             ),
         )
         if self._attachment_store is not None:
@@ -339,19 +343,19 @@ class MessageService:
 
     def accept_execution_steer(
         self, session_id: str, thread_id: str, message: MessageDTO | PreparedInternalMessage, *,
-        execution_id: str, operation_id: str, submission_hash: str, source_execution_id: str | None = None,
+        execution_id: str, operation_id: str, submission_hash: str, source_invocation_id: str | None = None,
     ) -> ExecutionSteerReceipt:
         if self._checkpointer is None:
             raise RuntimeError("接受补充输入缺少 canonical owner")
         is_user = isinstance(message, MessageDTO)
         if isinstance(message, MessageDTO):
-            if message.role != MessageRole.user or source_execution_id is not None:
+            if message.role != MessageRole.user or source_invocation_id is not None:
                 raise ValueError("用户补充输入必须提供真实 user 消息")
             payload, extensions = self._user_input_content(message)
             message_id = message.message_id
         else:
-            if source_execution_id is None:
-                raise ValueError("协作补充输入缺少来源执行")
+            if source_invocation_id is None:
+                raise ValueError("协作插话缺少来源操作身份")
             payload = message.content
             extensions = message_annotations(message.metadata)
             message_id = create_prefixed_id("msg")
@@ -359,7 +363,7 @@ class MessageService:
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
             message_id=message_id, submission_hash=submission_hash, payload=payload,
             payload_kind="text" if isinstance(payload, str) else "structured_content",
-            extensions=extensions, source_execution_id=source_execution_id,
+            extensions=extensions, source_invocation_id=source_invocation_id,
             source_kind=None if is_user else str(message.metadata["source"]),
         )
         if is_user and self._attachment_store is not None:
@@ -368,11 +372,11 @@ class MessageService:
             )
         return receipt
 
-    def execution_steer(self, session_id: str, thread_id: str, execution_id: str,
+    def get_execution_steer_receipt(self, session_id: str, thread_id: str, execution_id: str,
                          operation_id: str, *, submission_hash: str | None = None) -> ExecutionSteerReceipt | None:
         if self._checkpointer is None:
             raise RuntimeError("补充操作查询缺少 canonical input owner")
-        receipt = self._checkpointer.execution_steer(session_id, thread_id, operation_id)
+        receipt = self._checkpointer.get_execution_steer_receipt(session_id, thread_id, operation_id)
         if receipt is not None and (receipt.execution_id != execution_id or (
             submission_hash is not None and receipt.submission_hash != submission_hash
         )):

@@ -48,10 +48,12 @@ def debug_catalog_wait(
     children = SessionControlStore.list_child_thread_rows
     stage = ""
 
-    async def observed_drain(service: NodeDebugService, session_id: str) -> None:
+    async def observed_drain(
+        service: NodeDebugService, session_id: str, *, thread_id: str | None = None,
+    ) -> None:
         token = in_drain.set(True)
         try:
-            await drain(service, session_id)
+            await drain(service, session_id, thread_id=thread_id)
         finally:
             in_drain.reset(token)
 

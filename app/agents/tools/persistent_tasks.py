@@ -29,7 +29,7 @@ from app.schemas.internal_v2.persistent_task import (
 )
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.business.session_goal_service import GoalRequestRejected
-from app.services.orchestration.persistent_tasks.goal import goal_seen_by_model
+from app.services.orchestration.persistent_tasks.goal import require_goal_revision_for_model_call
 from app.services.orchestration.persistent_tasks.goal_control import (
     clear_goal,
     set_goal,
@@ -71,11 +71,12 @@ async def _manage_goal(
     if action in _GoalStatusActions:
         binding = context.thread_binding
         assert binding is not None
-        goal_id, revision = await run_sync_shielded(
-            goal_seen_by_model, runtime, session_id, binding.thread_id, model_call_id=context.require_model_call_id(),
+        goal_id, control_revision = await run_sync_shielded(
+            require_goal_revision_for_model_call, runtime, session_id, binding.thread_id,
+            model_call_id=context.require_model_call_id(),
         )
         goal = await goals.update_for_agent(session_id, _GoalStatusActions[action],
-                                           goal_id=goal_id, control_revision=revision)
+                                           goal_id=goal_id, control_revision=control_revision)
         return goal_public_view(goal).model_dump(mode="json")
 
     if expected_revision is None:
@@ -96,7 +97,7 @@ async def _manage_goal(
     return result.model_dump(mode="json")
 
 
-async def _manage_automation(
+async def _manage_persistent_task(
     service: PersistentTaskService, context: ToolInvocationContext, binding: ThreadRuntimeBinding,
     action: _TaskAction, task_id: str | None, expected_revision: int | None,
     configuration: PersistentTaskConfigurationDTO | None,
@@ -161,18 +162,18 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
     @tool
     async def manage_task(
         kind: Annotated[
-            Literal["goal", "automation"],
-            Field(description="goal 是当前会话主 Thread 的单个持续目标；automation 是当前 Thread 的定时或条件任务。"),
+            Literal["goal", "persistent_task"],
+            Field(description="goal 是当前会话主 Thread 的单个持续目标；持久任务 是当前 Thread 的定时或条件任务。"),
         ],
         action: _TaskAction,
         task_id: Annotated[
-            str, Field(min_length=1, description="只用于定位已有 automation，使用 list 返回的 task_id。Goal 不传此字段。"),
+            str, Field(min_length=1, description="只用于定位已有持久任务，使用 list 返回的 task_id。Goal 不传此字段。"),
         ] | None = None,
         expected_revision: Annotated[
             int, Field(ge=1, description=(
                 "Goal 的 edit/resume/delete 使用当前 Goal 状态中的 control_revision；不可见时才先 get。"
                 "pause/complete/block 不需要传版本。"
-                "已有 automation 的变更用 get 返回的 revision。"
+                "已有 持久任务的变更用 get 返回的 revision。"
             )),
         ] | None = None,
         goal: Annotated[
@@ -182,7 +183,7 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
         configuration: Annotated[
             PersistentTaskConfigurationDTO | None,
             Field(description=(
-                "只用于 automation 的 create/edit。传完整 JSON 对象，不要把对象编码成字符串。"
+                "只用于 持久任务的 create/edit。传完整 JSON 对象，不要把对象编码成字符串。"
                 "trigger、condition、context、action 是内层对象；各自填写 type_id 和字符串 version=\"1\"，不要把内层字段写在 configuration 顶层。"
                 "间隔用 builtin.interval 和 interval_seconds；定时用 builtin.cron、expression 和 timezone。"
                 "由外部事件触发用 builtin.external。"
@@ -193,10 +194,16 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
                 "脚本正常完成时退出码为 0，stdout 只输出一个 JSON 对象，含 decision（wait 或 proceed）和 reason；"
                 "条件不满足应返回 wait，不是以非零退出码报错。"
                 "模型判断使用独立于动作目标和执行结束来源的 Thread。"
+                "完整处理历史时用 condition.type_id=builtin.model 和 condition.model.history。"
+                "targets 列出选定的 gateway_id、workspace_id 和适用的 connection_id。"
+                "range 用 absolute、current_week 或 previous_week；绝对范围传带时区的 start、end（半开区间），"
+                "相对周传用户的 IANA timezone。按用户要求用 include_tool_results 纳入工具结果。"
                 "正文用 context.type_id=builtin.literal 和 content。"
-                "向当前 Thread 投递用 action.type_id=builtin.runtime_source；先用 kind=automation、action=list，"
+                "向当前 Thread 投递用 action.type_id=builtin.runtime_source；先用 kind=persistent_task、action=list，"
                 "将返回的 thread_uri 原样用作 action.target_uri，不要写 current 或自行拼接。"
                 "delivery_mode=context_only 只发布上下文；context_and_run 会再启动一轮。"
+                "用户明确选择长期记忆作为完整历史任务的输出时，用 action.type_id=builtin.history_memory，"
+                "以当前 Thread 为 target_uri，memory_audience 用用户选定的 workspace 或 home。"
                 "只需要首次成功投递时用 policies.completion=after_delivery。"
             )),
         ] = None,
@@ -209,10 +216,11 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
         用户要求修改现有 Goal 时用 edit，不要重新创建。
         pause 只需 kind=goal、action=pause，可直接暂停进行中的目标，返回提交后的状态。
         edit、resume、delete 需要当前控制版本；resume 前先处理已耗尽的预算。delete 清除当前目标并保留历史。
-        目标实际完成且无遗留工作才可 complete。有预算的 Goal 完成后，报告工具返回的最终 token 用量。
-        block 报告符合当前线程规则的阻塞状态。
+        验证完整目标确已完成且无遗留工作才可 complete。有预算的 Goal 完成后，报告工具返回的最终 token 用量。
+        仅当同一阻塞连续至少三轮且必须依赖用户输入或外部变化才能推进时，才可 block；恢复后重新计数。
+        困难、缓慢或预算即将耗尽不是完成或阻塞；等待外部操作时确认确有未结束的操作，不空转。
 
-        kind=automation 管理以当前 Thread 为动作目标的任务。list 返回目标 thread_uri 和已有任务；用 task_id 调用 get 查看完整配置和状态。
+        kind=persistent_task 管理以当前 Thread 为动作目标的任务。list 返回目标 thread_uri 和已有任务；用 task_id 调用 get 查看完整配置和状态。
         只有用户明确要求时，才可 create、edit、pause、resume 或 delete。create 和 edit 提供完整 configuration，动作目标须为当前 Thread。
         edit、pause、resume、delete 用 get 返回的 revision 作为 expected_revision。delete 终止任务并保留历史。
         以工具返回的 lifecycle 确认变更。自动化的完成和阻塞由调度结果决定。
@@ -226,7 +234,7 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
                 if task_id is not None:
                     raise ToolException("Goal 由当前会话定位；删除 task_id 后重试")
                 if configuration is not None:
-                    raise ToolException("configuration 仅用于 automation；Goal 的目标与预算使用 goal 对象")
+                    raise ToolException("configuration 仅用于持久任务；Goal 的目标与预算使用 goal 对象")
                 if goal is not None and action not in ("create", "edit"):
                     raise ToolException(f"Goal 的 {action} 不接受 goal 参数；只有 create 和 edit 需要目标字段")
                 await service.runtime.goals.assert_agent_thread(session_id, thread_id)
@@ -234,7 +242,7 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
 
             if goal is not None:
                 raise ToolException("自动化使用 configuration 参数")
-            return await _manage_automation(
+            return await _manage_persistent_task(
                 service, invocation_context, binding, action, task_id, expected_revision, configuration,
             )
         except (GoalRequestRejected, ClientStateConflictError, SessionDeletionPendingError, NotFoundError) as error:

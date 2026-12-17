@@ -4,7 +4,7 @@
 
 ## 可修改内容
 
-- Gateway HTTP 路由、导航和 Session Generator 的集成测试。
+- Gateway HTTP 路由和导航的集成测试。
 - Gateway 集成测试专用的下游服务替身。
 
 ## 不可修改内容

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
+from zlib import decompress
 
 import pytest
 
@@ -17,11 +20,13 @@ from app.services.infrastructure.rollout_context.assembly.plans.registry import 
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.fork import snapshot_copy
 from tests.integration.backend.sessions import test_rollout_fork_protected
 from tests.integration.backend.sessions.test_rollout_fork_protected import (
     SOURCE_SESSION_ID,
     TARGET_SESSION_ID,
 )
+from tests.support.rollout.context_registry import restore_rollout_v42
 from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
@@ -51,8 +56,9 @@ def draft_factory(protected_source):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("captured_schema", ["current", "v42"])
 async def test_full_copy_preserves_true_registry_rows_and_rejects_historical_writes(
-    protected_source, draft_factory, fork_deadlines,
+    protected_source, draft_factory, fork_deadlines, monkeypatch, captured_schema,
 ):
     saver, sealed, _, _ = protected_source
     source_thread = saver._storage.storage.main_thread_id(SOURCE_SESSION_ID)
@@ -60,20 +66,31 @@ async def test_full_copy_preserves_true_registry_rows_and_rejects_historical_wri
     initial = draft_factory("real-draft")
     current = replace(initial, tool_set_refs=(), history_view_revision=2)
     saver.revise_context_plan(SOURCE_SESSION_ID, current, expected_revision=0)
-    tables = ("context_plans", "context_plan_refs", "context_plan_contributions", "tool_set_snapshots")
+    tables = ("context_plans", "context_plan_seal_failures")
     with saver._storage.storage.read_connection(SOURCE_SESSION_ID, source_thread, "") as connection:
         originals = {table: connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables}
         original_draft = read_registration(connection, SOURCE_SESSION_ID, source_thread, initial.plan_id)
         original_sealed = read_registration(connection, SOURCE_SESSION_ID, source_thread, sealed.plan_id)
+    if captured_schema == "v42":
+        stage_capture = snapshot_copy.stage_captured_rollout
+
+        def stage_old_capture(*args, **kwargs):
+            stage = stage_capture(*args, **kwargs)
+            # 只改变通过文件核验后的暂存测试副本，模拟旧版冻结库的 DDL。
+            with closing(sqlite3.connect(stage / "index.sqlite")) as connection, connection:
+                restore_rollout_v42(connection)
+            return stage
+
+        monkeypatch.setattr(snapshot_copy, "stage_captured_rollout", stage_old_capture)
     await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
     with saver._storage.storage.read_connection(TARGET_SESSION_ID, target_thread, "") as connection:
         for table in tables:
             assert connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() == originals[table]
         assert read_registration(connection, SOURCE_SESSION_ID, source_thread, initial.plan_id) == original_draft
         assert read_registration(connection, SOURCE_SESSION_ID, source_thread, sealed.plan_id) == original_sealed
-        creation, draft = connection.execute("SELECT creation_json,draft_json FROM context_plans WHERE plan_id=?", (initial.plan_id,)).fetchone()
-        assert json.loads(creation)["tool_set_refs"][0]["ref_id"] == "same-local-tools"
-        assert json.loads(draft)["tool_set_refs"] == []
+        creation, draft = connection.execute("SELECT creation_manifest,draft_manifest FROM context_plans WHERE plan_id=?", (initial.plan_id,)).fetchone()
+        assert json.loads(decompress(creation))["tool_set_refs"][0]["ref_id"] == "same-local-tools"
+        assert json.loads(decompress(draft))["tool_set_refs"] == []
         assert original_draft.revision == 1 and original_draft.plan_state == "unsealed"
         assert original_sealed.plan_state == "sealed" and original_sealed.seal_input_hash is not None
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()

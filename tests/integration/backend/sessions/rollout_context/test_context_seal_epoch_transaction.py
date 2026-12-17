@@ -213,25 +213,22 @@ def _sealed_facts(saver, connection):
         "SELECT * FROM context_source_control_states ORDER BY source_id",
         "SELECT * FROM context_epoch_transitions ORDER BY transition_id",
         "SELECT * FROM context_assemblies ORDER BY assembly_id",
-        "SELECT * FROM assembly_item_refs ORDER BY assembly_id, ref_ordinal",
+        "SELECT * FROM context_assembly_contributions ORDER BY assembly_id, contribution_ordinal",
         "SELECT * FROM context_assembly_contributions ORDER BY assembly_id, contribution_ordinal",
         "SELECT * FROM context_assembly_selections ORDER BY assembly_id, plan_ordinal",
         "SELECT * FROM context_plan_details ORDER BY detail_ref",
         "SELECT * FROM context_contributions ORDER BY assembly_id, contribution_id",
         "SELECT * FROM context_plans ORDER BY session_id, thread_id, plan_id",
-        "SELECT * FROM context_plan_refs ORDER BY session_id, thread_id, plan_id, ref_type, ref_id",
-        "SELECT * FROM context_plan_contributions ORDER BY session_id, thread_id, plan_id, contribution_id",
-        "SELECT * FROM tool_set_snapshots ORDER BY session_id, thread_id, plan_id, tool_set_snapshot_id",
         "SELECT * FROM storage_commits ORDER BY commit_id",
         "SELECT * FROM database_meta ORDER BY singleton_id",
         "SELECT * FROM model_calls ORDER BY model_call_id",
         "SELECT * FROM checkpoint_context_source_snapshots ORDER BY checkpoint_id",
-        "SELECT * FROM checkpoint_context_source_states ORDER BY checkpoint_id, source_id",
+        "SELECT * FROM checkpoint_context_source_entries ORDER BY checkpoint_id, source_id",
     )
     return (
         tuple(connection.execute(query).fetchall() for query in queries),
         tuple((key, tuple(item["assembly_id"] for item in queue))
-              for key, queue in sorted(saver._prepared_dispatches.items())),
+              for key, queue in sorted(saver._pending_sealed_dispatches.items())),
         tuple(
             (path.relative_to(saver._storage.storage.sessions_dir).as_posix(), path.read_bytes())
             for path in sorted(saver._storage.storage.sessions_dir.rglob("*"))
@@ -247,10 +244,7 @@ def _assert_unsealed(connection, plan, source_rows, before_commits):
     assert connection.execute(
         "SELECT plan_state, assembly_id FROM context_plans WHERE plan_id=?", (plan.plan_id,),
     ).fetchone() == ("unsealed", None)
-    assert connection.execute(
-        "SELECT assembly_id FROM tool_set_snapshots WHERE plan_id=?", (plan.plan_id,),
-    ).fetchone() == (None,)
-    for table in ("context_assemblies", "context_assembly_selections", "assembly_item_refs"):
+    for table in ("context_assemblies", "context_assembly_selections"):
         assert connection.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
     assert connection.execute(
         "SELECT commit_id FROM storage_commits WHERE commit_kind='assembly_sealed'"
@@ -345,7 +339,7 @@ def test_first_sensitive_header_failure_leaves_no_detail_or_key(
         refs=(), plan_creation_idempotency_key="sensitive-header:create",
     )).draft
     snapshot = saver._composer_for(session, thread, "").assembly(
-        plan=plan, session_id=session, thread_id=thread, assembly_id="sensitive-header:assembly",
+        plan=plan, session_id=session, thread_id=thread, assembly_id="sensitive-header-assembly",
         turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
         provider_version="header-provider",
     )

@@ -109,7 +109,7 @@ try {
     const row = quick.locator('.monaco-list-row').filter({ has: page.locator(`[data-quick-input-id="${internalThreadUri(threadId)}"]`) });
     await expect(row).toHaveCount(1);
     await row.hover();
-    const button = row.getByRole('button', { name: '复制资源 URI', exact: true });
+    const button = row.getByRole('button', { name: '复制资源链接', exact: true });
     await expect(button).toBeVisible();
     await button.click();
     await expect.poll(() => result.threadAddresses.length).toBe(start + 1);

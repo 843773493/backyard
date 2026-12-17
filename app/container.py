@@ -9,7 +9,7 @@ from threading import RLock
 from types import TracebackType
 from typing import Self
 
-from langchain_core.tools import BaseTool
+from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
 from app.abstractions.communication import SessionCommunicationProtocol
 from app.abstractions.job_event_bus import JobEventBusProtocol
@@ -19,17 +19,25 @@ from app.abstractions.session_context import WorkspaceSessionContextClientProtoc
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.agents.manual_compaction_checkpoint import ManualCompactionCheckpointAdapter
+from app.agents.policy.custom_tool_spec import (
+    MEMORY_TOOL_SPECS,
+    TEAM_TOOL_SPECS,
+    ParsedCustomToolSpec,
+)
 from app.agents.skill_catalog import (
     PublishedSkillCatalog,
     build_workspace_skill_catalog,
+    start_workspace_skill_catalog_publication,
 )
 from app.core.env import get_project_root
+from app.core.execution_identity import get_current_gateway_id
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.job_event_bus import JobEventBus
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import (
     SessionCatalogComponents,
     catalog_provider_scope,
+    get_boxteam_home,
     get_session_catalog_components,
     get_user_config_root,
     workspace_context,
@@ -40,28 +48,35 @@ from app.core.session_catalog_components import build_session_catalog_components
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.background_work import PersistentTaskEvaluationOwner
+from app.domain.itemized.execution_queue import ExecutionQueueRecord
+from app.domain.session_stop import SessionStopPolicy
 from app.runtime.agent_runtime import (
     AgentRuntimeDependencyProvider,
     queued_model_retry_delay,
+    validate_agent_model_plan,
 )
 from app.runtime.context_compaction import AgentSummarizationCompactor
 from app.runtime.derived_tools import build_derived_tools
 from app.runtime.runtime_ports import DEFAULT_RUNTIME_CLOCK_PORTS, RuntimeClockPorts
+from app.services.business.agent_memory_service import AgentMemoryService
 from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.browser_resources.owner import BrowserResourceOwner
+from app.services.business.communication.thread_notices import ThreadNoticeService
 from app.services.business.communication.user_questions import UserQuestionService
 from app.services.business.compaction_policy_catalog_service import (
     CompactionPolicyCatalogService,
 )
 from app.services.business.context_compaction_service import ContextCompactionService
 from app.services.business.derived_execution_service import DerivedExecutionService
+from app.services.business.job.pending_request_controller import PendingJob
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
 from app.services.business.persistent_task_service import PersistentTaskService
+from app.services.business.resource_derivations.team import TEAM_LEDGER_SOURCE_ID
 from app.services.business.search.context import register_context_search
 from app.services.business.search.files import register_file_search
 from app.services.business.search.providers import (
@@ -71,17 +86,12 @@ from app.services.business.search.providers import (
     register_trace_search,
 )
 from app.services.business.search.service import WorkspaceSearchService
-from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
 )
 from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
-)
-from app.services.business.session_generation import (
-    AgentPromptGenerationProvider,
-    SessionGenerationService,
 )
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_information_service import SessionInformationService
@@ -103,8 +113,11 @@ from app.services.business.session_skill_untrack import (
 from app.services.business.session_turn_history import (
     SessionTurnHistoryService,
 )
+from app.services.business.team import rules as team_communication_policy
 from app.services.business.team.service import TeamCoordinationService
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
+from app.services.business.thread_deletion import ThreadDeletionService
+from app.services.infrastructure.agent_memory.store import AgentMemoryStore
 from app.services.infrastructure.artifact_service import ArtifactService
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceLock,
@@ -114,7 +127,7 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config import WorkspaceSourceOwner
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings_for_root,
@@ -143,9 +156,6 @@ from app.services.infrastructure.mcp import McpCatalogOwner
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.message_stream_store import MessageStreamStore
 from app.services.infrastructure.node_debug.service import NodeDebugService
-from app.services.infrastructure.node_debug.session.fork import (
-    build_workspace_fork_config,
-)
 from app.services.infrastructure.node_debug.session.session_admission import (
     NodeDebugSessionAdmission,
 )
@@ -176,11 +186,10 @@ from app.services.infrastructure.rollout_context.activation.body import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.session_changes_store import SessionChangesStore
 from app.services.infrastructure.session_trace.recorder import TraceEventRecorder
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.team.store import TeamStore
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.tool_output_store import ToolOutputStore
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from app.services.infrastructure.workspace_file_watch_service import (
@@ -211,8 +220,15 @@ from app.services.orchestration.background_work.registry import BackgroundTaskRe
 from app.services.orchestration.background_work.system_time_emitter import (
     SystemTimeEmitterHandler,
 )
+from app.services.orchestration.communication.reply_obligation import (
+    session_reply_obligation,
+)
 from app.services.orchestration.communication.service import (
     SessionCommunicationService,
+)
+from app.services.orchestration.delegated_result_delivery import (
+    DelegatedResultDelivery,
+    delegated_report_obligation,
 )
 from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.job_execution_service import JobExecutionService
@@ -224,7 +240,10 @@ from app.services.orchestration.persistent_tasks.dispatch import (
     pending_task_dispatch_reason,
 )
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
-from app.services.orchestration.resource_activation import ResourceActivationCoordinator
+from app.services.orchestration.resource_activation import (
+    ResourceActivationContribution,
+    ResourceActivationCoordinator,
+)
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from app.services.orchestration.session_stop import SessionStopService
@@ -235,7 +254,10 @@ from app.services.orchestration.session_title_service import SessionTitleService
 from app.services.orchestration.session_turn_replay_service import (
     SessionTurnReplayService,
 )
-from app.services.orchestration.team.fanout_service import TeamFanoutService
+from app.services.orchestration.team.fanout_service import (
+    TEAM_CONTEXT_SOURCES,
+    TeamFanoutService,
+)
 from app.services.orchestration.terminal_completion_notification_service import (
     TerminalCompletionNotificationService,
 )
@@ -286,10 +308,13 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         self._gateway_channel_client = gateway_channel_client
         self._node_debug_service: NodeDebugService | None = None
         self._job_service: JobServiceProtocol | None = None
-        self._session_orchestrator: SessionMessageOrchestrator | None = None
+        self._runtime_source_dispatcher: RuntimeSourceDispatcher | None = None
         self._session_communication_service: SessionCommunicationProtocol | None = None
         self._session_subagent_service: SessionSubagentProtocol | None = None
         self._team_service: TeamCoordinationProtocol | None = None
+        self._agent_memory_service: AgentMemoryService | None = None
+        self._session_turn_history_service: SessionTurnHistoryService | None = None
+        self._contribution_tool_specs: tuple[ParsedCustomToolSpec, ...] = ()
         self._persistent_task_service: PersistentTaskService | None = None
 
     def set_persistent_task_service(self, service: PersistentTaskService) -> None:
@@ -360,9 +385,6 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
     def get_mcp_connection_service(self) -> McpConnectionService:
         return self._mcp_connection_service
 
-    def get_mcp_tools(self) -> list[BaseTool]:
-        return self._mcp_catalog_owner.get_tools()
-
     def set_node_debug_service(self, node_debug_service: NodeDebugService) -> None:
         self._node_debug_service = node_debug_service
 
@@ -381,13 +403,13 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
             raise RuntimeError("_AgentRuntimeDependencyProvider 未绑定 JobService")
         return self._job_service
 
-    def set_session_orchestrator(self, session_orchestrator: SessionMessageOrchestrator) -> None:
-        self._session_orchestrator = session_orchestrator
+    def set_runtime_source_dispatcher(self, dispatcher: RuntimeSourceDispatcher) -> None:
+        self._runtime_source_dispatcher = dispatcher
 
-    def get_session_orchestrator(self) -> SessionMessageOrchestrator:
-        if self._session_orchestrator is None:
-            raise RuntimeError("_AgentRuntimeDependencyProvider 未绑定 SessionMessageOrchestrator")
-        return self._session_orchestrator
+    def get_runtime_source_dispatcher(self) -> RuntimeSourceDispatcher:
+        if self._runtime_source_dispatcher is None:
+            raise RuntimeError("_AgentRuntimeDependencyProvider 未绑定 RuntimeSourceDispatcher")
+        return self._runtime_source_dispatcher
 
     def set_session_subagent_service(
         self,
@@ -403,10 +425,27 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
     def set_team_service(self, team_service: TeamCoordinationProtocol) -> None:
         self._team_service = team_service
 
-    def get_team_service(self) -> TeamCoordinationProtocol:
-        if self._team_service is None:
-            raise RuntimeError("_AgentRuntimeDependencyProvider 未绑定 TeamCoordinationService")
+    def get_team_service(self) -> TeamCoordinationProtocol | None:
         return self._team_service
+
+    def set_agent_memory_service(self, service: AgentMemoryService) -> None:
+        self._agent_memory_service = service
+        self.register_tool_contribution(MEMORY_TOOL_SPECS)
+
+    def get_agent_memory_service(self) -> AgentMemoryService | None:
+        return self._agent_memory_service
+
+    def set_session_turn_history_service(self, service: SessionTurnHistoryService) -> None:
+        self._session_turn_history_service = service
+
+    def get_session_turn_history_service(self) -> SessionTurnHistoryService | None:
+        return self._session_turn_history_service
+
+    def register_tool_contribution(self, specs: tuple[ParsedCustomToolSpec, ...]) -> None:
+        self._contribution_tool_specs += specs
+
+    def get_contribution_tool_specs(self) -> tuple[ParsedCustomToolSpec, ...]:
+        return self._contribution_tool_specs
 
 
 @dataclass(slots=True)
@@ -421,6 +460,7 @@ class AppContainer:
     job_service: JobServiceProtocol
     message_service: MessageService
     user_question_service: UserQuestionService
+    thread_notice_service: ThreadNoticeService
     attachment_blob_store: AttachmentBlobStore
     external_resource_leases: ExternalResourceLeaseLedger
     runtime_service: WorkspaceRuntimeLifecycleService
@@ -430,33 +470,34 @@ class AppContainer:
     session_context_fork_service: SessionContextForkService
     session_turn_replay_service: SessionTurnReplayService
     session_turn_history_service: SessionTurnHistoryService
-    session_changes_service: SessionChangesService
     session_information_service: SessionInformationService
     session_context_query_service: SessionContextQueryService
     workspace_session_context_transport: GatewaySessionContextClient
     session_resource_service: SessionResourceService
     terminal_resource_owner: TerminalResourceOwner
-    terminal_manager_client: TerminalManagerClient
+    terminal_plugin_client: TerminalPluginClient
     browser_resource_owner: BrowserResourceOwner
-    browser_manager_client: BrowserManagerClient
+    browser_plugin_client: BrowserPluginClient
     context_compaction_service: ContextCompactionService
     compaction_policy_catalog_service: CompactionPolicyCatalogService
     summarization_compactor: AgentSummarizationCompactor
     derived_execution_service: DerivedExecutionService
+    session_title_service: SessionTitleService
     session_service: SessionService
+    thread_deletion: ThreadDeletionService
     session_orchestrator: SessionMessageOrchestrator
     session_communication_service: SessionCommunicationService
     runtime_source_dispatcher: RuntimeSourceDispatcher
     persistent_task_runtime: PersistentTaskRuntime
     persistent_task_service: PersistentTaskService
     thread_initial_execution_service: ThreadInitialExecutionService
+    delegated_result_delivery: DelegatedResultDelivery
     terminal_completion_notification_service: TerminalCompletionNotificationService
     session_catalog_service: SessionCatalogService
     workspace_search_service: WorkspaceSearchService
-    session_generation_service: SessionGenerationService
     session_subagent_service: SessionSubagentService
-    team_service: TeamCoordinationService
-    team_fanout_service: TeamFanoutService
+    team_service: TeamCoordinationService | None
+    team_fanout_service: TeamFanoutService | None
     llm_request_log_reader: LLMRequestLogReader
     html_snapshot_store: HtmlSnapshotStore
     agent_tool_settings_service: AgentToolSettingsService
@@ -484,6 +525,8 @@ class AppContainer:
     execution_queue_service: ExecutionQueueService
     workspace_activity_service: WorkspaceActivityService
     message_stream_store: MessageStreamStore
+    memory_store: AgentMemoryStore
+    agent_memory_service: AgentMemoryService
 
 
 class WorkspaceContainerRegistry:
@@ -581,7 +624,7 @@ class WorkspaceContainerRegistry:
                         self._pending_catalog_closes.add(mount.workspace_id)
                         try:
                             self._close_catalog_components(mount.workspace_id)
-                        except Exception as close_error:  # noqa: BLE001 - 关闭失败须与原始失败一起暴露。
+                        except Exception as close_error:
                             raise BaseExceptionGroup(
                                 "工作区服务图装配失败且 catalog 关闭失败",
                                 [error, close_error],
@@ -617,7 +660,7 @@ class WorkspaceContainerRegistry:
             for workspace_id in tuple(self._catalog_components):
                 try:
                     self._close_catalog_components(workspace_id)
-                except Exception as error:  # noqa: BLE001 - 其它mount独立关闭，失败项保留。
+                except Exception as error:
                     errors.append(error)
             if errors:
                 raise ExceptionGroup("工作区 catalog owner 关闭失败", errors)
@@ -724,6 +767,7 @@ def _build_app_container(
         startup_mount=startup_mount,
         instruction_file_resolver=resolve_instruction_file,
     )
+    team_enabled = config_service.is_team_contribution_enabled()
     attachment_blob_store = AttachmentBlobStore(
         resolved_workspace_root, path_resolver=session_path_resolver, leases=external_resource_leases, clock=clock_ports.wall,
     )
@@ -737,11 +781,11 @@ def _build_app_container(
     )
     attachment_blob_store.bind_file_operations(workspace_service.file_operations)
     construction.callback(workspace_service.close)
-    terminal_manager_client = TerminalManagerClient(
+    terminal_plugin_client = TerminalPluginClient(
         config_service=config_service,
         workspace_id=workspace_id,
     )
-    browser_manager_client = BrowserManagerClient(workspace_id=workspace_id, config_service=config_service)
+    browser_plugin_client = BrowserPluginClient(workspace_id=workspace_id, config_service=config_service)
     workspace_session_context_transport = GatewaySessionContextClient(
         gateway_url=os.environ.get("BOXTEAM_GATEWAY_URL"),
         config_service=config_service,
@@ -756,16 +800,19 @@ def _build_app_container(
     )
 
     artifact_outputs = ToolOutputStore(workspace_root=resolved_workspace_root)
+    memory_home = get_boxteam_home()
+    memory_store = AgentMemoryStore(memory_home)
+    construction.callback(memory_store.close)
     rollout_checkpoint_runtime = RolloutCheckpointRuntime(
         sessions_dir=resolved_sessions_root,
         attachment_store=attachment_blob_store,
         tool_outputs=artifact_outputs,
-        node_debug_workspace_config=lambda: build_workspace_fork_config(
-            resolved_workspace_root,
-            config_service.get_debug_runtime_config(),
-        ),
+        # 停用贡献后仍按空快照撤回此前已采用的来源。没有既有采用记录时不会登记空来源。
+        frozen_context_sources=TEAM_CONTEXT_SOURCES,
+        read_memory_view=lambda: memory_store.read_view(workspace_id),
     )
     checkpointer = rollout_checkpoint_runtime.saver
+    attachment_blob_store.bind_message_reader(checkpointer)
     resource_activation_body = ResourceActivationBodyStore(
         checkpointer._storage, checkpointer._detail_store,
     )
@@ -797,6 +844,7 @@ def _build_app_container(
             gateway_id=gateway_id,
             gateway_sources=gateway_sources if gateway_id is not None else None,
             configured_sources=resource_platform.configured_skill_sources,
+            bundled_skill_groups=config_service.get_bundled_skill_groups(),
             include_agents_md=False,
         )
 
@@ -844,20 +892,21 @@ def _build_app_container(
         if isinstance(session_path_resolver, SessionCatalogPathResolver)
         else None,
     )
-    session_changes_store = SessionChangesStore(workspace_root=resolved_workspace_root)
-    session_changes_service = SessionChangesService(
-        session_service=session_service,
-        store=session_changes_store,
-    )
     tool_selection_store = ToolSelectionStore(boxteam_root=resolved_boxteam_root)
     mcp_connection_wait_handler = McpConnectionWaitHandler(
         connections=mcp_connection_service, saver=checkpointer, events=job_event_bus,
         config=config_service, selection=tool_selection_store, sessions=session_service,
     )
+    async def authorize_task_evaluation(owner: PersistentTaskEvaluationOwner, session_id: str, thread_id: str) -> None:
+        history = await run_sync_shielded(persistent_task_store.authorize_evaluation, owner, session_id, thread_id)
+        if history is not None:
+            await workspace_session_context_transport.validate_history_evidence_boundary(*history)
+
     derived_handler = DerivedExecutionHandler(
         saver=checkpointer, config=config_service, trace_sink=trace_event_store,
         workspace_id=workspace_id, workspace_root=resolved_workspace_root, session_catalog=session_catalog,
-        authorize_evaluation=persistent_task_store.authorize_evaluation,
+        authorize_evaluation=authorize_task_evaluation,
+        adopt_title=lambda *args: session_title_service.adopt_result(*args),
         activation=ResourceActivationCoordinator(
             registry=ResourceRegistry(), saver=checkpointer, body_store=resource_activation_body,
         ),
@@ -943,13 +992,13 @@ def _build_app_container(
         working_directories=attachment_blob_store,
         file_paths=workspace_service.file_paths,
         sessions=session_service, threads=session_path_resolver,
-        transport=terminal_manager_client, leases=external_resource_leases,
+        transport=terminal_plugin_client, leases=external_resource_leases,
         thread_release_fence=thread_residency_tracker.is_unloading_generation,
     )
     browser_resource_owner = BrowserResourceOwner(
         workspace_root=resolved_workspace_root, workspace_id=workspace_id,
         sessions=session_service, threads=session_path_resolver,
-        transport=browser_manager_client, leases=external_resource_leases,
+        transport=browser_plugin_client, leases=external_resource_leases,
         thread_release_fence=thread_residency_tracker.is_unloading_generation,
     )
     session_context_fork_service = SessionContextForkService(
@@ -957,12 +1006,16 @@ def _build_app_container(
         checkpointer=checkpointer,
         thread_creation_factory=thread_creation_factory,
         goal_service=goal_service,
-        terminal_resource_owner=terminal_resource_owner,
-        browser_resource_owner=browser_resource_owner,
+        resource_owners={"terminal": terminal_resource_owner, "browser": browser_resource_owner},
         transport=workspace_session_context_transport,
         persistent_tasks=lambda: persistent_task_service,
+        offer_published_name=lambda *args: session_title_service.fork_published(*args),
     )
     user_question_service = UserQuestionService(sessions=session_service, store=checkpointer.user_questions, events=job_event_bus.event_channel_service)
+    thread_notice_service = ThreadNoticeService(
+        sessions=session_service, store=checkpointer.thread_notices, streams=message_stream_store,
+        compaction_failure=summarization_compactor.notice_is_failed,
+    )
     dependency_provider = _AgentRuntimeDependencyProvider(
         message_service=message_service,
         session_service=session_service,
@@ -986,8 +1039,8 @@ def _build_app_container(
     # ResidencyBlockerSource 拉取磁盘 durable claim 兜底（重启恢复），不建第二套
     # dispose/LifetimeScope 抽象；tracker 直接持有真实 thread generation scope。
     thread_residency_tracker.add_unload_listener(summarization_compactor.release_thread)
-    thread_residency_tracker.add_unload_listener(terminal_resource_owner.release_thread)
-    thread_residency_tracker.add_unload_listener(browser_resource_owner.release_thread)
+    thread_residency_tracker.add_unload_listener(terminal_resource_owner.cleanup_resources_for_thread_unload)
+    thread_residency_tracker.add_unload_listener(browser_resource_owner.cleanup_resources_for_thread_unload)
     thread_residency_tracker.add_acquire_listener(attachment_blob_store.bind_thread_runtime)
 
     async def release_attachment_runtime(session_id: str, thread_id: str, generation: int) -> None:
@@ -1020,6 +1073,34 @@ def _build_app_container(
     # 重启恢复兜底：tracker 评估时向 debug owner 拉取 durable claim 的活跃 blocker。
     thread_residency_tracker.add_blocker_source(node_debug_service)
     dependency_provider.set_node_debug_service(node_debug_service)
+
+    def prepare_thread_resources(session_id: str, thread_id: str, gateway_id: str | None, scope: LifetimeScope):
+        registry = ResourceRegistry(
+            publication_lock=mcp_catalog_owner.publication_lock,
+            capture_validator=mcp_catalog_owner.validate_resource_capture,
+            declared_kinds=frozenset(source.source_kind for source in checkpointer.frozen_context_sources),
+        )
+        activation = ResourceActivationCoordinator(
+            registry=registry, saver=checkpointer, body_store=resource_activation_body,
+            contributions=() if team_fanout_service is None else (ResourceActivationContribution(
+                capture=partial(team_fanout_service.capture_sources, session_id, thread_id),
+                authorize=partial(team_fanout_service.authorized_sources, session_id, thread_id),
+            ),),
+        )
+        gateway_sources = resource_platform.gateway_skill_sources if gateway_id is not None else None
+        configured_sources = resource_platform.configured_skill_sources
+        skills = build_workspace_skill_catalog(
+            resolved_workspace_root, registry=registry, file_registry=workspace_file_resource_registry,
+            gateway_id=gateway_id, gateway_sources=gateway_sources, configured_sources=configured_sources,
+            bundled_skill_groups=config_service.get_bundled_skill_groups(),
+        )
+        start_publication = partial(
+            start_workspace_skill_catalog_publication, skills, registry=registry,
+            file_registry=workspace_file_resource_registry, lifetime_scope=scope,
+            gateway_sources=gateway_sources, configured_sources=configured_sources,
+        )
+        return registry, activation, skills, start_publication
+
     agent_execution_service = AgentExecutionService(
         workspace_id=workspace_id,
         session_catalog=session_catalog,
@@ -1028,21 +1109,19 @@ def _build_app_container(
         background_mailbox=background_mailbox,
         job_event_bus=job_event_bus,
         dependency_provider=dependency_provider,
-        session_changes_service=session_changes_service,
         tool_selection_store=tool_selection_store,
         message_stream_store=message_stream_store,
         workspace_root=resolved_workspace_root,
         external_resource_leases=external_resource_leases,
         workspace_file_resource_registry=workspace_file_resource_registry,
         gateway_skill_sources=resource_platform.gateway_skill_sources,
-        configured_skill_sources=resource_platform.configured_skill_sources,
         # 精确 thread 的真实 generation scope、lease 与 idle unload 共用同一 owner。
         residency_tracker=thread_residency_tracker,
-        resource_activation_factory=lambda registry: ResourceActivationCoordinator(
-            registry=registry, saver=checkpointer, body_store=resource_activation_body,
-        ),
-        team_resource_subscriber=lambda session_id, thread_id, registry, scope: team_fanout_service.subscribe(
-            session_id, thread_id, registry, scope,
+        prepare_thread_resources=prepare_thread_resources,
+        committed_item_observer=mcp_catalog_owner.execution_handles.acknowledge_tool_results,
+        completion_obligation=lambda agent_id, metadata: (
+            delegated_report_obligation(metadata, lambda: config_service.get_agent_behavior(agent_id))
+            or session_reply_obligation(metadata)
         ),
         gateway_channel_client=dependency_provider.get_gateway_channel_client(),
     )
@@ -1054,18 +1133,35 @@ def _build_app_container(
     session_title_service = SessionTitleService(
         session_service=session_service,
         session_catalog_service=session_catalog_service,
-        job_event_bus=job_event_bus,
+        config=config_service, history=checkpointer._storage.storage, registry=background_task_registry,
+        background_store=background_work_store, derived=derived_execution_service,
     )
     job_executor = JobExecutionService(
         agent_execution_service=agent_execution_service,
-        message_service=message_service,
         job_event_bus=job_event_bus,
-        session_title_service=session_title_service,
     )
     execution_queue_service = ExecutionQueueService(
         sessions_dir=resolved_sessions_root, owner=checkpointer,
         input_reader=message_service.accepted_job_message,
+        first_user_input=session_title_service.first_admitted,
     )
+    team_service: TeamCoordinationService | None = None
+
+    async def dispatch_guard(job: PendingJob, record: ExecutionQueueRecord) -> str | None:
+        prerequisite = record.input.dispatch_prerequisite
+        if prerequisite is not None:
+            if prerequisite.owner != TEAM_LEDGER_SOURCE_ID:
+                raise RuntimeError(f"未登记的派发条件 owner: {prerequisite.owner}")
+            if team_service is None:
+                return "团队贡献已停用，取消尚未执行的团队任务"
+            return await team_service.wakeup_dispatch_reason(
+                job.session_id, job.thread_id, revision=prerequisite.operation_sequence,
+                job_id=job.job_id, turn_id=record.cursor.admission.turn_id,
+            )
+        if record.input.background:
+            return await run_sync_shielded(pending_task_dispatch_reason, job, store=persistent_task_store)
+        return None
+
     job_service = JobService(
         job_event_bus=job_event_bus,
         job_executor=job_executor,
@@ -1073,12 +1169,12 @@ def _build_app_container(
         session_lifecycle_guard=session_service.assert_session_active,
         new_execution_guard=session_service.assert_new_work,
         queue_write_admission=session_service.session_write_admission,
-        job_timeout_seconds=config_service.get_agent_run_timeout_seconds(),
-        job_timeout_seconds_provider=config_service.get_agent_run_timeout_seconds,
+        job_idle_timeout_seconds=config_service.get_agent_run_timeout_seconds(),
+        job_idle_timeout_seconds_provider=config_service.get_agent_run_timeout_seconds,
         terminal_status_writer=checkpointer,
         publish_interrupt_terminal=message_stream_store.publish_interrupt_terminal,
         input_owner=message_service,
-        dispatch_guard=partial(pending_task_dispatch_reason, store=persistent_task_store),
+        dispatch_guard=dispatch_guard,
         model_retry_delay=partial(queued_model_retry_delay, config_service),
     )
     session_service.bind_job_service(job_service)
@@ -1088,7 +1184,9 @@ def _build_app_container(
         session_service=session_service,
         job_service=job_service,
         trace_event_store=trace_event_store,
+        history_loading=lambda: config_service.get_active_snapshot().history_loading,
     )
+    dependency_provider.set_session_turn_history_service(session_turn_history_service)
     register_history_search(workspace_search_service, session_catalog_service, session_service, session_turn_history_service)
     dependency_provider.set_job_service(job_service)
     runtime_source_dispatcher = RuntimeSourceDispatcher(
@@ -1101,25 +1199,34 @@ def _build_app_container(
         message_service=message_service,
         session_service=session_service,
         job_service=job_service,
-        job_event_bus=job_event_bus,
-        runtime_source_dispatcher=runtime_source_dispatcher,
     )
-    dependency_provider.set_session_orchestrator(session_orchestrator)
-    session_generation_service = SessionGenerationService(
-        session_service=session_service, session_catalog_service=session_catalog_service,
-        session_context_fork_service=session_context_fork_service, providers=[AgentPromptGenerationProvider()],
+    dependency_provider.set_runtime_source_dispatcher(runtime_source_dispatcher)
+    async def require_memory_tool(tool_id: str, agent_id: str) -> None:
+        tool = await agent_tool_settings_service.get(tool_id, agent_id)
+        if not tool.execution_enabled:
+            raise PermissionError("当前 Agent 的记忆写入权限已关闭")
+
+    agent_memory_service = AgentMemoryService(
+        store=memory_store, workspace_id=workspace_id, sessions=session_service,
+        history=checkpointer, derived=derived_execution_service, require_tool=require_memory_tool,
+        turn_history=session_turn_history_service, transport=workspace_session_context_transport,
+        notify_history_changed=trace_event_store.notify_evidence_changed,
     )
+    dependency_provider.set_agent_memory_service(agent_memory_service)
     persistent_task_runtime = PersistentTaskRuntime(
         store=persistent_task_store,
         derived=derived_execution_service,
-        orchestrator=session_orchestrator, dispatcher=runtime_source_dispatcher, sessions=session_service,
+        dispatcher=runtime_source_dispatcher, sessions=session_service,
         events=TaskObservation(job_event_bus.event_channel_service, workspace_id), clock=clock_ports.wall,
         workspace_root=resolved_workspace_root, saver=checkpointer, job_events=job_event_bus,
-        goals=goal_service, jobs=job_service, generation=session_generation_service, messages=message_service, trace=trace_event_store,
-        publish_thread_settled=message_stream_store.publish_thread_settled,
+        goals=goal_service, jobs=job_service, messages=message_service, trace=trace_event_store,
+        history_transport=workspace_session_context_transport, memory=agent_memory_service,
     )
-    job_service.bind_thread_handoff_observer(persistent_task_runtime.observe_thread_handoff)
-    persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service)
+    job_service.bind_thread_settlement(
+        wake_continuations=persistent_task_runtime.wake_continuation_check,
+        publish=message_stream_store.publish_thread_settled,
+    )
+    persistent_task_service = PersistentTaskService(runtime=persistent_task_runtime, sessions=session_service, history=checkpointer)
     dependency_provider.set_persistent_task_service(persistent_task_service)
 
     session_interrupt_service = SessionInterruptService(
@@ -1135,39 +1242,51 @@ def _build_app_container(
         transport=communication_transport, query_service=session_context_query_service, persistent_tasks=persistent_task_store,
         messages=session_orchestrator, jobs=job_service, interrupt=session_interrupt_service,
         wait_clock=clock_ports.wait, deadline_timer=clock_ports.deadline_timer,
+        team_policy=team_communication_policy if team_enabled else None,
     )
     dependency_provider.set_session_communication_service(session_communication_service)
     terminal_completion_notification_service = TerminalCompletionNotificationService(
         terminal_client=terminal_resource_owner,
-        session_orchestrator=session_orchestrator,
+        result_dispatcher=runtime_source_dispatcher,
         saver=checkpointer,
     )
+    delegated_result_delivery = DelegatedResultDelivery(
+        factory=thread_creation_factory, saver=checkpointer, dispatcher=runtime_source_dispatcher,
+        communication=session_communication_service,
+    )
+    session_communication_service.bind_local_report_delivery(delegated_result_delivery.observe_report_delivery)
     thread_initial_execution_service = ThreadInitialExecutionService(
         factory=thread_creation_factory, sessions=session_service, saver=checkpointer,
-        jobs=job_service, dispatcher=runtime_source_dispatcher,
+        jobs=job_service, settle_terminal=delegated_result_delivery.deliver,
     )
     session_subagent_service = SessionSubagentService(
+        workspace_id=workspace_id,
         thread_creation_factory=thread_creation_factory,
         jobs=job_service,
         initial_execution_binder=thread_initial_execution_service.binder,
         bind_owner=thread_initial_execution_service.bind_owner,
         context_forks=session_context_fork_service,
         resolve_default_model_plan=config_service.get_workspace_default_model_plan_id,
+        validate_model_plan=lambda agent_id, model_plan_id: validate_agent_model_plan(
+            config_service, agent_id, model_plan_id,
+        ),
     )
     dependency_provider.set_session_subagent_service(session_subagent_service)
     team_fanout_service = TeamFanoutService(
-        factory=thread_creation_factory, sessions=session_service, saver=checkpointer,
+        factory=thread_creation_factory, sessions=session_service,
         dispatcher=runtime_source_dispatcher, publication_lock=mcp_catalog_owner.publication_lock,
-    )
-    session_turn_replay_service = SessionTurnReplayService(
-        attachment_holder=attachment_blob_store.deletion_holder,
-        checkpointer=checkpointer,
-        message_service=message_service,
-        session_service=session_service,
-        job_service=job_service,
-        dispatcher=session_orchestrator,
-        trace_event_store=trace_event_store,
-    )
+    ) if team_enabled else None
+
+    def background_result_is_current(session_id: str, thread_id: str, kind: str, source_id: str, agent_id: str) -> bool:
+        if kind == "mcp_connection_completed":
+            return mcp_connection_wait_handler.result_is_current(
+                background_work_store, session_id, thread_id, source_id, agent_id,
+            )
+        if kind == "team_task_update":
+            return team_fanout_service is not None and team_fanout_service.result_is_current(session_id, thread_id, source_id)
+        return True
+
+    checkpointer.bind_background_result_guard(background_result_is_current)
 
     agent_service = AgentService(config_service=config_service)
     artifact_service = ArtifactService()
@@ -1185,63 +1304,108 @@ def _build_app_container(
         checkpointer=checkpointer,
         session_service=session_service,
     )
+
+    async def drain_session_debug(session_id: str, thread_id: str | None, policy: SessionStopPolicy) -> None:
+        if policy.debug == "stop":
+            await node_debug_service.drain_session(session_id, thread_id=thread_id)
+
     session_resource_provider_registry = SessionResourceProviderRegistry(
         [
             BackgroundTaskResourceProvider(task_registry=background_task_registry),
             TerminalResourceProvider(terminal_owner=terminal_resource_owner),
             BrowserResourceProvider(browser_owner=browser_resource_owner),
-        ]
+        ],
+        stop_participants=(drain_session_debug,),
     )
     session_resource_service = SessionResourceService(
         session_service=session_service,
         provider_registry=session_resource_provider_registry,
     )
 
-    async def drain_session_collaboration(session_id: str, thread_id: str | None, archiving: bool) -> None:
+    async def drain_session_collaboration(
+        session_id: str, thread_id: str | None, archiving: bool, deleting: bool,
+    ) -> None:
         if archiving:
             await session_communication_service.drain_for_archive(session_id, thread_id)
+        elif deleting and thread_id is not None:
+            await session_communication_service.drain_for_archive(session_id, thread_id, deleting=True)
         else:
             await session_communication_service.observations.drain_session(session_id)
-        await team_fanout_service.drain_session(session_id, thread_id=thread_id, archiving=archiving)
 
     async def close_session_runtime(session_id: str, thread_id: str | None) -> None:
         await thread_residency_tracker.close(session_id=session_id, thread_id=thread_id)
         background_mailbox.close_session(session_id, thread_id=thread_id)
 
-    stop_holders = (session_communication_service.deletion_holder, team_fanout_service.deletion_holder,
-                    attachment_blob_store.deletion_holder, terminal_resource_owner.deletion_holder)
+    stop_holders = (
+        session_communication_service.deletion_holder,
+        attachment_blob_store.deletion_holder, terminal_resource_owner.deletion_holder,
+    )
     session_stop_service = SessionStopService(
         sessions=session_service, jobs=job_service, interrupt=session_interrupt_service,
-        resources=session_resource_provider_registry, debug=node_debug_service,
+        resources=session_resource_provider_registry,
         policy=config_service.get_session_stop_policy,
         drain_collaboration=drain_session_collaboration, pause_goal=goal_service.pause_for_stop,
         close_runtime=close_session_runtime, holders=stop_holders,
         advancement_changed=persistent_task_runtime.advancement_changed,
-        pause_automations=persistent_task_runtime.pause_for_stop,
+        pause_persistent_tasks=persistent_task_runtime.pause_for_stop,
         resume_execution=runtime_source_dispatcher.resume_execution,
     )
     session_service.bind_archive_stop(session_stop_service.stop_for_archive, checkpointer.forks.abort_prepared_child_fork)
-    team_service = TeamCoordinationService(
-        store=TeamStore(
-            factory=thread_creation_factory, write_admission=partial(session_service.session_write_admission, new_operation=True),
-            assert_new_work=session_service.assert_new_work,
-        ),
-        session_service=session_service,
-        fanout=team_fanout_service,
-        session_subagent_service=session_subagent_service,
-        thread_creation_factory=thread_creation_factory,
-        saver=checkpointer, jobs=job_service, controls=session_stop_service, communication=session_communication_service,
+    if team_fanout_service is not None:
+        team_service = TeamCoordinationService(
+            store=TeamStore(
+                factory=thread_creation_factory, write_admission=session_service.session_write_admission,
+                read_session_archive=session_path_resolver.catalog_store.latest_session_archive_sequence,
+                assert_new_work=session_service.assert_new_work,
+            ),
+            session_service=session_service,
+            fanout=team_fanout_service,
+            thread_creation_factory=thread_creation_factory,
+            saver=checkpointer, jobs=job_service, controls=session_stop_service,
+        )
+        team_fanout_service.bind_wakeup_finalizer(team_service.finalize_wakeup)
+        dependency_provider.set_team_service(team_service)
+        dependency_provider.register_tool_contribution(TEAM_TOOL_SPECS)
+
+    async def drain_thread_resources(session_id: str, thread_id: str) -> None:
+        await agent_memory_service.retire_local_history(session_id, thread_id)
+        trace_event_store.notify_evidence_changed(session_id)
+        await session_stop_service.drain_thread_for_deletion(session_id, thread_id)
+        await persistent_task_runtime.settle_deleted_thread(session_id, thread_id)
+        await message_stream_store.drain_thread_reads(session_id, thread_id)
+        async with session_service.message_stream_retirement_holder.lock_for(session_id):
+            await message_stream_store.delete_thread(session_id, thread_id)
+        await checkpointer.delete_thread_history(session_id, thread_id)
+
+    thread_deletion = ThreadDeletionService(
+        session_service.path_resolver, thread_creation_factory.open_session_control, drain_thread_resources,
+        checkpointer.execution_queue_revision, session_catalog_service.operations.covering_delete_receipt,
     )
-    team_fanout_service.bind_wakeup_finalizer(team_service.finalize_wakeup)
-    dependency_provider.set_team_service(team_service)
+    if team_fanout_service is not None and team_service is not None:
+        async def settle_team_threads(session_id: str) -> None:
+            await team_service.settle_thread_departures(session_id, read_committed=thread_deletion.committed_operations)
+            await team_service.settle_thread_archives(session_id)
+
+        def observe_team_archive(action: str, session_id: str) -> None:
+            if action in {"archive_thread", "archive_session"}:
+                team_fanout_service.observe_thread_lifecycle(session_id)
+
+        team_fanout_service.bind_thread_lifecycle_settlement(settle_team_threads)
+        thread_deletion.register_commit_listener(team_fanout_service.observe_thread_lifecycle)
+        session_service.register_change_listener(observe_team_archive)
     if isinstance(session_path_resolver, SessionCatalogPathResolver):
+        session_path_resolver.bind_thread_deletion_drain(thread_deletion.drain_for_session_delete)
         # catalog deleting 已关闭准入；先在 gate 外排空运行，再短时结算原
         # 控制事实，全部成功后删除 owner 才能关闭 fence 并物理隔离。
         async def drain_session_resources(session_id: str) -> None:
+            await agent_memory_service.retire_local_history(session_id)
+            trace_event_store.notify_evidence_changed(session_id)
             await session_stop_service.drain_for_deletion(session_id)
             async with SessionLifecycleGate(resolved_sessions_root).exclusive(session_id):
                 session_service.settle_abandoned_context_controls(session_id)
                 runtime_source_dispatcher.recover_context_publications(session_id)
+                if team_fanout_service is not None:
+                    team_fanout_service.forget_session(session_id)
                 persistent_task_store.goal_clear(session_id)
                 # 原引用与 ingest/claim 必须先收敛，才允许后续 fence/物理隔离。
                 attachment_blob_store.release_session_references(session_id)
@@ -1254,7 +1418,10 @@ def _build_app_container(
         session_path_resolver.bind_fork_retention_release_callback(checkpointer.release_fork_retentions)
         session_path_resolver.bind_fork_child_abort_callback(checkpointer.forks.abort_prepared_child_fork)
         session_path_resolver.bind_session_drain_callback(
-            drain_session_resources, holders=stop_holders,
+            drain_session_resources, holders=(
+                *stop_holders,
+                session_service.message_stream_retirement_holder,
+            ),
         )
     session_information_service = SessionInformationService(
         session_service=session_service,
@@ -1307,6 +1474,16 @@ def _build_app_container(
         config_service=config_service,
         test_supported_tools=tool_test_service.supported_tools,
     )
+
+    session_turn_replay_service = SessionTurnReplayService(
+        attachment_holder=attachment_blob_store.deletion_holder,
+        checkpointer=checkpointer,
+        message_service=message_service,
+        session_service=session_service,
+        job_service=job_service,
+        publish_history_changed=message_stream_store.publish_history_changed,
+        history_rewrite=agent_memory_service.history_rewrite,
+    )
     return AppContainer(
         workspace_id=workspace_id,
         session_catalog=session_catalog,
@@ -1318,6 +1495,7 @@ def _build_app_container(
         job_service=job_service,
         message_service=message_service,
         user_question_service=user_question_service,
+        thread_notice_service=thread_notice_service,
         attachment_blob_store=attachment_blob_store,
         external_resource_leases=external_resource_leases,
         runtime_service=runtime_service,
@@ -1327,7 +1505,6 @@ def _build_app_container(
         session_context_fork_service=session_context_fork_service,
         session_turn_replay_service=session_turn_replay_service,
         session_turn_history_service=session_turn_history_service,
-        session_changes_service=session_changes_service,
         session_information_service=session_information_service,
         session_context_query_service=session_context_query_service,
         workspace_session_context_transport=workspace_session_context_transport,
@@ -1336,20 +1513,22 @@ def _build_app_container(
         compaction_policy_catalog_service=compaction_policy_catalog_service,
         summarization_compactor=summarization_compactor,
         derived_execution_service=derived_execution_service,
+        session_title_service=session_title_service,
         terminal_resource_owner=terminal_resource_owner,
-        terminal_manager_client=terminal_manager_client,
+        terminal_plugin_client=terminal_plugin_client,
         browser_resource_owner=browser_resource_owner,
-        browser_manager_client=browser_manager_client,
+        browser_plugin_client=browser_plugin_client,
         session_service=session_service,
+        thread_deletion=thread_deletion,
         session_orchestrator=session_orchestrator,
         session_communication_service=session_communication_service,
         runtime_source_dispatcher=runtime_source_dispatcher,
         thread_initial_execution_service=thread_initial_execution_service,
+        delegated_result_delivery=delegated_result_delivery,
         persistent_task_runtime=persistent_task_runtime,
         persistent_task_service=persistent_task_service,
         terminal_completion_notification_service=terminal_completion_notification_service,
         session_catalog_service=session_catalog_service,
-        session_generation_service=session_generation_service,
         workspace_search_service=workspace_search_service,
         session_subagent_service=session_subagent_service,
         team_service=team_service,
@@ -1381,6 +1560,8 @@ def _build_app_container(
         mcp_connection_service=mcp_connection_service,
         workspace_activity_service=workspace_activity_service,
         message_stream_store=message_stream_store,
+        memory_store=memory_store,
+        agent_memory_service=agent_memory_service,
     )
 
 

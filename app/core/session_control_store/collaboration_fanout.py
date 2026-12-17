@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from app.core.identifier import validate_session_id, validate_thread_id
-from app.core.session_control_store.collaboration import validate_collaboration_member
 from app.core.session_control_thread_catalog.thread_catalog import read_fence_row
 from app.core.sqlite_state import load_sql
 
@@ -51,8 +50,8 @@ class CollaborationFanoutRecord:
 class CollaborationFanoutMixin:
     """board、成员 publication 与逐 recipient 状态复用同一 control owner。"""
 
-    def collaboration_board_summaries(self, *, include_tasks: bool) -> tuple[str, ...]:
-        """在 SQLite 投影列表字段，不把任务输入、说明和事件正文送入列表链路。"""
+    def collaboration_board_summaries(self, *, thread_id: str, include_tasks: bool) -> tuple[str, ...]:
+        """只投影当前 Thread 可读的团队及其任务摘要。"""
         self._ensure_open()
         return tuple(row[0] for row in self._connection.execute(
             "SELECT json_object('team_id',team_id,'name',json_extract(board_json,'$.name'),"
@@ -70,15 +69,16 @@ class CollaborationFanoutMixin:
             "json_extract(value,'$.assigned_turn_id') IS NOT NULL AND "
             "(json_extract(value,'$.status') IN ('queued','in_progress','blocked') OR "
             "(json_extract(value,'$.status')='failed' AND json_extract(value,'$.error') IS NOT NULL)))))) "
-            "FROM collaboration_boards ORDER BY team_id",
-            (include_tasks,),
+            "FROM collaboration_boards "
+            "WHERE json_extract(board_json,'$.coordinator_thread_id')=? OR team_id=("
+            "SELECT team_id FROM collaboration_team_memberships WHERE child_thread_id=?) "
+            "ORDER BY team_id",
+            (include_tasks, thread_id, thread_id),
         ))
 
     def _freeze_collaboration_change_transaction(
         self, connection: sqlite3.Connection, *, session_id: str,
         event: dict[str, object], wakeup: dict[str, object] | None = None,
-        bump_revision: bool = True,
-        cancelled_member_snapshot: dict[str, object] | None = None,
         departing_thread_id: str | None = None,
     ) -> int:
         if connection is not self._connection or not connection.in_transaction:
@@ -86,52 +86,39 @@ class CollaborationFanoutMixin:
         fence = read_fence_row(connection, database_path=self.database_path)
         if fence["state"] != "active":
             raise RuntimeError("collaboration ledger 的 lifecycle fence 已关闭")
-        if bump_revision:
-            connection.execute("UPDATE collaboration_ledger SET revision=revision+1 WHERE id=1")
+        connection.execute("UPDATE collaboration_ledger SET revision=revision+1 WHERE id=1")
         revision = self.get_collaboration_ledger_revision()
-        member_rows = self.list_collaboration_member_summaries(coordinator_session_id=session_id)
-        members = []
-        for row in member_rows:
-            if row["team_id"] is not None and row["state"] == "published":
-                continue
-            if cancelled_member_snapshot is not None and row["delegation_id"] == cancelled_member_snapshot["delegation_id"]:
-                continue
-            members.append(dict(row))
-        if cancelled_member_snapshot is not None:
-            if event != {"type": "member.cancelled", "delegation_id": cancelled_member_snapshot["delegation_id"]}:
-                raise RuntimeError("取消快照只能冻结原 member.cancelled 事件")
-            validate_collaboration_member(connection, cancelled_member_snapshot)
-            members.append({key: value for key, value in cancelled_member_snapshot.items() if key != "task_seed"})
         memberships = self.list_team_memberships()
-        members.extend(memberships)
-        members.sort(key=lambda member: (member["registered_at"], member["registered_revision"]))
-        boards = [json.loads(row[0]) for row in connection.execute(
-            "SELECT board_json FROM collaboration_boards ORDER BY team_id",
-        )]
+        board_rows = connection.execute(
+            "SELECT team_id,board_json,task_version FROM collaboration_boards ORDER BY team_id",
+        ).fetchall()
+        boards = [json.loads(row["board_json"]) for row in board_rows]
+        task_versions = {row["team_id"]: row["task_version"] for row in board_rows}
         main = self.get_main_thread()["thread_id"]
         recipient_ids = {str(main), *(str(member["child_thread_id"]) for member in memberships)}
         if departing_thread_id is not None:
             recipient_ids.add(departing_thread_id)
         recipients = tuple(sorted(recipient_ids))
-        if any(member["coordinator_session_id"] != session_id for member in members):
+        if any(member["coordinator_session_id"] != session_id for member in memberships):
             raise RuntimeError("collaboration member 与冻结 Session owner 不一致")
         if any(thread == "None" for thread in recipients):
             raise RuntimeError("published collaboration member 缺少精确 child thread")
-        active_recipients = []
+        retained_recipients = []
         for thread in recipients:
             validate_thread_id(thread)
             try:
                 state = self.thread_archive_state(thread)
             except KeyError as error:
                 raise RuntimeError(f"collaboration recipient 不在权威 thread catalog: {thread}") from error
-            if state["archived_at"] is None and not state["pending"]:
-                active_recipients.append(thread)
-        recipients = tuple(active_recipients)
+            if state["deletion_revision"] is None:
+                retained_recipients.append(thread)
+        recipients = tuple(retained_recipients)
         if wakeup is not None:
             CollaborationFanoutMixin._validate_wakeup(wakeup, recipients)
         event_hash = hashlib.sha256(_json(event).encode()).hexdigest()
         payload = _json({"session_id": session_id, "ledger_revision": revision,
-                         "event_hash": event_hash, "event": event, "members": members, "boards": boards})
+                         "event_hash": event_hash, "event": event, "members": memberships, "boards": boards,
+                         "task_versions": task_versions})
         lease = self.create_or_get_lease(
             operation_kind="collaboration_fanout", operation_identity=f"collaboration:{revision}",
             preimage_hash=hashlib.sha256(_json({"payload": payload, "recipients": recipients,
@@ -149,65 +136,9 @@ class CollaborationFanoutMixin:
         self._collaboration_notifications.append(revision)
         return revision
 
-    def registered_collaboration_member_snapshot(self, creation: sqlite3.Row) -> dict[str, object]:
-        """取消只读取原登记 outbox 的不可变正文，禁止用漂移 live row 补齐。"""
-        revision = creation["collaboration_precondition_revision"]
-        if revision is None:
-            raise RuntimeError("取消成员缺少 creation 冻结的 registered revision")
-        original = self.get_collaboration_fanout(int(revision))
-        payload = json.loads(original.payload_json)
-        if payload["event"] != {"type": "member.registered", "delegation_id": creation["delegation_id"]}:
-            raise RuntimeError("取消成员的原 registered fanout event identity 不一致")
-        matches = [member for member in payload["members"] if member["delegation_id"] == creation["delegation_id"]]
-        if len(matches) != 1:
-            raise RuntimeError("取消成员的原 registered fanout 缺少唯一 member snapshot")
-        member = matches[0]
-        # 历史快照不复制任务输入；取消用原 creation 的冻结输入作完整核验。
-        member["task_seed"] = creation["task_seed"]
-        if (original.session_id, member["creation_idempotency_key"], member["child_thread_id"],
-            member["membership_preimage_hash"], member["registered_revision"], member["state"]) != (
-                member["coordinator_session_id"], creation["thread_creation_idempotency_key"],
-                creation["child_thread_id"], creation["membership_preimage_hash"], revision, "registering"):
-            raise RuntimeError("取消成员的原 registered fanout 与 creation 冻结 identity/preimage 不一致")
-        validate_collaboration_member(self._connection, member)
-        return member
-
-    def freeze_collaboration_member_cancellation(
-        self, connection: sqlite3.Connection, *, member_snapshot: dict[str, object],
-    ) -> None:
-        """原取消事件与 terminal record 同事务；关闭 fence 只结算原 revision。"""
-        if connection is not self._connection or not connection.in_transaction:
-            raise RuntimeError("成员取消必须在原 creation 事务中冻结")
-        validate_collaboration_member(connection, member_snapshot)
-        if read_fence_row(connection, database_path=self.database_path)["state"] != "active":
-            connection.execute("UPDATE collaboration_ledger SET revision=revision+1 WHERE id=1")
-            return
-        self._freeze_collaboration_change_transaction(
-            connection, session_id=str(member_snapshot["coordinator_session_id"]),
-            event={"type": "member.cancelled", "delegation_id": member_snapshot["delegation_id"]},
-            cancelled_member_snapshot=member_snapshot,
-        )
-
-    def _freeze_collaboration_member_change_transaction(
-        self, connection: sqlite3.Connection, delegation_id: str, event_type: str,
-        *, bump_revision: bool = True,
-    ) -> None:
-        member = self.get_collaboration_member(delegation_id)
-        if event_type == "member.published":
-            connection.execute(
-                "INSERT INTO collaboration_team_memberships "
-                "SELECT child_thread_id,team_id,?,delegation_id,role,work_mode,updated_at "
-                "FROM collaboration_members WHERE delegation_id=? AND team_id IS NOT NULL",
-                (self.get_collaboration_ledger_revision() + 1, delegation_id),
-            )
-        self._freeze_collaboration_change_transaction(
-            connection, session_id=member.coordinator_session_id,
-            event={"type": event_type, "delegation_id": delegation_id}, bump_revision=bump_revision,
-        )
-
     def commit_collaboration_board(
         self, *, session_id: str, team_id: str, version: int,
-        board_json: str, event_json: str, wakeup_json: str | None = None,
+        board_json: str, event_json: str, session_archive_sequence: int, wakeup_json: str | None = None,
     ) -> int:
         validate_session_id(session_id)
         board, event = json.loads(board_json), json.loads(event_json)
@@ -218,32 +149,53 @@ class CollaborationFanoutMixin:
         if board["members"] or board["recent_events"]:
             raise ValueError("board 不得存入第二份成员或事件权威")
         wakeup = None if wakeup_json is None else json.loads(wakeup_json)
-        with self._write_transaction() as connection:
-            existing_event = connection.execute(
+        with self._write_transaction() as writer:
+            existing_event = writer.execute(
                 "SELECT ledger_revision,event_json FROM collaboration_events WHERE event_id=?", (event["event_id"],),
             ).fetchone()
             if existing_event is not None:
                 original = self.get_collaboration_fanout(int(existing_event[0]))
                 original_board = next(value for value in json.loads(original.payload_json)["boards"] if value["team_id"] == team_id)
-                if _json(original_board) != _json(board) or _json(json.loads(existing_event[1])) != _json(event) or original.wakeup_json != (None if wakeup is None else _json(wakeup)):
+                original_event = json.loads(existing_event[1])
+                original_event["payload"].pop("archive_boundary", None)
+                if _json(original_board) != _json(board) or _json(original_event) != _json(event) or original.wakeup_json != (None if wakeup is None else _json(wakeup)):
                     raise RuntimeError("collaboration event 幂等 preimage 冲突")
                 return int(existing_event[0])
-            current = connection.execute("SELECT version FROM collaboration_boards WHERE team_id=?", (team_id,)).fetchone()
+            current = writer.execute("SELECT version FROM collaboration_boards WHERE team_id=?", (team_id,)).fetchone()
             if (0 if current is None else int(current[0])) != version - 1:
                 raise RuntimeError(f"collaboration board version CAS 冲突: team_id={team_id}, incoming={version}")
-            connection.execute("INSERT INTO collaboration_boards VALUES (?,?,?) ON CONFLICT(team_id) "
-                               "DO UPDATE SET version=excluded.version,board_json=excluded.board_json",
-                               (team_id, version, _json(board)))
+            membership_only = event["type"] in {"member.joined", "member.left"} and not event["payload"].get("cancelled_task_ids")
+            writer.execute("INSERT INTO collaboration_boards(team_id,version,task_version,board_json) VALUES (?,?,?,?) "
+                           "ON CONFLICT(team_id) DO UPDATE SET version=excluded.version,board_json=excluded.board_json,"
+                           "task_version=CASE WHEN ? THEN task_version ELSE excluded.task_version END",
+                           (team_id, version, version, _json(board), membership_only))
             departing_thread_id = None
             if event["type"] in {"member.joined", "member.left"}:
-                departing_thread_id = self._change_team_membership(connection, board, event)
+                departing_thread_id = self._change_team_membership(writer, board, event)
+            target = None if wakeup is None else wakeup["target_thread_id"]
+            if event["type"] == "member.joined" and target is not None and target != event["payload"]["thread_id"]:
+                raise ValueError("成员启动必须指向本次加入的 Thread")
+            if event["type"] == "task.assigned":
+                assignee = event["payload"]["assignee_thread_id"]
+                if target is not None and target != assignee:
+                    raise ValueError("团队任务唤醒必须指向原指派 Thread")
+                target = assignee
+            if target is not None:
+                event["payload"]["archive_boundary"] = [session_archive_sequence, self.latest_thread_archive_sequence(target)]
             revision = self._freeze_collaboration_change_transaction(
-                connection, session_id=session_id, event=event, wakeup=wakeup,
+                writer, session_id=session_id, event=event, wakeup=wakeup,
                 departing_thread_id=departing_thread_id,
             )
-            connection.execute("INSERT INTO collaboration_events VALUES (?,?,?,?)",
+            writer.execute("INSERT INTO collaboration_events VALUES (?,?,?,?)",
                                (event["event_id"], team_id, revision, _json(event)))
             return revision
+
+    def collaboration_fanout_for_event(self, event_id: str) -> CollaborationFanoutRecord | None:
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT ledger_revision FROM collaboration_events WHERE event_id=?", (event_id,),
+        ).fetchone()
+        return self.get_collaboration_fanout(row[0]) if row is not None else None
 
     def collaboration_task_activity(self, team_id: str, task_id: str, *, connection: sqlite3.Connection | None = None) -> dict[str, object]:
         self._ensure_open()
@@ -257,21 +209,24 @@ class CollaborationFanoutMixin:
             raise KeyError(f"团队任务不存在: {task_id}")
         return dict(row)
 
-    def collaboration_boards(self, team_id: str | None = None) -> tuple[str, ...]:
+    def collaboration_boards(self, team_id: str | None = None) -> tuple[tuple[str, str], ...]:
         self._ensure_open()
-        return tuple(str(row[0]) for row in self._connection.execute(
-            "SELECT board_json FROM collaboration_boards" + (" WHERE team_id=?" if team_id is not None else " ORDER BY team_id"),
+        return tuple((str(row[0]), str(row[1])) for row in self._connection.execute(
+            "SELECT team_id,board_json FROM collaboration_boards" + (" WHERE team_id=?" if team_id is not None else " ORDER BY team_id"),
             () if team_id is None else (team_id,),
         ))
 
-    def collaboration_pending_wakeups(self, thread_id: str, *, limit: int) -> list[dict[str, object]]:
-        """只查原待交付的明确启动意图；面板变更不包含 wakeup。"""
+    def collaboration_pending_wakeups(
+        self, team_id: str, thread_id: str, *, limit: int, connection: sqlite3.Connection,
+    ) -> list[dict[str, object]]:
+        """读取指定团队和 Thread 的原待交付启动意图。"""
         self._ensure_open()
-        return [dict(row) for row in self._connection.execute(
+        return [dict(row) for row in connection.execute(
             """SELECT ledger_revision,json_extract(wakeup_json,'$.source_id') AS source_id
                FROM collaboration_fanouts WHERE state='pending' AND wakeup_receipt_json IS NULL
                AND json_extract(wakeup_json,'$.target_thread_id')=?
-               ORDER BY ledger_revision LIMIT ?""", (thread_id, limit),
+               AND json_extract(wakeup_json,'$.metadata.team_id')=?
+               ORDER BY ledger_revision LIMIT ?""", (thread_id, team_id, limit),
         )]
 
     def collaboration_recent_events(
@@ -305,14 +260,49 @@ class CollaborationFanoutMixin:
         return None if row is None else str(row[0])
 
     def collaboration_assignment_revision(self, team_id: str, task_id: str, *, connection: sqlite3.Connection | None = None) -> int:
+        return int(self._collaboration_assignment(team_id, task_id, connection=connection)[0])
+
+    def collaboration_assignment_execution(self, team_id: str, task_id: str) -> str | None:
+        """团队结论只关联原分派的协调者执行。"""
+        return self._collaboration_assignment(team_id, task_id)[1]
+
+    def _collaboration_assignment(self, team_id: str, task_id: str, *, connection: sqlite3.Connection | None = None) -> sqlite3.Row:
         row = (connection or self._connection).execute(
-            "SELECT ledger_revision FROM collaboration_events WHERE team_id=? "
+            "SELECT ledger_revision,json_extract(event_json,'$.payload.source_execution_id') "
+            "FROM collaboration_events WHERE team_id=? "
             "AND json_extract(event_json,'$.payload.task_id')=? AND json_extract(event_json,'$.type')='task.assigned'",
             (team_id, task_id),
         ).fetchone()
         if row is None:
             raise KeyError(f"团队任务缺少原派发登记: {task_id}")
-        return int(row[0])
+        return row
+
+    def collaboration_assignment_has_membership(self, team_id: str, task_id: str, thread_id: str) -> bool:
+        """只有派发时的成员资格仍有效，退队再加入也不会恢复原资格。"""
+        revision = self.collaboration_assignment_revision(team_id, task_id)
+        return self._connection.execute(
+            "SELECT 1 FROM collaboration_team_memberships "
+            "WHERE team_id=? AND child_thread_id=? AND registered_revision<=?",
+            (team_id, thread_id, revision),
+        ).fetchone() is not None
+
+    def collaboration_target_follows_latest_archive(
+        self, revision: int, thread_id: str, *, session_archive_sequence: int,
+    ) -> bool:
+        """从原工作项或唤醒登记比较目标归档边界。"""
+        row = self._connection.execute(
+            "SELECT COALESCE(json_extract(fanout.wakeup_json,'$.target_thread_id'), "
+            "CASE WHEN json_extract(event.event_json,'$.type')='task.assigned' "
+            "THEN json_extract(event.event_json,'$.payload.assignee_thread_id') END), "
+            "json_extract(event.event_json,'$.payload.archive_boundary') "
+            "FROM collaboration_events AS event JOIN collaboration_fanouts AS fanout USING (ledger_revision) "
+            "WHERE event.ledger_revision=?",
+            (revision,),
+        ).fetchone()
+        if row is None or row[0] != thread_id:
+            raise RuntimeError("团队任务或唤醒缺少精确目标的原事件")
+        boundary = (0, 0) if row[1] is None else tuple(json.loads(row[1]))
+        return boundary == (session_archive_sequence, self.latest_thread_archive_sequence(thread_id))
 
     def get_collaboration_fanout(self, revision: int) -> CollaborationFanoutRecord:
         self._ensure_open()
@@ -344,7 +334,7 @@ class CollaborationFanoutMixin:
         """读取也核冻结 preimage；损坏不能变成新目标或虚假 ready。"""
         validate_session_id(record.session_id)
         payload = json.loads(record.payload_json)
-        if set(payload) != {"session_id", "ledger_revision", "event_hash", "event", "members", "boards"}:
+        if set(payload) != {"session_id", "ledger_revision", "event_hash", "event", "members", "boards", "task_versions"}:
             raise RuntimeError("collaboration fanout 冻结 payload 字段损坏")
         if (payload["session_id"], payload["ledger_revision"], payload["event_hash"]) != (record.session_id, record.ledger_revision, record.event_hash):
             raise RuntimeError("collaboration fanout 冻结 owner/revision/hash 不一致")
@@ -435,6 +425,17 @@ class CollaborationFanoutMixin:
                                                 transaction_connection=connection)
             self.settle_lease(lease_id=lease.lease_id, expected_fencing_token=fencing_token,
                               outcome="cancelled" if cancelled else "completed", transaction_connection=connection)
+
+    def settle_collaboration_for_session_delete(self) -> None:
+        """目录已关闭准入。删除 owner 持 Session exclusive 结清原投递和租约。"""
+        for record in self.list_collaboration_fanouts(pending_only=True):
+            lease = self.get_lease(record.lease_id)
+            lease = self.takeover_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
+            for item in record.recipients:
+                if item.state == "pending":
+                    self.finish_collaboration_delivery(record.ledger_revision, item.thread_id,
+                                                       fencing_token=lease.fencing_token, outcome="fence_closed")
+            self.finish_collaboration_fanout(record.ledger_revision, fencing_token=lease.fencing_token, cancelled=True)
 
     def collaboration_recipient_pending(self, thread_id: str, through_revision: int) -> bool:
         self._ensure_open()

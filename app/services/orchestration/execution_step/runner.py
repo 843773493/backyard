@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.messages import HumanMessage
@@ -22,6 +22,10 @@ from app.agents.execution_checkpoint import (
     checkpoint_accepted_execution_input,
     finalize_assistant_checkpoint,
 )
+from app.agents.extension_dispatch_batch import (
+    ExtensionDispatchBatch,
+    current_extension_dispatch_batch,
+)
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.agents.policy import parse_custom_tool_specs
 from app.agents.policy.tool_capability import metadata_for_custom_tool
@@ -30,17 +34,18 @@ from app.core.execution_admission_context import (
     reset_current_execution_admission,
     set_current_execution_admission,
 )
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import execution_failure_message, report_failure
 from app.core.job_context import (
     reset_active_tool_name,
     reset_current_agent_id,
     reset_current_job_id,
-    reset_current_model_plan,
+    reset_current_model_plan_binding,
     reset_interruptible_phase,
     set_active_tool_name,
     set_current_agent_id,
     set_current_job_id,
-    set_current_model_plan,
+    set_current_model_plan_binding,
     set_interruptible_phase,
 )
 from app.core.job_event_bus import EventType
@@ -57,7 +62,6 @@ from app.core.session_interrupt_state import (
 )
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.turn_execution_scope import (
     AgentControlInbox,
     AgentLoopControlCoordinator,
@@ -74,7 +78,9 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+from app.domain.model_plan import ExecutionModelPlanBinding
 from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
 from app.schemas.event import ModelTokenUsagePayload
 from app.schemas.gateway.channels import ChannelThreadContextRequest
@@ -82,6 +88,9 @@ from app.schemas.internal_v2.message import AttachmentRef
 from app.services.business.message_display import DISPLAY_CONTENT_METADATA_KEY
 from app.services.infrastructure.config.state import (
     restore_environment_secret_references,
+)
+from app.services.infrastructure.mcp.extension_catalog import (
+    ExtensionCatalogUnavailableError,
 )
 from app.services.infrastructure.message_stream_store import (
     MessageStreamWriter,
@@ -105,6 +114,7 @@ from app.services.orchestration.execution_step.stream_bindings import (
     StepEventPublisher,
 )
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.tool_calls import ToolCallbackBinding
 from app.services.orchestration.message_stream.trace_observer import (
     MessageStreamTraceObserver,
 )
@@ -114,6 +124,13 @@ from app.services.orchestration.resource_activation.contracts import (
     set_current_execution_resource_activation,
 )
 from app.services.orchestration.thread_residency import ThreadRuntimeLease
+
+
+def apply_queued_reasoning_effort(
+    binding: ExecutionModelPlanBinding, queued_reasoning_effort: str | None,
+) -> ExecutionModelPlanBinding:
+    """入队时读取的 Thread 档位覆盖绑定中的 Agent 档位。"""
+    return binding if queued_reasoning_effort is None else {**binding, "reasoning_effort": queued_reasoning_effort}
 
 
 class StepRunner:
@@ -221,22 +238,7 @@ class StepRunner:
         config_snapshot = self.ports.config_service.get_snapshot()
         with self.ports.config_service.use_snapshot(config_snapshot):
             resolved_agent_id = self.ports.config_service.resolve_agent_id(agent_id)
-            agent_runtime_config = self.ports.config_service.get_agent_behavior(
-                resolved_agent_id
-            )
-            require_delegated_report = agent_runtime_config.get(
-                "require_delegated_report",
-                False,
-            )
-            if not isinstance(require_delegated_report, bool):
-                raise TypeError(
-                    "Agent 运行时配置 require_delegated_report 必须是布尔值"
-                )
-            mode_getter = getattr(self.ports.config_service, "get_agent_run_mode", None)
-            run_mode = mode_getter() if callable(mode_getter) else None
-            include_team_tools = (
-                run_mode == "team" if isinstance(run_mode, str) else False
-            )
+            completion_obligation = self.ports.completion_obligation(resolved_agent_id, message_metadata or {})
         if self.ports.job_event_bus is None:
             raise RuntimeError("AgentExecutionService 未绑定 JobEventBus")
         bus = self.ports.job_event_bus
@@ -318,12 +320,20 @@ class StepRunner:
             else None
         )
 
-        async def publish_history_changed() -> None:
-            await event_publisher.publish(
-                EventType.STATUS_CHANGE,
-                {"status": "running", "reason": "internal_execution_history_changed",
-                 "execution_id": internal_history_id},
+        def publish_history_changed() -> None:
+            self.ports.message_stream_store.publish_history_changed(
+                session_id, thread_id, internal_execution_id=internal_history_id,
             )
+
+        async def publish_tool_anchors(items: Sequence[CanonicalItemRecord]) -> None:
+            if message_stream_writer is None:
+                return
+            payload = await run_sync_shielded(
+                checkpointer.transcript_tool_anchors, session_id, thread_id, items,
+                checkpoint_ns=rollout_checkpoint_ns,
+            )
+            if payload is not None:
+                await message_stream_writer.commit("tool.items_committed", payload)
 
         canonical_sink = CanonicalItemSink(
             checkpointer,
@@ -331,7 +341,8 @@ class StepRunner:
             thread_id=thread_id,
             checkpoint_ns=rollout_checkpoint_ns,
             committed_item_observer=self.ports.committed_item_observer,
-            on_history_changed=publish_history_changed if internal_history_id else None,
+            on_history_changed=publish_history_changed,
+            on_items_committed=publish_tool_anchors,
         )
         model_call_adapter = StepModelCallAdapter(
             checkpointer=checkpointer,
@@ -348,41 +359,6 @@ class StepRunner:
         if isinstance(execution_binding, TurnExecutionIdentity):
             resolved_message_metadata.pop(DISPLAY_CONTENT_METADATA_KEY, None)
         next_input_messages: list[HumanMessage] = []
-        message_source = resolved_message_metadata.get("source")
-        message_kind = resolved_message_metadata.get("kind")
-        requires_delegated_report = (
-            require_delegated_report and message_source == "session_subagent_delegation"
-        )
-        parent_session_id = resolved_message_metadata.get("parent_session_id")
-        if requires_delegated_report and not isinstance(parent_session_id, str):
-            raise RuntimeError(
-                "委派子会话首轮缺少 parent_session_id 元数据: "
-                f"session_id={session_id} job_id={job_id}"
-            )
-        delegated_report_allowed_kinds = (
-            frozenset({"question", "progress", "result"})
-            if message_source == "send_message_to_session"
-            and message_kind == "progress"
-            else frozenset({"question", "result"})
-        )
-        requires_session_question_reply = (
-            resolved_message_metadata.get("source") == "send_message_to_session"
-            and resolved_message_metadata.get("kind") == "question"
-            and resolved_message_metadata.get("reply_required") is True
-        )
-        from app.services.business.communication.addresses import GlobalThreadAddress
-
-        source_address = resolved_message_metadata.get("source_address")
-        question_source = GlobalThreadAddress(**source_address) if requires_session_question_reply and isinstance(source_address, dict) else None
-        question_communication_id = resolved_message_metadata.get("communication_id")
-        if requires_session_question_reply and (
-            question_source is None
-            or not isinstance(question_communication_id, str)
-        ):
-            raise RuntimeError(
-                "跨会话问题缺少可信回复路由元数据: "
-                f"session_id={session_id} job_id={job_id}"
-            )
 
         read_admission = getattr(checkpointer, "execution_admission_for_job", None)
         if not callable(read_admission):
@@ -409,6 +385,7 @@ class StepRunner:
         job_token = agent_token = interruptible_phase_token = active_tool_name_token = None
         turn_scope = control_loop_stop_event = control_loop_task = None
         turn_scope_token = message_delta_token = execution_admission_token = model_plan_token = None
+        batch_token = None
 
         def validate_admission(value: ExecutionAdmission) -> None:
             if not isinstance(value, ExecutionAdmission):
@@ -501,7 +478,7 @@ class StepRunner:
                 ))
                 message_stream_writer = await asyncio.shield(stream_open_task)
             if internal_history_id is not None:
-                await publish_history_changed()
+                publish_history_changed()
             graph_binding = DEEP_AGENT_GRAPH_BINDING
             recovery_shape = None
             if resume_checkpoint_id is not None:
@@ -512,21 +489,23 @@ class StepRunner:
             if (queue_record.claim_generation > 1 or resume_checkpoint_id is not None
                     or (admission.turn_id is not None and queue_record.cursor.commit_kind == "execution_admission")):
                 plan_binding = await asyncio.to_thread(
-                    checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
+                    checkpointer.execution_model_plan_binding, admission, checkpoint_ns=rollout_checkpoint_ns,
                 )
             # 领取后、发出首个模型请求前也可能退出。恢复时先沿用已冻结配置。
             if plan_binding is None and resume_checkpoint_id is None:
                 with self.ports.config_service.use_snapshot(config_snapshot):
-                    binding = self.ports.config_service.freeze_model_plan(
+                    binding = self.ports.config_service.freeze_model_plan_binding(
                         resolved_agent_id, queue_record.input.model_plan_id,
                     )
+                # 冻结入队时选择的 Thread 档位，恢复执行直接读取已合并的绑定。
+                binding = apply_queued_reasoning_effort(binding, queue_record.input.reasoning_effort)
                 plan_binding = await run_sync_shielded(
-                    checkpointer.execution_model_plan, admission, checkpoint_ns=rollout_checkpoint_ns,
+                    checkpointer.execution_model_plan_binding, admission, checkpoint_ns=rollout_checkpoint_ns,
                     binding=binding,
                 )
             if plan_binding is None or plan_binding["model_plan_id"] != queue_record.input.model_plan_id:
                 raise CheckpointRecoveryRejectedError("原执行缺少一致的冻结模型方案，拒绝改投当前配置")
-            model_plan_token = set_current_model_plan(plan_binding)
+            model_plan_token = set_current_model_plan_binding(plan_binding)
             with self.ports.config_service.use_snapshot(config_snapshot):
                 tool_config = self.ports.config_service.get_agent_tool_config(resolved_agent_id)
                 policy_resolver = self.ports.config_service.get_tool_policy_resolver(resolved_agent_id)
@@ -631,20 +610,28 @@ class StepRunner:
                 langgraph_thread_id=thread_id,
             )
 
-            def extension_skill_names_for_tool_call(tool_call_id: str, tool_id: str) -> tuple[str, ...]:
-                catalog = checkpointer.load_tool_call_extension_catalog(
-                    session_id, thread_id=thread_id, tool_call_id=tool_call_id,
-                    checkpoint_ns=rollout_checkpoint_ns, tool_ids=frozenset({tool_id}),
-                )
-                if not catalog.definitions:
-                    # 未知工具由原调用入口报告；说明归因不改变执行错误。
+            extension_batch = ExtensionDispatchBatch(session_id, thread_id)
+
+            async def extension_skill_names_for_tool_call(call: ToolCallbackBinding, tool_id: str) -> tuple[str, ...]:
+                try:
+                    frozen = await extension_batch.prepare(
+                        model_call_id=call.model_call_id, tool_call_id=call.tool_call_id,
+                        pending_calls=lambda: message_stream_runtime.unsettled_tool_calls_for_model(call.model_call_id),
+                        restore=lambda: run_sync_shielded(
+                            checkpointer.resolve_extension_dispatch_for_tool_call,
+                            session_id, thread_id=thread_id, tool_call_id=call.tool_call_id,
+                            model_call_id=call.model_call_id, checkpoint_ns=rollout_checkpoint_ns,
+                        ),
+                    )
+                except ExtensionCatalogUnavailableError:
+                    # 批次失败由原工具入口提交配对结果。此处保留开始事件。
                     return ()
-                definition, = catalog.definitions
-                if definition.metadata.tool_id != tool_id:
-                    raise RuntimeError("工具 Skill 归因与原封存 tool_id 不一致")
-                return tuple(
-                    association.skill_name for association in definition.skill_associations
-                    if association.status == "available"
+
+                return await run_sync_shielded(
+                    frozen.skill_names, tool_id,
+                    lambda snapshot, binding: checkpointer.read_resource_activation_payload(
+                        snapshot, binding, storage_owner=(session_id, thread_id), checkpoint_ns=rollout_checkpoint_ns,
+                    ),
                 )
 
             # 获取 lease 留在 admission/stream 的取消闭包中；建图在飞时不得释放 Job 槽。
@@ -655,7 +642,6 @@ class StepRunner:
                     execution_overrides=execution_overrides,
                     model_visibility_overrides=model_visibility_overrides,
                     model_plan=restore_environment_secret_references(plan_binding),
-                    include_team_tools=include_team_tools,
                     graph_binding=graph_binding,
                 )
             )
@@ -721,6 +707,7 @@ class StepRunner:
                 await model_call_adapter.converge_final_checkpoint(final_message_id)
 
             config["metadata"] = {GRAPH_EXECUTION_METADATA: graph_execution_metadata(admission, graph_binding)}
+            batch_token = current_extension_dispatch_batch.set(extension_batch)
             retry_result = await run_agent_with_retries(
                 agent=agent,
                 checkpointer=checkpointer,
@@ -734,19 +721,13 @@ class StepRunner:
                 next_input_messages=next_input_messages,
                 extension_skill_names_resolver=extension_skill_names_for_tool_call,
                 publish=event_publisher.publish,
-                session_changes_service=self.ports.session_changes_service,
                 workspace_root=self.ports.workspace_root,
                 model_timeout_seconds=self.ports.model_timeout_seconds,
                 message_stream_runtime=message_stream_runtime,
                 turn_scope=turn_scope,
                 progress_reporter=progress_reporter,
                 requested_custom_tool_names=requested_custom_tool_names,
-                requires_delegated_report=requires_delegated_report,
-                parent_session_id=parent_session_id,
-                delegated_report_allowed_kinds=delegated_report_allowed_kinds,
-                requires_session_question_reply=requires_session_question_reply,
-                question_source=question_source,
-                question_communication_id=question_communication_id,
+                completion_obligation=completion_obligation,
                 finalize=finalize_result,
                 resume_from_checkpoint=resume_checkpoint_id is not None,
                 approval_waiter=lambda snapshot: self.ports.tool_approvals.wait(
@@ -839,11 +820,13 @@ class StepRunner:
             if activation_token is not None:
                 reset_current_execution_resource_activation(activation_token)
             if model_plan_token is not None:
-                reset_current_model_plan(model_plan_token)
+                reset_current_model_plan_binding(model_plan_token)
             if execution_admission_token is not None:
                 reset_current_execution_admission(execution_admission_token)
             if message_delta_token is not None:
                 reset_current_model_delta_sink(message_delta_token)
+            if batch_token is not None:
+                current_extension_dispatch_batch.reset(batch_token)
             if message_stream_runtime is not None:
                 clear_model_run_id_queue(message_stream_runtime)
             if turn_scope_token is not None:

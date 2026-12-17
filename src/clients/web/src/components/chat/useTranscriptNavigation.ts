@@ -12,6 +12,9 @@ import type { TurnToolResultDTO, TurnMessageLocationDTO, TurnMessageReferenceDTO
 import { nodeKey, encodeNode, contextAnchorReference, readingAnchorAt, type ReadingAnchor, type DisclosureOverrides, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
 export interface TranscriptViewportPosition { reading_anchor: ReadingAnchor | null; follow_latest: boolean; disclosures?: DisclosureOverrides }
+export function transcriptNodePosition(node_key: TranscriptNodeKey): TranscriptViewportPosition {
+  return { follow_latest: false, reading_anchor: { node_key, content_position: { block: 0, offset_px: 0 }, viewport_offset_px: 0 } };
+}
 export type TranscriptViewportChangeReason = "scroll" | "navigation" | "layout" | "disclosure";
 interface Navigation { scopeKey: string; turnId: string; phase: "loading" | "positioning" | "located" | "unavailable" | "error"; message: string; cause?: unknown }
 interface AnchorTask {
@@ -101,10 +104,16 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
         if (latestRequest.current === ticket && current.current.scopeKey === scopeKey) { followsLatestRef.current = false; current.current.onViewStateRestoreStatus?.(errorMessage(cause)); }
       });
     } else {
-      streamRef.current?.scrollToIndex({index:"LAST", align:"end", behavior});
+      // 末尾是当前滚动容器的边界，无须向虚拟列表排队定位并在测量后重放。
+      const scroller = scrollerRef.current;
+      if (scroller) {
+        const top = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        if (behavior === "smooth") scroller.scrollTo({top, behavior});
+        else scroller.scrollTop = top;
+      }
       publish();
     }
-  }, [cancelAnchor, followsLatestRef, hasNewerMessages, onLoadLatestMessages, scopeKey, streamRef]);
+  }, [cancelAnchor, followsLatestRef, hasNewerMessages, onLoadLatestMessages, scopeKey, scrollerRef]);
   const align = React.useCallback(() => {
     const task = anchorRef.current, scroller = scrollerRef.current;
     if (!task || task.loading || !scroller || !canAlign() || task.scopeKey !== current.current.scopeKey) return;

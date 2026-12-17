@@ -113,11 +113,11 @@ def committed_rollout(
         "UPDATE database_meta SET committed_jsonl_offset = committed_jsonl_offset - 1",
         "UPDATE database_meta SET last_commit_id = last_commit_id - 1",
         (
-            "UPDATE storage_commits SET jsonl_offset_before = jsonl_offset_before + 1 "
+            "UPDATE storage_commits SET jsonl_start_offset = jsonl_start_offset + 1 "
             "WHERE commit_kind = 'terminal_convergence'"
         ),
         (
-            "UPDATE storage_commits SET jsonl_offset_after = jsonl_offset_after + 1 "
+            "UPDATE storage_commits SET jsonl_end_offset = jsonl_end_offset + 1 "
             "WHERE commit_kind = 'terminal_convergence'"
         ),
         (
@@ -125,7 +125,7 @@ def committed_rollout(
             "WHERE commit_kind = 'terminal_convergence'"
         ),
         (
-            "UPDATE storage_commits SET jsonl_fsync_at = NULL "
+            "UPDATE storage_commits SET created_at = '' "
             "WHERE commit_kind = 'acceptance'"
         ),
         "DELETE FROM storage_commits WHERE commit_kind = 'terminal_convergence'",
@@ -137,7 +137,7 @@ def committed_rollout(
         "chain-before",
         "chain-after",
         "metadata-count",
-        "missing-barrier",
+        "missing-timestamp",
         "missing-commit",
     ],
 )
@@ -182,8 +182,8 @@ def test_valid_commit_chain_reclaims_only_uncommitted_tail(
             "SELECT status, final_item_id FROM turn_records"
         ).fetchone() == ("completed_empty", None)
         commits = connection.execute(
-            "SELECT commit_kind, commit_mode, jsonl_offset_before, "
-            "jsonl_offset_after, jsonl_record_count FROM storage_commits "
+            "SELECT commit_kind, commit_mode, jsonl_start_offset, "
+            "jsonl_end_offset, jsonl_record_count FROM storage_commits "
             "ORDER BY commit_id"
         ).fetchall()
     assert commits == [
@@ -293,7 +293,7 @@ def test_warm_initialization_only_reencodes_new_bodies_and_rejects_changed_bytes
 
 
 @pytest.mark.parametrize(("corruption", "match"), [
-    ("UPDATE item_catalog SET source_revision='unrelated'", "source_revision"),
+    ("UPDATE item_catalog SET source_revision_override='unrelated'", "source_revision"),
     ("UPDATE item_catalog SET payload_length=payload_length+1", "payload_length"),
     ("UPDATE item_catalog SET content_hash='unrelated'", "content_hash"),
 ])
@@ -331,8 +331,8 @@ def test_invalid_catalog_preserves_committed_body_and_tail(
 @pytest.mark.parametrize(
     ("corruption", "match"),
     [
-        ("UPDATE item_catalog SET source_revision = ''", "source_revision"),
-        ("UPDATE item_catalog SET source_revision = 'unrelated'", "source_revision"),
+        ("UPDATE item_catalog SET source_revision_override = ''", "source_revision"),
+        ("UPDATE item_catalog SET source_revision_override = 'unrelated'", "source_revision"),
         (
             "UPDATE item_catalog SET payload_length = payload_length + 1",
             "payload_length",
@@ -544,7 +544,6 @@ def test_ordinary_read_checks_consumed_commit_and_owner_without_auditing_old_his
     with rollout.jsonl.open("ab") as stream:
         stream.write(b"uncommitted-tail")
     before = rollout.jsonl.read_bytes()
-    with storage.open_read_snapshot(rollout.session_id, thread) as snapshot:
-        with pytest.raises((RuntimeError, ValueError)):
-            consume(snapshot)
+    with storage.open_read_snapshot(rollout.session_id, thread) as snapshot, pytest.raises((RuntimeError, ValueError)):
+        consume(snapshot)
     assert rollout.jsonl.read_bytes() == before

@@ -185,9 +185,8 @@ async def test_workspace_diagnostics_probes_only_selected_workspace(tmp_path: Pa
     def respond(request: httpx.Request) -> httpx.Response:
         owner = request.headers.get("X-BoxTeam-Workspace-Id")
         requests.append((request.url.path, owner))
-        if request.url.path == "/api/v1/health":
-            return httpx.Response(200, json={"status": "ok", "workspace_id": owner})
-        return httpx.Response(200, json={"data": {"healthy": True}})
+        assert request.url.path == "/api/v1/health"
+        return httpx.Response(200, json={"status": "ok", "workspace_id": owner})
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **options: original_client(
         **options, transport=httpx.MockTransport(respond),
@@ -202,7 +201,7 @@ async def test_workspace_diagnostics_probes_only_selected_workspace(tmp_path: Pa
         result = await collect_gateway_diagnostics(registry, gateway_id=gateway_id, selected_workspace_id=workspace_id)
 
     assert [(item.workspace_id, item.status) for item in result.workspaces] == [(workspace_id, "ready")]
-    assert requests == [("/api/v1/health", workspace_id), ("/api/v1/config/reload-status", workspace_id)]
+    assert requests == [("/api/v1/health", workspace_id)]
 
 
 def test_explicit_instance_log_stays_readable_outside_recent_log_limit(

@@ -7,12 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import commentjson
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
@@ -35,7 +35,7 @@ def ownership_scene(
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     shared = context.runtime_root_for_node("shared-source") / "shared-parent.jsonc"
     shared.parent.mkdir(parents=True, exist_ok=True)
-    shared.write_text(json.dumps({"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
+    shared.write_text(json.dumps({"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
         "agents": {"shared-review": {"name": "共享审查 Agent", "model_plan_id": "default", "instructions": {"system_prompt": "审查。"}}},
     }}}) + "\n", encoding="utf-8")
     source = Path(integration_workspace_config_path)
@@ -97,8 +97,7 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
     assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
     main_digest = hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest()
     result_path = context.artifacts_dir / "source-ownership-result.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
         "--", "bun", "tests/integration/clients/web/settings_source_ownership.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         run = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,

@@ -54,6 +54,7 @@ async def cancel_pending_creation(
         record.status = "deleted"
         record.thread_associations.clear()
         record.reconciliation_status = "verified"
+        record.pending_creation_lease_id = None
         record.error = None
         record.updated_at = owner._now()
         await owner._store.save(record)
@@ -68,6 +69,7 @@ async def create_resource(
     owner: WorkspaceResourceOwner, *, operation: ResourceOperations, retention_scope: RetentionScope, title: str,
     create: Callable[[OwnedResourceRecord], Awaitable[ResourceSnapshot]],
     prepare: Callable[[OwnedResourceRecord], Awaitable[None]] | None = None,
+    persistent_browser: bool = False,
 ) -> ResourceSnapshot:
     operation._assert_open()
     ref = operation._thread
@@ -78,6 +80,7 @@ async def create_resource(
         workspace_id=owner.workspace_id, source_thread=ref,
         retention_scope=retention_scope, title=title,
         created_at=stamp, updated_at=stamp, thread_associations=[] if ref is None else [ref],
+        browser_profile=("persistent" if persistent_browser else "isolated") if owner.kind == "browser" else None,
     )
     lock = asyncio.Lock()
     owner._resource_locks[record.resource_id] = lock
@@ -96,7 +99,7 @@ async def create_resource(
                     operation._assert_open()
                 lease_id = operation._lease_refs[record.resource_id]
                 async with resource_operation_dispatch(
-                    owner, record, lease_id, operation=operation, single_request=True,
+                    owner, record, lease_id, operation=operation, single_request=True, creating=True,
                 ):
                     callback_entered = True
                     runtime = await create(record)
@@ -109,9 +112,12 @@ async def create_resource(
             except BaseException as error:
                 lease_id = operation._lease_refs.get(record.resource_id)
                 if callback_entered and not isinstance(error, ResourceRequestNotDispatched):
-                    receipt = error.creation_receipt if isinstance(error, ResourceRequestError) else None
-                    assert lease_id is not None
-                    await _record_creation_failure(owner, record, receipt, lease_id, error)
+                    if isinstance(error, ResourceRequestError):
+                        assert lease_id is not None
+                        error.resource_id = record.resource_id
+                        error.operation_confirmed = await _record_creation_failure(
+                            owner, record, error.creation_receipt, lease_id, error,
+                        )
                 elif (saved := owner._store.get(record.resource_id)) is None:
                     del owner._resource_locks[record.resource_id]
                 else:
@@ -122,6 +128,33 @@ async def create_resource(
                 raise
     finally:
         operation._pending_resources.remove(record.resource_id)
+
+
+async def reconcile_terminal_creation(
+    owner: WorkspaceResourceOwner, record: OwnedResourceRecord, runtime: ResourceSnapshot | None,
+) -> bool:
+    lease_id = record.pending_creation_lease_id
+    if runtime is None:
+        return False
+    started = runtime.get("status") == "running" or (
+        runtime.get("status") == "completed" and runtime.get("lifetime") == "independent"
+    )
+    if (lease_id is None or record.owner_revision != 1 or record.status not in {"creating", "running"}
+            or not started or runtime.get("creation_receipt") is not True
+            or (runtime.get("terminal_id"), runtime.get("workspace_id"), runtime.get("transport_owner_revision"),
+                runtime.get("reconciliation_status"))
+            != (record.resource_id, record.workspace_id, record.owner_revision, "verified")):
+        return False
+    lease = owner._leases.get_lease(lease_id)
+    if (lease is None or lease.resource_id != record.resource_id
+            or lease.status not in {"reconcile_required", "released"}
+            or any(pending.lease_id != lease_id for pending in owner._leases.leases_for_resource(record.resource_id))):
+        return False
+    # 先释放已核实的原操作；若 owner 写盘失败，同一回执可重试发布。
+    if lease.status != "released":
+        await run_sync_shielded(owner._leases.release, lease_id)
+    record.pending_creation_lease_id = None
+    return True
 
 
 async def _close_unstarted_creation(

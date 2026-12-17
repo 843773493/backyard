@@ -25,6 +25,10 @@ from app.domain.itemized.hashing import (
 from app.domain.itemized.identity.refs import ContextRef, selection_ref_identity
 from app.domain.itemized.plans.contributions import ContextContribution, SourceBinding
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.assembly.content_store import (
+    pack_snapshot_manifest,
+    read_snapshot_manifest,
+)
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_key,
 )
@@ -41,6 +45,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_manifest import 
     detail_relative_path,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.rollout.context_registry import mutate_seal_projection
 from tests.support.rollout.itemized_projection import (
     _project,
     overlay_source,
@@ -50,6 +55,7 @@ from tests.support.rollout.itemized_projection import (
     projection_workspace_root,
     register_projection_draft,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 # pytest 通过本模块导出的 fixture 注入独立的正式测试工作区。
 __all__ = [
@@ -298,23 +304,13 @@ def test_omission_keeps_selection_without_resolving_body_or_tools(
 @pytest.mark.parametrize(
     ("table", "field", "value"),
     [
-        ("context_plan_contributions", "source_revision", "wrong-source"),
-        ("context_plan_contributions", "content_length", 1),
-        ("context_plan_contributions", "content_hash", "sha256:jcs:v1:" + "0" * 64),
         ("context_plan_details", "source_revision", "wrong-source"),
         ("context_plan_details", "content_length", 1),
         ("context_plan_details", "detail_kind", "assembly_snapshot"),
         ("context_plan_details", "retention_class", "assembly_audit"),
         ("context_plan_details", "visibility", "private"),
-        ("tool_set_snapshots", "source_revision", "wrong-source"),
-        ("tool_set_snapshots", "content_length", 1),
-        ("tool_set_snapshots", "content_hash", "sha256:jcs:v1:" + "0" * 64),
-        ("tool_set_snapshots", "tool_policy_version", "wrong-policy"),
-        ("tool_set_snapshots", "tools_json", "[]"),
         ("context_assembly_selections", "contribution_id", "wrong-contribution"),
-        ("context_assembly_selections", "contribution_ordinal", 23),
         ("context_assembly_selections", "plan_ordinal", 23),
-        ("context_assembly_selections", "selection_kind", "tool_set"),
     ],
 )
 def test_persisted_manifest_mismatch_rejects_every_projection(
@@ -329,15 +325,7 @@ def test_persisted_manifest_mismatch_rejects_every_projection(
     # 参数仅来自上面的固定测试矩阵；故障注入修改真实 seal 后的独立测试数据库。
     where = " WHERE plan_ordinal = 1" if table == "context_assembly_selections" else ""
     with sqlite3.connect(session / "rollout/index.sqlite") as connection:
-        if table == "context_plan_contributions":
-            connection.execute(
-                "UPDATE context_plan_contributions "
-                "SET manifest_json = json_set(manifest_json, ?, ?) "
-                "WHERE session_id = ? AND plan_id = ?",
-                (f"$.{field}", value, session_id, plan.plan_id),
-            )
-        else:
-            connection.execute(f"UPDATE {table} SET {field} = ?{where}", (value,))
+        mutate_seal_projection(connection, f"UPDATE {table} SET {field} = ?{where}", (value,))
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
         for projector in (
             restarted.project_context_plan_to_messages,
@@ -475,12 +463,12 @@ def test_missing_or_changed_sealed_detail_cannot_fall_back_to_inline_body(
                     provider_version="contract-provider",
                 )
             assert (
-                restarted._find_runtime_context_plan(
-                    session_id, plan.thread_id, next_draft.plan_id, ""
+                restarted.get_context_plan_registration(
+                    session_id, thread_id=plan.thread_id, plan_id=next_draft.plan_id,
                 ).plan_state
                 == "unsealed"
             )
-            assert restarted._prepared_dispatches == {}
+            assert restarted._pending_sealed_dispatches == {}
             with sqlite3.connect(session / "rollout/index.sqlite") as connection:
                 assert (
                     connection.execute(
@@ -558,13 +546,13 @@ def test_required_detail_failure_blocks_prepared_dispatch(
         before_details = connection.execute(
             "SELECT detail_ref FROM context_plan_details ORDER BY detail_ref"
         ).fetchall()
-    saver.discard_prepared_context_for_dispatch(
+    saver.discard_pending_sealed_dispatch(
         session_id,
         thread,
         execution_id=execution_id,
         assembly_id=snapshot.assembly_id,
     )
-    assert saver._prepared_dispatches == {}
+    assert saver._pending_sealed_dispatches == {}
     if damage == "missing":
         target.unlink()
     elif damage == "unreadable":
@@ -593,9 +581,9 @@ def test_required_detail_failure_blocks_prepared_dispatch(
                     context_source_manager=manager,
                     **arguments,
                 )
-            assert restarted._prepared_dispatches == {}
+            assert restarted._pending_sealed_dispatches == {}
             assert (
-                restarted.consume_prepared_context_for_dispatch(
+                restarted.consume_pending_sealed_dispatch(
                     session_id,
                     thread,
                     execution_id=execution_id,
@@ -777,7 +765,7 @@ def test_invalid_selection_union_is_rejected_in_domain_and_restore(
     ):
         replace(entry, ref=wrong_ref)
     with sqlite3.connect(session / "rollout/index.sqlite") as connection:
-        cursor = connection.execute(
+        cursor = mutate_seal_projection(connection,
             "UPDATE context_assembly_selections SET ref_type = ? "
             "WHERE assembly_id = ? AND plan_ordinal = ?",
             (wrong_ref_type, snapshot.assembly_id, entry.plan_ordinal),
@@ -865,24 +853,38 @@ def test_canonical_and_tool_selection_forbid_detail_and_contribution_slots(
         replace(entry, **{field: values[field]})
     value = detail_ref_key(values[field]) if field == "detail_ref" else values[field]
     with sqlite3.connect(session / "rollout/index.sqlite") as connection:
-        connection.execute(
-            f"UPDATE context_assembly_selections SET {field} = ? "
-            "WHERE assembly_id = ? AND plan_ordinal = ?",
-            (value, snapshot.assembly_id, entry.plan_ordinal),
-        )
+        if field == "contribution_ordinal":
+            # 贡献序号由权威 manifest 保存，SQLite 选集只索引 contribution_id。
+            raw, = connection.execute(
+                "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?",
+                (snapshot.assembly_id,),
+            ).fetchone()
+            manifest = read_snapshot_manifest(raw)
+            manifest["selection"][entry.plan_ordinal][field] = value
+            connection.execute(
+                "UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?",
+                (pack_snapshot_manifest(manifest), snapshot.assembly_id),
+            )
+        else:
+            mutate_seal_projection(connection,
+                f"UPDATE context_assembly_selections SET {field} = ? "
+                "WHERE assembly_id = ? AND plan_ordinal = ?",
+                (value, snapshot.assembly_id, entry.plan_ordinal),
+            )
+    failure = "selection manifest|selection 不得|omitted selection"
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as restarted:
         for projector in (
             restarted.project_context_plan_to_messages,
             restarted.project_context_plan_to_native,
             restarted.project_context_plan_to_history,
         ):
-            with pytest.raises((RuntimeError, ValueError), match="selection manifest"):
+            with pytest.raises((RuntimeError, ValueError), match=failure):
                 projector(
                     session_id,
                     thread,
                     snapshot.as_sealed_plan(),
                 )
-        with pytest.raises((RuntimeError, ValueError), match="selection manifest"):
+        with pytest.raises((RuntimeError, ValueError), match=failure):
             restarted.project_context_plan_to_provider(
                 session_id,
                 thread,
@@ -924,7 +926,8 @@ def test_canonical_source_mismatch_is_rejected_before_seal(
             provider_version="contract-provider",
         )
     assert (
-        saver.list_context_assemblies(
+        read_retained_request_snapshots(
+            saver._storage,
             session_id, saver._storage.storage.main_thread_id(session_id)
         )
         == ()
@@ -1393,7 +1396,8 @@ def test_invalid_request_body_does_not_leave_partial_seal_details(
             request_only_content=bodies,
         )
     assert (
-        saver.list_context_assemblies(
+        read_retained_request_snapshots(
+            saver._storage,
             session_id, saver._storage.storage.main_thread_id(session_id)
         )
         == ()

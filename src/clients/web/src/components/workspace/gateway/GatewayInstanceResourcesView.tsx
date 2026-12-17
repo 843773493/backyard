@@ -1,3 +1,4 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { useEffect, useState } from "react";
 import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import { watchGatewayInstanceResources, type GatewayInstanceResources } from "../../../gatewayApi";
@@ -12,6 +13,7 @@ export default function GatewayInstanceResourcesView({ port, gatewayId, connecti
   const [snapshot, setSnapshot] = useState<GatewayInstanceResources | null>(null);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
+    setSnapshot(null); setError(null);
     const controller = new AbortController();
     void watchGatewayInstanceResources(port, { gateway_id: gatewayId, gateway_connection_id: connectionId },
       controller.signal, setSnapshot, () => setSnapshot(null)).catch(cause => {
@@ -24,21 +26,23 @@ export default function GatewayInstanceResourcesView({ port, gatewayId, connecti
   }, [port, gatewayId, connectionId]);
 
   const unknown = t("gateway.observation.unknown");
+  const sample = snapshot?.status === "sample" ? snapshot : null;
   return <section aria-label={t("gateway.instanceResources.title")}>
     <h4>{t("gateway.instanceResources.title")} · {t(connectionId
       ? "gateway.instanceResources.remote" : "gateway.instanceResources.local")}</h4>
-    {snapshot?.status === "sample" ? <>
-      <p>{t("gateway.instanceResources.memory", snapshot.memory_bytes == null
-        ? unknown : formatByteSize(snapshot.memory_bytes))}</p>
-      <p>{t("gateway.instanceResources.cpu", snapshot.cpu_percent == null
-        ? unknown : `${formatNumber(snapshot.cpu_percent, { maximumFractionDigits: 1 })}%`,
-      snapshot.cpu_seconds == null ? unknown : formatNumber(snapshot.cpu_seconds, { maximumFractionDigits: 1 }))}</p>
-      <p>{t("gateway.instanceResources.sampled", snapshot.instance_id, snapshot.sampled_at == null
-        ? unknown : formatLocalTimestamp(snapshot.sampled_at))}</p>
-    </> : error ? <p role="alert" className="failure-summary">{errorSummary(error)}</p>
+
+    <p className="gateway-metric">{t("gateway.instanceResources.memory", sample?.memory_bytes == null
+        ? unknown : formatByteSize(sample?.memory_bytes))}</p>
+    <p className="gateway-metric">{t("gateway.instanceResources.cpu", sample?.cpu_percent == null
+        ? unknown : `${formatNumber(sample?.cpu_percent, { maximumFractionDigits: 1 })}%`,
+      sample?.cpu_seconds == null ? unknown : formatNumber(sample?.cpu_seconds, { maximumFractionDigits: 1 }))}</p>
+    <div className="gateway-metric">{sample ? <p>{t("gateway.instanceResources.sampled", sample?.instance_id, sample?.sampled_at == null
+        ? unknown : formatLocalTimestamp(sample?.sampled_at))}</p>
+    : error ? <PanelFeedback message={errorSummary(error)} />
       : <p>{t(snapshot?.status === "disabled" ? "gateway.observation.disabled"
         : snapshot?.status === "unavailable" ? "gateway.instanceResources.unavailable"
         : snapshot?.status === "failed" ? "gateway.instanceResources.failed"
         : "gateway.instanceResources.waiting")}</p>}
+    </div>
   </section>;
 }

@@ -61,6 +61,7 @@ export default function ComposerAgentControl({
   const name = agents.find(agent => agent.agent_id === currentAgent)?.name ?? currentAgent;
   const label = name ? t("composer.agent.select", name) : t("workbench.settings.agents");
   const hint = invalid ? `${label} · ${t("composer.agent.unavailable")}` : label;
+  const blocked = pending || disabled;
   const searchLabel = t("composer.agent.search");
   const filter = query.trim().toLocaleLowerCase();
   const matching = agents
@@ -83,8 +84,9 @@ export default function ComposerAgentControl({
         aria-busy={pending}
         aria-haspopup="dialog"
         aria-expanded={open}
-        disabled={pending || disabled}
-        onClick={onToggle}
+        aria-disabled={blocked}
+        tabIndex={blocked ? -1 : undefined}
+        onClick={() => { if (!blocked) onToggle(); }}
       >
         <span
           className={`codicon codicon-${pending ? "loading codicon-modifier-spin" : invalid ? "warning composer-picker-warning" : "robot"} composer-picker-button-icon`}

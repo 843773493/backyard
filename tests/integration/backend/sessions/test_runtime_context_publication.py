@@ -51,13 +51,12 @@ async def test_temporary_stop_fences_runtime_acceptance_and_keeps_original_ident
     thread_id = await sessions.resolve_main_thread(session_id)
     jobs = case.container.job_service
     dispatcher = case.container.runtime_source_dispatcher
-    orchestrator = case.container.session_orchestrator
     await jobs.control_thread_advancement(session_id, thread_id, action="pause", expected_execution_id=None)
     message = _notice("内部触发首次落盘")
 
     async def submit(key: str):
-        return await orchestrator.submit_runtime_event(
-            session_id, message, thread_id=thread_id, source_id="stop-fence", idempotency_key=key,
+        return await dispatcher.submit(
+            session_id, thread_id, message, source_id="stop-fence", idempotency_key=key,
             task_trigger="follow_up",
         )
 
@@ -98,22 +97,23 @@ async def test_runtime_priority_is_explicit_and_preserved_by_real_admission(
     jobs = case.container.job_service
     await jobs.control_thread_advancement(session_id, thread_id, action="pause", expected_execution_id=None)
     for source_id, background in (("goal:only-a-name", False), ("renamed-owner", True)):
+        association = {"task_id": "task-explicit", "task_revision": 7, "task_check_only": False}
         message = internal_message_factory.build(kind="checkpoint_reminder", control="等待队列，不请求模型",
-            metadata={"task_id": "task-explicit", "task_revision": 7, "task_check_only": False})
-        accepted = await case.container.session_orchestrator.submit_runtime_event(
-            session_id, message, thread_id=thread_id, source_id=source_id,
+            metadata=association if context_mode == "event" else {"task_id": "belongs-to-state-body"})
+        accepted = await case.container.runtime_source_dispatcher.submit(
+            session_id, thread_id, message, source_id=source_id,
             idempotency_key=source_id, background=background, context_mode=context_mode,
-            task_trigger="automation",
+            task_trigger="persistent_task", state_dispatch_metadata=association,
         )
         record = case.container.checkpointer.execution_queue_record(session_id, thread_id, accepted.job_id)
         assert record.phase == "queued" and record.input.background is background
         job = jobs._jobs[accepted.job_id]
         assert job.message_metadata["task_id"] == "task-explicit"
         assert job.message_metadata["task_revision"] == 7
-        retried = await case.container.session_orchestrator.submit_runtime_event(
-            session_id, message, thread_id=thread_id, source_id=source_id,
+        retried = await case.container.runtime_source_dispatcher.submit(
+            session_id, thread_id, message, source_id=source_id,
             idempotency_key=source_id, background=background, context_mode=context_mode,
-            task_trigger="automation",
+            task_trigger="persistent_task", state_dispatch_metadata=association,
         )
         assert retried.job_id == accepted.job_id
     assert case.call_count(session_id, thread_id) == 0
@@ -126,12 +126,12 @@ async def test_idle_publication_is_durable_without_execution_and_consumed_by_rea
     case = source_case
     session_id = await create_session(case.client, "仅发布服务状态")
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
-    orchestrator = case.container.session_orchestrator
+    dispatcher = case.container.runtime_source_dispatcher
     message = _notice("context-only-idle-private：服务已经就绪。")
-    arguments = {"thread_id": thread_id, "source_id": "task:service-ready", "idempotency_key": "idle-ready"}
+    arguments = {"source_id": "task:service-ready", "idempotency_key": "idle-ready"}
 
-    receipt = await orchestrator.publish_runtime_context(session_id, message, **arguments)
-    assert await orchestrator.publish_runtime_context(session_id, message, **arguments) == receipt
+    receipt = await dispatcher.publish_context(session_id, thread_id, message, **arguments)
+    assert await dispatcher.publish_context(session_id, thread_id, message, **arguments) == receipt
     assert (receipt.session_id, receipt.thread_id, receipt.source_id) == (session_id, thread_id, arguments["source_id"])
     for table in ("executions", "turn_records", "model_calls", "runtime_execution_wakeups", "context_source_control_states"):
         assert case.sql(session_id, thread_id, f"SELECT COUNT(*) FROM {table}") == [(0,)]
@@ -146,12 +146,12 @@ async def test_idle_publication_is_durable_without_execution_and_consumed_by_rea
         assert stored.payload == message.content
         assert stored.source_manifest is not None and stored.source_manifest.source_revision == receipt.revision
     with pytest.raises(RuntimeError, match="preimage 冲突"):
-        await orchestrator.publish_runtime_context(session_id, _notice("同一事件不允许更换正文。"), **arguments)
+        await dispatcher.publish_context(session_id, thread_id, _notice("同一事件不允许更换正文。"), **arguments)
     with pytest.raises(RuntimeError, match="preimage 冲突"):
-        await orchestrator.submit_runtime_event(
-            session_id, message, thread_id=thread_id,
+        await dispatcher.submit(
+            session_id, thread_id, message,
             source_id=arguments["source_id"], idempotency_key=arguments["idempotency_key"],
-            task_trigger="automation",
+            task_trigger="persistent_task",
         )
 
     first_call, second_call = await case.plan(session_id, [{"content": "首次消费状态。"}, {"content": "继续沿用状态。"}])
@@ -161,7 +161,7 @@ async def test_idle_publication_is_durable_without_execution_and_consumed_by_rea
     assert _wire_text(case.request(first_call)["messages"]).count("context-only-idle-private") == 1
     assembly_id, = case.sql(session_id, thread_id, "SELECT assembly_id FROM context_assemblies")[0]
     frozen = case.container.checkpointer.get_context_assembly(session_id, thread_id, assembly_id=assembly_id).to_dict()
-    assert await orchestrator.publish_runtime_context(session_id, message, **arguments) == receipt
+    assert await dispatcher.publish_context(session_id, thread_id, message, **arguments) == receipt
     second = await _send(case, session_id, "用户再次请求。")
     assert isinstance(second["job_id"], str)
     await _job(case, second["job_id"])
@@ -194,9 +194,8 @@ async def test_busy_publication_waits_for_next_model_preparation_without_new_job
         await asyncio.to_thread(case.control.acknowledged, first_call, "model.response_ready", 30)
         before = case.request(first_call)
         assert "context-only-busy-private" not in _wire_text(before)
-        receipt = await case.container.session_orchestrator.publish_runtime_context(
-            session_id, _notice("context-only-busy-private：服务刚刚上线。"),
-            thread_id=thread_id, source_id="task:busy-service", idempotency_key="busy-ready",
+        receipt = await case.container.runtime_source_dispatcher.publish_context(
+            session_id, thread_id, _notice("context-only-busy-private：服务刚刚上线。"), source_id="task:busy-service", idempotency_key="busy-ready",
         )
         assert case.request(first_call) == before
         assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM executions") == [(1,)]
@@ -240,7 +239,7 @@ async def test_interrupted_publication_recovers_from_canonical_fact_without_repl
     session_id = await create_session(case.client, "仅发布的结算中断")
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
     message = _notice("context-only-recovery-private：原始事件。")
-    arguments = {"thread_id": thread_id, "source_id": "task:recovery", "idempotency_key": "recovery"}
+    arguments = {"source_id": "task:recovery", "idempotency_key": "recovery"}
     dispatcher = case.container.runtime_source_dispatcher
     resolver = case.container.session_service.path_resolver
     database = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
@@ -249,7 +248,7 @@ async def test_interrupted_publication_recovers_from_canonical_fact_without_repl
         case.container.checkpointer, "consume_mutation_intent", side_effect=RuntimeError("publication source fault"),
     )
     with target, pytest.raises(RuntimeError, match="publication .* fault"):
-        await case.container.session_orchestrator.publish_runtime_context(session_id, message, **arguments)
+        await case.container.runtime_source_dispatcher.publish_context(session_id, thread_id, message, **arguments)
     with closing(SessionControlStore(database)) as control:
         (interrupted,) = control.list_non_terminal_leases()
         assert interrupted.state == "settling"
@@ -265,7 +264,7 @@ async def test_interrupted_publication_recovers_from_canonical_fact_without_repl
         assert lease.fencing_token > interrupted.fencing_token
         assert control.list_non_terminal_leases() == ()
     if source_committed:
-        receipt = await case.container.session_orchestrator.publish_runtime_context(session_id, message, **arguments)
+        receipt = await case.container.runtime_source_dispatcher.publish_context(session_id, thread_id, message, **arguments)
         assert case.sql(session_id, thread_id, "SELECT item_id FROM item_catalog") == [(receipt.item_id,)]
     else:
         with pytest.raises(RuntimeError, match="生命周期准入已失效"):
@@ -291,18 +290,16 @@ async def test_context_only_fork_keeps_consumed_source_without_importing_later_o
     case = source_case
     session_id = await create_session(case.client, "fork 仅发布的事件")
     main_thread = await case.container.session_service.resolve_main_thread(session_id)
-    orchestrator = case.container.session_orchestrator
-    receipt = await orchestrator.publish_runtime_context(
-        session_id, _notice("context-only-fork-included：已在历史请求消费。"),
-        thread_id=main_thread, source_id="task:fork-source", idempotency_key="fork-included",
+    dispatcher = case.container.runtime_source_dispatcher
+    receipt = await dispatcher.publish_context(
+        session_id, main_thread, _notice("context-only-fork-included：已在历史请求消费。"), source_id="task:fork-source", idempotency_key="fork-included",
     )
     await case.plan(session_id, [{"content": "完成公开来源历史。"}])
     first = await _send(case, session_id, "生成真实可 fork 的历史。")
     assert isinstance(first["job_id"], str)
     await _job(case, first["job_id"])
-    excluded = await orchestrator.publish_runtime_context(
-        session_id, _notice("context-only-fork-excluded：晚于完成锚点。"),
-        thread_id=main_thread, source_id="task:fork-source", idempotency_key="fork-excluded",
+    excluded = await dispatcher.publish_context(
+        session_id, main_thread, _notice("context-only-fork-excluded：晚于完成锚点。"), source_id="task:fork-source", idempotency_key="fork-excluded",
     )
     deadline = fork_deadlines.for_operation(session_id, "context-only-fork")
     try:

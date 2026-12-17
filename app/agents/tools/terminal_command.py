@@ -120,13 +120,10 @@ def _build_windows_shell_input(
     lines = [f"echo {start_marker}"]
     if working_directory is not None:
         lines.append(f"cd /d {_quote_windows_cmd_argument(working_directory)}")
-    lines.extend(
-        [
-            command_text,
-            'set "__BOXTEAM_RC=%ERRORLEVEL%"',
-            f"echo {done_marker}:%__BOXTEAM_RC%",
-        ]
-    )
+    # CMD 先解析整条复合输入；回执不排在交互程序的 PTY 输入队列中。
+    command_line = command_text.rstrip("\r\n")
+    command_line += f" & call echo {done_marker}:%%ERRORLEVEL%%"
+    lines.append(command_line)
     return "\r\n".join(lines) + "\r"
 
 

@@ -417,7 +417,14 @@ body.is-layout-resizing {
   color: var(--bt-status-danger);
 }
 
+.workspace-markdown-mermaid > .workspace-markdown-mermaid-loading {
+  position: absolute;
+  inset-inline: 0;
+}
+
 .workspace-markdown-mermaid {
+  position: relative;
+  min-height: 1.5em;
   max-width: 100%;
   margin: 16px 0;
   overflow: auto;
@@ -430,6 +437,8 @@ body.is-layout-resizing {
 }
 
 .workspace-markdown-mermaid-error pre {
+  max-height: min(12em, 30vh);
+  overflow: auto;
   margin-bottom: 0;
   white-space: pre-wrap;
 }
@@ -823,7 +832,6 @@ body.is-layout-resizing {
 }
 
 .auxiliary-empty-row,
-.auxiliary-change-summary,
 .files-tree-item {
   display: flex;
   align-items: center;
@@ -835,14 +843,6 @@ body.is-layout-resizing {
 
 .auxiliary-empty-row.muted {
   color: var(--bt-text-subtle);
-}
-
-.auxiliary-change-summary {
-  margin-top: 8px;
-}
-
-.auxiliary-change-summary-hero {
-  margin: 0 0 10px;
 }
 
 .auxiliary-tree-section {
@@ -865,15 +865,6 @@ body.is-layout-resizing {
   line-height: 1.45;
 }
 
-.auxiliary-change-stat.added {
-  color: var(--bt-status-success);
-}
-
-.auxiliary-change-stat.removed {
-  color: var(--bt-status-danger);
-}
-
-.auxiliary-change-muted,
 .files-tree-item.muted {
   color: var(--bt-text-subtle);
 }
@@ -1108,7 +1099,7 @@ body.is-layout-resizing {
   min-width: 0;
 }
 
-.files-tree-quick-main {
+.files-tree-favorite-main {
   flex: 1 1 auto;
 }
 
@@ -1117,64 +1108,6 @@ body.is-layout-resizing {
   margin-left: auto;
   color: var(--bt-text-subtle);
   font-size: var(--bt-font-size-small);
-}
-
-.files-tree-context-menu {
-  min-width: 210px;
-}
-
-.files-tree-context-menu button {
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-}
-
-.files-tree-context-separator {
-  height: 1px;
-  margin: 4px 8px;
-  background: var(--bt-menu-separator-background);
-}
-
-.files-tree-context-keybinding {
-  flex: 0 0 auto;
-  margin-left: auto;
-  padding-left: 18px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
-}
-
-.files-tree-context-shortcut-action {
-  position: relative;
-  display: flex;
-  min-width: 0;
-}
-
-.files-tree-context-shortcut-action > [role="menuitem"] {
-  flex: 1 1 auto;
-  padding-right: 34px;
-}
-
-.files-tree-context-shortcut-action > .files-tree-context-apply {
-  position: absolute;
-  top: 2px;
-  right: 3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: calc(100% - 4px);
-  padding: 0;
-  border: 0;
-  border-radius: var(--bt-radius-small);
-  background: var(--bt-toolbar-hover-background);
-  color: var(--bt-text-muted);
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.files-tree-context-shortcut-action:hover > .files-tree-context-apply,
-.files-tree-context-shortcut-action:focus-within > .files-tree-context-apply {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .files-tree-search {

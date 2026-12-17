@@ -1,11 +1,32 @@
 """从真实消息入口生成 main/child 历史，验证 canonical 正文查询和原 around 读取。"""
 
 import asyncio
+import json
+import sqlite3
+from contextlib import closing
 
 import httpx
 import pytest
 
 from app.core.path_utils import workspace_context
+from app.core.resource_uri import thread_resource_uri
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.session_control_store import SessionControlStore
+from app.domain.itemized.identity.refs import ContextRef, ref_identity
+from app.domain.session_catalog import (
+    SharedForkPrefix,
+    SharedForkSegment,
+    ThreadForkCompletion,
+)
+from app.services.infrastructure.rollout_context.assembly.content_store import (
+    load_snapshot,
+    snapshot_node_references,
+    store_snapshot,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
+    HistoricalNamespaceBinding,
+    bind_captured_namespace,
+)
 from app.services.infrastructure.rollout_history import message_search
 from tests.integration.backend.sessions.test_cold_rollout_history import (
     history_client as history_client,  # noqa: PLC0414
@@ -35,7 +56,10 @@ async def search_history(recording_runtime_case: RuntimeCase, history_client: ht
     child = await _child(case, session_id)
     cold = await _child(case, session_id, creation_key="search-cold-child")
     base = f"/api/v1/sessions/{session_id}/threads"
-    contents = {main: ["只属于 main 的正文"], child: ["前缀😀\n" + "长" * 66000 + "定位词\n😀定位词", "第二轮😀定位词"]}
+    contents = {
+        main: ["只属于 main 的正文"],
+        child: ["前缀😀\n" + "长" * 66000 + "定位词\n😀定位词", "第二轮😀定位词" + "后续" * 24],
+    }
     accepted = {}
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
         for thread_id, values in contents.items():
@@ -166,6 +190,56 @@ async def test_message_search_limits_and_stale_references_are_explicit(
     assert stale.json()["detail"]["code"] == "stale_turn_cursor"
 
 
+async def test_thread_find_walks_both_directions_with_scoped_cursors(
+    history_client: httpx.AsyncClient, search_history, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _session_id, base, _main, child, _cold, contents, accepted = search_history
+    endpoint = f"{base}/{child}/history/search"
+
+    async def find(query="定位词", *, direction="before", scopes=("user",), anchor=None, cursor=None):
+        navigation = {"direction": direction, "scopes": list(scopes)}
+        if anchor is not None:
+            navigation["anchor"] = anchor
+        response = await history_client.post(endpoint, json={
+            "query": query, "limit": 1, "navigation": navigation, **({"cursor": cursor} if cursor else {}),
+        })
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    def anchor_at(hit, edge):
+        reference = hit["reference"]
+        return {"item_id": reference["item_id"], "codepoint": reference[f"{edge}_codepoint"]}
+
+    newest, = (await find())["items"]
+    assert newest["message_id"] == accepted[child, 1]["message_id"]
+    last, = (await find(anchor=anchor_at(newest, "start")))["items"]
+    assert last["message_id"] == accepted[child, 0]["message_id"]
+    assert last["reference"]["start_codepoint"] == contents[child][0].rindex("定位词")
+    first, = (await find(anchor=anchor_at(last, "start")))["items"]
+    assert first["reference"]["start_codepoint"] == contents[child][0].index("定位词")
+    assert (await find(direction="after", anchor=anchor_at(first, "end")))["items"] == [last]
+    assert (await find(anchor=anchor_at(first, "start")))["complete"]
+    assert (await find(anchor={"turn_id": last["turn_id"]}))["items"] == [last]
+
+    final, = (await find("真实编译图回复", scopes=("final",)))["items"]
+    assert final["role"] == "assistant"
+    assert (await find("真实编译图回复", scopes=("assistant",)))["items"] == []
+    assert (await find("真实编译图回复", scopes=("user",)))["items"] == []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(message_search, "MAX_SEARCH_ITEMS", 1)
+        partial = await find("不存在")
+        assert partial["limited_reason"] == "scan_limit"
+        assert partial["scanned_items"] == 1 and partial["items"] == []
+        finished = await find("不存在", cursor=partial["cursor"])
+        assert finished["complete"] and finished["scanned_items"] == 1
+        rejected = await history_client.post(endpoint, json={
+            "query": "不存在", "cursor": partial["cursor"],
+            "navigation": {"direction": "after", "scopes": ["user"]},
+        })
+        assert rejected.status_code == 400, rejected.text
+
+
 async def test_item_inspection_uses_exact_owner_and_reads_only_selected_body(
     runtime_case: RuntimeCase, history_client: httpx.AsyncClient, search_history, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -230,3 +304,416 @@ async def test_item_inspection_uses_exact_owner_and_reads_only_selected_body(
         located = container.trace_event_store.locate(reference)
         assert located.record.thread_id == child and located.record.type == "job_started"
         assert reads == [(location["item_id"],)] * 2, "请求和 Trace 定位不补读 Item 正文"
+
+
+async def test_inherited_item_inspection_reads_only_frozen_members(
+    runtime_case: RuntimeCase, history_client: httpx.AsyncClient, search_history, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api.deps import (
+        get_llm_request_log_reader,
+        get_session_context_fork_service,
+    )
+    from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
+
+    session_id, base, main, child, cold, contents, accepted = search_history
+    container = runtime_case.runner.container
+    history_client._transport.app.dependency_overrides[get_llm_request_log_reader] = lambda: container.llm_request_log_reader
+    history_client._transport.app.dependency_overrides[get_session_context_fork_service] = (
+        lambda: container.session_context_fork_service
+    )
+    saver = runtime_case.runner.saver
+    reader = saver._context_reader
+    cold_root = saver._storage.storage.root(session_id, thread_id=cold)
+
+    async def locate(thread_id, message_id):
+        response = await history_client.post(f"{base}/{thread_id}/items/inspect", json={
+            "operation": "location", "message_id": message_id,
+        })
+        assert response.status_code == 200, response.text
+        return response.json()["data"]["location"]["item_id"]
+
+    def segment(thread_id, item_id):
+        with reader.open_snapshot(session_id, thread_id) as snapshot:
+            view_id = reader.active_view_id(snapshot)
+            (cutoff,) = snapshot.connection.execute(
+                "SELECT context_ordinal FROM context_view_items WHERE view_id=? AND item_id=?",
+                (view_id, item_id),
+            ).fetchone()
+            (commit_cutoff,) = snapshot.connection.execute(
+                "SELECT MAX(commit_id) FROM storage_commits WHERE status='committed'",
+            ).fetchone()
+            return SharedForkSegment(thread_id=thread_id, rollout_id=snapshot.rollout_id, view_id=view_id,
+                                     context_cutoff=cutoff, commit_cutoff=commit_cutoff)
+
+    original = reader.read_canonical_items
+    reads = []
+
+    def read_selected(snapshot, *, item_ids=None):
+        assert item_ids is not None
+        reads.append((snapshot.thread_id, tuple(item_ids)))
+        return original(snapshot, item_ids=item_ids)
+
+    monkeypatch.setattr(reader, "read_canonical_items", read_selected)
+    with workspace_context(container.workspace_id, runtime_case.runner.workspace, session_catalog=container.session_catalog):
+        main_item = await locate(main, accepted[main, 0]["message_id"])
+        selected = await locate(child, accepted[child, 0]["message_id"])
+        excluded = await locate(child, accepted[child, 1]["message_id"])
+        first = accepted[main, 0]["turn_id"]
+        with reader.open_snapshot(session_id, main) as snapshot:
+            main_final = reader.read_turn_projections(snapshot, reader.resolve_chain(snapshot), [first])[first]["final_item_id"]
+        ancestry = (segment(main, main_final), segment(child, selected))
+        source = ancestry[-1]
+        selected_turn = accepted[child, 0]["turn_id"]
+        excluded_turn = accepted[child, 1]["turn_id"]
+        with reader.open_frozen_segment(session_id, source) as (snapshot, chain):
+            bounds = reader.read_history_snapshot_bounds(snapshot, chain)
+            assert bounds.upper_turn_ordinal == 1
+            rows, has_more = reader.read_context_turn_page(
+                snapshot, chain, direction="tail", anchor_ordinal=None, upper_ordinal=bounds.upper_turn_ordinal, limit=2,
+            )
+            assert [row[0] for row in rows] == [selected_turn]
+            assert not has_more
+            assert [row[0] for row in reader.read_context_turn_ids(
+                snapshot, chain, [selected_turn, excluded_turn],
+            )] == [selected_turn]
+            projection = reader.read_turn_projections(snapshot, chain, [selected_turn])[selected_turn]
+            assert projection["status"] == "truncated"
+            live = reader.read_turn_projections(
+                snapshot, reader.resolve_chain(snapshot), [selected_turn],
+            )[selected_turn]
+            assert live["status"] == "completed"
+            assert projection["updated_at"] < live["updated_at"]
+            assert projection["activity_stats"]["duration_ms"] is None
+            assert not projection["final_items"]
+            assert projection["final_message_sequence"] is None
+            assert "first_model_request" not in projection
+            assert not reader.read_context_notices(snapshot, chain, turn_ids=[selected_turn], execution_ids=[])
+            records = reader.read_projection_records_batch(snapshot, chain=chain, turn_ids=[selected_turn])
+            assert len(records[selected_turn]) == 1
+            assert records[selected_turn][0]["message_id"] == accepted[child, 0]["message_id"]
+            final_item_id = live["final_item_id"]
+        through_final = segment(child, final_item_id)
+        with reader.open_frozen_segment(session_id, through_final) as (snapshot, chain):
+            projection = reader.read_turn_projections(snapshot, chain, [selected_turn])[selected_turn]
+            assert projection["status"] == "completed"
+            assert projection["final_item_id"] == final_item_id
+            call_id = projection["first_model_request"]["model_call_id"]
+            assert call_id == live["first_model_request"]["model_call_id"]
+            notices = reader.read_context_notices(snapshot, chain, turn_ids=[selected_turn], execution_ids=[])
+            assert notices and {notice.model_call_id for notice in notices} == {call_id}
+            (root_commit,) = snapshot.connection.execute(
+                "SELECT commit_id FROM item_catalog WHERE item_id=?", (selected,),
+            ).fetchone()
+        # 让 context 范围覆盖较晚的载体，确认所有实际读入口还受冻结提交边界约束。
+        source = through_final.model_copy(update={"commit_cutoff": root_commit})
+        ancestry = (*ancestry[:-1], source)
+        prefix = SharedForkPrefix(
+            source_thread_id=child, source_rollout_id=source.rollout_id, source_view_id=source.view_id,
+            source_view_revision=0, anchor_item_id=selected, anchor_mode="inclusive",
+            has_dependencies=True, segments=ancestry,
+        )
+        completion = ThreadForkCompletion(
+            target_session_id=session_id, target_thread_id=cold, shared_prefix=prefix,
+        )
+        # 只预置原发布回执。源数据和目标 HTTP 读取走实际 Catalog、SQLite 与 JSONL。
+        session_node = container.session_service.path_resolver.resolve_session_node(session_id)
+        with closing(SessionControlStore(session_node / CONTROL_DATABASE_NAME)) as control, control.connection:
+            control.connection.execute(
+                "UPDATE thread_creation_records SET purpose='fork',request_intent_json=?,fork_completion_json=? "
+                "WHERE child_thread_id=?",
+                (json.dumps({
+                    "source_session_id": session_id, "source_thread_id": child, "storage_mode": "shared_prefix",
+                    "request": {"mode": "view_prefix_fork", "anchor_item_id": selected, "anchor_mode": "inclusive"},
+                }), completion.frozen_json(), cold),
+            )
+
+        assert await locate(cold, accepted[main, 0]["message_id"]) == main_item
+        assert reads == []
+        response = await history_client.post(f"{base}/{cold}/items/inspect", json={
+            "operation": "raw_content", "item_id": selected,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["contents"][0]["content"] == contents[child][0]
+        response = await history_client.post(f"{base}/{cold}/items/inspect", json={
+            "operation": "content", "item_id": excluded,
+        })
+        assert response.status_code == 404, response.text
+        assert reads == [(child, (selected,))]
+        assert not cold_root.exists()
+
+        response = await history_client.post(f"{base}/{cold}/history/search", json={"query": "正文"})
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["thread_id"] == cold and data["complete"]
+        assert [hit["reference"]["item_id"] for hit in data["items"]] == [main_item]
+        assert (child, (excluded,)) not in reads
+        assert not cold_root.exists()
+
+        async def history(**payload):
+            response = await history_client.post(f"{base}/{cold}/history", json=payload)
+            assert response.status_code == 200, response.text
+            data = response.json()["data"]
+            assert data["thread_id"] == cold
+            return data
+
+        trace = await history_client.post(f"{base}/{cold}/items/inspect", json={
+            "operation": "trace", "item_id": main_final,
+        })
+        assert trace.status_code == 200, trace.text
+        assert trace.json()["data"]["trace"]["reference"]["thread_id"] == main
+        def forbid_log_body_scan(*_args):
+            pytest.fail("已登记的原 ModelCall 应直接定位请求日志")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(container.llm_request_log_reader, "_read_bytes", forbid_log_body_scan)
+            for item_id in (main_item, main_final):
+                request_payload = {"operation": "request", "item_id": item_id}
+                original_request = await history_client.post(f"{base}/{main}/items/inspect", json=request_payload)
+                frozen_request = await history_client.post(f"{base}/{cold}/items/inspect", json=request_payload)
+                assert original_request.status_code == 200, original_request.text
+                assert frozen_request.status_code == 200, frozen_request.text
+                assert frozen_request.json()["data"]["request_log"] == original_request.json()["data"]["request_log"]
+        for item_id, operation in ((selected, "request"), (final_item_id, "content")):
+            outside_item = await history_client.post(f"{base}/{cold}/items/inspect", json={
+                "operation": operation, "item_id": item_id,
+            })
+            assert outside_item.status_code == 404, outside_item.text
+        response = await history_client.post(f"{base}/{cold}/history/search", json={"query": "真实编译图回复"})
+        assert response.status_code == 200, response.text
+        assert {hit["turn_id"] for hit in response.json()["data"]["items"]} == {first}
+        assert (child, (final_item_id,)) not in reads
+        with reader.open_snapshot(session_id, child) as snapshot:
+            notices = reader.read_context_notices(snapshot, reader.resolve_chain(snapshot), turn_ids=[selected_turn], execution_ids=[])
+        excluded_notice = next(notice for notice in notices if notice.contribution_id)
+        inherited = await history(turn_ids=[first])
+        marker = next(part for part in inherited["items"][0]["response_items"]
+            if part["kind"] == "context_notice" and part["context_content_ref"]["kind"] == "sealed_contribution")
+        payload = {"operation": "content", "content_ref": marker["context_content_ref"]}
+        original_body = await history_client.post(f"{base}/{main}/items/inspect", json=payload)
+        assert original_body.status_code == 200, original_body.text
+        frozen_body = await history_client.post(f"{base}/{cold}/items/inspect", json=payload)
+        assert frozen_body.status_code == 200, frozen_body.text
+        assert frozen_body.json()["data"] == original_body.json()["data"]
+        outside_body = await history_client.post(f"{base}/{cold}/items/inspect", json={
+            "operation": "content", "content_ref": {
+                "kind": "sealed_contribution", "session_id": session_id, "thread_id": child,
+                "assembly_id": excluded_notice.assembly_id, "contribution_id": excluded_notice.contribution_id,
+            },
+        })
+        assert outside_body.status_code == 404, outside_body.text
+        tail = await history(direction="tail", turns=1)
+        assert [(row["turn_id"], row["ordinal"], row["status"]) for row in tail["items"]] == [
+            (selected_turn, 2, "truncated"),
+        ]
+        assert tail["items"][0]["started_at"] is None
+        assert tail["items"][0]["completed_at"] is None
+        before = await history(direction="before", turns=1, cursor=tail["before_cursor"])
+        assert [(row["turn_id"], row["ordinal"]) for row in before["items"]] == [(first, 1)]
+        assert not before["has_before"]
+        bootstrap = await history_client.get(f"/api/v1/sessions/{session_id}/bootstrap", params={"thread_id": cold})
+        assert bootstrap.status_code == 200, bootstrap.text
+        assert bootstrap.json()["data"]["latest_turn"]["turn_id"] == selected_turn
+        detail = await history(turn_ids=[selected_turn], include=["user", "final_response"],
+            source_view_id=tail["source_view_id"], source_view_revision=tail["source_view_revision"])
+        assert detail["items"][0]["final_response"] == ""
+        assert detail["items"][0]["user_messages"][0]["content"].startswith("前缀")
+        around = await history(direction="around", anchor_item_id=selected, before_turns=1, after_turns=0)
+        assert [row["turn_id"] for row in around["items"]] == [first, selected_turn]
+        assert around["located_item"]["item_id"] == selected
+        outline = await history(turn_ids=[selected_turn], include=["activity_outline"],
+            source_view_id=tail["source_view_id"], source_view_revision=tail["source_view_revision"])
+        assert outline["items"][0]["response_items"] == []
+        outside = await history_client.post(f"{base}/{cold}/history", json={"direction": "around", "anchor_item_id": excluded})
+        assert outside.status_code == 404, outside.text
+        assert not cold_root.exists()
+
+        fork_source = f"/api/v1/sessions/{session_id}/fork-source-point"
+        for field, anchor in (("item_id", selected), ("turn_id", selected_turn), ("upper_bound_item_id", selected)):
+            response = await history_client.get(fork_source, params={
+                "thread_id": cold, "source_view_id": tail["source_view_id"], "quick": "true", field: anchor,
+            })
+            assert response.status_code == 200, response.text
+            point = response.json()["data"]
+            assert point["anchor_item_id"] == selected and point["source_view_id"] == source.view_id
+        outside_fork = await history_client.get(fork_source, params={
+            "thread_id": cold, "source_view_id": tail["source_view_id"], "item_id": final_item_id, "quick": "true",
+        })
+        assert outside_fork.status_code == 400, outside_fork.text
+        assert not cold_root.exists()
+
+        # 只预置祖先的测试坐标。再次分支走实际创建、发布和幂等回执。
+        gateway = set_current_gateway_id("gateway_6c8b2f9317a5a2c6c4569958b1e23d84")
+        try:
+            fork_url = f"/api/v1/sessions/{session_id}/fork-context"
+            request_body = {
+                "idempotency_key": "publish-inherited-prefix",
+                "source_uri": point["source_uri"], "target_container_uri": point["child_container_uri"],
+                "source_view_id": point["source_view_id"], "anchor_item_id": selected,
+            }
+            created = await history_client.post(fork_url, json=request_body)
+            assert created.status_code == 200, created.text
+            published = created.json()["data"]
+            retry = await history_client.post(fork_url, json=request_body)
+            assert retry.status_code == 200, retry.text
+            assert retry.json()["data"] == published
+            conflict = await history_client.post(fork_url, json={**request_body, "relationship": "detached"})
+            assert conflict.status_code == 409, conflict.text
+            grandchild = published["thread_id"]
+            assert not saver._storage.storage.root(session_id, thread_id=grandchild).exists()
+            assert await locate(grandchild, accepted[main, 0]["message_id"]) == main_item
+            assert await locate(grandchild, accepted[child, 0]["message_id"]) == selected
+            lineage = await history_client.get(f"{base}/{grandchild}/fork-origin")
+            assert lineage.status_code == 200, lineage.text
+            assert lineage.json()["data"]["anchor_preview"].startswith("前缀")
+            prefix = reader.shared_fork_segments(session_id, grandchild)
+            assert [entry.thread_id for entry in prefix] == [main, child]
+            assert prefix[1].commit_cutoff == root_commit
+        finally:
+            reset_current_gateway_id(gateway)
+
+        response = await history_client.post(f"{base}/{cold}/history/search", json={"query": "定位词", "limit": 1})
+        assert response.status_code == 200, response.text
+        cold_cursor = response.json()["data"]["cursor"]
+        assert cold_cursor
+
+        response = await history_client.post(f"{base}/{cold}/messages", json=with_message_run_operation_id({
+            "message": {"content": "本地定位词"}, "run": {},
+        }))
+        assert response.status_code == 200, response.text
+        queued = response.json()["data"]
+        job = container.job_service._jobs[queued["job_id"]]
+        await asyncio.wait_for(asyncio.shield(job.task), 20)
+        assert job.status.value == "completed", job.error_message
+        local_item = await locate(cold, queued["message_id"])
+        request = json.dumps(runtime_case.model_requests[-1], ensure_ascii=False)
+        selected_positions = [request.index(value) for value in (
+            contents[main][0], "😀定位词", "本地定位词",
+        )]
+        assert selected_positions == sorted(selected_positions)
+        assert "第二轮😀定位词" not in request
+        storage = saver._storage.storage
+        # 正式封存读取目标上下文 refs，冻结可见性仍由实际物理段决策。
+        local_body, = storage.read_items(session_id, cold, item_ids=[local_item])
+        first_body, = storage.read_items(session_id, main, item_ids=[main_item])
+        selected_body, excluded_body = storage.read_items(session_id, child, item_ids=[selected, excluded])
+        bodies = (first_body, selected_body, local_body)
+        refs = tuple(ContextRef.canonical_item(body, session_id=session_id, thread_id=cold) for body in bodies)
+        resolved = storage.read_ref_items(session_id, cold, refs=refs)
+        assert tuple(resolved[ref_identity(ref)] for ref in refs) == bodies
+        excluded_ref = ContextRef.canonical_item(excluded_body, session_id=session_id, thread_id=cold)
+        with pytest.raises(KeyError, match=excluded):
+            storage.read_ref_items(session_id, cold, refs=(*refs, excluded_ref))
+        sealed = {
+            "session_id": session_id, "thread_id": cold,
+            "selection": [{"ref": ref.to_dict(), "included": True} for ref in refs],
+            "request_hash_preimage": {"messages": [
+                {"role": "user", "content": body.payload} for body in bodies
+            ]},
+            "tool_snapshot": [], "tool_set_refs": [], "seal_binding": None,
+        }
+        with storage.write_connection(session_id, cold) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            encoded = store_snapshot(connection, sealed, read_shared_items=storage.read_shared_fork_items)
+            connection.commit()
+        with storage.open_read_snapshot(session_id, cold) as snapshot:
+            assert load_snapshot(snapshot.connection, encoded, read_shared_items=storage.read_shared_fork_items) == sealed
+            assert snapshot_node_references(snapshot.connection, encoded, owner=(session_id, cold))
+            nodes = [json.loads(row[0]) for row in snapshot.connection.execute("SELECT body_json FROM assembly_content_nodes")]
+            inherited_node, = [node for node in nodes if node["kind"] == "canonical" and node["item_id"] == selected]
+            assert (inherited_node["session_id"], inherited_node["thread_id"]) == (session_id, child)
+            assert not any(contents[child][0] == node.get("value") for node in nodes)
+            with closing(sqlite3.connect(":memory:")) as imported:
+                snapshot.connection.backup(imported)
+                imported.execute("UPDATE database_meta SET thread_id=?", (main,))
+                bind_captured_namespace(imported, HistoricalNamespaceBinding(
+                    session_id, cold, thread_resource_uri(container.workspace_id, session_id, cold),
+                    snapshot.rollout_id, "a" * 64,
+                ))
+                with pytest.raises(ValueError, match="source-mismatch: assembly canonical owner/locator"):
+                    load_snapshot(imported, encoded, read_shared_items=lambda *_: pytest.fail("独立制品不能回读来源"))
+        # 冻结选集之外的长正文不能被封存存储借用。
+        outside_selection = {**sealed, "selection": [{
+            "ref": excluded_ref.to_dict(), "included": True,
+        }]}
+        with storage.write_connection(session_id, cold) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            with pytest.raises(ValueError, match="source-mismatch: assembly canonical owner/locator"):
+                store_snapshot(connection, outside_selection, read_shared_items=storage.read_shared_fork_items)
+            connection.rollback()
+        stale = await history_client.post(f"{base}/{cold}/history/search", json={
+            "query": "定位词", "limit": 1, "cursor": cold_cursor,
+        })
+        assert stale.status_code == 409, stale.text
+
+        local_turn = queued["turn_id"]
+        head = await history(direction="head", turns=1)
+        middle = await history(direction="after", turns=1, cursor=head["after_cursor"])
+        last = await history(direction="after", turns=1, cursor=middle["after_cursor"])
+        assert [page["items"][0]["turn_id"] for page in (head, middle, last)] == [first, selected_turn, local_turn]
+        assert [page["items"][0]["ordinal"] for page in (head, middle, last)] == [1, 2, 3]
+        assert sorted({page["items"][0]["root_logical_item_ordinal"] for page in (head, middle, last)}) == [
+            page["items"][0]["root_logical_item_ordinal"] for page in (head, middle, last)
+        ]
+        assert not last["has_after"]
+        stream = await container.message_stream_store.open_existing(
+            session_id=session_id, thread_id=cold, turn_id=local_turn,
+        )
+        events = await container.message_stream_store.list_events(
+            session_id=session_id, turn_stream_id=stream.turn_stream_id,
+        )
+        dispatch = next(event for event in events if event["type"] == "model.started")
+        live_notices = await container.session_turn_history_service.transcript_context_notices(session_id, cold, dispatch)
+        assert live_notices is not None and live_notices.items
+        persisted_notices = {part["id"]: part for part in last["items"][0]["response_items"] if part["kind"] == "context_notice"}
+        for part in live_notices.items:
+            assert part.context_anchor_ordinal == persisted_notices[part.id]["context_anchor_ordinal"]
+            assert part.context_anchor_ordinal >= last["items"][0]["root_logical_item_ordinal"]
+        stale_history = await history_client.post(f"{base}/{cold}/history", json={
+            "direction": "before", "cursor": tail["before_cursor"],
+        })
+        assert stale_history.status_code == 409, stale_history.text
+
+        cursor = None
+        for expected in (selected, selected, local_item):
+            response = await history_client.post(f"{base}/{cold}/history/search", json={
+                "query": "定位词", "limit": 1, "cursor": cursor,
+            })
+            assert response.status_code == 200, response.text
+            data = response.json()["data"]
+            assert data["thread_id"] == cold and data["cursor"]
+            assert [hit["reference"]["item_id"] for hit in data["items"]] == [expected]
+            cursor = data["cursor"]
+            if expected == selected:
+                match, = data["items"]
+                located = await history(direction="around", anchor_turn_id=match["turn_id"],
+                    anchor_message=match["reference"], before_turns=1, after_turns=1)
+                assert [row["turn_id"] for row in located["items"]] == [first, selected_turn, local_turn]
+                assert located["located_message"]["content"] == contents[child][0]
+        response = await history_client.post(f"{base}/{cold}/history/search", json={
+            "query": "定位词", "navigation": {
+                "direction": "before", "scopes": ["user"],
+                "anchor": {"item_id": local_item, "codepoint": 0},
+            },
+        })
+        assert response.status_code == 200, response.text
+        assert [hit["reference"]["item_id"] for hit in response.json()["data"]["items"]] == [selected]
+        assert (child, (excluded,)) not in reads
+
+        response = await history_client.post(f"{base}/{cold}/messages", json=with_message_run_operation_id({
+            "message": {"content": "共享分支第二次续聊"}, "run": {},
+        }))
+        assert response.status_code == 200, response.text
+        job = container.job_service._jobs[response.json()["data"]["job_id"]]
+        await asyncio.wait_for(asyncio.shield(job.task), 20)
+        assert job.status.value == "completed", job.error_message
+        request = json.dumps(runtime_case.model_requests[-1], ensure_ascii=False)
+        selected_positions = [request.index(value) for value in (
+            contents[main][0], "😀定位词", "本地定位词", "共享分支第二次续聊",
+        )]
+        assert selected_positions == sorted(selected_positions)
+        assert "第二轮😀定位词" not in request
+        with storage.open_read_snapshot(session_id, cold) as snapshot:
+            inherited_ids = snapshot.connection.execute(
+                "SELECT item_id FROM item_catalog WHERE item_id IN (?, ?)", (main_item, selected),
+            ).fetchall()
+        assert inherited_ids == []

@@ -9,10 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
+    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
-from app.gateway.federation.policy import require_federation_capability
 from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.secrets.vault import SecretConflictError, SecretVault
 from app.gateway.server.management_routes import (

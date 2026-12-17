@@ -1,3 +1,5 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { useActionFeedback, useDelayedBusy } from '../../feedback/ActionButton.js';
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { formatNumber, t } from '../../../../../shared/core/i18n/index.js';
 import { deleteGatewayUiAsset, listGatewayUiAssets, uploadGatewayUiAsset } from '../../../gatewayApi';
@@ -13,9 +15,10 @@ const RECENT_LIMIT = 3;
 const PAGE_SIZE = 16;
 const imageUrl = (asset: GatewayUiAsset) => new URL(asset.url, window.location.href).href;
 
-function ImageRow({ asset, selected, busy, onSelect, onCopy, onDelete }: {
+function ImageRow({ asset, selected, copied, busy, onSelect, onCopy, onDelete }: {
   asset: GatewayUiAsset;
   selected: boolean;
+  copied?: string;
   busy: boolean;
   onSelect: () => void;
   onCopy: (texture: boolean) => void;
@@ -39,9 +42,9 @@ function ImageRow({ asset, selected, busy, onSelect, onCopy, onDelete }: {
       {selected && <small>{t('gateway.theme.inUse')}</small>}
     </TooltipButton>
     <TooltipButton type="button" className="background-library-icon" ref={anchor} disabled={busy}
-      tooltip={t('appearance.imageActions', asset.original_filename)} aria-label={t('appearance.imageActions', asset.original_filename)}
+      tooltip={copied ?? t('appearance.imageActions', asset.original_filename)} aria-label={t('appearance.imageActions', asset.original_filename)}
       aria-haspopup="dialog" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}>
-      <span className="codicon codicon-ellipsis" aria-hidden="true" />
+      <span className={copied ? "codicon codicon-check" : "codicon codicon-ellipsis"} aria-hidden="true" />
     </TooltipButton>
     <AnchoredOverlay open={menuOpen} anchorRef={anchor} placement="bottom-end" manageFocus onClose={() => setMenuOpen(false)}>
       <div className="background-image-actions" role="dialog" aria-label={t('appearance.imageActions', asset.original_filename)}>
@@ -60,8 +63,10 @@ export default function GatewayBackgroundAssets({ apiPort, gatewayId, image, onU
 }) {
   const [assets, setAssets] = useState<GatewayUiAsset[]>();
   const [error, setError] = useState<unknown>();
-  const [notice, setNotice] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useActionFeedback();
+  const [operation, setOperation] = useState<string>();
+  const busy = !!operation;
+  const delayed = useDelayedBusy(busy);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
@@ -72,11 +77,11 @@ export default function GatewayBackgroundAssets({ apiPort, gatewayId, image, onU
       .catch(cause => { if (!controller.signal.aborted) setError(cause); });
     return () => controller.abort();
   }, [apiPort]);
-  const run = async (action: () => Promise<void>) => {
-    setBusy(true); setError(undefined); setNotice(undefined);
+  const run = async (action: () => Promise<void>, kind = 'edit') => {
+    setOperation(kind); setError(undefined); setNotice(undefined);
     try { await action(); }
     catch (cause) { setError(cause); }
-    finally { setBusy(false); }
+    finally { setOperation(undefined); }
   };
   const reload = async () => { setAssets(await listGatewayUiAssets(apiPort)); };
   const upload = (event: ChangeEvent<HTMLInputElement>) => {
@@ -85,8 +90,8 @@ export default function GatewayBackgroundAssets({ apiPort, gatewayId, image, onU
       const asset = await uploadGatewayUiAsset(apiPort, file);
       notifyAppearanceAssetChanged({ gatewayId, assetId: asset.asset_id, available: true });
       await reload();
-      setNotice(t('gateway.theme.assetImported'));
-    });
+      setNotice({ id: 'upload', message: t('gateway.theme.assetImported') });
+    }, 'upload');
   };
   const remove = async (asset: GatewayUiAsset) => {
     try {
@@ -106,50 +111,49 @@ export default function GatewayBackgroundAssets({ apiPort, gatewayId, image, onU
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const feedback = <>
-    {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error, t('gateway.theme.settingsFailed'))}</p> : null}
-    {notice ? <p className="background-library-notice" role="status">{notice}</p> : null}
+    {error ? <PanelFeedback message={errorSummary(error, t('gateway.theme.settingsFailed'))} /> : null}
+    {notice && <span className="feedback-announcement" role="status">{notice.message}</span>}
   </>;
   const rows = (items: GatewayUiAsset[]) => <ul className="background-image-list">{items.map(asset =>
-    <ImageRow key={asset.asset_id} asset={asset} selected={asset === current} busy={busy}
+    <ImageRow key={asset.asset_id} asset={asset} selected={asset === current} copied={notice?.id === asset.asset_id ? notice.message : undefined} busy={busy}
       onSelect={() => void run(async () => { await onUseImage(imageUrl(asset)); setGalleryOpen(false); })}
       onCopy={texture => void run(async () => {
         await copyTextToClipboard(texture
           ? JSON.stringify({ mode: 'image', gateway_id: gatewayId, asset_id: asset.asset_id, slice: 1 })
           : imageUrl(asset));
-        setNotice(t(texture ? 'gateway.theme.exampleCopied' : 'appearance.imageLinkCopied'));
+        setNotice({ id: asset.asset_id, message: t(texture ? 'gateway.theme.exampleCopied' : 'appearance.imageLinkCopied') });
       })}
       onDelete={() => void run(() => remove(asset))} />)}</ul>;
   return <section className="gateway-theme-section background-library panel-feedback-host" aria-label={t('appearance.imageLibrary')}>
     <div className="appearance-actions">
+      {!galleryOpen && <div className="background-library-feedback">{feedback}</div>}
       <label className="background-library-upload button-with-icon">
-        <span className="codicon codicon-add" aria-hidden="true" />
+        <span className={delayed && operation === 'upload' ? 'codicon codicon-loading codicon-modifier-spin' : notice?.id === 'upload' ? 'codicon codicon-check' : 'codicon codicon-add'} aria-hidden="true" />
         <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy} onChange={upload} />
         {t('gateway.theme.importLocalImage')}
       </label>
       <TooltipButton type="button" className="background-library-icon" disabled={busy || (!assets && !error)} aria-label={t('gateway.theme.reloadConfig')}
-        tooltip={t('gateway.theme.reloadConfig')} onClick={() => void run(reload)}>
-        <span className="codicon codicon-refresh" aria-hidden="true" /><span className="background-library-sr">{t('gateway.theme.reloadConfig')}</span>
+        tooltip={t('gateway.theme.reloadConfig')} onClick={() => void run(reload, 'refresh')}>
+        <span className={delayed && operation === 'refresh' ? 'codicon codicon-loading codicon-modifier-spin' : 'codicon codicon-refresh'} aria-hidden="true" /><span className="background-library-sr">{t('gateway.theme.reloadConfig')}</span>
       </TooltipButton>
       {!!assets?.length && <button type="button" className="button-with-icon" disabled={busy}
         onClick={() => { setSearch(''); setPage(0); setError(undefined); setNotice(undefined); setGalleryOpen(true); }}>
         {t('appearance.browseImages', formatNumber(assets.length))}
       </button>}
     </div>
-    {!galleryOpen && feedback}
     {assets === undefined ? (!error && <p role="status">{t('gateway.theme.loadingAssets')}</p>) :
       assets.length === 0 ? <p>{t('gateway.theme.noLocalAssets')}</p> :
         rows(current ? [current, ...recent] : recent)}
     {galleryOpen && <ModalDialog className="background-gallery panel-feedback-host" labelledBy={galleryTitle} initialFocus="input[type=search]"
       busy={busy} onClose={() => setGalleryOpen(false)} dismissOnBackdrop>
       <div className="background-gallery-heading">
-        <h2 id={galleryTitle}>{t('appearance.imageLibrary')}</h2>
+        <h2 id={galleryTitle}>{t('appearance.imageLibrary')}</h2>{feedback}
         <TooltipButton className="background-library-icon" type="button" tooltip={t('appearance.closeGallery')} aria-label={t('appearance.closeGallery')}
           disabled={busy} onClick={() => setGalleryOpen(false)}><span className="codicon codicon-close" aria-hidden="true" /></TooltipButton>
       </div>
       <label className="background-library-sr" htmlFor={`${galleryTitle}-search`}>{t('appearance.searchImages')}</label>
       <input id={`${galleryTitle}-search`} className="background-gallery-search" type="search" value={search}
         placeholder={t('appearance.searchImages')} onChange={event => { setSearch(event.currentTarget.value); setPage(0); }} />
-      {feedback}
       <div className="background-gallery-results" key={currentPage}>
         {filtered.length ? rows(filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)) : <p>{t('appearance.noMatchingImages')}</p>}
       </div>

@@ -51,6 +51,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     remote_fork_target as remote_fork_target,  # noqa: PLC0414
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.parametrize(("phase", "interruption"), [
@@ -81,7 +82,7 @@ async def test_public_fork_file_wait_keeps_owner_and_settles_before_cleanup(
                                    langgraph_thread_id=source_thread_id):
         checkpoint = context.saver.get_tuple(cast(RunnableConfig, build_checkpoint_config(source_thread_id)))
     assert checkpoint is not None
-    assemblies = context.saver._storage.assemblies.list_context_assemblies(source.session_id, source_thread_id)
+    assemblies = read_retained_request_snapshots(context.saver._storage, source.session_id, source_thread_id)
     visible = {item.session_id for item in (await target.session_service.list()).items}
     key = target.session_context_fork_service._creation_key(request.idempotency_key)
     target_root = target.checkpointer._storage.storage.sessions_dir

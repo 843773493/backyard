@@ -17,6 +17,9 @@ from app.domain.itemized.enums import (
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ModelCallRecord
+from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
+    freeze_context_notice_projection,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     set_context_selection,
 )
@@ -430,6 +433,10 @@ class RolloutModelCallsMixin:
                     "UPDATE turns SET status='running', updated_at=? WHERE turn_id=? AND status='accepted'",
                     (timestamp, execution_turn_id),
                 )
+            if dispatch_state == "dispatched":
+                freeze_context_notice_projection(
+                    connection, model_call_id, self._storage._active_context_view_id(connection, checkpoint_ns),
+                )
             connection.commit()
 
     def update_model_call_outcome(
@@ -502,6 +509,10 @@ class RolloutModelCallsMixin:
             )
             if updated.rowcount != 1:
                 raise RuntimeError("model_call outcome 更新失败")
+            if stored_dispatch == "ready" and target_dispatch == "dispatched":
+                freeze_context_notice_projection(
+                    connection, model_call_id, self._storage._active_context_view_id(connection, checkpoint_ns),
+                )
             if exclude_output:
                 view_id = self._storage._writable_active_context_view_id(connection, checkpoint_ns)
                 items = connection.execute(

@@ -8,7 +8,7 @@
 python/
 ├── run_context.py         测试运行上下文及登记资源的生命周期
 ├── web_workbench.py       正式页面测试的会话级 Workbench 构建及各模块消费收据
-├── integration_gate.py    集成/E2E session跨worktree独占运行名额
+├── integration_gate.py    集成/E2E 跨 worktree 并发名额和测试文件锁
 ├── artifacts.py           pytest 节点收据、失败现场及成功运行的临时目录回收
 ├── retention.py           文件级整次运行保留及共享证据引用回收
 ├── developer_tools_process.py    开发工具插件独立启动与清理
@@ -52,7 +52,7 @@ out/tests/<test-id>/
 - 文件 `runs/<run-id>/run.json` 和 `tests/conftest.py` 对应的 `pytest-session.json` 复用 `schema_version: 1`，owner 为 `tests.harness.python.artifacts`；前者登记整次运行、节点和性能目录，后者登记文件引用及共享路径。短临界区使用稳定的 `out/tests/harness/python/artifacts/runtime/retention.lock`，不扫描正文、不删除锁。独立 JS/Python 脚本及矩阵外层采样日志仍归各自 owner，不由 pytest 自动清理。
 - 依赖注入统一使用 pytest fixture；失败不得回退到替身。
 - Workbench 构建由根 pytest plugin 注册的 session fixture 统一持有，并先取得集成闸门；各模块沿用 `web_workbench_assets`，只共享静态产物，保留各自构建收据与日志。浏览器 profile、端口、工作区与其它可写运行数据必须留在调用方的节点目录，不得写入共享产物或其相邻目录；新 pytest 会话重新构建，不读取上轮产物。
-- 共享构建复用 `app/runtime` 的平台命令监督器，设置180秒期限；POSIX限制每进程数据段4GiB，Windows限制Job总内存4GiB。正常退出、构建失败、超时和调用方中断都回收构建树。收据同时保留原构建命令、监督命令及退出码；不得用只终止根进程的超时替代监督器。
+- 共享构建复用 `packages/process-runtime/` 的命令监督器，设置180秒期限；POSIX限制每进程数据段4GiB，Windows限制Job总内存4GiB。正常退出、构建失败、超时和调用方中断都回收构建树。收据同时保留原构建命令、监督命令及退出码；不得用只终止根进程的超时替代监督器。
 - 启动前检查端口占用，冲突时明确失败；退出只终止持有的进程句柄，不按端口杀未知监听进程。
 - 多进程装具在每个进程创建成功后立即登记清理，后续启动失败或被中断时也要释放已持有的资源。
 - `spawn_logged_process`在父进程日志副本关闭后、返回和等待就绪前向同一 process scope 登记；正常停止复用 `terminate_process` 解除登记，不由组合装具重复登记。

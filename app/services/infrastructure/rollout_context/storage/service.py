@@ -21,7 +21,12 @@ from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import require_current_session_thread_owner
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.session_catalog import SharedForkSegment
 from app.services.infrastructure.rollout_context.fork.path_scope import ForkPathScope
+from app.services.infrastructure.rollout_context.fork.segment_artifacts import (
+    frozen_segment_node,
+    read_frozen_prefix,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
     CatalogBodyValidationCache,
     catalog_body_validation_scope,
@@ -117,6 +122,10 @@ class RolloutStorage(
         self._maintenance_owner = RolloutMaintenanceOwner(self)
         self._fork_recovery = fork_recovery
         self._initialize_activation = initialize_activation
+
+    @property
+    def workspace_id(self) -> str:
+        return self._path_resolver.workspace_id
 
     def catalog_body_validation_scope(self) -> AbstractContextManager[None]:
         """为单次读取或准入复用正文校验；嵌套步骤共用最外层的有界作用域。"""
@@ -363,6 +372,59 @@ class RolloutStorage(
     def open_read_snapshot(self, session_id: str, thread_id: str, checkpoint_ns: str | None='', *, validate_integrity: bool=False) -> RolloutReadSnapshot:
         return self._maintenance_owner.open_read_snapshot(session_id, thread_id, checkpoint_ns, validate_integrity=validate_integrity)
 
+    def fork_history_segments(self, session_id: str, thread_id: str) -> tuple[SharedForkSegment, ...]:
+        source = self.fork_paths.source_snapshot(session_id)
+        prepared = self.fork_paths.prepared_target(session_id)
+        if source is None and (prepared is None or prepared.thread_id != thread_id):
+            prefix = self._path_resolver.shared_fork_prefix(session_id, thread_id)
+            if prefix is not None:
+                return prefix.segments
+        return read_frozen_prefix(self.root(session_id, thread_id=thread_id), thread_id=thread_id)
+
+    def fork_source_view_is_inherited(self, session_id: str, thread_id: str, view_id: str | None) -> bool:
+        return view_id is not None and any(
+            segment.view_id == view_id for segment in self.fork_history_segments(session_id, thread_id)
+        )
+
+    @contextmanager
+    def open_frozen_fork_snapshot(
+        self, session_id: str, segment: SharedForkSegment,
+    ) -> Iterator[tuple[RolloutReadSnapshot, int]]:
+        """读冻结回执指定的物理段，历史和请求组装共用同一 view 核验。"""
+        if segment.copy_thread_id is None:
+            source = self.open_read_snapshot(session_id, segment.thread_id)
+        else:
+            root = self.root(session_id, thread_id=segment.copy_thread_id)
+            original_session_id = segment.original_session_id
+            if original_session_id is None:
+                raise ValueError("独立副本的冻结段缺少原始 Session 身份")
+            with self.fork_paths.fork_source_snapshot_scope(
+                session_id=original_session_id, thread_id=segment.thread_id,
+                captured_root=frozen_segment_node(root, segment),
+            ):
+                source = self.open_read_snapshot(original_session_id, segment.thread_id)
+            source.frozen_copy = True
+        with source:
+            row = source.connection.execute(
+                "SELECT head_message_sequence FROM context_views WHERE view_id=?", (segment.view_id,),
+            ).fetchone()
+            if row is None or source.rollout_id != segment.rollout_id:
+                raise RuntimeError(f"Fork 冻结段的来源 Rollout 或 view 不一致: {segment.thread_id}/{segment.view_id}")
+            yield source, row[0]
+
+    def _shared_fork_retains_view(self, connection: sqlite3.Connection, view_id: str) -> bool:
+        session_id, thread_id = connection.execute(
+            "SELECT session_id,thread_id FROM database_meta WHERE singleton_id=1",
+        ).fetchone()
+        prepared = self.fork_paths.prepared_target(session_id)
+        if (prepared is not None and prepared.thread_id == thread_id
+                or self.fork_paths.source_snapshot(session_id) is not None):
+            return False
+        return any(
+            segment.view_id == view_id
+            for segment in self._path_resolver.retained_shared_fork_segments(session_id, thread_id)
+        )
+
     def validate_index(self, session_id: str, thread_id: str, checkpoint_ns: str='') -> RolloutReadSnapshot:
         return self._maintenance_owner.validate_index(session_id, thread_id, checkpoint_ns)
 
@@ -378,16 +440,13 @@ class RolloutStorage(
         commit_mode: str | None = None, outcome: str | None = None,
         metadata: Mapping[str, object] | None = None, subject_id: str | None = None,
         idempotency_key: str | None = None, begin_transaction: bool = True,
-        transaction_id: str | None = None, timestamp: str | None = None,
-        first_message_sequence: int | None = None, last_message_sequence: int | None = None,
+        timestamp: str | None = None,
     ) -> tuple[int, int]:
         return self._maintenance_owner._append_v2_records_transaction(
             connection, thread_id, checkpoint_ns, items, session_id=session_id,
             commit_kind=commit_kind, commit_mode=commit_mode, outcome=outcome,
             metadata=metadata, subject_id=subject_id, idempotency_key=idempotency_key,
-            begin_transaction=begin_transaction, transaction_id=transaction_id,
-            timestamp=timestamp, first_message_sequence=first_message_sequence,
-            last_message_sequence=last_message_sequence,
+            begin_transaction=begin_transaction, timestamp=timestamp,
         )
 
     def _checkpoint_index(self, row: Sequence[object]) -> RolloutCheckpointIndex:

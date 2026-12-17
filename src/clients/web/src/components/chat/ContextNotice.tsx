@@ -5,55 +5,98 @@ import React from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import type { TurnResponseItem } from "../../types/backend";
 import type { ConversationView } from "../../types/frontend";
+import { TranscriptInsertionContext } from "./TranscriptViewContext";
 import { ContextNoticeContinuationContext } from "./itemContextMenu";
 import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 
-function noticePresentation(notice: TurnResponseItem, taskTrigger: ConversationView["taskTrigger"]) {
+/** 注入来源的简短标题；来源种类来自后端 structured_prompt_kind，不在前端推断。 */
+const NOTICE_NAMES: Readonly<Record<string, string>> = {
+  csm_protocol: "sourceProtocol",
+  agent_instructions: "agentInstructions",
+  runtime_identity: "runtimeIdentity",
+  "todo-list": "todoRules",
+  todo_list: "todoRules",
+  "filesystem-rules": "filesystemRules",
+  filesystem_rules: "filesystemRules",
+  "compact-tool-usage": "compactionRules",
+  compact_tool_usage: "compactionRules",
+  skill_catalog_metadata: "skillCatalog",
+  mcp_tool_catalog: "toolCatalog",
+  workspace_agents: "workspaceInstructions",
+  team_coordination_policy: "teamRules",
+  skill: "skill",
+  persistent_task_policy: "persistentTaskRules",
+  goal_control_policy: "goalRules",
+  goal_state: "goalState",
+  goal_objective_updated: "goalState",
+  goal_budget_limited: "goalState",
+  goal_advance: "goalAdvance",
+  goal_continuation: "goalAdvance",
+  task_input: "task",
+  generated_session_result: "taskResult",
+  delegated_task: "delegatedTask",
+  persistent_task: "persistentTask",
+  persistent_task_check: "persistentTaskCheck",
+  session_message: "sessionMessage",
+  team_state: "team",
+  team_membership: "teamMembership",
+  team_task_assignment: "teamTask",
+  team_task_update: "teamTaskUpdate",
+  team_task_steer: "teamTaskSteer",
+  terminal_execution_completed: "terminalCompleted",
+  mcp_connection_completed: "mcpCompleted",
+  execution_resume: "executionResume",
+  channel_message_source: "channelMessage",
+  runtime_state_changed: "runtimeStateChanged",
+  debug_user_action: "debugAction",
+  checkpoint_reminder: "interruption",
+};
+
+function noticeName(notice: TurnResponseItem, taskTrigger: ConversationView["taskTrigger"]) {
   const kind = notice.context_kind ?? "";
-  // 这些内置来源由 CSM 持续维护。协议正文、按次冻结的目录和可选跟踪的 Skill 不是这个展示类别。
-  const tracked = (name: string) => ({ name, tracked: true });
-  const named = (name: string) => ({ name, tracked: false });
-  switch (kind) {
-    case "csm_protocol": return named(t("chat.contextNotice.sourceProtocol"));
-    case "agent_instructions": return tracked(t("chat.contextNotice.agentInstructions"));
-    case "runtime_identity": return tracked(t("chat.contextNotice.runtimeIdentity"));
-    case "todo-list":
-    case "todo_list": return tracked(t("chat.contextNotice.todoRules"));
-    case "filesystem-rules":
-    case "filesystem_rules": return tracked(t("chat.contextNotice.filesystemRules"));
-    case "compact-tool-usage":
-    case "compact_tool_usage": return tracked(t("chat.contextNotice.compactionRules"));
-    case "skill_catalog_metadata": return tracked(t("chat.contextNotice.skillCatalog"));
-    case "mcp_tool_catalog": return named(t("chat.contextNotice.toolCatalog"));
-    case "workspace_agents": return tracked(t("chat.contextNotice.workspaceInstructions"));
-    case "team_coordination_policy": return tracked(t("chat.contextNotice.teamRules"));
-    case "skill": return named(t("chat.contextNotice.skill"));
-    case "goal_control_policy": return named(t("chat.contextNotice.goalRules"));
-    case "goal_state":
-    case "goal_objective_updated":
-    case "goal_budget_limited": return named(t("chat.contextNotice.goalState"));
-    case "goal_advance":
-    case "goal_continuation": return named(t("chat.contextNotice.goalAdvance"));
-    case "task_input": return named(t(taskTrigger === "goal" ? "chat.contextNotice.goalAdvance" : "chat.contextNotice.task"));
-    case "runtime_state":
-      if (notice.context_source_id === "persistent-task:goal-control") return named(t("chat.contextNotice.goalState"));
-      break;
+  const name = NOTICE_NAMES[kind];
+  if (name) return t(`chat.contextNotice.${name}`);
+  if (kind === "runtime_state" && notice.context_source_id === "persistent-task:goal-control") {
+    return t("chat.contextNotice.goalState");
   }
-  if (kind === "checkpoint_reminder") return named(t("chat.contextNotice.interruption"));
-  if (kind.endsWith("_retry")) return named(t("chat.contextNotice.retry"));
-  if (kind.startsWith("persistent_task")) return named(t("chat.contextNotice.task"));
-  if (kind === "terminal_execution_completed" || kind === "mcp_connection_completed") return named(t("chat.contextNotice.connection"));
-  if (kind.startsWith("team_") || kind === "session_message") return named(t("chat.contextNotice.team"));
-  return named(t("chat.contextNotice.runtimeNotice"));
+  if (kind === "task_input") return t(taskTrigger === "goal" ? "chat.contextNotice.goalAdvance" : "chat.contextNotice.task");
+  if (kind.endsWith("_retry")) return t("chat.contextNotice.retry");
+  if (kind.startsWith("persistent_task")) return t("chat.contextNotice.persistentTask");
+  return t("chat.contextNotice.runtimeNotice");
 }
 
-export function TurnLeadingContext({ parts, taskTrigger }: {
-  parts?: readonly TurnResponseItem[];
+interface LeadingContextProps {
+  groups: ReturnType<typeof contextNoticeGroups>;
   taskTrigger?: ConversationView["taskTrigger"];
+  rowRef?: React.RefObject<HTMLElement | null>;
+}
+
+class LeadingContextCommit extends React.Component<LeadingContextProps, Record<string, never>, (() => void) | null> {
+  static contextType = TranscriptInsertionContext;
+  declare context: React.ContextType<typeof TranscriptInsertionContext>;
+
+  getSnapshotBeforeUpdate(previous: LeadingContextProps) {
+    const { rowRef, groups } = this.props;
+    if (!rowRef?.current || !groups.some(group => !previous.groups.some(old => old.id === group.id))) return null;
+    return this.context?.(rowRef.current) ?? null;
+  }
+
+  componentDidUpdate(_previous: LeadingContextProps, _state: unknown, restore: (() => void) | null) {
+    restore?.();
+  }
+
+  render() {
+    const { groups, taskTrigger } = this.props;
+    return groups.map(group => <ContextNotice key={group.id} notices={group.notices} taskTrigger={taskTrigger} />);
+  }
+}
+
+export function TurnLeadingContext({ parts, taskTrigger, rowRef }: Omit<LeadingContextProps, "groups"> & {
+  parts?: readonly TurnResponseItem[];
 }): React.ReactNode {
-  return contextNoticeGroups(parts ?? [], "before_user_message")
-    .map(group => <ContextNotice key={group.id} notices={group.notices} taskTrigger={taskTrigger} />);
+  return <LeadingContextCommit taskTrigger={taskTrigger} rowRef={rowRef}
+    groups={contextNoticeGroups(parts ?? [], "before_user_message")} />;
 }
 
 /** 悬停、菜单及展开仅消费元数据；只有明确复制／查看动作读取冻结正文。 */
@@ -69,7 +112,8 @@ export default function ContextNotice({ notices, parentNode, taskTrigger }: {
   const entries = notices.map(notice => {
     const reference = notice.context_content_ref;
     if (!reference) throw new Error(t("chat.contextNotice.unavailable"));
-    const { name, tracked } = noticePresentation(notice, taskTrigger);
+    const name = noticeName(notice, taskTrigger);
+    const tracked = notice.context_source_tracking_at_seal === "tracked";
     // CSM 封存更新的身份明确区分 delta、首次激活及重建；不从哈希变化推断。
     const updateId = `source-update:${notice.context_source_id}:${notice.context_source_revision}:delta`;
     const updated = reference.kind === "sealed_contribution" &&

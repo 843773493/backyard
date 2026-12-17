@@ -7,7 +7,6 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 
 import httpx
@@ -26,7 +25,6 @@ from app.gateway.federation.policy import Capability, FederationPolicyStore
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.routes.health_config import router
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyResult
-from app.gateway.runtime_proof import _apply_gateway_runtime_config
 from app.schemas.gateway.config import GatewayConfigSourceEditRequest
 from app.services.infrastructure.config.state import ConfigConflictError
 
@@ -352,19 +350,19 @@ async def test_rebuilt_owner_real_watcher_start_recovers_original_source_candida
             "unchanged": case.path.read_text() + "// 仅注释\n",
             "restart": _source_text({"runtime": {"gateway": {"process": {"health": {"request_timeout_seconds": 3}}}}})}[change]
     request = case.request(text)
-    original = source_edit.atomic_write_bytes
+    original = source_edit.atomic_write
 
     def fail(path: Path, data: bytes) -> None:
         if failure == "after_replace":
             original(path, data)
         raise RuntimeError("模拟 replace 进程中断")
 
-    monkeypatch.setattr(source_edit, "atomic_write_bytes", fail)
+    monkeypatch.setattr(source_edit, "atomic_write", fail)
     with pytest.raises(RuntimeError, match="进程中断"):
         await case.service.save_source_edit(source_key=SOURCE, request=request)
     accepted = case.store.get_pending_config_candidate(config_domain="gateway", idempotency_key=request.idempotency_key)
     assert accepted is not None and accepted.state == "candidate_validated"
-    monkeypatch.setattr(source_edit, "atomic_write_bytes", original)
+    monkeypatch.setattr(source_edit, "atomic_write", original)
     rebuilt = case.rebuild()
     await rebuilt.start()
     try:
@@ -400,7 +398,7 @@ async def test_unsaved_intent_does_not_block_unrelated_external_source(source_ow
         raise RuntimeError("模拟未落盘")
 
     with monkeypatch.context() as patch:
-        patch.setattr(source_edit, "atomic_write_bytes", fail)
+        patch.setattr(source_edit, "atomic_write", fail)
         with pytest.raises(RuntimeError, match="未落盘"):
             await case.service.save_source_edit(source_key=SOURCE, request=request)
     case.path.write_text(_source_text({"logging": {"runtime": {"level": "warning"}}}))
@@ -498,10 +496,17 @@ async def test_read_revocation_during_apply_prevents_response_disclosure(source_
     assert len(case.calls) == 1 and len(case.service.list_events()) == 1
 
 
-async def test_start_and_noop_keep_real_runtime_snapshot_identity_before_hot_save(source_owner: SourceOwner) -> None:
+async def test_start_and_noop_keep_real_runtime_snapshot_identity_before_hot_save(
+    source_owner: SourceOwner, runtime_config_consumers_factory,
+) -> None:
     case = source_owner
     case.app.state.gateway_config = case.service.config
-    case.service._on_runtime_config = partial(_apply_gateway_runtime_config, case.app)
+    consumers = runtime_config_consumers_factory(
+        config=case.service.config, read_snapshot=lambda: case.app.state.gateway_config,
+        write_snapshot=lambda config: setattr(case.app.state, "gateway_config", config),
+        state_store=case.store, federation_policy=case.policy,
+    )
+    case.service._on_runtime_config = consumers.apply
     initial = case.service.config
     await case.service.start()
     try:

@@ -1,10 +1,14 @@
+/** 会话作用域键的工作区前缀；按工作区汇总状态时不必解析键内容。 */
+export function sessionScopeKeyPrefix(workspaceId: string | null | undefined): string {
+  return `${encodeURIComponent(workspaceId?.trim() || "workspace")}::`;
+}
+
 /** 构造跨工作区唯一的会话前端作用域键。 */
 export function sessionScopeKey(
   workspaceId: string | null | undefined,
   sessionId: string,
 ): string {
-  const resolvedWorkspaceId = workspaceId?.trim() || "workspace";
-  return `${encodeURIComponent(resolvedWorkspaceId)}::${sessionId}`;
+  return `${sessionScopeKeyPrefix(workspaceId)}${sessionId}`;
 }
 
 export function parseSessionScopeKey(value: string): {

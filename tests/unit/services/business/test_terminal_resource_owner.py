@@ -151,6 +151,14 @@ async def test_workspace_resource_outlives_source_session_and_supports_cross_ses
     resource = await terminal_owner.command(rid, action="promote", expected_revision=1)
     ref_b = ThreadRef(SESSION_B, THREAD_B)
     resource = await terminal_owner.command(rid, action="attach", expected_revision=2, thread=ref_b)
+    child = ThreadRef(SESSION_A, CHILD_THREAD_A)
+    resource = await terminal_owner.command(rid, action="attach", expected_revision=3, thread=child)
+    await terminal_owner.owner.cleanup_session(SESSION_A, thread_id=CHILD_THREAD_A)
+    current = await terminal_owner.owner.get_resource(rid)
+    assert current["status"] == "running"
+    assert current["thread_associations"] == [
+        {"session_id": SESSION_A, "thread_id": THREAD_A}, {"session_id": SESSION_B, "thread_id": THREAD_B},
+    ]
     await terminal_owner.owner.cleanup_session(SESSION_A)
     assert not terminal_owner.transport.deleted
     result = await terminal_owner.owner.get_resource(rid)
@@ -167,8 +175,8 @@ async def test_thread_unload_immediately_deletes_detached_temporary_resource(ter
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
-    await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
-    await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+    await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
+    await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert terminal_owner.transport.deleted == [rid]
     assert await terminal_owner.owner.list_resources() == []
 
@@ -277,8 +285,8 @@ async def test_recovery_marks_only_terminal_lease_unknown_without_replay(termina
     resource = await terminal_owner.create(scope="workspace")
     rid = str(resource["resource_id"])
     terminal_owner.leases.register_external(resource_id="browser-sentinel", kind="browser_context")
-    browser = terminal_owner.leases.acquire_operation(resource_id="browser-sentinel", turn_stream_id="browser-turn", operation_id="navigate")
-    terminal = terminal_owner.leases.acquire_operation(resource_id=rid, turn_stream_id="terminal-turn", operation_id="write", holder_session_id=SESSION_A, holder_thread_id=THREAD_A)
+    browser = terminal_owner.leases.acquire_operation(resource_id="browser-sentinel", holder_id="browser-turn", operation_id="navigate")
+    terminal = terminal_owner.leases.acquire_operation(resource_id=rid, holder_id="terminal-turn", operation_id="write", holder_session_id=SESSION_A, holder_thread_id=THREAD_A)
     terminal_owner.restart()
     result = await terminal_owner.owner.get_resource(rid)
     assert result["reconciliation_status"] == "reconcile_required"
@@ -420,10 +428,10 @@ async def test_stale_release_generation_is_rejected_without_touching_new_runtime
     rid = str(resource["resource_id"])
     terminal_owner.sessions.unloading_generation = 2
     with pytest.raises(ResourceConflict, match="generation"):
-        await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+        await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert not terminal_owner.transport.deleted
     assert (await terminal_owner.owner.get_resource(rid))["thread_associations"] == resource["thread_associations"]
-    await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 2)
+    await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 2)
     assert terminal_owner.transport.deleted == [rid]
 
 
@@ -503,7 +511,7 @@ async def test_restart_settles_crashed_operation_only_after_verified_stopped_ide
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     lease = terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
         lease_id="crashed-lease", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.transport.records[rid]["status"] = status
@@ -522,7 +530,7 @@ async def test_running_crashed_operation_stays_pending_until_verified_stopped_re
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
         lease_id="crashed-running", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.restart()
@@ -544,7 +552,7 @@ async def test_stopped_unknown_identity_never_settles_crashed_operation(terminal
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
         lease_id="crashed-unknown", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.transport.records[rid].update(status="terminated", reconciliation_status="unknown")
@@ -567,7 +575,7 @@ async def test_new_management_stop_settles_old_operation_only_with_current_verif
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     old = terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
         lease_id="crashed-lease", holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.restart()
@@ -625,14 +633,14 @@ async def test_unverified_stop_does_not_bypass_original_operation_or_transport_f
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
     old = terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="crashed-holder", operation_id="crashed-operation",
+        resource_id=rid, holder_id="crashed-holder", operation_id="crashed-operation",
     )
     terminal_owner.restart()
     current = await terminal_owner.owner.get_resource(rid)
     original = terminal_owner.leases.get_lease(old.lease_id)
     if blocker == "active":
         terminal_owner.leases.acquire_operation(
-            resource_id=rid, turn_stream_id="current-holder", operation_id="current-operation", allow_unverified=True,
+            resource_id=rid, holder_id="current-holder", operation_id="current-operation", allow_unverified=True,
         )
     elif blocker in {"stale", "future"}:
         terminal_owner.transport.records[rid]["transport_owner_revision"] += -1 if blocker == "stale" else 1
@@ -666,11 +674,11 @@ async def test_same_generation_cleanup_recovers_lost_delete_receipt_without_repl
         raise ConnectionError("已删除但回执丢失")
     monkeypatch.setattr(terminal_owner.transport, "delete_resource", lose_receipt)
     with pytest.raises(ConnectionError):
-        await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+        await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     listed = await terminal_owner.owner.list_resources()
     assert len(listed) == 1 and listed[0]["reconciliation_status"] == "unknown"
     assert terminal_owner.transport.deleted == [rid]
-    await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+    await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert terminal_owner.transport.deleted == [rid]
     assert await terminal_owner.owner.list_resources() == []
 
@@ -686,13 +694,13 @@ async def test_cleanup_new_management_attempt_preserves_unknown_or_stale_delete(
         raise ConnectionError("删除结果不可核实")
     monkeypatch.setattr(terminal_owner.transport, "delete_resource", lose_receipt)
     with pytest.raises(ConnectionError):
-        await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+        await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     runtime = terminal_owner.transport.records[rid]
     runtime.update(status=status, reconciliation_status=reconciliation)
     runtime["transport_owner_revision"] += revision_delta
     prior, = terminal_owner.leases.leases_for_resource(rid)
     with pytest.raises(ResourceConflict if revision_delta else ConnectionError):
-        await terminal_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+        await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert calls == [rid] * (1 if revision_delta else 2)
     assert terminal_owner.leases.get_lease(prior.lease_id).status == "reconcile_required"
     if not revision_delta:
@@ -737,11 +745,11 @@ async def test_promotion_and_unload_race_at_real_owner_revision_barrier(
     first_task = asyncio.create_task(
         terminal_owner.command(rid, action="promote", expected_revision=1)
         if first == "promote"
-        else owner.release_thread(SESSION_A, THREAD_A, 1)
+        else owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     )
     await asyncio.wait_for(entered.wait(), 5)
     second_task = asyncio.create_task(
-        owner.release_thread(SESSION_A, THREAD_A, 1)
+        owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
         if first == "promote"
         else terminal_owner.command(rid, action="promote", expected_revision=1)
     )
@@ -844,7 +852,7 @@ async def test_due_orphan_reclaim_waits_for_real_active_lease_then_converges(
         rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A),
     )
     lease = terminal_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="actual-orphan-holder", operation_id="actual-operation",
+        resource_id=rid, holder_id="actual-orphan-holder", operation_id="actual-operation",
         holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     terminal_owner.now += timedelta(seconds=1800)

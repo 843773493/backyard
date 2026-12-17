@@ -119,19 +119,34 @@ test('半开连接会关闭底层 WS 并结束所有订阅，即使有订阅未�
   await replacement.events.cancel();
 });
 
-test('终端迟到视图共享一个逻辑订阅，增减视图不重建源', async () => {
-  let requests = 0, cancelled = 0;
-  backend(() => { requests++; return new Response(new ReadableStream<Uint8Array>({ start(c) {
-    c.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "resources_changed", id: null, data: {"resource_ids":null} }) + "\n"));
-  }, cancel() { cancelled++; } }), { headers: { "Content-Type": "application/x-ndjson" } }); });
-  const a = new AbortController(), b = new AbortController();
+test('终端同路由共享观察，不同连接独立订阅且共用页面实时连接', async () => {
+  const requests: string[] = [], cancelled: string[] = [];
+  backend((_, init) => {
+    const connection = new Headers(init?.headers).get("x-boxteam-gateway-connection-id")!;
+    requests.push(connection);
+    return new Response(new ReadableStream<Uint8Array>({ start(c) {
+      c.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "resources_changed", id: null, data: { resource_ids: null } }) + "\n"));
+    }, cancel() { cancelled.push(connection); } }), { headers: { "Content-Type": "application/x-ndjson" } });
+  });
+  const a = new AbortController(), b = new AbortController(), alternate = new AbortController();
+  const route = { gateway_id: 'gateway-test', workspace_id: '00000000-0000-4000-8000-000000000001', gateway_connection_id: 'direct' };
   const seen: unknown[] = [];
-  const first = observeWorkspaceResources(49954, gatewayWorkspaceKey({ gatewayId: 'gateway-test', workspaceId: '00000000-0000-4000-8000-000000000001' }), value => seen.push(value), a.signal);
-  await until(() => seen.length === 1);
-  const second = observeWorkspaceResources(49954, gatewayWorkspaceKey({ gatewayId: 'gateway-test', workspaceId: '00000000-0000-4000-8000-000000000001' }), value => seen.push(value), b.signal);
-  expect(seen).toEqual([null, null]); expect(requests).toBe(1);
-  a.abort(); await first; expect(cancelled).toBe(0);
-  b.abort(); await second; await until(() => cancelled === 1);
+  const first = observeWorkspaceResources(49954, route, value => seen.push(value), a.signal);
+  try {
+    await until(() => seen.length === 1);
+    const second = observeWorkspaceResources(49954, { ...route }, value => seen.push(value), b.signal);
+    expect(seen).toEqual([null, null]);
+    expect(requests).toEqual(['direct']);
+    const relay = observeWorkspaceResources(49954, { ...route, gateway_connection_id: 'relay' }, value => seen.push(value), alternate.signal);
+    await until(() => seen.length === 3);
+    expect(requests).toEqual(['direct', 'relay']);
+    expect(RealtimeTestSocket.sockets).toHaveLength(1);
+    a.abort(); await first; expect(cancelled).toEqual([]);
+    b.abort(); await second; await until(() => cancelled.length === 1);
+    expect(cancelled).toEqual(['direct']);
+    alternate.abort(); await relay; await until(() => cancelled.length === 2);
+    expect(cancelled).toEqual(['direct', 'relay']);
+  } finally { a.abort(); b.abort(); alternate.abort(); }
 });
 
 test('执行观察的迟到视图回放失败会释放自身，最后正常视图关闭后回收数据源', async () => {
@@ -660,6 +675,21 @@ test('退避期间取消一项不会再次请求，兄弟订阅继续消费原�
     siblingController.abort();
     await sibling;
   }
+});
+
+test('浏览器重新上线立即唤醒原实时订阅', async () => {
+  jest.useFakeTimers();
+  let attempts = 0;
+  const finished = runWithRealtimeReconnect(async () => {
+    if (++attempts === 1) throw new RealtimeDisconnectedError('连接断开');
+  });
+
+  await flushMicrotasks();
+  expect(attempts).toBe(1);
+  globalThis.dispatchEvent(new Event('online'));
+  await flushMicrotasks();
+  expect(attempts).toBe(2);
+  await finished;
 });
 
 test('稳定窗口从订阅建立后计时，响应头前等待不能重置预算', async () => {

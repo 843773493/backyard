@@ -16,9 +16,9 @@ from starlette.responses import FileResponse, Response
 from starlette.types import Message, Receive, Scope, Send
 
 from app.api.errors import forbidden_http_error, state_conflict_http_error
-from app.core.atomic_fs import native_io_path
 from app.core.exceptions import ForbiddenError
 from app.core.failures import file_access, file_access_error_detail
+from app.core.filesystem import native_io_path
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.services.infrastructure.file_transfers.content import (
     UploadIntegrityError,

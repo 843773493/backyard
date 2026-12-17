@@ -32,7 +32,6 @@ def _context() -> CustomToolFactoryContext:
         job_service=MagicMock(),
         session_context_query_service=MagicMock(),
         workspace_session_context_client=MagicMock(),
-        session_orchestrator=MagicMock(),
         config_service=MagicMock(get_plugin_tool_ui=MagicMock(return_value=None)),
         terminal_resource_owner=MagicMock(),
         browser_resource_owner=MagicMock(),

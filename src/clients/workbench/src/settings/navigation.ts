@@ -1,10 +1,14 @@
+import { workspaceLabels } from '../../../web/src/components/workspace/workspaceOptions.js';
 import { CancellationTokenSource, type CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
-import { SelectBox, type ISelectOptionItem } from '../../upstream/src/vs/base/browser/ui/selectBox/selectBox.js';
+import { SelectBox } from '../../upstream/src/vs/base/browser/ui/selectBox/selectBox.js';
 import { defaultSelectBoxStyles } from '../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
 import { IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { IEditorProgressService } from '../../upstream/src/vs/platform/progress/common/progress.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { SettingsTreeGroupElement } from '../../upstream/src/vs/workbench/contrib/preferences/browser/settingsTreeModels.js';
@@ -14,21 +18,25 @@ import { ITargetSettingsContext } from './scope.js';
 import { captureSettingsLocation } from './sources/editor.js';
 import type { TargetSettingsLocation } from './scope.js';
 import { settingsSourceScope, type SourceDocument } from './sources/sourceOwner.js';
-import { agentSharedGroups, clientSettingsSections, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
+import { settingsSections, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
 import { createManagementTargetLifecycle, managementGateway, managementWorkspace,
-  selectManagementTarget, managementTargetDisplayName, type ManagementTarget } from '../workspace/managementTarget.js';
+  selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
 import { ManagementTargetSelect } from '../workspace/managementTargetSelect.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import type { GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { SearchDropdown, type SearchDropdownChoice } from '../controls/searchDropdown.js';
 import './navigation.css';
 
-type ScopeChoice = ISelectOptionItem & { scope: SettingsScope; workspaceId?: string };
+type ScopeChoice = SearchDropdownChoice & { scope: SettingsScope; workspaceId?: string };
 const targetKey = (target: ManagementTarget) => JSON.stringify([target.gateway_id, target.gateway_connection_id]);
-const compactCategories = settingsCategories.flatMap(({ id, label }): { category: SettingsCategory; text: string; section?: string }[] => [
-  { category: id, text: t(label) },
-  ...(id === 'client' ? clientSettingsSections : id === 'agents' ? agentSharedGroups : []).map(section => (
-    { category: id, text: '  ' + settingsGroupLabel(section), section })),
-]);
+const compactCategories = settingsCategories.flatMap(category => {
+  const label = t(category.label);
+  return [
+    { category: category.id, text: label, section: undefined },
+    ...settingsSections(category).map(section => ({
+      category: category.id, text: label + ' › ' + settingsGroupLabel(section), section,
+    })),
+  ];
+});
 
 /** 功能沿原 TOC 导航；范围只决定当前功能编辑哪个正式来源，不改变运行或导航状态。 */
 export class SettingsCategoryNavigation extends Disposable {
@@ -39,8 +47,9 @@ export class SettingsCategoryNavigation extends Disposable {
   private readonly categoryControl = document.createElement('div');
   private readonly categorySelector: SelectBox;
   private readonly targetSelector: ManagementTargetSelect;
-  private readonly scopeSelector: SelectBox;
-  private scopeChoices: ScopeChoice[] = [];
+  private readonly scopeMenu: SearchDropdown;
+  private readonly scopeButton: HTMLButtonElement;
+  private readonly scopeCaption: HTMLElement;
   private readonly ready: Promise<ReturnType<typeof createManagementTargetLifecycle>>;
   private targets: ManagementTarget[] = [];
   private category: SettingsCategory;
@@ -57,13 +66,30 @@ export class SettingsCategoryNavigation extends Disposable {
     @ITargetSettingsContext private readonly context: ITargetSettingsContext,
     @IInstantiationService private readonly parent: IInstantiationService,
     @IContextViewService contextView: IContextViewService,
+    @ILayoutService layout: ILayoutService,
     @INotificationService private readonly notifications: INotificationService,
+    @IQuickInputService private readonly quick: IQuickInputService,
+    @IHoverService hover: IHoverService,
     @IEditorProgressService private readonly progress: IEditorProgressService) {
     super();
     this.category = context.target ? 'runtime' : 'client';
     this.scope = 'backend';
-    this.rememberSource();
     element.className = 'settings-category-context';
+    const jump = document.createElement('button');
+    jump.type = 'button';
+    jump.className = 'settings-section-jump';
+    jump.textContent = t('settings.index.open');
+    jump.onclick = () => this.run(() => this.findSection());
+    this._register(hover.setupDelayedHover(jump, { content: t('settings.index.placeholder') }));
+    element.before(jump);
+    const field = (label: string) => {
+      const control = document.createElement('div');
+      control.className = 'settings-config-selection';
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      control.append(caption);
+      return control;
+    };
     const select = (host: HTMLElement, container: HTMLElement, label: string) => {
       host.append(container);
       const selector = this._register(new SelectBox([], 0, contextView, defaultSelectBoxStyles, {
@@ -74,23 +100,30 @@ export class SettingsCategoryNavigation extends Disposable {
     };
     this.categoryControl.hidden = true;
     this.categorySelector = select(categoryHost, this.categoryControl, t('settings.category.select'));
-    const targetControl = document.createElement('div');
-    targetControl.className = 'settings-config-selection';
+    const targetControl = field(t('settings.index.target'));
     element.append(targetControl);
-    this.targetSelector = this._register(new ManagementTargetSelect(targetControl, contextView,
+    this.targetSelector = this._register(new ManagementTargetSelect(targetControl, layout, hover,
       target => this.run(() => this.selectTarget(target)), error => this.notifications.error(error)));
-    const scopeControl = document.createElement('div');
-    scopeControl.className = 'settings-config-selection';
-    this.scopeSelector = select(element, scopeControl, t('settings.category.scope'));
-    this.scopeSelector.setEnabled(false);
+    const scopeControl = field(t('settings.index.scope'));
+    element.append(scopeControl);
+    this.scopeMenu = this._register(new SearchDropdown(layout));
+    this.scopeButton = document.createElement('button');
+    this.scopeButton.type = 'button';
+    this.scopeButton.className = 'settings-scope-button';
+    this.scopeButton.setAttribute('aria-label', t('settings.category.scope'));
+    this.scopeButton.setAttribute('aria-haspopup', 'listbox');
+    this.scopeButton.setAttribute('aria-expanded', 'false');
+    this.scopeCaption = document.createElement('span');
+    const arrow = document.createElement('span');
+    arrow.className = 'codicon codicon-chevron-down';
+    arrow.setAttribute('aria-hidden', 'true');
+    this.scopeButton.append(this.scopeCaption, arrow);
+    scopeControl.append(this.scopeButton);
+    this.scopeButton.onclick = () => this.openScopeMenu(this.scopeButton);
+    this.rememberSource();
     this._register(this.categorySelector.onDidSelect(({ index }) => {
       const choice = compactCategories[index];
       this.run(() => this.openCategory(choice.category, choice.section));
-    }));
-    this._register(this.scopeSelector.onDidSelect(({ index }) => {
-      const choice = this.scopeChoices[index];
-      if (!choice || choice.isDisabled || choice.scope === this.scope && choice.workspaceId === this.workspaceId) return;
-      this.run(() => this.open(this.category, this.currentTarget(), choice.scope, choice.workspaceId));
     }));
     // 设置可以先于导航恢复。原 Gateway 目录快照填充两个选择器。
     this.ready = workspaceContext.ensureReady().then(() => {
@@ -98,7 +131,6 @@ export class SettingsCategoryNavigation extends Disposable {
       const lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
       this.targetSelector.start(targets => {
         this.targets = targets;
-        this.scopeSelector.setEnabled(targets.length > 0);
         this.update();
       });
       return lifetime;
@@ -107,6 +139,34 @@ export class SettingsCategoryNavigation extends Disposable {
     this.ready.catch(error => { if (!this._store.isDisposed) this.notifications.error(error); });
     this.updateCategory();
     this.update();
+  }
+  private async findSection(): Promise<void> {
+    const item = await this.quick.pick(compactCategories.map(choice => ({
+      label: choice.text, description: choice.section ? undefined : t(`settings.index.${choice.category}`),
+      choice,
+    })), { placeHolder: t('settings.index.placeholder'), matchOnDescription: true });
+    if (item && !this._store.isDisposed) await this.openCategory(item.choice.category, item.choice.section);
+  }
+  renderScopePrompt(host: HTMLElement): void {
+    const category = settingsCategories.find(item => item.id === this.category)!;
+    const heading = document.createElement('strong');
+    heading.textContent = t(category.label);
+    const hint = document.createElement('span');
+    hint.textContent = t(this.supportsSource ? 'settings.category.chooseWorkspace' : 'settings.category.unsupportedScope');
+    host.replaceChildren(heading, hint);
+    for (const scope of category.scopes) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = scope === 'workspace' ? t('settings.index.workspace') : t('settings.index.useScope', t(`settings.category.${scope}`));
+      button.onclick = () => this.run(async () => {
+        await this.ready;
+        if (!button.isConnected || this._store.isDisposed) return;
+        const target = this.currentTarget();
+        if (scope !== 'workspace') return this.open(category.id, target, scope);
+        this.openScopeMenu(button, true);
+      });
+      host.append(button);
+    }
   }
   get selected(): SettingsCategory { return this.category; }
   get selectedGroup(): AgentSharedGroup | undefined { return this.group; }
@@ -121,10 +181,13 @@ export class SettingsCategoryNavigation extends Disposable {
   rememberSource(): void {
     const source = this.context.target;
     if (!source) return;
+    this.scopeMenu.close();
+    this.chosenTarget = undefined;
     this.lastLocation = source.location;
     const uri = 'source_baseline' in source.document ? source.document.source_baseline[source.location.source_key]?.uri : undefined;
     this.scope = settingsSourceScope(source.location, { layer: source.document.layer, uri });
     this.workspaceId = this.scope === 'workspace' ? source.location.workspace_id : undefined;
+    if (this.workspaceId) this.rememberedWorkspaces.set(targetKey(this.currentTarget()), this.workspaceId);
     this.update();
   }
   get supportsSource(): boolean { return this.category === 'client' || this.accepts(this.category, this.scope); }
@@ -178,7 +241,7 @@ export class SettingsCategoryNavigation extends Disposable {
       const { id, groups: names } = settingsCategories[index];
       const matching = members(id, names);
       element.children = id === this.category ? matching : [];
-      const stable = (id === 'client' ? clientSettingsSections : names).map(name => nodeFor(id, name, settingsGroupLabel(name), 1));
+      const stable = settingsSections(settingsCategories[index]).map(name => nodeFor(id, name, settingsGroupLabel(name), 1));
       return {
         element, children: stable.map(group => ({ element: group, children: children(group) })),
         collapsed: id === 'client' ? ObjectTreeElementCollapseState.PreserveOrExpanded : undefined,
@@ -191,28 +254,48 @@ export class SettingsCategoryNavigation extends Disposable {
     this.categorySelector.setOptions(compactCategories, index === -1 ? compactCategories.findIndex(item => item.category === this.category) : index);
   }
   private update(): void {
-    if (!this.targets.length) return;
-    const scope = this.scope;
+    this.scopeButton.disabled = !this.targets.length;
+    if (!this.targets.length) {
+      this.scopeCaption.textContent = t('settings.category.loadingTarget');
+      this.scopeMenu.close();
+      return;
+    }
     const target = this.currentTarget();
-    const name = managementTargetDisplayName(target);
     this.targetSelector.setCurrent(target);
     const workspaces = this.workspaces(target);
-    const choices: ScopeChoice[] = [];
-    for (const available of ['gateway', 'backend', 'workspace'] as const) {
-      if (available === 'workspace') {
-        choices.push(...workspaces.map(workspace => ({ scope: available, workspaceId: workspace.workspace_id,
-          text: workspace.name, detail: t('workbench.settings.scope.workspace') })));
-      } else {
-        choices.push({ scope: available, text: t(`settings.category.${available}`), description: t(`settings.category.${available}Hint`, name) });
-      }
-    }
-    let selected = choices.findIndex(choice => choice.scope === scope && (scope !== 'workspace' || choice.workspaceId === this.workspaceId));
-    if (selected === -1) {
-      choices.unshift({ scope, text: t(workspaces.length ? 'quickAccess.chooseWorkspace' : 'settings.category.noWorkspaces'), isDisabled: true });
-      selected = 0;
-    }
-    this.scopeChoices = choices;
-    this.scopeSelector.setOptions(choices, selected);
+    const selected = workspaces.find(workspace => workspace.workspace_id === this.workspaceId);
+    this.scopeCaption.textContent = this.scope === 'workspace'
+      ? (selected && workspaceLabels(workspaces)(selected))
+        ?? t(workspaces.length ? 'quickAccess.chooseWorkspace' : 'settings.category.noWorkspaces')
+      : t(`settings.category.${this.scope}`);
+    this.scopeButton.setAttribute('aria-description', this.scopeCaption.textContent);
+  }
+  private openScopeMenu(anchor: HTMLButtonElement, workspacesOnly = false): void {
+    const target = this.currentTarget();
+    const category = this.category;
+    const fixed: ScopeChoice[] = workspacesOnly ? [] : (['gateway', 'backend'] as const).map(scope => ({
+      id: scope, scope, label: t(`settings.category.${scope}`),
+    }));
+    const workspaces = this.workspaces(target);
+    const label = workspaceLabels(workspaces);
+    this.scopeMenu.toggle<ScopeChoice>(anchor, {
+      label: t('settings.category.scope'), searchLabel: t('workbench.workspace.search'),
+      fixed,
+      items: workspaces.map(workspace => ({
+        id: workspace.workspace_id, scope: 'workspace', workspaceId: workspace.workspace_id, label: label(workspace),
+      })),
+      selected: this.scope === 'workspace' ? this.workspaceId : this.scope,
+      onSelect: choice => {
+        if (choice.scope === this.scope && choice.workspaceId === this.workspaceId) return;
+        this.run(async () => {
+          if (targetKey(target) !== targetKey(this.currentTarget()) || category !== this.category
+            || choice.workspaceId && !this.workspaces(target).some(workspace => workspace.workspace_id === choice.workspaceId)) {
+            throw new Error(t('workbench.managementTarget.accessChanged'));
+          }
+          await this.open(category, target, choice.scope, choice.workspaceId);
+        });
+      },
+    });
   }
   private run(action: () => Promise<void>): void {
     action().catch(error => { if (!this._store.isDisposed && !isCancellationError(error)) this.notifications.error(error); })
@@ -233,10 +316,6 @@ export class SettingsCategoryNavigation extends Disposable {
     const workspaceId = this.scope === 'workspace' ? this.rememberedWorkspaces.get(targetKey(target)) : undefined;
     return this.open(this.category, target, this.scope, workspaceId);
   }
-  async openGatewayConfiguration(target: GatewayRequestTarget): Promise<void> {
-    return this.open('observability', { ...managementGateway('settings', target.gateway_id),
-      gateway_connection_id: target.gateway_connection_id }, 'gateway');
-  }
   private async open(category: SettingsCategory, target: ManagementTarget | undefined, scope: SettingsScope, workspaceId?: string, select = true, section?: string): Promise<void> {
     this.opening.value?.cancel();
     const request = new CancellationTokenSource();
@@ -251,6 +330,7 @@ export class SettingsCategoryNavigation extends Disposable {
       const group = this.category === category ? this.group : undefined;
       const previous = this.lastLocation;
       const sameTarget = previous?.gateway_id === target.gateway_id && previous.gateway_connection_id === target.gateway_connection_id;
+      const initialDefault = !select && !previous && !this.chosenTarget && scope === 'backend';
       const workspace = scope === 'gateway' || (scope === 'workspace' && !workspaceId) ? undefined : workspaceId
         ?? (sameTarget ? previous.workspace_id : undefined)
         ?? (this.workspaces(target).length ? managementWorkspace('settings', target).workspace_id : undefined);
@@ -258,12 +338,13 @@ export class SettingsCategoryNavigation extends Disposable {
       if (category !== 'client' && this.accepts(category, scope) && (scope === 'gateway' || workspace)) {
         const retained = !select && sameTarget && (scope !== 'workspace' || workspaceId === previous.workspace_id);
         captured = await captureSettingsLocation(this.parent, request.token, target, {
-          workspace_id: workspace, source_key: retained ? previous.source_key : undefined, source_scope: scope,
+          workspace_id: workspace, source_key: retained ? previous.source_key : undefined,
+          source_scope: initialDefault ? 'default' : scope,
         });
         lifetime.check();
         if (!captured || request.token.isCancellationRequested || this._store.isDisposed) return;
       }
-      // 导航可以加载已选来源；只有范围栏的操作才能改范围栏的选择。
+      // 分类导航保持原范围；只有用户明确选取范围时才切换。
       if (this.context.target || captured) {
         await this.bindSource(captured?.location, captured?.document, request.token, category, select ? undefined : section ?? null);
         if (request.token.isCancellationRequested || this._store.isDisposed) return;
@@ -276,7 +357,8 @@ export class SettingsCategoryNavigation extends Disposable {
         if (scope === 'workspace' && workspaceId) this.rememberedWorkspaces.set(targetKey(target), workspaceId);
         selectManagementTarget('settings', target, workspace);
         this.update();
-      } else if (captured) this.lastLocation = captured.location;
+      } else if (initialDefault && captured) this.rememberSource();
+      else if (captured) this.lastLocation = captured.location;
       this.setCategory(category, group);
       this.changed(select ? undefined : section ?? null);
     } finally { progress.done(); }

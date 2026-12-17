@@ -14,14 +14,15 @@ from pathlib import Path
 
 import psutil
 import pytest
+from boxteam_process_runtime import process_supervisor_path
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from tests.harness.python.run_context import TestRunContext
 
 PROBE = r"""
 import json, os, subprocess, sys, time
 from pathlib import Path
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from tests.support.fork_deadline import ForkDeadlineWatchdog
 root, artifacts, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 os.chdir(root)
@@ -80,10 +81,11 @@ def watchdog_case(request: pytest.FixtureRequest) -> Iterator[tuple[Path, Path, 
     artifacts = context.artifacts_dir
     workspace.mkdir(parents=True)
     (workspace / 'tests/runner').mkdir(parents=True)
+    shutil.copytree(root / 'sdk/node', workspace / 'sdk/node', ignore=shutil.ignore_patterns('node_modules', 'dist'))
     if sys.platform == 'win32':
-        guard = workspace / 'app/runtime/windows_job.py'
+        guard = process_supervisor_path(workspace)
         guard.parent.mkdir(parents=True)
-        shutil.copyfile(root / 'app/runtime/windows_job.py', guard)
+        shutil.copy2(process_supervisor_path(root), guard)
     matrix = {'schemaVersion': 1, 'suites': [{
         'id': 'fork-watchdog-probe', 'enabled': True,
         'timeoutMs': 10_000, 'dataLimitKb': 4194304,

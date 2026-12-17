@@ -44,7 +44,6 @@ export async function toolResultsContract(mode = 'browse') {
     if (path.endsWith('/config/sources')) return ok({ sources: [] });
     if (path.endsWith('/configuration-schemas')) return ok({ items: [] });
     if (path.endsWith('/attachments')) return ok({ session_id: SESSION, thread_id: THREAD, items: [] });
-    if (path.endsWith('/changesets')) return ok({ session_id: SESSION, items: [] });
     if (path.endsWith('/agent-spec')) return ok({ node: { uri: 'AGENTS', resource_shape: 'file', operations: ['read'] } });
     if (path.endsWith('/skill-sources') || path.endsWith('/local-skills')) return ok({ workspace_id: workspaceId, entries: [] });
     if (path.endsWith('/gateway-skills')) return ok({ gateway_id: gatewayId, workspace_id: workspaceId, available: true, entries: [] });

@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import errno
+import io
 import json
 import os
-from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, TextIO
+from typing import IO
 
 import pytest
 
-import app.gateway.credentials as credentials_module
+from app.core.filesystem import _permissions as file_permissions
 from app.gateway.credentials import FederationCredential, FederationCredentialStore
 
 
@@ -49,7 +48,7 @@ def test_all_credential_consumers_share_read_failure(
         raise original
 
     with monkeypatch.context() as patch:
-        patch.setattr(credentials_module, "require_private_file_access", reject)
+        patch.setattr(file_permissions, "require_private_file_access", reject)
         with pytest.raises(PermissionError) as caught:
             match method:
                 case "get":
@@ -106,7 +105,9 @@ def test_native_read_failure_is_not_an_empty_credential_store(
 
     with monkeypatch.context() as patch:
         if missing_after_open:
-            patch.setattr(credentials_module, "require_private_file_access", fail_permissions)
+            patch.setattr(file_permissions, "require_private_file_access", fail_permissions)
+        elif os.name == "nt":
+            patch.setattr(file_permissions._windows, "open_file_for_security_read", lambda _path: fail_permissions(case.path, descriptor=1))
         else:
             patch.setattr(Path, "open", fail_open)
         with pytest.raises(type(original)) as caught:
@@ -123,20 +124,19 @@ def test_close_failure_keeps_original_credentials_and_can_retry(
 ) -> None:
     case = credential_case
     original = OSError(errno.EIO, str(case.path), str(case.path))
-    original_open = Path.open
+    original_open = file_permissions.open_private_file
 
-    @contextmanager
-    def close_failure(path: Path, mode: str, encoding: str | None) -> Iterator[TextIO]:
-        assert path == case.path and mode == "r"
-        with original_open(path, "r", encoding=encoding) as stream:
-            yield stream
-        raise original
+    class CloseFailure(io.BufferedReader):
+        def __exit__(self, *_args: object) -> None:
+            self.close()
+            raise original
 
-    def fail_open(path: Path, mode: str = "r", *, encoding: str | None = None) -> AbstractContextManager[TextIO]:
-        return close_failure(path, mode, encoding)
+    def fail_open(path: Path, **kwargs) -> CloseFailure:
+        assert path == case.path
+        return CloseFailure(original_open(path, **kwargs))
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "open", fail_open)
+        patch.setattr("app.gateway.credentials.open_private_file", fail_open)
         with pytest.raises(OSError) as caught:
             case.store.list_all()
     assert caught.value.__cause__ is original

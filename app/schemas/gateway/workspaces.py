@@ -4,8 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.gateway.config import GatewayConfigReloadStatusDTO
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.canonical_params import CanonicalWorkspaceId
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.internal_v2.session_navigation.copy_scope import SessionCopyScope
 
 GatewayConnectionKind = Literal["local", "remote_gateway"]
 
@@ -84,9 +85,6 @@ class GatewayWorkspaceDTO(BaseModel):
     removable: bool = True
     system_default: bool = False
     runtime_action: GatewayRuntimeAction
-    config_reload: GatewayConfigReloadStatusDTO = Field(
-        default_factory=GatewayConfigReloadStatusDTO
-    )
     remote_gateways: list[GatewayRemoteConnectionSummaryDTO] = Field(default_factory=list)
     services: dict[str, GatewayServiceStatusDTO] = Field(default_factory=dict)
     connection_error: str | None = None
@@ -108,6 +106,7 @@ class GatewayManagedWorkspaceListDTO(BaseModel):
     gateway_name: str
     connection_kind: GatewayConnectionKind
     items: list[GatewayManagedWorkspaceDTO] = Field(default_factory=list)
+    created_workspace_id: str | None = None
 
 
 class CreateFederationManagedWorkspaceRequest(BaseModel):
@@ -126,6 +125,9 @@ class CreateGatewayManagedWorkspaceRequest(CreateFederationManagedWorkspaceReque
         default=None,
         description="为空时管理本机 Gateway；否则管理指定远程 Gateway",
     )
+    navigation_parent_node_id: str | None = Field(
+        default=None, min_length=1, description="入口 Gateway 中接收新工作区的导航文件夹",
+    )
 
 
 class GatewayWorkspaceCopyConfirmation(BaseModel):
@@ -143,6 +145,37 @@ class GatewayWorkspaceCopyPreviewDTO(GatewayWorkspaceCopyConfirmation):
     archived_session_count: int
     unavailable_session_count: int
     folder_count: int
+
+
+class WorkspaceCopyRoute(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    workspace_id: CanonicalWorkspaceId
+    generation: str = Field(min_length=1)
+    revision: int = Field(ge=0)
+
+
+class RunWorkspaceCopy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_workspace_id: CanonicalWorkspaceId
+    target: WorkspaceCopyRoute
+    confirmation: GatewayWorkspaceCopyConfirmation | None
+
+
+class WorkspaceCopyRoutes(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: WorkspaceCopyRoute
+    target: WorkspaceCopyRoute
+
+
+class WorkspaceCopySourceBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    routes: WorkspaceCopyRoutes
+    source_name: str
+    scope: SessionCopyScope | None = None
 
 
 class GatewayWorkspaceListDTO(BaseModel):

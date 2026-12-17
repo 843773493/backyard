@@ -12,8 +12,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.atomic_fs import native_io_path
 from app.core.exceptions import NotFoundError
+from app.core.filesystem import atomic_write, native_io_path
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.schemas.internal_v2.llm_request_log import (
@@ -43,6 +43,10 @@ class LLMRequestLogError(ValueError):
 
     def detail(self) -> dict[str, str]:
         return {"owner": "llm_request_log", "code": self.code, "reason": self.reason, "message": str(self)}
+
+    @property
+    def cursor_rejected(self) -> bool:
+        return self.code != "stale_request_log_reference"
 
 
 class LLMRequestLogSearchPosition(BaseModel):
@@ -76,6 +80,29 @@ class LLMRequestLogSearchPage:
     position: LLMRequestLogSearchPosition | None = None
     complete: bool = True
     limited_reason: LLMRequestLogLimit | None = None
+
+
+def update_request_log_index(directory: Path, *, model_call_ids: set[str], thread_id: str,
+                             reference: LLMRequestLogMatchDTO, removed: set[str]) -> None:
+    """由原日志 writer 在同一写入锁内发布派生定位索引。"""
+    path = directory / "model-call-index"
+    index = _read_request_log_index(path)
+    index = {key: match for key, match in index.items() if match["reference"]["file_name"] not in removed}
+    match = reference.model_dump(mode="json")
+    for model_call_id in model_call_ids:
+        index[_request_log_index_key(thread_id, model_call_id)] = match
+    atomic_write(path, json.dumps(index, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _read_request_log_index(path: Path) -> dict[str, Any]:
+    try:
+        return json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def _request_log_index_key(thread_id: str, model_call_id: str) -> str:
+    return json.dumps((thread_id, model_call_id), ensure_ascii=False, separators=(",", ":"))
 
 
 class LLMRequestLogReader:
@@ -115,12 +142,24 @@ class LLMRequestLogReader:
             raise NotFoundError(f"LLM 请求日志不存在或已被裁剪: {file_name}") from error
 
     def find_item_request(self, session_id: str, *, model_call_id: str | None,
-                          message_id: str | None, job_id: str | None) -> LLMRequestLogMatchDTO:
+                          message_id: str | None, job_id: str | None,
+                          thread_id: str | None = None) -> LLMRequestLogMatchDTO:
         """只在日志 owner 的保留窗口内核精确响应身份；不按正文或最近时间猜请求。"""
         if not model_call_id and not message_id:
             raise NotFoundError("此 Item 没有可核验的模型请求来源")
         deadline, remaining = monotonic() + 1.0, MAX_SEARCH_BYTES
         directory = self._directory(session_id)
+        if thread_id is not None and model_call_id is not None:
+            indexed = _read_request_log_index(directory / "model-call-index").get(
+                _request_log_index_key(thread_id, model_call_id),
+            )
+            if indexed is not None:
+                match = LLMRequestLogMatchDTO.model_validate(indexed)
+                if match.reference.session_id != session_id:
+                    raise ValueError("请求日志索引的 Session 归属不一致")
+                if not (directory / match.reference.file_name).is_file():
+                    raise NotFoundError("所属请求日志已被留存策略裁剪")
+                return match
         try:
             entries = os.scandir(directory)
         except FileNotFoundError as error:
@@ -140,6 +179,16 @@ class LLMRequestLogReader:
             record = self._decode_log(raw, path, session_id)
             if job_id is not None and record.job_id != job_id:
                 continue
+            if thread_id is not None and record.request.get("thread_id") != thread_id:
+                continue
+            attempts = record.upstream.get("attempts", [])
+            matched_attempt = model_call_id is not None and isinstance(attempts, list) and any(
+                isinstance(attempt, dict) and (
+                    attempt.get("model_call_id") == model_call_id
+                    or (attempt.get("model_call_id") is None and isinstance(attempt.get("sealed_dispatch"), dict)
+                        and attempt["sealed_dispatch"].get("callback_model_call_id") == model_call_id)
+                ) for attempt in attempts
+            )
             messages = record.response.get("result", [])
             if not isinstance(messages, list):
                 continue
@@ -148,7 +197,7 @@ class LLMRequestLogReader:
                 or model_call_id is not None and isinstance(message.get("response_metadata"), dict)
                 and message["response_metadata"].get("model_call_id") == model_call_id
             ) for message in messages)
-            if matched:
+            if matched or matched_attempt:
                 return LLMRequestLogMatchDTO(reference=LLMRequestLogReferenceDTO(session_id=session_id,
                     file_name=path.name, content_version=hashlib.sha256(raw).hexdigest(),
                     start_codepoint=0, end_codepoint=1), timestamp=record.timestamp,

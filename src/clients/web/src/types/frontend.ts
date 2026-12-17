@@ -1,4 +1,3 @@
-import type { SessionViewState } from "../state/sessionViewState";
 // 前端内部类型
 import type {
   Agent,
@@ -7,8 +6,6 @@ import type {
   Message,
   Session,
   ThreadSelectionDTO,
-  SessionChangeset,
-  SessionChangesetListItem,
   SessionCompactResult,
   SessionGoal,
   SessionResource,
@@ -26,7 +23,6 @@ export type ConversationContentView =
   | "default"
   | "events"
   | "requests"
-  | "changes"
   | "resources"
   | "agent";
 
@@ -102,9 +98,10 @@ export interface ConversationView {
   turnItemsView?: "summary" | "full";
   rootLogicalItemOrdinal?: number;
   /** 后端 Turn 原始状态；status 是前端为展示折叠后的状态。 */
-  turnStatus?: JobStatus;
+  turnStatus?: JobStatus | "truncated";
   /** 原终态提交的失败事实；不从 Item 或工具 attempt 推断。 */
   turnFailure?: TurnSummary["failure"];
+  firstModelRequest?: TurnSummary["first_model_request"];
   lastModelRequest?: TurnSummary["last_model_request"];
   activityStats?: {
     duration_ms: number | null;
@@ -135,12 +132,15 @@ export interface ConversationView {
   activityItems?: import("../state/messageStream/types").LiveActivityItem[];
   responseItems?: TurnResponseItem[];
   messageStream?: {
+    turnStreamId?: MessageStreamState["turnStreamId"];
     connectionStatus: MessageStreamState["connectionStatus"];
     streamStatus: MessageStreamState["streamStatus"];
+    terminalOutcome?: MessageStreamState["terminalOutcome"];
     lastEventSeq: number;
     failure: MessageStreamState["failure"];
     protocolError?: MessageStreamState["protocolError"];
     activeState?: MessageStreamState["activeState"];
+    currentModelCallId?: MessageStreamState["currentModelCallId"];
     modelCalls?: MessageStreamState["modelCalls"];
     recovery?: MessageStreamState["recovery"];
     activities?: MessageStreamState["activities"];
@@ -153,6 +153,7 @@ export interface ConversationView {
   pendingSubmissionId?: string;
   activeJobOverlay?: boolean;
   queueOperationId?: string;
+  localTranscriptEcho?: true;
   queueDispatchPolicy?: ComposerDelivery;
   enqueueSequence?: number;
   waitingReason?: string | null;
@@ -195,6 +196,7 @@ export interface AppState {
   sessionGatewayWorkspaceById: Map<string, string>;
   removingGatewayWorkspaceIds: Set<string>;
   sessionHistoryReloadNonce: number;
+  sessionHistoryReconcileNonce?: number;
   workspaceSwitching: boolean;
   gatewayError: string | null;
   /** 当前的 gatewayWorkspaces 是否已不可信：Gateway 刷新整体失败或部分工作区
@@ -202,7 +204,6 @@ export interface AppState {
   gatewayWorkspacesStale: boolean;
   browserViewScope?: string;
 
-  sessionViewStates: Map<string, SessionViewState>;
   uiSettings: WebUiSettings;
   uiSettingsLoaded: boolean;
   workspaceName: string | null;
@@ -212,27 +213,21 @@ export interface AppState {
   currentSession: Session | null;
   threadSelection: ThreadSelectionDTO | null;
   currentSessionWorkspaceId: string | null;
-  turnTimelinesBySession: Map<string, SessionTurnTimeline>;
+  turnTimelinesByThreadScope: Map<string, SessionTurnTimeline>;
   messageStreamsByTurnStream?: Map<string, MessageStreamState>;
   llmRequestLogs: LLMRequestLogSummaryDTO[];
   llmRequestLogsLoadedAt: string | null;
   llmRequestLogsLoading: boolean;
   llmRequestLogsError: string | null;
-  sessionChangesets: SessionChangesetListItem[];
-  selectedChangesetId: string | null;
-  activeChangeset: SessionChangeset | null;
-  sessionChangesLoadedAt: string | null;
-  sessionChangesLoading: boolean;
-  sessionChangesError: string | null;
   sessionResources: SessionResource[];
   sessionResourcesLoadedAt: string | null;
   sessionResourcesLoading: boolean;
   sessionResourcesError: string | null;
-  eventQueuesBySession: Map<string, FrontendReceivedEvent[]>;
-  sessionTraceHistoryBySession: Map<string, SessionTraceHistoryState>;
+  eventQueuesByThreadScope: Map<string, FrontendReceivedEvent[]>;
+  sessionTraceHistoryByThreadScope: Map<string, SessionTraceHistoryState>;
   pendingConversations: Map<string, ConversationView[]>;
   pendingQueueVersions: Map<string, Map<string, number>>;
-  activeJobIdsBySession: Map<string, string>;
+  activeJobIdsByThreadScope: Map<string, string>;
   status: string;
   error: string | null;
   isBootstrapping: boolean;
@@ -251,6 +246,8 @@ export interface AppState {
   currentGoalControlRevision: number;
   currentGoalSyncVersion: number;
   sessionExecutionSyncError: string | null;
+  /** 本窗口首发气泡的交接，随 Thread 视图释放。 */
+  transcriptSubmission?: { scopeKey: string; conversation: ConversationView; queued: boolean; turnId?: string };
   goalLoading: boolean;
   goalError: string | null;
 }

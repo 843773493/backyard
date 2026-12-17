@@ -18,7 +18,7 @@ def dispatch_ledger(tmp_path: Path) -> tuple[Path, ExternalResourceLeaseLedger]:
     path = tmp_path / "resources.sqlite"
     ledger = ExternalResourceLeaseLedger(state_path=path)
     ledger.register_external(resource_id="terminal", kind="terminal", lifetime_scope="workspace")
-    ledger.acquire_operation(resource_id="terminal", turn_stream_id="holder", operation_id="operation", lease_id="original")
+    ledger.acquire_operation(resource_id="terminal", holder_id="holder", operation_id="operation", lease_id="original")
     return path, ledger
 
 
@@ -29,10 +29,10 @@ def test_dispatch_publication_failure_keeps_exact_durable_phase_until_explicit_r
 ) -> None:
     path, ledger = dispatch_ledger
     if stage != "dispatch":
-        ledger.mark_operation_dispatched("original")
+        ledger.record_operation_dispatch_intent("original")
     before, lease = path.read_bytes(), ledger.get_lease("original")
     native = OSError(28, "派发阶段原生写盘失败", str(path))
-    change = ledger.mark_operation_dispatched if stage == "dispatch" else partial(ledger.finish_operation_dispatch, release=stage == "release")
+    change = ledger.record_operation_dispatch_intent if stage == "dispatch" else partial(ledger.finish_operation_dispatch, release_lease=stage == "release")
     with monkeypatch.context() as io_fault:
         def unavailable(_path, _changes):
             raise native
@@ -52,10 +52,10 @@ async def test_dispatch_rejects_replay_and_plain_release_but_remains_visible_to_
     dispatch_ledger: tuple[Path, ExternalResourceLeaseLedger],
 ) -> None:
     path, ledger = dispatch_ledger
-    ledger.mark_operation_dispatched("original")
+    ledger.record_operation_dispatch_intent("original")
     before = path.read_bytes()
     with pytest.raises(RuntimeError, match="拒绝再次派发"):
-        ledger.mark_operation_dispatched("original")
+        ledger.record_operation_dispatch_intent("original")
     with pytest.raises(RuntimeError, match="不能普通释放"):
         ledger.release("original")
     assert ledger.release_turn_leases("holder") == [] and path.read_bytes() == before

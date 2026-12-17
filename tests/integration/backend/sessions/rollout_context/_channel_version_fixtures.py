@@ -3,25 +3,33 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
+from app.services.infrastructure.rollout_context.storage import schema
+from app.services.infrastructure.rollout_context.storage.migrations.assembly.content_dag_through_v56 import (
+    expand_snapshot_content,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     EXECUTION_QUEUE_SCHEMA_SQL,
 )
+from tests.support.rollout.context_registry import restore_rollout_v44
+
+
+def create_legacy_team_observations(connection: sqlite3.Connection) -> None:
+    ddl = schema.load_sql(schema.__package__, "migrations/context_sources/team_source_observations.sql")
+    connection.execute(ddl.replace("facet_hashes_json", "payload_json"))
 
 
 def restore_schema26(connection: sqlite3.Connection) -> None:
     """移除27版的调度与留言结构，保留原队列及历史。"""
+    restore_rollout_v44(connection)
     # 这些历史 fixture 没有团队投递；不能将新 hash 内容伪装成旧正文。
-    assert connection.execute("SELECT 1 FROM team_source_observations LIMIT 1").fetchone() is None
+    create_legacy_team_observations(connection)
     assert connection.execute("SELECT 1 FROM execution_queue WHERE composer_operation_id IS NOT NULL LIMIT 1").fetchone() is None
     revision = connection.execute("SELECT revision FROM execution_queue_revision").fetchone()[0]
     connection.executescript("""
-        ALTER TABLE team_source_observations RENAME COLUMN facet_hashes_json TO payload_json;
         DROP TRIGGER user_question_insert;
         DROP TRIGGER user_question_update;
         DROP TABLE user_questions;
@@ -77,6 +85,15 @@ def restore_schema22(connection: sqlite3.Connection) -> None:
     restore_schema24(connection)
     rows = connection.execute("SELECT * FROM context_view_items").fetchall()
     connection.executescript("""
+        DROP TRIGGER IF EXISTS context_block_text_insert;
+        DROP TRIGGER IF EXISTS context_view_text_insert;
+        DROP TRIGGER IF EXISTS context_view_text_update;
+        DROP TRIGGER IF EXISTS context_view_text_delete;
+        DROP TRIGGER IF EXISTS context_view_text_final;
+        DROP TABLE IF EXISTS context_view_text_bounds;
+        DROP TABLE IF EXISTS context_block_text_bounds;
+        DROP VIEW IF EXISTS context_text_members;
+        DROP TABLE IF EXISTS context_view_block_bounds;
         DROP VIEW context_view_items;
         CREATE TABLE context_view_items (
             view_id TEXT NOT NULL, item_id TEXT NOT NULL, logical_item_ordinal INTEGER NOT NULL,
@@ -98,7 +115,11 @@ def restore_schema22(connection: sqlite3.Connection) -> None:
 def restore_schema21(connection: sqlite3.Connection) -> None:
     restore_schema22(connection)
     for key, raw in connection.execute("SELECT assembly_id,snapshot_json FROM context_assemblies").fetchall():
-        connection.execute("UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?", (canonical_json_bytes(load_snapshot(connection, raw)).decode(), key))
+        manifest = json.loads(raw)
+        assert manifest.pop("_storage_format") == "assembly_content_v1"
+        original = expand_snapshot_content(connection, manifest)
+        connection.execute("UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?",
+                           (canonical_json_bytes(original).decode(), key))
     connection.execute("DROP TABLE assembly_content_nodes")
     connection.execute("UPDATE database_meta SET schema_version=21")
     connection.execute("UPDATE schema_migrations SET to_version=21,migration_name='rollout_sqlite_v21',migration_checksum=? WHERE from_version=0", (hashlib.sha256(b"rollout_sqlite_v21").hexdigest(),))
@@ -110,7 +131,7 @@ def restore_schema20(connection: sqlite3.Connection) -> None:
     connection.executescript("""
         ALTER TABLE messages RENAME TO messages_v21;
         DROP INDEX messages_turn_index;
-        DROP INDEX messages_role_index;
+        DROP INDEX IF EXISTS messages_role_index;
         DROP INDEX messages_offset_index;
         DROP INDEX messages_execution_index;
         DROP INDEX messages_logical_identity;

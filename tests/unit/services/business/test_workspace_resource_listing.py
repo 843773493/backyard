@@ -60,6 +60,28 @@ async def test_unchanged_observations_skip_disk_writes_but_publish_real_changes(
     assert writes == []
 
 
+async def test_retention_filter_reads_only_matching_runtime_resources(
+    bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = bundle.owner
+    assert owner is not None
+    await bundle.create()
+    retained = await bundle.create(scope="workspace")
+    resource_id = str(retained["resource_id"])
+    calls = []
+    original = bundle.transport.list_resources
+
+    async def list_receipt(*, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
+        calls.append(resource_ids)
+        return await original(resource_ids=resource_ids)
+
+    monkeypatch.setattr(bundle.transport, "list_resources", list_receipt)
+    listed = await owner.list_resources(retention_scope="workspace")
+    assert calls == [frozenset({resource_id})]
+    assert [item["resource_id"] for item in listed] == [resource_id]
+    assert listed[0]["transport_owner_revision"] == retained["transport_owner_revision"]
+
+
 async def test_slow_list_keeps_independent_queries_available(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

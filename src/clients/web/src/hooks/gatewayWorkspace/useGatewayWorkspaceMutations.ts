@@ -4,7 +4,6 @@ import { useCallback, useRef, type MutableRefObject } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import {
   addManagedGatewayWorkspace as apiAddManagedGatewayWorkspace,
-  addRemoteGatewayConnection as apiAddRemoteGatewayConnection,
   listGatewayWorkspaces as apiListGatewayWorkspaces,
   removeGatewayWorkspace as apiRemoveGatewayWorkspace,
   renameGatewayWorkspace as apiRenameGatewayWorkspace,
@@ -12,7 +11,6 @@ import {
 } from "../../gatewayApi";
 import type {
   AddManagedGatewayWorkspaceRequest,
-  AddRemoteGatewayConnectionRequest,
   GatewayRuntimeGroupRequest,
   WebUiSettings,
   WebUiSettingsUpdate,
@@ -207,41 +205,6 @@ export function useGatewayWorkspaceMutations({
     },
     [activeGatewayWorkspaceId, apiPort, finishWorkspaceRefresh, gatewayListRequestRef,
       runGatewayWorkspaceListTask, selectionIntentRef, setState],
-  );
-
-  const addRemoteGatewayConnection = useCallback(
-    async (payload: AddRemoteGatewayConnectionRequest) => {
-      const selectionIntent = selectionIntentRef.current;
-      const listRequest = ++gatewayListRequestRef.current;
-      const resolvedApiPort = apiPort ?? DEFAULT_BACKEND_PORT;
-      const requestIsCurrent = () =>
-        listRequest === gatewayListRequestRef.current
-        && selectionIntent === selectionIntentRef.current;
-      await runGatewayWorkspaceListTask(async () => {
-        try {
-          return await apiAddRemoteGatewayConnection(resolvedApiPort, payload);
-        } catch (error) {
-          let message = errorMessage(error);
-          if (requestIsCurrent()) {
-            try {
-              const workspaces = await apiListGatewayWorkspaces(resolvedApiPort);
-              setState((prev) => requestIsCurrent() ? withFreshGatewayWorkspaceList(prev, workspaces.items) : prev);
-            } catch (reconciliationError) {
-              message += t("gateway.workspace.readGatewayWorkspaceListFailedSuffix", errorMessage(reconciliationError));
-              setState((prev) => requestIsCurrent()
-                ? { ...prev, gatewayWorkspacesStale: true, gatewayError: message,
-                  status: t("gateway.workspace.connectRemoteGatewayFailed", message) }
-                : prev);
-            }
-          }
-          throw error;
-        }
-      }, (workspaces) => {
-        setState((prev) => withFreshGatewayWorkspaceList(prev, workspaces.items));
-      });
-      // 添加连接只扩充目录，不切换工作区，也不重新加载当前会话。
-    },
-    [apiPort, gatewayListRequestRef, runGatewayWorkspaceListTask, selectionIntentRef, setState],
   );
 
   const removeGatewayWorkspace = useCallback(
@@ -538,7 +501,6 @@ export function useGatewayWorkspaceMutations({
 
   return {
     addManagedGatewayWorkspace,
-    addRemoteGatewayConnection,
     removeGatewayWorkspace,
     reorderGatewayWorkspaces,
     renameGatewayWorkspace,

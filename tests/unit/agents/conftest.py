@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.support.communication.probe import CommunicationProbe
+from app.agents.tool_invocation_context import ThreadRuntimeBinding, ToolInvocationContext
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from tests.support.communication.probe import SOURCE_SESSION, SOURCE_THREAD, CommunicationProbe
 
 if TYPE_CHECKING:
     from deepagents.middleware.filesystem import FilesystemMiddleware
@@ -28,11 +30,23 @@ def communication_probe() -> CommunicationProbe:
 
 
 @pytest.fixture
+def communication_invocation() -> Iterator[ToolInvocationContext]:
+    invocation = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(SOURCE_SESSION, SOURCE_THREAD))
+    token = invocation.set_tool_call_id("call_communication", projection_identity=ItemProjectionIdentity(
+        model_call_id=SOURCE_SESSION.removeprefix("ses_"),
+    ))
+    try:
+        yield invocation
+    finally:
+        invocation.reset_tool_call_id(token)
+
+
+@pytest.fixture
 def configure_filesystem_tools() -> Iterator[Callable[..., ResourceNavigation]]:
     from app.agents.workspace_filesystem_tools import (
         configure_workspace_filesystem_tools,
     )
-    from app.core.trace_middleware import (
+    from app.core.execution_identity import (
         reset_current_gateway_id,
         set_current_gateway_id,
     )

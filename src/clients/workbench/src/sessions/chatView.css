@@ -3,11 +3,10 @@
 .native-thread-conversation { height: 100%; display: flex; flex-direction: column; min-height: 0; overflow: clip; }
 .native-thread-conversation .chat-panel { flex: 1; min-height: 0; }
 .native-thread-conversation .composer { flex: 0 0 auto; }
-.native-thread-toolbar { container: bt-action-toolbar / inline-size; display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; min-height: 28px; padding: 0 8px; border-bottom: var(--bt-surface-border); background: var(--bt-surface-background); }
+.native-thread-toolbar { container: bt-action-toolbar / inline-size; display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; min-height: var(--boxteam-thread-toolbar-height); padding: 0 8px; border-bottom: var(--bt-surface-border); background: var(--bt-surface-background); }
 .native-thread-toolbar button { background: transparent; border: 0; padding: 4px; }
 .native-thread-toolbar .native-thread-picker { max-width: min(70%, 320px); margin-right: auto; color: var(--bt-text-body); font: inherit; cursor: pointer; }
-.native-thread-cached-history { position: relative; height: 100%; }
-.native-thread-cached-content { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; margin: 0; padding: 0; border: 0; }
+.native-thread-cached-history { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: clip; }
 
 .native-thread-content { display: flex; flex-direction: column; height: 100%; min-height: 0; container: thread-editor / inline-size; }
 .native-thread-layout { display: flex; flex: 1; min-width: 0; min-height: 0; container-type: size; }
@@ -35,8 +34,6 @@
   .workspace-file-preview-toolbar .workspace-preview-meta { display: none; }
 }
 
-.composer-read-only { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 8px; color: var(--bt-text-muted); }
-.composer-read-only > button { margin-inline-start: auto; }
 
 .native-thread-layout.browser-maximized > .native-thread-conversation { display: none; }
 .native-thread-layout.browser-maximized > .native-thread-browser { flex-grow: 1 !important; border-left: 0; }

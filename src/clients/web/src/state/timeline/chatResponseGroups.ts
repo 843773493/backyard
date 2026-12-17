@@ -9,19 +9,29 @@ export type SupplementalInput = NonNullable<ConversationView["supplementalInputs
 export type RenderGroup = { kind: "work"; id: string; items: WorkItem[] }
   | { kind: "response"; id: string; item: TimelineItem }
   | { kind: "supplemental"; id: string; input: SupplementalInput };
-export type HistoricalBoundaryStatus = { kind: "user-interrupted" | "cancelled" | "turn-failed" | "turn-timed-out"; role: "status" | "alert"; className: string; icon: string; title: string; detail?: string };
+export type TurnBoundaryStatus = { kind: string; icon: string; title: string; detail?: string; role?: "alert" };
 
-export function historicalBoundaryStatus(conversation: ConversationView): HistoricalBoundaryStatus | null {
-  if (conversation.displayMode !== "history") return null;
-  const responseItems = conversation.responseItems ?? [];
-  const userInterrupted = responseItems.some((part) => part.partial === true && part.completion_reason === "user_interrupt");
-  if (userInterrupted) return { kind: "user-interrupted", role: "status", className: "chat-inline-cancelled", icon: "codicon-debug-stop", title: t("chat.status.interrupted"), detail: t("chat.status.contentKept") };
-  if (conversation.turnStatus === "cancelled") return { kind: "cancelled", role: "status", className: "chat-inline-cancelled", icon: "codicon-debug-stop", title: t("chat.status.cancelled"), detail: t("chat.status.contentKept") };
-
-  // 工具 attempt 的失败留在对应工具行；整轮状态只取权威终态。
-  if (conversation.turnStatus === "failed") return { kind: "turn-failed", role: "alert", className: "chat-inline-error chat-inline-tool-status bt-error-notice", icon: "codicon-error", title: t("chat.status.turnFailed"), detail: conversation.turnFailure?.message ?? t("chat.status.noDetails") };
-  if (conversation.turnStatus === "timed_out") return { kind: "turn-timed-out", role: "alert", className: "chat-inline-error chat-inline-tool-status bt-error-notice", icon: "codicon-watch", title: t("chat.status.timedOut"), detail: conversation.turnFailure?.message ?? t("chat.status.noDetails") };
-  return null;
+export function turnBoundaryStatus(conversation: ConversationView): TurnBoundaryStatus | null {
+  if (conversation.turnStatus === "truncated") return { kind: "truncated", icon: "codicon-git-branch", title: t("chat.status.forkTruncated") };
+  const historical = conversation.displayMode === "history";
+  const stream = conversation.messageStream;
+  const interrupted = historical
+    ? conversation.responseItems?.some(part => part.partial === true && part.completion_reason === "user_interrupt")
+    : stream?.streamStatus === "interrupted";
+  if (interrupted) return { kind: "user-interrupted", icon: "codicon-debug-stop", title: t("chat.status.interrupted") };
+  if (conversation.turnStatus === "cancelled") return { kind: "cancelled", icon: "codicon-debug-stop", title: t("chat.status.cancelled") };
+  // 工具 attempt 的失败留在工具行；整轮状态只取权威终态。
+  const failure = historical ? conversation.turnFailure : stream?.failure;
+  if (conversation.turnStatus === "timed_out" || failure?.code === "job_timeout") {
+    return { kind: "turn-timed-out", icon: "codicon-watch", title: t("chat.status.timedOut"),
+      detail: failure?.message ?? t("chat.status.noDetails"), role: "alert" };
+  }
+  if (conversation.turnStatus !== "failed" && (historical || stream?.streamStatus !== "failed")) return null;
+  const title = failure?.code === "execution_lost" ? "chat.status.lost"
+    : failure?.code === "tool_dispatch_timeout" ? "chat.status.dispatchTimeout"
+      : failure?.code === "execution_cancelled" ? "chat.status.internalCancel" : "chat.status.turnFailed";
+  return { kind: "turn-failed", icon: "codicon-error", title: t(title),
+    detail: failure?.message ?? t(historical ? "chat.status.noDetails" : "chat.status.noFailureDetail"), role: "alert" };
 }
 
 export function responseItemsForConversation(conversation: ConversationView): TimelineItem[] {
@@ -33,30 +43,40 @@ export function responseItemsForConversation(conversation: ConversationView): Ti
   });
 }
 
-/** 流式正文尚未拥有 canonical 序号，按后端冻结的接收边界对齐原模型调用。 */
+/** 历史按成员坐标，未提交的流式正文按首次采用该输入的模型调用对齐。 */
 export function buildRenderGroups(items: TimelineItem[], conversation?: ConversationView): RenderGroup[] {
   const insertions = new Map<number, SupplementalInput[]>();
   const calls = conversation?.messageStream?.modelCalls;
   const inputs = [...(conversation?.supplementalInputs ?? [])].sort((a, b) =>
-    (a.logical_item_ordinal ?? Infinity) - (b.logical_item_ordinal ?? Infinity)
-      || a.created_at.localeCompare(b.created_at));
+    (a.logical_item_ordinal ?? Infinity) - (b.logical_item_ordinal ?? Infinity));
   for (const input of inputs) {
-    const { after_model_call_id: after, model_call_id: appliedCall, execution_id: executionId } = input.steer ?? {};
-    const afterAttempt = after ? calls?.[after]?.attempt : 0;
-    let position = 0;
+    const appliedCall = input.supplement_model_call_id;
+    const acceptedAfter = input.steer?.after_model_call_id;
+    const appliedAttempt = appliedCall ? calls?.[appliedCall]?.attempt : undefined;
+    if (input.logical_item_ordinal == null) continue;
+    let position: number | undefined = 0;
     for (const [index, item] of items.entries()) {
       const part = item.responseSources?.[0]?.source;
       const notice = item.kind === "context_event" ? item.position : undefined;
       const model = notice?.context_model_call_id ?? part?.model_call_id;
       const ordinal = notice?.context_anchor_ordinal ?? part?.logical_item_ordinal;
       const attempt = model ? calls?.[model]?.attempt : undefined;
-      if (model && model !== after && model === appliedCall) continue;
-      const beforeInput = model && after === model
-        || (ordinal != null && input.logical_item_ordinal != null && ordinal < input.logical_item_ordinal)
-        || (ordinal == null && executionId === conversation?.executionId
-          && typeof afterAttempt === "number" && typeof attempt === "number" && attempt <= afterAttempt);
-      if (beforeInput) position = index + 1;
+      if (model && model === appliedCall) { position = index; break; }
+      if (model && model === acceptedAfter) {
+        // 协作输入可能早于已准入工具结果落盘，仍排在该调用完整收尾之后。
+        position = index + 1;
+      } else if (ordinal != null) {
+        if (ordinal >= input.logical_item_ordinal) { position = index; break; }
+        position = index + 1;
+      } else if (typeof attempt === "number" && typeof appliedAttempt === "number") {
+        if (attempt >= appliedAttempt) { position = index; break; }
+        position = index + 1;
+      } else {
+        position = undefined;
+      }
     }
+    // 暂无可证实的流式位置时等原调用坐标／canonical 投影，不把消息插到轮首。
+    if (position === undefined) continue;
     const here = insertions.get(position) ?? [];
     here.push(input);
     insertions.set(position, here);

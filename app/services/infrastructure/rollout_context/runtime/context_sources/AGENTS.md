@@ -24,6 +24,8 @@
 - 名称索引按 source_kind 隔离；Skill 模式操作及同名唯一追踪约束只作用于 Skill，不能覆盖或停止同名 instruction。要求 tracked 的重复登记须在变更 descriptor／绑定和持久控制前核对已有状态。
 
 - `agents_md_context.py` 只将冻结 AGENTS.md 指令链交给 CSM；文件登记和实时发布归 `app/agents/agents_md_publication.py`，纯原文与有序拼接归 `business/resource_derivations/agents.py`。不构造 Agent 实例、不重新读取工作区文件。
+- `activation_context.py` 消费组合根装配的来源描述和已冻结资源正文，沿现有 CSM 恢复基准、登记、观察和封存。业务来源自行定义正文与可见范围。
+- 同一贡献发布多个冻结来源时，每个已跟踪来源保有独立资源 ID。新封存使用 Registry 提供的当前资格，已撤回来源生成空修订，普通内容更新继续消费原激活快照。
 - `tool_definitions.py` 只从实际 canonical 发现与已封存来源派生活动定义 batch；原 activation 是正文来源，提交与校验仍归 Saver，不登记第二个 CSM 控制 owner。
 - `RestoredToolDefinition.resource_payload` 保留原冻结定义正文，包括存在的 Skill 关联；它与只供搜索内联核对的 `contract_payload` 不同。恢复时不得裁掉字段后仍沿用完整资源正文的 revision。
 - `runtime_state.py`只编码显式状态发布intent；原canonical item保留每次发布事实，CSM按同一source/revision合并未封存变化，applied只由seal推进。冷恢复及rebuild从原owner冻结正文，不回读任务定义。

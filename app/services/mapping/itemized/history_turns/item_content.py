@@ -47,11 +47,12 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
         raise ValueError("此 Item 的受保护正文不可打开")
     payload = item.payload
     if item.semantic_kind == "task_input":
+        # 注入来源的冻结正文就是模型实际看到的提示词，展示层不另造摘要文案。
         notice = task_input_notice(payload)
-        if isinstance(notice, str):
-            return [_text_content("task", notice)]
-        display = RuntimeNoticePayload.from_dict(notice).display_part
-        return [] if display is None else [_text_content("task", display.text)]
+        prompt = notice if isinstance(notice, str) else RuntimeNoticePayload.from_dict(notice).prompt
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise TypeError("task_input 缺少模型正文")
+        return [_text_content("task", prompt)]
     if item.semantic_kind == "runtime_notice":
         # 保留控制提示原文；XML 标签不能被 Markdown 渲染吞掉。
         prompt = payload.get("prompt") if isinstance(payload, Mapping) else payload

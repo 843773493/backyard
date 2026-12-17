@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import json
 import logging
 import os
 import threading
@@ -17,16 +18,20 @@ import pytest
 
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
-from app.core.session_control_store import SessionControlStore
-from app.schemas.internal_v2.node_debug import NodeDebugConfigurationCreateRequest
+from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
 from app.schemas.internal_v2.session import SessionCreateRequest
+from app.services.business import archive_stop
 from app.services.infrastructure.node_debug.process.launch_claim import (
+    claim_running,
     claim_with_target_pid,
     new_launch_claim,
 )
 from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
+)
+from tests.integration.backend.sessions.initial_execution.test_binding_errors import (
+    published_intent as published_intent,  # noqa: PLC0414
 )
 from tests.integration.backend.sessions.navigation.test_delete_settlement_errors import (
     _receipt,
@@ -49,6 +54,111 @@ from tests.support.processes.native_step import (
 )
 
 
+async def test_archive_waits_for_exact_debug_exit_and_ordinary_stop_drains_sibling(
+    navigation_api: tuple[AppContainer, httpx.AsyncClient, str],
+    published_intent: tuple[SessionControlStore, ThreadExecutionIntent],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container, client, _ = navigation_api
+    store, intent = published_intent
+    source = store.get_thread_creation_record(intent.creation_idempotency_key)
+    session_id, thread_id = intent.session_id, intent.thread_id
+    sessions, debug = container.session_service, container.node_debug_service
+    with container.thread_initial_execution_service._factory.for_owner_session(session_id) as creation:
+        sibling = await creation.create(
+            idempotency_key="debug-archive-sibling", session_id=session_id, thread_id=None,
+            delegation_id=None, initial_state="running", artifact_manifest={}, session_metadata={
+                "graph_binding": json.loads(source.graph_binding),
+                "capability_profile": json.loads(source.capability_profile),
+                "task_seed": json.loads(source.task_seed),
+                "task_reference": {"parent_session_id": session_id,
+                                   "parent_thread_id": await sessions.resolve_main_thread(session_id)},
+            },
+        )
+    sibling_id = sibling.child_thread_id
+    entered, release = asyncio.Event(), asyncio.Event()
+    stopped, closed = [], []
+    script = container.workspace_root / "debug-archive.mjs"
+    script.write_text("setInterval(() => {}, 1000);\n", encoding="utf-8")
+    binding = node_debug_binding_snapshot().model_copy(update={"workspace_id": container.workspace_id})
+
+    class PluginRun:
+        def __init__(self, runtime: NodeDebugRuntime) -> None:
+            self.runtime = runtime
+
+        async def stop(self) -> dict[str, object]:
+            stopped.append(self.runtime.thread_id)
+            if self.runtime.thread_id == thread_id:
+                entered.set()
+                await release.wait()
+            return {"run_id": self.runtime.run_id, "process_instance_id": self.runtime.process_instance_id,
+                    "status": "exited", "exit_code": 0}
+
+        async def close(self) -> None:
+            closed.append(self.runtime.thread_id)
+
+    for target in (thread_id, sibling_id):
+        claim = new_launch_claim(
+            session_id=session_id, thread_id=target, run_id=create_prefixed_id("op"),
+            configuration_id=None, debugger_binding=binding, script_path=script.name,
+            args=[], node_executable="node", working_directory="", launch_profile_name=None, breakpoints=[],
+        )
+        runtime = NodeDebugRuntime(
+            session_id=session_id, thread_id=target, configuration_id=None, debugger_binding=binding,
+            workspace_root=container.workspace_root, script_path=script, relative_script_path=script.name,
+            run_id=claim.run_id, process_instance_id=claim.process_instance_id, status="running",
+        )
+        runtime.plugin_runtime = PluginRun(runtime)  # type: ignore[assignment]
+        debug._runtimes[(session_id, target)] = runtime
+        await debug._claim_runtime.write_launch_claim(claim_running(claim_with_target_pid(claim, pid=4242)))
+
+    monkeypatch.setattr(archive_stop, "STOP_CONFIRMATION_SECONDS", 0)
+    path = f"/api/v1/sessions/{session_id}/threads/{thread_id}/archival"
+    selected = await sessions.thread_selection(session_id, thread_id)
+    payload = {"archived": True, "operation_id": create_prefixed_id("op"),
+               "expected_session_node_revision": selected.session_node_revision,
+               "expected_thread_catalog_revision": selected.thread_catalog_revision}
+
+    async def submit(body: dict) -> dict:
+        return (await client.put(path, json=body)).raise_for_status().json()["data"]
+
+    try:
+        original = await submit(payload)
+        assert original["operation"]["state"] == "running"
+        async with asyncio.timeout(5):
+            await entered.wait()
+            while not (pending := await submit(payload))["operation"]["error_detail"]:
+                await asyncio.sleep(0.01)
+        assert pending["operation"]["operation_id"] == original["operation"]["operation_id"]
+        assert pending["operation"]["state"] == "running"
+        assert "停止未完成" in pending["operation"]["error_detail"]
+        assert pending["selection"]["archived_at"] is None
+        assert stopped == [thread_id] and closed == []
+        assert debug._runtimes[(session_id, sibling_id)].status == "running"
+
+        release.set()
+        async with asyncio.timeout(5):
+            while (settled := await submit(payload))["operation"]["state"] == "running":
+                await asyncio.sleep(0.01)
+        assert settled["operation"]["state"] == "committed"
+        assert settled["operation"]["operation_id"] == original["operation"]["operation_id"]
+        assert settled["selection"]["archived_at"]
+        assert stopped == closed == [thread_id]
+        assert debug._runtimes[(session_id, sibling_id)].status == "running"
+
+        restored = await submit({
+            **payload, "archived": False, "operation_id": create_prefixed_id("op"),
+            "expected_session_node_revision": settled["selection"]["session_node_revision"],
+            "expected_thread_catalog_revision": settled["selection"]["thread_catalog_revision"],
+        })
+        assert restored["operation"]["state"] == "committed"
+        assert (await container.session_stop_service.stop(session_id)).status == "stopped"
+        assert stopped == closed == [thread_id, sibling_id]
+    finally:
+        release.set()
+        await sessions.close_thread_archives()
+
+
 @pytest.mark.parametrize("stage", ["stopping", "manifest", "final"])
 @pytest.mark.parametrize("outcome", ["wait", "cancel", "failure"])
 async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
@@ -67,11 +177,6 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
     original_manifest = (source / "session.json").read_bytes()
     script = container.workspace_root / "debug-drain.mjs"
     script.write_text("setInterval(() => {}, 1000);\n", encoding="utf-8")
-    configured = await service.create_configuration(NodeDebugConfigurationCreateRequest(
-        session_id=owner[0], thread_id=owner[1], name="删除前实际运行", script_path=script.name,
-    ))
-    configuration_id = configured.active_configuration_id
-    assert configuration_id is not None
     store = service._session_store
     assert store is not None
     binding = node_debug_binding_snapshot().model_copy(
@@ -79,7 +184,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
     )
     claim = new_launch_claim(
         session_id=owner[0], thread_id=owner[1], run_id=create_prefixed_id("op"),
-        configuration_id=configuration_id, debugger_binding=binding,
+        configuration_id=None, debugger_binding=binding,
         script_path=script.name, args=[], node_executable="node", working_directory="",
         launch_profile_name=None, breakpoints=[],
     )
@@ -101,7 +206,7 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
             return None
 
     runtime = NodeDebugRuntime(
-        session_id=owner[0], thread_id=owner[1], configuration_id=configuration_id,
+        session_id=owner[0], thread_id=owner[1], configuration_id=None,
         debugger_binding=binding, workspace_root=container.workspace_root,
         script_path=script, relative_script_path=script.name, status="running",
     )
@@ -245,7 +350,6 @@ async def test_debug_delete_wait_preserves_owner_until_original_io_settles(
         assert final_claim.phase == "settled" and final_claim.run_id == claim.run_id
         manifest_path, = target.rglob(NodeDebugSessionStore.MANIFEST_FILE_NAME)
         final_manifest = type(manifest).model_validate_json(manifest_path.read_bytes())
-        assert final_manifest.active_configuration_id == manifest.active_configuration_id
         assert final_manifest.actions == manifest.actions
         await service.close()
     finally:

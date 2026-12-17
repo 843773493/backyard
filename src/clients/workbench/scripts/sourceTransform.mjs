@@ -6,13 +6,13 @@ import { searchModelSourcePaths, transformSearchModel } from './search/searchMod
 import { findSourcePaths, transformFind } from './search/findTransform.mjs';
 import { outlineSourcePaths, transformOutline } from './search/outlineTransform.mjs';
 import { fileDialogSourcePaths, transformFileDialog } from './workspace/fileDialogTransform.mjs';
+import { nativeWorkspaceSourcePaths, transformNativeWorkspace } from './workspace/nativeWorkspaceTransform.mjs';
 import { mcpSourcePaths, transformMcp } from './mcp/mcpTransform.mjs';
 import { extensionBrowserSourcePaths, transformExtensionBrowser } from './extensions/extensionBrowserTransform.mjs';
 import { extensionManagementSourcePaths, transformExtensionManagement, pruneUnusedImportsAndConstants } from './extensions/extensionManagementTransform.mjs';
 import { extensionDocumentSourcePaths, transformExtensionDocuments } from './extensions/extensionDocumentTransform.mjs';
 import { extensionTabsSourcePaths, transformExtensionTabs } from './extensions/extensionTabsTransform.mjs';
 import { extensionLanguageFeaturesSourcePaths, transformExtensionLanguageFeatures } from './extensions/extensionLanguageFeaturesTransform.mjs';
-import { extensionWorkspaceSymbolsSourcePaths, transformExtensionWorkspaceSymbols } from './extensions/extensionWorkspaceSymbolsTransform.mjs';
 import { extensionFileEventsSourcePaths, transformExtensionFileEvents } from './extensions/extensionFileEventsTransform.mjs';
 import { testingExtensionSourcePaths, transformTestingExtensions } from './extensions/testingExtensionTransform.mjs';
 import { chatExtensionCompletionSourcePaths, transformChatExtensionCompletion } from './extensions/chatExtensionCompletionTransform.mjs';
@@ -27,11 +27,13 @@ import { editorGroupSourcePaths, transformEditorGroups } from './workspace/edito
 import { outputSourcePaths, transformOutput } from './panels/outputTransform.mjs';
 import { localHistorySourcePaths, transformLocalHistory } from './workspace/localHistoryTransform.mjs';
 import { fileEditorsSourcePaths, transformFileEditors } from './workspace/fileEditorsTransform.mjs';
+import { builtinScannerPath, gitActionButtonPath, gitArtifactProviderPath, gitBlamePath, gitCloneManagerPath, gitCommandsPath, gitDiagnosticsPath, gitImplementationPath, gitModelPath, gitMultiDiffSourcePath, gitMultiDiffTemplatePath, gitPostCommitPath, gitRepositoryPath, gitStatusbarPath, gitTimelineProviderPath, localizeBuiltinGit, transformGitActionButton, transformGitArtifacts, transformGitBlame, transformGitClone, transformGitCloneManager, transformGitCommands, transformGitDiagnostics, transformGitModel, transformGitMultiDiffSource, transformGitMultiDiffTemplate, transformGitPostCommit, transformGitRepository, transformGitStatusbar, transformGitTimeline } from './workspace/gitTransform.mjs';
 import { quickAccessSourcePaths, transformQuickAccess } from './search/quickAccessTransform.mjs';
 import { auxiliaryWindowSourcePaths, transformAuxiliaryWindows } from './shell/auxiliaryWindowTransform.mjs';
 import { productSurfaceSourcePaths, transformProductSurfaces } from './shell/productSurfaceTransform.mjs';
 
 export const pinnedUpstreamCommit = 'fc8954c90fe6dea1f4c411dd73fdfe5f1913b5ca';
+const terminalMenusPath = 'src/vs/workbench/contrib/terminal/browser/terminalMenus.ts';
 export const transformedSourcePaths = [...new Set([
   'src/vs/platform/actionWidget/browser/actionList.ts',
   'src/vs/workbench/services/notification/common/notificationService.ts',
@@ -45,24 +47,42 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/contrib/themes/browser/themes.contribution.ts',
   'src/vs/workbench/browser/web.main.ts',
   'src/vs/workbench/browser/layout.ts',
+  terminalMenusPath,
   ...quickAccessSourcePaths,
   ...productSurfaceSourcePaths,
   ...localHistorySourcePaths,
   'src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts',
+  'src/vs/workbench/contrib/chat/common/promptSyntax/utils/promptFilesLocator.ts',
   'src/vs/workbench/contrib/preferences/browser/keyboardLayoutPicker.ts',
   'src/vs/workbench/contrib/chat/common/plugins/agentPluginServiceImpl.ts',
   'src/vs/workbench/contrib/chat/browser/chat.view.contribution.ts',
   'src/vs/workbench/contrib/chat/browser/chatSlashCommands.ts',
   'src/vs/workbench/contrib/chat/browser/actions/chatPluginActions.ts',
   'src/vs/workbench/browser/parts/views/viewPaneContainer.ts',
+  'src/vs/workbench/browser/parts/views/viewPane.ts',
   'src/vs/workbench/browser/parts/compositePart.ts',
   ...outputSourcePaths,
   ...fileEditorsSourcePaths,
+  'src/vs/workbench/contrib/scm/browser/scmInput.ts',
+  gitCommandsPath,
+  gitArtifactProviderPath,
+  gitTimelineProviderPath,
+  gitBlamePath,
+  gitDiagnosticsPath,
+  gitImplementationPath,
+  gitCloneManagerPath,
+  gitModelPath,
+  gitMultiDiffSourcePath,
+  gitMultiDiffTemplatePath,
+  gitPostCommitPath,
+  gitRepositoryPath,
+  gitActionButtonPath,
+  gitStatusbarPath,
+  builtinScannerPath,
   'src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts',
   'src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts',
   'src/vs/workbench/services/configuration/common/configurationCache.ts',
   'src/vs/workbench/services/configuration/browser/configuration.ts',
-  'src/vs/workbench/services/configuration/common/configurationEditing.ts',
   'src/vs/platform/workspaces/common/workspaces.ts',
   'src/vs/platform/languagePacks/browser/languagePacks.ts',
   'src/vs/nls.ts',
@@ -84,13 +104,13 @@ export const transformedSourcePaths = [...new Set([
   ...findSourcePaths,
   ...outlineSourcePaths,
   ...fileDialogSourcePaths,
+  ...nativeWorkspaceSourcePaths,
   ...mcpSourcePaths,
   ...extensionBrowserSourcePaths,
   ...extensionManagementSourcePaths,
   ...extensionDocumentSourcePaths,
   ...extensionTabsSourcePaths,
   ...extensionLanguageFeaturesSourcePaths,
-  ...extensionWorkspaceSymbolsSourcePaths,
   ...pluginDebugSourcePaths,
   ...pluginCommandSourcePaths,
   ...extensionFileEventsSourcePaths,
@@ -142,6 +162,10 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
     }
     contents = transformAuxiliaryWindows(root, path, contents, replaceOnce);
     contents = transformProductSurfaces(upstream, path, contents, replaceOnce);
+    if (path === join(upstream, terminalMenusPath)) {
+      contents = replaceOnce(contents, "id: TerminalCommandId.New,\n\t\t\t\t\t\ttitle: localize({ key: 'miNewTerminal'",
+        "id: 'boxteam.terminal.newInActiveWorkspace',\n\t\t\t\t\t\ttitle: localize({ key: 'miNewTerminal'");
+    }
     if (path === join(upstream, 'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts')) {
       // React DOM 从容器所属文档创建节点。沿用主窗口的构造域，插入时由浏览器将节点收归目标文档。
       contents = replaceOnce(contents, `auxiliaryWindow.document.createElement = function () {
@@ -231,7 +255,6 @@ if (notification.severity === Severity.Error && (typeof notification.message ===
     contents = transformSettingsEditor(root, path, contents, replaceOnce);
     contents = transformSettingsTreeScope(root, path, contents, replaceOnce);
     contents = transformExtensionTabs(root, path, contents, replaceOnce);
-    contents = transformExtensionWorkspaceSymbols(root, path, contents, replaceOnce);
     contents = transformLocalHistory(root, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/platform/languagePacks/browser/languagePacks.ts')) {
       // 浏览器只提供随产物分发的两种语言；不得从 Gallery 查询或下载翻译。
@@ -436,6 +459,25 @@ export class WebLanguagePacksService extends LanguagePackBaseService {
       contents = contents.slice(0, start) + contents.slice(end);
       contents = pruneUnusedImportsAndConstants(path, contents);
     }
+    if (path === join(upstream, 'src/vs/workbench/contrib/chat/common/promptSyntax/utils/promptFilesLocator.ts')) {
+      // BrowserPathService 在空窗口以 file:/// 占位。Profile 提示词仍走原 userDataFolder。
+      contents = replaceOnce(contents, '\tprivate readonly userDataFolder: IResolvedPromptSourceFolder;', `	private readonly userDataFolder: IResolvedPromptSourceFolder;
+
+	private async promptUserHome(): Promise<URI | undefined> {
+		const home = await this.pathService.userHome();
+		return isEqual(home, URI.file('/')) ? undefined : home;
+	}`);
+      contents = replaceOnce(contents, 'const userHome = await this.pathService.userHome();\n\t\t\tif (token.isCancellationRequested)',
+        'const userHome = await this.promptUserHome();\n\t\t\tif (token.isCancellationRequested)');
+      contents = replaceOnce(contents, 'if (watchClaudeFolders) {\n\t\t\t\taddWatch(joinPath(userHome,',
+        'if (userHome && watchClaudeFolders) {\n\t\t\t\taddWatch(joinPath(userHome,');
+      contents = replaceOnce(contents, 'if (watchCopilotFolders) {\n\t\t\t\taddWatch(joinPath(userHome,',
+        'if (userHome && watchCopilotFolders) {\n\t\t\t\taddWatch(joinPath(userHome,');
+      contents = replaceOnce(contents, 'const userHome = await this.pathService.userHome();\n\t\tconst rootFolders',
+        'const userHome = await this.promptUserHome();\n\t\tconst rootFolders');
+      contents = replaceOnce(contents, 'if (isTildePath(configuredLocation)) {\n\t\t\t\t\tconst uri',
+        'if (isTildePath(configuredLocation)) {\n\t\t\t\t\tif (!userHome) {\n\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}\n\t\t\t\t\tconst uri');
+    }
     if (path === join(upstream, 'src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts')) {
       // 本产品的 Agent 状态来自工作区，不能展示独立 Copilot 账号的状态。
       contents = replaceOnce(contents, "import { ChatSetupContribution, ChatTeardownContribution } from './chatSetup/chatSetupContributions.js';\n", '');
@@ -587,21 +629,38 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
       contents = replaceOnce(contents, 'const content = await (shouldReloadPage', `${options}\nconst content = await (shouldReloadPage`);
     }
     if (path === join(upstream, 'src/vs/workbench/browser/web.main.ts')) {
-      const marker = 'await this.registerIndexedDBFileSystemProviders(environmentService, fileService, logService, loggerService, logsPath);';
-      const cacheSchemes = '[Schemas.file, Schemas.vscodeUserData, Schemas.tmp] /* Cache all non native resources */';
       const closeDatabase = 'this.onWillShutdownDisposables.add(toDisposable(() => indexedDB?.close()));';
-      // 默认虚拟工作区与 vscode-userdata 一样由本地 IndexedDB 提供；额外配置缓存会留下关闭后的异步写入。
-      contents = replaceOnce(contents, marker, `${marker}\nawait installWorkspaceFileSystem(fileService);`);
       const identity = 'const uriIdentityService = new UriIdentityService(fileService);';
       contents = replaceOnce(contents, identity, `${identity}\ninstallBackendFiles(fileService, uriIdentityService);`);
-      contents = replaceOnce(contents, cacheSchemes, '[Schemas.file, Schemas.vscodeUserData, Schemas.tmp, workspaceFolder.scheme]');
+      contents = replaceOnce(contents, 'return UNKNOWN_EMPTY_WINDOW_WORKSPACE;', 'return emptyWindowIdentity();');
+      contents = replaceOnce(contents, 'IWorkspaceContextService, UNKNOWN_EMPTY_WINDOW_WORKSPACE,', 'IWorkspaceContextService,');
       contents = replaceOnce(contents, 'environmentService, fileService);\n\t\tconst workspaceService = new WorkspaceService',
         'environmentService, fileService, logService);\n\t\tconst workspaceService = new WorkspaceService');
       // pagehide 的同步 shutdown 仍会产生延迟日志；数据库连接由浏览器随文档释放，不能提前关闭并中止事务。
       contents = replaceOnce(contents, closeDatabase, '// IndexedDB 连接随浏览器文档释放，保留关闭期间日志和设置写入的机会。');
-      contents = `import { installBackendFiles } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { installWorkspaceFileSystem, workspaceFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
+      contents = `import { installBackendFiles } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\nimport { emptyWindowIdentity } from ${JSON.stringify(join(root, 'src/host/code-oss/workspace.js'))};\n` + contents;
     }
     contents = transformFileEditors(root, path, contents, replaceOnce);
+    if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmInput.ts')) {
+      contents = replaceOnce(contents, 'import { CodeActionController }',
+        "import { MarkerDecorationsContribution } from '../../../../editor/browser/services/markerDecorations.js';\nimport { CodeActionController }");
+      contents = replaceOnce(contents, 'CodeActionController.ID,', 'CodeActionController.ID,\n\t\t\t\tMarkerDecorationsContribution.ID,');
+    }
+    if (path === join(upstream, gitCommandsPath)) contents = transformGitCommands(contents);
+    if (path === join(upstream, gitImplementationPath)) contents = transformGitClone(contents);
+    if (path === join(upstream, gitCloneManagerPath)) contents = transformGitCloneManager(contents);
+    if (path === join(upstream, gitModelPath)) contents = transformGitModel(contents);
+    if (path === join(upstream, gitMultiDiffSourcePath)) contents = transformGitMultiDiffSource(contents, replaceOnce);
+    if (path === join(upstream, gitMultiDiffTemplatePath)) contents = transformGitMultiDiffTemplate(contents, replaceOnce);
+    if (path === join(upstream, gitPostCommitPath)) contents = transformGitPostCommit(contents);
+    if (path === join(upstream, gitRepositoryPath)) contents = transformGitRepository(contents);
+    if (path === join(upstream, gitBlamePath)) contents = transformGitBlame(contents);
+    if (path === join(upstream, gitDiagnosticsPath)) contents = transformGitDiagnostics(contents);
+    if (path === join(upstream, gitTimelineProviderPath)) contents = transformGitTimeline(contents);
+    if (path === join(upstream, gitArtifactProviderPath)) contents = transformGitArtifacts(contents);
+    if (path === join(upstream, gitActionButtonPath)) contents = transformGitActionButton(contents);
+    if (path === join(upstream, gitStatusbarPath)) contents = transformGitStatusbar(contents);
+    if (path === join(upstream, builtinScannerPath)) contents = localizeBuiltinGit(root, contents, replaceOnce);
     contents = transformSettingsEditorScope(root, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts')) {
       // 旧版本的最后一个消费者取消时，只释放原分析条目，不能删掉后来建立的新版本缓存。
@@ -611,38 +670,11 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
 if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`);
     }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/browser/configuration.ts')) {
-      contents = `import { isPlaceholderFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
-      contents = replaceOnce(contents, 'private readonly settingsResource: URI,', 'private readonly settingsResource: URI | undefined,');
-      contents = replaceOnce(contents, 'this.allResources = [this.settingsResource, ...this.standAloneConfigurationResources.map(([, resource]) => resource)];',
-        'this.allResources = [...(settingsResource ? [settingsResource] : []), ...standAloneConfigurationResources.map(([, resource]) => resource)];');
-      contents = replaceOnce(contents, 'donotResolveSettings ? Promise.resolve([undefined]) : resolveContents([this.settingsResource]),',
-        'donotResolveSettings || !this.settingsResource ? Promise.resolve([undefined]) : resolveContents([this.settingsResource]),');
-      // 占位根仍支持文件和独立的任务配置；旧 settings.json 只保留为文件，不再参与配置合并。
-      contents = replaceOnce(contents, 'const settingsResource = uriIdentityService.extUri.joinPath(this.configurationFolder, `${FOLDER_SETTINGS_NAME}.json`);',
-        'const settingsResource = isPlaceholderFolder(this.workspaceFolder.uri) ? undefined : uriIdentityService.extUri.joinPath(this.configurationFolder, `${FOLDER_SETTINGS_NAME}.json`);');
       // 默认值／scope／信任变化只重解析已加载正文；真实文件变化仍由原 watcher 更新缓存。
       contents = replaceOnce(contents, `const configurationModel = this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });
 \t\tthis.updateCache();
 \t\treturn configurationModel;`,
         'return this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });');
-    }
-    if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationEditing.ts')) {
-      contents = `import { isPlaceholderFolder } from ${JSON.stringify(join(root, 'src/workspace/filesystem.js'))};\n` + contents;
-      contents = replaceOnce(contents, 'if (workbenchState === WorkbenchState.FOLDER) {\n\t\t\t\t\treturn workspace.folders[0].toResource(relativePath);',
-        'if (workbenchState === WorkbenchState.FOLDER) {\n\t\t\t\t\tresource = workspace.folders[0].uri;');
-      contents = replaceOnce(contents, `			if (target === EditableConfigurationTarget.WORKSPACE_FOLDER) {
-				if (resource) {
-					const folder = this.contextService.getWorkspaceFolder(resource);
-					if (folder) {
-						return folder.toResource(relativePath);
-					}
-				}
-			}`, `			if (resource) {
-				const folder = this.contextService.getWorkspaceFolder(resource);
-				if (folder && (relativePath !== FOLDER_SETTINGS_PATH || !isPlaceholderFolder(folder.uri))) {
-					return folder.toResource(relativePath);
-				}
-			}`);
     }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationCache.ts')) {
       contents = `import { ILogService } from '../../../../platform/log/common/log.js';\n` + contents;
@@ -686,6 +718,7 @@ if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`)
 \t}\n`;
       contents = replaceOnce(contents, createFolder, '');
     }
+    contents = transformNativeWorkspace(root, path, contents, replaceOnce);
     contents = transformQuickAccess(root, path, contents, replaceOnce);
     if (path === join(upstream, 'src/vs/workbench/browser/parts/compositePart.ts')) {
       contents = replaceOnce(contents,
@@ -694,6 +727,19 @@ if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`)
 const focused = this.toolBar?.getElement().querySelector<HTMLElement>(':focus');
 this.toolBar?.setActions(prepareActions(primaryActions), prepareActions(secondaryActions), menuIds);
 if (focused?.isConnected) focused.focus();`);
+    }
+    if (path === join(upstream, 'src/vs/workbench/browser/parts/views/viewPane.ts')) {
+      // 合并到容器标题的视图动作也应使用该视图菜单注册的原生控件。
+      const fallback = 'return createActionViewItem(this.instantiationService, action, { ...options, ...{ menuAsChild: action instanceof SubmenuItemAction } });';
+      contents = replaceOnce(contents, fallback, `const provider = this.instantiationService.invokeFunction(accessor =>
+  accessor.get(IActionViewItemService).lookUp(this.menuActions.menuId,
+    action instanceof SubmenuItemAction ? action.item.submenu.id : action.id));
+const item = provider?.(action, options ?? {}, this.instantiationService, getWindowId(this.element.ownerDocument.defaultView!));
+if (item) return item;
+${fallback}`);
+      contents = `import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
+import { getWindowId } from '../../../../base/browser/dom.js';
+` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/browser/parts/views/viewPaneContainer.ts')) {
       contents = replaceOnce(contents, 'return this.instantiationService.createInstance(viewDescriptor.ctorDescriptor.ctor, ...(viewDescriptor.ctorDescriptor.staticArguments || []), options);',

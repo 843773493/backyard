@@ -14,8 +14,8 @@ from pydantic import (
 )
 
 from app.schemas.canonical_params import CanonicalGatewayId, CanonicalWorkspaceId
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.service_plugin import PluginInstanceView
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.workspaces import GatewayConnectionKind, GatewayWorkspaceStatus
 
 GatewayDiagnosticStatus = Literal["ready", "degraded", "offline"]

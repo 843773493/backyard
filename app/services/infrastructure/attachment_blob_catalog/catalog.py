@@ -9,8 +9,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import mark_public_failure
+from app.core.filesystem import native_io_path
 from app.core.sqlite_state import (
     SQLITE_BUSY_TIMEOUT_MS,
     sqlite_file_uri,

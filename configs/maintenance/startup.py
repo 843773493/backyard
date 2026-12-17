@@ -12,13 +12,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
-import psutil
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.config_migration_guard import require_settled_migration_journal
 from app.core.sqlite_state import Migration, SQLiteStateDatabase, sqlite_file_uri
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.control.gateway_state import _GATEWAY_MIGRATIONS
+from app.services.infrastructure.config.recovery import live_gateway_generations
 from app.services.infrastructure.external_resource_leases.database import (
     retire_empty_legacy_ledger,
 )
@@ -30,17 +30,37 @@ from configs.maintenance.runtime_logging_commit import (
 from configs.maintenance.runtime_logging_migration import (
     preview_runtime_logging_migration,
 )
+from configs.maintenance.session_creation_envelope_repair import (
+    preview_legacy_creation_records,
+    repair_legacy_creation_records,
+)
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
+    LEGACY_PENDING_DELETE_CONTROL_JOURNAL,
+    LEGACY_ROLLOUT_MANIFESTS_JOURNAL,
+    LEGACY_THREAD_DELETION_JOURNAL,
+    PENDING_DELETE_CONTROL_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
     REQUEST_BUDGET_INDEX_JOURNAL,
+    ROLLOUT_STORAGE_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
+    SESSION_NAMING_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
+    THREAD_DELETION_JOURNAL,
+    THREAD_NOTICES_JOURNAL,
+    THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
     UnsupportedHistorySchemaError,
     migrate_session_history,
+    preview_pending_delete_controls,
+    preview_rollout_schema_upgrades,
+    preview_rollout_storage,
     preview_session_archive,
+    preview_session_naming,
+    preview_thread_deletion,
+    preview_thread_notices,
+    preview_thread_reasoning_effort,
     preview_workspace_copy,
 )
 from configs.maintenance.workspace_identity_commit import (
@@ -140,11 +160,23 @@ def prepare_startup_migrations(
     history_journals = {
         "thread_collaboration": THREAD_COLLABORATION_JOURNAL,
         "workspace_copy": WORKSPACE_COPY_JOURNAL,
+        "session_naming": SESSION_NAMING_JOURNAL,
+        "thread_notices": THREAD_NOTICES_JOURNAL,
+        "legacy_rollout_manifests": LEGACY_ROLLOUT_MANIFESTS_JOURNAL,
+        "rollout_storage": ROLLOUT_STORAGE_JOURNAL,
+        "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
+        "legacy_thread_deletion": LEGACY_THREAD_DELETION_JOURNAL,
+        "legacy_pending_delete_control": LEGACY_PENDING_DELETE_CONTROL_JOURNAL,
+        "thread_deletion": THREAD_DELETION_JOURNAL,
+        "pending_delete_control": PENDING_DELETE_CONTROL_JOURNAL,
         "fork_indexes": FORK_INDEX_JOURNAL,
         "replay_header_index": REPLAY_HEADER_INDEX_JOURNAL,
         "turnless_execution_index": TURNLESS_EXECUTION_INDEX_JOURNAL,
     }
-    workspace_copy_upgrades: list[Path] = []
+    current_history_upgrades: dict[str, list[Path]] = {
+        "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [], "thread_deletion": [],
+        "pending_delete_control": [], "thread_notices": [], "rollout_storage": [],
+    }
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
     workspace_sql_upgrades: list[dict[str, object]] = []
@@ -164,6 +196,37 @@ def prepare_startup_migrations(
                 archive_upgrade or state not in {None, "completed"}
                 or index_states["thread_collaboration"] not in {None, "completed"}
                 or preview_workspace_copy(root) is not None
+            )
+            naming_upgrade = index_states["session_naming"] is None and (
+                copy_upgrade or index_states["workspace_copy"] not in {None, "completed"}
+                or (all(value in {None, "completed"} for value in index_states.values())
+                    and preview_session_naming(root) is not None)
+            )
+            reasoning_upgrade = index_states["thread_reasoning_effort"] in {None, "completed"} and (
+                index_states["session_naming"] in {None, "completed"}
+                and preview_thread_reasoning_effort(root) is not None
+            )
+            thread_deletion_upgrade = index_states["thread_deletion"] in {None, "completed"} and (
+                index_states["legacy_thread_deletion"] in {None, "completed"}
+                and index_states["thread_reasoning_effort"] in {None, "completed"}
+                and preview_thread_deletion(root) is not None
+            )
+            notice_plan, storage_plan = (
+                preview_rollout_schema_upgrades(root)
+                if not archive_upgrade and not copy_upgrade
+                and all(value in {None, "completed"} for value in index_states.values())
+                else (None, None)
+            )
+            notice_upgrade = index_states["thread_notices"] in {None, "completed"} and (
+                naming_upgrade or notice_plan is not None
+            )
+            rollout_upgrade = index_states["rollout_storage"] in {None, "completed"} and (
+                notice_upgrade or storage_plan is not None
+            )
+            delete_control_upgrade = (
+                index_states["pending_delete_control"] in {None, "completed"}
+                and index_states["legacy_pending_delete_control"] in {None, "completed"}
+                and preview_pending_delete_controls(root) is not None
             )
         except (_StartupSQLiteSchemaError, UnsupportedHistorySchemaError) as error:
             # 显式预检仍报告拒绝；已开始的转换也不能跳过冻结计划。
@@ -185,11 +248,33 @@ def prepare_startup_migrations(
         for key, index_state in index_states.items():
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
-            elif key == "workspace_copy" and copy_upgrade:
+            elif ((key == "workspace_copy" and copy_upgrade) or (key == "session_naming" and naming_upgrade)
+                  or (key == "thread_reasoning_effort" and reasoning_upgrade)
+                  or (key == "thread_deletion" and thread_deletion_upgrade)
+                  or (key == "pending_delete_control" and delete_control_upgrade)
+                  or (key == "thread_notices" and notice_upgrade)
+                  or (key == "rollout_storage" and rollout_upgrade)):
                 if index_state == "completed":
-                    raise ValueError(f"已完成工作区复制升级的会话目录又变回旧版，须核对原备份: {root}")
-                workspace_copy_upgrades.append(root)
+                    raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
+                current_history_upgrades[key].append(root)
     roots = compatible_roots
+    # 旧开发构建冻结的创建意图带已下线功能字段；当前闭集校验会拒绝启动，按数据
+    # owner 的核验口径一次性修复，结果写 journal，重复启动无副作用。
+    envelope_roots = [root for root in roots if preview_legacy_creation_records(root)]
+    if envelope_roots:
+        if preview:
+            reports["session_creation_envelopes"] = {
+                "state": "migration_required",
+                "workspaces": [str(root) for root in envelope_roots],
+            }
+        else:
+            reports["session_creation_envelopes"] = {
+                "state": "completed",
+                "workspaces": [
+                    {"workspace": str(root), **repair_legacy_creation_records(workspace_root=root)}
+                    for root in envelope_roots
+                ],
+            }
     recovering = (*session_recoveries, *(root for paths in index_recoveries.values() for root in paths))
     if preview and recovering:
         # 部分发布的工作区配置由同一个 journal 保护，先恢复原计划。
@@ -236,10 +321,7 @@ def prepare_startup_migrations(
             with closing(sqlite3.connect(sqlite_file_uri(gateway_root / "gateway.sqlite") + "?mode=ro", uri=True)) as connection:
                 live_generations = {
                     f"gateway_runtime_generation:{generation}"
-                    for generation, pid in connection.execute(
-                        "SELECT generation_id,process_id FROM gateway_runtime_generation "
-                        "WHERE state NOT IN ('closed','failed') AND process_id IS NOT NULL"
-                    ) if psutil.pid_exists(pid)
+                    for generation, _ in live_gateway_generations(connection)
                 }
         connection_upgrades = {item.key for item in plan.inputs if item.kind == "connection_identity" and item.config_version == 3}
         identity = replace(identity, blockers=tuple(
@@ -260,9 +342,16 @@ def prepare_startup_migrations(
         # 共享配置投递由各 Workspace 处理；当前格式不为投递回执迁移，未结算控制面操作仍须阻断。
         if plan.requires_upgrade or plan.recoveries or any(item["kind"] != "source_fanout" for item in blockers):
             if plan.conflicts or blockers:
+                details = [
+                    f'{item["kind"]} {item["id"]} ({item["state"]}) · {item["source"]}'
+                    for item in blockers
+                ] + [f'日志设置 {item["field"]} 在多个来源中不一致' for item in plan.conflicts]
+                excerpt = "\n".join(details[:8])
+                if len(details) > 8:
+                    excerpt += f"\n另有 {len(details) - 8} 项"
                 raise ValueError(
-                    "自动升级需要用户决定配置取舍或结算未完成操作；请运行 "
-                    "configs.boxteam migrate-runtime-config --preview 查看原来源，原件未改写"
+                    f"自动升级需要用户决定配置取舍或结算未完成操作，原件未改写。\n{excerpt}\n"
+                    "可用 configs.boxteam migrate-runtime-config --preview 查看全部来源"
                 )
             validate_runtime_logging_plan(plan, project_root=project_root)
             reports["configuration"] = {"state": "migration_required"} if preview else commit_runtime_logging_migration(
@@ -303,12 +392,33 @@ def prepare_startup_migrations(
             "migrations": session_reports,
         }
     if not preview:
-        for root in workspace_copy_upgrades:
-            report = migrate_session_history(root, workspace_copy=True)
-            if report is not None:
-                index_reports["workspace_copy"].append(report)
+        for key, eligible_roots in current_history_upgrades.items():
+            for root in eligible_roots:
+                report = migrate_session_history(root, **{key: True})
+                if report is not None:
+                    index_reports[key].append(report)
+        # 冻结的旧索引恢复只结算原计划，其数据版本仍由独立预检裁决。
+        legacy_index_roots = set().union(*(index_recoveries[key] for key in (
+            "fork_indexes", "replay_header_index", "turnless_execution_index",
+        )))
+        # 前序阶段刚发布新目录时，同次启动补齐当前结构。
+        recovered_rollout_roots = [root for root in dict.fromkeys(recovering) if root not in legacy_index_roots]
+        for key, plan, candidates in (
+            ("thread_reasoning_effort", preview_thread_reasoning_effort, roots),
+            ("thread_deletion", preview_thread_deletion, roots),
+            ("pending_delete_control", preview_pending_delete_controls, roots),
+            ("thread_notices", preview_thread_notices, recovered_rollout_roots),
+            ("rollout_storage", preview_rollout_storage, recovered_rollout_roots),
+        ):
+            for root in candidates:
+                journal = root / ".boxteam" / history_journals[key]
+                if journal.exists() or plan(root) is None:
+                    continue
+                report = migrate_session_history(root, **{key: True})
+                if report is not None:
+                    index_reports[key].append(report)
     for key, migrations in index_reports.items():
-        planned = workspace_copy_upgrades if key == "workspace_copy" else []
+        planned = current_history_upgrades.get(key, [])
         if (preview and planned) or migrations:
             reports[key] = {
                 "state": "migration_required" if preview else "completed",

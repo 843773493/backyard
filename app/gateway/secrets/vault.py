@@ -9,9 +9,9 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.atomic_fs import atomic_write_bytes
-from app.core.file_permissions import (
-    require_private_file_access,
+from app.core.filesystem import (
+    atomic_write_private,
+    open_private_file,
     restrict_private_path_access,
 )
 from app.gateway.secrets.master_key import master_key
@@ -43,27 +43,27 @@ class SecretVault:
     def _read(self) -> _Vault:
         path = self.directory / "vault.json"
         try:
-            stream = path.open("rb")
+            stream = open_private_file(path)
         except FileNotFoundError:
             return _Vault()
         with stream:
-            require_private_file_access(path, descriptor=stream.fileno())
             vault = _Vault.model_validate_json(stream.read())
         if len({item.id for item in vault.items}) != len(vault.items):
             raise ValueError("命名密钥库包含重复 ID")
         return vault
 
-    def _cipher(self):
-        from app.runtime.secret_cipher import Fernet
-
+    def _prepare_write(self) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
         restrict_private_path_access(self.directory, is_directory=True)
-        key = master_key(self.directory / "master.key", create=not (self.directory / "vault.json").exists())
+
+    def _cipher(self, *, create: bool = False):
+        from app.runtime.secret_cipher import Fernet
+
+        key = master_key(self.directory / "master.key", create=create)
         return Fernet(key)
 
     def _write(self, vault: _Vault) -> None:
-        atomic_write_bytes(self.directory / "vault.json", vault.model_dump_json(indent=2).encode())
-        restrict_private_path_access(self.directory / "vault.json")
+        atomic_write_private(self.directory / "vault.json", vault.model_dump_json(indent=2).encode(), inherit=True)
 
     @staticmethod
     def _metadata(vault: _Vault) -> list[SecretMetadataDTO]:
@@ -78,9 +78,11 @@ class SecretVault:
             vault = self._read()
             if any(item.id == secret_id for item in vault.items):
                 raise SecretConflictError("命名密钥 ID 已存在；请读取原目标元数据，不得重发创建")
+            self._prepare_write()
+            cipher = self._cipher(create=not (self.directory / "vault.json").exists())
             now = datetime.now(UTC).isoformat()
             item = _Record(id=secret_id, name=name.strip(), revision=1, created_at=now, updated_at=now,
-                           ciphertext=self._cipher().encrypt(value.encode()).decode())
+                           ciphertext=cipher.encrypt(value.encode()).decode())
             self._write(_Vault(items=[*vault.items, item]))
             return SecretMetadataDTO.model_validate(item.model_dump(exclude={"ciphertext"}))
 
@@ -92,6 +94,7 @@ class SecretVault:
                 "updated_at": datetime.now(UTC).isoformat(),
                 "ciphertext": item.ciphertext if value is None else self._cipher().encrypt(value.encode()).decode()})
             replacement = _Vault(items=[updated if entry.id == secret_id else entry for entry in vault.items])
+            self._prepare_write()
             self._write(replacement)
             return self._metadata(replacement)
 
@@ -100,6 +103,7 @@ class SecretVault:
             vault = self._read()
             self._find(vault, secret_id, expected_revision)
             replacement = _Vault(items=[entry for entry in vault.items if entry.id != secret_id])
+            self._prepare_write()
             self._write(replacement)
             return self._metadata(replacement)
 

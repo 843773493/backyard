@@ -88,8 +88,9 @@ class NodeDebugEvaluation:
             self._append_action(
                 runtime,
                 "evaluate",
-                f"已求值: {expression}",
+                "表达式求值失败" if evaluation.error is not None else f"已求值: {expression}",
                 actor=actor,
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
+                result="error" if evaluation.error is not None else "success",
             )

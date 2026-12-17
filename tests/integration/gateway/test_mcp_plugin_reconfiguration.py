@@ -90,8 +90,26 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     current = await case.client.get("/api/v1/config/sources/workspace_root_mutable_override")
     current.raise_for_status()
     source_document = current.json()["data"]
+    source_file = case.workspace_root / ".boxteam/workspace.jsonc"
+    ordinary = commentjson.loads(source_file.read_text(encoding="utf-8"))
+    ordinary["settings"]["workspace"].setdefault("ui", {})["ignored_paths"] = ["ordinary-config-no-plugin"]
+    gateway_log = artifacts / "gateway/gateway.stderr.log"
+    before_trace = gateway_log.read_text(encoding="utf-8")
+    before_config_requests = before_trace.count("/apply-candidate HTTP/")
+    source_file.write_text(json.dumps(ordinary), encoding="utf-8")
+    async with asyncio.timeout(15):
+        while True:
+            observed = (await case.client.get("/api/v1/config/sources/workspace_root_mutable_override")).raise_for_status().json()["data"]
+            if observed["active_revision"] != source_document["active_revision"]:
+                source_document = observed
+                break
+            await asyncio.sleep(0.05)
+    assert (await _plugin(case, state="ready"))["instance"]["process_id"] == before_pid
+    assert before_config_requests == gateway_log.read_text(encoding="utf-8").count("/apply-candidate HTTP/")
     source = commentjson.loads(source_document["jsonc"])
     source["settings"]["workspace"]["plugins"]["configuration"]["values"]["boxteam.mcp-stdio"]["stdio"]["env"]["MCP_TEST_VERSION"] = "new"
+    dropped = artifacts / "drop-plugin-candidate-response"
+    dropped.touch()
     source_response = await case.client.put("/api/v1/config/sources/workspace_root_mutable_override", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
         "source_key": "workspace_root_mutable_override", "jsonc": json.dumps(source, ensure_ascii=False),
@@ -104,6 +122,17 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     })
     source_response.raise_for_status()
     assert source_response.json()["data"]["edit"]["state"] == "active", source_response.text
+    assert not dropped.exists()
+    trace = gateway_log.read_text(encoding="utf-8")
+    assert trace.count("/apply-candidate HTTP/") == before_config_requests + 1
+    assert trace.count("/candidate-receipt HTTP/") == 1
+    request_id = source_response.headers["X-Request-ID"]
+    outbound = [
+        line for line in trace.splitlines()
+        if f'request_id="{request_id}"' in line and "logger=httpx " in line
+    ]
+    assert sum("/api/internal/service-plugins/authorize-preparation " in line for line in outbound) == 1
+    assert not any("/api/internal/service-plugins/bindings " in line for line in outbound)
 
     after_plugin = await _plugin(case, state="ready")
     assert after_plugin["instance"]["process_id"] != before_pid
@@ -119,9 +148,9 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     started_new = next(index for index, row in enumerate(phases)
                        if row["phase"] == "start" and row["version"] == "new")
     assert stopped_old_pid < started_new
-    assert any(effect.get("resource") == "workspace-plugin-runtime"
-               and effect.get("action") == "candidate-start-intent"
-               for effect in phases[-1]["effects"])
+    prepared, = [effect for effect in phases[-1]["effects"]
+                 if effect.get("resource") == "workspace-plugin-runtime"
+                 and effect.get("action") == "candidate-start-intent"]
     await _agent_call(case, phase="after-parameter-change")
 
     status_before_failure = await case.client.get("/api/v1/config/reload-status")
@@ -183,6 +212,22 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
     assert response.json()["data"]["edit"]["state"] == "active", response.text
     repaired_catalog = await _catalog(case)
     assert repaired_catalog["connection_ref"] not in {before_catalog["connection_ref"], after_catalog["connection_ref"]}
+    repaired_plugin = await _plugin(case, state="ready")
+    stale_receipt = await case.client.post(
+        f"/api/internal/service-plugins/workspaces/{case.workspace_id}/candidate-receipt",
+        json=prepared["operation"], headers={"X-Request-ID": "late-original-plugin-candidate"},
+    )
+    assert stale_receipt.status_code == 404, stale_receipt.text
+    assert stale_receipt.headers["X-Request-ID"] == "late-original-plugin-candidate"
+    source_parameters = source["settings"]["workspace"]["plugins"]["configuration"]["values"]
+    stale_delivery = await case.client.post(
+        f"/api/internal/service-plugins/workspaces/{case.workspace_id}/apply-candidate",
+        json={"operation": prepared["operation"], "fencing_token": "已失效的旧配置应用权",
+              "parameters": source_parameters, "delivery": {"values": source_parameters}},
+        headers={"X-Request-ID": "late-original-plugin-delivery"},
+    )
+    assert stale_delivery.status_code == 409 and "原配置应用权已失效" in stale_delivery.text, stale_delivery.text
+    assert (await _plugin(case, state="ready"))["instance"] == repaired_plugin["instance"]
     await _agent_call(case, phase="after-repair")
 
 

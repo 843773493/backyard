@@ -8,8 +8,8 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import failure_detail
+from app.core.filesystem import native_io_path
 from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import (

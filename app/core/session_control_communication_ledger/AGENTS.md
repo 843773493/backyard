@@ -2,7 +2,7 @@
 
 `app/core/session_control_communication_ledger/` 承载 per-session `session-control.sqlite` 中跨 Session 通信 ledger 一条垂直链路的唯一实现：`communication_outbox` / `communication_inbox` 两张表的 DDL 与 target_accepted 覆盖索引、行投影、source 侧 create-or-get outbox（operation 层 PK 幂等 + communication 层 UNIQUE dedupe）与前向状态 CAS 迁移、target 侧 create-or-get inbox（main binding fresh 校验、admission identity 确定性派生）、admission 领取、execution bound、失败记录、状态索引列举与单条读取，以及 kind=reply 的双端因果证明。
 
-`observations.py` 同时承载 source/target 冷观察的独立有界 operation 记录、冻结 snapshot/page、cursor 认证材料及期限清理；这些不是 canonical history，也不承担 team/Goal 状态。`withdrawals.py` 为同一接收账本保存撤回范围和结果，队列领取与 Steer 封存仍由原执行库裁决。同 Session 团队消息使用现有 inbox，首次接受复核现有团队成员和任务 owner，不创建第二个通信账本。
+`observations.py` 同时承载 source/target 冷观察的独立有界 operation 记录、冻结 snapshot/page、cursor 认证材料及期限清理；这些不是 canonical history，也不承担 team/Goal 状态。`withdrawals.py` 为同一接收账本保存撤回范围和结果，队列领取与 Steer 封存仍由原执行库裁决。同 Session 团队消息使用现有 inbox，首次接受复核团队成员登记。成员定向消息的冻结执行由原执行 owner 结算。
 
 # 可修改内容
 

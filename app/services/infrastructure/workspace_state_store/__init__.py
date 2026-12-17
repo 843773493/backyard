@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from functools import partial
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Final, Self
 
 from app.core.config_sources import config_revision
 from app.core.sqlite_state import (
@@ -19,6 +20,10 @@ from app.core.sqlite_state import (
     SQLiteStateDatabase,
     load_sql,
     utc_now_text,
+)
+from app.services.infrastructure.config.diagnostics import (
+    config_state_projection,
+    inspect_config_database,
 )
 from app.services.infrastructure.config.state import (
     dump_json,
@@ -169,7 +174,19 @@ _WORKSPACE_MIGRATIONS: Annotated[
     load_sql(__package__, "migrations/027.sql"),
     load_sql(__package__, "migrations/v27_sqlite_to_v28_sqlite.sql"),
     migrate_task_session_associations,
+    load_sql(__package__, "migrations/028.sql"),
+    load_sql(__package__, "migrations/v30_sqlite_to_v31_sqlite.sql"),
 )
+
+WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)
+
+
+def preview_schema_version(workspace_root: Path) -> int | None:
+    """只读预检：库缺失返回 None；不创建、不迁移、不加锁。"""
+    return SQLiteStateDatabase.preview_upgrade(
+        workspace_root.expanduser() / ".boxteam" / "state" / "workspace.sqlite",
+        _WORKSPACE_MIGRATIONS,
+    )
 
 
 class WorkspaceStateStore(
@@ -181,6 +198,14 @@ class WorkspaceStateStore(
     WorkspaceStateStorePendingMixin,
     WorkspaceStateStoreRestartMixin,
 ):
+    @staticmethod
+    def inspect_configuration(workspace_root: Path) -> dict[str, object]:
+        return inspect_config_database(
+            workspace_root / ".boxteam/state/workspace.sqlite",
+            partial(config_state_projection, include_fanout=True, pending_fields="candidate_ref"),
+            migrations=_WORKSPACE_MIGRATIONS,
+        )
+
     def __init__(self, *, workspace_root: Path, require_current: bool = False) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self._database = SQLiteStateDatabase(

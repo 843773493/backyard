@@ -6,7 +6,6 @@ from boxteam_plugin_sdk.logging import runtime_logging_router
 from fastapi import FastAPI
 
 from app.gateway.auth import verify_gateway_token
-from app.gateway.auxiliary_proxy import router as auxiliary_proxy_router
 from app.gateway.control.router import router as gateway_control_router
 from app.gateway.device_connections import router as device_connections_router
 from app.gateway.federation.router import router as federation_router
@@ -15,6 +14,7 @@ from app.gateway.routes import (
     diagnostic_logs,
     federation,
     health_config,
+    maintenance,
     native_directories,
     remote_connections,
     resource_addresses,
@@ -27,15 +27,18 @@ from app.gateway.routes import (
     workspaces_lifecycle,
     workspaces_managed,
 )
+from app.gateway.server.attach_assets import router as attach_assets_router
+from app.gateway.server.developer_tools_proxy_policy import (
+    DEVELOPER_TOOLS_PROXY_POLICIES,
+)
 from app.gateway.server.mcp_upstream_proxy import router as mcp_upstream_proxy_router
 from app.gateway.server.plugin_commands import router as plugin_commands_router
 from app.gateway.server.port_forwarding import router as port_forwards_router
 from app.gateway.server.realtime import router as realtime_router
 from app.gateway.server.resource_navigation import router as resource_navigation_router
-from app.gateway.server.service_plugin_proxy import (
-    router as service_plugin_proxy_router,
-)
+from app.gateway.server.service_plugin_proxy import register_service_plugin_proxy
 from app.gateway.server.service_plugins import router as service_plugins_router
+from app.gateway.server.session_catalog import router as session_catalog_router
 from app.gateway.server.text_mutation import router as text_mutation_router
 from app.gateway.server.workspace_proxy import (
     native_download_bindings,
@@ -61,6 +64,7 @@ ROUTE_MODULES = (
     diagnostic_logs,
     secrets,
     channels,
+    maintenance,
 )
 
 
@@ -79,10 +83,11 @@ def register_gateway_routes(app: FastAPI) -> None:
     app.include_router(mcp_upstream_proxy_router)
     app.include_router(service_plugins_router)
     app.include_router(plugin_commands_router)
-    app.include_router(service_plugin_proxy_router)
+    register_service_plugin_proxy(app, DEVELOPER_TOOLS_PROXY_POLICIES)
     app.include_router(federation_router)
     app.include_router(resource_navigation_router)
     app.include_router(realtime_router)
     app.include_router(text_mutation_router)
-    app.include_router(auxiliary_proxy_router)
+    app.include_router(attach_assets_router)
+    app.include_router(session_catalog_router)
     app.include_router(workspace_proxy_router)

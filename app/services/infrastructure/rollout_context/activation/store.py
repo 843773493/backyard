@@ -40,6 +40,7 @@ from app.services.infrastructure.rollout_context.activation.common import (
     SCHEMA_UNAVAILABLE_CODE,
     SNAPSHOT_COLUMNS,
     SNAPSHOT_CONFLICT_CODE,
+    SNAPSHOT_FACT_COLUMNS,
     ResourceActivationLineageBodyStore,
     ResourceActivationStoreError,
     _detail_ref_from_key,
@@ -48,6 +49,7 @@ from app.services.infrastructure.rollout_context.activation.common import (
     lineage_manifest_digest,
 )
 from app.services.infrastructure.rollout_context.activation.lineage import (
+    LINEAGE_DETAIL_KIND,
     read_captured_lineage_manifest,
 )
 from app.services.infrastructure.rollout_context.activation.reads import (
@@ -90,7 +92,7 @@ class ResourceActivationStore(ResourceActivationReadMixin):
 
         for session_id, thread_id, snapshot_id in connection.execute(
             "SELECT snapshot.session_id,snapshot.thread_id,snapshot.activation_snapshot_id "
-            "FROM resource_activation_snapshots snapshot" + selection,
+            "FROM resource_activation_snapshots snapshot" + selection + " WHERE snapshot.payload_retired=0",
         ):
             snapshot = self._build_snapshot(
                 self._read_raw_snapshot(
@@ -150,8 +152,6 @@ class ResourceActivationStore(ResourceActivationReadMixin):
         正文是内容寻址的不可变文件；catalog 事务失败不会提交半绑定。parent 由独立冻结入口先提交。
         """
 
-        # execution 冻结已经持久化的 lineage 必须精确复用，seal 不能
-        # 再分配一份无 catalog 引用的同正文 detail。
         session_id, thread_id = snapshot.owner_session_id, snapshot.owner_thread_id
         with self._storage.storage._lock(
             thread_id, checkpoint_ns, session_id=session_id,
@@ -168,6 +168,21 @@ class ResourceActivationStore(ResourceActivationReadMixin):
                 return self._reuse_existing(
                     existing, snapshot=snapshot, digest=lineage_manifest_digest(snapshot),
                 )
+            # 同一 Thread 连续激活可共用原样相同的来源清单。只查最近一次，避免搜索历史。
+            previous = connection.execute(
+                "SELECT detail.detail_ref, facts.lineage_manifest_digest "
+                "FROM resource_activation_snapshots snapshot "
+                "JOIN resource_activation_snapshot_facts facts USING(facts_id) "
+                "JOIN context_plan_details detail ON detail.detail_ref=snapshot.lineage_detail_ref "
+                "WHERE snapshot.rowid=(SELECT rowid "
+                "FROM resource_activation_snapshots ORDER BY rowid DESC LIMIT 1) "
+                "AND snapshot.session_id=? AND snapshot.thread_id=? AND snapshot.payload_retired=0 "
+                "AND detail.checkpoint_ns=? AND detail.detail_kind=? "
+                "AND detail.source_revision=facts.lineage_manifest_digest AND detail.status='available'",
+                (session_id, thread_id, checkpoint_ns, LINEAGE_DETAIL_KIND),
+            ).fetchone()
+            if previous is not None and previous[1] == lineage_manifest_digest(snapshot):
+                return _detail_ref_from_key(previous[0], field="lineage_detail_ref")
         body_ref = self._lineage_body.write_lineage_manifest(
             owner_session_id=snapshot.owner_session_id,
             owner_thread_id=snapshot.owner_thread_id,
@@ -209,8 +224,8 @@ class ResourceActivationStore(ResourceActivationReadMixin):
                 SCHEMA_INVALID_CODE,
                 "lineage_detail_ref 必须是 typed DetailRef",
             )
+        lineage_detail_ref.require_owner(snapshot.owner_session_id, snapshot.owner_thread_id)
         self._require_execution(connection, snapshot)
-        self._storage.checkpoints.validate_team_activation_observations(connection, snapshot)
         if snapshot.parent is not None:
             parent_row = self._select_existing(
                 connection,
@@ -237,31 +252,53 @@ class ResourceActivationStore(ResourceActivationReadMixin):
         if existing is not None:
             self._reuse_existing(existing, snapshot=snapshot, digest=digest)
             return
+        lineage_key = _detail_ref_key(lineage_detail_ref, field="lineage_detail_ref")
+        if lineage_detail_ref.assembly_id != snapshot.activation_snapshot_id and connection.execute(
+            "SELECT 1 FROM context_plan_details WHERE detail_ref=? AND detail_kind=? "
+            "AND source_revision=? AND status='available'",
+            (lineage_key, LINEAGE_DETAIL_KIND, digest),
+        ).fetchone() is None:
+            raise ResourceActivationStoreError(
+                HASH_MISMATCH_CODE, "共享的 activation lineage 已失效或摘要不一致",
+            )
         timestamp = _now()
+        facts = (
+            snapshot.activation_policy_revision,
+            snapshot.activation_policy_hash,
+            canonical_json_bytes(snapshot.activation_policy.to_dict()).decode("utf-8"),
+            snapshot.registry_generation,
+            snapshot.bindings_hash,
+            snapshot.activation_provenance_hash,
+            len(snapshot.bindings),
+            digest,
+        )
+        fact_columns = ",".join(SNAPSHOT_FACT_COLUMNS)
+        fact_values = ",".join("?" for _ in SNAPSHOT_FACT_COLUMNS)
         connection.execute(
-            "INSERT INTO resource_activation_snapshots "
-            f"({','.join(SNAPSHOT_COLUMNS)}) VALUES "
-            f"({','.join('?' for _ in SNAPSHOT_COLUMNS)})",
+            f"INSERT INTO resource_activation_snapshot_facts({fact_columns}) VALUES ({fact_values}) "
+            "ON CONFLICT DO NOTHING", facts,
+        )
+        facts_id, = connection.execute(
+            f"SELECT facts_id FROM resource_activation_snapshot_facts WHERE ({fact_columns})=({fact_values})",
+            facts,
+        ).fetchone()
+        connection.execute(
+            "INSERT INTO resource_activation_snapshots(session_id,thread_id,activation_snapshot_id,snapshot_kind,"
+            "parent_execution_snapshot_id,execution_id,turn_id,model_call_id,captured_at,lineage_detail_ref,created_at,facts_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 snapshot.owner_session_id,
                 snapshot.owner_thread_id,
                 snapshot.activation_snapshot_id,
                 snapshot.snapshot_kind,
                 snapshot.parent_execution_snapshot_id,
-                snapshot.activation_policy_revision,
-                snapshot.activation_policy_hash,
-                canonical_json_bytes(snapshot.activation_policy.to_dict()).decode("utf-8"),
-                snapshot.registry_generation,
                 snapshot.execution_id,
                 snapshot.turn_id,
                 snapshot.model_call_id,
                 snapshot.captured_at,
-                snapshot.bindings_hash,
-                snapshot.activation_provenance_hash,
-                len(snapshot.bindings),
-                digest,
-                _detail_ref_key(lineage_detail_ref, field="lineage_detail_ref"),
+                lineage_key,
                 timestamp,
+                facts_id,
             ),
         )
         for binding in snapshot.bindings:
@@ -377,7 +414,7 @@ class ResourceActivationStore(ResourceActivationReadMixin):
         activation_snapshot_id: str,
     ) -> dict[str, object] | None:
         row = connection.execute(
-            f"SELECT {','.join(SNAPSHOT_COLUMNS)} FROM resource_activation_snapshots "
+            f"SELECT {','.join(SNAPSHOT_COLUMNS)} FROM resource_activation_snapshot_headers "
             "WHERE session_id = ? AND thread_id = ? AND activation_snapshot_id = ?",
             (session_id, thread_id, activation_snapshot_id),
         ).fetchone()
@@ -425,15 +462,10 @@ class ResourceActivationStore(ResourceActivationReadMixin):
         *,
         snapshot: ResourceActivationSnapshotRef,
         assembly_id: str,
-        plan_id: str,
-        plan_hash: str,
-        request_hash: str,
-        selection_manifest_hash: str,
     ) -> None:
-        """在既有 assembly 事务内原子绑定 selection/plan hash。
+        """在既有 assembly 事务内绑定原 activation。
 
-        调用方持有 rollout owner 写锁与 ``BEGIN IMMEDIATE`` 事务；本方法只写
-        activation assembly binding 行，不提交、不开事务。
+        调用方持有 rollout owner 写锁与 ``BEGIN IMMEDIATE`` 事务。
         """
 
         if not connection.in_transaction:
@@ -441,17 +473,10 @@ class ResourceActivationStore(ResourceActivationReadMixin):
                 SCHEMA_INVALID_CODE,
                 "bind_assembly 必须在既有 assembly 事务内执行",
             )
-        for field, value in (
-            ("assembly_id", assembly_id),
-            ("plan_id", plan_id),
-            ("plan_hash", plan_hash),
-            ("request_hash", request_hash),
-            ("selection_manifest_hash", selection_manifest_hash),
-        ):
-            strict_text(value, field=f"assembly binding.{field}")
+        strict_text(assembly_id, field="assembly binding.assembly_id")
         row = connection.execute(
             "SELECT bindings_hash, activation_provenance_hash "
-            "FROM resource_activation_snapshots WHERE session_id = ? "
+            "FROM resource_activation_snapshot_headers WHERE session_id = ? "
             "AND thread_id = ? AND activation_snapshot_id = ?",
             (
                 snapshot.owner_session_id,
@@ -469,47 +494,28 @@ class ResourceActivationStore(ResourceActivationReadMixin):
                 f"{snapshot.activation_snapshot_id}",
             )
         assembly = connection.execute(
-            "SELECT session_id, thread_id, execution_id, turn_id FROM context_assemblies "
+            "SELECT session_id, thread_id, execution_id, turn_id, activation_snapshot_id FROM context_assemblies "
             "WHERE assembly_id = ?",
             (assembly_id,),
         ).fetchone()
-        if assembly != (
+        if assembly is None or assembly[:4] != (
             snapshot.owner_session_id, snapshot.owner_thread_id,
             snapshot.execution_id, snapshot.turn_id,
         ):
             raise ResourceActivationStoreError(
                 SNAPSHOT_CONFLICT_CODE, f"assembly 与真实 activation owner 不一致: {assembly_id}"
             )
-        existing = connection.execute(
-            f"SELECT {','.join(ASSEMBLY_BINDING_COLUMNS)} "
-            "FROM resource_activation_assembly_bindings WHERE assembly_id = ?",
-            (assembly_id,),
-        ).fetchone()
-        values = (
-            assembly_id,
-            snapshot.owner_session_id,
-            snapshot.owner_thread_id,
-            snapshot.activation_snapshot_id,
-            plan_id,
-            plan_hash,
-            request_hash,
-            selection_manifest_hash,
-            snapshot.bindings_hash,
-            snapshot.activation_provenance_hash,
-            _now(),
-        )
+        existing = assembly[4]
         if existing is not None:
-            if tuple(existing)[:-1] != values[:-1]:
+            if existing != snapshot.activation_snapshot_id:
                 raise ResourceActivationStoreError(
                     SNAPSHOT_CONFLICT_CODE,
                     f"assembly 已绑定其它 activation snapshot: {assembly_id}",
                 )
             return
         connection.execute(
-            "INSERT INTO resource_activation_assembly_bindings "
-            f"({','.join(ASSEMBLY_BINDING_COLUMNS)}) VALUES "
-            f"({','.join('?' for _ in ASSEMBLY_BINDING_COLUMNS)})",
-            values,
+            "UPDATE context_assemblies SET activation_snapshot_id=? WHERE assembly_id=?",
+            (snapshot.activation_snapshot_id, assembly_id),
         )
 
 

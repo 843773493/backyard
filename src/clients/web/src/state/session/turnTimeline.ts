@@ -38,6 +38,7 @@ export interface SessionTurnTimeline {
   bodyWindowTurnIds?: string[];
   bodyWindowExecutionItemIds?: string[];
   activeJobs: TurnJobSummary[];
+  latestTurn?: TurnRecord;
   beforeCursor: string | null;
   afterCursor: string | null;
   hasBefore: boolean;
@@ -591,6 +592,7 @@ export function applyTurnBootstrap(
   timeline: SessionTurnTimeline,
   generation: number,
   bootstrap: SessionTurnBootstrap,
+  keepReadingWindow = false,
 ): SessionTurnTimeline {
   if (timeline.generation !== generation) {
     return timeline;
@@ -603,14 +605,15 @@ export function applyTurnBootstrap(
   const preserveCachedWindow = next === timeline && (
     timeline.orderedTurnIds.length > 0 || timeline.internalExecutions.length > 0
   );
-  const preserveBeforeWindow = preserveCachedWindow
-    && (next.beforeCursor !== null || bootstrap.older_cursor === null);
+  const preserveBeforeWindow = keepReadingWindow || (preserveCachedWindow
+    && (next.beforeCursor !== null || bootstrap.older_cursor === null));
   const projectionState = bootstrap.projection_state ?? "ready";
   next = {
     ...next,
     threadId: bootstrap.thread_id,
     phase: projectionState === "ready" && !next.restoredFromCache ? "ready" : "bootstrapping",
     activeJobs: bootstrap.active_jobs ?? [],
+    latestTurn: bootstrap.latest_turn ?? undefined,
     // bootstrap 只描述最新 Turn。重新进入已经加载过的会话时，不能把
     // 用户之前加载出的窗口和 before/after 游标抹掉，否则切回会话会
     // 突然退回尾部，看起来像历史位置丢失。
@@ -629,7 +632,8 @@ export function applyTurnBootstrap(
     projectionState,
     error: null,
   };
-  return bootstrap.latest_turn && !next.restoredFromCache ? upsertTurn(next, bootstrap.latest_turn) : next;
+  return bootstrap.latest_turn && !next.restoredFromCache && !keepReadingWindow
+    ? upsertTurn(next, bootstrap.latest_turn) : next;
 }
 
 function requireMatchingEpoch(
@@ -738,7 +742,8 @@ export function applyTurnHistoryPage(
   // 持久化镜像可能包含已经删除、重放或切换上下文的 Turn；首个权威窗口整体替换。
   const timeline = previous.restoredFromCache
     ? { ...createSessionTurnTimeline(previous.scopeKey, previous.generation), threadId: previous.threadId,
-        projectionEpoch: previous.projectionEpoch, activeJobs: previous.activeJobs, eventCursor: previous.eventCursor }
+        projectionEpoch: previous.projectionEpoch, activeJobs: previous.activeJobs, eventCursor: previous.eventCursor,
+        latestTurn: previous.latestTurn }
     : previous;
   if (!page.thread_id) throw new Error("Turn history 缺少精确 thread owner");
   if (timeline.threadId !== null && timeline.threadId !== page.thread_id) {
@@ -784,9 +789,13 @@ export function applyTurnHistoryPage(
   const next = upsertTurns(withSummaries, page.items);
   const nextInternalExecutions = mergeInternalExecutions(next.internalExecutions, page.internal_executions ?? [], page);
   if (direction === "details") return { ...next, internalExecutions: nextInternalExecutions, error: null };
+  const tail = next.turnsById[next.orderedTurnIds.at(-1) ?? ""];
+  const latestTurn = !page.has_after && !(page.after_cursor) && (direction === "around" || direction === "after" || !timeline.hasAfter)
+    ? tail ?? timeline.latestTurn : timeline.latestTurn;
   if (direction === "around") {
     return {
       ...next,
+      latestTurn,
       internalExecutions: nextInternalExecutions,
       phase: "ready",
       beforeCursor: page.before_cursor ?? null,
@@ -809,6 +818,7 @@ export function applyTurnHistoryPage(
     : page.has_after ?? page.has_more ?? Boolean(cursor);
   return {
     ...next,
+    latestTurn,
     internalExecutions: nextInternalExecutions,
     phase: "ready",
     beforeCursor: isBefore ? cursor : timeline.beforeCursor,
@@ -893,6 +903,7 @@ export function dropTurn(
     orderedTurnIds: timeline.orderedTurnIds.filter((id) => id !== turnId),
     detailAccessOrder: timeline.detailAccessOrder.filter((id) => id !== turnId),
     loadingDetailIds: timeline.loadingDetailIds.filter((id) => id !== turnId),
+    latestTurn: timeline.latestTurn?.turn_id === turnId ? undefined : timeline.latestTurn,
     invalidatedTurnIds: alreadyInvalidated
       ? timeline.invalidatedTurnIds
       : [...timeline.invalidatedTurnIds, turnId],

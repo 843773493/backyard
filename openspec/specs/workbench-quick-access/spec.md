@@ -292,12 +292,12 @@ Quick Access SHALL 经同一个 `streamFederatedSearch` 展示有界命中、原
 
 受支持资源的打开 SHALL 遵守原版编辑器组、侧边打开、预览／固定及相应配置，选择与资源能力相符的会话、文本、Diff 或其它视图。不可文本读取的资源 MUST NOT 被伪装成文本。快速访问新增打开方式 MUST NOT 改变既有文件树单击在会话资源内预览的行为。
 
-Session 文件更改的公开 URI SHALL 消费 `virtual-resource-addressing` 登记的 `changes` 模板。复制不读取正文；重开由原变更 owner 查询当前变更集并通过原只读模型显示 Diff，前后侧共用同一次响应，不新增文件快照。已有编辑器恢复仍遵守原 edit_id 合同。只有打开能力而没有上下文读取能力的资源 MUST NOT 因能复制 URI 就自动提供 Composer 引用；既有实际正文粘贴继续可用。
+工作区 Git 差异 SHALL 是普通文件在指定工作区、仓库及比较组中的工作台视图，不登记独立公开资源 URI，不参与快速访问的业务记录搜索或作为 Composer 文件引用。原生编辑器导航、分屏和可恢复记录 SHALL 保持原 Gateway、工作区、仓库、文件及比较组；恢复重新核对当前差异，不复现历史内容或用同名目标替换。选中的差异正文仍可粘贴到 Composer。
 
-#### Scenario: 复制并重开当前 Diff
+#### Scenario: 恢复当前 Git Diff
 
-- **WHEN** 用户复制 Session 文件更改的 URI，关闭后从 Quick Open 粘贴打开
-- **THEN** 复制零正文读取，打开重新核验明确 Gateway／workspace／Session／changeset／文件，并以一次变更集响应显示前后只读模型；失败不改投其它工作区或创建空分屏
+- **WHEN** 用户从工作区源代码管理打开文件差异、分屏并重新加载工作台
+- **THEN** 同一文件同一比较组的分屏共享按需比较内容；冷恢复按原身份获取当前差异，不回放历史补丁或读取同名工作区，目标不可用时明确反馈
 
 #### Scenario: Thread 在侧边打开
 

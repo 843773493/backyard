@@ -16,15 +16,12 @@ from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import (
-    reset_current_gateway_id,
-    reset_current_navigation_actor,
-    set_current_gateway_id,
-    set_current_navigation_actor,
-)
 from app.schemas.internal_v2.session import SessionCreateRequest, ThreadArchiveRequest
 from app.services.business import archive_stop
 from app.services.orchestration.initial_execution_binding_worker import (
@@ -241,17 +238,19 @@ async def test_temporary_stop_rejects_first_delegation_publication(
     key = _derive_delegation_id(**request)
 
     async def while_closed() -> None:
-        token = set_current_model_plan({"model_plan_id": selection.model_plan_id})
+        token = set_current_model_plan_binding({"model_plan_id": selection.model_plan_id})
         try:
             # 如果委派越过准入，阻止它继续绑定或触发模型，以便只观察首次发布。
-            with patch.object(container.session_subagent_service, "_bind_owner", side_effect=RuntimeError("published")):
-                with pytest.raises(SessionDeletionPendingError):
-                    await container.session_subagent_service.delegate(
-                        **request, parent_thread_id=parent_id, parent_agent_id=selection.agent_id,
-                        description="验证停止期间的委派发布",
-                    )
+            with (
+                patch.object(container.session_subagent_service, "_bind_owner", side_effect=RuntimeError("published")),
+                pytest.raises(SessionDeletionPendingError),
+            ):
+                await container.session_subagent_service.delegate(
+                    **request, parent_thread_id=parent_id, parent_agent_id=selection.agent_id,
+                    description="验证停止期间的委派发布",
+                )
         finally:
-            reset_current_model_plan(token)
+            reset_current_model_plan_binding(token)
         with pytest.raises(KeyError):
             store.get_thread_creation_record(key)
         assert store.list_initial_execution_intents() == (intent,)
@@ -286,10 +285,10 @@ async def test_archival_settles_unbound_initial_execution_without_replaying_it(
             archived=archived, operation_id=create_prefixed_id("op"),
             expected_session_node_revision=selection.session_node_revision,
             expected_thread_catalog_revision=selection.thread_catalog_revision,
-        ))
+        ), gateway_id=gateway, navigation_actor=actor)
 
-    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
-    actor = set_current_navigation_actor("user:archive-initial-execution")
+    gateway = create_prefixed_id("gateway")
+    actor = "user:archive-initial-execution"
     try:
         result = await request_archival(True)
         assert result.operation.state == "running"
@@ -310,8 +309,6 @@ async def test_archival_settles_unbound_initial_execution_without_replaying_it(
     finally:
         release.set()
         await sessions.close_thread_archives()
-        reset_current_navigation_actor(actor)
-        reset_current_gateway_id(gateway)
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -348,7 +345,6 @@ async def test_thread_archive_settles_unpublished_delegation(
             return await owner.create(
                 idempotency_key=creation_key, session_id=session_id, thread_id=None,
                 delegation_id=creation_key, initial_state="running", artifact_manifest={},
-                collaboration_member={"role": "delegated_subagent", "subagent_type": "general-purpose", "title": "归档竞争"},
                 session_metadata={
                     "graph_binding": json.loads(source.graph_binding),
                     "capability_profile": json.loads(source.capability_profile),
@@ -364,12 +360,12 @@ async def test_thread_archive_settles_unpublished_delegation(
             archived=archived, operation_id=create_prefixed_id("op"),
             expected_session_node_revision=selection.session_node_revision,
             expected_thread_catalog_revision=selection.thread_catalog_revision,
-        ))
+        ), gateway_id=gateway, navigation_actor=actor)
 
     monkeypatch.setattr(thread_creation, "observe_phase", gate)
     monkeypatch.setattr(sessions, "stop_for_archive", stop)
-    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
-    actor = set_current_navigation_actor("user:archive-delegation")
+    gateway = create_prefixed_id("gateway")
+    actor = "user:archive-delegation"
     task = asyncio.create_task(create(key))
     try:
         reached = asyncio.create_task(entered.wait())
@@ -414,8 +410,6 @@ async def test_thread_archive_settles_unpublished_delegation(
         release.set()
         await asyncio.gather(task, return_exceptions=True)
         await sessions.close_thread_archives()
-        reset_current_navigation_actor(actor)
-        reset_current_gateway_id(gateway)
 
 
 @pytest.mark.parametrize("fault", ["stop", "progress_write", "terminal_ack"])
@@ -459,10 +453,12 @@ async def test_thread_archival_keeps_original_admission_until_stop_settles(
         expected_session_node_revision=selected.session_node_revision,
         expected_thread_catalog_revision=selected.thread_catalog_revision,
     )
-    gateway = set_current_gateway_id(create_prefixed_id("gateway"))
-    actor = set_current_navigation_actor("user:archive-stop-test")
+    gateway = create_prefixed_id("gateway")
+    actor = "user:archive-stop-test"
     try:
-        original = await sessions.set_thread_archived(session_id, thread_id, request)
+        original = await sessions.set_thread_archived(
+            session_id, thread_id, request, gateway_id=gateway, navigation_actor=actor,
+        )
         assert original.operation.state == "running"
         assert await asyncio.to_thread(progress.wait, 5)
         pending = await sessions.thread_selection(session_id, thread_id)
@@ -476,11 +472,15 @@ async def test_thread_archival_keeps_original_admission_until_stop_settles(
         release.set()
         async with asyncio.timeout(5):
             while True:
-                settled = await sessions.set_thread_archived(session_id, thread_id, request)
+                settled = await sessions.set_thread_archived(
+                    session_id, thread_id, request, gateway_id=gateway, navigation_actor=actor,
+                )
                 if settled.operation.state != "running":
                     break
                 await asyncio.sleep(0.01)
-        replay = await sessions.set_thread_archived(session_id, thread_id, request)
+        replay = await sessions.set_thread_archived(
+            session_id, thread_id, request, gateway_id=gateway, navigation_actor=actor,
+        )
         assert replay.operation == settled.operation
         assert stop_count == 1
         if fault == "terminal_ack":
@@ -494,5 +494,3 @@ async def test_thread_archival_keeps_original_admission_until_stop_settles(
     finally:
         release.set()
         await sessions.close_thread_archives()
-        reset_current_navigation_actor(actor)
-        reset_current_gateway_id(gateway)

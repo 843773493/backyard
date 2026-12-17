@@ -1,6 +1,6 @@
 """Agent 委派到 owner Session 内的 durable child thread。
 
-creation owner 冻结 parent/Job/tool call/seed/reference 与 collaboration
+creation owner 冻结 parent/Job/tool call/seed/reference 与适用的团队
 身份，生产 binder 准入真实 child Job。同一委派重试收敛同一 thread、intent
 和 execution；缺 binder 时在任何持久化副作用前明确报告 unavailable。
 """
@@ -26,11 +26,13 @@ from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
 )
-from app.core.job_context import get_current_model_plan
+from app.core.execution_identity import get_current_gateway_id
+from app.core.job_context import get_current_model_plan_binding
 from app.core.key_lock_pool import KeyLockPool
+from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_store.contracts import ThreadSelection
+from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import ThreadCreationResult, ThreadCreationService
-from app.core.trace_middleware import get_current_gateway_id
 from app.schemas.internal_v2.session import SessionTaskContext, SessionTaskEmptyContext
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBinder,
@@ -91,13 +93,16 @@ class SessionSubagentService:
     def __init__(
         self,
         *,
+        workspace_id: str,
         thread_creation_factory: OwnerThreadCreationFactoryProtocol,
         jobs: JobServiceProtocol,
         initial_execution_binder: InitialExecutionBinder | None,
         bind_owner: Callable[[str], Awaitable[None]],
         context_forks: TaskContextForkProtocol,
         resolve_default_model_plan: Callable[[str], str],
+        validate_model_plan: Callable[[str, str], Awaitable[None]],
     ) -> None:
+        self._workspace_id = workspace_id
         self._thread_creation_factory = thread_creation_factory
         self._jobs = jobs
         # 真实 thread binder 是生产必须显式声明的依赖（OpenSpec 主 spec
@@ -107,6 +112,9 @@ class SessionSubagentService:
         self._bind_owner = bind_owner
         self._context_forks = context_forks
         self._resolve_default_model_plan = resolve_default_model_plan
+        # 派发前用执行期同一段判定预检目标 Agent 的模型方案；失败即拒绝派发，
+        # 不建 thread、不写 intent、绝不静默回退到更贵的方案。
+        self._validate_model_plan = validate_model_plan
         self._delegations = KeyLockPool()
 
     async def delegate(
@@ -122,7 +130,8 @@ class SessionSubagentService:
         title: str | None = None,
         trusted_context: dict[str, object] | None = None,
         untrusted_instructions: str | None = None,
-        collaboration_member: dict[str, object] | None = None,
+        seed_control: str | None = None,
+        auto_report_result: bool = True,
         context: SessionTaskContext | None = None,
         agent_id: str | None = None,
     ) -> SessionSubagentAccepted:
@@ -156,22 +165,27 @@ class SessionSubagentService:
                 subagent_type=subagent_type,
             )
         self._thread_creation_factory.validate_owner_thread(parent_session_id, parent_thread_id)
-        normalized_title = self._build_title(title or normalized_description)
+        gateway_id = get_current_gateway_id()
+        requested_title = " ".join((title or "").split()) or None
         explicit_request: dict[str, object] = {
             "description": normalized_description,
             "subagent_type": subagent_type,
-            "title": normalized_title,
+            "title": requested_title,
             "parent_job_id": parent_job_id,
             "parent_tool_call_id": parent_tool_call_id,
             "trusted_context": dict(trusted_context or {}),
             "context": context.model_dump(mode="json"),
-            "gateway_id": get_current_gateway_id(),
+            "gateway_id": gateway_id,
             "request_id": get_current_request_id(),
         }
         if agent_id is not None:
             explicit_request["requested_agent_id"] = agent_id
         if untrusted_instructions is not None:
             explicit_request["untrusted_instructions"] = untrusted_instructions
+        if seed_control is not None:
+            explicit_request["seed_control"] = seed_control
+        if not auto_report_result:
+            explicit_request["auto_report_result"] = False
         # preimage 闭集（session_metadata 四字段）：graph_binding /
         # capability_profile / task_seed（委派任务与来源）/ task_reference
         # （parent thread/parent session/delegation）。
@@ -195,25 +209,32 @@ class SessionSubagentService:
                     session_metadata["capability_profile"] = json.loads(original.capability_profile)
                     task_seed = json.loads(original.task_seed)
                     if {key: value for key, value in task_seed.items() if key not in {
-                        "agent_id", "model_plan_id",
+                        "agent_id", "model_plan_id", "display_title",
                     }} != explicit_request:
                         raise RuntimeError("同一委派操作的请求意图冲突")
                 else:
-                    parent_plan = get_current_model_plan()
+                    parent_plan = get_current_model_plan_binding()
                     if parent_plan is None:
                         raise RuntimeError("委派需要父执行的冻结模型方案")
+                    requested_model_plan_id = (
+                        parent_plan["model_plan_id"] if agent_id is None
+                        else self._resolve_default_model_plan(agent_id)
+                    )
+                    if agent_id is not None:
+                        # 显式切换 Agent 必须先用执行期同一段判定确认其模型方案可用：
+                        # 失败拒绝派发并让调用方得到可恢复错误，不回退父方案。
+                        await self._validate_model_plan(agent_id, requested_model_plan_id)
                     task_seed = {
                         **explicit_request,
                         "agent_id": parent_agent_id if agent_id is None else agent_id,
-                        "model_plan_id": parent_plan["model_plan_id"] if agent_id is None
-                        else self._resolve_default_model_plan(agent_id),
+                        "model_plan_id": requested_model_plan_id,
                     }
                 session_metadata["task_seed"] = task_seed
                 publish = partial(
                     self._publish_child,
                     thread_owner, delegation_id=delegation_id, parent_session_id=parent_session_id,
                     parent_thread_id=parent_thread_id, context=context, session_metadata=session_metadata,
-                    subagent_type=subagent_type, title=normalized_title, collaboration_member=collaboration_member,
+                    subagent_type=subagent_type, title=requested_title,
                 )
                 if original is None or original.state == "preparing":
                     result = await self._jobs.run_session_preparation(
@@ -227,6 +248,9 @@ class SessionSubagentService:
         return SessionSubagentAccepted(
             owner_session_id=parent_session_id,
             child_thread_id=result.child_thread_id,
+            child_thread_uri=thread_resource_uri(
+                self._workspace_id, parent_session_id, result.child_thread_id, gateway_authority=gateway_id,
+            ),
             delegation_id=delegation_id,
             admission_idempotency_key=delegation_id,
             admission_state=bound_intent.state,
@@ -237,30 +261,25 @@ class SessionSubagentService:
     async def _publish_child(
         self, thread_owner: ThreadCreationService, *, delegation_id: str,
         parent_session_id: str, parent_thread_id: str, context: SessionTaskContext,
-        session_metadata: dict[str, object], subagent_type: str, title: str,
-        collaboration_member: dict[str, object] | None,
+        session_metadata: dict[str, object], subagent_type: str, title: str | None,
     ) -> ThreadCreationResult:
-        member = {
-            "role": "delegated_subagent",
-            "subagent_type": subagent_type,
-            "title": title,
-            **dict(collaboration_member or {}),
-        }
         if context.mode == "empty":
             seed = session_metadata["task_seed"]
+            display_title = seed.get("display_title") or title
+            if display_title is None:
+                _, display_title, _ = await run_sync_shielded(
+                    self._thread_creation_factory.branch_labels, parent_session_id, parent_thread_id,
+                    operation_key=delegation_id,
+                )
+            seed["display_title"] = display_title
             return await thread_owner.create(
                 idempotency_key=delegation_id, session_id=parent_session_id,
                 thread_id=None, delegation_id=delegation_id, initial_state="running",
-                session_metadata=session_metadata, artifact_manifest={}, collaboration_member=member,
+                session_metadata=session_metadata, artifact_manifest={},
                 selection=ThreadSelection(seed["agent_id"], seed["model_plan_id"]),
             )
         return await self._context_forks.create_task_child(
             service=thread_owner, session_id=parent_session_id, parent_thread_id=parent_thread_id,
             key=delegation_id, context=context, session_metadata=session_metadata,
-            collaboration_member=member,
+            title=title,
         )
-
-    @staticmethod
-    def _build_title(description: str) -> str:
-        single_line = " ".join(description.split())
-        return f"委派：{single_line[:48]}"

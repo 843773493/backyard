@@ -30,7 +30,7 @@ from pydantic import JsonValue, TypeAdapter
 from app.gateway.runtime.ssh_process import start_ssh_tunnel_process
 from app.gateway.service_types import LocalForwardSpec
 from app.gateway.ssh_command import build_ssh_command
-from app.runtime.windows_fs import native_process_path
+from app.runtime.windows_process import native_process_path
 from app.schemas.gateway.plugin_installation import (
     PluginInstallOperationDTO,
     PluginSourceArtifact,
@@ -413,13 +413,10 @@ def remote_gateway_clients(
     from app.gateway.ssh_config import resolve_user_ssh_host
 
     remote = resolve_user_ssh_host(remote_alias)
-    escaped_remote_home = distribution.home.replace("'", "''")
     escaped_remote_repository = distribution.application.replace("'", "''")
     escaped_remote_python = distribution.python.replace("'", "''")
     remote_command = (
         "powershell.exe -NoLogo -NoProfile -NonInteractive -Command \""
-        f"$env:BOXTEAM_HOME='{escaped_remote_home}'; "
-        f"$env:BOXTEAM_GATEWAY_ROOT='{escaped_remote_home}/state/gateway'; "
         f"Set-Location '{escaped_remote_repository}'; "
         f"& '{escaped_remote_python}' -m app.gateway.federation_pairing {{pairing_args}}\""
     )

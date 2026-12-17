@@ -13,10 +13,10 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     _RolloutOperationLock,
     _RolloutSQLiteConnection,
 )
-from tests.integration.backend.sessions.rollout_context.test_schema4_crash_reader import (
+from tests.integration.backend.sessions.rollout_context.test_crash_reader import (
     ReaderCase,
 )
-from tests.integration.backend.sessions.rollout_context.test_schema4_crash_reader import (
+from tests.integration.backend.sessions.rollout_context.test_crash_reader import (
     reader_case as reader_case,  # noqa: PLC0414
 )
 

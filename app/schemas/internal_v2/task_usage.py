@@ -29,6 +29,7 @@ class TaskJobAccountingDTO(BaseModel):
     time_closed: bool = False
     execution: TaskExecutionReferenceDTO | None = None
     settled: bool = False
+    outcome: str | None = None
 
 
 class TaskDispatchDTO(BaseModel):

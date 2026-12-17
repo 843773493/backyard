@@ -147,7 +147,7 @@ try {
   assert.equal(overriddenCredential.origins.find(origin => origin.path === '/api_key').definition, 'node');
   const overriddenDraft = JSON.parse(result.requests.filter(item => item.path.endsWith('/preflight')).at(-1).body.jsonc);
   const credentialReference = overriddenDraft.settings.workspace.llm.providers.primary.models.default.config_ref;
-  await modelCredential.getByRole('button', { name: '重置', exact: true }).click();
+  await modelCredential.getByRole('button', { name: '恢复继承值', exact: true }).click();
   const inheritedCredential = await inspect();
   assert.equal(inheritedCredential.options.api_key, providerReceipt.options.api_key);
   assert.equal(inheritedCredential.origins.find(origin => origin.path === '/api_key').definition, 'node');

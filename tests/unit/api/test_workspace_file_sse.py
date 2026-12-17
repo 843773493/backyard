@@ -42,12 +42,15 @@ class _Source:
 
     def __init__(self, batches: list[WorkspaceFileChangeBatch]) -> None:
         self._batches = list(batches)
+        self.release = asyncio.Event()
+        self.release.set()
         self.closed = False
 
     def __aiter__(self) -> _Source:
         return self
 
     async def __anext__(self) -> WorkspaceFileChangeBatch:
+        await self.release.wait()
         if self._batches:
             return self._batches.pop(0)
         await asyncio.Event().wait()
@@ -71,7 +74,6 @@ class _WatchService:
         self,
         roots: tuple[Path, ...],
         *,
-        include_internal_paths: bool = False,
         ready: asyncio.Event,
     ) -> _Source:
         ready.set()
@@ -167,9 +169,11 @@ async def test_workspace_file_sse_error_frame_closes_source(
 ) -> None:
     """监听错误产出 error 帧后收尾，并额外关闭源订阅。"""
     source = _Source([WorkspaceFileChangeBatch(error="监听失败")])
+    source.release.clear()
     stream, _ = await _open_stream(monkeypatch, source, workspace_service)
 
     assert json.loads(await asyncio.wait_for(anext(stream), timeout=0.5))["event"] == "ready"
+    source.release.set()
     frame = await asyncio.wait_for(anext(stream), timeout=0.5)
 
     assert json.loads(frame)["event"] == "error"
@@ -296,3 +300,44 @@ async def test_file_observation_failure_serialization_preserves_native_diagnosti
     assert filename in caplog.text
     origin = "in fail" if stage == "open" else "in fail_subscribe"
     assert any(str(error) in record.getMessage() and origin in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_open_deep_file_registers_only_its_parent_and_rebinds_missing_directory(
+    workspace_service: WorkspaceService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = Path(workspace_service.root_path)
+    parent = root / "visible/deep"
+    parent.parent.mkdir()
+    hidden = root / "out/unused/large"
+    hidden.mkdir(parents=True)
+    path = parent / "notes.txt"
+    watcher = WorkspaceFileWatchService(workspace_root=root)
+    native = watcher._runtime.watch
+    registered: list[Path] = []
+
+    def record(directory: Path, **options):
+        assert options["recursive"] is False
+        registered.append(directory)
+        return native(directory, **options)
+
+    monkeypatch.setattr(watcher._runtime, "watch", record)
+    uri = workspace_service.file_paths.reference(path)
+    stream = workspace_api._directory_event_source([uri], watcher, workspace_service)
+    try:
+        async with asyncio.timeout(8):
+            assert (await anext(stream)).ready
+            assert registered == [parent.parent]
+            parent.mkdir()
+            path.write_text("created outside Workbench\n")
+            while parent not in registered:
+                await anext(stream)
+            path.write_text("edited after native registration\n")
+            while True:
+                result = await anext(stream)
+                if any(item.path == uri and item.kind == "edit" for item in result.changes):
+                    break
+            assert registered == [parent.parent, parent]
+    finally:
+        await stream.aclose()
+        await watcher.shutdown()

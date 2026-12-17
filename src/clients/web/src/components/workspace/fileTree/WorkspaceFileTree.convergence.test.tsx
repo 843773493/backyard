@@ -1,3 +1,4 @@
+import type { FileTreeMenuRequest } from "./WorkspaceFileTreeContextMenu";
 import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
@@ -12,6 +13,9 @@ import {
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { installWorkspaceFileIntentStoreMock } from "../../../tests/workspaceFileIntentStoreMock";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
+import { useRealtimeSocket } from "../../../../../../../tests/harness/js/realtime-socket";
+
+useRealtimeSocket();
 
 const OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
@@ -41,7 +45,7 @@ interface DocumentedWindow {
   dispatch: (event: Event) => void;
 }
 
-function installWindow(port: number, promptValue: string | null = null): DocumentedWindow {
+function installWindow(port: number): DocumentedWindow {
   const listeners = new Map<string, Set<Listener>>();
   const dispatch = (event: Event) => {
     for (const listener of listeners.get(event.type) ?? []) {
@@ -54,10 +58,9 @@ function installWindow(port: number, promptValue: string | null = null): Documen
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
-      location: { port: String(port) },
+      location: { port: String(port), origin: `http://127.0.0.1:${port}` },
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
-      prompt: () => promptValue,
       ...OVERLAY_GLOBALS,
       addEventListener: (type: string, listener: Listener) => {
         const bucket = listeners.get(type) ?? new Set<Listener>();
@@ -86,6 +89,7 @@ function apiResponse(data: unknown): Response {
 }
 
 interface Harness {
+  menu: () => FileTreeMenuRequest | undefined;
   renderer: ReactTestRenderer;
   window: DocumentedWindow;
   listingRequests: string[];
@@ -94,9 +98,9 @@ interface Harness {
 }
 
 /** 每次 GET /workspace/files 都按 directoryItems 的当前快照返回，便于断言重载次数与被替换内容。 */
-async function mountTree(port: number, promptValue: string | null = null): Promise<Harness> {
+async function mountTree(port: number): Promise<Harness> {
   intentMocks.push(installWorkspaceFileIntentStoreMock());
-  const windowHandle = installWindow(port, promptValue);
+  const windowHandle = installWindow(port);
   const listingRequests: string[] = [];
   const identityRequests: string[] = [];
   const directoryItems = new Map<string, WorkspaceFileNode[]>([
@@ -105,6 +109,7 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
     [`${ROOT}/other`, [fileNode(`${ROOT}/other/b.ts`, "file")]],
   ]);
   const receipts = new Map<string, Record<string, unknown>>();
+  const observeOperation = new Map<string, () => void>();
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input), "http://127.0.0.1");
     if (url.pathname.startsWith("/api/v1/")) {
@@ -120,6 +125,21 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
     }
     if (url.pathname === "/api/v1/workspace/files/roots") return apiResponse({ workspace_uri: ROOT, filesystem_uri: FILESYSTEM, filesystem_label: "/" });
     if (url.pathname === "/api/v1/workspace") return apiResponse({ workspace_id: OWNER.workspaceId, root_path: ROOT });
+    if (url.pathname === "/api/v1/workspace/files/events") {
+      const ids: string[] = JSON.parse(String(init?.body)).operation_ids ?? [];
+      const encoder = new TextEncoder();
+      return new Response(new ReadableStream({
+        start(stream) {
+          const send = (event: string, operation_ids: string[]) => stream.enqueue(encoder.encode(JSON.stringify({
+            type: "event", event, id: null,
+            data: { changes: [], overflow: false, directories: [], invalidated_roots: [], operation_ids },
+          }) + "\n"));
+          for (const id of ids) observeOperation.set(id, () => send("changes", [id]));
+          send("ready", []);
+        },
+        cancel() { for (const id of ids) observeOperation.delete(id); },
+      }), { headers: { "Content-Type": "application/x-ndjson" } });
+    }
     if (url.pathname === "/api/v1/workspace/files/operations") {
       expect(url.searchParams.get("expected_workspace_id")).toBe(OWNER.workspaceId);
       const receipt = receipts.get(url.searchParams.get("operation_id") ?? "");
@@ -151,11 +171,13 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
         queue_seq: 1, kind: "create", state: "queued", receipt_revision: 1, effect: "none", items: [], directories: [], snapshots: [] };
       receipts.set(queued.operation_id, { ...queued, state: "committed", effect: "complete", receipt_revision: 3,
         directories: [{ directory_key: key, directory_revision: 2, exists: true }], snapshots: [snapshot] });
+      observeOperation.get(queued.operation_id)?.();
       return Response.json({ request_id: "request-file-tree-202", data: queued }, { status: 202 });
     }
     throw new Error("未声明请求: " + url.pathname);
   }, { preconnect: originalFetch.preconnect });
 
+  let menu: FileTreeMenuRequest | undefined;
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(
@@ -164,7 +186,6 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
         apiPort={port}
         workspaceId={WORKSPACE_KEY}
         workspaceName="project"
-        sessionId=""
         activeFilePath={null}
         searchOpen={false}
         collapseVersion={0}
@@ -172,18 +193,19 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
         onExpandedPathsChange={() => {}}
         onCloseSearch={() => {}}
         onOpenFile={() => {}}
+        showFileTreeMenu={request => { menu = request; return request.onHide; }}
         onStatusChange={() => {}}
       />,
     );
   });
   mountedRenderers.push(renderer);
-  return { renderer, window: windowHandle, listingRequests, identityRequests, directoryItems };
+  return { renderer, menu: () => menu, window: windowHandle, listingRequests, identityRequests, directoryItems };
 }
 
 function titlesOf(renderer: ReactTestRenderer): string[] {
   return renderer.root
-    .findAll((node) => typeof node.props?.title === "string")
-    .map((node) => String(node.props.title));
+    .findAll((node) => node.type === "button" && typeof node.props?.["data-file-uri"] === "string")
+    .map((node) => String(node.props["data-file-uri"]));
 }
 
 async function settle(ms = 30): Promise<void> {
@@ -194,7 +216,7 @@ async function settle(ms = 30): Promise<void> {
 
 function findButton(renderer: ReactTestRenderer, title: string) {
   return renderer.root.find(
-    (node) => typeof node.props?.onClick === "function" && node.props.title === title,
+    (node) => node.type === "button" && typeof node.props?.onClick === "function" && node.props["data-file-uri"] === title,
   );
 }
 
@@ -208,17 +230,7 @@ function expand(renderer: ReactTestRenderer, title: string): void {
 function openMenu(renderer: ReactTestRenderer, title: string): void {
   const target = findButton(renderer, title);
   act(() => {
-    target.props.onContextMenu({ preventDefault: () => {}, clientX: 5, clientY: 6 });
-  });
-}
-
-function clickLabel(renderer: ReactTestRenderer, label: string): void {
-  const target = renderer.root.find(
-    (node) => typeof node.props?.onClick === "function"
-      && node.findAll((child) => child.children?.includes(label)).length > 0,
-  );
-  act(() => {
-    target.props.onClick();
+    target.props.onContextMenu({ preventDefault: () => {}, stopPropagation: () => {}, currentTarget: { ownerDocument: { defaultView: window } }, button: 2, pageX: 5, pageY: 6 });
   });
 }
 
@@ -250,7 +262,7 @@ afterEach(() => {
 describe("工作区文件树精确收敛", () => {
   test("单目录写操作成功后只替换该目录且不触发任何目录重拉", async () => {
     const port = 49_901;
-    const handle = await mountTree(port, "new.ts");
+    const handle = await mountTree(port);
     await settle();
     expand(handle.renderer, `${ROOT}/src`);
     await settle();
@@ -265,7 +277,12 @@ describe("工作区文件树精确收敛", () => {
     const identityBefore = handle.identityRequests.length;
     openMenu(handle.renderer, `${ROOT}/src`);
     await settle();
-    clickLabel(handle.renderer, "新建文件");
+    const request = handle.menu()!;
+    const createFile = request.groups.flat().find(action => action.label === "新建文件")!;
+    act(() => { request.onHide(); createFile.run(); });
+    const dialog = handle.renderer.root.findByType("dialog");
+    act(() => dialog.findByType("input").props.onChange({ target: { value: "new.ts" } }));
+    await act(async () => dialog.findByType("form").props.onSubmit({ preventDefault() {} }));
     for (let attempt = 0; attempt < 150 && !titlesOf(handle.renderer).includes(`${ROOT}/src/new.ts`); attempt += 1) {
       await settle(10);
     }
@@ -278,10 +295,12 @@ describe("工作区文件树精确收敛", () => {
     expect(handle.identityRequests.slice(identityBefore)).toEqual(expect.arrayContaining([
       "/api/v1/workspace", "/api/v1/workspace/files/roots",
     ]));
+    const errors = handle.renderer.root.findAllByProps({ role: "alert" });
+    expect(errors.flatMap(error => error.findAllByType("span").map(span => span.props.title).filter(Boolean))).toEqual([]);
     expect(titlesOf(handle.renderer)).toContain(`${ROOT}/src/new.ts`);
   });
 
-  test("外部变更 SSE 按受影响父目录收敛，不触发整树重载", async () => {
+  test("外部变更按受影响父目录收敛，不触发整树重载", async () => {
     const port = 49_902;
     const handle = await mountTree(port);
     await settle();

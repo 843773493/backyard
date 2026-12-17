@@ -1,19 +1,17 @@
-"""托管 runtime 配置应用与健康证明辅助函数（自 app/gateway/main.py 纯搬迁）。"""
+"""Gateway 配置热应用与候选运行代次的健康证明。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
-import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import (
     UTC,
     datetime,
 )
 from uuid import uuid4
-
-from fastapi import FastAPI
 
 from app.gateway.config import (
     REQUIRED_GATEWAY_CONSUMER_HEALTH_IDS,
@@ -29,7 +27,6 @@ from app.gateway.federation.policy import (
 )
 from app.gateway.federation.rpc import FederationRpcService
 from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -41,11 +38,13 @@ from app.gateway.runtime.consumer_protocol import (
     runtime_fencing_token_digest,
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
 from app.gateway.runtime.logging_consumer import (
     RuntimeLoggingConsumer,
     logging_progress_recorder,
 )
 from app.gateway.runtime.port_forwarding import PortForwardManager
+from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 
 logger = logging.getLogger(__name__)
@@ -79,8 +78,6 @@ def _refresh_federation_workspace_ports(
 ) -> None:
     """把本地工作区 backend_url 注入联邦只读端口；远端子工作区不参与。"""
 
-    if not isinstance(service.catalog, WorkspaceCatalogPort):
-        return
     if not isinstance(service.session_main, WorkspaceSessionMainPort):
         return
     local_workspaces: list[tuple[str, str]] = []
@@ -94,84 +91,73 @@ def _refresh_federation_workspace_ports(
             (target.workspace_id, backend_url)
         )
     projected = tuple(local_workspaces)
-    service.catalog.project_workspaces(projected)
     service.session_main.project_workspaces(projected)
-async def _apply_gateway_runtime_config(
-    app: FastAPI,
-    candidate: GatewayConfig,
-    previous: GatewayConfig,
-    fencing_token: str | None = None,
-    fence_check: Callable[[], None] | None = None,
-) -> GatewayRuntimeConsumerApplyResult:
-    """保留本次真实 apply 的证明与补偿句柄，交给配置 owner 结算。"""
-    return await GatewayRuntimeConsumerTransaction(
-        _gateway_runtime_consumer_stages(
-            app,
-            candidate,
-            previous,
-            fencing_token=fencing_token,
-            fence_check=fence_check,
-        )
-    ).apply()
 
 
-def _gateway_runtime_consumer_stages(
-    app: FastAPI,
-    candidate: GatewayConfig,
-    previous: GatewayConfig,
-    fencing_token: str | None = None,
-    fence_check: Callable[[], None] | None = None,
-) -> tuple[GatewayRuntimeConsumerStage, ...]:
-    """构造可热更新 Gateway 消费者的完整协议阶段。"""
-    # 配置 digest 只能标识内容，不能标识一次运行时切换；A→B→A 时也必须
-    # 使用不同 generation，避免旧 apply 的 proof 与新 apply 混淆。
-    generation = f"gateway-runtime:{candidate.revision}:{uuid4().hex}"
-    fencing_token_digest = runtime_fencing_token_digest(fencing_token)
-    stages: list[GatewayRuntimeConsumerStage] = []
-    if candidate.payload.get("network") != previous.payload.get("network"):
-        stages.append(app.state.external_http_transport.stage(
-            payload=candidate.payload["network"], generation=generation,
-            fencing_token_digest=fencing_token_digest, fence_check=fence_check,
-        ))
-    if candidate.payload.get("plugins") != previous.payload.get("plugins"):
-        # 无副作用准入在 active 提交前完成；实例应用由 committed 回调消费。
-        app.state.service_plugins.validate(candidate.payload)
-    if candidate.skill_sources != previous.skill_sources:
-        stages.append(app.state.skill_source_owner.sources_stage(
-            sources=candidate.skill_sources, generation=generation,
-            fencing_token_digest=fencing_token_digest, fence_check=fence_check,
-            prepare_http_client=lambda: app.state.external_http_transport.candidate_client(candidate.payload["network"]),
-        ))
-    if candidate.local_skill_updates != previous.local_skill_updates:
-        skill_sources = app.state.skill_source_owner
-        if not isinstance(skill_sources, GatewaySkillSourceOwner):
-            raise RuntimeError("Gateway Skill 热应用缺少来源 owner")
-        stages.append(skill_sources.policy_stage(
-            policy=candidate.local_skill_updates, generation=generation,
-            fencing_token_digest=fencing_token_digest, fence_check=fence_check,
-        ))
-    if candidate.payload["logging"] != previous.payload["logging"]:
-        registry = app.state.registry
-        state_store = app.state.gateway_state
-        if not isinstance(registry, GatewayWorkspaceRegistry) or not isinstance(state_store, GatewayStateStore):
-            raise RuntimeError("日志热应用缺少 Gateway 生命周期与配置 owner")
-        stages.append(RuntimeLoggingConsumer(
-            registry=registry, candidate=candidate, generation=generation,
-            fencing_token_digest=fencing_token_digest, fence_check=fence_check,
-            record=logging_progress_recorder(state_store, fencing_token),
-            service_plugins=getattr(app.state, "service_plugins", None),
-        ).stage())
-    catalog_search_service = getattr(
-        app.state,
-        "session_catalog_search_service",
-        None,
-    )
-    if isinstance(catalog_search_service, GatewaySessionCatalogSearchService):
+@dataclass(frozen=True, slots=True)
+class GatewayRuntimeConfigConsumers:
+    """热应用使用启动时装配的消费者，同一事务握住原 owner 直至结算。"""
+
+    registry: GatewayWorkspaceRegistry
+    state_store: GatewayStateStore
+    external_http: GatewayExternalHTTPTransport
+    service_plugins: GatewayPluginRuntime
+    skill_sources: GatewaySkillSourceOwner
+    catalog: GatewaySessionCatalogSearchService
+    controller: GatewayWorkspaceRuntimeController
+    federation_policy: FederationPolicyStore
+    read_snapshot: Callable[[], GatewayConfig]
+    write_snapshot: Callable[[GatewayConfig], None]
+
+    async def apply(
+        self, candidate: GatewayConfig, previous: GatewayConfig,
+        fencing_token: str | None = None, fence_check: Callable[[], None] | None = None,
+    ) -> GatewayRuntimeConsumerApplyResult:
+        return await GatewayRuntimeConsumerTransaction(
+            self.stages(candidate, previous, fencing_token=fencing_token, fence_check=fence_check)
+        ).apply()
+
+    def stages(
+        self, candidate: GatewayConfig, previous: GatewayConfig, *,
+        fencing_token: str | None = None, fence_check: Callable[[], None] | None = None,
+    ) -> tuple[GatewayRuntimeConsumerStage, ...]:
+        """构造可热更新 Gateway 消费者的完整协议阶段。"""
+        # 配置 digest 只能标识内容，不能标识一次运行时切换；A→B→A 时也必须
+        # 使用不同 generation，避免旧 apply 的 proof 与新 apply 混淆。
+        generation = f"gateway-runtime:{candidate.revision}:{uuid4().hex}"
+        fencing_token_digest = runtime_fencing_token_digest(fencing_token)
+        stages: list[GatewayRuntimeConsumerStage] = []
+        if candidate.payload.get("network") != previous.payload.get("network"):
+            stages.append(self.external_http.stage(
+                payload=candidate.payload["network"], generation=generation,
+                fencing_token_digest=fencing_token_digest, fence_check=fence_check,
+            ))
+        if candidate.payload.get("plugins") != previous.payload.get("plugins"):
+            # 无副作用准入在 active 提交前完成；实例应用由 committed 回调消费。
+            self.service_plugins.validate(candidate.payload)
+        if candidate.skill_sources != previous.skill_sources:
+            stages.append(self.skill_sources.sources_stage(
+                sources=candidate.skill_sources, generation=generation,
+                fencing_token_digest=fencing_token_digest, fence_check=fence_check,
+                prepare_http_client=lambda: self.external_http.candidate_client(candidate.payload["network"]),
+            ))
+        if candidate.local_skill_updates != previous.local_skill_updates:
+            stages.append(self.skill_sources.policy_stage(
+                policy=candidate.local_skill_updates, generation=generation,
+                fencing_token_digest=fencing_token_digest, fence_check=fence_check,
+            ))
+        if candidate.payload["logging"] != previous.payload["logging"]:
+            stages.append(RuntimeLoggingConsumer(
+                registry=self.registry, candidate=candidate, generation=generation,
+                fencing_token_digest=fencing_token_digest, fence_check=fence_check,
+                record=logging_progress_recorder(self.state_store, fencing_token),
+                service_plugins=self.service_plugins,
+            ).stage())
         stages.append(
             GatewayRuntimeConsumerStage(
                 consumer_id="session-catalog",
                 generation=generation,
-                prepare=lambda: catalog_search_service.prepare_runtime_config(
+                prepare=lambda: self.catalog.prepare_runtime_config(
                     refresh_interval_seconds=(
                         candidate.session_catalog_refresh_interval_seconds
                     ),
@@ -180,7 +166,7 @@ def _gateway_runtime_consumer_stages(
                         candidate.session_catalog_request_timeout_seconds
                     ),
                 ),
-                apply=lambda: catalog_search_service.update_runtime_config(
+                apply=lambda: self.catalog.update_runtime_config(
                     refresh_interval_seconds=(
                         candidate.session_catalog_refresh_interval_seconds
                     ),
@@ -189,12 +175,12 @@ def _gateway_runtime_consumer_stages(
                         candidate.session_catalog_request_timeout_seconds
                     ),
                 ),
-                health=lambda: catalog_search_service.runtime_health_proof(
+                health=lambda: self.catalog.runtime_health_proof(
                     generation=generation,
                     fencing_token_digest=fencing_token_digest,
                 ),
                 promote=lambda: None,
-                rollback=lambda: catalog_search_service.update_runtime_config(
+                rollback=lambda: self.catalog.update_runtime_config(
                     refresh_interval_seconds=(
                         previous.session_catalog_refresh_interval_seconds
                     ),
@@ -208,13 +194,11 @@ def _gateway_runtime_consumer_stages(
             )
         )
 
-    runtime_controller = getattr(app.state, "workspace_runtime_controller", None)
-    if isinstance(runtime_controller, GatewayWorkspaceRuntimeController):
         stages.append(
             GatewayRuntimeConsumerStage(
                 consumer_id="health-controller",
                 generation=generation,
-                prepare=lambda: runtime_controller.prepare_health_controller_config(
+                prepare=lambda: self.controller.prepare_health_controller_config(
                     request_timeout_seconds=(
                         candidate.gateway_process_health_request_timeout_seconds
                     ),
@@ -222,7 +206,7 @@ def _gateway_runtime_consumer_stages(
                         candidate.gateway_process_health_poll_interval_seconds
                     ),
                 ),
-                apply=lambda: runtime_controller.update_health_controller_config(
+                apply=lambda: self.controller.update_health_controller_config(
                     request_timeout_seconds=(
                         candidate.gateway_process_health_request_timeout_seconds
                     ),
@@ -230,12 +214,12 @@ def _gateway_runtime_consumer_stages(
                         candidate.gateway_process_health_poll_interval_seconds
                     ),
                 ),
-                health=lambda: runtime_controller.runtime_health_proof(
+                health=lambda: self.controller.runtime_health_proof(
                     generation=generation,
                     fencing_token_digest=fencing_token_digest,
                 ),
                 promote=lambda: None,
-                rollback=lambda: runtime_controller.update_health_controller_config(
+                rollback=lambda: self.controller.update_health_controller_config(
                     request_timeout_seconds=(
                         previous.gateway_process_health_request_timeout_seconds
                     ),
@@ -248,8 +232,6 @@ def _gateway_runtime_consumer_stages(
             )
         )
 
-    federation_policy_store = getattr(app.state, "federation_policy_store", None)
-    if isinstance(federation_policy_store, FederationPolicyStore):
         # 权限域属于 ``current`` 生效范围：候选在同一事务内原子热发布，
         # 不重启既有 channel，也不改 ToolSet/context/stable prefix。
         stages.append(
@@ -257,7 +239,7 @@ def _gateway_runtime_consumer_stages(
                 consumer_id="federation-policy",
                 generation=generation,
                 prepare=lambda: _normalize_federation_policy(candidate),
-                apply=lambda: federation_policy_store.publish(
+                apply=lambda: self.federation_policy.publish(
                     _gateway_federation_policy_payload(candidate)
                 ),
                 health=lambda: GatewayRuntimeHealthProof(
@@ -265,45 +247,46 @@ def _gateway_runtime_consumer_stages(
                     generation=generation,
                     state="healthy",
                     details={
-                        "policy_revision": federation_policy_store.snapshot.revision
+                        "policy_revision": self.federation_policy.snapshot.revision
                     },
                     fencing_token_digest=fencing_token_digest,
                 ),
                 promote=lambda: None,
-                rollback=lambda: federation_policy_store.publish(
+                rollback=lambda: self.federation_policy.publish(
                     _gateway_federation_policy_payload(previous)
                 ),
                 fencing_token_digest=fencing_token_digest,
                 fence_check=fence_check,
             )
         )
-    def apply_snapshot() -> None:
-        if app.state.gateway_config is not previous:
-            raise RuntimeError("Gateway 运行快照已变化，拒绝覆盖其它候选")
-        app.state.gateway_config = candidate
 
-    def rollback_snapshot() -> None:
-        current = app.state.gateway_config
-        if current is candidate:
-            app.state.gateway_config = previous
-        elif current is not previous:
-            raise RuntimeError("Gateway 运行快照已变化，拒绝补偿覆盖其它候选")
+        def apply_snapshot() -> None:
+            if self.read_snapshot() is not previous:
+                raise RuntimeError("Gateway 运行快照已变化，拒绝覆盖其它候选")
+            self.write_snapshot(candidate)
 
-    def snapshot_health() -> GatewayRuntimeHealthProof:
-        if app.state.gateway_config is not candidate:
-            raise RuntimeError("Gateway 运行快照尚未确认当前候选")
-        return GatewayRuntimeHealthProof(
-            consumer_id="gateway-config-snapshot", generation=generation, state="healthy",
-            details={"revision": candidate.revision}, fencing_token_digest=fencing_token_digest,
-        )
+        def rollback_snapshot() -> None:
+            current = self.read_snapshot()
+            if current is candidate:
+                self.write_snapshot(previous)
+            elif current is not previous:
+                raise RuntimeError("Gateway 运行快照已变化，拒绝补偿覆盖其它候选")
 
-    stages.append(GatewayRuntimeConsumerStage(
-        consumer_id="gateway-config-snapshot", generation=generation,
-        prepare=lambda: None, apply=apply_snapshot, health=snapshot_health,
-        promote=lambda: None, rollback=rollback_snapshot,
-        fencing_token_digest=fencing_token_digest, fence_check=fence_check,
-    ))
-    return tuple(stages)
+        def snapshot_health() -> GatewayRuntimeHealthProof:
+            if self.read_snapshot() is not candidate:
+                raise RuntimeError("Gateway 运行快照尚未确认当前候选")
+            return GatewayRuntimeHealthProof(
+                consumer_id="gateway-config-snapshot", generation=generation, state="healthy",
+                details={"revision": candidate.revision}, fencing_token_digest=fencing_token_digest,
+            )
+
+        stages.append(GatewayRuntimeConsumerStage(
+            consumer_id="gateway-config-snapshot", generation=generation,
+            prepare=lambda: None, apply=apply_snapshot, health=snapshot_health,
+            promote=lambda: None, rollback=rollback_snapshot,
+            fencing_token_digest=fencing_token_digest, fence_check=fence_check,
+        ))
+        return tuple(stages)
 
 
 def _runtime_health_proof_digest(
@@ -330,25 +313,15 @@ def _runtime_health_proof_digest(
 
 
 def _gateway_pending_consumer_health_digests(
-    app: FastAPI,
     *,
+    registry: GatewayWorkspaceRegistry,
+    catalog: GatewaySessionCatalogSearchService,
+    controller: GatewayWorkspaceRuntimeController,
+    port_forward_manager: PortForwardManager,
     generation: str,
     fencing_token_digest: str,
 ) -> dict[str, str]:
     """收集 Gateway pending 启动的六类 consumer proof 摘要。"""
-
-    registry = getattr(app.state, "registry", None)
-    if not isinstance(registry, GatewayWorkspaceRegistry):
-        raise RuntimeError("Gateway pending proof 缺少 registry")
-    catalog = getattr(app.state, "session_catalog_search_service", None)
-    if not isinstance(catalog, GatewaySessionCatalogSearchService):
-        raise RuntimeError("Gateway pending proof 缺少 session catalog consumer")
-    controller = getattr(app.state, "workspace_runtime_controller", None)
-    if not isinstance(controller, GatewayWorkspaceRuntimeController):
-        raise RuntimeError("Gateway pending proof 缺少 health controller consumer")
-    port_forward_manager = getattr(app.state, "port_forward_manager", None)
-    if not isinstance(port_forward_manager, PortForwardManager):
-        raise RuntimeError("Gateway pending proof 缺少 SSH tunnel consumer")
 
     catalog_proof = catalog.runtime_health_proof(
         generation=generation,
@@ -412,20 +385,14 @@ def _gateway_pending_consumer_health_digests(
 
 
 def _gateway_pending_runtime_consumer_stages(
-    app: FastAPI,
     *,
+    registry: GatewayWorkspaceRegistry,
+    port_forward_manager: PortForwardManager,
     generation: str,
     fencing_token_digest: str,
     fence_check: Callable[[], None],
 ) -> tuple[GatewayRuntimeConsumerStage, ...]:
     """构造 pending successor 的 registry/tunnel/process/projection 阶段。"""
-
-    registry = getattr(app.state, "registry", None)
-    if not isinstance(registry, GatewayWorkspaceRegistry):
-        raise RuntimeError("Gateway pending consumer protocol 缺少 registry")
-    port_forward_manager = getattr(app.state, "port_forward_manager", None)
-    if not isinstance(port_forward_manager, PortForwardManager):
-        raise RuntimeError("Gateway pending consumer protocol 缺少 SSH tunnel consumer")
 
     previous_registry_generation: str | None = None
     previous_workspace_generations: dict[str, str | None] = {}
@@ -638,6 +605,8 @@ def _record_owned_gateway_startup_failure(
     gateway_state: GatewayStateStore,
     gateway_id: str,
     candidate_ref: str,
+    target_generation: str | None,
+    fencing_token: str | None,
     error: BaseException,
 ) -> bool:
     """仅记录当前 Gateway、未过期且 token 完整匹配的启动早期失败。"""
@@ -649,12 +618,10 @@ def _record_owned_gateway_startup_failure(
         return False
     if intent.expires_at is None or intent.expires_at <= datetime.now(UTC):
         return False
-    generation = os.environ.get("BOXTEAM_CONFIG_GENERATION")
-    fencing_token = os.environ.get("BOXTEAM_CONFIG_FENCING_TOKEN")
     if (
-        not generation
+        not target_generation
         or not fencing_token
-        or intent.target_generation != generation
+        or intent.target_generation != target_generation
         or intent.fencing_token != fencing_token
     ):
         return False
@@ -663,7 +630,7 @@ def _record_owned_gateway_startup_failure(
         candidate_ref=candidate_ref,
         error=error,
         gateway_id=gateway_id,
-        target_generation=generation,
+        target_generation=target_generation,
         fencing_token=fencing_token,
     )
     return True

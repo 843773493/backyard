@@ -47,6 +47,7 @@ async def _plan_communication_calls(
     replay: ModelStreamReplay, client: httpx.AsyncClient, workspace: Path,
     session_id: str, responses: list[dict[str, object]],
     *, thread_id: str | None = None, usage: Mapping[str, int] | None = None,
+    finish_reason: str | None = None,
 ) -> tuple[list[str], str]:
     if thread_id is None:
         main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
@@ -59,7 +60,7 @@ async def _plan_communication_calls(
         frames=chat_completion_frames(
             response_id=f"chatcmpl-communication-{index}", model="e2e-stub-model",
             deltas=({"role": "assistant", **response},),
-            finish_reason="tool_calls" if "tool_calls" in response else "stop",
+            finish_reason=finish_reason or ("tool_calls" if "tool_calls" in response else "stop"),
             usage=usage,
         ),
     ).raw["interactions"][0] for index, response in enumerate(responses)]
@@ -248,8 +249,14 @@ class FederatedCommunicationCase:
     artifacts: Path
     planned_calls: dict[str, dict[str, str]] = field(default_factory=dict)
 
-    async def plan(self, node: CommunicationNode, session_id: str, responses: list[dict[str, object]]) -> list[str]:
-        calls, thread_id = await _plan_communication_calls(self.replay, node.client, node.workspace, session_id, responses)
+    async def plan(
+        self, node: CommunicationNode, session_id: str, responses: list[dict[str, object]],
+        *, thread_id: str | None = None, finish_reason: str | None = None,
+    ) -> list[str]:
+        calls, thread_id = await _plan_communication_calls(
+            self.replay, node.client, node.workspace, session_id, responses, thread_id=thread_id,
+            finish_reason=finish_reason,
+        )
         self.planned_calls.update({call: {"session_id": session_id, "thread_id": thread_id, "model_call_id": call} for call in calls})
         return calls
 

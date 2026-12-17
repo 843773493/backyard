@@ -17,16 +17,36 @@ def _current_versions(manifest_path: str) -> dict[str, str]:
     return load_bundled_plugin_versions(manifest_path)
 
 
-def resolve_plugin_version(entry: Mapping[str, object]) -> Mapping[str, object]:
-    if entry.get("package_version") != BUNDLED_PLUGIN_VERSION:
-        return entry
-    package_id = str(entry["package_id"])
-    if entry.get("pinned"):
-        raise ValueError(f"固定插件必须填写确切包版本: {package_id}/{entry['plugin_id']}")
+def _bundled_version(package_id: str) -> str | None:
+    """当前发行清单声明的内置版本；未注入清单或未声明该包时为 None。"""
     manifest_path = os.environ.get(MANIFEST_ENV)
-    version = _current_versions(manifest_path).get(package_id) if manifest_path else None
+    return _current_versions(manifest_path).get(package_id) if manifest_path else None
+
+
+def follows_bundled(entry: Mapping[str, object]) -> bool:
+    """绑定是否跟随当前发行清单：未固定，且该包由清单声明为内置。"""
+    return not entry.get("pinned") and _bundled_version(str(entry["package_id"])) is not None
+
+
+def resolve_plugin_version(entry: Mapping[str, object]) -> Mapping[str, object]:
+    """解析绑定版本：未固定的内置插件绑定跟随当前发行清单。
+
+    固定只能由 `pinned` 显式表达；`@bundled` 是显式跟随写法，与未固定的确切版本
+    等价。清单未声明该包的确切绑定保持原版本，不猜测库存替代版本。
+    """
+    package_id = str(entry["package_id"])
+    follow = entry.get("package_version") == BUNDLED_PLUGIN_VERSION
+    if entry.get("pinned"):
+        if follow:
+            raise ValueError(f"固定插件必须填写确切包版本: {package_id}/{entry['plugin_id']}")
+        return entry
+    version = _bundled_version(package_id)
     if version is None:
-        raise ValueError(f"当前发行清单未提供内置插件: {package_id}/{entry['plugin_id']}")
+        if follow:
+            raise ValueError(f"当前发行清单未提供内置插件: {package_id}/{entry['plugin_id']}")
+        return entry
+    if not follow and entry.get("package_version") == version:
+        return entry
     return {**entry, "package_version": version}
 
 

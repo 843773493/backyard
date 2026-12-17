@@ -18,7 +18,7 @@ import { ITextModelService } from '../../upstream/src/vs/editor/common/services/
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { Extensions, IOutputChannelRegistry, IOutputService, OUTPUT_VIEW_ID, OutputChannelUpdateMode } from '../../upstream/src/vs/workbench/services/output/common/output.js';
 import { IWorkbenchEnvironmentService } from '../../upstream/src/vs/workbench/services/environment/common/environmentService.js';
-import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
+import { getWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import type { OutputViewPane } from '../../upstream/src/vs/workbench/contrib/output/browser/outputView.js';
 import { isOutputLogEntryStart } from '../../upstream/src/vs/workbench/contrib/output/common/outputChannelModel.js';
 import { listGatewayDiagnosticLogs, watchGatewayDiagnosticLog, locateGatewayDiagnosticLog, queryGatewayDiagnosticLogs, readGatewayDiagnosticLogHistory, type GatewayLogTarget } from '../../../web/src/gatewayApi.js';
@@ -28,7 +28,7 @@ import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import type { GatewayDiagnosticLog } from '../../../web/src/types/backend.js';
 import type { GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogQueryScopeDTO, GatewayDiagnosticLogRangeDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import { managementGateway, managementWorkspace, selectManagementTarget, listManagementTargets, createManagementTargetLifecycle, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
+import { managementGateway, managementWorkspace, selectManagementTarget, createManagementTargetLifecycle, onDidChangePanelManagementTarget } from '../workspace/managementTarget.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { WorkspaceLogHistory, type LogReadDirection } from './workspaceLogHistory.js';
 
@@ -65,6 +65,7 @@ export function diagnosticLogSelection(text: string, start: number, end: number)
 
 /** 只消费原诊断能力；原生 OutputService 管理通道、模型和展示态。 */
 class WorkspaceOutput extends Disposable {
+  static readonly ID = 'boxteam.workspaceOutput';
   private readonly registry = Registry.as<IOutputChannelRegistry>(Extensions.OutputChannels);
   private readonly sources = new Map<string, LogSource>();
   private readonly statusAction = this._register(new MutableDisposable());
@@ -76,7 +77,7 @@ class WorkspaceOutput extends Disposable {
   private ready?: Promise<void>;
   private navigation?: { abort: AbortController; channelId?: string; target: GatewayLogTarget; opening: boolean };
   private loading?: Promise<void>;
-  private initialized = false;
+  private useInitialDiagnosticChannel = true;
   private readonly workspaceScopedContext: IContextKey<boolean>;
   private readonly earlierContext: IContextKey<boolean>;
   private readonly laterContext: IContextKey<boolean>;
@@ -101,6 +102,7 @@ class WorkspaceOutput extends Disposable {
     this._register({ dispose: onGatewayTokenInvalidated(0, () => this.clearScope()) });
     this._register(views.onDidChangeViewVisibility(event => { if (event.id === OUTPUT_VIEW_ID) this.updateScope(); }));
     this._register(output.onActiveOutputChannel(id => {
+      if (!id.startsWith('boxteam.log.')) this.useInitialDiagnosticChannel = false;
       if (this.navigation?.channelId && this.navigation.channelId !== id) this.navigation.abort.abort();
       if (this.observed?.id !== id) this.stopReading();
       if (!this.navigation) void this.readSelected();
@@ -111,7 +113,6 @@ class WorkspaceOutput extends Disposable {
       if (source) return this.openLog(source.target, true);
       this.updateScope(true);
     }));
-    this._register(CommandsRegistry.registerCommand('boxteam.output.openLog', (_accessor, request: GatewayLogTarget) => this.openLog(request)));
     for (const [direction, key, title, icon] of [
       ['before', 'boxteamOutputCanPageEarlier', 'bottom.gatewayLog.loadEarlier', 'chevron-up'],
       ['after', 'boxteamOutputCanPageLater', 'bottom.gatewayLog.loadLater', 'chevron-down'],
@@ -196,11 +197,14 @@ class WorkspaceOutput extends Disposable {
       if (this.navigation && !this.navigation.opening) this.navigation.abort.abort();
       this.showStatus(); return;
     }
-    if (snapshot.loading) return;
-    if (snapshot.error) { this.clearScope(); if (!this.navigation) this.notifications.error(snapshot.error); return; }
+    const openingLog = this.navigation?.target;
+    const gatewayLog = openingLog ? !openingLog.workspace_id
+      : this.sources.get(this.output.getActiveChannel()?.id ?? '')?.descriptor.source === 'gateway';
+    if (!snapshot.gatewayId || (snapshot.loading && !gatewayLog)) return;
+    if (snapshot.error && !gatewayLog) { this.clearScope(); if (!this.navigation) this.notifications.error(snapshot.error); return; }
     try {
       const target = managementGateway('panel');
-      const workspace = snapshot.workspaces.some(item => item.gateway_id === target.gateway_id)
+      const workspace = !snapshot.loading && !snapshot.error && snapshot.workspaces.some(item => item.gateway_id === target.gateway_id)
         ? managementWorkspace('panel', target) : undefined;
       const diagnosticTarget = { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id, workspace_id: workspace?.workspace_id };
       const key = JSON.stringify([snapshot.gatewayId, target.gateway_id, target.gateway_connection_id, workspace?.workspace_id]);
@@ -214,6 +218,7 @@ class WorkspaceOutput extends Disposable {
         // 显式打开自身会更改面板目标；原操作继续核验冻结的目标。
         this.navigation = undefined; this.clearScope(); this.navigation = navigation;
       } else { this.scope.abort.abort(); this.stopReading(false); }
+      const activeBeforeDiscovery = this.output.getActiveChannel()?.id;
       const scope = { key, abort: new AbortController() }; this.scope = scope;
       const register = async (log: GatewayDiagnosticLog, plugin = false, queryable = true) => {
         if (scope.abort.signal.aborted) return;
@@ -253,11 +258,14 @@ class WorkspaceOutput extends Disposable {
           if (!this.navigation.target.log_id && !this.navigation.target.location && selectedLog)
             await this.output.showChannel(this.idFor(target.gateway_id, selectedLog), true);
         } else {
-          if (initial && (!this.initialized || !previous || previous.startsWith('boxteam.log.'))
-            && this.output.getActiveChannel()?.id !== initial) await this.output.showChannel(initial, true);
+          // 日志发现期间显式选中的原生通道优先，例如 Git: 显示 Git 输出。
+          const active = this.output.getActiveChannel()?.id;
+          if (initial && active !== initial
+            && (!active || active === activeBeforeDiscovery && (this.useInitialDiagnosticChannel
+              || !previous || previous.startsWith('boxteam.log.')))) await this.output.showChannel(initial, true);
           else await this.readSelected();
         }
-        this.initialized = true;
+        this.useInitialDiagnosticChannel = false;
       });
       void this.loading.catch(error => {
         if (scope.abort.signal.aborted) return;
@@ -571,8 +579,9 @@ class WorkspaceOutput extends Disposable {
     }
   }
 
-  private async openLog(request: GatewayLogTarget, refresh = false): Promise<void> {
-    await workspaceContext.ensureReady();
+  async openLog(request: GatewayLogTarget, refresh = false): Promise<void> {
+    if (request.workspace_id) await workspaceContext.ensureReady();
+    else await workspaceContext.ensureGatewayReady();
     this.navigation?.abort.abort();
     const navigation = { abort: new AbortController(), channelId: undefined as string | undefined, target: { ...request }, opening: true }; this.navigation = navigation;
     const lifetime = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));
@@ -580,14 +589,15 @@ class WorkspaceOutput extends Disposable {
     const check = () => { lifetime.check(); navigation.abort.signal.throwIfAborted(); };
     try {
       check();
-      const targets = (await listManagementTargets(lifetime.signal)).filter(item => item.gateway_id === request.gateway_id
-        && (!request.gateway_connection_id || item.gateway_connection_id === request.gateway_connection_id));
-      check();
-      if (targets.length !== 1) throw new Error(t('gateway.connections.ownerUnavailable'));
-      const target = targets[0];
       if (request.location?.reference && (request.location.reference.gateway_id !== request.gateway_id
         || request.log_id && request.log_id !== request.location.reference.log_id)) throw new Error(t('plugins.logOwnerMismatch'));
-      selectManagementTarget('panel', target, request.workspace_id);
+      const { gateway_id, gateway_connection_id } = request;
+      const snapshot = workspaceContext.getSnapshot();
+      const isLocal = gateway_id === snapshot.gatewayId;
+      const connection = snapshot.workspaces.find(workspace => workspace.gateway_id === gateway_id)?.remote_gateways
+        .find(item => item.gateway_connection_id === gateway_connection_id);
+      selectManagementTarget('panel', { gateway_id, gateway_connection_id, connection_kind: isLocal ? 'local' : 'remote_gateway',
+        name: isLocal ? t('workbench.managementTarget.local') : connection?.name ?? gateway_id }, request.workspace_id);
       await this.views.openView(OUTPUT_VIEW_ID, true); check(); navigation.opening = false;
       this.updateScope();
       await this.loading; check();
@@ -704,4 +714,6 @@ class WorkspaceOutput extends Disposable {
     } finally { signal.removeEventListener('abort', cancel); token.dispose(); }
   }
 }
-registerWorkbenchContribution2('boxteam.workspaceOutput', WorkspaceOutput, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(WorkspaceOutput.ID, WorkspaceOutput, WorkbenchPhase.AfterRestored);
+CommandsRegistry.registerCommand('boxteam.output.openLog', (_accessor, request: GatewayLogTarget) =>
+  getWorkbenchContribution<WorkspaceOutput>(WorkspaceOutput.ID).openLog(request));

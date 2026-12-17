@@ -189,8 +189,6 @@ function projectConfirmedNode(node: SessionCatalogNode): CatalogProjectedNode {
     pending_state: null,
     pending_operation_id: null,
     client_ref: null,
-    settlement: null,
-    settlement_error: null,
   };
 }
 
@@ -202,6 +200,7 @@ export function useSessionResourceExplorer({
   searchQuery,
   currentSessionId,
   currentSessionWorkspaceId,
+  currentSessionConnectionId,
   workspaceNavigationSyncKey,
   catalogRefreshVersions,
   sessionCatalogOutboxRuntime,
@@ -214,6 +213,7 @@ export function useSessionResourceExplorer({
   searchQuery: string;
   currentSessionId: string;
   currentSessionWorkspaceId: string | null;
+  currentSessionConnectionId?: string;
   workspaceNavigationSyncKey: string;
   catalogRefreshVersions: ReadonlyMap<string, number>;
   sessionCatalogOutboxRuntime?: SessionCatalogOutboxRuntime | null;
@@ -311,16 +311,20 @@ export function useSessionResourceExplorer({
   }, [apiPort, workspaces, updateBranches]);
 
   const workspaceRequestTarget = useCallback(
-    (workspaceId: string) => requireGatewayWorkspaceRequestTarget(workspaces, workspaceId),
-    [workspaces],
+    (workspaceId: string) => {
+      const target = requireGatewayWorkspaceRequestTarget(workspaces, workspaceId);
+      return currentSessionConnectionId && workspaceId === currentSessionWorkspaceId
+        ? { ...target, gateway_connection_id: currentSessionConnectionId } : target;
+    },
+    [workspaces, currentSessionWorkspaceId, currentSessionConnectionId],
   );
 
-  const openCatalogOutbox = useCallback(async (workspaceId: string) => {
+  const openCatalogOutbox = useCallback(async (workspaceId: string, route?: GatewayWorkspaceRequestTarget) => {
     if (!sessionCatalogOutboxRuntime) {
       throw new Error(t('navigation.catalog.authNotReadyEdit'));
     }
     return await sessionCatalogOutboxRuntime.openWorkspace(
-      workspaceRequestTarget(workspaceId),
+      route ?? workspaceRequestTarget(workspaceId),
       );
   }, [sessionCatalogOutboxRuntime, workspaceRequestTarget]);
 
@@ -408,11 +412,11 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     parentNodeId?: string | null,
     append = false,
-    confirmedRead: { minimumCatalogRevision?: number; knownRevision?: string; signal?: AbortSignal; refreshRoot?: boolean } = {},
+    confirmedRead: { minimumCatalogRevision?: number; knownRevision?: string; signal?: AbortSignal; refreshRoot?: boolean; route?: GatewayWorkspaceRequestTarget } = {},
   ): Promise<SessionCatalogPage | undefined> => {
     confirmedRead.signal?.throwIfAborted();
     if (sessionCatalogOutboxRuntime) {
-      void openCatalogOutbox(workspaceId).catch((error: unknown) => {
+      void openCatalogOutbox(workspaceId, confirmedRead.route).catch((error: unknown) => {
         if (isErrorReported(error)) return;
         sessionCatalogOutboxRuntime.reportError(
           t('navigation.catalog.restoreOutboxFailed', workspaceId, errorMessage(error)),
@@ -425,8 +429,9 @@ export function useSessionResourceExplorer({
     if (parent?.createdBy) return undefined;
     parentNodeId = parent?.parentNodeId ?? parentNodeId;
     const key = branchKey(workspaceId, parentNodeId);
+    const target = confirmedRead.route ?? workspaceRequestTarget(workspaceId);
     const refreshRoot = confirmedRead.refreshRoot && parentNodeId == null;
-    const requestKey = `${key}:${append ? "append" : "replace"}`
+    const requestKey = `${key}:${target.gateway_connection_id ?? ""}:${append ? "append" : "replace"}`
       + `:confirmed:${confirmedRead.minimumCatalogRevision ?? 0}`
       + `:projection:${confirmedRead.knownRevision ?? ""}`
       + (refreshRoot ? ":refresh" : "");
@@ -469,12 +474,12 @@ export function useSessionResourceExplorer({
               confirmedRead.signal?.throwIfAborted();
               page = refreshRoot && cursor === null ? await refreshSessionCatalog(
                 apiPort,
-                workspaceRequestTarget(workspaceId),
+                target,
                 { signal: confirmedRead.signal, knownRevision: confirmedRead.knownRevision,
                   minimumCatalogRevision: Math.max(confirmedRead.minimumCatalogRevision ?? 0, branchesRef.current.get(key)?.catalog_revision ?? 0) },
               ) : await listSessionCatalogChildren(
                 apiPort,
-                workspaceRequestTarget(workspaceId),
+                target,
                 parentNodeId,
                 cursor,
                 { signal: confirmedRead.signal, knownRevision: confirmedRead.knownRevision,
@@ -532,10 +537,11 @@ export function useSessionResourceExplorer({
     workspaceId: string,
     pages: readonly SessionCatalogPage[],
     operationIds?: readonly string[],
+    route?: GatewayWorkspaceRequestTarget,
   ) => {
     if (!sessionCatalogOutboxRuntime
       || pages.length === 0 || operationIds?.length === 0) return;
-    const handle = await openCatalogOutbox(workspaceId);
+    const handle = await openCatalogOutbox(workspaceId, route);
     const operations = handle.driver.current().operations;
     const selectedIds = new Set(operationIds ?? operations.map(
       (operation) => operation.client_operation_id,
@@ -574,6 +580,7 @@ export function useSessionResourceExplorer({
       appendParentNodeId?: string | null;
       additionalParentNodeIds?: readonly (string | null)[];
       reuseConfirmedBranches?: boolean;
+      route?: GatewayWorkspaceRequestTarget;
     } = {},
   ) => {
     for (let attempt = 0; ; attempt += 1) {
@@ -655,7 +662,7 @@ export function useSessionResourceExplorer({
         if (errors.length === missingParents.length && !superseded && attempt < CATALOG_RETRY_LIMIT - 1) {
           let latest: SessionCatalogExport | undefined;
           try {
-            latest = await getSessionCatalogExport(apiPort, workspaceRequestTarget(workspaceId), {
+            latest = await getSessionCatalogExport(apiPort, confirmedRead.route ?? workspaceRequestTarget(workspaceId), {
               signal: confirmedRead.signal, minimumCatalogRevision: maximumRevision, knownRevision: confirmedRead.knownRevision,
               nodeIds: parentNodeIds.filter((nodeId): nodeId is string => nodeId !== null),
             });
@@ -716,7 +723,7 @@ export function useSessionResourceExplorer({
         }
         return next;
       });
-      await pruneOutboxAfterBranchRefresh(workspaceId, pages, operationIds);
+      await pruneOutboxAfterBranchRefresh(workspaceId, pages, operationIds, confirmedRead.route);
       return pages;
     }
   }, [apiPort, readCatalogBranch, pruneOutboxAfterBranchRefresh, updateBranches, workspaceRequestTarget]);
@@ -734,9 +741,10 @@ export function useSessionResourceExplorer({
       refreshRoot?: boolean;
       appendParentNodeId?: string | null;
       reuseConfirmedBranches?: boolean;
+      route?: GatewayWorkspaceRequestTarget;
     } = {},
   ) => {
-    const target = workspaceRequestTarget(workspaceId);
+    const target = options.route ?? workspaceRequestTarget(workspaceId);
     const lifetime = workspaceReadControllersRef.current.get(workspaceId);
     if (!lifetime || lifetime.signal.aborted) {
       throw new CatalogReadSupersededError(t('navigation.catalog.workspaceReadOwnerReleased', workspaceId));
@@ -816,7 +824,7 @@ export function useSessionResourceExplorer({
         if (parent.createdBy === null) parentNodeIds.add(parent.parentNodeId);
       }
     }
-    const refreshKey = `${workspaceId}\u0000${options.forceRoot ? "root" : ""}\u0000`
+    const refreshKey = `${workspaceId}\u0000${target.gateway_connection_id ?? ""}\u0000${options.forceRoot ? "root" : ""}\u0000`
       + [...operationIds].sort().join("\u0001")
       + `\u0000${options.minimumCatalogRevision ?? "current"}\u0000${options.refreshRoot ? "refresh" : ""}`
       + `\u0000${options.knownRevision ?? "current"}`
@@ -851,7 +859,7 @@ export function useSessionResourceExplorer({
         visibleParentIds = new Set(catalog.items.map((node) => node.node_id));
       }
       return await reconcileCatalogBranches(workspaceId, [...parentNodeIds], operationIds, {
-        ...options, signal, minimumCatalogRevision, knownRevision, visibleParentIds,
+        ...options, route: target, signal, minimumCatalogRevision, knownRevision, visibleParentIds,
       });
     })().catch((error: unknown) => {
       if (lifetime.signal.aborted) throw lifetime.signal.reason;
@@ -888,6 +896,7 @@ export function useSessionResourceExplorer({
     append = false,
     minimumCatalogRevision?: number,
     signal?: AbortSignal,
+    route?: GatewayWorkspaceRequestTarget,
   ): Promise<SessionCatalogPage | undefined> => {
     const outbox = readCatalogOutbox(workspaceId);
     const parent = outbox ? catalogOutboxParentCreation(outbox, parentNodeId ?? null) : null;
@@ -895,7 +904,7 @@ export function useSessionResourceExplorer({
     const resolvedParent = parent?.parentNodeId ?? parentNodeId ?? null;
     try {
       const pages = await refreshCatalogWorkspace(workspaceId, {
-        additionalParentNodeIds: [resolvedParent], reuseConfirmedBranches: true, minimumCatalogRevision, signal,
+        additionalParentNodeIds: [resolvedParent], reuseConfirmedBranches: true, minimumCatalogRevision, signal, route,
         ...(append ? { appendParentNodeId: resolvedParent } : {}),
       });
       return pages.find((page) => page.parent_node_id === resolvedParent);
@@ -915,7 +924,7 @@ export function useSessionResourceExplorer({
       throw new Error(t('navigation.catalog.snapshotBehind', catalog.catalog_revision, floor));
     }
     await refreshCatalogWorkspace(workspaceId, {
-      outbox, forceRoot: true,
+      outbox, forceRoot: true, route: workspaceTarget,
       minimumCatalogRevision: catalog.catalog_revision, signal,
       knownRevision: catalog.projection_revision ?? undefined,
     });
@@ -1010,10 +1019,12 @@ export function useSessionResourceExplorer({
     targetNodeId: string,
     minimumCatalogRevision = 0,
     signal?: AbortSignal,
+    route?: GatewayWorkspaceRequestTarget,
   ) => {
     const key = branchKey(workspaceId, parentNodeId);
+    const connection = (route ?? workspaceRequestTarget(workspaceId)).gateway_connection_id ?? "";
     const pendingRequest = [...branchInFlightRequestsRef.current.entries()]
-      .find(([requestKey]) => requestKey.startsWith(`${key}:`))?.[1];
+      .find(([requestKey]) => requestKey.startsWith(`${key}:${connection}:`))?.[1];
     if (pendingRequest) {
       await pendingRequest;
     }
@@ -1027,7 +1038,7 @@ export function useSessionResourceExplorer({
       // “已加载且没有 cursor”只代表某个时间点的完整第一页，不代表目标节点
       // 永远不存在。创建会话、目录移动等操作可能刚刚更新了权威索引，此时
       // 必须重新读取该分支，再决定目标确实不存在并报告错误。
-      refreshedPage = await loadBranch(workspaceId, parentNodeId, false, minimumCatalogRevision, signal);
+      refreshedPage = await loadBranch(workspaceId, parentNodeId, false, minimumCatalogRevision, signal, route);
       if (refreshedPage?.items.some((item) => item.node_id === targetNodeId)) {
         return;
       }
@@ -1045,7 +1056,7 @@ export function useSessionResourceExplorer({
       );
     }
     const visitedCursors = new Set<string>();
-    let page = effectiveLoaded ?? await loadBranch(workspaceId, parentNodeId, false, minimumCatalogRevision, signal);
+    let page = effectiveLoaded ?? await loadBranch(workspaceId, parentNodeId, false, minimumCatalogRevision, signal, route);
     while (page && !page.items.some((item) => item.node_id === targetNodeId)) {
       if (!page.cursor) {
         throw new Error(t('navigation.catalog.revealNodeMissingAtEnd', workspaceId, targetNodeId));
@@ -1054,9 +1065,9 @@ export function useSessionResourceExplorer({
         throw new Error(t('navigation.catalog.cursorCycle', workspaceId, page.cursor));
       }
       visitedCursors.add(page.cursor);
-      page = await loadBranch(workspaceId, parentNodeId, true, minimumCatalogRevision, signal);
+      page = await loadBranch(workspaceId, parentNodeId, true, minimumCatalogRevision, signal, route);
     }
-  }, [loadBranch]);
+  }, [loadBranch, workspaceRequestTarget]);
 
   const toggleExpanded = useCallback((
     id: string,
@@ -1101,6 +1112,7 @@ export function useSessionResourceExplorer({
     targetKind: "folder" | "session",
     minimumCatalogRevision?: number,
     signal?: AbortSignal,
+    route?: GatewayWorkspaceRequestTarget,
   ) => {
     const idsToExpand = new Set<string>([`workspace:${workspaceId}`]);
     const currentNavigation = navigationRef.current;
@@ -1117,7 +1129,7 @@ export function useSessionResourceExplorer({
     let parentNodeId: string | null = null;
     for (const [index, nodeId] of breadcrumbNodeIds.entries()) {
       signal?.throwIfAborted();
-      await loadBranchUntilNode(workspaceId, parentNodeId, nodeId, minimumCatalogRevision, signal);
+      await loadBranchUntilNode(workspaceId, parentNodeId, nodeId, minimumCatalogRevision, signal, route);
       const isTarget = index === breadcrumbNodeIds.length - 1;
       if (!isTarget || targetKind === "folder") {
         idsToExpand.add(`catalog:${workspaceId}:${nodeId}`);
@@ -1128,7 +1140,7 @@ export function useSessionResourceExplorer({
     if (targetKind === "folder" && breadcrumbNodeIds.length > 0) {
       await loadBranch(
         workspaceId,
-        breadcrumbNodeIds[breadcrumbNodeIds.length - 1], false, minimumCatalogRevision, signal,
+        breadcrumbNodeIds[breadcrumbNodeIds.length - 1], false, minimumCatalogRevision, signal, route,
       );
     }
   }, [loadBranch, loadBranchUntilNode]);
@@ -1348,11 +1360,9 @@ export function useSessionResourceExplorer({
       }
       if (terminalError || refreshError) {
         const status = committed
-          ? currentOperation.settlement === "repair_required"
-            ? t('navigation.catalog.deleteRepairStatus', refreshError ? t('navigation.catalog.alsoRefreshFailed') : "")
-            : refreshError
-              ? t('navigation.catalog.committedRefreshFailed')
-              : t('navigation.catalog.committedConfirmationFailed')
+          ? refreshError
+            ? t('navigation.catalog.committedRefreshFailed')
+            : t('navigation.catalog.committedConfirmationFailed')
           : refreshError
             ? t('navigation.catalog.unconfirmedRefreshFailed')
             : t('navigation.catalog.unconfirmed');
@@ -1596,7 +1606,7 @@ export function useSessionResourceExplorer({
       setRevealError(null);
       return;
     }
-    const revealKey = `${currentSessionWorkspaceId}:${currentSessionId}:${catalogViewVersion}`;
+    const revealKey = `${currentSessionWorkspaceId}:${currentSessionConnectionId ?? ""}:${currentSessionId}:${catalogViewVersion}`;
     if (currentSessionRevealKeyRef.current === revealKey) {
       return;
     }
@@ -1612,11 +1622,13 @@ export function useSessionResourceExplorer({
     currentSessionRevealKeyRef.current = revealKey;
     const requestId = currentSessionRevealRequestRef.current + 1;
     currentSessionRevealRequestRef.current = requestId;
+    const controller = new AbortController();
+    let completed = false;
     void getSessionCatalogBreadcrumb(
       apiPort,
       workspaceRequestTarget(currentSessionWorkspaceId),
       currentSessionId,
-      catalogReadVersionFor(currentSessionWorkspaceId),
+      { ...catalogReadVersionFor(currentSessionWorkspaceId), signal: controller.signal },
     )
       .then(async (breadcrumb) => {
         if (currentSessionRevealRequestRef.current !== requestId) {
@@ -1626,20 +1638,28 @@ export function useSessionResourceExplorer({
           currentSessionWorkspaceId,
           breadcrumb.items.map((item) => item.node_id),
           "session",
+          breadcrumb.catalog_revision,
+          controller.signal,
         );
       })
       .catch((error: unknown) => {
-        if (currentSessionRevealRequestRef.current === requestId) {
+        if (!controller.signal.aborted && currentSessionRevealRequestRef.current === requestId) {
           currentSessionRevealKeyRef.current = null;
           setRevealError(t('navigation.sessions.revealCurrentError', errorMessage(error)));
         }
-      });
+      })
+      .finally(() => { completed = true; });
+    return () => {
+      controller.abort();
+      if (!completed && currentSessionRevealRequestRef.current === requestId) currentSessionRevealKeyRef.current = null;
+    };
   }, [
     apiPort,
     catalogReadVersionFor,
     catalogViewVersion,
     currentSessionId,
     currentSessionWorkspaceId,
+    currentSessionConnectionId,
     navigation,
     revealSearchResult,
     workspaceRequestTarget,

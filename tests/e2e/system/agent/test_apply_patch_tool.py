@@ -24,6 +24,7 @@ def _file_uri(root: Path, name: str) -> str:
 class ApplyPatchRun:
     session_id: str
     tool_names: list[str | None]
+    file_paths: set[str]
 
 
 async def _run_model_apply_patch(
@@ -75,7 +76,12 @@ async def _run_model_apply_patch(
     assert "apply_patch" in tool_names, f"模型未调用 apply_patch，实际工具调用: {tool_names}"
     assert "write_file" not in tool_names
     assert "edit_file" not in tool_names
-    return ApplyPatchRun(session_id=session_id, tool_names=tool_names)
+    file_paths = {
+        edit["file_path"] for event in events
+        if event.get("type") == "tool_call_end"
+        for edit in get_trace_payload(event).get("file_edits", [])
+    }
+    return ApplyPatchRun(session_id=session_id, tool_names=tool_names, file_paths=file_paths)
 
 
 @pytest.mark.asyncio
@@ -103,16 +109,7 @@ async def test_model_uses_apply_patch_update_hunk(
     )
 
     assert target_file.read_text(encoding="utf-8") == "alpha\ngamma\ndelta\n"
-    changeset_response = await client.get(
-        f"/api/v1/sessions/{run.session_id}/changesets/all"
-    )
-    assert changeset_response.status_code == 200
-    changeset = changeset_response.json()["data"]
-    assert changeset["summary"]["files"] == 1
-    assert changeset["files"][0]["file_path"] == _file_uri(workspace_root, "apply_patch_model_target.txt")
-    assert changeset["files"][0]["tool_call_ids"]
-    assert "+gamma" in changeset["files"][0]["diff_text"]
-    assert "+delta" in changeset["files"][0]["diff_text"]
+    assert run.file_paths == {_file_uri(workspace_root, "apply_patch_model_target.txt")}
 
 
 @pytest.mark.asyncio
@@ -142,14 +139,7 @@ async def test_model_uses_one_apply_patch_for_add_and_delete(
     assert run.tool_names.count("apply_patch") == 1
     assert not deleted_file.exists()
     assert created_file.read_text(encoding="utf-8") == "created\nsecond"
-    changeset_response = await client.get(
-        f"/api/v1/sessions/{run.session_id}/changesets/all"
-    )
-    assert changeset_response.status_code == 200
-    paths = {
-        item["file_path"] for item in changeset_response.json()["data"]["files"]
-    }
-    assert paths == {_file_uri(workspace_root, "apply_patch_delete_me.txt"), _file_uri(workspace_root, "apply_patch_created.txt")}
+    assert run.file_paths == {_file_uri(workspace_root, "apply_patch_delete_me.txt"), _file_uri(workspace_root, "apply_patch_created.txt")}
 
 
 @pytest.mark.asyncio
@@ -194,11 +184,4 @@ class Second:
     assert 'return "changed"' in target_content
     assert target_content.index('return "same"') < target_content.index("class Second:")
     assert target_content.index('return "changed"') > target_content.index("class Second:")
-    changeset_response = await client.get(
-        f"/api/v1/sessions/{run.session_id}/changesets/all"
-    )
-    assert changeset_response.status_code == 200
-    paths = {
-        item["file_path"] for item in changeset_response.json()["data"]["files"]
-    }
-    assert paths == {_file_uri(workspace_root, "apply_patch_classes.py"), _file_uri(workspace_root, "apply_patch_renamed.py")}
+    assert run.file_paths == {_file_uri(workspace_root, "apply_patch_classes.py"), _file_uri(workspace_root, "apply_patch_renamed.py")}

@@ -13,6 +13,7 @@ import { IThemeService } from '../../upstream/src/vs/platform/theme/common/theme
 import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { IClipboardService } from '../../upstream/src/vs/platform/clipboard/common/clipboardService.js';
 import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/dialogs.js';
+import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import type { IProgressRunner } from '../../upstream/src/vs/platform/progress/common/progress.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { publishPanelToolbar, releasePanelToolbar } from '../panels/panelToolbar.js';
@@ -49,6 +50,7 @@ export class PortsView extends ViewPane implements GridDelegate {
     @IHoverService private readonly hover: IHoverService,
     @IClipboardService private readonly clipboard: IClipboardService,
     @IDialogService private readonly dialogs: IDialogService,
+    @ILayoutService private readonly workbenchLayout: ILayoutService,
   ) {
     super(options, keybindings, menus, configuration, contexts, views, instantiation, opener, themes, hover);
     this._register(this.model.onDidChange(() => this.update()));
@@ -119,7 +121,7 @@ export class PortsView extends ViewPane implements GridDelegate {
   private openEditor(id?: string): void {
     if (!this.editorMount || this.editorOpen || !this.model.hosts.length) return;
     if (id && (this.model.busy.has(id) || !this.model.item(id))) return;
-    this.editor ??= this._register(new ReactSurface(this.editorMount, [panelStyle, workspaceStyle, editorStyle]));
+    this.editor ??= this._register(new ReactSurface(this.editorMount, [panelStyle, workspaceStyle, editorStyle], undefined, this.workbenchLayout));
     this.editorOpen = true;
     this.editor.render(createElement(PortEditor, { model: this.model, id,
       initial: id ? this.model.values(id) : newDraft(),

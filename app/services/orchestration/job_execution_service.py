@@ -8,31 +8,14 @@ from boxteam_plugin_sdk.request_context import (
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.abstractions.job_step_executor import JobStepExecutor
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.execution_pause import bind_execution_pause
-from app.core.failures import execution_failure_message, report_failure
 from app.core.job_event_bus import EventType
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.common import JobStatus
 from app.services.business.job.lifecycle import transition_job_status
-from app.services.business.message_service import MessageService
-from app.services.orchestration.session_title_service import SessionTitleService
-
-
-def session_title_message(
-    message: str,
-    message_metadata: dict[str, object],
-) -> str | None:
-    """选择可用于会话标题的用户可见文本。"""
-    if message_metadata.get("internal") is not True:
-        return message
-    if message_metadata.get("goal_continuation") is not True:
-        return None
-    objective = message_metadata.get("goal_objective")
-    return (
-        objective.strip()
-        if isinstance(objective, str) and objective.strip()
-        else None
-    )
 
 
 class JobExecutionService:
@@ -40,14 +23,10 @@ class JobExecutionService:
         self,
         *,
         agent_execution_service: JobStepExecutor,
-        message_service: MessageService,
         job_event_bus: JobEventBusProtocol,
-        session_title_service: SessionTitleService,
     ) -> None:
         self._agent_execution_service = agent_execution_service
-        self._message_service = message_service
         self._bus = job_event_bus
-        self._session_title_service = session_title_service
 
     async def run(self, job: JobRuntimeStateProtocol) -> str:
         transition_job_status(job, JobStatus.running)
@@ -62,25 +41,6 @@ class JobExecutionService:
 
         with bind_execution_pause(job.execution_pause):
             try:
-                try:
-                    title_message = session_title_message(job.message, job.message_metadata)
-                    if title_message is not None:
-                        await self._session_title_service.maybe_auto_title_before_first_message(
-                            session_id=job.session_id,
-                            job_id=job.job_id,
-                            user_message=title_message,
-                        )
-                except Exception as error:  # noqa: BLE001 - 标题诊断失败不取代原执行。
-                    failure_message = report_failure(error, detail=execution_failure_message(error))
-                    await self._bus.publish(
-                        job_id=job.job_id,
-                        event_type=EventType.ERROR,
-                        payload={
-                            "error": f"会话自动命名失败: {failure_message}",
-                            "phase": "session_auto_title",
-                        },
-                        agent_id="session_title_service",
-                    )
                 result = await self._agent_execution_service.run_step(
                     job.session_id,
                     job.message,

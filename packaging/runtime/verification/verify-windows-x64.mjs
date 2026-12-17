@@ -13,11 +13,13 @@ import { once } from "node:events";
 import crossSpawn from "cross-spawn";
 import { extractZipArchive } from "../../archives/zip.mjs";
 
+import { generationLocation } from "../../../packages/launcher/src/configuration/component-installation.mjs";
 import { BOXTEAM_VERSION } from "../versions.mjs";
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
 import { verifyBrowserResource } from "./browser-product.mjs";
 import { verifyDebugProduct } from "./debug-product.mjs";
 import { verifyFileTransferProduct } from "./file-transfer-product.mjs";
+import { verifyInstalledProcessRuntime } from "./process-runtime.mjs";
 
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
@@ -25,7 +27,6 @@ const projectRoot = path.resolve(
 const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
 const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const tarballRoot = path.join(outputRoot, "tarballs");
-const releaseAssetRoot = path.join(outputRoot, "release-assets");
 const verificationRoot = path.join(outputRoot, "verification");
 const installRoot = path.join(verificationRoot, "installed");
 const relocatedRoot = path.join(verificationRoot, "relocated");
@@ -62,18 +63,6 @@ function requiredTarball(prefix) {
     .map((name) => path.join(tarballRoot, name));
   if (result.length !== 1) {
     throw new Error(`期望一个 ${prefix} tarball，实际: ${result.join(", ")}`);
-  }
-  return result[0];
-}
-
-function requiredReleaseAsset(prefix) {
-  const result = readdirSync(releaseAssetRoot)
-    .filter((name) => name.startsWith(prefix) && name.endsWith(".tgz"))
-    .map((name) => path.join(releaseAssetRoot, name));
-  if (result.length !== 1) {
-    throw new Error(
-      `期望一个 ${prefix} release asset，实际: ${result.join(", ")}`,
-    );
   }
   return result[0];
 }
@@ -312,9 +301,7 @@ async function main() {
   const runtimeTarball = requiredTarball(
     `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`,
   );
-  const releaseAssetPath = requiredReleaseAsset(
-    `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`,
-  );
+  const build = JSON.parse(readFileSync(path.join(outputRoot, "build-result.json"), "utf8"));
   const standaloneArchivePath = requiredStandaloneArchive();
 
   rmSync(verificationRoot, { recursive: true, force: true });
@@ -328,16 +315,11 @@ async function main() {
       "--no-fund",
       "--prefix",
       installRoot,
-      "--dangerously-allow-all-scripts",
+      "--ignore-scripts",
       mainTarball,
       runtimeTarball,
+      ...build.npm_components.map(component => path.join(tarballRoot, component.filename)),
     ],
-    {
-      env: {
-        ...process.env,
-        BOXTEAM_RUNTIME_ASSET_PATH: releaseAssetPath,
-      },
-    },
   );
   renameSync(installRoot, relocatedRoot);
 
@@ -351,7 +333,11 @@ async function main() {
   if (!existsSync(launcherEntry)) {
     throw new Error(`relocation 后缺少 Launcher: ${launcherEntry}`);
   }
-  const nodeExecutable = path.join(relocatedRoot, "node_modules", "@boxteam", "runtime-windows-x64", "node/node.exe");
+  const descriptor = JSON.parse(readFileSync(path.join(relocatedRoot, "node_modules",
+    "@boxteam", "runtime-windows-x64", "component-release.json"), "utf8"));
+  const installedRuntimeRoot = generationLocation(boxteamHome, descriptor);
+  // npm 入口由执行安装的 Node 运行；服务资源使用目标签名代。
+  const nodeExecutable = run("node", ["-p", "process.execPath"], { capture: true });
   const environment = {
     ...process.env,
     BOXTEAM_HOME: boxteamHome,
@@ -364,7 +350,7 @@ async function main() {
     capture: true,
   });
   const doctorPayload = JSON.parse(doctor);
-  if (doctorPayload.distribution !== "npm") {
+  if (doctorPayload.npm?.selected !== BOXTEAM_VERSION || doctorPayload.npm.prepared !== null) {
     throw new Error(`doctor 未使用 npm runtime: ${doctor}`);
   }
 
@@ -382,8 +368,7 @@ async function main() {
     });
   }
   await verifyInstalledProduct(child, () => launcherOutput, {
-    pluginArchive: path.join(relocatedRoot,
-      "node_modules/@boxteam/runtime-windows-x64/application/resources/plugins/developer-tools.zip"),
+    pluginArchive: path.join(installedRuntimeRoot, "application/resources/plugins/developer-tools.zip"),
     nodeExecutable,
     launcherEntry,
     cwd: relocatedRoot,
@@ -403,24 +388,8 @@ async function main() {
       throw new Error(`首次启动未生成配置资源: ${configPath}`);
     }
   }
-  const manifest = JSON.parse(
-    readFileSync(
-      path.join(
-        relocatedRoot,
-        "node_modules",
-        "@boxteam",
-        "runtime-windows-x64",
-        "runtime-manifest.json",
-      ),
-      "utf8",
-    ),
-  );
-  const installedRuntimeRoot = path.join(
-    relocatedRoot,
-    "node_modules",
-    "@boxteam",
-    "runtime-windows-x64",
-  );
+  const manifestPath = path.join(installedRuntimeRoot, "runtime-manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   for (const resource of [
     manifest.python_executable,
     ...Object.values(manifest.config_resources),
@@ -435,6 +404,7 @@ async function main() {
       `安装包缺少共享 Skill 资源: ${manifest.skill_resources}`,
     );
   }
+  verifyInstalledProcessRuntime(manifestPath, environment);
   process.stdout.write(`Windows relocation 验证通过: ${relocatedRoot}\n`);
 
   mkdirSync(standaloneExtractRoot, { recursive: true });
@@ -475,6 +445,7 @@ async function main() {
     // 清空 PATH，证明便携版使用自己携带的 Node、Python 和 Chromium。
     PATH: emptyPath,
   };
+  verifyInstalledProcessRuntime(path.join(standalonePackageRoot, "runtime/runtime-manifest.json"), standaloneEnvironment);
   const standaloneDoctor = run(
     standaloneDoctorLauncher,
     ["--json"],

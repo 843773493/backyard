@@ -76,6 +76,9 @@ from app.services.infrastructure.config_service.config_source_edit import (
 from app.services.infrastructure.config_service.config_source_layers import (
     ConfigSourceLayersMixin,
 )
+from app.services.infrastructure.config_service.config_workspace_plugins import (
+    ConfigWorkspacePluginsMixin,
+)
 from app.services.infrastructure.events.event_channel_service import EventChannelService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.installer import resolve_config_resource_source
@@ -87,6 +90,7 @@ class ConfigService(ConfigSourceLayersMixin,
     ConfigSnapshotMixin,
     ConfigRuntimeAccessorsMixin,
     ConfigReloadMixin,
+    ConfigWorkspacePluginsMixin,
     ConfigPublicMixin,
     ConfigAgentsMixin,
     ConfigAgentToolsMixin,

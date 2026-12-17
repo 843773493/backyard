@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime
@@ -16,6 +16,7 @@ from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.core.resource_uri import parse_message_attachment_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
+from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.enums import SemanticKind, TurnScope
 from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
@@ -30,6 +31,7 @@ from app.domain.itemized.execution_queue import (
     ComposerPendingRecord,
     ComposerQueueInput,
     ComposerQueueReceipt,
+    DispatchPrerequisite,
     ExecutionCompletionPage,
     ExecutionQueueDispatch,
     ExecutionQueueInput,
@@ -37,6 +39,7 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
     InterruptDependency,
+    QueueWithdrawalOutcome,
     TurnExecutionState,
 )
 from app.domain.itemized.execution_steering import (
@@ -52,21 +55,32 @@ from app.domain.itemized.mutation_intents import (
 from app.domain.itemized.records import (
     CanonicalItemRecord,
     InternalDisplayProvenance,
+    RuntimeNoticePayload,
     task_input_notice,
 )
 from app.domain.itemized.runtime import ModelCallRecord
 from app.domain.itemized.runtime_wakeup import (
+    RuntimeDeliveryDetail,
     RuntimeExecutionProgress,
     RuntimeExecutionWakeup,
     RuntimeInputConsumption,
+    runtime_source_operation_digest,
 )
+from app.domain.model_plan import ExecutionModelPlanBinding
 from app.prompting import internal_message_factory
 from app.prompting.validation import validate_internal_message
+from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
+    message_annotations,
+)
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
+    runtime_notice_payload,
 )
 from app.services.infrastructure.rollout_context.checkpoint.mutation.saver_mutation_intents import (
     source_lifecycle_item,
+)
+from app.services.infrastructure.rollout_context.checkpoint.owner.context_replay import (
+    TurnReplacement,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     ContextSourceDescriptor,
@@ -92,13 +106,46 @@ if TYPE_CHECKING:
 
 
 class RuntimeExecutionOwnerMixin:
+    def bind_background_result_guard(
+        self, guard: Callable[[str, str, str, str, str], bool],
+    ) -> None:
+        self._storage.executions.background_result_guard = guard
+
+    def enqueue_background_result(
+        self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
+        message: PreparedInternalMessage, submission_hash: str, source_id: str, batch: str,
+        source_execution_id: str | None, agent_id: str, model_plan_id: str,
+        gateway_id: str | None, request_id: str | None,
+        required_catalog_member: tuple[str, str] | None = None,
+        required_source_revision: tuple[str, str, int] | None = None,
+    ) -> ComposerQueueReceipt:
+        created_at = utc_now_text()
+        notice = runtime_notice_payload(message.content, message.metadata)
+        body = message.content if notice is None else notice.to_dict()
+        return self._storage.executions.enqueue_composer_input(
+            session_id, thread_id, operation_id=operation_id, message_id=message_id,
+            submission_hash=submission_hash, delivery="after_execution", result_batch=batch,
+            result_boundary_execution_id=source_execution_id,
+            frozen=ComposerQueueInput(
+                agent_id, model_plan_id, gateway_id, request_id, created_at,
+                payload={"trigger": "follow_up", "source_id": source_id, "input": body},
+                payload_kind="structured_content", extensions=message_annotations(message.metadata),
+                required_catalog_member=required_catalog_member,
+                required_source_revision=required_source_revision,
+            ),
+        )
+
     def enqueue_composer_input(
         self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
         submission_hash: str, delivery: ComposerDelivery, frozen: ComposerQueueInput,
+        replacement: TurnReplacement | None = None,
     ) -> ComposerQueueReceipt:
         return self._storage.executions.enqueue_composer_input(
             session_id, thread_id, operation_id=operation_id, message_id=message_id,
             submission_hash=submission_hash, delivery=delivery, frozen=frozen,
+            rewind=None if replacement is None else lambda connection: self.write_turn_replacement(
+                MutationIntentOwner(session_id, thread_id), replacement, connection,
+            ),
         )
 
     def composer_queue_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ComposerQueueReceipt | None:
@@ -114,8 +161,10 @@ class RuntimeExecutionOwnerMixin:
             session_id, thread_id, message_id=message_id, delivery=delivery, expected_revision=expected_revision,
         )
 
-    def withdraw_composer_input(self, session_id: str, thread_id: str, *, message_id: str) -> bool:
-        return self._storage.executions.withdraw_composer_input(session_id, thread_id, message_id=message_id)
+    def withdraw_composer_inputs(
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...],
+    ) -> dict[str, QueueWithdrawalOutcome]:
+        return self._storage.executions.withdraw_composer_inputs(session_id, thread_id, message_ids)
 
     def claim_composer_root(
         self, session_id: str, thread_id: str, *, operation_id: str, claim_owner: str, completed_execution_id: str | None,
@@ -145,18 +194,18 @@ class RuntimeExecutionOwnerMixin:
                                operation_id: str, message_id: str, submission_hash: str,
                                payload: object, payload_kind: str,
                                extensions: Mapping[str, object] | None = None,
-                               source_execution_id: str | None = None, source_kind: str | None = None) -> ExecutionSteerReceipt:
+                               source_invocation_id: str | None = None, source_kind: str | None = None) -> ExecutionSteerReceipt:
         return self._storage.executions.accept_execution_steer(
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
             message_id=message_id, submission_hash=submission_hash, payload=payload,
-            payload_kind=payload_kind, extensions=extensions, source_execution_id=source_execution_id, source_kind=source_kind,
+            payload_kind=payload_kind, extensions=extensions, source_invocation_id=source_invocation_id, source_kind=source_kind,
         )
 
     def withdraw_execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> bool:
         return self._storage.executions.withdraw_execution_steer(session_id, thread_id, operation_id)
 
-    def execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionSteerReceipt | None:
-        return self._storage.executions.execution_steer(session_id, thread_id, operation_id)
+    def get_execution_steer_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionSteerReceipt | None:
+        return self._storage.executions.get_execution_steer_receipt(session_id, thread_id, operation_id)
 
     def pending_execution_steers(self, session_id: str, thread_id: str,
                                  execution_id: str) -> tuple[ExecutionSteerReceipt, ...]:
@@ -181,6 +230,52 @@ class RuntimeExecutionOwnerMixin:
             session_id, thread_id, item_id=item_id, source_id=source_id, source_revision=source_revision,
             model_call_id=model_call_id,
         )
+
+    def runtime_delivery_detail(
+        self, session_id: str, thread_id: str, *, operation_id: str, source_id: str,
+        item_id: str | None, source_revision: str | None, state_context: bool,
+        execution_id: str | None, job_id: str | None,
+    ) -> RuntimeDeliveryDetail:
+        """读取原发布及原执行。状态采用证据可以来自另一个执行。"""
+        digest = runtime_source_operation_digest(session_id, thread_id, operation_id)
+        expected_item = f"item-rstate_{digest}" if state_context else f"item-rmsg_{digest}"
+        if item_id != expected_item or (execution_id is None) != (job_id is None):
+            raise RuntimeError("任务投递回执与冻结输入身份不一致")
+        storage = self._storage.storage
+        with storage.open_read_snapshot(session_id, thread_id) as snapshot:
+            item = storage._read_canonical_item_from_catalog(
+                snapshot.connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=item_id,
+            )
+            if state_context or execution_id is None:
+                if (item.semantic_kind != SemanticKind.RUNTIME_NOTICE or item.turn_scope != TurnScope.AMBIENT
+                        or item.producer_ref["producer_kind"] != "runtime" or item.producer_ref["producer_id"] != source_id
+                        or item.source_manifest is None or item.source_manifest.source_revision != source_revision):
+                    raise RuntimeError("任务投递来源或版本与原发布不一致")
+                payload = item.payload
+            else:
+                if (item.semantic_kind != SemanticKind.TASK_INPUT or not isinstance(item.payload, Mapping)
+                        or item.payload["trigger"] != "persistent_task" or item.payload["source_id"] != source_id):
+                    raise RuntimeError("任务投递来源与原执行输入不一致")
+                payload = task_input_notice(item.payload)
+
+            outcome = None
+            if execution_id is not None:
+                wakeup = self._storage.executions.runtime_wakeup_for_admission(
+                    session_id, thread_id, f"radm_{digest}", snapshot=snapshot,
+                )
+                if wakeup is None or (
+                    wakeup.execution_id, wakeup.job_id, wakeup.source_id, wakeup.source_item_id
+                ) != (execution_id, job_id, source_id, f"item-rmsg_{digest}"):
+                    raise RuntimeError("任务绑定执行与原投递准入不一致")
+                outcome = self._storage.executions.runtime_execution_outcome(
+                    session_id, thread_id, execution_id, snapshot=snapshot,
+                )
+            consumption = self._storage.assemblies.runtime_input_consumption(
+                session_id, thread_id, item_id=item_id, source_id=source_id,
+                source_revision=source_revision if state_context else None, snapshot=snapshot,
+            )
+        content = payload if isinstance(payload, str) else RuntimeNoticePayload.from_dict(payload).prompt
+        return RuntimeDeliveryDetail(content, consumption, outcome)
 
     def accepted_user_input(self, session_id: str, *, thread_id: str, job_id: str) -> CanonicalItemRecord:
         _admission, item = self._storage.executions.accepted_user_input(session_id, thread_id=thread_id, job_id=job_id)
@@ -207,11 +302,11 @@ class RuntimeExecutionOwnerMixin:
     def execution_queue_before_dispatch(self, record: ExecutionQueueRecord) -> bool:
         return self._storage.executions.execution_queue_before_dispatch(record)
 
-    def turn_initial_queue_input(self, session_id: str, thread_id: str, turn_id: str) -> ExecutionQueueInput:
-        return self._storage.executions.turn_initial_queue_input(session_id, thread_id, turn_id)
+    def execution_queue_input(self, session_id: str, thread_id: str, execution_id: str) -> ExecutionQueueInput:
+        return self._storage.executions.execution_queue_input(session_id, thread_id, execution_id)
 
-    def execution_queue_owners(self, *, session_id: str | None) -> tuple[MutationIntentOwner, ...]:
-        return self._storage.checkpoints.list_checkpoint_owners(session_id=session_id)
+    def execution_queue_scope(self, session_id: str) -> tuple[int, tuple[MutationIntentOwner, ...]]:
+        return self._storage.checkpoints.session_thread_scope(session_id)
 
     def execution_queue_snapshot(
         self, session_id: str, thread_id: str, *, validate_inputs: bool = False, include_composer_payloads: bool = False,
@@ -237,11 +332,11 @@ class RuntimeExecutionOwnerMixin:
     ) -> ExecutionQueueRecord:
         return self._storage.executions.execution_queue_record(session_id, thread_id, job_id, snapshot=snapshot)
 
-    def execution_model_plan(
+    def execution_model_plan_binding(
         self, admission: ExecutionAdmission, *, checkpoint_ns: str = "",
-        binding: Mapping[str, object] | None = None,
-    ) -> dict[str, object] | None:
-        return self._storage.executions.execution_model_plan(admission, checkpoint_ns=checkpoint_ns, binding=binding)
+        binding: ExecutionModelPlanBinding | None = None,
+    ) -> ExecutionModelPlanBinding | None:
+        return self._storage.executions.execution_model_plan_binding(admission, checkpoint_ns=checkpoint_ns, binding=binding)
 
     def claim_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
                               claim_owner: str, previous_generation: int, completed_execution_id: str | None = None) -> ExecutionQueueRecord:
@@ -254,8 +349,8 @@ class RuntimeExecutionOwnerMixin:
         return self._storage.executions.reorder_execution_queue(session_id, thread_id, message_ids=message_ids, expected_revision=expected_revision)
 
     def start_execution_queue(self, session_id: str, thread_id: str, *, job_id: str,
-                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> None:
-        self._storage.executions.start_execution_queue(
+                              claim_owner: str, claim_generation: int, completed_execution_id: str | None = None) -> tuple[str, int, str] | None:
+        return self._storage.executions.start_execution_queue(
             session_id, thread_id, job_id=job_id, claim_owner=claim_owner,
             claim_generation=claim_generation,
             completed_execution_id=completed_execution_id,
@@ -533,6 +628,7 @@ class RuntimeExecutionOwnerMixin:
         background: bool = False,
         task_trigger: TaskTrigger,
         interrupt_dependency: InterruptDependency | None = None,
+        dispatch_prerequisite: DispatchPrerequisite | None = None,
     ) -> RuntimeExecutionWakeup:
         if wakeup.execution_id != intent.execution_id:
             raise ValueError("runtime wakeup 与原执行身份不一致")
@@ -545,6 +641,7 @@ class RuntimeExecutionOwnerMixin:
             queue_dispatch_policy=wakeup.queue_dispatch_policy, gateway_id=wakeup.gateway_id,
             request_id=wakeup.request_id, created_at=wakeup.message_created_at,
             background=background, interrupt_dependency=interrupt_dependency,
+            dispatch_prerequisite=dispatch_prerequisite,
         )
         state = None if state_message is None else runtime_context_decision(
             wakeup.session_id, wakeup.thread_id, state_message, source_id=wakeup.source_id,
@@ -713,6 +810,9 @@ class RuntimeExecutionOwnerMixin:
 
     def claim_runtime_wakeup(self, wakeup: RuntimeExecutionWakeup) -> int:
         return self._storage.executions.claim_runtime_wakeup(wakeup)
+
+    def runtime_wakeup_dispatch_settled(self, wakeup: RuntimeExecutionWakeup) -> bool:
+        return self._storage.executions.runtime_wakeup_dispatch_settled(wakeup)
 
     def finish_runtime_wakeup(
         self, wakeup: RuntimeExecutionWakeup, *, dispatch_generation: int,

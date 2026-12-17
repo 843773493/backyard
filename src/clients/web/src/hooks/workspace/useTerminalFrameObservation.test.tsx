@@ -21,7 +21,7 @@ test("宿主仅接收所属 iframe 的订阅，按资源和页面代际转发，
   Object.defineProperty(globalThis, "window", { configurable: true, value: host });
   const postMessage = mock(() => {});
   const child = { postMessage } as unknown as Window;
-  const frame = { current: { contentWindow: child } as HTMLIFrameElement };
+  const frame = { current: { contentWindow: child, ownerDocument: { defaultView: host, baseURI: host.location.origin } } as unknown as HTMLIFrameElement };
   const observations: Array<{ changed: (ids: string[] | null) => void; signal: AbortSignal }> = [];
   const observe = spyOn(api, "observeWorkspaceResources").mockImplementation((_port, _scope, changed, signal) => {
     observations.push({ changed, signal });

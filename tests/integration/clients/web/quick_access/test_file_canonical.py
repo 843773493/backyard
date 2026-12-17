@@ -7,10 +7,10 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -37,9 +37,8 @@ async def test_file_identity_and_dirty_backup_recovery_through_real_gateway(
         workspace_root=workspaces[0], default_backend_url=None, port=search_gateway_port,
         boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(file_search_web_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     # Playwright 使用 Node 执行，正式构建仍由 Bun 执行。
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
                "node", "tests/integration/clients/web/quick_access/file_canonical.mjs"]
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     browser_environment = {"PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium} if chromium else {}

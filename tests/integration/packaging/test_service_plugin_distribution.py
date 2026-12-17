@@ -263,10 +263,10 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         assert bind([]) == {}
         uninstall("distribution.probe", "2.0.0")
 
-        # 正式自带包真正加载 node-pty 原生模块并创建 PTY，而不止探针 ready。
+        # 正式自带包通过随产品发行的原生监督器创建 PTY，而不止探针 ready。
         session = exchange("POST", "/api/v1/sessions", {"title": "源码外发行 PTY"}).raise_for_status().json()["data"]
         resource = exchange("POST", "/api/v1/resources/terminals", {"session_id": session["session_id"],
-            "thread_id": session["thread_id"], "retention_scope": "workspace", "title": "发行 node-pty",
+            "thread_id": session["thread_id"], "retention_scope": "workspace", "title": "发行 PTY",
             "cwd_relative": ".", "cols": 100, "rows": 30}).raise_for_status().json()["data"]
         grant = exchange("POST", f"/api/v1/resources/{resource['resource_id']}/transport-grant",
             {"expected_revision": resource["owner_revision"]}).raise_for_status().json()["data"]
@@ -301,10 +301,8 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             debug_plugin = states(workspace=True).get("debugging")
         assert debug_plugin is not None
         owner = {"session_id": session["session_id"], "thread_id": session["thread_id"]}
-        configured = exchange("POST", "/api/v1/debug/node/configurations", {**owner,
-            "name": "源码外发行 Debug", "script_path": "distribution-debug.mjs", "working_directory": ".",
-            "breakpoints": [{"path": "distribution-debug.mjs", "line": 2}]}).raise_for_status().json()["data"]
-        start = {**owner, "path": "distribution-debug.mjs", "configuration_id": configured["active_configuration_id"]}
+        start = {**owner, "path": "distribution-debug.mjs", "working_directory": ".",
+            "breakpoints": [{"path": "distribution-debug.mjs", "line": 2}]}
         run = exchange("POST", "/api/v1/debug/node/start", start).raise_for_status().json()["data"]
         assert run["status"] == "paused" and run["call_stack"][0]["line"] == 2, run
         assert run["debugger_binding"]["instance_id"] == debug_plugin["instance"]["instance_id"]

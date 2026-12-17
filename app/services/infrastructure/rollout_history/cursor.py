@@ -18,7 +18,7 @@ from app.services.infrastructure.rollout_history.errors import (
     InvalidTurnCursorError,
     StaleTurnCursorError,
 )
-from app.services.infrastructure.rollout_history.snapshot import IndexedHistory
+from app.services.infrastructure.rollout_history.snapshot import HistoryReadView
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +207,7 @@ class HistoryCursorMixin:
     def _indexed_before_cursor(
         self,
         session_id: str,
-        indexed: IndexedHistory,
+        indexed: HistoryReadView,
         *,
         binding: HistoryCursorBinding,
         stage: int,
@@ -220,8 +220,8 @@ class HistoryCursorMixin:
             return None
         return self._encode_cursor(
             session_id=session_id,
-            thread_id=indexed.snapshot.thread_id,
-            checkpoint_ns=indexed.snapshot.checkpoint_ns,
+            thread_id=indexed.thread_id,
+            checkpoint_ns=indexed.checkpoint_ns,
             rollout_id=indexed.rollout_id,
             projection_epoch=indexed.projection_epoch,
             view_id=indexed.view_id,
@@ -244,7 +244,7 @@ class HistoryCursorMixin:
     def _indexed_after_cursor(
         self,
         session_id: str,
-        indexed: IndexedHistory,
+        indexed: HistoryReadView,
         *,
         binding: HistoryCursorBinding,
         stage: int,
@@ -257,8 +257,8 @@ class HistoryCursorMixin:
             return None
         return self._encode_cursor(
             session_id=session_id,
-            thread_id=indexed.snapshot.thread_id,
-            checkpoint_ns=indexed.snapshot.checkpoint_ns,
+            thread_id=indexed.thread_id,
+            checkpoint_ns=indexed.checkpoint_ns,
             rollout_id=indexed.rollout_id,
             projection_epoch=indexed.projection_epoch,
             view_id=indexed.view_id,

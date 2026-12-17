@@ -22,7 +22,7 @@ test("停止跟踪命令消费输入并转交原始参数，不进入模型发�
       input, currentSession: null, compactLoading: false,
       getLatestAssistantContent: () => null,
       setInput: (value) => { input = typeof value === "function" ? value(input) : value; },
-      clearAttachments: () => undefined, setAttachmentError: () => undefined,
+      clearAttachments: () => undefined, setComposerError: () => undefined,
       setComposerNotice: () => undefined, setAgentMenuOpen: () => undefined,
       setViewMenuOpen: () => undefined, setStatus: () => undefined,
       createSession: async () => { throw new Error("不应创建会话"); },
@@ -102,7 +102,7 @@ describe("Composer /new 命令", () => {
         getLatestAssistantContent: () => null,
         setInput: () => undefined,
         clearAttachments: () => undefined,
-        setAttachmentError: () => undefined,
+        setComposerError: () => undefined,
         setComposerNotice: () => undefined,
         setAgentMenuOpen: () => undefined,
         setViewMenuOpen: () => undefined,
@@ -142,7 +142,7 @@ describe("Composer /new 命令", () => {
     let runSlashCommand:
       | ((command: SlashCommandOption, args?: string) => void)
       | undefined;
-    let attachmentError = "";
+    let composerError = "";
 
     function Harness() {
       ({ runSlashCommand } = useComposerSlashCommands({
@@ -152,11 +152,7 @@ describe("Composer /new 命令", () => {
         getLatestAssistantContent: () => null,
         setInput: () => undefined,
         clearAttachments: () => undefined,
-        setAttachmentError: (update) => {
-          attachmentError = typeof update === "function"
-            ? update(attachmentError)
-            : update;
-        },
+        setComposerError: message => { composerError = message; },
         setComposerNotice: () => undefined,
         setAgentMenuOpen: () => undefined,
         setViewMenuOpen: () => undefined,
@@ -193,8 +189,8 @@ describe("Composer /new 命令", () => {
       await Promise.resolve();
     });
 
-    expect(attachmentError).toContain("创建会话失败");
-    expect(attachmentError).toContain("请求失败 500 : 工作区不可用");
+    expect(composerError).toContain("创建会话失败");
+    expect(composerError).toContain("请求失败 500 : 工作区不可用");
     renderer?.unmount();
   });
 });
@@ -239,7 +235,7 @@ describe("Composer /compact 命令", () => {
         getLatestAssistantContent: () => null,
         setInput: () => undefined,
         clearAttachments: () => undefined,
-        setAttachmentError: () => undefined,
+        setComposerError: () => undefined,
         setComposerNotice: (message) => { notice = message; },
         setAgentMenuOpen: () => undefined,
         setViewMenuOpen: () => undefined,
@@ -297,7 +293,7 @@ describe("Composer /copy 命令的剪贴板唯一实现", () => {
         getLatestAssistantContent: () => "最近一条助手回复",
         setInput: () => undefined,
         clearAttachments: () => undefined,
-        setAttachmentError: () => undefined,
+        setComposerError: () => undefined,
         setComposerNotice: (message) => { notice = message; },
         setAgentMenuOpen: () => undefined,
         setViewMenuOpen: () => undefined,

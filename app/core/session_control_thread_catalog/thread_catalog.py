@@ -44,6 +44,7 @@ from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
 )
 from app.core.sqlite_state import load_sql
+from app.domain.reasoning_effort import REASONING_EFFORTS
 
 __all__ = [
     "FENCE_ROW_ID",
@@ -150,6 +151,9 @@ class ChildThreadRow:
 
     thread_id: str
     created_at: str
+    title: str | None = None
+    delegation_id: str | None = None
+    subagent_type: str | None = None
 
 
 def read_published_child_thread_locator(connection: sqlite3.Connection, thread_id: str) -> str:
@@ -222,6 +226,7 @@ class ThreadCatalogMixin:
             "model_plan_id",
             "selection_revision",
             "archived_at",
+            "display_title",
         }
         present = columns & expected
         if present != expected:
@@ -317,7 +322,8 @@ class ThreadCatalogMixin:
         validate_thread_id(thread_id)
         self._ensure_open()
         row = self._connection.execute(
-            "SELECT agent_id, model_plan_id, selection_revision FROM thread_catalog WHERE thread_id = ?",
+            "SELECT agent_id, model_plan_id, selection_revision, reasoning_effort "
+            "FROM thread_catalog WHERE thread_id = ?",
             (thread_id,),
         ).fetchone()
         if row is None:
@@ -326,8 +332,11 @@ class ThreadCatalogMixin:
 
     def update_thread_selection(
         self, thread_id: str, expected_revision: int, *, agent_id: str, model_plan_id: str,
+        reasoning_effort: str | None,
     ) -> ThreadSelection:
         self._ensure_open()
+        if reasoning_effort is not None and reasoning_effort not in REASONING_EFFORTS:
+            raise ValueError(f"Thread 思考强度非法: {reasoning_effort!r}")
         with self._write_transaction(notify=False):
             current = self.get_thread_selection(thread_id)
             if current.revision != expected_revision:
@@ -335,16 +344,20 @@ class ThreadCatalogMixin:
                     f"Thread 的 Agent 或模型方案已变更: thread_id={thread_id}, "
                     f"expected_revision={expected_revision}, revision={current.revision}"
                 )
-            if (current.agent_id, current.model_plan_id) == (agent_id, model_plan_id):
+            if (current.agent_id, current.model_plan_id, current.reasoning_effort) == (
+                agent_id, model_plan_id, reasoning_effort,
+            ):
                 return current
             fence = read_fence_row(self._connection, database_path=self.database_path)
             if fence["state"] != "active":
                 raise RuntimeError(f"会话正在删除: thread_id={thread_id}")
-            selection = ThreadSelection(agent_id, model_plan_id, current.revision + 1)
+            selection = ThreadSelection(agent_id, model_plan_id, current.revision + 1, reasoning_effort)
             self._connection.execute(
-                "UPDATE thread_catalog SET agent_id = ?, model_plan_id = ?, selection_revision = ? "
+                "UPDATE thread_catalog SET agent_id = ?, model_plan_id = ?, selection_revision = ?, "
+                "reasoning_effort = ? "
                 "WHERE thread_id = ?",
-                (selection.agent_id, selection.model_plan_id, selection.revision, thread_id),
+                (selection.agent_id, selection.model_plan_id, selection.revision,
+                 selection.reasoning_effort, thread_id),
             )
         self._notify_committed(thread_id=thread_id)
         return selection
@@ -560,10 +573,23 @@ class ThreadCatalogMixin:
             "SELECT revision FROM thread_catalog_metadata WHERE id = 1"
         ).fetchone()[0])
 
+    def queue_catalog_scope(self, main_thread_id: str) -> tuple[int, tuple[str, ...]]:
+        """同次读取队列成员及聚合基数，已删除成员的最后贡献保留在基数中。"""
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT thread.thread_id, thread.kind, metadata.revision + metadata.retired_queue_revision "
+            "FROM thread_catalog AS thread CROSS JOIN thread_catalog_metadata AS metadata "
+            "WHERE metadata.id=1 AND thread.deletion_revision IS NULL "
+            "ORDER BY thread.kind DESC, thread.created_at, thread.thread_id",
+        ).fetchall()
+        if not rows or (rows[0][0], rows[0][1]) != (main_thread_id, "main"):
+            raise RuntimeError(f"队列成员与工作区 catalog 冻结的主 Thread 不一致: {main_thread_id}")
+        return rows[0][2], tuple(row[0] for row in rows)
+
     def thread_archive_state(self, thread_id: str) -> sqlite3.Row:
         self._ensure_open()
         row = self._connection.execute(
-            "SELECT kind, archived_at, EXISTS ("
+            "SELECT kind, archived_at, display_title, deletion_revision, EXISTS ("
             "SELECT 1 FROM thread_archive_operations AS operation "
             "WHERE operation.thread_id = target.thread_id AND operation.state = 'running'"
             ") AS pending FROM thread_catalog AS target WHERE target.thread_id = ?",
@@ -573,10 +599,17 @@ class ThreadCatalogMixin:
             raise KeyError(f"Thread 不存在: {thread_id}")
         return row
 
+    def require_thread_present(self, session_id: str, thread_id: str) -> sqlite3.Row:
+        """精确读入口和新工作准入共用逻辑存在性。"""
+        state = self.thread_archive_state(thread_id)
+        if state["deletion_revision"] is not None:
+            raise SessionArchiveConflictError("thread_deleted", session_id, thread_id, "Thread 已删除")
+        return state
+
     def require_thread_archive_open(
         self, session_id: str, thread_id: str, *, allow_archived: bool = False,
     ) -> sqlite3.Row:
-        state = self.thread_archive_state(thread_id)
+        state = self.require_thread_present(session_id, thread_id)
         if not allow_archived and state["archived_at"] is not None:
             raise SessionArchiveConflictError("thread_archived", session_id, thread_id, "Thread 已归档，请先恢复 Thread")
         if state["pending"]:
@@ -585,7 +618,7 @@ class ThreadCatalogMixin:
 
     def protected_child_thread(self) -> tuple[str, bool] | None:
         row = self._connection.execute(
-            "SELECT thread_id, 1 FROM thread_catalog WHERE kind = 'child' AND archived_at IS NOT NULL "
+            "SELECT thread_id, 1 FROM thread_catalog WHERE kind = 'child' AND archived_at IS NOT NULL AND deletion_revision IS NULL "
             "UNION ALL SELECT thread_id, 0 FROM thread_archive_operations WHERE state = 'running' LIMIT 1"
         ).fetchone()
         return (row[0], bool(row[1])) if row is not None else None
@@ -609,12 +642,21 @@ class ThreadCatalogMixin:
             "SELECT * FROM thread_archive_operations WHERE state = 'running'",
         ).fetchall()
 
+    def latest_thread_archive_sequence(self, thread_id: str) -> int:
+        """恢复 Thread 后仍可核对最后一次已生效的归档边界。"""
+        return self._connection.execute(
+            "SELECT COALESCE(MAX(sequence),0) FROM thread_archive_operations "
+            "WHERE thread_id=? AND archived=1 AND state='committed'",
+            (thread_id,),
+        ).fetchone()[0]
+
     def active_thread_archive_operations(self) -> list[sqlite3.Row]:
         return self._connection.execute(
             "SELECT operation.* FROM thread_catalog AS target "
             "JOIN thread_archive_operations AS operation ON operation.sequence = ("
             "SELECT sequence FROM thread_archive_operations WHERE thread_id = target.thread_id "
-            "ORDER BY sequence DESC LIMIT 1) WHERE target.kind = 'child' AND target.archived_at IS NULL",
+            "ORDER BY sequence DESC LIMIT 1) WHERE target.kind = 'child' AND target.archived_at IS NULL "
+            "AND target.deletion_revision IS NULL",
         ).fetchall()
 
     def begin_thread_archive(
@@ -659,18 +701,46 @@ class ThreadCatalogMixin:
                     (datetime.now(UTC).isoformat(), row["thread_id"]),
                 )
 
-    def list_child_thread_rows(self, *, include_archived: bool = True) -> tuple[ChildThreadRow, ...]:
+    def list_child_thread_rows(
+        self, *, include_archived: bool = True, thread_id: str | None = None,
+    ) -> tuple[ChildThreadRow, ...]:
         """精确内部枚举默认包含归档，普通发现显式收窄。"""
         self._ensure_open()
         rows = self._connection.execute(
-            "SELECT thread_id, created_at FROM thread_catalog "
-            "WHERE kind = 'child' AND (? OR archived_at IS NULL) ORDER BY created_at, thread_id",
-            (include_archived,),
+            "SELECT thread.thread_id, thread.created_at, thread.display_title, creation.delegation_id, "
+            "json_extract(creation.task_seed, '$.subagent_type') AS subagent_type "
+            "FROM thread_catalog AS thread "
+            "LEFT JOIN thread_creation_records AS creation ON creation.child_thread_id=thread.thread_id "
+            "WHERE thread.kind='child' AND thread.deletion_revision IS NULL AND (? OR thread.archived_at IS NULL)"
+            + (" AND thread.thread_id = ?" if thread_id is not None else "")
+            + " ORDER BY thread.created_at, thread.thread_id",
+            (include_archived,) if thread_id is None else (include_archived, thread_id),
         ).fetchall()
         return tuple(
             ChildThreadRow(
                 thread_id=str(row["thread_id"]),
                 created_at=str(row["created_at"]),
+                title=row["display_title"],
+                delegation_id=row["delegation_id"],
+                subagent_type=row["subagent_type"],
             )
             for row in rows
         )
+
+    def apply_auto_child_title(self, thread_id: str, *, creation_key: str,
+                               expected_title: str, title: str) -> None:
+        """由原 Session 准入保护父生命周期；普通 child 名称只由本事务写入。"""
+        with self._write_transaction(notify=False):
+            updated = self._connection.execute(
+                "UPDATE thread_catalog SET display_title=? WHERE thread_id=? AND kind='child' "
+                "AND archived_at IS NULL AND deletion_revision IS NULL AND display_title=? AND display_title IS NOT ? "
+                "AND EXISTS (SELECT 1 FROM thread_creation_records creation WHERE creation.child_thread_id=thread_catalog.thread_id "
+                "AND creation.thread_creation_idempotency_key=? AND creation.state='published' AND creation.purpose='fork' "
+                "AND json_extract(creation.request_intent_json,'$.request.naming_intent')='after_publish') "
+                "AND NOT EXISTS (SELECT 1 FROM thread_archive_operations operation "
+                "WHERE operation.thread_id=thread_catalog.thread_id AND operation.archived=1 "
+                "AND operation.state IN ('running','committed'))",
+                (title, thread_id, expected_title, title, creation_key),
+            ).rowcount
+        if updated:
+            self.notify_thread_directory_change(self.database_path)

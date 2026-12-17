@@ -43,7 +43,7 @@ def test_build_model_omits_unspecified_generation_parameters(direct_proxy_routes
             "api_mode": _chat_api_mode(),
             "proxy_routes": direct_proxy_routes,
         },
-        runtime_config={},
+        request_overrides={},
     )
 
     assert model.temperature is None
@@ -53,6 +53,22 @@ def test_build_model_omits_unspecified_generation_parameters(direct_proxy_routes
     assert model._default_params["temperature"] is None
     assert "top_p" not in model._default_params
     assert model._default_params["max_tokens"] is None
+
+
+def test_agent_reasoning_effort_overrides_model_parameter(direct_proxy_routes):
+    """Agent 档位覆盖模型请求参数，最终只保留一个 reasoning_effort。"""
+    provider = {
+        "provider_id": "primary", "model_id": "work-model",
+        "custom_llm_provider": "openai",
+        "model": "work-model",
+        "api_key": "test-key",
+        "endpoint": "https://example.com/v1",
+        "api_mode": _chat_api_mode(),
+        "request_options": {"parameters": {"reasoning_effort": "low"}},
+        "proxy_routes": direct_proxy_routes,
+    }
+    model = build_model_from_provider(provider=provider, request_overrides={"reasoning_effort": "high"})
+    assert model.model_kwargs == {"reasoning_effort": "high"}
 
 
 @pytest.mark.asyncio
@@ -82,7 +98,7 @@ async def test_minimal_model_does_not_send_unspecified_generation_parameters(
             "api_mode": _chat_api_mode(),
             "proxy_routes": direct_proxy_routes,
         },
-        runtime_config={},
+        request_overrides={},
         invocation_purpose="tool_test",
     )
 
@@ -178,7 +194,7 @@ def test_build_model_passes_provider_request_parameters(direct_proxy_routes):
             },
             "proxy_routes": direct_proxy_routes,
         },
-        runtime_config={},
+        request_overrides={},
     )
 
     assert isinstance(model, BoxteamLiteLLMChatModel)
@@ -208,7 +224,7 @@ def test_agent_parameters_override_model_defaults_and_preserve_extension_null(di
                 "extra_body": {"vendor_feature": None},
             }},
         },
-        runtime_config={"temperature": 0, "max_output_tokens": 512},
+        request_overrides={"temperature": 0, "max_output_tokens": 512},
     )
     assert model.model_kwargs == {
         "temperature": 0, "max_tokens": 512, "extra_body": {"vendor_feature": None},
@@ -228,7 +244,7 @@ def test_build_model_resolves_direct_proxy_routes(provider_with_direct_network):
             "api_mode": _chat_api_mode(),
             **provider_with_direct_network,
         },
-        runtime_config={},
+        request_overrides={},
     )
 
     assert isinstance(model, BoxteamLiteLLMChatModel)
@@ -247,7 +263,7 @@ def test_build_model_uses_provider_network_policy(provider_with_direct_network):
             "api_mode": _chat_api_mode(),
             **provider_with_direct_network,
         },
-        runtime_config={},
+        request_overrides={},
     )
 
     assert isinstance(model, BoxteamLiteLLMChatModel)
@@ -284,7 +300,7 @@ def test_build_model_rejects_unknown_provider_request_options():
                     "extra_body": {"reasoning": True},
                 },
             },
-            runtime_config={
+            request_overrides={
                 "temperature": 0,
                 "top_p": 1,
                 "max_output_tokens": 256,

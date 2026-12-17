@@ -29,6 +29,8 @@ from tests.support.resource_owners.sessions import (
 class TerminalTransportFake:
     """只模拟传输记录和回执，不启动真实终端进程。"""
 
+    request_timeout_seconds = 10.0
+
     def __init__(self, root: Path) -> None:
         self.root = root
         self.records: dict[str, dict[str, object]] = {}

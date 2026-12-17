@@ -11,9 +11,13 @@ import subprocess
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
+from urllib.parse import urlencode
 
+import httpx
 import pytest
+from websockets.asyncio.client import connect
 
+from app.core.gateway_credentials import get_gateway_local_token
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.schemas.internal_v2.message import MessageCreateRequest
 from app.services.business.workspace_resources.owner import ResourceConflict
@@ -23,6 +27,9 @@ from app.services.infrastructure.external_resource_leases import (
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.support.attachment_uploads import upload
+from tests.support.resource_owners.api import (
+    resource_api as resource_api,  # noqa: PLC0414
+)
 from tests.support.resource_owners.lease_storage import read_lease_snapshot
 from tests.support.terminal_runtime.attachment_shell import (
     process_running,
@@ -39,11 +46,71 @@ from tests.support.terminal_runtime.gateway_owner import (
 from tests.support.workspace_tool_runtime import WorkspaceToolRuntime
 
 
+async def test_late_creation_receipt_recovers_same_terminal(
+    terminal_runtime: WorkspaceToolRuntime, resource_api, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container, _, _ = terminal_runtime
+    owner = container.terminal_resource_owner
+    request = httpx.AsyncClient.request
+    receipts = []
+
+    async def delay_creation_reply(client, method, url, **kwargs):
+        response = await request(client, method, url, **kwargs)
+        if method == "POST" and str(url).endswith("/terminal/services/http/api/terminals"):
+            response.raise_for_status()
+            snapshot = response.json()["data"]
+            lease, = owner._leases.leases_for_resource(snapshot["terminal_id"])
+            assert lease.status == "dispatching"
+            receipts.append((snapshot, lease.lease_id))
+            # 暂扣真实 Gateway/PTY 创建回执，让生产传输预算到期。
+            await asyncio.Event().wait()
+        return response
+
+    async with resource_api(container, "terminal") as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(httpx.AsyncClient, "request", delay_creation_reply)
+            patch.setattr("app.services.infrastructure.terminal_plugin_client.DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS", 4)
+            created = await client.post("/api/v1/resources/terminals", json={"retention_scope": "workspace"})
+        assert created.status_code == 503, created.text
+        (receipt, lease_id), = receipts
+        rid, pid = receipt["terminal_id"], receipt["os_pid"]
+        assert process_running(pid)
+        try:
+            # 与工作台一致，只在其它观察者先提交时重新读取清单。
+            for _ in range(3):
+                listed = await client.get("/api/v1/resources", params={"kind": "terminal", "retention_scope": "workspace"})
+                if listed.status_code != 409:
+                    break
+            assert listed.status_code == 200, listed.text
+            item, = listed.json()["data"]["items"]
+            assert (item["resource_id"], item["status"], item["reconciliation_status"]) == (rid, "running", "verified")
+            assert "attach" in item["available_actions"]
+            assert owner._leases.get_lease(lease_id).status == "released"
+            grant = await client.post(f"/api/v1/resources/{rid}/transport-grant", json={"expected_revision": item["owner_revision"]})
+            assert grant.status_code == 200, grant.text
+            data = grant.json()["data"]
+            service = data["service"]
+            query = urlencode({"workspace_id": service["workspace_id"], "package_version": service["package_version"],
+                               "token": get_gateway_local_token(), "target_gateway_id": service["gateway_id"]})
+            gateway = os.environ["BOXTEAM_GATEWAY_URL"].replace("http://", "ws://", 1)
+            socket_url = (f"{gateway}/api/gateway/service-plugins/{service['package_id']}/{service['plugin_id']}"
+                          f"/instances/{service['instance_id']}/services/socket/terminal?{query}")
+            async with asyncio.timeout(10), connect(socket_url, proxy=None) as socket:
+                await socket.send(json.dumps({"type": "attach", "terminalId": rid, "grantToken": data["grant_token"],
+                                              "cols": 100, "rows": 30}))
+                assert json.loads(await socket.recv())["type"] == "attached"
+            assert (await owner._transport.get_resource(rid))["os_pid"] == pid
+        finally:
+            current = await owner.get_resource(rid)
+            await owner.command(rid, action="stop", expected_revision=current["owner_revision"],
+                                holder_id="request:late-create-cleanup", operation_id="late-create-cleanup")
+
+
 @pytest.fixture
 async def managed_terminal(terminal_runtime: WorkspaceToolRuntime):
     container, sid, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(sid, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(sid, MessageCreateRequest(
         content="回执验证目录", attachments=[upload(b"keep-original-receipt")],
     ))
     ref, = message.attachments

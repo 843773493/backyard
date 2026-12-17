@@ -7,13 +7,33 @@ replaces 关系，不解释 extensions，也不从消息 ID、正文或相邻记
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 from app.domain.itemized.enums import SemanticKind
+from app.domain.itemized.identity.item_projection import (
+    ItemProjectionIdentity,
+    ItemProvenanceRelation,
+    ProjectionGroup,
+)
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.domain.itemized.records import CanonicalItemRecord
 
 
-def projection_message_group_id(item: CanonicalItemRecord) -> tuple[str | None, str | None, str]:
+@dataclass(frozen=True, slots=True)
+class ItemCarrierMetadata:
+    """从原 catalog 选择正文版本所需的无正文身份。"""
+
+    item_id: str
+    item_sequence: int
+    semantic_kind: str
+    turn_id: str | None
+    message_group_id: str | None
+    projection_identity: ItemProjectionIdentity | None
+    projection_group: ProjectionGroup | None
+    provenance_relations: tuple[ItemProvenanceRelation, ...]
+
+
+def projection_message_group_id(item: CanonicalItemRecord | ItemCarrierMetadata) -> tuple[str | None, str | None, str]:
     """只按显式消息归属成组，ModelCall 不替代原消息身份。"""
     identity = item.projection_identity
     return (item.turn_id, identity.model_call_id if identity else None,
@@ -85,10 +105,17 @@ def superseded_tool_group_item_ids(
 
     positions = {item.item_id: index for index, item in enumerate(items)}
     results = [item for item in items if item.semantic_kind == SemanticKind.TOOL_RESULT and item.status == "completed"]
-    checkpoint_results = {(_scope(item), _result_call_id(item)): positions[item.item_id]
-                          for item in results if _checkpoint_carrier(item)}
-    stream_results = {(_scope(item), _result_call_id(item))
-                      for item in results if not _checkpoint_carrier(item)}
+    checkpoint_results: dict[tuple[_ToolCarrierScope, str], int] = {}
+    stream_results: dict[tuple[_ToolCarrierScope, str], int] = {}
+    for item in results:
+        scope = _scope(item)
+        if scope is None:
+            continue
+        key = (scope, _result_call_id(item))
+        sink_results = checkpoint_results if _checkpoint_carrier(item) else stream_results
+        if key in sink_results:
+            raise ValueError(f"provider 工具结果 carrier 身份不唯一: {key}")
+        sink_results[key] = positions[item.item_id]
     superseded: set[str] = set()
     prefer_checkpoint: set[tuple[_ToolCarrierScope, str]] = set()
     prefer_stream: set[tuple[_ToolCarrierScope, str]] = set()
@@ -118,7 +145,7 @@ def superseded_tool_group_item_ids(
 
 
 def superseded_stream_content_item_ids(
-    items: Sequence[CanonicalItemRecord],
+    items: Sequence[CanonicalItemRecord | ItemCarrierMetadata],
 ) -> set[str]:
     """按显式来源排除旧流式块及原消息组，不保留组内思考重影。"""
     parts: set[tuple[str, str, int]] = set()
@@ -169,7 +196,9 @@ def superseded_stream_content_item_ids(
     }
 
 
-def superseded_canonical_message_item_ids(items: Sequence[CanonicalItemRecord]) -> set[str]:
+def superseded_canonical_message_item_ids(
+    items: Sequence[CanonicalItemRecord | ItemCarrierMetadata],
+) -> set[str]:
     """显式正文版本先择一，之后才合并实时流与 checkpoint carrier。"""
     by_id = {item.item_id: item for item in items}
     replaced: dict[str, str] = {}

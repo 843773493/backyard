@@ -674,6 +674,7 @@ export class BrowserSession extends EventEmitter {
       this.record.resource_transition_error = null;
       this.record.updated_at = this.record.frozen_at;
       await this.manager.persist();
+      this.manager.notifyWorkspaceChange(this.id);
       this.emit("state", this.snapshot());
       return this.snapshot();
     });
@@ -732,6 +733,7 @@ export class BrowserSession extends EventEmitter {
       this.record.resource_transition_error = null;
       this.record.updated_at = this.record.last_wake_at;
       await this.manager.persist();
+      this.manager.notifyWorkspaceChange(this.id);
       this.emit("state", this.snapshot());
       return this.snapshot();
     });
@@ -807,6 +809,7 @@ export class BrowserSession extends EventEmitter {
       this.cachedSoftProtectionReasons = [];
       this.softProtectionObservedAtUnixMsByReason.clear();
       await this.manager.persist();
+      this.manager.notifyWorkspaceChange(this.id);
       this.emit("state", this.snapshot());
       return this.snapshot();
     });
@@ -1270,20 +1273,28 @@ export class BrowserSession extends EventEmitter {
       if (entry.htmlPreview && !frame.url().startsWith(`${entry.htmlPreview.origin}/`)) {
         void this.clearHtmlPreview(entry).catch(error => logger.error("工作区 HTML 预览退出失败", error));
       }
-      entry.documentRevision += 1;
+      const documentRevision = ++entry.documentRevision;
       entry.lastFrame = null;
       entry.refSelectors.clear();
       if (this.persistent && this.isWebPage(page)) this.noteNativePageChange(entry, "page_navigation");
       if (this.persistent) void this.refreshPageStreams().catch(error => logger.error("更新标签页画面源失败", error));
-      if (this.persistent && this.activePageId !== pageId) {
-        void this.syncAndEmitState({ entry, persist: false }).catch(error => logger.error("读取标签页变化失败", error));
-      }
-      if (this.activePageId === pageId) {
+      const active = this.activePageId === pageId;
+      if (active) {
         this.lastFrame = null;
-        this.documentRevision = entry.documentRevision;
+        this.documentRevision = documentRevision;
         this.record.document_revision = this.documentRevision;
-        void this.syncAndEmitState({ persist: false }).then(() => this.manager.schedulePersist());
       }
+      if (!active && !this.persistent) return;
+      const navigation = this.syncAndEmitState({ entry, persist: false }).then(() => {
+        if (active) this.manager.schedulePersist();
+      });
+      // Chromium 可能不返回已被后续导航替换的截图。补帧是显示读取，撤权只等待原页面状态结算。
+      void this.operationQueue.track(navigation).then(async () => {
+        if (entry.documentRevision === documentRevision && !entry.lastFrame) {
+          await this.captureCurrentPageFrame(entry, null, { navigation: true });
+        }
+      }).catch(error =>
+        logger.error("发布浏览器导航状态或画面失败", { browser_id: this.id, page_id: pageId }, error));
     });
     page.on("request", (request) => {
       this.noteNetworkActivity();
@@ -1496,11 +1507,17 @@ export class BrowserSession extends EventEmitter {
     return { ...(await this.syncAndEmitState({ entry: this.persistent ? entry : undefined })), created_page_id: entry.pageId };
   }
 
-  async closePage(pageId) {
+  async closePage(pageId, { agent = false } = {}) {
     this.assertRunning({ requirePage: !this.persistent });
     const entry = this.pageEntries.get(pageId);
     if (!entry) {
       throw new Error(`浏览器标签页不存在: ${pageId}`);
+    }
+    if (agent && !this.persistent && ![...this.pageEntries.values()].some(other =>
+      other !== entry && !other.retiring && !other.page.isClosed())) {
+      throw Object.assign(new Error("未关闭标签：这是普通浏览器的最后一页；如确需结束整个实例，请使用 closeBrowser 或请用户停止"), {
+        code: "browser_last_tab_requires_stop", statusCode: 409,
+      });
     }
     try {
       await this.drainScreencastFrames([entry]);
@@ -1847,12 +1864,28 @@ export class BrowserSession extends EventEmitter {
     if (!["automatic", "keep_alive"].includes(policy)) {
       throw new Error(`未知浏览器资源策略: ${policy}`);
     }
-    this.record.resource_policy = policy;
-    this.record.updated_at = nowIso();
-    await this.manager.persist();
-    const state = this.snapshot();
-    this.emit("state", state);
-    return state;
+    return await this.runResourceTransition(async () => {
+      this.assertReconciled();
+      if (this.persistent || this.status !== "running" || this.closingRequested) {
+        throw Object.assign(new Error("只能设置运行中的普通浏览器策略"), {
+          code: "browser_resource_policy_unavailable", statusCode: 409,
+        });
+      }
+      if (this.record.resource_policy === policy) return this.snapshot();
+      this.record.resource_policy = policy;
+      this.record.updated_at = nowIso();
+      try {
+        await this.manager.persist();
+      } catch (error) {
+        this.record.reconciliation_status = "unknown";
+        this.manager.notifyWorkspaceChange(this.id);
+        throw error;
+      }
+      const state = this.snapshot();
+      this.manager.notifyWorkspaceChange(this.id);
+      this.emit("state", state);
+      return state;
+    });
   }
 
   assertAgentAccessAllowedForOwner(ownerId) {
@@ -2007,11 +2040,7 @@ export class BrowserSession extends EventEmitter {
     if (activeEntry) {
       activeEntry.navigationError = null;
     }
-    const state = await this.syncAndEmitState({ entry });
-    if (activeEntry) {
-      await this.captureCurrentPageFrame(activeEntry);
-    }
-    return state;
+    return await this.syncAndEmitState({ entry });
   }
 
   async clearHtmlPreview(entry) {
@@ -2100,8 +2129,31 @@ export class BrowserSession extends EventEmitter {
     return await this.syncAndEmitState({ entry });
   }
 
-  async close({ status = "closed", reason = "browser_closed",
+  async close({ status = "closed", reason = "browser_closed", agentOwnerRevision,
     operationDrainTimeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS } = {}) {
+    if (agentOwnerRevision !== undefined) {
+      this.assertReconciled();
+      if (this.persistent || this.transportOwnerRevision !== agentOwnerRevision || !["running", "closed"].includes(this.status)) {
+        throw Object.assign(new Error("未停止：浏览器目标、版本或状态已变化；请查询原资源"), {
+          code: "browser_agent_stop_unavailable", statusCode: 409,
+        });
+      }
+      const reasons = this.synchronousHardProtectionReasons();
+      if (this.operationQueue.acceptedOperationExecutions.size > 0) reasons.push("operation_accepted");
+      if (reasons.length > 0) {
+        throw Object.assign(new Error("未停止：用户正在连接或有受保护的操作；请等待或与用户协调"), {
+          code: "browser_agent_stop_protected", statusCode: 409,
+        });
+      }
+      // 正常整实例停止已结清；自然关闭最后一个标签只反映页面终态，仍可能有 context。
+      if (this.status === "closed" && !this.browser && !this.context && !this.record.checkpoint) return this.snapshot();
+      if (this.closingRequested) {
+        throw Object.assign(new Error("未停止：浏览器正在关闭，请查询原资源"), {
+          code: "browser_agent_stop_unavailable", statusCode: 409,
+        });
+      }
+      // 本分支无 await；检查与下方关闭准入是同一次运行时裁决，拒绝不会撤销连接。
+    }
     if (this.record.status === "created") {
       // TODO（5.2）：无原context身份的旧代创建须经运行时owner接管，拒绝不能关闭原创建的操作准入。
       const error = new Error(`Browser创建尚未核实，不能关闭: browser_id=${this.id}`);
@@ -2287,12 +2339,10 @@ export class BrowserSession extends EventEmitter {
   }
 
   hasFrameConsumers(entry) {
-    if (this.persistent && entry) {
-      return (this.recording?.phase === "recording" && this.recording.pageId === entry.pageId)
-        || [...this.clients].some(client => !client.frameDeliveryPaused && this.clientTargetsEntry(client, entry));
-    }
-    return this.recording?.phase === "recording"
-      || [...this.clients].some((client) => !client.frameDeliveryPaused);
+    const scoped = this.persistent && entry;
+    return (this.recording?.phase === "recording" && (!scoped || this.recording.pageId === entry.pageId))
+      || [...this.clients].some(client => this.transportAuthorized(client) && !client.frameDeliveryPaused
+        && (!scoped || this.clientTargetsEntry(client, entry)));
   }
 
   async controlRecording(command, maxBytes, target) {
@@ -2483,16 +2533,23 @@ export class BrowserSession extends EventEmitter {
     }
   }
 
-  async captureCurrentPageFrame(entry, client = null) {
-    if (!entry || !this.hasFrameConsumers(entry) || entry.page.isClosed()
+  async captureCurrentPageFrame(entry, client = null, { navigation = false } = {}) {
+    if (!entry || entry.retiring || this.pageEntries.get(entry.pageId) !== entry
+      || !this.hasFrameConsumers(entry) || entry.page.isClosed()
       || (!this.persistent && entry.pageId !== this.activePageId)) {
       return;
     }
     const documentRevision = entry.documentRevision;
+    const ownerRevision = this.transportOwnerRevision;
     const frameViewport = this.persistent ? await this.nativeFrameViewport(entry) : this.frameViewport();
-    const screenshot = await this.captureFrameScreenshot(entry, this.streamSettings().quality, frameViewport);
-    if ((this.persistent ? this.pageEntries.get(entry.pageId) !== entry : entry.pageId !== this.activePageId)
-      || entry.documentRevision !== documentRevision) return;
+    const quality = this.streamSettings().quality;
+    const screenshot = navigation
+      ? await this.captureNavigationFrame(entry, quality, frameViewport)
+      : await this.captureFrameScreenshot(entry, quality, frameViewport);
+    if (entry.retiring || this.pageEntries.get(entry.pageId) !== entry
+      || (!this.persistent && entry.pageId !== this.activePageId)
+      || entry.documentRevision !== documentRevision || this.transportOwnerRevision !== ownerRevision
+      || (navigation && (entry.lastFrame || !this.hasFrameConsumers(entry)))) return;
     const frame = {
       frameId: ++this.frameSequence,
       browserId: this.id,
@@ -2514,6 +2571,18 @@ export class BrowserSession extends EventEmitter {
       return;
     }
     this.publishFrame(entry, frame);
+  }
+
+  async captureNavigationFrame(entry, quality, viewport) {
+    // 临时 CDP 会话可以解除超时截图的等待，不中断正在进行的 screencast 与输入。
+    const context = this.context;
+    const cdpSession = await context.newCDPSession(entry.page);
+    try {
+      return await withTimeout(this.captureFrameScreenshot({ ...entry, cdpSession }, quality, viewport),
+        TOOL_TIMEOUT_MS, "浏览器导航补帧");
+    } finally {
+      if (this.context === context && !entry.page.isClosed()) await cdpSession.detach();
+    }
   }
 
   publishFrame(entry, frame) {

@@ -11,6 +11,7 @@ import httpx
 import psutil
 import pytest
 
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.gateway.service_plugin import PluginSlotStatusDTO
 from tests.support.plugin_package import install_plugin
 from tests.support.workspace_plugin_probe import (
@@ -301,6 +302,22 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         assert blocked.status_code == 409 and f"workspace-configuration:{workspace_a_id}:probe" in blocked.text, blocked.text
         assert wait_workspace_state(workspace_a_id, "stopped")["state"] == "stopped", "卸载检查不能启动已停止工作区"
         assert wait_binding(workspace_b_id, "ready")["instance"]["instance_id"] == ready_b["instance"]["instance_id"]
+        # 直接编辑 B 的来源文件，验证存活 Workspace 自己应用变化。
+        source_file = workspaces[1] / ".boxteam/workspace.jsonc"
+        source = commentjson.loads(source_file.read_text(encoding="utf-8"))
+        ignored_paths = ["independent-workspace-watcher"]
+        source["settings"]["workspace"].setdefault("ui", {})["ignored_paths"] = ignored_paths
+        source_file.write_text(json.dumps(source, ensure_ascii=False), encoding="utf-8")
+        source_url = f"/api/v1/workspaces/{workspace_b_id}/config/sources/workspace_root_mutable_override"
+        deadline = time.monotonic() + 15
+        while True:
+            observed = exchange("GET", source_url).raise_for_status().json()["data"]
+            if observed["effective"]["ui"]["ignored_paths"] == ignored_paths:
+                break
+            assert time.monotonic() < deadline, "Workspace B 未应用自身来源文件的变化"
+            time.sleep(0.2)
+        assert wait_binding(workspace_b_id, "ready")["instance"] == ready_b["instance"]
+        assert wait_workspace_state(workspace_a_id, "stopped")["state"] == "stopped"
         exchange("POST", f"/api/gateway/workspaces/{workspace_a_id}/runtime/start", timeout=75).raise_for_status()
         restored_a = wait_binding(workspace_a_id, "ready")
         assert restored_a["instance"]["instance_id"] != enabled_a["instance"]["instance_id"]
@@ -427,12 +444,19 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         template_denied = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
             "package_id": "probe.defaults", "package_version": "1.0.0"})
         assert template_denied.status_code == 409 and "workspace-default" in template_denied.text, template_denied.text
+        original_id = load_or_create_workspace_id(workspaces[0])
         existing_id = create(workspaces[0], "Existing", new=False)
+        assert existing_id == original_id
         assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == []
         creation_suffix = f"{context.run_root.name}-{context.runtime_root_for_node(request.node.nodeid).name}"
         new_root = context.workspace_root / f"new-project-{creation_suffix}"
         assert not new_root.exists()
-        new_id = create(new_root, "New", new=True)
+        # 普通添加流程选中已有项目目录，首次初始化身份时也要应用模板。
+        preexisting_directory = request.node.callspec.params["workspace_plugin_case"] == "normal"
+        if preexisting_directory:
+            new_root.mkdir()
+            (new_root / "README.md").write_text("已有项目", encoding="utf-8")
+        new_id = create(new_root, "New", new=not preexisting_directory)
         gate = context.artifacts_dir / "creation.blocked"
         if request.node.callspec.params["workspace_plugin_case"] == "cancelled":
             attempts = [json.loads(line) for line in (context.artifacts_dir / "creation-attempts.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -516,6 +540,8 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             assert time.monotonic() < deadline, state
             time.sleep(0.1)
         assert document(new_id)["effective"]["plugins"]["runtime"]["entries"] == [binding]
+        if preexisting_directory:
+            assert (new_root / "README.md").read_text(encoding="utf-8") == "已有项目"
         defaults([]).raise_for_status()
         assert document(new_id)["effective"]["plugins"]["runtime"]["entries"] == [binding]
         assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == []

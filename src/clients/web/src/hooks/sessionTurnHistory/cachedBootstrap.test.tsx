@@ -4,16 +4,80 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { useSessionTurnHistory } from './useSessionTurnHistory';
 import { getSessionTurnBootstrap } from '../../api/session/sessionTurnHistory';
 import { createSessionTurnTimeline, upsertTurns } from '../../state/session/turnTimeline';
-import { appState, emptyPendingResponse, bootstrap, emptyHistoryPageResponse, installWindow, originalFetch,
+import { appState, emptyPendingResponse, bootstrap, emptyHistoryPageResponse, installWindow, latestTurn, originalFetch,
   restoreTurnHistoryTestGlobals, SESSION_ID, SCOPE_KEY, THREAD_ID, WORKSPACE_KEY, WORKSPACE_OWNER, turnDetail, wait } from './testFixtures';
 
 afterEach(restoreTurnHistoryTestGlobals);
+
+test.each(['unchanged', 'revision', 'epoch'] as const)('失败操作校准按权威版本决定是否保留窗口（%s）', async change => {
+  installWindow(9151);
+  const original = bootstrap('ready', 1);
+  const previous = turnDetail(1);
+  const epoch = change === 'epoch' ? 2 : 1;
+  const nextTurn = change === 'revision' ? { ...latestTurn(),
+    source_view_revision: previous.source_view_revision + 1 } : null;
+  let state = appState();
+  state.turnTimelinesByThreadScope.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [previous]),
+    threadId: THREAD_ID, phase: 'ready', projectionEpoch: 1, historyViewRevision: previous.source_view_revision });
+  let answer!: (value: Response) => void;
+  const delayed = new Promise<Response>(resolve => { answer = resolve; });
+  let calls = 0, pageReads = 0;
+  globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+    const path = new URL(String(args[0]), 'http://127.0.0.1:9151').pathname;
+    if (path === '/api/gateway/auth/local-credential') return Response.json({ data: { token: 'reconcile-failure' } });
+    if (path.endsWith('/pending-requests')) return emptyPendingResponse();
+    if (path.endsWith('/bootstrap')) return ++calls === 1
+      ? Response.json({ code: 0, message: 'ok', request_id: 'initial', data: original }) : delayed;
+    if (path.endsWith('/history')) {
+      pageReads++;
+      const page = await emptyHistoryPageResponse('reconciled', epoch).json();
+      if (nextTurn) {
+        page.data.source_view_revision = nextTurn.source_view_revision;
+        page.data.items = [nextTurn];
+      }
+      return Response.json(page);
+    }
+    throw new Error(`未声明的请求：${path}`);
+  }, { preconnect: originalFetch.preconnect });
+  const current = () => state.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
+  function Harness({ reloadNonce }: { reloadNonce: number }) {
+    useSessionTurnHistory({ apiPort: 9151, sessionId: SESSION_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_KEY,
+      sessionCacheKey: SCOPE_KEY, getCurrentTimeline: current, reloadNonce, reconcileOnReload: reloadNonce === 1,
+      setState: update => { state = typeof update === 'function' ? update(state) : update; } });
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness reloadNonce={0} />); await wait(20); });
+    const oldTurn = current().turnsById.job_latest;
+    await act(async () => { renderer.update(<Harness reloadNonce={1} />); await wait(20); });
+    expect(calls).toBe(2);
+    expect(current().turnsById.job_latest).toBe(oldTurn);
+    expect(current().phase).toBe('bootstrapping');
+    await act(async () => {
+      answer(Response.json({ code: 0, message: 'ok', request_id: 'after-failure',
+        data: change === 'unchanged' ? original : { ...bootstrap('ready', epoch), latest_turn: nextTurn } }));
+      await wait(20);
+    });
+    expect(current().phase).toBe('ready');
+    expect(pageReads).toBe(change === 'unchanged' ? 0 : 1);
+    expect(current().projectionEpoch).toBe(epoch);
+    if (change === 'epoch') {
+      expect(current().orderedTurnIds).toEqual([]);
+    } else if (nextTurn) {
+      expect(current().historyViewRevision).toBe(nextTurn.source_view_revision);
+      expect(current().turnsById.job_latest.items_view).toBe('summary');
+    } else {
+      expect(current().turnsById.job_latest).toBe(oldTurn);
+    }
+  } finally { act(() => renderer.unmount()); }
+});
 
 test.each([{ epoch: 1, cachedRevision: 1 }, { epoch: 2, cachedRevision: 8 }])(
   '真实历史入口保留恢复镜像直到代际 $epoch 的权威历史页返回', async ({ epoch, cachedRevision }) => {
   installWindow(9149);
   let state = appState();
-  state.turnTimelinesBySession.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
+  state.turnTimelinesByThreadScope.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
     threadId: THREAD_ID, phase: 'bootstrapping', restoredFromCache: true, projectionEpoch: 1, historyViewRevision: cachedRevision });
   let finishBootstrap!: (value: Response) => void, finishHistory!: (value: Response) => void;
   const pendingBootstrap = new Promise<Response>(resolve => { finishBootstrap = resolve; });
@@ -28,7 +92,7 @@ test.each([{ epoch: 1, cachedRevision: 1 }, { epoch: 2, cachedRevision: 8 }])(
     if (path.endsWith('/history')) return pendingHistory;
     throw new Error(`未声明的请求：${path}`);
   }, { preconnect: originalFetch.preconnect });
-  const current = () => state.turnTimelinesBySession.get(SCOPE_KEY)!;
+  const current = () => state.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
   function Harness() {
     useSessionTurnHistory({ apiPort: 9149, sessionId: SESSION_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_KEY,
       sessionCacheKey: SCOPE_KEY, getCurrentTimeline: current, reloadNonce: 0,
@@ -59,7 +123,7 @@ test.each(['bootstrap', 'history', 'supplied-bootstrap'] as const)(
   '%s 失败后保留只读镜像和原错误，明确重试取得权威历史后才退出预览', async failureStage => {
     installWindow(9150);
     let state = appState(), recovering = false;
-    state.turnTimelinesBySession.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
       threadId: THREAD_ID, phase: 'bootstrapping', restoredFromCache: true, projectionEpoch: 1, historyViewRevision: 8 });
     const paths: string[] = [];
     globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
@@ -81,7 +145,7 @@ test.each(['bootstrap', 'history', 'supplied-bootstrap'] as const)(
     // 与宿主一致，在挂载前启动真实 reader；原 Promise 的拒绝仍交历史 owner 呈现。
     const initialBootstrap = failureStage === 'supplied-bootstrap'
       ? getSessionTurnBootstrap(9150, SESSION_ID, WORKSPACE_KEY, undefined, THREAD_ID) : undefined;
-    const current = () => state.turnTimelinesBySession.get(SCOPE_KEY)!;
+    const current = () => state.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
     function Harness({ reloadNonce }: { reloadNonce: number }) {
       useSessionTurnHistory({ initialBootstrap, apiPort: 9150, sessionId: SESSION_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY, getCurrentTimeline: current, reloadNonce,

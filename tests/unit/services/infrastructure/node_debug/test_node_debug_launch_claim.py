@@ -10,7 +10,6 @@ import pytest
 
 from app.core.identifier import create_prefixed_id
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugConfigurationDTO,
     NodeDebugSessionManifestDTO,
 )
 from app.services.infrastructure.node_debug.process.launch_claim import (
@@ -61,7 +60,7 @@ def _claim(session_id: str = _PARENT_SESSION_ID, thread_id: str = _PARENT_MAIN_T
         session_id=session_id,
         thread_id=thread_id,
         run_id=create_prefixed_id("op"),
-        configuration_id=_CONFIGURATION_ID,
+        configuration_id=None,
         debugger_binding=node_debug_binding_snapshot(),
         script_path="entry.mjs",
         args=[],
@@ -107,20 +106,6 @@ def test_store_write_paths_reject_alias_owner(session_tree) -> None:
         ))
     with pytest.raises(ValueError, match="thread_id 形态非法"):
         store.write_launch_claim(_claim(_PARENT_SESSION_ID, _CHILD_SESSION_ID))
-    with pytest.raises(ValueError, match="thread_id 形态非法"):
-        store.write_configuration(
-            _PARENT_SESSION_ID,
-            NodeDebugConfigurationDTO(
-                configuration_id=_CONFIGURATION_ID,
-                name="别名方案",
-                created_at=now,
-                updated_at=now,
-            ),
-            _CHILD_SESSION_ID,
-        )
-    with pytest.raises(ValueError, match="thread_id 形态非法"):
-        store.delete_configuration(_PARENT_SESSION_ID, _CONFIGURATION_ID, _CHILD_SESSION_ID)
-
     child_node = session_tree.resolve_thread_node(_CHILD_SESSION_ID, _CHILD_MAIN_THREAD_ID)
     assert not (child_node / "debug" / "node" / "manifest.json").exists()
     store.write_manifest(NodeDebugSessionManifestDTO(

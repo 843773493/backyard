@@ -1,7 +1,9 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect } from 'playwright/test';
 
 /** 沿原命令、控件、复制与持久化入口验收；不直接写 Input 或模型配置。 */
-export async function verifySearchEditors({ page, command, result, fileUri, ownerA, ownerB }) {
+export async function verifySearchEditors({ page, command, result, fileUri, ownerA, ownerB, saveRoot }) {
   const queryInput = editor => editor.getByRole('textbox', { name: '搜索: 键入搜索词，然后按 Enter 进行搜索', exact: true });
   const lines = editor => editor.locator('.monaco-editor .view-lines');
   const query = async (editor, value, expected, owner) => {
@@ -37,7 +39,6 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   expect(result.searches.slice(beforeTransfer)).toEqual([]);
   await query(a, 'quickscope', 'dirtyword quickscope', ownerA);
   await expect(lines(a)).not.toContainText('foreign-buffer');
-  await expect(lines(a)).not.toContainText('virtual-buffer');
   // 原扩展必须把已保存的完整位置交给同一文件 Provider，不能拼到 workbench:/Workspace。
   await expect(lines(a)).toContainText(`boxteam-file://${ownerA.gatewayId}/${ownerA.workspaceId}/`);
   result.editorViewScope = true;
@@ -47,7 +48,7 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   await expect(editors).toHaveCount(2);
   await command('_workbench.open', await fileUri(ownerB), [undefined, { pinned: true }]);
   await command('search.action.openEditor', { query: 'quickscope', location: 'reuse', triggerSearch: true,
-    useExcludeSettingsAndIgnoreFiles: false, contextLines: 0, onlyOpenEditors: false });
+    filesToExclude: '*.code-search', useExcludeSettingsAndIgnoreFiles: false, contextLines: 0, onlyOpenEditors: false });
   await expect(editors).toHaveCount(2);
   const b = editors.nth(1);
   await expect(b.locator('.boxteam-search-scope')).toContainText('搜索隔离 B');
@@ -69,23 +70,16 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   });
   const picker = page.locator('.quick-input-widget');
   await expect(picker).toBeVisible();
-  await picker.locator('input').fill('/Workspace/saved-A.code-search');
-  await picker.locator('input').press('Enter');
+  await picker.getByText('搜索隔离 B', { exact: true }).click();
+  const saveInput = picker.locator('input');
+  await expect(saveInput).toHaveValue(/\.code-search$/);
+  const suggestedPath = await saveInput.inputValue();
+  const saveName = 'saved-A.code-search';
+  await saveInput.fill(suggestedPath.replace(/[^/\\]+$/, saveName));
+  await saveInput.press('Enter');
   await expect(picker).not.toBeVisible();
   await expect.poll(() => page.evaluate(() => globalThis.searchEditorSave)).toEqual({ done: true });
-  const saved = await page.evaluate(async () => {
-    const db = await new Promise((resolve, reject) => {
-      const request = indexedDB.open('boxteam-workbench-files', 1);
-      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
-    });
-    try {
-      const bytes = await new Promise((resolve, reject) => {
-        const request = db.transaction('files').objectStore('files').get('/Workspace/saved-A.code-search');
-        request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
-      });
-      return new TextDecoder().decode(bytes);
-    } finally { db.close(); }
-  });
+  const saved = await readFile(join(saveRoot, saveName), 'utf-8');
   const metadata = JSON.parse(saved.split('\n').find(line => line.startsWith('# BoxTeamScope: ')).slice('# BoxTeamScope: '.length));
   expect(metadata.workspaces.map(target => [target.gatewayId, target.workspaceId, target.rootUri])).toEqual([[ownerA.gatewayId, ownerA.workspaceId, ownerA.root]]);
   expect(saved).toContain('dirtyword');
@@ -93,7 +87,7 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
 
   result.phase = 'search-editor-close-reopen-and-reload';
   await command('workbench.action.closeActiveEditor');
-  await command('_workbench.open', 'workbench:/Workspace/saved-A.code-search', [undefined, { pinned: true }]);
+  await command('_workbench.open', await fileUri(ownerB, saveName), [undefined, { pinned: true }]);
   await expect(a.locator('.boxteam-search-scope')).toContainText('home');
   await query(a, 'quickscope', 'dirtyword quickscope', ownerA);
   await command('boxteam.flushViewState');
@@ -110,11 +104,10 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   const opened = page.locator('.editor-group-container').first().locator('.editor-instance .monaco-editor').filter({ visible: true });
   await expect(opened.locator('.view-lines')).toContainText('dirtyword quickscope');
   await expect(opened.locator('.view-lines')).not.toContainText('foreign-buffer');
-  await expect(opened.locator('.view-lines')).not.toContainText('virtual-buffer');
   result.editorDefinitionOwner = true;
 
   result.phase = 'legacy-results-require-explicit-scope';
-  await command('_workbench.open', 'workbench:/Workspace/legacy.code-search', [undefined, { pinned: true }]);
+  await command('_workbench.open', await fileUri(ownerB, 'legacy.code-search'), [undefined, { pinned: true }]);
   const legacy = page.locator('.editor-group-container').first().locator('.search-editor');
   await expect(lines(legacy)).toContainText('legacy-display-only');
   await expect(legacy.locator('.boxteam-search-scope')).toContainText('没有明确范围');
@@ -143,9 +136,9 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
 
   result.phase = 'invalid-scope-rejected-visibly';
   const beforeInvalid = result.searches.length;
-  await command('_workbench.open', 'workbench:/Workspace/unknown.code-search', [undefined, { pinned: true }]);
+  await command('_workbench.open', await fileUri(ownerB, 'unknown.code-search'), [undefined, { pinned: true }]);
   await expect(page.locator('.editor-group-container').first().locator('.editor-instance')).toContainText('搜索编辑器范围损坏或版本不受支持');
-  await command('_workbench.open', 'workbench:/Workspace/broken.code-search', [undefined, { pinned: true }]);
+  await command('_workbench.open', await fileUri(ownerB, 'broken.code-search'), [undefined, { pinned: true }]);
   await expect(page.locator('.editor-group-container').first().locator('.editor-instance')).toContainText('JSON');
   expect(result.searches.slice(beforeInvalid)).toEqual([]);
   result.editorInvalidScope = true;

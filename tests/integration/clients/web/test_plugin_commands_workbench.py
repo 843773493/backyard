@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,15 +15,23 @@ from pathlib import Path
 import commentjson
 import psutil
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.gateway_config import prepare_test_home
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import native_plugin_target
 from tests.support.ports import integration_ports_for_file
-from tests.support.processes.gateway import close_gateway_process, start_gateway_process
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    close_gateway_process,
+    start_gateway_process,
+)
+from tests.support.processes.workspace import wait_for_http_ok
 from tests.support.workspaces import (
     clear_test_provider_api_keys,
     install_test_workspace_config,
@@ -32,12 +39,10 @@ from tests.support.workspaces import (
 )
 
 ENTRY = '''
-import sys, os, asyncio, json
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+import os, asyncio, json
 from fastapi import FastAPI
 import uvicorn
 from boxteam_plugin_sdk.logging import configure_application_logging
-from app.core.trace_middleware import TraceMiddleware
 from boxteam_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='command-ui-proof')
 async def execute(arguments, context):
@@ -48,7 +53,6 @@ async def execute(arguments, context):
     return {'value': arguments.get('value', 'ui-default'), 'pid': os.getpid(), 'version': 'VERSION'}
 async def shutdown(): server.should_exit = True
 app = FastAPI()
-app.add_middleware(TraceMiddleware)
 app.include_router(plugin_command_router({'execute': execute}, shutdown=shutdown))
 server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
 asyncio.run(server.serve())
@@ -65,9 +69,9 @@ def plugin_commands_port(request: pytest.FixtureRequest) -> Iterator[int]:
     yield port
 
 
-def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, web_workbench_assets: Path,
-                                             plugin_commands_port: int) -> None:
+def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, plugin_commands_port: int) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "自有命令 Workbench 验收需要 Chromium"
     workspace = prepare_test_workspace(workspace_root=context.workspace_root,
@@ -77,6 +81,10 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, web
     configuration = workspace / ".boxteam/workspace.jsonc"
     config = commentjson.loads(configuration.read_text())
     clear_test_provider_api_keys(config)
+    base_url = f"http://127.0.0.1:{plugin_commands_port}"
+    config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
+        "url"
+    ] = base_url
     configuration.write_text(json.dumps(config), encoding="utf-8")
     command = {"id": "execute", "handler": "execute", "title": "命令验收：执行", "category": "插件验收",
         "arguments_schema": {"type": "object", "additionalProperties": False,
@@ -108,20 +116,29 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, web
             archive.writestr("entry.py", ENTRY.replace("VERSION", version))
         packages[version] = str(archive_path.resolve())
     (workspace / "command-ui.txt").write_text("命令菜单验收\n", encoding="utf-8")
+    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    gateway_configuration = prepare_test_home(gateway_home)
+    gateway_config = commentjson.loads(gateway_configuration.read_text(encoding="utf-8"))
+    # 启动时打开现有 Trace 日志，与之后的插件绑定结算分开。
+    gateway_config["settings"]["gateway"]["logging"] = {"runtime": {"level": "debug", "pretty": True}}
+    gateway_configuration.write_text(json.dumps(gateway_config), encoding="utf-8")
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=plugin_commands_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
+        boxteam_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BOXTEAM_WEB_ASSETS": str(assets),
+                   "LITELLM_LOCAL_MODEL_COST_MAP": "true",
+                   "BOXTEAM_DEFAULT_BACKEND_PORT": str(integration_ports_for_file(Path(request.node.path)).port(10))})
     try:
+        # 冷启动有独立边界。Workbench 操作与暖读从真实工作区就绪后开始量测。
+        wait_for_http_ok(f"{base_url}/api/v1/health", gateway.process, headers=LOCAL_TOKEN_HEADERS)
         node = shutil.which("node")
         assert node, "Workbench Playwright 驱动需要发行 Node"
-        supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-        command_line = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
+        command_line = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
             node, "tests/integration/clients/web/plugin_commands_workbench.mjs"]
         output = context.artifacts_dir / "executions.txt"
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = subprocess.run(command_line, cwd=context.project_root, timeout=165, check=False, capture_output=True,
                 env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                    "BOXTEAM_COMMAND_UI_INPUT": json.dumps({"baseUrl": f"http://127.0.0.1:{plugin_commands_port}",
+                    "BOXTEAM_COMMAND_UI_INPUT": json.dumps({"baseUrl": base_url,
                         "artifacts": str(context.artifacts_dir), "packagePaths": packages, "output": str(output.resolve()),
                         "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                                      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"})})
@@ -153,13 +170,18 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, web
                 assert 0 < sample["milliseconds"] < 15_000, sample
             elapsed = sorted(sample["milliseconds"] for sample in samples)
             internal = sorted(sample["gatewayMilliseconds"] for sample in samples)
-            summaries[operation] = {"samples": sample_count, "p95Ms": elapsed[math.ceil(sample_count * .95) - 1],
+            summaries[operation] = {"samples": sample_count, "p50Ms": elapsed[math.ceil(sample_count * .5) - 1],
+                "p95Ms": elapsed[math.ceil(sample_count * .95) - 1],
                 "maxMs": elapsed[-1], "gatewayP95Ms": internal[math.ceil(sample_count * .95) - 1],
                 "gatewayMaxMs": internal[-1]}
         (context.artifacts_dir / "warm-request-measurements.json").write_text(json.dumps({
             "workload": receipt["workload"], "summaries": summaries, "samples": operations,
+            "first_reads": receipt["firstReads"], "http_requests_per_sample": 1,
             "boundary": "command包含Workbench命令入口至完整结果；reads为浏览器fetch至完整JSON；Gateway为原Trace中间件总耗时，含插件HTTP及日志，不称内部handler耗时",
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        for operation in ("status", "settings"):
+            assert all(sample["bytes"] <= 512 * 1024 for sample in operations[operation])
+            assert summaries[operation]["p95Ms"] <= 500 and summaries[operation]["maxMs"] <= 1500, summaries[operation]
         assert receipt["windowReopenedSameInstance"] and receipt["installedVersionKeptBinding"]
         assert receipt["clientPlatform"] == "Windows 浏览器 User-Agent 模拟；Gateway 仍运行在 Linux"
         assert receipt["userOverrideTookPrecedence"]

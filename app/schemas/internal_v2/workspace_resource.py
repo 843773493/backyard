@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.gateway.service_plugin import PluginServiceReference
@@ -14,6 +14,17 @@ from app.schemas.public_metadata import PublicResourceMetadata
 class ResourceThreadRef(BaseModel):
     session_id: CanonicalSessionId
     thread_id: CanonicalThreadId
+
+
+class BrowserCaptureDTO(BaseModel):
+    id: str
+    uri: str
+    media_type: Literal["image/jpeg", "video/webm"]
+
+
+class BrowserCapturePageDTO(BaseModel):
+    items: list[BrowserCaptureDTO]
+    before: str | None = None
 
 
 class WorkspaceResourceDTO(BaseModel):
@@ -55,14 +66,35 @@ class WorkspaceResourceListDTO(BaseModel):
     items: list[WorkspaceResourceDTO]
 
 
-class TerminalResourceCreateRequest(BaseModel):
-    session_id: CanonicalSessionId
+class _ResourceCreateRequest(BaseModel):
+    session_id: CanonicalSessionId | None = None
     thread_id: CanonicalThreadId | None = None
     retention_scope: Literal["thread", "workspace"] = "thread"
+
+    @model_validator(mode="after")
+    def validate_source(self) -> Self:
+        if self.session_id is None and (self.thread_id is not None or self.retention_scope == "thread"):
+            raise ValueError("临时资源或指定 Thread 的创建请求必须提供来源 Session")
+        return self
+
+
+class TerminalResourceCreateRequest(_ResourceCreateRequest):
     title: str = "用户终端"
     cwd_relative: str | None = None
     cols: int = Field(default=100, gt=0)
     rows: int = Field(default=30, gt=0)
+
+
+class TerminalAppearanceRequest(BaseModel):
+    expected_revision: int = Field(gt=0)
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
+    icon: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{0,80}$")] | None = None
+
+    @model_validator(mode="after")
+    def validate_change(self) -> Self:
+        if self.title is None and self.icon is None:
+            raise ValueError("必须提供终端名称或图标")
+        return self
 
 
 class WorkspaceResourceCommandRequest(BaseModel):
@@ -77,12 +109,22 @@ class ResourceTransportGrantDTO(BaseModel):
     expires_at: str
     resource: WorkspaceResourceDTO
     service: PluginServiceReference | None = None
+    download_service: PluginServiceReference | None = None
+
+    @model_validator(mode="after")
+    def browser_download_uses_original_instance(self) -> Self:
+        if self.resource.kind == "browser" and (
+            self.service is None
+            or self.download_service is None
+            or self.service.service_id != "socket"
+            or self.download_service != self.service.model_copy(update={"service_id": "http"})
+        ):
+            raise ValueError("Browser 附加回执缺少同一实例的 HTTP 下载服务")
+        return self
 
 
-class BrowserResourceCreateRequest(BaseModel):
-    session_id: CanonicalSessionId
-    thread_id: CanonicalThreadId | None = None
-    retention_scope: Literal["thread", "workspace"] = "thread"
+
+class BrowserResourceCreateRequest(_ResourceCreateRequest):
     title: str = "用户浏览器"
     url: str = "about:blank"
     viewport: dict[str, int] | None = None

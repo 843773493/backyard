@@ -26,6 +26,13 @@ export interface ChannelProviderIdentity {
   provider_id: string;
 }
 
+export interface ChannelCredentialField {
+  key: string;
+  label: string;
+  required: boolean;
+  secret: boolean;
+}
+
 export interface ChannelProviderDTO {
   identity: ChannelProviderIdentity | undefined;
   name: string;
@@ -38,6 +45,7 @@ export interface ChannelProviderDTO {
   instance_id?: string | undefined;
   registration_id?: string | undefined;
   failure?: ChannelFailureDTO | undefined;
+  credential_fields: ChannelCredentialField[];
 }
 
 export interface ChannelAccountDTO {
@@ -146,6 +154,11 @@ export interface ChannelSnapshotDTO {
   flows: ChannelRegistrationFlowDTO[];
 }
 
+export interface ChannelRegistrationReceiptDTO {
+  flow_id: string;
+  snapshot: ChannelSnapshotDTO | undefined;
+}
+
 export interface ChannelSnapshotRequest {
   target: ChannelGatewayTarget | undefined;
 }
@@ -154,12 +167,6 @@ export interface ChannelConfigMutation {
   source_key: string;
   expected_configuration_revision: string;
   operation_id: string;
-}
-
-/** 只有 begin + credentials 使用真实值；请求和错误不得回显 app_secret。 */
-export interface ChannelCredentials {
-  app_id: string;
-  app_secret?: string | undefined;
 }
 
 export interface ChannelNetworkProxy {
@@ -173,10 +180,15 @@ export interface ChannelRegistrationFlowRequest {
   provider?: ChannelProviderIdentity | undefined;
   flow_id?: string | undefined;
   registration_method?: string | undefined;
-  credentials?: ChannelCredentials | undefined;
+  credentials: { [key: string]: string };
   network_proxy?: ChannelNetworkProxy | undefined;
   config?: ChannelConfigMutation | undefined;
   account_id?: string | undefined;
+}
+
+export interface ChannelRegistrationFlowRequest_CredentialsEntry {
+  key: string;
+  value: string;
 }
 
 /** 公共 Gateway API 的账号操作：start | stop | delete。 */
@@ -208,6 +220,7 @@ export interface ChannelProviderRegistration {
   registration_methods: string[];
   capabilities: string[];
   text_limits: ChannelTextLimits | undefined;
+  credential_fields: ChannelCredentialField[];
 }
 
 export interface ChannelProviderRegistrationsDTO {
@@ -232,15 +245,25 @@ export interface ChannelRegistrationFlowCallRequest {
   action: string;
   flow_id: string;
   registration_method?: string | undefined;
-  credentials?: ChannelCredentials | undefined;
+  credentials: { [key: string]: string };
   network_proxy?: ChannelNetworkProxy | undefined;
+}
+
+export interface ChannelRegistrationFlowCallRequest_CredentialsEntry {
+  key: string;
+  value: string;
 }
 
 /** confirm 只向本机 Gateway owner 返回；普通快照和事件永不包含 credentials。 */
 export interface ChannelRegistrationMaterial {
   account: ChannelRegistrationCandidateDTO | undefined;
   parameters: { [key: string]: any } | undefined;
-  credentials: ChannelCredentials | undefined;
+  credentials: { [key: string]: string };
+}
+
+export interface ChannelRegistrationMaterial_CredentialsEntry {
+  key: string;
+  value: string;
 }
 
 export interface ChannelRegistrationFlowCallResult {
@@ -261,7 +284,12 @@ export interface ChannelRuntimeAccountConfiguration {
   registration_method: string;
   connect_enabled: boolean;
   parameters: { [key: string]: any } | undefined;
-  credentials: ChannelCredentials | undefined;
+  credentials: { [key: string]: string };
+}
+
+export interface ChannelRuntimeAccountConfiguration_CredentialsEntry {
+  key: string;
+  value: string;
 }
 
 export interface ChannelAccountRuntimeStatus {
@@ -520,6 +548,50 @@ export const ChannelProviderIdentity: MessageFns<ChannelProviderIdentity> = {
   },
 };
 
+function createBaseChannelCredentialField(): ChannelCredentialField {
+  return { key: "", label: "", required: false, secret: false };
+}
+
+export const ChannelCredentialField: MessageFns<ChannelCredentialField> = {
+  fromJSON(object: any): ChannelCredentialField {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      label: isSet(object.label) ? globalThis.String(object.label) : "",
+      required: isSet(object.required) ? globalThis.Boolean(object.required) : false,
+      secret: isSet(object.secret) ? globalThis.Boolean(object.secret) : false,
+    };
+  },
+
+  toJSON(message: ChannelCredentialField): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.label !== "") {
+      obj.label = message.label;
+    }
+    if (message.required !== false) {
+      obj.required = message.required;
+    }
+    if (message.secret !== false) {
+      obj.secret = message.secret;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelCredentialField>, I>>(base?: I): ChannelCredentialField {
+    return ChannelCredentialField.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelCredentialField>, I>>(object: I): ChannelCredentialField {
+    const message = createBaseChannelCredentialField();
+    message.key = object.key ?? "";
+    message.label = object.label ?? "";
+    message.required = object.required ?? false;
+    message.secret = object.secret ?? false;
+    return message;
+  },
+};
+
 function createBaseChannelProviderDTO(): ChannelProviderDTO {
   return {
     identity: undefined,
@@ -532,6 +604,7 @@ function createBaseChannelProviderDTO(): ChannelProviderDTO {
     instance_id: undefined,
     registration_id: undefined,
     failure: undefined,
+    credential_fields: [],
   };
 }
 
@@ -552,6 +625,9 @@ export const ChannelProviderDTO: MessageFns<ChannelProviderDTO> = {
       instance_id: isSet(object.instance_id) ? globalThis.String(object.instance_id) : undefined,
       registration_id: isSet(object.registration_id) ? globalThis.String(object.registration_id) : undefined,
       failure: isSet(object.failure) ? ChannelFailureDTO.fromJSON(object.failure) : undefined,
+      credential_fields: globalThis.Array.isArray(object?.credential_fields)
+        ? object.credential_fields.map((e: any) => ChannelCredentialField.fromJSON(e))
+        : [],
     };
   },
 
@@ -587,6 +663,9 @@ export const ChannelProviderDTO: MessageFns<ChannelProviderDTO> = {
     if (message.failure !== undefined) {
       obj.failure = ChannelFailureDTO.toJSON(message.failure);
     }
+    if (message.credential_fields?.length) {
+      obj.credential_fields = message.credential_fields.map((e) => ChannelCredentialField.toJSON(e));
+    }
     return obj;
   },
 
@@ -609,6 +688,7 @@ export const ChannelProviderDTO: MessageFns<ChannelProviderDTO> = {
     message.failure = (object.failure !== undefined && object.failure !== null)
       ? ChannelFailureDTO.fromPartial(object.failure)
       : undefined;
+    message.credential_fields = object.credential_fields?.map((e) => ChannelCredentialField.fromPartial(e)) || [];
     return message;
   },
 };
@@ -1261,6 +1341,44 @@ export const ChannelSnapshotDTO: MessageFns<ChannelSnapshotDTO> = {
   },
 };
 
+function createBaseChannelRegistrationReceiptDTO(): ChannelRegistrationReceiptDTO {
+  return { flow_id: "", snapshot: undefined };
+}
+
+export const ChannelRegistrationReceiptDTO: MessageFns<ChannelRegistrationReceiptDTO> = {
+  fromJSON(object: any): ChannelRegistrationReceiptDTO {
+    return {
+      flow_id: isSet(object.flow_id) ? globalThis.String(object.flow_id) : "",
+      snapshot: isSet(object.snapshot) ? ChannelSnapshotDTO.fromJSON(object.snapshot) : undefined,
+    };
+  },
+
+  toJSON(message: ChannelRegistrationReceiptDTO): unknown {
+    const obj: any = {};
+    if (message.flow_id !== "") {
+      obj.flow_id = message.flow_id;
+    }
+    if (message.snapshot !== undefined) {
+      obj.snapshot = ChannelSnapshotDTO.toJSON(message.snapshot);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelRegistrationReceiptDTO>, I>>(base?: I): ChannelRegistrationReceiptDTO {
+    return ChannelRegistrationReceiptDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelRegistrationReceiptDTO>, I>>(
+    object: I,
+  ): ChannelRegistrationReceiptDTO {
+    const message = createBaseChannelRegistrationReceiptDTO();
+    message.flow_id = object.flow_id ?? "";
+    message.snapshot = (object.snapshot !== undefined && object.snapshot !== null)
+      ? ChannelSnapshotDTO.fromPartial(object.snapshot)
+      : undefined;
+    return message;
+  },
+};
+
 function createBaseChannelSnapshotRequest(): ChannelSnapshotRequest {
   return { target: undefined };
 }
@@ -1331,40 +1449,6 @@ export const ChannelConfigMutation: MessageFns<ChannelConfigMutation> = {
   },
 };
 
-function createBaseChannelCredentials(): ChannelCredentials {
-  return { app_id: "", app_secret: undefined };
-}
-
-export const ChannelCredentials: MessageFns<ChannelCredentials> = {
-  fromJSON(object: any): ChannelCredentials {
-    return {
-      app_id: isSet(object.app_id) ? globalThis.String(object.app_id) : "",
-      app_secret: isSet(object.app_secret) ? globalThis.String(object.app_secret) : undefined,
-    };
-  },
-
-  toJSON(message: ChannelCredentials): unknown {
-    const obj: any = {};
-    if (message.app_id !== "") {
-      obj.app_id = message.app_id;
-    }
-    if (message.app_secret !== undefined) {
-      obj.app_secret = message.app_secret;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<ChannelCredentials>, I>>(base?: I): ChannelCredentials {
-    return ChannelCredentials.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<ChannelCredentials>, I>>(object: I): ChannelCredentials {
-    const message = createBaseChannelCredentials();
-    message.app_id = object.app_id ?? "";
-    message.app_secret = object.app_secret ?? undefined;
-    return message;
-  },
-};
-
 function createBaseChannelNetworkProxy(): ChannelNetworkProxy {
   return { proxy_url: undefined };
 }
@@ -1399,7 +1483,7 @@ function createBaseChannelRegistrationFlowRequest(): ChannelRegistrationFlowRequ
     provider: undefined,
     flow_id: undefined,
     registration_method: undefined,
-    credentials: undefined,
+    credentials: {},
     network_proxy: undefined,
     config: undefined,
     account_id: undefined,
@@ -1416,7 +1500,20 @@ export const ChannelRegistrationFlowRequest: MessageFns<ChannelRegistrationFlowR
       registration_method: isSet(object.registration_method)
         ? globalThis.String(object.registration_method)
         : undefined,
-      credentials: isSet(object.credentials) ? ChannelCredentials.fromJSON(object.credentials) : undefined,
+      credentials: isObject(object.credentials)
+        ? (globalThis.Object.entries(object.credentials) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
       network_proxy: isSet(object.network_proxy) ? ChannelNetworkProxy.fromJSON(object.network_proxy) : undefined,
       config: isSet(object.config) ? ChannelConfigMutation.fromJSON(object.config) : undefined,
       account_id: isSet(object.account_id) ? globalThis.String(object.account_id) : undefined,
@@ -1440,8 +1537,14 @@ export const ChannelRegistrationFlowRequest: MessageFns<ChannelRegistrationFlowR
     if (message.registration_method !== undefined) {
       obj.registration_method = message.registration_method;
     }
-    if (message.credentials !== undefined) {
-      obj.credentials = ChannelCredentials.toJSON(message.credentials);
+    if (message.credentials) {
+      const entries = globalThis.Object.entries(message.credentials) as [string, string][];
+      if (entries.length > 0) {
+        obj.credentials = {};
+        entries.forEach(([k, v]) => {
+          obj.credentials[k] = v;
+        });
+      }
     }
     if (message.network_proxy !== undefined) {
       obj.network_proxy = ChannelNetworkProxy.toJSON(message.network_proxy);
@@ -1471,9 +1574,15 @@ export const ChannelRegistrationFlowRequest: MessageFns<ChannelRegistrationFlowR
       : undefined;
     message.flow_id = object.flow_id ?? undefined;
     message.registration_method = object.registration_method ?? undefined;
-    message.credentials = (object.credentials !== undefined && object.credentials !== null)
-      ? ChannelCredentials.fromPartial(object.credentials)
-      : undefined;
+    message.credentials = (globalThis.Object.entries(object.credentials ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
     message.network_proxy = (object.network_proxy !== undefined && object.network_proxy !== null)
       ? ChannelNetworkProxy.fromPartial(object.network_proxy)
       : undefined;
@@ -1481,6 +1590,46 @@ export const ChannelRegistrationFlowRequest: MessageFns<ChannelRegistrationFlowR
       ? ChannelConfigMutation.fromPartial(object.config)
       : undefined;
     message.account_id = object.account_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseChannelRegistrationFlowRequest_CredentialsEntry(): ChannelRegistrationFlowRequest_CredentialsEntry {
+  return { key: "", value: "" };
+}
+
+export const ChannelRegistrationFlowRequest_CredentialsEntry: MessageFns<
+  ChannelRegistrationFlowRequest_CredentialsEntry
+> = {
+  fromJSON(object: any): ChannelRegistrationFlowRequest_CredentialsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ChannelRegistrationFlowRequest_CredentialsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelRegistrationFlowRequest_CredentialsEntry>, I>>(
+    base?: I,
+  ): ChannelRegistrationFlowRequest_CredentialsEntry {
+    return ChannelRegistrationFlowRequest_CredentialsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelRegistrationFlowRequest_CredentialsEntry>, I>>(
+    object: I,
+  ): ChannelRegistrationFlowRequest_CredentialsEntry {
+    const message = createBaseChannelRegistrationFlowRequest_CredentialsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };
@@ -1638,6 +1787,7 @@ function createBaseChannelProviderRegistration(): ChannelProviderRegistration {
     registration_methods: [],
     capabilities: [],
     text_limits: undefined,
+    credential_fields: [],
   };
 }
 
@@ -1654,6 +1804,9 @@ export const ChannelProviderRegistration: MessageFns<ChannelProviderRegistration
         ? object.capabilities.map((e: any) => globalThis.String(e))
         : [],
       text_limits: isSet(object.text_limits) ? ChannelTextLimits.fromJSON(object.text_limits) : undefined,
+      credential_fields: globalThis.Array.isArray(object?.credential_fields)
+        ? object.credential_fields.map((e: any) => ChannelCredentialField.fromJSON(e))
+        : [],
     };
   },
 
@@ -1677,6 +1830,9 @@ export const ChannelProviderRegistration: MessageFns<ChannelProviderRegistration
     if (message.text_limits !== undefined) {
       obj.text_limits = ChannelTextLimits.toJSON(message.text_limits);
     }
+    if (message.credential_fields?.length) {
+      obj.credential_fields = message.credential_fields.map((e) => ChannelCredentialField.toJSON(e));
+    }
     return obj;
   },
 
@@ -1693,6 +1849,7 @@ export const ChannelProviderRegistration: MessageFns<ChannelProviderRegistration
     message.text_limits = (object.text_limits !== undefined && object.text_limits !== null)
       ? ChannelTextLimits.fromPartial(object.text_limits)
       : undefined;
+    message.credential_fields = object.credential_fields?.map((e) => ChannelCredentialField.fromPartial(e)) || [];
     return message;
   },
 };
@@ -1814,7 +1971,7 @@ function createBaseChannelRegistrationFlowCallRequest(): ChannelRegistrationFlow
     action: "",
     flow_id: "",
     registration_method: undefined,
-    credentials: undefined,
+    credentials: {},
     network_proxy: undefined,
   };
 }
@@ -1828,7 +1985,20 @@ export const ChannelRegistrationFlowCallRequest: MessageFns<ChannelRegistrationF
       registration_method: isSet(object.registration_method)
         ? globalThis.String(object.registration_method)
         : undefined,
-      credentials: isSet(object.credentials) ? ChannelCredentials.fromJSON(object.credentials) : undefined,
+      credentials: isObject(object.credentials)
+        ? (globalThis.Object.entries(object.credentials) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
       network_proxy: isSet(object.network_proxy) ? ChannelNetworkProxy.fromJSON(object.network_proxy) : undefined,
     };
   },
@@ -1847,8 +2017,14 @@ export const ChannelRegistrationFlowCallRequest: MessageFns<ChannelRegistrationF
     if (message.registration_method !== undefined) {
       obj.registration_method = message.registration_method;
     }
-    if (message.credentials !== undefined) {
-      obj.credentials = ChannelCredentials.toJSON(message.credentials);
+    if (message.credentials) {
+      const entries = globalThis.Object.entries(message.credentials) as [string, string][];
+      if (entries.length > 0) {
+        obj.credentials = {};
+        entries.forEach(([k, v]) => {
+          obj.credentials[k] = v;
+        });
+      }
     }
     if (message.network_proxy !== undefined) {
       obj.network_proxy = ChannelNetworkProxy.toJSON(message.network_proxy);
@@ -1871,9 +2047,15 @@ export const ChannelRegistrationFlowCallRequest: MessageFns<ChannelRegistrationF
     message.action = object.action ?? "";
     message.flow_id = object.flow_id ?? "";
     message.registration_method = object.registration_method ?? undefined;
-    message.credentials = (object.credentials !== undefined && object.credentials !== null)
-      ? ChannelCredentials.fromPartial(object.credentials)
-      : undefined;
+    message.credentials = (globalThis.Object.entries(object.credentials ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
     message.network_proxy = (object.network_proxy !== undefined && object.network_proxy !== null)
       ? ChannelNetworkProxy.fromPartial(object.network_proxy)
       : undefined;
@@ -1881,8 +2063,48 @@ export const ChannelRegistrationFlowCallRequest: MessageFns<ChannelRegistrationF
   },
 };
 
+function createBaseChannelRegistrationFlowCallRequest_CredentialsEntry(): ChannelRegistrationFlowCallRequest_CredentialsEntry {
+  return { key: "", value: "" };
+}
+
+export const ChannelRegistrationFlowCallRequest_CredentialsEntry: MessageFns<
+  ChannelRegistrationFlowCallRequest_CredentialsEntry
+> = {
+  fromJSON(object: any): ChannelRegistrationFlowCallRequest_CredentialsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ChannelRegistrationFlowCallRequest_CredentialsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelRegistrationFlowCallRequest_CredentialsEntry>, I>>(
+    base?: I,
+  ): ChannelRegistrationFlowCallRequest_CredentialsEntry {
+    return ChannelRegistrationFlowCallRequest_CredentialsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelRegistrationFlowCallRequest_CredentialsEntry>, I>>(
+    object: I,
+  ): ChannelRegistrationFlowCallRequest_CredentialsEntry {
+    const message = createBaseChannelRegistrationFlowCallRequest_CredentialsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
 function createBaseChannelRegistrationMaterial(): ChannelRegistrationMaterial {
-  return { account: undefined, parameters: undefined, credentials: undefined };
+  return { account: undefined, parameters: undefined, credentials: {} };
 }
 
 export const ChannelRegistrationMaterial: MessageFns<ChannelRegistrationMaterial> = {
@@ -1890,7 +2112,20 @@ export const ChannelRegistrationMaterial: MessageFns<ChannelRegistrationMaterial
     return {
       account: isSet(object.account) ? ChannelRegistrationCandidateDTO.fromJSON(object.account) : undefined,
       parameters: isObject(object.parameters) ? object.parameters : undefined,
-      credentials: isSet(object.credentials) ? ChannelCredentials.fromJSON(object.credentials) : undefined,
+      credentials: isObject(object.credentials)
+        ? (globalThis.Object.entries(object.credentials) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
     };
   },
 
@@ -1902,8 +2137,14 @@ export const ChannelRegistrationMaterial: MessageFns<ChannelRegistrationMaterial
     if (message.parameters !== undefined) {
       obj.parameters = message.parameters;
     }
-    if (message.credentials !== undefined) {
-      obj.credentials = ChannelCredentials.toJSON(message.credentials);
+    if (message.credentials) {
+      const entries = globalThis.Object.entries(message.credentials) as [string, string][];
+      if (entries.length > 0) {
+        obj.credentials = {};
+        entries.forEach(([k, v]) => {
+          obj.credentials[k] = v;
+        });
+      }
     }
     return obj;
   },
@@ -1917,9 +2158,53 @@ export const ChannelRegistrationMaterial: MessageFns<ChannelRegistrationMaterial
       ? ChannelRegistrationCandidateDTO.fromPartial(object.account)
       : undefined;
     message.parameters = object.parameters ?? undefined;
-    message.credentials = (object.credentials !== undefined && object.credentials !== null)
-      ? ChannelCredentials.fromPartial(object.credentials)
-      : undefined;
+    message.credentials = (globalThis.Object.entries(object.credentials ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBaseChannelRegistrationMaterial_CredentialsEntry(): ChannelRegistrationMaterial_CredentialsEntry {
+  return { key: "", value: "" };
+}
+
+export const ChannelRegistrationMaterial_CredentialsEntry: MessageFns<ChannelRegistrationMaterial_CredentialsEntry> = {
+  fromJSON(object: any): ChannelRegistrationMaterial_CredentialsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ChannelRegistrationMaterial_CredentialsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelRegistrationMaterial_CredentialsEntry>, I>>(
+    base?: I,
+  ): ChannelRegistrationMaterial_CredentialsEntry {
+    return ChannelRegistrationMaterial_CredentialsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelRegistrationMaterial_CredentialsEntry>, I>>(
+    object: I,
+  ): ChannelRegistrationMaterial_CredentialsEntry {
+    const message = createBaseChannelRegistrationMaterial_CredentialsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };
@@ -1976,7 +2261,7 @@ function createBaseChannelRuntimeAccountConfiguration(): ChannelRuntimeAccountCo
     registration_method: "",
     connect_enabled: false,
     parameters: undefined,
-    credentials: undefined,
+    credentials: {},
   };
 }
 
@@ -1991,7 +2276,20 @@ export const ChannelRuntimeAccountConfiguration: MessageFns<ChannelRuntimeAccoun
       registration_method: isSet(object.registration_method) ? globalThis.String(object.registration_method) : "",
       connect_enabled: isSet(object.connect_enabled) ? globalThis.Boolean(object.connect_enabled) : false,
       parameters: isObject(object.parameters) ? object.parameters : undefined,
-      credentials: isSet(object.credentials) ? ChannelCredentials.fromJSON(object.credentials) : undefined,
+      credentials: isObject(object.credentials)
+        ? (globalThis.Object.entries(object.credentials) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
     };
   },
 
@@ -2021,8 +2319,14 @@ export const ChannelRuntimeAccountConfiguration: MessageFns<ChannelRuntimeAccoun
     if (message.parameters !== undefined) {
       obj.parameters = message.parameters;
     }
-    if (message.credentials !== undefined) {
-      obj.credentials = ChannelCredentials.toJSON(message.credentials);
+    if (message.credentials) {
+      const entries = globalThis.Object.entries(message.credentials) as [string, string][];
+      if (entries.length > 0) {
+        obj.credentials = {};
+        entries.forEach(([k, v]) => {
+          obj.credentials[k] = v;
+        });
+      }
     }
     return obj;
   },
@@ -2044,9 +2348,55 @@ export const ChannelRuntimeAccountConfiguration: MessageFns<ChannelRuntimeAccoun
     message.registration_method = object.registration_method ?? "";
     message.connect_enabled = object.connect_enabled ?? false;
     message.parameters = object.parameters ?? undefined;
-    message.credentials = (object.credentials !== undefined && object.credentials !== null)
-      ? ChannelCredentials.fromPartial(object.credentials)
-      : undefined;
+    message.credentials = (globalThis.Object.entries(object.credentials ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBaseChannelRuntimeAccountConfiguration_CredentialsEntry(): ChannelRuntimeAccountConfiguration_CredentialsEntry {
+  return { key: "", value: "" };
+}
+
+export const ChannelRuntimeAccountConfiguration_CredentialsEntry: MessageFns<
+  ChannelRuntimeAccountConfiguration_CredentialsEntry
+> = {
+  fromJSON(object: any): ChannelRuntimeAccountConfiguration_CredentialsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ChannelRuntimeAccountConfiguration_CredentialsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelRuntimeAccountConfiguration_CredentialsEntry>, I>>(
+    base?: I,
+  ): ChannelRuntimeAccountConfiguration_CredentialsEntry {
+    return ChannelRuntimeAccountConfiguration_CredentialsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelRuntimeAccountConfiguration_CredentialsEntry>, I>>(
+    object: I,
+  ): ChannelRuntimeAccountConfiguration_CredentialsEntry {
+    const message = createBaseChannelRuntimeAccountConfiguration_CredentialsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };

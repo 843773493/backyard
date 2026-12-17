@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.execution_admission import TaskTrigger, TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.mutation_intents import ApplySourceLifecycleDecision
 from app.domain.itemized.records import CanonicalItemRecord, InternalDisplayProvenance
 from app.domain.itemized.runtime_wakeup import (
@@ -22,8 +23,13 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
+    RolloutReadSnapshot,
 )
-from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
+from app.services.mapping.itemized.carrier_dedup import (
+    ItemCarrierMetadata,
+    superseded_canonical_message_item_ids,
+    superseded_stream_content_item_ids,
+)
 
 if TYPE_CHECKING:
     from sqlite3 import Connection
@@ -106,12 +112,12 @@ class RuntimeWakeupStorageMixin:
         return wakeup
 
     def runtime_wakeup_for_admission(
-        self, session_id: str, thread_id: str, admission_idempotency_key: str,
+        self, session_id: str, thread_id: str, admission_idempotency_key: str, *,
+        snapshot: RolloutReadSnapshot | None = None,
     ) -> RuntimeExecutionWakeup | None:
         """按准入键读取首次冻结的 wakeup，不从当前配置补造执行参数。"""
         try:
-            with self._storage.read_connection(session_id, thread_id, "") as connection:
-                self._storage._require_current_rollout_format(connection)
+            with self._storage.read_connection(session_id, thread_id, snapshot=snapshot) as connection:
                 row = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
                     "WHERE session_id=? AND thread_id=? AND admission_idempotency_key=?",
@@ -124,12 +130,13 @@ class RuntimeWakeupStorageMixin:
     def pending_runtime_wakeups(
         self, session_id: str, thread_id: str,
     ) -> tuple[RuntimeExecutionWakeup, ...]:
+        """恢复未写派发回执的原准入，以及还需恢复的活动执行。"""
         try:
             with self._storage.read_connection(session_id, thread_id, "") as connection:
                 rows = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
-                    "WHERE session_id=? AND thread_id=? AND execution_id IN "
-                    "(SELECT execution_id FROM executions WHERE outcome = 'unknown')",
+                    "WHERE session_id=? AND thread_id=? AND (state='pending' OR execution_id IN "
+                    "(SELECT execution_id FROM executions WHERE outcome='unknown'))",
                     (session_id, thread_id),
                 ).fetchall()
                 ordered = []
@@ -183,18 +190,34 @@ class RuntimeWakeupStorageMixin:
             ).fetchone()
             if execution is None:
                 raise KeyError(f"execution 输出来源不存在: {execution_id}")
-            sql = "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output'"
+            # 正文的替代关系可能登记在同组末尾的工具声明或思考 Item。
+            # 先读组身份选定版本，再从 JSONL 读取保留的正文。
+            sql = (
+                "SELECT item_id,item_sequence,semantic_kind,turn_id,message_group_id,projection_manifest_json "
+                "FROM item_catalog WHERE execution_id=? "
+                "AND semantic_kind IN ('assistant_output','tool_call','reasoning')"
+            )
             args = (execution_id,)
             if final_only:
                 sql += " AND status='completed' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=?"
                 args = (execution_id, execution[0])
-            rows = connection.execute(sql + " ORDER BY item_sequence", args).fetchall()
-            # 同一执行的输出共用 JSONL 流与本次提交/归属校验，不逐块重开和重复核验。
-            items = tuple(self._storage.read_items(
-                session_id, thread_id, item_ids=(row[0] for row in rows), connection=connection,
-            )) if rows else ()
-        superseded = superseded_item_ids(items)
-        items = tuple(item for item in items if item.item_id not in superseded)
+            carriers = []
+            for item_id, sequence, kind, turn_id, group_id, manifest_json in connection.execute(sql, args):
+                manifest = ItemProjectionManifest.from_dict(json.loads(manifest_json))
+                carriers.append(ItemCarrierMetadata(
+                    item_id, sequence, kind, turn_id, group_id, manifest.projection_identity,
+                    manifest.projection_group, manifest.provenance_relations,
+                ))
+            revised = superseded_canonical_message_item_ids(carriers)
+            selected = [item for item in carriers if item.item_id not in revised]
+            shadows = superseded_stream_content_item_ids(selected)
+            output_ids = [
+                item.item_id for item in selected
+                if item.semantic_kind == "assistant_output" and item.item_id not in shadows
+            ]
+            items = self._storage.read_items(
+                session_id, thread_id, item_ids=output_ids, connection=connection,
+            ) if output_ids else []
         codec = self._storage._codec()
         return (
             # 只投影所选输出的正文；组内单项不作为完整消息重建，也不补读思考／工具。
@@ -247,11 +270,18 @@ class RuntimeWakeupStorageMixin:
             result.append({"job_id": job_id, "execution_id": execution_id, "state": state, "revision": f"{execution_id}:{outcome}:{updated_at}:{last_model_call_id}"})
         return result
 
-    def runtime_execution_outcome(self, session_id: str, thread_id: str, execution_id: str) -> str:
-        return self.runtime_execution_state(session_id, thread_id, execution_id)[0]
+    def runtime_execution_outcome(
+        self, session_id: str, thread_id: str, execution_id: str, *, snapshot: RolloutReadSnapshot | None = None,
+    ) -> str:
+        return self.runtime_execution_state(session_id, thread_id, execution_id, snapshot=snapshot)[0]
 
-    def runtime_execution_state(self, session_id: str, thread_id: str, execution_id: str) -> tuple[str, str | None]:
-        with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
+    def runtime_execution_state(
+        self, session_id: str, thread_id: str, execution_id: str, *, snapshot: RolloutReadSnapshot | None = None,
+    ) -> tuple[str, str | None]:
+        if snapshot is None:
+            with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
+                return self._execution_outcome_row(connection, session_id, thread_id, execution_id)
+        with self._storage.read_connection(session_id, thread_id, snapshot=snapshot) as connection:
             return self._execution_outcome_row(connection, session_id, thread_id, execution_id)
 
     @staticmethod
@@ -323,6 +353,17 @@ class RuntimeWakeupStorageMixin:
                 "SELECT dispatch_generation FROM runtime_execution_wakeups WHERE admission_idempotency_key = ?",
                 (wakeup.admission_idempotency_key,),
             ).fetchone()[0])
+
+    def runtime_wakeup_dispatch_settled(self, wakeup: RuntimeExecutionWakeup) -> bool:
+        """已取得派发回执且原队列已终结时，恢复无需再领取这次派发。"""
+        with self._storage.read_connection(wakeup.session_id, wakeup.thread_id) as connection:
+            return connection.execute(
+                "SELECT 1 FROM runtime_execution_wakeups AS wakeup JOIN execution_queue AS queue "
+                "ON queue.checkpoint_ns = '' AND queue.job_id = wakeup.job_id AND queue.execution_id = wakeup.execution_id "
+                "WHERE wakeup.session_id = ? AND wakeup.thread_id = ? AND wakeup.admission_idempotency_key = ? "
+                "AND wakeup.state = 'dispatched' AND wakeup.dispatch_receipt_json IS NOT NULL AND queue.phase = 'terminal'",
+                (wakeup.session_id, wakeup.thread_id, wakeup.admission_idempotency_key),
+            ).fetchone() is not None
 
     def finish_runtime_wakeup(
         self, wakeup: RuntimeExecutionWakeup, *, dispatch_generation: int,

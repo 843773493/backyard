@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Awaitable
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
@@ -19,7 +28,6 @@ from app.api.deps import (
     get_attachment_blob_store,
     get_job_service,
     get_message_service,
-    get_rollout_checkpoint_saver,
     get_session_communication_service,
     get_session_orchestrator,
     get_session_service,
@@ -28,9 +36,11 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import (
+    client_error_message,
     not_found_http_error,
     state_conflict_error,
     state_conflict_http_error,
+    workspace_business_error,
 )
 from app.api.workspace_file_response import (
     WorkspaceFileResponse,
@@ -46,6 +56,7 @@ from app.domain.itemized.execution_queue import (
     QueueOrderConflictError,
 )
 from app.domain.itemized.execution_steering import SteerConflictError
+from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
 from app.schemas.internal_v2.communication import (
@@ -71,6 +82,8 @@ from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestPolicyUpdateRequest,
     PendingRequestReorderRequest,
+    PendingRequestWithdrawalDTO,
+    PendingRequestWithdrawalRequest,
 )
 from app.schemas.internal_v2.turn import ThreadAttachmentListDTO
 from app.services.business.communication.errors import DIRECTED_TARGET_INELIGIBLE
@@ -79,12 +92,12 @@ from app.services.business.message_service import MessageService
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
-from app.services.infrastructure.rollout_context.checkpoint.saver import (
-    RolloutCheckpointSaver,
-)
 from app.services.infrastructure.workspace_service import WorkspaceService
 from app.services.orchestration.communication.service import SessionCommunicationService
-from app.services.orchestration.session_messages import SessionMessageOrchestrator
+from app.services.orchestration.session_messages import (
+    ComposerInputNotReceived,
+    SessionMessageOrchestrator,
+)
 from app.services.orchestration.session_turn_replay_service import (
     SessionTurnReplayService,
 )
@@ -132,7 +145,7 @@ async def list_pending_requests(
             result = await job_service.list_pending(session_id, thread_id=thread_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    except SessionDeletionPendingError as error:
+    except (SessionDeletionPendingError, SessionArchiveConflictError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
@@ -183,24 +196,24 @@ async def remove_pending_request(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.delete(
-    "/{session_id}/pending-requests",
-    response_model=APIResponse[PendingRequestListDTO],
-    summary="清空会话待处理消息",
+@router.post(
+    "/{session_id}/threads/{thread_id}/pending-requests/withdraw",
+    response_model=APIResponse[PendingRequestWithdrawalDTO],
+    summary="撤回指定的排队消息",
 )
-async def clear_pending_requests(
+async def withdraw_pending_requests(
     session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    payload: PendingRequestWithdrawalRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     job_service: Annotated[JobServiceProtocol, Depends(get_job_service)],
     session_service: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
-    thread_id: CanonicalThreadId | None = None,
 ):
     try:
         async with session_service.session_read_admission(session_id):
-            if thread_id is not None:
-                thread_id = await session_service.resolve_thread(session_id, thread_id)
-        result = await job_service.clear_pending(session_id, thread_id=thread_id)
+            await session_service.resolve_thread(session_id, thread_id)
+        result = await job_service.withdraw_pending(session_id, thread_id, message_ids=tuple(payload.message_ids))
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -240,30 +253,54 @@ async def update_pending_request_policy(
     return APIResponse(data=result, request_id=request_id)
 
 
+async def _submit_composer_message(
+    session_orchestrator: SessionMessageOrchestrator,
+    session_id: str,
+    payload: MessageRunRequest,
+    *,
+    thread_id: str | None = None,
+) -> ComposerInputAccepted:
+    not_received = False
+    try:
+        result = await session_orchestrator.submit_user_message(session_id, payload, thread_id=thread_id)
+        if isinstance(result, ComposerInputNotReceived):
+            not_received = True
+            raise result.error
+        return result
+    except (
+        SessionArchiveConflictError, ThreadSelectionChangedError, SessionDeletionPendingError,
+        MessageSubmissionConflictError, KeyError, NotFoundError, ValueError, JobAdmissionClosedError,
+    ) as error:
+        if isinstance(error, (SessionArchiveConflictError, ThreadSelectionChangedError)):
+            failure = state_conflict_error(error)
+        elif isinstance(error, (SessionDeletionPendingError, MessageSubmissionConflictError)):
+            failure = state_conflict_http_error(error)
+        elif isinstance(error, (KeyError, NotFoundError)):
+            if thread_id is None:
+                raise
+            failure = not_found_http_error(error)
+        elif isinstance(error, JobAdmissionClosedError):
+            failure = HTTPException(status_code=503, detail=str(error))
+        else:
+            failure = HTTPException(status_code=400, detail=str(error))
+        if not_received:
+            failure.headers = {**(failure.headers or {}), MESSAGE_SUBMISSION_OUTCOME_HEADER: "not_received"}
+        raise failure from error
+
+
 @router.post(
     "/{session_id}/messages",
     response_model=APIResponse[ComposerInputAccepted],
     summary="按原操作身份接收 Composer 消息",
 )
-async def create_message_and_run(
+async def submit_session_composer_input(
     session_id: CanonicalSessionId,
     payload: MessageRunRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
 ):
-    try:
-        result = await session_orchestrator.submit_user_message(session_id, payload)
-    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
-        raise state_conflict_error(error) from error
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except MessageSubmissionConflictError as error:
-        raise state_conflict_http_error(error) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except JobAdmissionClosedError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
+    result = await _submit_composer_message(session_orchestrator, session_id, payload)
     return APIResponse(message="ok", data=result, request_id=request_id)
 
 
@@ -272,25 +309,12 @@ async def create_message_and_run(
     response_model=APIResponse[ComposerInputAccepted],
     summary="接收发往精确 Thread 的 Composer 消息",
 )
-async def create_thread_message_and_run(
+async def submit_thread_composer_input(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: MessageRunRequest,
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     session_orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
 ):
-    try:
-        result = await session_orchestrator.submit_user_message(session_id, payload, thread_id=thread_id)
-    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
-        raise state_conflict_error(error) from error
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
-    except MessageSubmissionConflictError as error:
-        raise state_conflict_http_error(error) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except JobAdmissionClosedError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
+    result = await _submit_composer_message(session_orchestrator, session_id, payload, thread_id=thread_id)
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -350,7 +374,7 @@ async def get_execution_steer(
     orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
 ):
     try:
-        result = await orchestrator.execution_steer(session_id, thread_id, execution_id, operation_id)
+        result = await orchestrator.get_execution_steer_receipt(session_id, thread_id, execution_id, operation_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except (SteerConflictError, SessionDeletionPendingError) as error:
@@ -375,7 +399,7 @@ async def dispatch_inter_agent_message(
     except SessionArchiveConflictError as error:
         raise state_conflict_error(error) from error
     except ClientStateConflictError as error:
-        raise HTTPException(status_code=409, detail={"code": DIRECTED_TARGET_INELIGIBLE, "reason": str(error)}) from error
+        raise workspace_business_error(409, {"code": DIRECTED_TARGET_INELIGIBLE, "reason": client_error_message(error)}) from error
     except (ValueError, RuntimeError, KeyError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
@@ -411,7 +435,7 @@ async def withdraw_communication(
     if payload.target.session_id != session_id or payload.source.gateway_id != origin:
         raise HTTPException(status_code=400, detail="撤回 path/source 与认证 origin 不一致")
     try:
-        result = await service.withdraw_main(payload)
+        result = await service.withdraw_target(payload)
     except (KeyError, NotFoundError, PermissionError) as error:
         raise HTTPException(status_code=403, detail="当前 Thread 不可撤回该通信") from error
     except ValueError as error:
@@ -429,7 +453,7 @@ async def inspect_thread_activity(
     if payload.target.session_id != session_id or payload.source.gateway_id != origin:
         raise HTTPException(status_code=400, detail="活动查询 path/source 与认证 origin 不一致")
     try:
-        result = await service.inspect_main(payload)
+        result = await service.inspect_target(payload)
     except (KeyError, NotFoundError) as error:
         raise HTTPException(status_code=404, detail="没有可披露的 Thread 活动或回执") from error
     except ValueError as error:
@@ -446,13 +470,13 @@ async def observe_communication(
 ):
     if payload.target.session_id != session_id or payload.source.gateway_id != origin:
         raise HTTPException(status_code=400, detail="观察 path/source 与认证 origin 不一致")
-    from app.core.trace_middleware import require_current_gateway_id
+    from app.core.execution_identity import require_current_gateway_id
     if payload.target.gateway_id != require_current_gateway_id("target observation"):
         raise HTTPException(status_code=400, detail="观察 Gateway audience 不一致")
     try:
         result = await service.observations.observe(payload)
     except RemoteObservationError as error:
-        raise HTTPException(status_code=409, detail=error.to_wire()) from error
+        raise workspace_business_error(409, {**error.to_wire(), "owner": "communication_observation"}) from error
     except (ValueError, RuntimeError, KeyError, OSError, sqlite3.Error) as error:
         detail = (
             f"冷观察操作失败: session_id={session_id}, thread_id={payload.target.thread_id}, "
@@ -533,11 +557,10 @@ async def discard_thread_attachment(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     attachment_store: Annotated[AttachmentBlobStore, Depends(get_attachment_blob_store)],
-    messages: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
     file_id: str = Query(min_length=1),
 ) -> APIResponse[None]:
     try:
-        await attachment_store.discard_upload(session_id, thread_id, file_id, messages=messages)
+        await attachment_store.discard_upload(session_id, thread_id, file_id)
     except FileNotFoundError as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -575,27 +598,19 @@ async def get_session_attachment_content(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
     attachment_store: Annotated[AttachmentBlobStore, Depends(get_attachment_blob_store)],
-    job_service: Annotated[JobServiceProtocol, Depends(get_job_service)],
+    sessions: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
     file_id: str = Query(min_length=1),
     variant: str = Query(default="original", pattern="^(original|thumbnail)$"),
     max_edge: int = Query(default=512, ge=64, le=1024),
 ) -> Response:
-    async def read_content():
-        return (
-            attachment_store.read_thumbnail(
-                session_id,
-                file_id,
-                max_edge=max_edge,
-            )
-            if variant == "thumbnail"
-            else attachment_store.read(session_id, file_id)
-        )
-
     try:
-        content = await job_service.run_session_preparation(
-            session_id,
-            read_content,
-        )
+        async with sessions.session_read_admission(session_id):
+            content = await run_sync_shielded(
+                attachment_store.read_session_content, session_id, file_id,
+                thumbnail_edge=max_edge if variant == "thumbnail" else None,
+            )
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
@@ -704,22 +719,7 @@ async def replay_message_turn(
     request_id: Annotated[str, Depends(get_request_id)],
     replay_service: Annotated[SessionTurnReplayService, Depends(get_session_turn_replay_service)],
 ):
-    try:
-        result = await replay_service.replay_message(session_id, message_id, payload)
-    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
-        raise state_conflict_error(error) from error
-    except (KeyError, NotFoundError) as exc:
-        # 回退入口先解析权威 main thread，缺失时由 owner 查询抛出明确错误。
-        raise not_found_http_error(exc) from exc
-    except ValueError as exc:
-        logger.exception(
-            "消息重放失败: session_id=%s message_id=%s action=%s",
-            session_id,
-            message_id,
-            payload.action,
-        )
-        raise state_conflict_http_error(exc) from exc
-    return APIResponse(data=result, request_id=request_id)
+    return await _replay_response(replay_service.replay_message(session_id, message_id, payload), request_id)
 
 
 @router.post(
@@ -735,19 +735,37 @@ async def replay_turn(
     request_id: Annotated[str, Depends(get_request_id)],
     replay_service: Annotated[SessionTurnReplayService, Depends(get_session_turn_replay_service)],
 ):
+    return await _replay_response(replay_service.replay_turn(session_id, turn_id, payload), request_id)
+
+
+@router.post(
+    "/{session_id}/threads/{thread_id}/turns/{turn_id}/replay",
+    response_model=APIResponse[MessageReplayAccepted],
+    summary="回退精确 Thread 中的 Turn 并接收替换输入",
+)
+async def replay_thread_turn(
+    session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    turn_id: str,
+    payload: MessageReplayRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    replay_service: Annotated[SessionTurnReplayService, Depends(get_session_turn_replay_service)],
+):
+    return await _replay_response(
+        replay_service.replay_turn(session_id, turn_id, payload, thread_id=thread_id), request_id,
+    )
+
+
+async def _replay_response(result: Awaitable[MessageReplayAccepted], request_id: str):
     try:
-        result = await replay_service.replay_turn(session_id, turn_id, payload)
+        accepted = await result
     except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
         raise state_conflict_error(error) from error
-    except (KeyError, NotFoundError) as exc:
-        # 会话缺失时由 message/job 链路的 catalog 解析抛 KeyError。
-        raise not_found_http_error(exc) from exc
-    except ValueError as exc:
-        logger.exception(
-            "Turn 重放失败: session_id=%s turn_id=%s action=%s",
-            session_id,
-            turn_id,
-            payload.action,
-        )
-        raise state_conflict_http_error(exc) from exc
-    return APIResponse(data=result, request_id=request_id)
+    except MessageSubmissionConflictError as error:
+        raise HTTPException(409, detail={"code": "message_submission_conflict", "message": str(error)}) from error
+    except (SessionDeletionPendingError, ValueError) as error:
+        raise state_conflict_http_error(error) from error
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    return APIResponse(data=accepted, request_id=request_id)

@@ -494,6 +494,7 @@ def channel_manifest() -> dict[str, object]:
     plugin["contributes"]["channels"] = [{
         "id": "browser.chat", "name": "Chat", "service_id": "browser", "contract_version": 1,
         "registration_methods": ["qr", "credentials"], "capabilities": ["direct_text", "group_mention_text"],
+        "credential_fields": [{"key": "app_secret", "label": "App Secret", "required": True, "secret": True}],
     }]
     return manifest
 

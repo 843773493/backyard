@@ -125,6 +125,7 @@ class NavigationMutationExecutor:
         delete_runner: DeleteRunner | None = None,
         archive_admission: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
         stop_for_archive: Callable[[str, str | None], Awaitable[None]] | None = None,
+        publish_archive: Callable[[str], None] | None = None,
     ) -> None:
         if not isinstance(store, SessionCatalogStore):
             raise TypeError(f"store 必须是 SessionCatalogStore: {store!r}")
@@ -139,6 +140,7 @@ class NavigationMutationExecutor:
         self._delete_runner = delete_runner
         self._archive_admission = archive_admission
         self._stop_for_archive = stop_for_archive
+        self._publish_archive = publish_archive
         self._gate = (
             gate if gate is not None else NavigationTopologyGate(store.sessions_root)
         )
@@ -255,11 +257,8 @@ class NavigationMutationExecutor:
                     f"operation_id={operation.operation_id}, state={operation.state}"
                 )
             try:
-                result = await self._path_resolver.delete_subtree(
-                    idempotency_key=delete_record.subtree_delete_idempotency_key,
-                    root_node_id=delete_record.root_node_id,
-                    mark_transaction_hook=self._subtree_delete_mark_hook,
-                    finish_transaction_hook=self._subtree_delete_finish_hook,
+                result = await self._delete_subtree(
+                    delete_record.subtree_delete_idempotency_key, delete_record.root_node_id,
                 )
             except Exception as error:
                 if operation is None:
@@ -356,6 +355,9 @@ class NavigationMutationExecutor:
             logger.exception("会话归档未完成: operation_id=%s, session_id=%s", record.operation_id, session_id)
             async with self._node_mutation_admission(record):
                 self._reject(record, error, claim=False)
+        else:
+            if self._publish_archive is not None:
+                self._publish_archive(session_id)
         self._notify_directory(session_id)
 
     # ------------------------------------------------------------------
@@ -463,6 +465,7 @@ class NavigationMutationExecutor:
                 record.target_node_id,
                 expected_revision=int(record.params["expected_revision"]),
                 expected_title=str(record.params["expected_title"]),
+                fork_creation_key=record.params.get("fork_creation_key"),
                 new_title=str(record.params["name"]),
                 connection=connection,
             )
@@ -536,6 +539,19 @@ class NavigationMutationExecutor:
             raise NavigationSkipped(record.operation_id)
         return claimed
 
+    async def _delete_subtree(self, operation_id: str, root_node_id: str) -> SubtreeDeleteResult:
+        # 恢复与首次执行都需要本次运行的 Job 排空，目录标记只代表逻辑提交。
+        if self._delete_runner is not None:
+            return await self._delete_runner(
+                operation_id, root_node_id, self._subtree_delete_mark_hook, self._subtree_delete_finish_hook,
+            )
+        return await self._path_resolver.delete_subtree(
+            idempotency_key=operation_id,
+            root_node_id=root_node_id,
+            mark_transaction_hook=self._subtree_delete_mark_hook,
+            finish_transaction_hook=self._subtree_delete_finish_hook,
+        )
+
     async def _execute_delete(
         self,
         record: NavigationMutationRecord,
@@ -548,20 +564,7 @@ class NavigationMutationExecutor:
         """
         claimed = self._claim_or_raise(record)
         try:
-            if self._delete_runner is None:
-                result = await self._path_resolver.delete_subtree(
-                    idempotency_key=claimed.operation_id,
-                    root_node_id=claimed.target_node_id,
-                    mark_transaction_hook=self._subtree_delete_mark_hook,
-                    finish_transaction_hook=self._subtree_delete_finish_hook,
-                )
-            else:
-                result = await self._delete_runner(
-                    claimed.operation_id,
-                    claimed.target_node_id,
-                    self._subtree_delete_mark_hook,
-                    self._subtree_delete_finish_hook,
-                )
+            result = await self._delete_subtree(claimed.operation_id, claimed.target_node_id)
         except (KeyError, ValueError, RuntimeError, SubtreeDeleteWaitTimeout) as error:
             committed = self._read_committed_delete(claimed)
             if committed is None:

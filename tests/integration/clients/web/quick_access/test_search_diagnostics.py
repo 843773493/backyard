@@ -8,11 +8,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -51,8 +51,7 @@ async def test_plain_info_warning_and_limited_state_reach_original_search_ui(
         (workspace / f"notice-{name}.txt").write_text("c" * 2200 + "\nnoticeword " + "p" * 2200 + "\n", encoding="utf-8")
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "搜索诊断验收需要 Chromium"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
                "node", "tests/integration/clients/web/quick_access/search_diagnostics.mjs"]
     result_path = context.artifacts_dir / "diagnostics.json"
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:

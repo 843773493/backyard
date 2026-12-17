@@ -4,7 +4,7 @@
 
 ```text
 pending/
-└── PendingQueueBar.tsx          # Composer 中的待处理消息队列
+└── PendingQueueDetails.tsx          # Composer 中的待处理消息队列
 ```
 
 # 可修改内容

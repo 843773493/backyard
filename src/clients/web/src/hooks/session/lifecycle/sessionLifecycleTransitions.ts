@@ -51,7 +51,7 @@ export function applySessionSelectionTransition(
   next.status = t('navigation.sessions.loadingHistory');
   Object.assign(next, resetAgentStateFields(next));
   appendFrontendEvent(
-    next.eventQueuesBySession,
+    next.eventQueuesByThreadScope,
     selected.session_id,
     "session_selected",
     t('navigation.sessions.switchAction'),

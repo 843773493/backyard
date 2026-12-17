@@ -23,18 +23,14 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from tests.harness.python.run_context import TestRunContext
-from tests.support.workspaces import prepare_test_workspace
 
 
 @pytest.fixture
 def catalog_workspace(request: pytest.FixtureRequest) -> Iterator[Path]:
     context = TestRunContext.from_test_file(Path(request.node.path))
     root = context.runtime_root_for_node(request.node.nodeid) / "workspace"
-    prepare_test_workspace(
-        workspace_root=root,
-        template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(),
-    )
+    # 其它 fixture 可能已经在此节点登记了真实会话。
+    root.mkdir(parents=True, exist_ok=True)
     workspace_id = load_or_create_workspace_id(root)
     with workspace_context(workspace_id, root):
         yield root

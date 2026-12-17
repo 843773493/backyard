@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, message_to_dict
 
 from app.domain.itemized.compaction import CanonicalTextRange
 from app.domain.itemized.epoch.seal_binding import ContextSealBinding
@@ -136,11 +136,15 @@ def project_native_context(
         raise ValueError("context plan 未 sealed，不能进入 projector")
     # Responses 的另一份消息视图直接消费此次校验结果，不再重放整段封存前缀。
     messages = project_sealed_prefix(plan, seal_binding, items, request_only_content) if seal_binding is not None else None
-    # stream sink 与 checkpoint sink 都保存了同一次模型调用的 canonical 事实，
-    # 但 provider wire 只能发送一个 carrier；否则历史会出现两份工具调用/输出。
-    # 同一规则必须和 LangChain/history 投影保持一致。
+    entries = list(validate_projection_selection(plan.selection))
+    # 只有本次确实发送的事实才参与载体归并。派生请求可以加载未选原件
+    # 供溯源校验，截点外的 checkpoint 结果不能屏蔽入选的 stream 结果。
+    selected_items = {
+        ref_identity(entry.ref): resolve_selected_item(entry, items)
+        for entry in entries if entry.included and entry.ref.ref_type == "canonical_item"
+    }
     by_thread: dict[str, list[CanonicalItemRecord]] = {}
-    for (_ref_type, _item_id, thread_id), item in items.items():
+    for (_ref_type, _item_id, thread_id), item in selected_items.items():
         by_thread.setdefault(thread_id, []).append(item)
     superseded = {
         ("canonical_item", item_id, thread_id)
@@ -151,22 +155,23 @@ def project_native_context(
     tools: list[dict[str, object]] = []
     losses: list[str] = []
     wire_sources: list[dict[str, object]] = []
-    entries = list(validate_projection_selection(plan.selection))
     contributions = {source.contribution_id: source for source in plan.contributions}
+    receipt_ids = {source.contribution_id for source in plan.contributions
+                   if source.contribution_kind == "fork_tool_receipt"}
+    receipts = {message.id: message for message in (messages or ()) if message.id in receipt_ids} if receipt_ids else {}
     frame_by_ref = {}
-    root_source_refs: set[tuple[str, ...]] = set()
     if seal_binding is not None:
+        # 派生请求可以保留来源 Thread 的 canonical 引用。封存校验已确认
+        # frame 中每个 item_id 唯一，按实际选集取得它的归属。
+        canonical_identities = {identity[1]: identity for identity in selected_items}
         for frame in seal_binding.prefix.state.frames:
             if frame.role != "system":
                 for ref in frame.item_refs:
-                    ids = frame.content.get("item_ids", [ref.ref_id]) if isinstance(frame.content, Mapping) and ref.ref_type == "canonical_item" else [ref.ref_id]
-                    for ref_id in ids:
-                        frame_by_ref[("canonical_item" if ref.ref_type == "canonical_item" else "request_only", ref_id, plan.thread_id)] = frame
-        root_source_refs = {
-            selection_ref_identity(entry.ref) for entry in entries
-            if entry.included and entry.ref.ref_type != "tool_set"
-            and selection_ref_identity(entry.ref) not in frame_by_ref
-        }
+                    if ref.ref_type == "canonical_item":
+                        for item_id in frame.content["item_ids"]:
+                            frame_by_ref[canonical_identities[item_id]] = frame
+                    else:
+                        frame_by_ref[("request_only", ref.ref_id, plan.thread_id)] = frame
         if seal_binding.root is not None:
             inputs.append({"role": "system", "content": _text_blocks(seal_binding.root.content, role="system")})
         entries.sort(key=lambda entry: (
@@ -183,13 +188,23 @@ def project_native_context(
         if isinstance(ref, ToolSetRef):
             tools.extend(project_tool_set_ref(ref, target_format="responses"))
             continue
-        if selection_ref_identity(ref) in root_source_refs:
+        identity = ref_identity(ref)
+        frame = frame_by_ref.get(identity)
+        if ref.ref_type == "request_only" and seal_binding is not None and frame is None:
             continue
         start = len(inputs)
         if ref.ref_type == "request_only":
             body = resolve_selected_request_body(contributions, entry, request_only_content)
             source = contributions.get(entry.contribution_id)
-            if source is not None and source.contribution_kind == "model_message":
+            if source is not None and source.contribution_kind == "fork_tool_receipt":
+                receipt = receipts.get(ref.ref_id)
+                if receipt is None:
+                    raise ValueError("source-mismatch: 分支回执缺少封存的工具帧")
+                receipt_inputs, _ = project_message_inputs(
+                    message_to_dict(receipt), target_source=target_source, target_capabilities=target_capabilities,
+                )
+                inputs.extend(receipt_inputs)
+            elif source is not None and source.contribution_kind == "model_message":
                 if plan.selection_policy != "derived_request":
                     raise ValueError("source-mismatch: model_message 只能属于摘要候选")
                 summary_inputs, summary_losses = _summary_message_inputs(
@@ -201,8 +216,7 @@ def project_native_context(
                 role = "user" if seal_binding is not None else "system"
                 content = _text_blocks(body, role=role)
                 # 原始正文仍须能编码；已封存来源只发送 frame 中确定的模型正文。
-                if seal_binding is not None:
-                    frame = frame_by_ref[selection_ref_identity(ref)]
+                if frame is not None:
                     content = _text_blocks(frame.content, role=role)
                     if frame.ordinal in emitted_source_frames:
                         wire_sources.append({"input_index": emitted_source_frames[frame.ordinal],
@@ -211,10 +225,9 @@ def project_native_context(
                     emitted_source_frames[frame.ordinal] = len(inputs)
                 inputs.append({"role": role, "content": content})
         else:
-            item = resolve_selected_item(entry, items)
-            if ref_identity(ref) in superseded:
+            if identity in superseded:
                 continue
-            frame = frame_by_ref.get(selection_ref_identity(ref))
+            item = selected_items[identity]
             if frame is not None and isinstance(frame.content, Mapping) and "text_range" in frame.content:
                 part = CanonicalTextRange.from_dict(frame.content["text_range"])
                 message = project_text_range(item, part)

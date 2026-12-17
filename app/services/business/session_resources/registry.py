@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 
 from app.abstractions.session_resources import SessionResourceProviderProtocol
 from app.domain.session_stop import SessionStopPolicy
@@ -19,7 +19,10 @@ class SessionResourceProviderRegistry:
     def __init__(
         self,
         providers: Iterable[SessionResourceProviderProtocol] = (),
+        *,
+        stop_participants: Iterable[Callable[[str, str | None, SessionStopPolicy], Awaitable[None]]] = (),
     ) -> None:
+        self._stop_participants = tuple(stop_participants)
         self._providers: dict[SessionResourceKind, SessionResourceProviderProtocol] = {}
         for provider in providers:
             self.register(provider)
@@ -110,6 +113,8 @@ class SessionResourceProviderRegistry:
         self, session_id: str, *, policy: SessionStopPolicy,
         thread_id: str | None = None,
     ) -> dict[SessionResourceKind, int]:
+        for stop in self._stop_participants:
+            await stop(session_id, thread_id, policy)
         cleaned: dict[SessionResourceKind, int] = {}
         actions = {"background_task": policy.background_task, "terminal": policy.terminal, "browser": policy.browser}
         for provider in self.providers():

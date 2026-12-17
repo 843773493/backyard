@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 
@@ -15,11 +15,12 @@ from app.abstractions.session_context import (
 )
 from app.api.deps import get_session_context_query_service
 from app.api.errors import (
-    not_found_http_error,
+    client_error_message,
     session_context_revision_http_error,
     state_conflict_http_error,
+    workspace_business_error,
 )
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.session_context import (
@@ -53,20 +54,21 @@ async def read_context(
     try:
         result = await query_service.read_context(payload)
     except SessionContextCursorError as error:
-        raise HTTPException(status_code=400, detail=error.detail()) from error
+        raise workspace_business_error(400, error.detail()) from error
     except SessionContextRevisionChangedError as error:
         raise session_context_revision_http_error(error) from error
     except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
+        raise workspace_business_error(404, client_error_message(error), disclose=False) from error
+    except ForbiddenError as error:
+        raise workspace_business_error(403, client_error_message(error), disclose=False) from error
     except ResourceUriResolveError as error:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": error.reason_code, "message": str(error)},
+        raise workspace_business_error(
+            400, {"owner": "resource_uri_resolver", "code": error.reason_code, "message": str(error)},
         ) from error
     except (ValidationError, PydanticSerializationError):
         raise
     except (TypeError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        raise workspace_business_error(400, client_error_message(error)) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except RuntimeError as error:
@@ -98,24 +100,25 @@ async def search_context(
     try:
         result = await query_service.search_context(payload)
     except (SessionContextSearchPatternError, SessionContextSearchBudgetError, SessionContextCursorError) as error:
-        raise HTTPException(status_code=400, detail=error.detail()) from error
+        raise workspace_business_error(400, error.detail()) from error
     except TimeoutError as error:
-        raise HTTPException(
-            status_code=409, detail={"code": "deadline", "message": str(error)},
+        raise workspace_business_error(
+            409, {"code": "deadline", "message": str(error)},
         ) from error
     except SessionContextRevisionChangedError as error:
         raise session_context_revision_http_error(error) from error
     except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
+        raise workspace_business_error(404, client_error_message(error), disclose=False) from error
+    except ForbiddenError as error:
+        raise workspace_business_error(403, client_error_message(error), disclose=False) from error
     except ResourceUriResolveError as error:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": error.reason_code, "message": str(error)},
+        raise workspace_business_error(
+            400, {"owner": "resource_uri_resolver", "code": error.reason_code, "message": str(error)},
         ) from error
     except (ValidationError, PydanticSerializationError):
         raise
     except (TypeError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        raise workspace_business_error(400, client_error_message(error)) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)

@@ -17,7 +17,8 @@ from app.api import messages
 from app.api.deps import get_session_communication_service, verify_local_token
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
-from app.core.trace_middleware import GATEWAY_ID_HEADER, TraceMiddleware
+from app.core.trace_middleware import TraceMiddleware
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.schemas.internal_v2.communication import CommunicationObservationRequest
 from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.orchestration.communication.observation_persistence import (

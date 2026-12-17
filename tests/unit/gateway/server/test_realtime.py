@@ -7,7 +7,7 @@ import threading
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.testclient import TestClient
 
@@ -25,6 +25,7 @@ from app.protocol.realtime import (
 def realtime_client(monkeypatch):
     monkeypatch.setattr(api, "verify_gateway_token", lambda token: token if token == "test-token" else _unauthorized())
     app = FastAPI()
+    app.state.realtime_subscriptions = LifetimeScope("test-realtime")
     app.add_middleware(TraceMiddleware)
     app.include_router(api.router)
     calls, closed = [], []
@@ -80,7 +81,10 @@ def realtime_client(monkeypatch):
         return ProxyStreamingResponse(generate(), media_type='application/x-ndjson')
 
     with TestClient(app) as client:
-        yield client, calls, closed
+        try:
+            yield client, calls, closed
+        finally:
+            client.portal.call(app.state.realtime_subscriptions.close)
 
 
 def _unauthorized():
@@ -119,6 +123,64 @@ def test_multiple_workspaces_and_cancel_keep_other_subscription(realtime_client)
         assert 12 not in closed
         assert [(call[0], call[1]) for call in calls] == [(7, 'one'), (12, 'two'), (20, 'one')]
     assert set(closed) == {7, 12, 20}
+
+
+def test_gateway_shutdown_releases_subscriptions_without_waiting_for_browser_disconnect(realtime_client):
+    client, calls, closed = realtime_client
+    with authenticate(client) as first, authenticate(client) as second:
+        for socket, after in [(first, 7), (second, 12)]:
+            socket.send_json({"type": "auth", "token": "test-token"})
+            assert socket.receive_json()["type"] == "ready"
+            subscribe(socket, 1, after)
+            assert socket.receive_json()["type"] == "headers"
+            assert socket.receive_json()["type"] == "event"
+
+        client.portal.call(client.app.state.realtime_subscriptions.close)
+        assert set(closed) == {7, 12}
+        subscribe(first, 2, 20)
+        assert first.receive() == {"type": "websocket.close", "code": 1012, "reason": "gateway_shutdown"}
+        assert [call[0] for call in calls] == [7, 12]
+
+
+@pytest.mark.parametrize("frame", ["ready", "headers", "error"])
+async def test_disconnected_transport_settles_realtime_handler(realtime_client, frame):
+    client, _, closed = realtime_client
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    incoming.put_nowait({
+        "type": "websocket.receive", "text": json.dumps({
+            "type": "auth", "token": "invalid" if frame == "error" else "test-token",
+        }),
+    })
+    if frame == "headers":
+        incoming.put_nowait({
+            "type": "websocket.receive", "text": json.dumps({
+                "type": "subscribe", "subscription_id": 1,
+                "path": "/api/v1/session-catalog/events/stream?after=7",
+            }),
+        })
+
+    sent: list[str] = []
+
+    async def send(message):
+        kind = message["type"]
+        if kind == "websocket.send":
+            kind = json.loads(message["text"])["type"]
+        sent.append(kind)
+        if kind == frame:
+            # 复现 Uvicorn 的读端已见断开、写端正在发送的竞态。
+            raise RuntimeError(
+                "Unexpected ASGI message 'websocket.send', after sending 'websocket.close' "
+                "or response already completed."
+            )
+
+    await asyncio.wait_for(client.app({
+        "type": "websocket", "scheme": "ws", "path": "/api/gateway/realtime",
+        "query_string": b"", "headers": [], "state": {},
+    }, incoming.get, send), 3)
+    expected = ["ready", "headers"] if frame == "headers" else [frame]
+    assert sent == ["websocket.accept", *expected]
+    assert closed == []
 
 
 def test_http_failure_preserves_status_and_other_subscription(realtime_client):
@@ -259,6 +321,7 @@ def test_connection_admission_precedes_opening_upstream(realtime_client, monkeyp
         subscribe(socket, 3, 3)
         rejected = socket.receive_json()
         assert (rejected["subscription_id"], rejected["status"]) == (3, 429)
+        assert rejected["message"] == "实时连接的逻辑订阅已达上限（2）"
         assert [call[0] for call in calls] == [1, 2]
 
 
@@ -308,7 +371,7 @@ def test_rejects_invalid_auth_and_unregistered_write(realtime_client):
 
 @pytest.mark.parametrize("path", [
     "/api/v1/mcp/events", "/api/v1/config/events/stream", "/api/v1/jobs/control/events",
-    "/api/v1/debug/node/events", "/api/v1/sessions/ses_example/child-threads/events",
+    "/api/v1/debug/node/events", "/api/v1/sessions/ses_example/control/events",
     "/api/v1/sessions/ses_example/resources/events",
     "/api/v1/sessions/ses_example/threads/thr_example/history/events",
     "/api/v1/sessions/ses_example/threads/thr_example/transcript/events",

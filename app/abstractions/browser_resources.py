@@ -8,17 +8,22 @@ from typing import Literal, Protocol
 from app.abstractions.workspace_resources import (
     ResourceChanges,
     ResourceRequestError,
+    ResourceRequestNotDispatched,
     ResourceSnapshot,
     ResourceTransport,
 )
 
 BrowserAction = Literal[
     "read", "navigate", "click", "hover", "type", "drag", "dialog", "screenshot", "run",
-    "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock", "recording", "open-html", "start",
+    "resource-policy", "freeze", "wake", "discard", "device-profile", "agent-lock", "recording", "open-html", "start", "close",
 ]
+BROWSER_CAPACITY_CODES = frozenset({
+    "browser_workspace_logical_limit_exceeded", "browser_checkpoint_workspace_quota_exceeded",
+    "browser_creation_paused_memory_pressure",
+})
 
 
-class BrowserPluginDisabled(RuntimeError):
+class BrowserPluginDisabled(ResourceRequestNotDispatched):
     """当前工作区未绑定或已关闭 Browser 插件。"""
 
 
@@ -35,7 +40,6 @@ class BrowserRequestError(ResourceRequestError):
         self.path = path
         self.status = status
         self.payload = payload
-        self.operation_confirmed = False
         if method == "POST" and path == "/api/browsers" and isinstance(payload, dict):
             self.creation_receipt = payload.get("creation_receipt")
         self.code = payload.get("code") if isinstance(payload, dict) else None
@@ -65,6 +69,19 @@ class BrowserRequestError(ResourceRequestError):
             detail = f"{detail} ({', '.join(metadata)})"
         super().__init__(detail)
 
+    @property
+    def confirmed_capacity_code(self) -> str | None:
+        if (self.operation_confirmed and isinstance(self.code, str) and self.code in BROWSER_CAPACITY_CODES
+                and isinstance(self.creation_receipt, dict) and self.creation_receipt.get("outcome") == "not_created"):
+            return self.code
+        return None
+
+    @property
+    def capacity_limit(self) -> int | None:
+        if not isinstance(self.payload, dict):
+            return None
+        limit = self.payload.get("limit")
+        return limit if type(limit) is int and limit > 0 else None
 
 
 class BrowserTransport(ResourceTransport, Protocol):

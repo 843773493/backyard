@@ -7,20 +7,32 @@ import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from boxteam_plugin_sdk.logging_contract import (
     RuntimeLogContract,
     load_runtime_log_contract,
 )
 
-from app.core.config_sources import parse_stable_config_file, read_stable_config_file
+from app.core.config_sources import (
+    StableConfigFile,
+    parse_stable_config_file,
+    read_stable_config_file,
+)
 from app.gateway.config.connection_ids import _CONNECTION_ID_RECORD_VERSION
 from app.services.infrastructure.config.recovery import plan_stopped_config_recovery
+from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
 from app.services.infrastructure.config.state import CONFIG_LIFECYCLE_STATES
 from configs import GATEWAY_CONFIG_VERSION, WORKSPACE_CONFIG_VERSION
+from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
+    _FROZEN_0_0_65_SKILL_DEFAULT,
+    RETIRED_GATEWAY_V6_PATHS,
+    _gateway_nodes,
+    _skill_groups,
+    has_retired_gateway_v6_fields,
+)
 
 ConfigDomain = Literal["gateway", "workspace"]
 TARGET_CONFIG_VERSIONS = {"gateway": GATEWAY_CONFIG_VERSION, "workspace": WORKSPACE_CONFIG_VERSION}
@@ -69,6 +81,18 @@ class LoggingMigrationInput:
     @property
     def target_version(self) -> int:
         return _CONNECTION_ID_RECORD_VERSION if self.kind == "connection_identity" else TARGET_CONFIG_VERSIONS[self.domain]
+
+    @property
+    def retires_gateway_defaults(self) -> bool:
+        if self.domain != "gateway" or self.config_version != 6:
+            return False
+        if self.kind in {"file", "source_layer"}:
+            return self.payload is not None and has_retired_gateway_v6_fields(self.payload, document=True)
+        return (self.payload is not None and has_retired_gateway_v6_fields(self.payload, document=False)) or any(
+            isinstance(detail, dict) and isinstance(document := detail.get("document"), dict)
+            and has_retired_gateway_v6_fields(document, document=True)
+            for detail in (self.source_baseline or {}).values()
+        )
 
     def settings(self, contract: RuntimeLogContract) -> dict[str, str | bool]:
         payload = self.payload or {}
@@ -148,12 +172,16 @@ class RuntimeLoggingMigrationPlan:
     contract: RuntimeLogContract
     databases: tuple[tuple[ConfigDomain, Path], ...] = ()
     recoveries: tuple[dict[str, str], ...] = ()
+    workspace_v7_defaults: dict | None = None
+    source_settlements: tuple[tuple[str, int, str], ...] = ()
+    transfer_legacy_skills: bool = False
 
     @property
     def requires_upgrade(self) -> bool:
         return self.settings is not None or any(
             (item.payload is not None or item.kind == "source_layer") and (
                 item.config_version != item.target_version
+                or item.retires_gateway_defaults
                 or item.payload is not None and (
                     item.domain == "workspace" and "logger" in item.payload
                     or item.domain == "workspace" and isinstance(item.payload.get("runtime"), dict)
@@ -176,13 +204,18 @@ class RuntimeLoggingMigrationPlan:
         return {
             "validation_stage": "logging_preflight",
             "target_config_versions": dict(TARGET_CONFIG_VERSIONS),
-            "retired_gateway_fields": ["/features/session_generators", "/ui/theme"],
+            "retired_gateway_fields": ["/features/session_generators", "/ui/theme", *RETIRED_GATEWAY_V6_PATHS],
+            "transfer_legacy_skills": self.transfer_legacy_skills,
             "settings": self.settings,
             "preserve_gateway_layers": self.settings is None,
             "explicit_choices": self.choices,
             "conflicts": list(self.conflicts),
             "unsettled": list(self.unsettled),
             "recoveries": list(self.recoveries),
+            "source_settlements": [
+                {"source_key": key, "source_generation": generation, "workspace_id": workspace_id, "status": "superseded"}
+                for key, generation, workspace_id in self.source_settlements
+            ],
             "sources": [
                 {
                     "source": item.identity, "domain": item.domain,
@@ -248,7 +281,7 @@ def _read_database(
         for key, presence, content, revision, digest, version in connection.execute(
             "SELECT config_key, presence, payload_json, layer_revision, layer_digest, config_version FROM config_source_layers ORDER BY config_key"
         ):
-            if key not in _SOURCE_KEYS[domain]:
+            if key not in _SOURCE_KEYS[domain] and not key.startswith("source_"):
                 continue
             if presence not in {"present", "absent"} or (presence == "present") != (content is not None):
                 raise ValueError(f"SQLite 配置来源存在性与正文不一致: {path}#{key}")
@@ -323,17 +356,139 @@ def _read_database(
     return inputs, unsettled, recoveries
 
 
-def _read_shared_source_owner(path: Path) -> list[dict[str, str]]:
+def _read_shared_source_owner(
+    path: Path, workspaces: tuple[Path, ...],
+) -> tuple[list[dict[str, str]], tuple[tuple[str, int, str], ...]]:
     if not path.exists():
-        return []
+        return [], ()
+    from app.core.workspace_identity import read_workspace_id, workspace_identity_path
+
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as connection:
-        return [
+        connection.execute("BEGIN")
+        settlements: set[tuple[str, int, str]] = set()
+        unsettled_workspaces = {row[0] for row in connection.execute(
+            "SELECT DISTINCT workspace_id FROM config_source_fanout WHERE (status='applying' AND result='restart_required' OR status='failed' AND result='failed')"
+        )}
+        for root in workspaces if unsettled_workspaces else ():
+            database = root / ".boxteam/state/workspace.sqlite"
+            if not database.is_file() or not workspace_identity_path(root).is_file():
+                continue
+            workspace_id = read_workspace_id(root)
+            if workspace_id not in unsettled_workspaces:
+                continue
+            with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as workspace:
+                workspace.execute("BEGIN")
+                if workspace.execute("SELECT 1 FROM config_apply_claim WHERE config_domain='workspace'").fetchone():
+                    continue
+                settlements.update(WorkspaceSourceOwner.plan_superseded_deliveries(connection, workspace, workspace_id))
+        blockers = [
             {"source": str(path), "kind": "source_fanout", "id": f"{key}:{generation}:{workspace_id}", "state": state}
             for key, generation, workspace_id, state in connection.execute(
                 "SELECT source_key,source_generation,workspace_id,status FROM config_source_fanout "
                 "WHERE status NOT IN ('applied','superseded') ORDER BY source_key,source_generation,workspace_id"
             )
+            if (key, generation, workspace_id) not in settlements
         ]
+        return blockers, tuple(sorted(settlements))
+
+
+def _transfers_gateway_skills(inputs: list[LoggingMigrationInput]) -> bool:
+    """迁移 0.0.75 使用的显式两组配置；有歧义的层和 profile 留给用户决定。"""
+    gateway_files = {item.key: item for item in inputs if item.kind == "file" and item.domain == "gateway"}
+    legacy = _FROZEN_0_0_65_SKILL_DEFAULT
+    if not any(
+        item.config_version == 6 and _skill_groups((item.payload or {}).get("settings", {}).get("gateway", {})) == (True, legacy)
+        for item in gateway_files.values()
+    ):
+        return False
+
+    def check(document: dict, source: str) -> None:
+        for gateway in _gateway_nodes(document):
+            present, value = _skill_groups(gateway)
+            if present and value != legacy:
+                raise ValueError(f"旧 Gateway default_skill_groups 覆盖不一致，需要用户决定，保留原件: {source}")
+        for profile in document.get("profiles", {}).values():
+            if any(_skill_groups(gateway)[0] for gateway in _gateway_nodes(profile)):
+                raise ValueError(f"旧 Gateway default_skill_groups 使用 profile，需要用户决定，保留原件: {source}")
+
+    for item in inputs:
+        if item.domain == "gateway" and item.config_version == 6 and item.payload is not None:
+            if item.kind in {"file", "source_layer"}:
+                check(item.payload, item.identity)
+            else:
+                if item.kind == "active" and _skill_groups(item.payload) != (True, legacy):
+                    raise ValueError(f"旧 Gateway default_skill_groups 与 active 不一致，需要用户决定，保留原件: {item.identity}")
+                for key, detail in (item.source_baseline or {}).items():
+                    if isinstance(detail, dict) and detail.get("layer") != "inline" and isinstance(document := detail.get("document"), dict):
+                        check(document, f"{item.identity}/{key}")
+    user, local = (gateway_files[key].payload for key in ("gateway.jsonc", "gateway_local.jsonc"))
+    if user is None or user.get("extends") != "builtin:gateway" or (
+        local is not None and local.get("extends") != "user:gateway"
+    ):
+        raise ValueError("旧 Gateway default_skill_groups 的父链不明确，需要用户决定，保留原件")
+    return True
+
+
+def _workspace_v6_dependencies(
+    inputs: list[LoggingMigrationInput], *, home: Path, project_root: Path | None, defaults: dict,
+    transfer_legacy_skills: bool,
+) -> list[LoggingMigrationInput]:
+    """按当前配置 owner 的显式引用解析依赖文件，不扫描工作区。"""
+    from app.core.workspace_identity import read_workspace_id, workspace_identity_path
+    from app.services.infrastructure.config_service import ConfigService
+    from configs.inheritance.values import thaw
+    from configs.installer import resolve_config_resource_source
+    from configs.migrations.workspace.v6_jsonc_to_v7_jsonc import (
+        migrate_v6_jsonc_to_v7_jsonc,
+        require_preserved_team_rules,
+        transfer_bundled_skill_source,
+    )
+
+    known = {item.path: item for item in inputs if item.domain == "workspace" and item.kind == "file"}
+    user = home / "config/workspace.jsonc"
+    local = home / "config/workspace_local.jsonc"
+    inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root).resolve()
+    schema = resolve_config_resource_source("workspace_schema.jsonc", project_root=project_root)
+    found: dict[Path, LoggingMigrationInput] = {}
+
+    def read(path: Path) -> StableConfigFile:
+        snapshot = read_stable_config_file(path)
+        planned = known.get(path) or found.get(path)
+        document = planned.payload if planned is not None else parse_stable_config_file(snapshot)
+        if document is None:
+            return snapshot
+        if path not in known and path != inline:
+            found[path] = LoggingMigrationInput("workspace", path, "file", path.name, document, snapshot.digest)
+        if document.get("config_version") == 6:
+            document = migrate_v6_jsonc_to_v7_jsonc(document, defaults=defaults)
+        if transfer_legacy_skills and path == user:
+            document = transfer_bundled_skill_source(document, groups=_FROZEN_0_0_65_SKILL_DEFAULT)
+        # 解析器只读取转换后正文；发布仍使用 inputs 保存的原文件摘要。
+        return StableConfigFile(path, "present", json.dumps(document).encode("utf-8"), None)
+
+    for path, item in known.items():
+        if item.payload is None or (path == user and known[local].payload is not None):
+            continue
+        root = path.parent.parent if item.key == "workspace_root_mutable_override" else None
+        service = ConfigService(config_path=user, workspace_root=root, inline_config_path=inline)
+        # 新挂载可有配置文件但尚无身份；只读预检使用当次解析的 scope ID。
+        workspace_id = (read_workspace_id(root) if root is not None and workspace_identity_path(root).is_file()
+                        else "00000000-0000-0000-0000-000000000000")
+        graph = service._build_source_graph(
+            entry=path, read_source=read, schema_path=schema, workspace_id=workspace_id,
+        )
+        workspace = graph.resolve_scope().settings["workspace"]
+        if transfer_legacy_skills and thaw(workspace["resources"]["skill_sources"]["bundled_groups"]) != _FROZEN_0_0_65_SKILL_DEFAULT:
+            raise ValueError(f"Workspace bundled_groups 未继承迁移值，需要用户决定，保留原件: {path}")
+        service.resolve_configured_models(graph, workspace)
+        service._resolve_source_declarations(graph, validate=False)
+        if any((source_input := known.get(source) or found.get(source)) is not None and source_input.config_version == 6
+               for source in graph.source_locations.values()):
+            require_preserved_team_rules(thaw(workspace))
+        for uri, source in graph.source_locations.items():
+            if source in found:
+                found[source] = replace(found[source], key=graph.source_keys[uri])
+    return list(found.values())
 
 
 def preview_runtime_logging_migration(
@@ -349,6 +504,7 @@ def preview_runtime_logging_migration(
         contract=contract, source="迁移命令显式选择",
     )
     home = boxteam_home.expanduser().resolve()
+    workspaces = tuple(dict.fromkeys(path.expanduser().resolve() for path in workspaces))
     files: list[tuple[ConfigDomain, Path]] = [
         ("gateway", home / "config/gateway.jsonc"),
         ("gateway", home / "config/gateway_local.jsonc"),
@@ -359,7 +515,7 @@ def preview_runtime_logging_migration(
         ("gateway", gateway_sqlite_path.expanduser().resolve() if gateway_sqlite_path is not None else home / "state/gateway/gateway.sqlite"),
     ]
     legacy_files = [home / "config/boxteam.jsonc"]
-    for root in dict.fromkeys(path.expanduser().resolve() for path in workspaces):
+    for root in workspaces:
         if not root.is_dir():
             raise NotADirectoryError(f"显式迁移工作区不存在: {root}")
         files.append(("workspace", root / ".boxteam/workspace.jsonc"))
@@ -389,11 +545,30 @@ def preview_runtime_logging_migration(
         inputs.extend(stored)
         unsettled.extend(pending)
         recoveries.extend(recovery)
-    unsettled.extend(_read_shared_source_owner(home / "config/workspace-source.sqlite"))
+    transfer_legacy_skills = _transfers_gateway_skills(inputs)
+    workspace_defaults = None
+    if transfer_legacy_skills or any(item.domain == "workspace" and item.config_version == 6 for item in inputs):
+        from configs.installer import resolve_config_resource_source
+        from configs.runtime import read_jsonc_object
+
+        inline = read_jsonc_object(resolve_config_resource_source(
+            "workspace_inline.jsonc", project_root=project_root,
+        ))
+        workspace_defaults = cast(dict, inline["settings"])["workspace"]
+        if transfer_legacy_skills and not any(
+            item.path == home / "config/workspace.jsonc" and item.payload is not None for item in inputs
+        ):
+            raise ValueError("旧 Gateway default_skill_groups 缺少 Workspace 用户层，需要用户决定，保留原件")
+        inputs.extend(_workspace_v6_dependencies(
+            inputs, home=home, project_root=project_root, defaults=workspace_defaults,
+            transfer_legacy_skills=transfer_legacy_skills,
+        ))
+    shared_blockers, settlements = _read_shared_source_owner(home / "config/workspace-source.sqlite", workspaces)
+    unsettled.extend(shared_blockers)
     observed: dict[str, list[tuple[str, str | bool]]] = {"level": [], "pretty": []}
     for item in inputs:
         if item.domain == "workspace" and (item.payload is not None or item.kind == "source_layer") \
-                and (item.config_version != WORKSPACE_CONFIG_VERSION
+                and (item.config_version not in (6, WORKSPACE_CONFIG_VERSION)
                      or item.payload is not None and item.payload.get("config_version") != item.config_version):
             raise ValueError(
                 f"Workspace v{item.config_version} → v{WORKSPACE_CONFIG_VERSION} 缺少已验收升级基线，保留原件: {item.identity}"
@@ -405,8 +580,12 @@ def preview_runtime_logging_migration(
         if item.payload is not None and "config_version" in item.payload:
             versions.append(item.payload["config_version"])
         for version in versions:
-            if type(version) is not int or not 1 <= version <= item.target_version:
-                raise ValueError(f"配置版本不在日志迁移支持范围: {item.identity}")
+            if type(version) is not int:
+                raise ValueError(f"配置 config_version 必须是整数，保留原件: {item.identity}")
+            if not 1 <= version <= item.target_version:
+                raise ValueError(
+                    f"配置版本不在日志迁移支持范围（实际 v{version}，目标 v{item.target_version}），保留原件: {item.identity}"
+                )
         for field, value in item.settings(contract).items():
             observed[field].append((item.identity, value))
     has_legacy = any(item.domain == "workspace" and "logger" in (item.payload or {}) for item in inputs)
@@ -427,4 +606,7 @@ def preview_runtime_logging_migration(
         tuple(inputs), settings, tuple(conflicts), tuple(unsettled), choices, contract,
         tuple(databases),
         tuple(recoveries),
+        workspace_defaults,
+        settlements,
+        transfer_legacy_skills,
     )

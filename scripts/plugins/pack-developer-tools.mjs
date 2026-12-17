@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { buildDeveloperToolsDirectory as assemble, developerToolsRuntimeFiles } from "../../plugins/developer-tools/assemble.mjs";
+import { buildDeveloperToolsDirectory as assemble, developerToolsDependencyFiles, developerToolsRuntimeFiles } from "../../plugins/developer-tools/assemble.mjs";
 import { archivePluginDirectory, pluginDirectoryDigest } from "./artifact-directory.mjs";
 import { buildPluginSdk } from "./build-sdk.mjs";
 
@@ -13,24 +13,24 @@ function parseArguments(args) {
     if (!key?.startsWith("--") || !value || values.has(key)) throw new Error("插件打包参数必须是唯一的 --key value 对");
     values.set(key, value);
   }
-  for (const key of ["--out", "--target-json", "--bun", "--node", "--node-gyp", "--python"]) {
+  for (const key of ["--out", "--target-json", "--bun", "--node"]) {
     if (!values.has(key)) throw new Error(`developer-tools 打包缺少 ${key}`);
   }
   const output = path.resolve(values.get("--out"));
   if (!output.toLowerCase().endsWith(".zip")) throw new Error("--out 必须指向 .zip 文件");
   return { output, receiptPath: values.get("--receipt"), target: JSON.parse(values.get("--target-json")),
-    bunExecutable: path.resolve(values.get("--bun")), nodeExecutable: path.resolve(values.get("--node")),
-    nodeGypEntrypoint: path.resolve(values.get("--node-gyp")), pythonExecutable: path.resolve(values.get("--python")) };
+    bunExecutable: path.resolve(values.get("--bun")), nodeExecutable: path.resolve(values.get("--node")) };
 }
 
 export function developerToolsSourceDigest(projectRoot) {
   const packageRoot = path.join(projectRoot, "plugins/developer-tools");
-  const files = ["assemble.mjs", "plugin.jsonc", "package.json", "bun.lock", ...developerToolsRuntimeFiles(packageRoot)];
+  const files = ["assemble.mjs", "plugin.jsonc", ...developerToolsDependencyFiles(packageRoot), ...developerToolsRuntimeFiles(packageRoot)];
   const hash = createHash("sha256");
   for (const file of files) {
     const content = readFileSync(path.join(packageRoot, file));
     hash.update(JSON.stringify([file, content.length])).update(content);
   }
+  hash.update(readFileSync(path.join(projectRoot, "scripts/plugins/prepare-bun-dependencies.mjs")));
   return hash.digest("hex");
 }
 
@@ -53,6 +53,7 @@ export function buildDeveloperToolsDirectory(options) {
   const sdk = options.sdk ?? buildPluginSdk({ projectRoot, language: "node", bunExecutable, nodeExecutable });
   return assemble({
     ...options, sdk,
+    bunPreparer: path.join(projectRoot, "scripts/plugins/prepare-bun-dependencies.mjs"),
     packageRoot: path.join(projectRoot, "plugins/developer-tools"),
     cacheRoot: path.join(projectRoot, "out/plugin-dependencies/developer-tools"),
   });

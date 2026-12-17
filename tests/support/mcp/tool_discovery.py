@@ -1,7 +1,5 @@
 """工具发现的真实 MCP 发布目录、结果存储和调用上下文装配。"""
 
-from pathlib import Path
-
 import pytest
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.tools import StructuredTool
@@ -25,7 +23,6 @@ from app.services.infrastructure.resource_platform.registry.semantic_registry im
     ResourceRegistry,
 )
 from app.services.infrastructure.tool_output_store import ToolOutputStore
-from tests.harness.python.run_context import TestRunContext
 from tests.support.mcp.session_doubles import MutableSchemaSessionFactory
 
 
@@ -96,10 +93,8 @@ async def catalog_runtime(catalog_workspace, extension_catalog_policy_resolver, 
 
 
 @pytest.fixture
-def discovery_store(request: pytest.FixtureRequest):
-    # 与 registry_db 的真实会话使用同一测试工作区，避免大结果物化访问另一份 catalog。
-    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    return ToolOutputStore(workspace_root=context.workspace_root)
+def discovery_store(catalog_workspace):
+    return ToolOutputStore(workspace_root=catalog_workspace)
 
 
 @pytest.fixture

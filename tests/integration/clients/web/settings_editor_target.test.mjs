@@ -1,5 +1,5 @@
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
-import { agentSharedGroups, clientSettingsSections, isAppearanceSection, settingsCategories, settingsCategory, settingsGroupLabel } from '../../../../src/clients/workbench/src/settings/categories.js';
+import { agentSharedGroups, clientSettingsSections, isAppearanceSection, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections } from '../../../../src/clients/workbench/src/settings/categories.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
 import { errorSummary } from '../../../../src/clients/web/src/utils/errorMessage.js';
@@ -20,7 +20,7 @@ import { isEqual, joinPath } from '../../../../src/clients/workbench/upstream/sr
 import { Schemas } from '../../../../src/clients/workbench/upstream/src/vs/base/common/network.js';
 import { parse, parseTree, findNodeAtLocation } from '../../../../src/clients/workbench/upstream/src/vs/base/common/json.js';
 import { applyEdits, setProperty } from '../../../../src/clients/workbench/upstream/src/vs/base/common/jsonEdit.js';
-import { Delayer } from '../../../../src/clients/workbench/upstream/src/vs/base/common/async.js';
+import { Delayer, RunOnceScheduler } from '../../../../src/clients/workbench/upstream/src/vs/base/common/async.js';
 import { isCancellationError } from '../../../../src/clients/workbench/upstream/src/vs/base/common/errors.js';
 import { StopWatch } from '../../../../src/clients/workbench/upstream/src/vs/base/common/stopwatch.js';
 import { ConfigurationTarget } from '../../../../src/clients/workbench/upstream/src/vs/platform/configuration/common/configuration.js';
@@ -111,6 +111,10 @@ const { settingsEditorIdentity, settingsHistoryLocation, parseSettingsLocation, 
       DefaultSettings, Settings2EditorModel, nullRange, parse, parseTree, findNodeAtLocation, setProperty, applyEdits, configSourceEditorUri,
       sourceDocumentPath, comparePluginVersionsNewestFirst,
       configSourceFiles: files => files.getProvider(),
+      inspectActiveConfigOptions: async (_target, selector) => {
+        if (selector.provider_id !== 'active' || selector.model_id !== 'current') throw new Error('所选定义尚未发布');
+        return { active_revision: 7, active_digest: 'active-digest', source_baseline: {}, model_options: { model: 'current' } };
+      },
     });
 class HeaderElement {
   style = {};
@@ -118,6 +122,7 @@ class HeaderElement {
   listeners = new Map();
   attributes = new Map();
   text = '';
+  before() {}
   append(...children) { this.children.push(...children); }
   setAttribute(name, value) { this.attributes.set(name, value); }
   addEventListener(name, listener) { this.listeners.set(name, listener); }
@@ -126,7 +131,7 @@ class HeaderElement {
   get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
 }
 const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts', true), ['SettingsContextHeader'], {
-  errorSummary,
+  errorSummary, TooltipButton: 'button', configurationStyles: '',
   Disposable, DisposableStore, ITargetSettingsContext, ICommandService: serviceIdentifier(), INotificationService: serviceIdentifier(),
   IContextViewService: serviceIdentifier(), IInstantiationService: serviceIdentifier(), IEditorService: serviceIdentifier(),
   IEditorGroupsService: serviceIdentifier(), IQuickInputService: serviceIdentifier(), ILogService: serviceIdentifier(),
@@ -158,16 +163,21 @@ const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts'
 });
 const { definitionObject, definitionValue } = evaluate(await source('../web/src/components/settings/ConfigurationEntities.tsx', true),
   ['definitionObject', 'definitionValue'], {});
-const { sourcePlanChoices } = evaluate(await source('src/settings/models/modelPlans.tsx', true),
-  ['modelPlansPath', 'string', 'sourcePlanChoices'], { definitionObject, definitionValue });
+const { sourcePlanOptions } = evaluate(await source('src/settings/models/modelPlans.tsx', true),
+  ['modelPlansPath', 'string', 'sourcePlanChoices', 'sourceModelChoices', 'referenceOf', 'identity', 'planOptions', 'sourcePlanOptions'],
+  { definitionObject, definitionValue, modelReferenceKey: ref => JSON.stringify([ref.provider_id, ref.model_id]) });
 const { agentDraftPath, sourceAgentEntries } = evaluate(await source('src/settings/models/agents.tsx', true),
   ['string', 'pointer', 'agentDraftPath', 'sourceAgentEntries'], { definitionObject, definitionValue });
 let chooseCredentialImplementation = async () => '';
 const { ConfigurationEntityView } = evaluate(await source('src/settings/models/entities.tsx', true), ['ConfigurationEntityView'],
-  { Disposable, definitionObject, definitionValue, parse, sourcePlanChoices, generateUuid: () => '00000000-0000-4000-8000-000000000001',
-    localProfilePath: () => undefined, agentDraftPath, sourceAgentEntries, chooseProviderCredential: (...args) => chooseCredentialImplementation(...args) },
-  ['create', 'createAgent', 'input', 'addModel', 'createModelNode', 'copyNode', 'setSecret', 'check', 'nodeKey', 'rememberNode',
-    'nodeReady', 'editNode', 'editNodeFields', 'selectProvider', 'assertDraftParent']);
+  { Disposable, definitionObject, definitionValue, parse, sourcePlanOptions, generateUuid: () => '00000000-0000-4000-8000-000000000001',
+    agentDraftPath, sourceAgentEntries },
+  ['create', 'createAgent', 'input', 'check', 'assertDraftParent']);
+const { ProviderSettings } = evaluate(await source('src/settings/models/providers.tsx', true), ['ProviderSettings'],
+  { Disposable, definitionObject, definitionValue, generateUuid: () => '00000000-0000-4000-8000-000000000001',
+    localProfilePath: () => undefined, chooseProviderCredential: (...args) => chooseCredentialImplementation(...args) },
+  ['create', 'inputName', 'addModel', 'createModelNode', 'copyDefinition', 'setSecret', 'check', 'nodeKey', 'rememberNode',
+    'nodeReady', 'editNode', 'editNodeFields', 'selectProvider', 'commitConnection']);
 const parseSearchQuery = evaluate(await source('workbench/contrib/preferences/browser/settingsTreeModels.ts'),
   ['tagRegex', 'extensionRegex', 'featureRegex', 'idRegex', 'languageRegex', 'parseQuery'], {
     MODIFIED_SETTING_TAG, POLICY_SETTING_TAG, AGENTS_WINDOW_SETTING_TAG, ENABLE_LANGUAGE_FILTER,
@@ -345,6 +355,7 @@ scenario('来源共享提示仅消费 owner 的 fanout 回执，不根据层名�
 scenario('Backend 未就绪时设置来源入口显错且不读取或打开虚假空配置', async () => {
   const f = sourceSelectionFixture();
   try {
+    delete f.target.gateway_connection_id;
     f.setWorkspaceStatus('starting');
     await expect(f.capture()).rejects.toThrow('尚未就绪（starting）');
     expect(f.refreshes).toEqual(['entry-A']);
@@ -518,14 +529,16 @@ function location(overrides = {}) {
 
 function makeTextFileModel(initial, notifyReverted) {
   const content = new Emitter(), savedEvent = new Emitter(), dirtyEvent = new Emitter();
-  let value = initial, saved = initial, dirty = false;
+  let value = initial, saved = initial, dirty = false, version = 1;
   const textEditorModel = {
     getValue: () => value,
+    getVersionId: () => version,
     getPositionAt: offset => { const lines = value.slice(0, offset).split('\n'); return { lineNumber: lines.length, column: lines.at(-1).length + 1 }; },
     getFullModelRange: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: value.length + 1 }),
     pushEditOperations(_selections, operations) { setValue(operations[0].text); },
   };
   const setValue = next => {
+    if (value !== next) version++;
     value = next;
     const nextDirty = value !== saved;
     if (dirty !== nextDirty) { dirty = nextDirty; dirtyEvent.fire(); }
@@ -533,7 +546,7 @@ function makeTextFileModel(initial, notifyReverted) {
   };
   return {
     textEditorModel,
-    onDidChangeContent: content.event, onDidSave: savedEvent.event, onDidChangeDirty: dirtyEvent.event,
+    onDidChangeContent: content.event, onDidSave: savedEvent.event, onDidSaveError: Event.None, onDidChangeDirty: dirtyEvent.event,
     isDirty: () => dirty,
     saveCalls: 0, revertCalls: 0,
     async save() {
@@ -548,7 +561,7 @@ function makeSource(locationValue) {
   const gateway = !locationValue.workspace_id;
   const jsonc = gateway
     ? `// 保留来源注释\n{\n  "config_version": 6,\n  "extends": "base",\n  "settings": { "gateway": {}, "network": {} },\n  "profiles": { "base": { "settings": { "network": {} } } }\n}\n`
-    : `// 保留来源注释\n{\n  "config_version": 6,\n  "extends": "user:workspace_local",\n  "settings": { "workspace": { "network": {}, "llm": { "providers": {} }, "default_agent": "default", "agents": {}, "logging": {}, "a.b": { "c": "" }, "a": { "b.c": "" } } },\n  "profiles": {}\n}\n`;
+    : `// 保留来源注释\n{\n  "config_version": 7,\n  "extends": "user:workspace_local",\n  "settings": { "workspace": { "network": {}, "llm": { "providers": {} }, "default_agent": "default", "agents": {}, "logging": {}, "a.b": { "c": "" }, "a": { "b.c": "" } } },\n  "profiles": {}\n}\n`;
   const properties = {
     logging: { type: 'object', properties: { runtime: { type: 'object', properties: { level: { type: 'string', default: 'info' } } } } },
     'a.b': { type: 'object', properties: { c: { type: 'string' } } },
@@ -581,7 +594,7 @@ function makeSource(locationValue) {
     ],
   };
   const reverted = new Emitter();
-  const model = makeTextFileModel(jsonc, value => reverted.fire(value)), provider = { onDidChangeSource: Event.None, currentDocument(resource) {
+  const model = makeTextFileModel(jsonc, value => reverted.fire(value)), provider = { onDidChangeSource: Event.None, isSaving: () => false, pendingSubmission: () => undefined, currentDocument(resource) {
     if (resource.toString() !== configSourceEditorUri(locationValue, locationValue.source_key).toString()) throw new Error('来源资源身份不匹配');
     return document;
   } };
@@ -594,6 +607,62 @@ function makeSource(locationValue) {
   const source = new SourceSettings(locationValue, model, files, { plugins: [] }, textFileModels);
   return { source, model, document, provider, files, textFileModels, owner, notifications, schemaRequests, errors };
 }
+
+const { SaveStatus } = evaluate(await source('src/settings/saveStatus.ts', true), ['SaveStatus'], {
+  Disposable, RunOnceScheduler, document: { createElement: () => Object.assign(new HeaderElement(), { dataset: {} }) },
+});
+scenario('快速保存期间持久化提交编号不显示查询，也不会在保存结束后闪出进度', async () => {
+  const { source, model, provider } = makeSource(location());
+  const status = new SaveStatus(), action = new Action('save');
+  try {
+    model.textEditorModel.pushEditOperations([], [{ text: model.textEditorModel.getValue() + ' ' }]);
+    status.update(source, action);
+    expect(action.enabled).toBe(true);
+    provider.isSaving = () => true;
+    provider.pendingSubmission = () => 'in-flight';
+    status.update(source, action);
+    expect(action.label).toBe('保存来源');
+    expect(action.enabled).toBe(false);
+    expect(status.element.textContent).toBe('未保存');
+    provider.isSaving = () => false;
+    provider.pendingSubmission = () => undefined;
+    await model.save();
+    status.update(source, action);
+    expect(action.enabled).toBe(false);
+    await Bun.sleep(550);
+    expect(status.element.hidden).toBe(true);
+  } finally { status.dispose(); action.dispose(); source.dispose(); }
+});
+
+scenario('已保存但未发布的 Provider 或模型直接预检原来源，已发布模型沿用 active 查询', async () => {
+  const { source, model, document, provider } = makeSource(location());
+  const active = { models: { current: {} } };
+  Object.assign(document, { active_revision: 7, active_digest: 'active-digest', source_baseline: {},
+    effective: { llm: { providers: { active } } },
+    source_effective: { llm: { providers: { active: { models: { ...active.models, pending: {} } }, pending: {} } } },
+  });
+  const selections = [];
+  const signal = new AbortController().signal;
+  provider.preflight = async (resource, text, receivedSignal, selector) => {
+    expect(resource.toString()).toBe(source.resource.toString());
+    expect(text).toBe(document.jsonc);
+    expect(receivedSignal).toBe(signal);
+    selections.push(selector);
+    return { provider_options: { provider_id: selector.provider_id, options: { api_key: 'secret:configured' } },
+      model_options: selector.model_id ? { model: selector.model_id } : undefined };
+  };
+  try {
+    expect(model.isDirty()).toBe(false);
+    const pendingProvider = { provider_id: 'pending' };
+    const pendingModel = { provider_id: 'active', model_id: 'pending' };
+    expect((await source.inspectOptions(signal, pendingProvider)).provider_options.options.api_key).toBe('secret:configured');
+    expect((await source.inspectOptions(signal, pendingModel)).model_options.model).toBe('pending');
+    expect((await source.inspectOptions(signal, { provider_id: 'active', model_id: 'current' })).model_options.model).toBe('current');
+    expect(selections).toEqual([pendingProvider, pendingModel]);
+  } finally {
+    source.dispose();
+  }
+});
 
 async function settingsHeader(target) {
   const element = new HeaderElement();
@@ -614,12 +683,14 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
   const remote = { gateway_id: 'gateway-remote', gateway_connection_id: 'ssh-remote', connection_kind: 'remote_gateway', name: '远端' };
   const alternate = { ...remote, gateway_connection_id: 'ssh-alternate', name: '远端备用连接' };
   const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'compactCategories', 'SettingsCategoryNavigation'], {
-    Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, settingsCategories, settingsCategory, settingsGroupLabel, settingsSourceScope,
+    Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections, settingsSourceScope,
     ObjectTreeElementCollapseState: { PreserveOrExpanded: 2 },
-    IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(),
+    IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(), ILayoutService: serviceIdentifier(),
+    IQuickInputService: serviceIdentifier(), IHoverService: serviceIdentifier(),
     INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
     SettingsTreeGroupElement: class { constructor(id, count, label) { Object.assign(this, { id, count, label, children: [] }); } dispose() {} },
     SelectBox: class { render() {} onDidSelect() { return { dispose() {} }; } setOptions(options, selected) { this.options = options; this.selected = selected; } select(index) { this.selected = index; } setEnabled() {} dispose() {} },
+    SearchDropdown: class { close() {} dispose() {} },
     ManagementTargetSelect: class {
       start(receive) { receive([local, remote, alternate]); }
       setCurrent(target) { this.current = target; }
@@ -648,14 +719,14 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     return new SettingsCategoryNavigation(new HeaderElement(), new HeaderElement(), async () => {}, () => { changed++; },
       async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location,
         document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] }, groups: [] } : undefined; },
-      context, {}, {}, { error: error => errors.push(error) }, { show: () => ({ done() {} }) });
+      context, {}, {}, {}, { error: error => errors.push(error) }, {}, { setupDelayedHover: () => ({ dispose() {} }) }, { show: () => ({ done() {} }) });
   };
   const pane = createPane(undefined);
   try {
     const pending = pane.openCategory('providers');
     await Promise.resolve(); expect(captures).toHaveLength(0);
     finishReady(); await pending;
-    expect(captures[0]).toEqual({ target: local, scope: { workspace_id: 'local-workspace', source_key: undefined, source_scope: 'backend' } });
+    expect(captures[0]).toEqual({ target: local, scope: { workspace_id: 'local-workspace', source_key: undefined, source_scope: 'default' } });
     expect(pane.selected).toBe('providers');
     expect(opens).toHaveLength(1);
     // 模拟来源切换前后的真实分组：TOC 只保留导航结构，字段模型不跨来源存活。
@@ -689,7 +760,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
       expect(pane.filter.children.map(child => child.id)).toEqual(expectedIds);
       for (const child of pane.filter.children) expect(sourceRoot.children).toContain(child);
     }
-    const scopeOptions = pane.scopeSelector.options;
+    const scopeText = pane.scopeCaption.textContent;
     pane.context.target = undefined;
     pane.setCategory('client');
     pane.decorate(clientRoot, () => []);
@@ -699,7 +770,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     await pane.openCategory('agents');
     expect(opens).toHaveLength(1);
     expect(pane.selected).toBe('agents');
-    expect(pane.scopeSelector.options).toBe(scopeOptions);
+    expect(pane.scopeCaption.textContent).toBe(scopeText);
     await pane.open(pane.selected, remote, 'workspace', 'remote-workspace');
     expect(pane.selected).toBe('agents');
     expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: 'remote-workspace', source_key: undefined, source_scope: 'workspace' } });
@@ -709,15 +780,18 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     expect(pane.selected).toBe('connections');
     expect(pane.supportsSource).toBe(false);
     expect(captures).toHaveLength(beforeUnsupported);
-    expect(pane.scopeSelector.options[pane.scopeSelector.selected].text).toBe('远端工作区');
+    expect(pane.scopeCaption.textContent).toBe('远端工作区');
     await pane.open(pane.selected, remote, 'gateway');
     expect(pane.selected).toBe('connections');
     expect(pane.supportsSource).toBe(true);
-    await pane.openGatewayConfiguration(remote);
+    const gatewayCapture = { target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } };
+    expect(captures.at(-1)).toEqual(gatewayCapture);
+    const beforeGatewayCategoryChange = captures.length;
+    await pane.openCategory('observability');
     expect(pane.selected).toBe('observability');
-    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } });
+    expect(pane.context.target.location).toEqual({ ...remote, ...gatewayCapture.scope });
     await pane.openCategory('connections');
-    expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: undefined, source_key: undefined, source_scope: 'gateway' } });
+    expect(captures).toHaveLength(beforeGatewayCategoryChange);
     await pane.openCategory('client');
     expect(opens.at(-1)).toEqual({ location: undefined });
     expect(pane.selected).toBe('client');
@@ -729,7 +803,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
       expect(restored.currentTarget()).toEqual(alternate);
       expect(restored.targetSelector.current).toEqual(alternate);
       restored.setCategory('providers');
-      expect(restored.scopeSelector.options[restored.scopeSelector.selected].text).toBe('远端工作区');
+      expect(restored.scopeCaption.textContent).toBe('远端工作区');
     } finally { restored.dispose(); }
     expect(errors).toEqual([]);
   } finally { pane.dispose(); }
@@ -781,7 +855,7 @@ scenario('普通设置不读取业务来源；来源层和保存详情折叠在�
       const visit = node => node && typeof node === 'object'
         ? [node, ...(Array.isArray(node.children) ? node.children.flatMap(visit) : [])] : [];
       const providerNode = visit(header.surface.tree).find(node => node.type === 'button'
-        && node.props.title === '#/profiles/provider.primary');
+        && node.props.tooltip === '#/profiles/provider.primary');
       expect(providerNode).toBeDefined();
       providerNode.props.onClick();
       await Promise.resolve();
@@ -845,8 +919,8 @@ scenario('新 Provider 只建立独立 profile 与目录引用，不请求凭据
       source_effective: { llm: { providers: { team: { models: {} } } } }, layers: [] },
     editDocumentPaths: values => { edits.push(values); version++; } };
   chooseCredentialImplementation = async () => { credentialRequests++; return 'secret:created'; };
-  const view = Object.assign(new ConfigurationEntityView(), { kind: 'providers', source, check() {}, render() {}, nodeTargets: new Map(),
-    lifetime: { token: CancellationToken.None }, input: async () => 'team' });
+  const view = Object.assign(new ProviderSettings(), { kind: 'providers', source, check() {}, actions: { refresh() {} }, nodeTargets: new Map(),
+    lifetime: { token: CancellationToken.None }, inputName: async () => 'team' });
   try {
     await view.create();
     expect(edits).toHaveLength(1);
@@ -875,7 +949,7 @@ scenario('服务模板只补缺失字段，手填不猜协议，协议编辑不�
     const source = { readDraft: () => ({ profiles: { provider: { settings: { model_options: local } } } }),
       model: { textEditorModel: { getVersionId: () => version } },
       editDocumentPaths: values => { edits.push(values); version++; } };
-    const view = Object.assign(new ConfigurationEntityView(), { source, check() {}, render() {}, nodeTargets: new Map(), connectionEdits: new Map() });
+    const view = Object.assign(new ProviderSettings(), { source, check() {}, actions: { refresh() {} }, nodeTargets: new Map(), connectionEdits: new Map(), connectionCommits: new Map() });
     view.rememberNode({ provider_id: 'team' }, { path: ['profiles', 'provider'], resolved: inherited });
     try {
       view.selectProvider('team', choice);
@@ -894,10 +968,10 @@ scenario('凭据选择只向原脏草稿写公开引用，零保存且拒绝选�
       model: { textEditorModel: { getVersionId: () => version } },
       editDocumentPaths: values => { edits.push(values); version++; } };
     chooseCredentialImplementation = async () => { if (concurrent) version++; return 'secret:sec_' + '1'.repeat(32); };
-    const view = Object.assign(new ConfigurationEntityView(), { source, check() {},
+    const view = Object.assign(new ProviderSettings(), { source, check() {},
       lifetime: { token: CancellationToken.None }, connectionEdits: new Map(), connectionCommits: new Map(),
       nodeTargets: new Map([[JSON.stringify(['team', undefined]), { version: 1, path: ['profiles', 'provider'], options: {} }]]),
-      render() {},
+      actions: { refresh() {} },
       commitConnection: id => commits.push(id) });
     try {
       if (concurrent) {
@@ -913,40 +987,26 @@ scenario('凭据选择只向原脏草稿写公开引用，零保存且拒绝选�
   }
 });
 
-scenario('Model 稳定键局部添加和复制，草稿变化时不写入过期预设', async () => {
-  for (const copy of [false, true]) {
-    const edits = [], inputs = ['new-model'];
-    let version = 1;
-    const preset = { model: 'server-model', name: '预设显示名' };
-    const source = { readDraft: () => ({ config_version: 5, settings: { workspace: { llm: { providers: {} } } }, profiles: {} }),
-      document: { writable: true, workspace_id: 'workspace', source_key: 'workspace',
-        source_effective: { llm: { providers: { team: { models: {} } } } } },
-      model: { textEditorModel: { getVersionId: () => version } },
-      preflightDraft: async (_signal, selector) => ({ candidate: { llm: { providers: { team: { models: { preset } } } } },
-        ...(selector.model_id ? { model_options: { config_ref: 'context:provider/team', local_settings: {}, chain: [] } } : {}) }),
-      editDocumentPaths: values => { edits.push(values); version++; } };
-    const view = Object.assign(new ConfigurationEntityView(), { source, check() {}, render() {}, nodeTargets: new Map(),
-      lifetime: { signal: new AbortController().signal }, input: async () => inputs.shift() });
-    try {
-      await view.addModel('team', copy ? undefined : 'new-model', copy ? 'preset' : undefined);
-      expect(edits).toHaveLength(1);
-      const [profile, model] = edits[0];
-      expect(profile.path[0]).toBe('profiles');
-      const profileId = profile.path[1];
-      expect(profile.value).toEqual({ extends: 'context:provider/team', settings: {} });
-      expect(model.path).toEqual(['settings', 'workspace', 'llm', 'providers', 'team', 'models', 'new-model']);
-      expect(model.value).toMatchObject({ ...(copy ? { ...preset, name: 'new-model' } : { model: 'new-model' }) });
-      expect(model.value.config_ref).toBe(`#/profiles/${profileId}`);
-      inputs.splice(0, inputs.length, 'stale');
-      source.preflightDraft = async (_signal, selector) => ({
-        candidate: { llm: { providers: { team: { models: { preset } } } } },
-        ...(selector.model_id ? { model_options: { config_ref: 'context:provider/team', local_settings: {}, chain: [] } } : {}),
-      });
-      view.input = async () => { version++; return 'stale'; };
-      await expect(view.addModel('team', undefined, 'preset')).rejects.toThrow(t('configuration.entities.definitionChanged', 'stale'));
-      expect(edits).toHaveLength(1);
-    } finally { view.dispose(); }
-  }
+scenario('新建 Model 写独立 profile，复制前拒绝已经变化的草稿', async () => {
+  const edits = [];
+  let version = 1;
+  const source = { readDraft: () => ({}), document: { writable: true, workspace_id: 'workspace' },
+    model: { textEditorModel: { getVersionId: () => version } },
+    workspaceDraftKey: () => String(version),
+    editDocumentPaths: values => { edits.push(values); version++; } };
+  const view = Object.assign(new ProviderSettings(), { source, check() {}, actions: { refresh() {} }, nodeTargets: new Map(),
+    lifetime: { signal: new AbortController().signal }, inputName: async () => { version++; return 'stale'; } });
+  try {
+    view.addModel('team', 'new-model');
+    expect(edits).toHaveLength(1);
+    const [profile, model] = edits[0];
+    expect(profile.path[0]).toBe('profiles');
+    expect(profile.value).toEqual({ extends: 'context:provider/team', settings: {} });
+    expect(model.path).toEqual(['settings', 'workspace', 'llm', 'providers', 'team', 'models', 'new-model']);
+    expect(model.value).toEqual({ model: 'new-model', config_ref: `#/profiles/${profile.path[1]}` });
+    await expect(view.copyDefinition('team', 'preset')).rejects.toThrow(t('configuration.entities.definitionChanged', 'preset'));
+    expect(edits).toHaveLength(1);
+  } finally { view.dispose(); }
 });
 
 function childServices(source, configurationCalls) {
@@ -1141,7 +1201,7 @@ scenario('来源 schema 只构造当前 Settings2EditorModel，JSONC 表单编�
     targetSettings.edit('a.b%2Ec', 'nested-property');
     const draft = f.model.textEditorModel.getValue(), parsed = parse(draft);
     expect(draft).toContain('// 保留来源注释');
-    expect(parsed).toMatchObject({ config_version: 6, extends: 'user:workspace_local', settings: { workspace: {
+    expect(parsed).toMatchObject({ config_version: 7, extends: 'user:workspace_local', settings: { workspace: {
       logging: { runtime: { level: 'debug' } }, 'a.b': { c: 'dot-property' }, a: { 'b.c': 'nested-property' },
       network: {}, llm: { providers: {} }, default_agent: 'default', agents: {},
     } }, profiles: {} });
@@ -1389,7 +1449,7 @@ scenario('各管理入口按Gateway与入口分别记住远端目标及工作区
     { gateway_id: 'gateway-B', workspace_id: 'remote-2', name: '远端二', status: 'ready' },
   ];
   const snapshot = { gatewayId: 'entry-A', workspaces, activeId: 'navigation-workspace' };
-  const flow = evaluate(parsed, ['selections', 'workspaceSelections', 'managementGateway', 'selectManagementTarget', 'managementWorkspace'], {
+  const flow = evaluate(parsed, ['selections', 'workspaceSelections', 'workspaceSelectionKey', 'managementGateway', 'selectManagementTarget', 'managementWorkspace'], {
     workspaceContext: { getSnapshot: () => snapshot },
     panelManagementChanged: { fire() {} },
     t: key => key === 'workbench.managementTarget.local' ? '本地' : key,
@@ -1842,7 +1902,7 @@ test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理�
   const parsed = await source('src/settings/management/management.tsx', true);
   const { SettingsManagementView } = evaluate(parsed, ['SettingsManagementView'], {
     Disposable, isAppearanceSection, workspaceContext: { getSnapshot: () => ({ gatewayId: 'local' }) },
-    pageCategory: { connections: 'connections', credentials: 'connections', runtime: 'runtime', diagnostics: 'observability', appearance: 'client' },
+    pageCategory: { connections: 'connections', credentials: 'connections', appearance: 'client', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows' },
   }, ['show']);
   const view = new SettingsManagementView();
   const bound = { location: { gateway_id: 'local' } };
@@ -1871,15 +1931,6 @@ test('设置目录晚到与同分类范围刷新不能覆盖用户已选管理�
   view.show('connections', undefined);
   view.show('connections', bound); // 首次来源晚到时仍使用本地连接管理默认页。
   expect(pages.at(-1)).toBe('connections');
-  view.show('observability', bound, { managementPage: 'diagnostics' });
-  view.show('observability', bound);
-  expect(view.request.managementPage).toBeUndefined();
-  view.show('observability', { location: { gateway_id: 'remote' } });
-  expect(pages.at(-1)).toBe('diagnostics');
-  expect(view.source.location.gateway_id).toBe('remote');
-  view.show('observability', bound, {}, true);
-  expect(pages.at(-1)).toBeUndefined();
-
   view.show('runtime', bound, { settingsSection: 'context' });
   view.show('runtime', bound); // 目标目录晚到只重绘同一来源，不能卸载已选目录区域。
   expect(view.request.settingsSection).toBe('context');

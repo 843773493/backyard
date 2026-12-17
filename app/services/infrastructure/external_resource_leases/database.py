@@ -8,8 +8,8 @@ from pathlib import Path
 
 from pydantic_core import to_json
 
-from app.core.atomic_fs import atomic_write_bytes, fsync_directory, native_io_path
 from app.core.failures import failure_detail
+from app.core.filesystem import atomic_write, fsync_directory, native_io_path
 from app.core.sqlite_state import (
     SQLiteProcessOwnership,
     SQLiteStateDatabase,
@@ -40,10 +40,24 @@ def retire_empty_legacy_ledger(workspace_root: Path, *, preview: bool = False) -
         if preview:
             return True
         if not backup.exists():
-            atomic_write_bytes(backup, original)
+            atomic_write(backup, original)
         path.unlink()
         fsync_directory(root)
         return True
+
+
+RESOURCE_LEDGER_SCHEMA_VERSION = 1
+
+
+def preview_schema_version(workspace_root: Path) -> int | str | None:
+    """只读预检：返回账本版本、`legacy`（旧 JSON 待显式处理）或 None（库缺失）。"""
+    root = workspace_root.expanduser().resolve() / ".boxteam"
+    if (root / "resources.json").exists():
+        return "legacy"
+    return SQLiteStateDatabase.preview_upgrade(
+        root / "resources.sqlite",
+        (load_sql(__package__, "migrations/001.sql"),),
+    )
 
 
 class LeaseDatabase:

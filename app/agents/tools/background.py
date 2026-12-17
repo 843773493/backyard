@@ -61,7 +61,6 @@ def create_system_time_emitter_tool(
 
 def create_background_message_collection_tool(
     session_id: str | None,
-    agent_id: str = "default",
     *,
     background_mailbox: BackgroundMailboxProtocol,
     invocation_context: ToolInvocationContext,
@@ -75,10 +74,10 @@ def create_background_message_collection_tool(
         poll_interval_seconds: float = 1.0,
         stop_on_interrupt: bool = True,
     ) -> dict[str, Any]:
-        """持续收集当前 thread 与 agent selector 的后台消息。"""
+        """持续收集当前 Thread 的信箱消息。"""
         binding = _thread(invocation_context, session_id)
         batch = await background_mailbox.collect(
-            binding.session_id, binding.thread_id, agent_id,
+            binding.session_id, binding.thread_id,
             consumption_id=invocation_context.require_operation_id("background_collect"),
             source_id=source_id, after_message_id=after_message_id,
             timeout_seconds=timeout_seconds, poll_interval_seconds=poll_interval_seconds,

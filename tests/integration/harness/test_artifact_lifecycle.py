@@ -446,18 +446,7 @@ def test_case(e2e_model_stream_runtime_config_path, value):
     destination = Path(config["model_stream"]["transport"]["recording"]["artifact_root"])
     assert destination == context.run_root / "artifacts/model-stream"
 '''
-    replay_source = '''
-from pathlib import Path
-import pytest
-from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.test_session_generation_strategies import generation_replay
-
-@pytest.mark.parametrize("value", ["first", "second"])
-def test_case(generation_replay, value):
-    context = TestRunContext.from_test_file(Path(__file__))
-    assert generation_replay.artifacts == context.run_root / "artifacts/model-stream"
-'''
-    for scenario in (source, source, replay_source):
+    for scenario in (source, source):
         result, _, receipts = run_artifact_project(scenario)
         assert result.returncode == 0, result.stdout + result.stderr
         assert len(receipts) == 2

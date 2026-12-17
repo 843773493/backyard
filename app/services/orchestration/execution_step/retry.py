@@ -11,7 +11,6 @@ from typing import Any
 
 from langgraph.types import Command, StateSnapshot
 
-from app.abstractions.session_changes import SessionChangesRecorderProtocol
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.execution_steering import SteerPendingError
@@ -22,13 +21,12 @@ from app.services.mapping.itemized.content_blocks import has_assistant_output
 from app.services.orchestration.event_stream.contracts import (
     AgentEventSource,
     AgentEventStreamResult,
+    SuccessfulToolCall,
 )
 from app.services.orchestration.event_stream.processor import (
     process_agent_event_stream,
 )
-from app.services.orchestration.execution_step.reminders import (
-    build_delegated_report_retry_reminder as _build_delegated_report_retry_reminder,
-)
+from app.services.orchestration.execution_step.ports import CompletionObligation
 from app.services.orchestration.execution_step.reminders import (
     build_empty_response_retry_reminder as _build_empty_response_retry_reminder,
 )
@@ -36,18 +34,13 @@ from app.services.orchestration.execution_step.reminders import (
     build_missing_custom_tool_retry_reminder as _build_missing_custom_tool_retry_reminder,
 )
 from app.services.orchestration.execution_step.reminders import (
-    has_valid_delegated_report as _has_valid_delegated_report,
-)
-from app.services.orchestration.execution_step.reminders import (
-    has_valid_session_question_reply as _has_valid_session_question_reply,
-)
-from app.services.orchestration.execution_step.reminders import (
     internal_retry_message,
 )
+from app.services.orchestration.message_stream.tool_calls import ToolCallbackBinding
 
 EMPTY_RESPONSE_RETRY_LIMIT = 2
 CUSTOM_TOOL_RESPONSE_RETRY_LIMIT = 2
-DELEGATED_REPORT_RETRY_LIMIT = 2
+COMPLETION_OBLIGATION_RETRY_LIMIT = 2
 
 
 def _unwrap_matching_tool_result(final_text: str, last_tool_result_text: str) -> str:
@@ -81,7 +74,7 @@ class StepAgentRetryResult:
     final_text: str
     latest_model_content_blocks: tuple[dict[str, object], ...]
     token_usage_parts: tuple[Any, ...]
-    successful_tool_calls: tuple[Any, ...]
+    successful_tool_calls: tuple[SuccessfulToolCall, ...]
     completed_custom_tool_names: tuple[str, ...]
     stream_result: AgentEventStreamResult
 
@@ -102,21 +95,15 @@ async def run_agent_with_retries(
     resolved_agent_id: str,
     config: dict[str, Any],
     next_input_messages: list[Any],
-    extension_skill_names_resolver: Callable[[str, str], tuple[str, ...]],
+    extension_skill_names_resolver: Callable[[ToolCallbackBinding, str], Awaitable[tuple[str, ...]]],
     publish: Callable[[str, dict[str, Any]], Awaitable[None]],
-    session_changes_service: SessionChangesRecorderProtocol,
     workspace_root: Path,
     model_timeout_seconds: float | None,
     message_stream_runtime: Any,
     turn_scope: Any,
     progress_reporter: Callable[[str], None] | None,
     requested_custom_tool_names: set[str],
-    requires_delegated_report: bool,
-    parent_session_id: str | None,
-    delegated_report_allowed_kinds: frozenset[str],
-    requires_session_question_reply: bool,
-    question_source: GlobalThreadAddress | None,
-    question_communication_id: str | None,
+    completion_obligation: CompletionObligation | None,
     finalize: Callable[[AgentEventStreamResult, bool], Awaitable[None]],
     resume_from_checkpoint: bool = False,
     approval_waiter: Callable[[StateSnapshot], Awaitable[Command]] | None = None,
@@ -146,9 +133,9 @@ async def run_agent_with_retries(
         progress_reporter("agent_loop_ready")
     empty_response_retries = 0
     custom_tool_response_retries = 0
-    delegated_report_retries = 0
+    obligation_retries = 0
     turn_token_usage_parts: list[Any] = []
-    successful_tool_calls: list[Any] = []
+    successful_tool_calls: list[SuccessfulToolCall] = []
     completed_custom_tool_names: set[str] = set()
     while True:
         stream_result = await process_agent_event_stream(
@@ -162,7 +149,6 @@ async def run_agent_with_retries(
             agent_id=resolved_agent_id,
             extension_skill_names_resolver=extension_skill_names_resolver,
             publish=publish,
-            session_changes_service=session_changes_service,
             workspace_root=workspace_root,
             message_stream_runtime=message_stream_runtime,
             cancellation_signal=(
@@ -203,27 +189,10 @@ async def run_agent_with_retries(
         missing_custom_tool_names = (
             requested_custom_tool_names - completed_custom_tool_names
         )
-        missing_delegated_report = (
-            requires_delegated_report
-            and not _has_valid_delegated_report(
-                successful_tool_calls,
-                parent_session_id=parent_session_id,
-                allowed_kinds=delegated_report_allowed_kinds,
-            )
-        )
-        missing_session_question_reply = (
-            requires_session_question_reply
-            and not _has_valid_session_question_reply(
-                successful_tool_calls,
-                communication_id=question_communication_id,
-            )
-        )
-        validation_succeeded = bool(
-            has_final_output
-            and not missing_custom_tool_names
-            and not missing_delegated_report
-            and not missing_session_question_reply
-        )
+        missing_obligation = completion_obligation
+        if missing_obligation is not None and any(map(missing_obligation.accepts, successful_tool_calls)):
+            missing_obligation = None
+        validation_succeeded = has_final_output and not missing_custom_tool_names and missing_obligation is None
         await message_stream_runtime.complete_model(
             outcome=("accepted" if validation_succeeded else "validation_failed"),
             reason=(None if validation_succeeded else "AgentLoop 最终业务校验未通过"),
@@ -278,84 +247,29 @@ async def run_agent_with_retries(
             next_input_messages = []
             continue
 
-        if has_final_output and missing_delegated_report:
-            delegated_report_retries += 1
-            if delegated_report_retries > DELEGATED_REPORT_RETRY_LIMIT:
+        if has_final_output and missing_obligation is not None:
+            obligation_retries += 1
+            if obligation_retries > COMPLETION_OBLIGATION_RETRY_LIMIT:
                 raise RuntimeError(
-                    "委派子 Agent 返回了普通最终文本，但没有通过 "
-                    "send_message_to_session 向父会话报告。"
-                    f" session_id={session_id} job_id={job_id} "
-                    f"parent_session_id={parent_session_id} "
-                    f"retry_limit={DELEGATED_REPORT_RETRY_LIMIT}"
+                    f"{missing_obligation.failure} session_id={session_id} job_id={job_id} "
+                    f"retry_limit={COMPLETION_OBLIGATION_RETRY_LIMIT}"
                 )
-            reminder = _build_delegated_report_retry_reminder(
-                parent_session_id=parent_session_id,
-                attempt=delegated_report_retries,
-                allow_progress="progress" in delegated_report_allowed_kinds,
-            )
             await publish(
                 EventType.AGENT_START,
                 {
-                    "message": "委派子 Agent 未通过会话工具报告，继续请求真实工具调用",
+                    "message": missing_obligation.retry_status,
                     "agent_id": resolved_agent_id,
                 },
             )
+            kind = missing_obligation.kind
             register_retry(
-                message_id=(
-                    f"{job_id}:delegated_report_retry:{delegated_report_retries}"
-                ),
-                kind="delegated_report_retry",
-                reminder=reminder,
+                message_id=f"{job_id}:{kind}:{obligation_retries}",
+                kind=kind,
+                reminder=missing_obligation.reminder(obligation_retries),
                 metadata={
-                    "source": "delegated_report_retry",
-                    "attempt": delegated_report_retries,
-                    "parent_session_id": parent_session_id,
-                },
-            )
-            next_input_messages = []
-            continue
-
-        if has_final_output and missing_session_question_reply:
-            if question_source is None:
-                raise RuntimeError("跨会话回复缺少受信 source 地址")
-            question_target_ref = session_resource_uri(question_source.workspace_id, question_source.session_id)
-            delegated_report_retries += 1
-            if delegated_report_retries > DELEGATED_REPORT_RETRY_LIMIT:
-                raise RuntimeError(
-                    "Agent 收到跨会话问题后返回了普通文本，但没有通过 "
-                    "send_message_to_session 定向回复。"
-                    f" session_id={session_id} job_id={job_id} "
-                    f"source={question_source} "
-                    f"communication_id={question_communication_id} "
-                    f"retry_limit={DELEGATED_REPORT_RETRY_LIMIT}"
-                )
-            reminder = (
-                "你正在回答另一个 Agent 的跨会话问题，普通最终文本不会送达提问方。"
-                "必须调用 send_message_to_session："
-                f"target_session_id={question_target_ref}，"
-                "kind=reply，"
-                f"reply_to_communication_id={question_communication_id}。"
-                f"这是第 {delegated_report_retries} 次通信恢复。"
-            )
-            await publish(
-                EventType.AGENT_START,
-                {
-                    "message": "跨会话问题未通过会话工具回复，继续请求真实工具调用",
-                    "agent_id": resolved_agent_id,
-                },
-            )
-            register_retry(
-                message_id=(
-                    f"{job_id}:session_question_reply_retry:"
-                    f"{delegated_report_retries}"
-                ),
-                kind="session_question_reply_retry",
-                reminder=reminder,
-                metadata={
-                    "source": "session_question_reply_retry",
-                    "attempt": delegated_report_retries,
-                    "source_address": {"gateway_id": question_source.gateway_id, "workspace_id": question_source.workspace_id, "session_id": question_source.session_id, "thread_id": question_source.thread_id},
-                    "communication_id": question_communication_id,
+                    "source": kind,
+                    "attempt": obligation_retries,
+                    **missing_obligation.metadata,
                 },
             )
             next_input_messages = []
@@ -405,5 +319,3 @@ async def run_agent_with_retries(
 
 
 __all__ = ["StepAgentRetryResult", "run_agent_with_retries"]
-from app.services.business.communication.addresses import GlobalThreadAddress
-from app.services.business.session_context_query.resources import session_resource_uri

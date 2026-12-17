@@ -151,7 +151,7 @@ async def finish_recovery(case: BackgroundCase) -> None:
         with case.store.control(case.session_id, read_only=True) as control:
             assert control.get_background_task("bgt_process-window").status == "completed"
             assert control.list_non_terminal_leases() == ()
-            assert [message.message_id for message in control.list_background_messages(case.thread_id, "agent")] == [f"bgt_process-window:message:{index}" for index in range(3)]
+            assert [message.message_id for message in control.list_background_messages(case.thread_id)] == [f"bgt_process-window:message:{index}" for index in range(3)]
     finally:
         await registry.stop()
 
@@ -220,7 +220,7 @@ async def test_process_exit_between_emit_and_checkpoint_rolls_back_and_recovers(
     assert process.returncode == 82, output.decode()
     with process_case.store.control(process_case.session_id, read_only=True) as control:
         assert control.get_background_task(handle.task_id).checkpoint["next_index"] == 0
-        assert control.list_background_messages(process_case.thread_id, "agent") == []
+        assert control.list_background_messages(process_case.thread_id) == []
     await finish_recovery(process_case)
 
 
@@ -257,8 +257,8 @@ async def test_process_exit_after_canonical_commit_before_ack_reconciles_exact_b
     consumption_id = software_tool_operation_id("background_collect", case.session_id, case.thread_id,
         identity.model_call_id, identity.tool_call_id)
     bus = BackgroundMailbox(store=case.store)
-    await bus.emit(case.session_id, case.thread_id, "agent", "stop", message_id="consumer-stop", kind="interrupt")
-    batch = await bus.collect(case.session_id, case.thread_id, "agent", consumption_id=consumption_id,
+    await bus.emit(case.session_id, case.thread_id, "stop", message_id="consumer-stop", kind="interrupt")
+    batch = await bus.collect(case.session_id, case.thread_id, consumption_id=consumption_id,
         timeout_seconds=1, tool_result_identity=identity)
     assert await bus.reconcile(saver) == 0
     process = await asyncio.create_subprocess_exec(*command(case, "canonical", descriptor()), cwd=Path.cwd(),
@@ -272,7 +272,7 @@ async def test_process_exit_after_canonical_commit_before_ack_reconciles_exact_b
     assert await cold.reconcile(saver) == 0
     with case.store.control(case.session_id, read_only=True) as control:
         assert control.unacknowledged_background_consumptions() == []
-    assert await cold.collect(case.session_id, case.thread_id, "agent", consumption_id=consumption_id,
+    assert await cold.collect(case.session_id, case.thread_id, consumption_id=consumption_id,
         timeout_seconds=1, tool_result_identity=identity) == batch
 
 
@@ -301,7 +301,6 @@ async def test_canonical_batch_ack_reuses_one_control_store_connection(
         await bus.emit(
             case.session_id,
             case.thread_id,
-            "agent",
             "已停止",
             message_id=f"batch-stop-{index}",
             kind="interrupt",
@@ -309,7 +308,6 @@ async def test_canonical_batch_ack_reuses_one_control_store_connection(
         await bus.collect(
             case.session_id,
             case.thread_id,
-            "agent",
             consumption_id=consumption_id,
             timeout_seconds=1,
             tool_result_identity=identity,
@@ -438,13 +436,13 @@ async def test_cold_canonical_locator_uses_exact_index_without_body_read_and_wro
     assert measurements[1]["locator_vm_steps"] == measurements[0]["locator_vm_steps"]
     assert measurements[1]["locator_boundary_vm_steps"] == measurements[0]["locator_boundary_vm_steps"]
     bus = BackgroundMailbox(store=case.store)
-    for agent, identity in (
+    for source_id, identity in (
         ("right", BackgroundToolResultIdentity(model_call_id="model-target", tool_call_id="collect-call")),
         ("wrong-model", BackgroundToolResultIdentity(model_call_id="absent-model", tool_call_id="collect-call")),
         ("wrong-call", BackgroundToolResultIdentity(model_call_id="model-target", tool_call_id="absent-call")),
     ):
-        await bus.emit(case.session_id, case.thread_id, agent, "结束 batch", message_id=f"stop-{agent}", kind="interrupt")
-        await bus.collect(case.session_id, case.thread_id, agent, consumption_id=software_tool_operation_id(
+        await bus.emit(case.session_id, case.thread_id, "结束 batch", source_id=source_id, message_id=f"stop-{source_id}", kind="interrupt")
+        await bus.collect(case.session_id, case.thread_id, source_id=source_id, consumption_id=software_tool_operation_id(
             "background_collect", case.session_id, case.thread_id, identity.model_call_id, identity.tool_call_id),
             timeout_seconds=1, tool_result_identity=identity)
     assert await BackgroundMailbox(store=case.store).reconcile(RolloutCheckpointSaver(case.store.sessions_dir)) == 1
@@ -470,8 +468,8 @@ async def test_cold_canonical_locator_rejects_damaged_commit_without_ack_or_rewr
     await append_real_tool_results(saver, ["model-target", "model-noise"])
     identity = BackgroundToolResultIdentity(model_call_id="model-target", tool_call_id="collect-call")
     bus = BackgroundMailbox(store=case.store)
-    await bus.emit(case.session_id, case.thread_id, "agent", "结束 batch", message_id="damaged-stop", kind="interrupt")
-    await bus.collect(case.session_id, case.thread_id, "agent", consumption_id=software_tool_operation_id(
+    await bus.emit(case.session_id, case.thread_id, "结束 batch", message_id="damaged-stop", kind="interrupt")
+    await bus.collect(case.session_id, case.thread_id, consumption_id=software_tool_operation_id(
         "background_collect", case.session_id, case.thread_id, identity.model_call_id, identity.tool_call_id),
         timeout_seconds=1, tool_result_identity=identity)
     storage = saver._storage
@@ -526,9 +524,9 @@ async def test_cold_background_task_claim_rejects_late_old_token_callback(proces
         with pytest.raises(RuntimeError, match="终结 fencing"):
             control.finish_background_task(old.task_id, token=old.fencing_token, status="failed")
         assert control.get_background_task(old.task_id).checkpoint["next_index"] == 0
-        assert control.list_background_messages(case.thread_id, "agent") == []
+        assert control.list_background_messages(case.thread_id) == []
         committed = control.commit_background_step(current.task_id, token=current.fencing_token,
             step=await handler.step(current))
         assert committed.runtime_generation == 2
         assert committed.checkpoint["next_index"] == 1
-        assert [message.message_id for message in control.list_background_messages(case.thread_id, "agent")] == ["bgt-late-callback:message:0"]
+        assert [message.message_id for message in control.list_background_messages(case.thread_id)] == ["bgt-late-callback:message:0"]

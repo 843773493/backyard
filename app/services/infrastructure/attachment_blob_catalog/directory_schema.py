@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from typing import Annotated
 
-from app.core.sqlite_state import load_sql
+from app.core.sqlite_state import load_sql, sqlite_file_uri
 
 DIRECTORY_SCHEMA_VERSION: Annotated[
     int,
@@ -16,6 +17,16 @@ DIRECTORY_SCHEMA_VERSION: Annotated[
 ] = 5
 DIRECTORY_SCHEMA_SQL = load_sql("app.services.infrastructure.attachment_blob_catalog", "migrations/managed_directory_schema.sql")
 DIRECTORY_SCHEMA_SHA256 = hashlib.sha256(DIRECTORY_SCHEMA_SQL.encode()).hexdigest()
+
+
+def preview_schema_version(workspace_root: Path) -> int | None:
+    """只读预检：catalog 缺失返回 None；不创建、不迁移、不校验结构。"""
+    path = workspace_root.expanduser().resolve() / ".boxteam" / "attachments" / "catalog.sqlite"
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        return int(connection.execute("PRAGMA user_version").fetchone()[0])
 
 
 def initialize_directory_schema(connection: sqlite3.Connection, *, workspace_id: str | None = None) -> None:

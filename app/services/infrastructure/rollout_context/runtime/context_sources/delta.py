@@ -6,16 +6,13 @@ import hashlib
 from collections.abc import Collection, Sequence
 from typing import Literal
 
-from app.core.text_diff import apply_source_unified_diff, source_unified_diff
+from app.core.text_diff import source_unified_diff
 from app.domain.itemized.epoch.prefix_epoch import (
-        AppendedItemRef,
         ProviderProfileItemFrame,
+        SourceFrames,
 )
-from app.domain.itemized.epoch.source_protocol import parse_source_blocks
-from app.domain.itemized.errors import ItemSchemaError
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
         ContextSourceDelta,
-        ContextSourceSnapshot,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.state import (
         SourceState,
@@ -54,7 +51,8 @@ class SourceDeltaMixin:
             kind: Literal["activation", "delta", "rebuild"] = state.pending_kind or (
                 "activation" if previous_content is None else "delta"
             )
-            if kind not in {"activation", "rebuild"} and previous_content is not None:
+            if (kind not in {"activation", "rebuild"} and previous_content is not None
+                    and (state.descriptor is None or not state.descriptor.full_updates)):
                 content = _source_update_content(
                     state.name, state.latest_visible_committed_revision, state.latest_revision,
                     previous_content, content,
@@ -73,6 +71,8 @@ class SourceDeltaMixin:
                 kind=kind,
                 selection_sequence=state.selection_sequence,
                 control_revision=state.persisted_state_revision,
+                update_key=(f"{state.selection_sequence}:{state.persisted_state_revision}"
+                            if state.descriptor is not None and state.descriptor.replaces_retained_history else None),
             )
 
 
@@ -85,25 +85,6 @@ def _source_update_content(
     ) or after
 
 
-def frozen_source_delta(
-    source: ContextSourceSnapshot, previous_content: str | None, update_key: str,
-) -> ContextSourceDelta:
-    """已冻结来源沿用 CSM 的正文更新编码，无须另设追踪控制行。"""
-    descriptor = source.descriptor
-    content = source.content if previous_content is None else _source_update_content(
-        descriptor.name, source.applied_revision, source.revision, previous_content, source.content,
-    )
-    return ContextSourceDelta(
-        source_id=descriptor.source_id, source_kind=descriptor.source_kind, source_name=descriptor.name,
-        revision=source.revision, previous_revision=source.applied_revision, content=content,
-        content_hash=_revision(content), kind="activation" if source.applied_revision is None else "delta",
-        update_key=update_key,
-    )
-
-
-SourceFrames = list[tuple[ProviderProfileItemFrame, AppendedItemRef]]
-
-
 def index_source_frames(
     frames: Sequence[ProviderProfileItemFrame], source_ids: Collection[str],
 ) -> dict[str, SourceFrames]:
@@ -114,37 +95,6 @@ def index_source_frames(
             if identity is not None and identity in source_ids:
                 result.setdefault(identity, []).append((frame, ref))
     return result
-
-
-def restore_source_text(frames: SourceFrames) -> str:
-    """从最后一个完整封存块向前重放同一来源的更新。"""
-    patches: list[str] = []
-    expected_revision = frames[-1][1].source_revision
-    for frame, ref in reversed(frames):
-        if (frame.role != "user" or frame.payload_kind != "text"
-                or not isinstance(frame.content, str) or ref.source_revision != expected_revision):
-            raise ItemSchemaError("context-source-seal-conflict: 来源帧身份或基准版本不一致")
-        if frame.source_protocol is None:
-            content = frame.content
-            break
-        blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)
-        matches = [block for block in blocks if block.source_identity == ref.source_identity]
-        if len(matches) != 1 or matches[0].revision != ref.source_revision or not isinstance(matches[0].body, str):
-            raise ItemSchemaError("context-source-seal-conflict: 来源块正文或版本不一致")
-        block = matches[0]
-        if block.representation == "full":
-            content = block.body
-            break
-        patches.append(block.body)
-        expected_revision = block.base_revision
-    else:
-        raise ItemSchemaError("context-source-seal-conflict: 来源增量缺少完整基准")
-    for patch in reversed(patches):
-        try:
-            content = apply_source_unified_diff(content, patch)
-        except ValueError as exc:
-            raise ItemSchemaError(f"context-source-seal-conflict: {exc}") from exc
-    return content
 
 
 def _adopt_restored_baseline(
@@ -176,6 +126,6 @@ def _revision(content: str) -> str:
 
 
 __all__ = [
-    "SourceDeltaMixin", "SourceFrames", "_adopt_restored_baseline", "_revision",
-    "frozen_source_delta", "index_source_frames", "restore_source_text",
+    "SourceDeltaMixin", "_adopt_restored_baseline", "_revision",
+    "index_source_frames",
 ]

@@ -16,18 +16,17 @@ from app.services.business import session_context_fork_service
 @pytest.fixture(params=[False, True], ids=["logging", "broken-logging"])
 def fork_diagnostic_sink(
     production_fork_container: AppContainer, request: pytest.FixtureRequest,
-) -> Iterator[tuple[Path, list[BaseException]] | None]:
+) -> Iterator[tuple[Path, list[str]] | None]:
     if not request.param:
         yield None
         return
     blocked = production_fork_container.workspace_root / "blocked-fork-diagnostics-log"
     blocked.write_bytes(b"keep obstruction")
-    errors: list[BaseException] = []
+    messages: list[str] = []
 
     class FailingHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            if record.exc_info and record.exc_info[1] is not None:
-                errors.append(record.exc_info[1])
+            messages.append(record.getMessage())
             with (blocked / "service.log").open("a", encoding="utf-8"):
                 pass
 
@@ -36,7 +35,7 @@ def fork_diagnostic_sink(
     for logger in loggers:
         logger.addHandler(handler)
     try:
-        yield blocked, errors
+        yield blocked, messages
     finally:
         for logger in loggers:
             logger.removeHandler(handler)

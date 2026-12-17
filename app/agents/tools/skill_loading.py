@@ -44,7 +44,7 @@ class SkillLoadInput(BaseModel):
 
 SKILL_LOAD_TOOL = StructuredTool(
     name="skill_load", args_schema=SkillLoadInput,
-    description="按冻结 activation snapshot 解析 Skill binding；正文不经文件工具读取。",
+    description="按名称激活尚未在当前上下文生效的 Skill，或显式刷新、切换追踪。正文已生效时直接复用，不因新轮次重复调用。",
 )
 
 
@@ -75,7 +75,6 @@ def create_skill_load_tool(
     activation_snapshot_resolver: Callable[[str], SkillCatalogActivationSnapshot] | None = None,
 ) -> BaseTool:
     async def skill_load(name: str, mode: SkillLoadMode = "snapshot") -> str:
-        """按冻结 activation snapshot 解析 Skill binding；正文不经文件工具读取。"""
         try:
             async with control_admission(name, mode):
                 frozen = None if mode == "untrack" or activation_snapshot_resolver is None else activation_snapshot_resolver(name)

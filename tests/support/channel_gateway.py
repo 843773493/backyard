@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -19,6 +18,7 @@ from urllib.parse import urlsplit
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -39,6 +39,9 @@ _PACKAGE_ID = "proof.channel-fixture"
 _PACKAGE_VERSION = "1.0.0"
 _PLUGIN_ID = "fixture"
 _PROVIDER_ID = "fixture.mock"
+HISTORICAL_CHANNEL_PACKAGE = "boxteam.gateway-channels"
+HISTORICAL_CHANNEL_PLUGIN = "channels"
+HISTORICAL_CHANNEL_PROVIDER = "channels.qq"
 _ALTERNATE_PACKAGE_ID = "proof.channel-fixture-alt"
 _ALTERNATE_PLUGIN_ID = "echo"
 _ALTERNATE_PROVIDER_ID = "echo.mock"
@@ -68,12 +71,8 @@ def _run_bun(
     cwd: Path,
     timeout_seconds: int,
 ) -> subprocess.CompletedProcess[str]:
-    supervisor = context.project_root / "app/runtime" / (
-        "windows_job.py" if os.name == "nt" else "posix_job.py"
-    )
     command = [
-        sys.executable,
-        str(supervisor),
+        *bounded_command_args(context.project_root),
         "--memory-limit-kb",
         "4194304",
         "--timeout-seconds",
@@ -198,6 +197,7 @@ async def _set_channel_plugin_enabled(
     *,
     package_id: str = _PACKAGE_ID,
     plugin_id: str = _PLUGIN_ID,
+    package_version: str = _PACKAGE_VERSION,
     enabled: bool,
 ) -> None:
     path = "/api/gateway/config/sources/gateway_mutable_override"
@@ -214,7 +214,7 @@ async def _set_channel_plugin_enabled(
         raise TypeError("Gateway 插件 runtime.entries 不是数组")
     candidate = {
         "package_id": package_id,
-        "package_version": _PACKAGE_VERSION,
+        "package_version": package_version,
         "plugin_id": plugin_id,
         "enabled": enabled,
     }
@@ -307,6 +307,13 @@ async def channel_gateway_case(
     request: pytest.FixtureRequest,
     prepared_channel_provider_package: Path,
 ) -> AsyncIterator[ChannelGatewayCase]:
+    historical = getattr(request, "param", None) == "historical"
+    package_id, plugin_id, provider_id = (
+        (HISTORICAL_CHANNEL_PACKAGE, HISTORICAL_CHANNEL_PLUGIN, HISTORICAL_CHANNEL_PROVIDER)
+        if historical else (_PACKAGE_ID, _PLUGIN_ID, _PROVIDER_ID)
+    )
+    package_path = (prepared_channel_provider_package.with_name("channel-provider-historical.zip")
+                    if historical else prepared_channel_provider_package)
     test_file = Path(request.node.path).resolve()
     context = TestRunContext.from_test_file(test_file).prepare()
     ports = integration_ports_for_file(test_file)
@@ -357,11 +364,11 @@ async def channel_gateway_case(
                 await install_plugin_async(
                     lambda path, payload: client.post(path, json=payload),
                     gateway_id=gateway_id,
-                    path=str(prepared_channel_provider_package),
+                    path=str(package_path),
                 )
-                await _set_channel_plugin_enabled(client, gateway_id, enabled=True)
-                await _wait_for_channel_plugin(client, gateway_id)
-                plugin_port, plugin_token = _plugin_control_identity(home)
+                await _set_channel_plugin_enabled(client, gateway_id, package_id=package_id, plugin_id=plugin_id, enabled=True)
+                await _wait_for_channel_plugin(client, gateway_id, package_id=package_id, plugin_id=plugin_id)
+                plugin_port, plugin_token = _plugin_control_identity(home, package_id=package_id, plugin_id=plugin_id)
 
                 snapshot = await client.post(
                     "/api/gateway/channels/snapshot",
@@ -370,7 +377,7 @@ async def channel_gateway_case(
                 snapshot.raise_for_status()
                 channel_state = snapshot.json()["data"]
                 providers = channel_state["providers"]
-                if len(providers) != 1 or providers[0]["identity"]["provider_id"] != _PROVIDER_ID:
+                if len(providers) != 1 or providers[0]["identity"]["provider_id"] != provider_id:
                     raise AssertionError(f"通道测试 provider 发布不完整: {providers}")
                 if channel_state["accounts"] or channel_state["bindings"]:
                     raise AssertionError("共享通道装具不得预建账号或绑定")
@@ -385,7 +392,7 @@ async def channel_gateway_case(
                     model_interactions=_model_interactions(),
                     plugin_port=plugin_port,
                     plugin_token=plugin_token,
-                    provider_id=_PROVIDER_ID,
+                    provider_id=provider_id,
                     expected_reply=_EXPECTED_REPLY,
                 )
         finally:
@@ -445,13 +452,10 @@ async def _save_fixture_account(
         },
     )
     response.raise_for_status()
-    snapshot = cast(dict[str, object], response.json()["data"])
-    flow = next(
-        item for item in cast(list[dict[str, object]], snapshot["flows"])
-        if cast(dict[str, object], item.get("candidate") or {}).get("platform_identity")
-        == platform_identity
-        and item["status"] == "save_ready"
-    )
+    receipt = response.json()["data"]
+    snapshot = cast(dict[str, object], receipt["snapshot"])
+    flow = next(item for item in cast(list[dict[str, object]], snapshot["flows"])
+                if item["flow_id"] == receipt["flow_id"])
     if flow["status"] != "save_ready":
         raise AssertionError(f"测试通道注册没有取得保存资格: {flow}")
     response = await case.client.post(
@@ -467,7 +471,9 @@ async def _save_fixture_account(
         },
     )
     response.raise_for_status()
-    snapshot = cast(dict[str, object], response.json()["data"])
+    receipt = response.json()["data"]
+    assert receipt["flow_id"] == flow["flow_id"]
+    snapshot = cast(dict[str, object], receipt["snapshot"])
     account = next(
         item for item in cast(list[dict[str, object]], snapshot["accounts"])
         if item["platform_identity"] == platform_identity

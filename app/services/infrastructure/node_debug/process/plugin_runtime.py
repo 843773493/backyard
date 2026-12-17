@@ -51,8 +51,8 @@ class NodeDebugPluginRuntime:
         binding: NodeDebugBindingSnapshotDTO,
         workspace_id: str,
         connection: GatewayTransportConnection,
-        request_id: str,
         run_id: str,
+        request_id: str | None = None,
     ) -> NodeDebugPluginRuntime:
         base = connection.resolve_gateway_url()
         scheme = "wss" if base.startswith("https://") else "ws"
@@ -65,21 +65,29 @@ class NodeDebugPluginRuntime:
             "package_version": binding.package_version,
             "workspace_id": workspace_id,
         })
+        request_id = request_id or get_current_request_id()
+        headers = {
+            "X-Local-Token": get_gateway_local_token(),
+            "X-BoxTeam-Workspace-Id": workspace_id,
+            "X-BoxTeam-Target-Gateway-Id": binding.gateway_id,
+            "X-BoxTeam-Gateway-Id": binding.gateway_id,
+        }
+        if request_id is not None:
+            headers["X-Request-ID"] = request_id
         socket = await connect(
             f"{scheme}://{authority}{path}?{query}",
-            additional_headers={
-                "X-Local-Token": get_gateway_local_token(),
-                "X-BoxTeam-Workspace-Id": workspace_id,
-                "X-BoxTeam-Target-Gateway-Id": binding.gateway_id,
-                "X-BoxTeam-Gateway-Id": binding.gateway_id,
-                "X-Request-ID": request_id,
-            },
+            additional_headers=headers,
             compression=None,
             proxy=None,
             max_queue=1,
             open_timeout=connection.resolve_timeout_seconds(),
             close_timeout=5,
         )
+        # 独立后台调用没有入站请求，使用 Gateway 在握手中分配的身份。
+        accepted_id = socket.response.headers.get("X-Request-ID") if socket.response is not None else None
+        if not accepted_id or (request_id is not None and accepted_id != request_id):
+            await socket.close()
+            raise RuntimeError("Debug 插件控制通道握手缺少权威 request_id 或未透传原身份")
         try:
             ready = json.loads(await asyncio.wait_for(socket.recv(), timeout=10))
         except (TimeoutError, ValueError) as error:
@@ -107,7 +115,7 @@ class NodeDebugPluginRuntime:
         if debugger is None:
             await socket.close()
             raise RuntimeError("Debug 插件 ready 声明中没有冻结的调试器")
-        return cls(socket, binding, run_id, request_id)
+        return cls(socket, binding, run_id, accepted_id)
 
     async def _read(self) -> None:
         try:

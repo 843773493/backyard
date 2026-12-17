@@ -8,7 +8,7 @@ function turnConversationStatus(
   if (turn.status === "accepted" || turn.status === "queued") {
     return "queued";
   }
-  if (turn.status === "completed" || turn.status === "succeeded") {
+  if (turn.status === "completed" || turn.status === "succeeded" || turn.status === "truncated") {
     return "done";
   }
   if (
@@ -85,6 +85,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     threadId,
     displayMode: "history",
     turnId: turn.turn_id,
+    queueOperationId: turn.composer_operation_id ?? undefined,
     executionId: turn.execution_id ?? undefined,
     turnStartedAt: turn.started_at ?? undefined,
     taskTrigger: turn.task_trigger ?? undefined,
@@ -99,6 +100,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     rootLogicalItemOrdinal: turn.root_logical_item_ordinal ?? undefined,
     turnStatus: turn.status as ConversationView["turnStatus"],
     turnFailure: turn.failure,
+    firstModelRequest: turn.first_model_request,
     lastModelRequest: turn.last_model_request,
     activityStats: turn.activity_stats
       ? {
@@ -141,7 +143,7 @@ export function turnTimelineConversations(
   sessionCacheKey: string,
   sessionId: string,
 ): ConversationView[] {
-  const timeline = state.turnTimelinesBySession?.get(sessionCacheKey);
+  const timeline = state.turnTimelinesByThreadScope?.get(sessionCacheKey);
   if (!timeline) {
     return [];
   }

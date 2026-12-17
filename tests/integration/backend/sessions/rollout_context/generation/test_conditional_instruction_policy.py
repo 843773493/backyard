@@ -14,6 +14,7 @@ from tests.integration.backend.sessions.rollout_context.test_agent_production_co
     factory_context,
     registry_db,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
 )
@@ -30,10 +31,6 @@ def isolated_policy_workspace(request: pytest.FixtureRequest) -> None:
 @pytest.mark.parametrize(
     ("source_id", "policy_key", "tool_names"),
     [
-        pytest.param(
-            "instruction:team-coordination-policy", "team_coordination",
-            ("create_team",), id="R03",
-        ),
         pytest.param(
             "instruction:todo-list", "todo_list", ("write_todos",), id="R04",
         ),
@@ -56,7 +53,7 @@ def test_conditional_source_follows_visible_tool_policy_and_preserves_sealed_ret
     disabled_selection: tuple[bool, bool],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """create_team 是受信注册桩；这里只证明 policy/source，不执行团队创建。"""
+    """验证直接工具开关及封存；团队扩展由配置 generation 集成场景覆盖。"""
     saver, session, thread, _connection, selection, manager, captured, registered, dispatch, _file_registry = factory_context
     owner = ContextSourceOwnerKey(session, thread)
     bridge = captured["execution"]
@@ -117,11 +114,11 @@ def test_conditional_source_follows_visible_tool_policy_and_preserves_sealed_ret
             assert manager.prepare_pending() == pending_before_retry
             assert saver.load_context_source_control_states(owner) == control_before_retry
             assert selection.snapshot("default") == chosen
-            assert len(saver.list_context_assemblies(session, thread)) == len(records)
+            assert len(read_retained_request_snapshots(saver._storage, session, thread)) == len(records)
 
         task = f"conditional-policy-{policy_key}-{step}"
         outbound = dispatch(task)
-        assemblies = saver.list_context_assemblies(session, thread)
+        assemblies = read_retained_request_snapshots(saver._storage, session, thread)
         assert len(assemblies) == step + 1
         snapshot = assemblies[-1]
         binding = snapshot.seal_binding

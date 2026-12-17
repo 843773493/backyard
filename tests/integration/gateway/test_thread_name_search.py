@@ -159,7 +159,11 @@ async def test_thread_discovery_through_gateway_survives_backend_restart(
                     events = [json.loads(line.removeprefix("data: ")) async for line in response.aiter_lines() if line.startswith("data: ")]
                 assert all(event["request_id"] == request_id for event in events)
                 assert events[0]["type"] == "scope" and events[-1]["type"] == "end"
-                assert events[-1]["summary"]["returned_results"] == expected_results
+                summary = events[-1]["summary"]
+                assert summary["returned_results"] == expected_results, [
+                    (branch["code"], branch["http_status"], branch["message"])
+                    for branch in summary["branches"]
+                ]
                 assert {item["branch"]["category"] for item in events[-1]["summary"]["branches"]} == {
                     query["category"] for query in payload["queries"]}
                 return events
@@ -199,7 +203,7 @@ async def test_thread_discovery_through_gateway_survives_backend_restart(
                 failure, = rejected[-1]["summary"]["branches"]
                 assert (failure["code"], failure["error_owner"], failure["reason"], failure["http_status"]) == (
                     "invalid_turn_cursor", "workspace_message_search", reason, 400)
-                assert failure["cursor"] == cursor and failure["retryable"]
+                assert failure["cursor"] == cursor and failure["requery"] and not failure["retryable"]
                 assert not any(event["type"] == "page" for event in rejected)
                 rejections.append(rejected)
 
@@ -273,7 +277,8 @@ async def test_thread_discovery_through_gateway_survives_backend_restart(
             thread_failure, = stale_body[-1]["summary"]["branches"]
             assert (thread_failure["code"], thread_failure["error_owner"], thread_failure["reason"], thread_failure["http_status"]) == (
                 "stale_thread_catalog", "session_thread_catalog", "thread_revision", 409)
-            assert thread_failure["cursor"] == message_page["branch"]["cursor"] and thread_failure["retryable"]
+            assert thread_failure["cursor"] == message_page["branch"]["cursor"]
+            assert thread_failure["requery"] and not thread_failure["retryable"]
             await create_session(client, "Catalog revision changed after message search")
             stale_catalog = await federated({"scope": body_scope, "queries": [queries[0]],
                 "continuations": [{"branch": message_page["branch"]["branch"], "cursor": message_page["branch"]["cursor"]}]},
@@ -281,7 +286,8 @@ async def test_thread_discovery_through_gateway_survives_backend_restart(
             catalog_failure, = stale_catalog[-1]["summary"]["branches"]
             assert (catalog_failure["code"], catalog_failure["error_owner"], catalog_failure["reason"], catalog_failure["http_status"]) == (
                 "stale_message_search_cursor", "workspace_message_search", "catalog_revision", 409)
-            assert catalog_failure["cursor"] == message_page["branch"]["cursor"] and catalog_failure["retryable"]
+            assert catalog_failure["cursor"] == message_page["branch"]["cursor"]
+            assert catalog_failure["requery"] and not catalog_failure["retryable"]
             retried = await federated({"scope": body_scope, "queries": [queries[0]],
                 "continuations": [{"branch": message_page["branch"]["branch"]}]}, "req_body_explicit_retry", expected_results=1)
             assert all(branch["state"] != "failed" for branch in retried[-1]["summary"]["branches"])

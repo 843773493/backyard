@@ -5,7 +5,7 @@ import type { ServicesAccessor } from '../../../upstream/src/vs/platform/instant
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
-import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner, type GatewayRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner, type GatewayRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { createManagementTargetLifecycle, managementGateway, managementWorkspace, managementTargetDisplayName, type ManagementTarget } from '../../workspace/managementTarget.js';
 import { inspectDefaultAgentSource } from '../models/defaultAgent.js';
@@ -13,7 +13,7 @@ import { configureServicePlugin, type PluginConfigurationTarget } from './plugin
 import { ContextKeyExpr } from '../../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { SettingsEditor2Input } from '../../../upstream/src/vs/workbench/services/preferences/common/preferencesEditorInput.js';
-import { captureSettingsLocation, parseSettingsLocation } from './editor.js';
+import { captureSettingsLocation, parseSettingsLocation, type SettingsSourceSelection } from './editor.js';
 import { IFileService } from '../../../upstream/src/vs/platform/files/common/files.js';
 import type { IUntypedFileEditorInput } from '../../../upstream/src/vs/workbench/common/editor.js';
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
@@ -81,7 +81,7 @@ registerAction2(class extends Action2 {
     super({ id: defaultAgentSourceCommand, title: commandTitle('workbench.settings.openDefaultAgentSource'),
       category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true });
   }
-  async run(accessor: ServicesAccessor, explicit?: WorkspaceOwner | TargetSettingsLocation): Promise<void> {
+  async run(accessor: ServicesAccessor, explicit?: WorkspaceRouteOwner | TargetSettingsLocation): Promise<void> {
     const quickInput = accessor.get(IQuickInputService), notifications = accessor.get(INotificationService);
     const commandService = accessor.get(ICommandService);
     const initial = workspaceContext.getSnapshot();
@@ -92,11 +92,14 @@ registerAction2(class extends Action2 {
     const invalidate = () => { controller.abort(new Error(t('workbench.settings.identityChanged'))); cancellation.cancel(); };
     const release = onGatewayTokenInvalidated(0, invalidate);
     const releaseContext = workspaceContext.subscribe(() => { if (workspaceContext.getSnapshot().gatewayId !== initial.gatewayId) invalidate(); });
-    let selected: WorkspaceOwner | undefined = explicitLocation ? { gatewayId: explicitLocation.gateway_id, workspaceId: explicitLocation.workspace_id! } : undefined;
+    let selected: WorkspaceRouteOwner | undefined = explicitLocation ? {
+      gatewayId: explicitLocation.gateway_id, workspaceId: explicitLocation.workspace_id!,
+      gatewayConnectionId: explicitLocation.gateway_connection_id,
+    } : undefined;
     const check = () => {
       if (workspaceContext.getSnapshot().gatewayId !== initial.gatewayId) invalidate();
       controller.signal.throwIfAborted();
-      if (selected && requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces, selected).status !== 'ready') {
+      if (selected && !selected.gatewayConnectionId && requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces, selected).status !== 'ready') {
         throw new Error(t('workbench.settings.targetOffline'));
       }
     };
@@ -110,13 +113,12 @@ registerAction2(class extends Action2 {
       if (!selected) return;
       check();
       const workspace = requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces, selected);
-      if (workspace.status !== 'ready') throw new Error(t('workbench.settings.targetOffline'));
       if (explicitLocation) {
         await inspectDefaultAgentSource(explicitLocation, quickInput, notifications, check, controller.signal);
         return;
       }
       const owner = new ConfigurationSourceOwner({ gateway_id: target.gateway_id,
-        gateway_connection_id: target.gateway_connection_id, workspace_id: workspace.workspace_id });
+        gateway_connection_id: selected.gatewayConnectionId ?? target.gateway_connection_id, workspace_id: workspace.workspace_id });
       const listed = await owner.list(controller.signal);
       check();
       const source = await quickInput.pick(listed.sources.filter(item => item.source_key).map(item => ({
@@ -221,7 +223,10 @@ registerAction2(class extends Action2 {
       lifecycle.check();
       if (!captured) return;
       if (!groups.getGroup(groupId)) throw new Error(t('workbench.settings.originGroupClosed'));
-      await editors.openEditor(parent.createInstance(SettingsEditor2Input, captured.location, captured.document), { ...options, pinned: true, sourceGroup: groupId });
+      // 标签的初始 URI 不随范围栏变化；显式打开要让 setInput 重选来源并复用已持有的草稿。
+      const editorOptions: ISettingsEditorOptions & SettingsSourceSelection = { ...options, pinned: true, sourceGroup: groupId,
+        forceReload: true, settingsSource: captured };
+      await editors.openEditor(parent.createInstance(SettingsEditor2Input, captured.location, captured.document), editorOptions);
     } finally { lifecycle.dispose(); }
   }
 });
@@ -231,7 +236,7 @@ for (const kind of ['providers', 'agents', 'modelPlans'] as const) registerActio
   constructor() { super({ id: kind === 'providers' ? 'boxteam.settings.modelsProviders' : `boxteam.settings.${kind}`,
     title: commandTitle(kind === 'providers' ? 'workbench.settings.modelsProviders' : `workbench.settings.${kind}`),
     category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true }); }
-  async run(accessor: ServicesAccessor, location?: TargetSettingsLocation | WorkspaceOwner, definitionId?: string, definitionModelId?: string, revealAgentTools?: boolean): Promise<void> {
+  async run(accessor: ServicesAccessor, location?: TargetSettingsLocation | WorkspaceRouteOwner, definitionId?: string, definitionModelId?: string, revealAgentTools?: boolean): Promise<void> {
     const parent = accessor.get(IInstantiationService), editors = accessor.get(IEditorService);
     const groups = accessor.get(IEditorGroupsService);
     const groupId = groups.activeGroup.id;
@@ -239,7 +244,8 @@ for (const kind of ['providers', 'agents', 'modelPlans'] as const) registerActio
     if (frozen && !frozen.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
     const explicitOwner = location && 'workspaceId' in location ? { ...location } : undefined;
     await workspaceContext.ensureReady();
-    const target = frozen ?? managementGateway('settings', explicitOwner?.gatewayId);
+    const management = managementGateway('settings', explicitOwner?.gatewayId);
+    const target = frozen ?? { ...management, gateway_connection_id: explicitOwner?.gatewayConnectionId ?? management.gateway_connection_id };
     const lifecycle = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));
     try {
       // 全局入口直接进入后端默认来源；精确来源和会话入口保持原归属。
@@ -251,7 +257,9 @@ for (const kind of ['providers', 'agents', 'modelPlans'] as const) registerActio
       lifecycle.check();
       if (!captured) return;
       if (!groups.getGroup(groupId)) throw new Error(t('workbench.settings.originGroupClosed'));
-      const options: ISettingsEditorOptions & DefinitionEditorOptions = { pinned: true, sourceGroup: groupId, definitionKind: kind, definitionId, definitionModelId, revealAgentTools };
+      const options: ISettingsEditorOptions & DefinitionEditorOptions & SettingsSourceSelection = { pinned: true, sourceGroup: groupId,
+        forceReload: true, settingsSource: captured,
+        definitionKind: kind, definitionId, definitionModelId, revealAgentTools };
       await editors.openEditor(parent.createInstance(SettingsEditor2Input, captured.location, captured.document),
         options);
     } finally { lifecycle.dispose(); }

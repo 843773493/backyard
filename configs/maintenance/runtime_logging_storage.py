@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from app.core.config_sources import config_revision
@@ -36,6 +38,16 @@ from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import (
     # boxteam.artifact:sqlite-snapshot
     prepare_v6_snapshot,
 )
+from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
+    _FROZEN_0_0_65_SKILL_DEFAULT,
+)
+from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
+    migrate_v6_jsonc_to_v6_jsonc as migrate_gateway_v6_jsonc,
+)
+from configs.migrations.gateway.v6_sqlite_to_v6_sqlite import (
+    migrate_gateway_v6_baseline,
+    migrate_gateway_v6_snapshot_payload,
+)
 from configs.migrations.workspace.v3_jsonc_to_v4_jsonc import (
     # boxteam.migrations:workspace.config:3:4
     # boxteam.plan:runtime-config
@@ -48,11 +60,29 @@ from configs.migrations.workspace.v3_sqlite_to_v4_sqlite import (
     # boxteam.artifact:sqlite-snapshot
     migrate_v3_sqlite_to_v4_sqlite,
 )
+from configs.migrations.workspace.v6_jsonc_to_v7_jsonc import (
+    # boxteam.migrations:workspace.config:6:7
+    # boxteam.plan:runtime-config
+    # boxteam.source:_CONFIG_0_0_76_SOURCE
+    # boxteam.artifact:jsonc
+    migrate_v6_jsonc_to_v7_jsonc,
+    transfer_bundled_skill_source,
+)
+from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
+    # boxteam.migrations:workspace.config:6:7
+    # boxteam.plan:runtime-config
+    # boxteam.source:_CONFIG_0_0_76_SOURCE
+    # boxteam.artifact:sqlite-snapshot
+    migrate_v6_sqlite_to_v7_sqlite,
+)
 from configs.runtime import require_current_workspace_config
+
+_CONFIG_0_0_76_SOURCE = "4123da12d38cb71a96152622ae95b4a4d658b22d"
 
 MUTABLE_TABLES = (
     "config_source_layers", "config_active_snapshot", "config_revision_meta",
     "config_pending_candidate", "config_apply_journal", "config_apply_claim", "gateway_restart_intent",
+    "config_source_fanout",
 )
 
 
@@ -62,15 +92,24 @@ def migrated_payload(
     *, source_key: str | None = None,
 ) -> dict[str, object]:
     if domain == "workspace":
-        if payload.get("config_version") == 3:
+        if payload.get("config_version") == 6:
+            assert plan.workspace_v7_defaults is not None
+            payload = migrate_v6_jsonc_to_v7_jsonc(payload, defaults=plan.workspace_v7_defaults)
+        elif payload.get("config_version") == 3:
             if source_key is None:
                 raise ValueError("Workspace v3 来源缺少明确层身份")
             return migrate_v3_jsonc_to_v4_jsonc(payload, source_key=source_key)
         require_current_workspace_config(payload)
+        if plan.transfer_legacy_skills and source_key in {"workspace.jsonc", "workspace_mutable_override"}:
+            return transfer_bundled_skill_source(payload, groups=_FROZEN_0_0_65_SKILL_DEFAULT)
         return payload
     if domain == "gateway" and payload.get("config_version") == 6:
-        result = dict(payload)
+        # TODO: 移出 0.0.76 支持窗口后删除 v6 同版退役。现行 loader 始终只接受目标字段。
+        result = migrate_gateway_v6_jsonc(
+            payload, source=source_key or "Gateway 来源", transfer_legacy_skills=plan.transfer_legacy_skills,
+        )
         if plan.settings is not None:
+            result = dict(result)
             settings = result.get("settings")
             if not isinstance(settings, dict):
                 raise TypeError("Gateway v6 settings 必须是对象")
@@ -117,16 +156,35 @@ def migrated_payload(
 
 
 def migrated_active_payload(
-    payload: dict[str, object], domain: ConfigDomain, plan: RuntimeLoggingMigrationPlan,
+    payload: dict[str, object], domain: ConfigDomain, plan: RuntimeLoggingMigrationPlan, *,
+    baseline: dict[str, object],
 ) -> dict[str, object]:
     if domain == "gateway":
         if payload.get("config_version") != 6:
             raise ValueError("Gateway 旧 active/pending 快照缺少可恢复的逐层来源文档，保留原件并阻断升级")
         if plan.settings is not None:
             raise ValueError("Gateway v6 active/pending 已冻结；日志取舍需重新生成来源快照，保留原件")
-        return payload
+        return migrate_gateway_v6_snapshot_payload(
+            payload, source="Gateway active/pending", baseline=baseline, transfer_legacy_skills=plan.transfer_legacy_skills,
+        )
     require_current_workspace_config(payload)
     return payload
+
+
+def prepare_workspace_v7_snapshot(
+    plan: RuntimeLoggingMigrationPlan, source_path: Path,
+    payload: dict[str, object], baseline: dict[str, object], *,
+    project_root: Path | None,
+    file_digests: dict[str | None, str | None] | None = None,
+) -> tuple[dict[str, object], dict[str, object], str]:
+    assert plan.workspace_v7_defaults is not None
+    user = next(item.path for item in plan.inputs if item.domain == "workspace" and item.kind == "file"
+                and item.key == "workspace.jsonc")
+    return migrate_v6_sqlite_to_v7_sqlite(
+        payload, baseline, workspace_root=source_path.parents[2], user=user,
+        defaults=plan.workspace_v7_defaults, project_root=project_root, file_digests=file_digests,
+        bundled_groups=_FROZEN_0_0_65_SKILL_DEFAULT if plan.transfer_legacy_skills else None,
+    )
 
 
 def configuration_rows(connection: sqlite3.Connection) -> dict[str, list[dict[str, object]]]:
@@ -153,11 +211,16 @@ def migrate_database(
     project_root: Path | None = None,
 ) -> None:
     connection.row_factory = sqlite3.Row
+    source_files = {str(item.path): item for item in plan.inputs if item.kind == "file" and item.domain == domain}
+    file_digests = {path: digests for path, digests in file_digests.items() if path in source_files}
     recover_stopped_config_applies(connection, domain)
     workspace_upgrade = domain == "workspace" and any(
         item.path == source_path and item.config_version == 3 for item in plan.inputs
     )
-    if domain == "workspace" and not workspace_upgrade:
+    workspace_v6_upgrade = domain == "workspace" and any(
+        item.path == source_path and item.config_version == 6 for item in plan.inputs
+    )
+    if domain == "workspace" and not (workspace_upgrade or workspace_v6_upgrade):
         return
     identity = read_connection_identity(connection) if domain == "gateway" else None
     if identity is not None and identity[0] != _CONNECTION_ID_RECORD_VERSION:
@@ -182,21 +245,21 @@ def migrate_database(
         filenames = {"gateway_mutable_override": "gateway.jsonc", "gateway_local_mutable_override": "gateway_local.jsonc",
                      "workspace_mutable_override": "workspace.jsonc", "workspace_local_mutable_override": "workspace_local.jsonc",
                      "workspace_root_mutable_override": "workspace.jsonc"}
-        filename = filenames[key]
+        filename = filenames.get(key)
         for file, (before, after) in file_digests.items():
-            path = Path(file)
-            if domain == "workspace":
-                source = next(item for item in plan.inputs if item.kind == "file" and item.path == path)
-                if key == "workspace_root_mutable_override":
-                    if path.parent / "state/workspace.sqlite" != source_path:
-                        continue
-                elif source.key != filename:
+            source = source_files[file]
+            if key == "workspace_root_mutable_override":
+                if (source.key != key or source.path.parent / "state/workspace.sqlite" != source_path):
                     continue
-            if path.name == filename and before == old["layer_digest"] and before is not None:
+            elif source.key != (filename or key):
+                continue
+            if before == old["layer_digest"] and before is not None:
                 digest = after
                 break
         revision = int(old["layer_revision"]) + 1
-        generation = int(old["source_generation"]) + 1
+        shared_workspace_source = workspace_v6_upgrade and key != "workspace_root_mutable_override"
+        # 共享来源下一代由原观察 owner 在看到新文件时分配。
+        generation = int(old["source_generation"]) + (not shared_workspace_source)
         connection.execute(
             "UPDATE config_source_layers SET config_version=?, payload_json=?, layer_revision=?, "
             "layer_digest=?, source_generation=?, previous_digest=?, previous_payload_json=?, updated_at=? WHERE config_key=?",
@@ -206,32 +269,45 @@ def migrate_database(
     if workspace_upgrade:
         migrate_v3_sqlite_to_v4_sqlite(connection, source_path=source_path, plan=plan, project_root=project_root)
         return
+    convert_workspace_snapshot = None
+    if workspace_v6_upgrade:
+        convert_workspace_snapshot = partial(
+            prepare_workspace_v7_snapshot, plan, source_path, project_root=project_root,
+            file_digests={before: after for before, after in file_digests.values() if before is not None},
+        )
     row = connection.execute(
         "SELECT * FROM config_active_snapshot WHERE config_domain=?", (domain,),
     ).fetchone()
     old_active_revision = int(row["active_revision"]) if row is not None else None
     if row is None:
         _migrate_pending(connection, domain, plan, references, file_digests,
-                         old_active_revision, old_active_revision, project_root=project_root)
+                         old_active_revision, old_active_revision, project_root=project_root,
+                         convert_workspace_snapshot=convert_workspace_snapshot)
         return
     old = dict(row)
     payload = json.loads(str(old["payload_json"]))
     gateway_upgrade = domain == "gateway" and old["schema_version"] == 5
+    retiring_gateway_defaults = domain == "gateway" and any(
+        item.path == source_path and item.kind == "active" and item.retires_gateway_defaults for item in plan.inputs
+    )
+    converting_workspace = convert_workspace_snapshot is not None and payload.get("config_version") == 6
     if gateway_upgrade:
         active_input = next(item for item in plan.inputs if item.path == source_path and item.kind == "active")
         config = prepare_v6_snapshot(plan, item=active_input, project_root=project_root)
         baseline, _, revisions, digests = GatewaySourceEditMixin()._source_baseline(config)
         changed = config.payload
     else:
-        changed = migrated_active_payload(payload, domain, plan)
         baseline = json.loads(str(old["source_baseline_json"]))
+        changed = payload if converting_workspace else migrated_active_payload(payload, domain, plan, baseline=baseline)
         revisions = json.loads(str(old["layer_revisions_json"]))
         digests = json.loads(str(old["layer_digests_json"]))
-    effective_digest = config_revision(changed)
-    if (payload == changed and not references and old["schema_version"] == TARGET_CONFIG_VERSIONS[domain]
+    effective_digest = old["effective_digest"] if domain == "workspace" else config_revision(changed)
+    if (not converting_workspace and not retiring_gateway_defaults and payload == changed and not references
+            and old["schema_version"] == TARGET_CONFIG_VERSIONS[domain]
             and old["effective_digest"] == effective_digest):
         _migrate_pending(connection, domain, plan, references, file_digests,
-                         old_active_revision, old_active_revision, project_root=project_root)
+                         old_active_revision, old_active_revision, project_root=project_root,
+                         convert_workspace_snapshot=convert_workspace_snapshot)
         return
     for key, (prior, current) in references.items():
         bound = baseline.get(key)
@@ -242,6 +318,15 @@ def migrate_database(
             bound.update(current)
             revisions[key] = current["layer_revision"]
             digests[key] = current["layer_digest"]
+    if convert_workspace_snapshot is not None and converting_workspace:
+        changed, baseline, effective_digest = convert_workspace_snapshot(payload, baseline)
+        digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
+    if retiring_gateway_defaults:
+        migrate_gateway_v6_baseline(
+            baseline, project_root=project_root, file_digests=dict(file_digests.values()),
+            transfer_legacy_skills=plan.transfer_legacy_skills,
+        )
+        digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
     allocator = connection.execute(
         "SELECT next_revision FROM config_revision_meta WHERE config_domain=?", (domain,),
     ).fetchone()
@@ -261,7 +346,9 @@ def migrate_database(
          _dump(build_snapshot_secret_binding_summary(changed, baseline)), domain),
     )
     _migrate_pending(connection, domain, plan, references, file_digests,
-                     old_active_revision, revision, project_root=project_root)
+                     old_active_revision, revision, project_root=project_root,
+                     convert_workspace_snapshot=convert_workspace_snapshot,
+                     active_digest_change=(old["effective_digest"], effective_digest))
 
 
 def _migrate_pending(
@@ -270,6 +357,10 @@ def _migrate_pending(
     file_digests: dict[str, tuple[str | None, str | None]],
     old_active_revision: int | None, active_revision: int | None,
     *, project_root: Path | None = None,
+    convert_workspace_snapshot: Callable[
+        [dict[str, object], dict[str, object]], tuple[dict[str, object], dict[str, object], str]
+    ] | None = None,
+    active_digest_change: tuple[str, str] | None = None,
 ) -> None:
     """待生效正文与 active 使用同一转换；不复用旧运行时的健康证明。"""
     for row in connection.execute(
@@ -277,24 +368,55 @@ def _migrate_pending(
         "AND state NOT IN ('active','rejected','discarded') ORDER BY pending_revision", (domain,),
     ).fetchall():
         original = json.loads(row["payload_json"])
+        converting_workspace = convert_workspace_snapshot is not None and original.get("config_version") == 6
         if domain == "gateway" and original.get("config_version") == 5:
             item = next(item for item in plan.inputs if item.kind == "pending" and item.key == row["candidate_id"])
             config = prepare_v6_snapshot(plan, item=item, project_root=project_root)
             payload = config.payload
             baseline, _, _, _ = GatewaySourceEditMixin()._source_baseline(config)
         else:
-            payload = migrated_active_payload(original, domain, plan)
             baseline = json.loads(row["source_baseline_json"])
-        digest = config_revision(payload)
+            payload = original if converting_workspace else migrated_active_payload(original, domain, plan, baseline=baseline)
+        digest = row["effective_digest"] if domain == "workspace" else config_revision(payload)
         for key, (prior, current) in references.items():
             bound = baseline.get(key)
             if isinstance(bound, dict) and bound.get("layer_revision") == prior["layer_revision"] and bound.get("layer_digest") == prior["layer_digest"]:
                 bound.update(current)
+        if convert_workspace_snapshot is not None and converting_workspace:
+            payload, baseline, digest = convert_workspace_snapshot(original, baseline)
+        if domain == "gateway" and original.get("config_version") == 6:
+            migrate_gateway_v6_baseline(
+                baseline, project_root=project_root, file_digests=dict(file_digests.values()),
+                transfer_legacy_skills=plan.transfer_legacy_skills,
+            )
         source_edit = json.loads(row["source_edit_json"]) if row["source_edit_json"] is not None else None
         if source_edit is not None:
+            old_file_digest = source_edit["file_digest"]
+            old_base_digest = source_edit["base_layer_digest"]
+            old_base_revision = source_edit["base_layer_revision"]
+            target_revision = (old_base_revision or 0) + (old_base_digest != old_file_digest)
             for before, after in file_digests.values():
                 if before is not None and source_edit.get("file_digest") == before:
                     source_edit["file_digest"] = after
+                if before is not None and source_edit.get("base_file_digest") == before:
+                    source_edit["base_file_digest"] = after
+            if converting_workspace or domain == "gateway" and original.get("config_version") == 6:
+                source_reference = references.get(source_edit.get("source_key"))
+                if source_reference is not None:
+                    prior, current = source_reference
+                    prior_layer = prior["layer_revision"], prior["layer_digest"]
+                    if (target_revision, old_file_digest) == prior_layer and source_edit["file_digest"] == current["layer_digest"]:
+                        # 导入已发生。重试继续绑定原候选，目标是迁移后的精确层版本。
+                        source_edit["base_layer_revision"] = current["layer_revision"]
+                        source_edit["base_layer_digest"] = current["layer_digest"]
+                    elif (old_base_revision, old_base_digest) == prior_layer:
+                        source_edit["base_layer_revision"] = current["layer_revision"]
+                        source_edit["base_layer_digest"] = current["layer_digest"]
+                if active_digest_change is not None and (
+                    source_edit.get("expected_active_revision"), source_edit.get("expected_active_digest")
+                ) == (old_active_revision, active_digest_change[0]):
+                    source_edit["expected_active_revision"] = active_revision
+                    source_edit["expected_active_digest"] = active_digest_change[1]
         base = active_revision if row["base_active_revision"] == old_active_revision else row["base_active_revision"]
         revision = row["pending_revision"]
         if active_revision is not None and revision <= active_revision:
@@ -314,10 +436,11 @@ def _migrate_pending(
              _dump(source_edit) if source_edit is not None else None, revision,
              _dump(build_snapshot_secret_binding_summary(payload, baseline)), domain, row["candidate_id"]),
         )
-        connection.execute(
-            "UPDATE gateway_restart_intent SET base_active_revision=?,health_proof_json=NULL WHERE candidate_id=? "
-            "AND state NOT IN ('active','discarded')", (base, row["candidate_id"]),
-        )
+        if domain == "gateway":
+            connection.execute(
+                "UPDATE gateway_restart_intent SET base_active_revision=?,health_proof_json=NULL WHERE candidate_id=? "
+                "AND state NOT IN ('active','discarded')", (base, row["candidate_id"]),
+            )
 
 
 def replace_configuration_rows(connection: sqlite3.Connection, source: sqlite3.Connection) -> None:

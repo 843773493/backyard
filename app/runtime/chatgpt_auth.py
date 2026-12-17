@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -15,7 +14,11 @@ from typing import Any
 import httpx
 
 from app.core.failures import failure_detail, mark_provider_failure, mark_public_failure
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import (
+    atomic_write_private,
+    open_private_file,
+    restrict_private_path_access,
+)
 from app.core.path_utils import get_boxteam_home
 from app.runtime.network_proxy import ProxyRoutes
 
@@ -38,20 +41,28 @@ def is_chatgpt_oauth_provider(provider: Mapping[str, object]) -> bool:
     )
 
 
-def configure_litellm_chatgpt_auth_directory() -> Path:
-    """配置凭据目录，并在首次使用时从 Codex 原生凭据迁移。"""
+def _codex_auth_file() -> Path:
+    codex_home = os.environ.get("CODEX_HOME", "").strip()
+    return (Path(codex_home or "~/.codex").expanduser() / "auth.json").resolve()
+
+
+def _chatgpt_auth_directory() -> Path:
     configured_token_directory = os.environ.get(CHATGPT_TOKEN_DIR_ENV)
     if configured_token_directory:
-        token_directory = Path(configured_token_directory).expanduser().resolve()
-    else:
-        token_directory = get_boxteam_home() / "auth" / "chatgpt"
-        os.environ[CHATGPT_TOKEN_DIR_ENV] = str(token_directory)
+        return Path(configured_token_directory).expanduser().resolve()
+    return get_boxteam_home() / "auth" / "chatgpt"
 
+
+def configure_litellm_chatgpt_auth_directory() -> Path:
+    """配置凭据目录，并在首次使用时从 Codex 原生凭据迁移。"""
+    token_directory = _chatgpt_auth_directory()
+    if not os.environ.get(CHATGPT_TOKEN_DIR_ENV):
+        os.environ[CHATGPT_TOKEN_DIR_ENV] = str(token_directory)
     auth_file = _resolve_litellm_auth_file(token_directory)
     if auth_file.is_file():
         return token_directory
 
-    codex_auth_file = Path("~/.codex/auth.json").expanduser().resolve()
+    codex_auth_file = _codex_auth_file()
     if codex_auth_file.is_file():
         _publish_auth_record(auth_file, _build_litellm_auth_record(codex_auth_file), replace_existing=False)
     return token_directory
@@ -63,9 +74,46 @@ class ChatGPTCredential:
     account_id: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class ChatGPTAccountBinding:
+    """供模型封存、冷却和发送共用的账号绑定，只保留非秘密身份。"""
+
+    directory: Path
+    account_id: str
+
+    def read_for_send(self, *, routes: ProxyRoutes) -> ChatGPTCredential:
+        credential = prepare_chatgpt_oauth(self.directory, routes=routes)
+        if credential.account_id != self.account_id:
+            raise mark_public_failure(RuntimeError("ChatGPT OAuth 账号已切换，本次已封存的模型请求未发送"))
+        return credential
+
+
+def bind_chatgpt_account(*, routes: ProxyRoutes) -> ChatGPTAccountBinding:
+    directory = configure_litellm_chatgpt_auth_directory()
+    account_id = prepare_chatgpt_oauth(directory, routes=routes).account_id
+    if account_id is None:
+        raise mark_public_failure(RuntimeError("ChatGPT OAuth 凭据缺少可确认的账号身份"))
+    return ChatGPTAccountBinding(directory, account_id)
+
+
 def ensure_chatgpt_oauth_ready(token_directory: Path) -> str | None:
-    """普通配置检查只使用现成凭据，不刷新或进入交互式登录。"""
+    """本地预检可采用有效 Codex 凭据，网络刷新和登录留给各自入口。"""
     return _ready_chatgpt_credential(token_directory, routes=None).account_id
+
+
+def read_ready_chatgpt_account() -> str | None:
+    """只读已安装且尚未过期的认证记录，供队首判定冷却。"""
+    auth_file = _resolve_litellm_auth_file(_chatgpt_auth_directory())
+    if not auth_file.is_file():
+        return None
+    auth_data = _read_auth_record(auth_file)
+    return None if _expires_soon(auth_data) else _account_id(auth_data)
+
+
+def installed_chatgpt_account() -> str | None:
+    """Thread 运行代只按账号变化失效，令牌续期由发送入口处理。"""
+    auth_file = _resolve_litellm_auth_file(configure_litellm_chatgpt_auth_directory())
+    return _account_id(_read_auth_record(auth_file)) if auth_file.is_file() else None
 
 
 def prepare_chatgpt_oauth(token_directory: Path, *, routes: ProxyRoutes) -> ChatGPTCredential:
@@ -82,24 +130,11 @@ def _ready_chatgpt_credential(token_directory: Path, *, routes: ProxyRoutes | No
             "ChatGPT OAuth 凭据不存在。请先执行 codex login，再重试请求。"
         )
 
-    with _auth_file_access(auth_file, artifact="chatgpt_auth", stage="read"):
-        auth_text = auth_file.read_text(encoding="utf-8")
-    auth_data = json.loads(auth_text)
-    access_token = auth_data.get("access_token")
-    if not isinstance(access_token, str) or not access_token:
-        reason = "ChatGPT OAuth 凭据缺少 access_token"
-        error = ValueError(reason)
-        error.add_note(f"OAuth 凭据位置: {auth_file}")
-        raise ValueError(failure_detail(
-            error, stage="validate", label=f"{reason}: artifact=chatgpt_auth",
-        )) from error
-    expires_at = auth_data.get("expires_at")
-    if not isinstance(expires_at, int):
-        expires_at = _jwt_exp(access_token)
-    if time.time() >= expires_at - TOKEN_EXPIRY_SKEW_SECONDS:
-        codex_auth_file = Path("~/.codex/auth.json").expanduser().resolve()
+    auth_data = _read_auth_record(auth_file)
+    if _expires_soon(auth_data):
+        codex_auth_file = _codex_auth_file()
         source_record = _build_litellm_auth_record(codex_auth_file) if codex_auth_file.is_file() else None
-        if source_record is not None and time.time() < source_record["expires_at"] - TOKEN_EXPIRY_SKEW_SECONDS:
+        if source_record is not None and not _expires_soon(source_record):
             auth_data = source_record
         elif routes is not None and isinstance(auth_data.get("refresh_token"), str) and auth_data["refresh_token"]:
             auth_data = _refresh_chatgpt_tokens(auth_data, routes=routes)
@@ -109,11 +144,38 @@ def _ready_chatgpt_credential(token_directory: Path, *, routes: ProxyRoutes | No
                 "请先执行 codex login，再重试请求。"
             )
         _publish_auth_record(auth_file, auth_data, replace_existing=True)
+    return ChatGPTCredential(access_token=auth_data["access_token"], account_id=_account_id(auth_data))
+
+
+def _read_auth_record(auth_file: Path) -> dict[str, Any]:
+    with (
+        _auth_file_access(auth_file, artifact="chatgpt_auth", stage="read"),
+        open_private_file(auth_file) as stream,
+    ):
+        auth_data = json.loads(stream.read().decode("utf-8"))
+    if not isinstance(auth_data, dict):
+        raise TypeError("ChatGPT OAuth 凭据必须为 JSON 对象")
+    access_token = auth_data.get("access_token")
+    if not isinstance(access_token, str) or not access_token:
+        reason = "ChatGPT OAuth 凭据缺少 access_token"
+        error = ValueError(reason)
+        error.add_note(f"OAuth 凭据位置: {auth_file}")
+        raise ValueError(failure_detail(
+            error, stage="validate", label=f"{reason}。artifact=chatgpt_auth",
+        )) from error
+    return auth_data
+
+
+def _expires_soon(auth_data: Mapping[str, Any]) -> bool:
+    expires_at = auth_data.get("expires_at")
+    if not isinstance(expires_at, int):
+        expires_at = _jwt_exp(auth_data["access_token"])
+    return time.time() >= expires_at - TOKEN_EXPIRY_SKEW_SECONDS
+
+
+def _account_id(auth_data: Mapping[str, Any]) -> str | None:
     account_id = auth_data.get("account_id")
-    return ChatGPTCredential(
-        access_token=auth_data["access_token"],
-        account_id=account_id if isinstance(account_id, str) and account_id else None,
-    )
+    return account_id if isinstance(account_id, str) and account_id else None
 
 
 def _refresh_chatgpt_tokens(auth_data: Mapping[str, Any], *, routes: ProxyRoutes) -> dict[str, Any]:
@@ -206,13 +268,18 @@ def _auth_file_access(source: Path, *, artifact: str, stage: str) -> Iterator[No
     try:
         yield
     except (OSError, RuntimeError) as error:
-        error.add_note(f"OAuth 凭据位置: {source}")
-        detail = failure_detail(
-            error, stage=stage, label=f"OAuth 凭据访问失败: artifact={artifact}",
-        )
-        if isinstance(error, OSError):
-            raise mark_public_failure(type(error)(error.errno, detail, None, getattr(error, "winerror", None))) from error
-        raise mark_public_failure(RuntimeError(detail)) from error
+        raise _auth_file_error(source, artifact, stage, error) from error
+
+
+def _auth_file_error(source: Path, artifact: str, stage: str, error: OSError | RuntimeError) -> Exception:
+    error.add_note(f"OAuth 凭据位置: {source}")
+    detail = failure_detail(
+        error, stage=stage, label=f"OAuth 凭据访问失败: artifact={artifact}", include_reason=False,
+    )
+    projected = (type(error)(error.errno, detail, None, getattr(error, "winerror", None))
+                 if isinstance(error, OSError) else RuntimeError(detail))
+    projected.__cause__ = error
+    return mark_public_failure(projected)
 
 
 def _build_litellm_auth_record(source: Path) -> dict[str, Any]:
@@ -258,48 +325,26 @@ def _build_litellm_auth_record(source: Path) -> dict[str, Any]:
 def _publish_auth_record(target: Path, record: dict[str, Any], *, replace_existing: bool) -> None:
     with _auth_file_access(target, artifact="chatgpt_auth", stage="prepare"):
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _auth_file_access(target, artifact="chatgpt_auth", stage="permissions"):
         restrict_private_path_access(target.parent, is_directory=True)
-        if replace_existing and target.exists():
-            restrict_private_path_access(target)
-    with _auth_file_access(target, artifact="chatgpt_auth", stage="create_temp"):
-        fd, temporary_name = tempfile.mkstemp(prefix=".auth.", suffix=".tmp", dir=target.parent)
-    temporary: Path | None = Path(temporary_name)
-    primary_error: BaseException | None = None
+
+    def project_error(stage: str, error: BaseException) -> BaseException:
+        if stage == "publish_exclusive" and isinstance(error, FileExistsError):
+            return error
+        if not isinstance(error, (OSError, RuntimeError)):
+            return error
+        return _auth_file_error(target, "chatgpt_auth", stage, error)
+
     try:
-        with (
-            _auth_file_access(temporary, artifact="chatgpt_auth", stage="write"),
-            os.fdopen(fd, "w", encoding="utf-8") as stream,
-        ):
-            # 先交给stream持有fd，权限设置失败也必须关闭本次描述符。
-            restrict_private_path_access(temporary, descriptor=fd)
-            json.dump(record, stream, ensure_ascii=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        with _auth_file_access(target, artifact="chatgpt_auth", stage="publish"):
-            if replace_existing:
-                os.replace(temporary, target)
-                temporary = None
-            else:
-                try:
-                    os.link(temporary, target)
-                except FileExistsError:
-                    return
-    except BaseException as error:
-        primary_error = error
-        raise
-    finally:
-        if temporary is not None:
-            try:
-                with _auth_file_access(temporary, artifact="chatgpt_auth", stage="cleanup"):
-                    temporary.unlink(missing_ok=True)
-            except (OSError, RuntimeError) as cleanup_error:
-                if primary_error is not None:
-                    raise BaseExceptionGroup(
-                        "OAuth 凭据发布与临时清理均失败: artifact=chatgpt_auth, stage=cleanup",
-                        [primary_error, cleanup_error],
-                    ) from primary_error
-                raise
+        atomic_write_private(
+            target, json.dumps(record, ensure_ascii=False) + "\n",
+            inherit=True, exclusive=not replace_existing, sync_directory=False, project_error=project_error,
+        )
+    except FileExistsError:
+        if replace_existing:
+            raise
+        # 保持并发赢家；此处不使用未赢得发布的候选。
+        _read_auth_record(target)
 
 
 def _jwt_exp(token: str) -> int:

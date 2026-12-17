@@ -3,12 +3,31 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    publish_block_pages,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     BLOCK_SIZE,
     COLUMNS,
     store_block,
 )
+
+
+def insert_unreadable_layout_items(connection: sqlite3.Connection, item_ids: Iterable[str]) -> None:
+    """给规模探针创建真实索引键；越界读取探针正文时立即失败。"""
+    first, = connection.execute("SELECT MIN(COALESCE(MIN(item_sequence),0),0)-1 FROM item_catalog").fetchone()
+    projection = (
+        '{"extensions":{},"projection_group":null,"projection_identity":null,'
+        '"tool_result_evidence":null,"source_manifest":null,"provenance_relations":[]}'
+    )
+    connection.executemany(
+        "INSERT INTO item_catalog(item_sequence,item_id,semantic_kind,payload_kind,status,producer_ref_json,"
+        "content_hash,jsonl_offset,jsonl_length,created_at,projection_manifest_json) "
+        "VALUES (?,?,'assistant_output','text','completed','{}','unreadable',-1,1,'2026-01-01',?)",
+        ((first - index, item_id, projection) for index, item_id in enumerate(item_ids)),
+    )
 
 
 def mutate_view_members(
@@ -28,13 +47,14 @@ def mutate_view_members(
                 f"SELECT {COLUMNS} FROM injected_view_members WHERE view_id=? ORDER BY logical_item_ordinal,item_id",
                 (view_id,),
             )]
-            connection.execute("DELETE FROM context_view_item_blocks WHERE view_id=?", (view_id,))
-            for index in range(0, len(members), BLOCK_SIZE):
-                block = store_block(connection, members[index:index + BLOCK_SIZE])
-                connection.execute(
-                    "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
-                    (view_id, index // BLOCK_SIZE, block),
-                )
+            sequence, = connection.execute(
+                "INSERT INTO context_block_sets DEFAULT VALUES RETURNING set_sequence",
+            ).fetchone()
+            connection.execute("UPDATE context_views SET block_set_sequence=? WHERE view_id=?", (sequence, view_id))
+            publish_block_pages(connection, sequence, (
+                (index // BLOCK_SIZE, store_block(connection, members[index:index + BLOCK_SIZE]), None, None)
+                for index in range(0, len(members), BLOCK_SIZE)
+            ))
     finally:
         connection.execute("DROP TABLE injected_view_members")
     return result

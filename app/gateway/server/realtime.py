@@ -6,12 +6,13 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+from functools import partial
 from urllib.parse import urlsplit
 
 import httpx
 from boxteam_plugin_sdk.failures import public_error
 from boxteam_plugin_sdk.http import get_request_id
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from starlette.types import Message
@@ -24,13 +25,13 @@ from app.gateway.protocol.proxy import (
 )
 from app.protocol.realtime import (
     PLUGIN_REALTIME_MAX_LINE_BYTES,
+    REALTIME_ERROR_EVENT,
     REALTIME_MAX_CONNECTION_BYTES,
     REALTIME_MAX_CONTROL_BYTES,
     REALTIME_MAX_ERROR_BYTES,
     REALTIME_MAX_LINE_BYTES,
     REALTIME_MAX_SUBSCRIPTIONS,
     REALTIME_STALL_SECONDS,
-    REALTIME_TERMINAL_EVENT,
     RealtimeLines,
     realtime_frame,
 )
@@ -58,7 +59,7 @@ class _ConnectionBudget:
 @dataclass
 class _Subscription:
     budget: _ConnectionBudget
-    task: asyncio.Task[None] | None = None
+    task: asyncio.Future[object] | None = None
     occupied: int = 0
     in_flight: int = 0
     changed: asyncio.Event = field(default_factory=asyncio.Event)
@@ -113,19 +114,43 @@ async def realtime(websocket: WebSocket) -> None:
         await websocket.close(code=1008, reason="same_site_required")
         return
     await websocket.accept()
+    subscription_scope: LifetimeScope = websocket.app.state.realtime_subscriptions
     subscriptions: dict[int, _Subscription] = {}
     budget = _ConnectionBudget()
     send_lock = asyncio.Lock()
     connection = asyncio.current_task()
     assert connection is not None
+    closing = False
+    transport_disconnected = object()
+
+    async def close_connection(code: int, reason: str) -> None:
+        nonlocal closing
+        async with send_lock:
+            # 先关出站准入，避免原订阅在 ASGI close 发出后再发送事件。
+            closing = True
+            await websocket.close(code=code, reason=reason)
 
     async def send_text(text: str, before_write=None) -> None:
+        nonlocal closing
         async with send_lock:
+            if closing:
+                raise asyncio.CancelledError
             if before_write is not None:
                 before_write()
             try:
                 async with asyncio.timeout(REALTIME_STALL_SECONDS):
                     await websocket.send_text(text)
+            except (WebSocketDisconnect, RuntimeError) as error:
+                # Uvicorn 的 legacy websockets transport 在读端先见到关闭时不会抛出 OSError。
+                if isinstance(error, RuntimeError) and str(error) != (
+                    "Unexpected ASGI message 'websocket.send', after sending 'websocket.close' "
+                    "or response already completed."
+                ):
+                    raise
+                closing = True
+                if asyncio.current_task() is not connection:
+                    connection.cancel(transport_disconnected)
+                raise asyncio.CancelledError(transport_disconnected) from error
             except TimeoutError:
                 connection.cancel()
                 raise
@@ -187,7 +212,7 @@ async def realtime(websocket: WebSocket) -> None:
                     try:
                         for line in lines.feed(body):
                             frame = realtime_frame(line)
-                            if frame.get("event") == REALTIME_TERMINAL_EVENT:
+                            if frame.get("event") == REALTIME_ERROR_EVENT:
                                 detail = frame.get("data")
                                 if (not isinstance(detail, dict) or detail.get("status") not in (403, 422, 503, 504)
                                         or not isinstance(detail.get("message"), str)):
@@ -235,7 +260,7 @@ async def realtime(websocket: WebSocket) -> None:
             await send({"type": "error", "subscription_id": identity, "status": status, "message": detail["message"],
                         "detail": detail, "path": command.path, "request_id": request_id})
 
-    try:
+    async def serve() -> None:
         async with asyncio.timeout(15):
             auth = await receive_command()
         if auth.type != "auth":
@@ -248,15 +273,21 @@ async def realtime(websocket: WebSocket) -> None:
                 raise ValueError("实时订阅缺少 subscription_id")
             identity = command.subscription_id
             if command.type == "subscribe":
+                if subscription_scope.state != "open":
+                    await close_connection(1012, "gateway_shutdown")
+                    return
                 if identity in subscriptions:
                     raise ValueError("实时订阅 ID 重复")
                 if len(subscriptions) >= REALTIME_MAX_SUBSCRIPTIONS:
                     await send({"type": "error", "subscription_id": identity, "status": 429,
-                                "message": "实时连接的逻辑订阅已达上限"})
+                                "message": f"实时连接的逻辑订阅已达上限（{REALTIME_MAX_SUBSCRIPTIONS}）"})
                     continue
                 state = _Subscription(budget)
                 subscriptions[identity] = state
-                state.task = asyncio.create_task(stream(identity, command, state, token))
+                # Gateway 先关闭这些观察流，再关闭 Backend；仍等待原代理释放上游响应与路由租约。
+                state.task = subscription_scope.start_task(
+                    partial(stream, identity, command, state, token), label=f"subscription:{identity}",
+                )
                 # task 可能尚未开始就被取消，不能只依赖 stream 的 finally 回收登记。
                 def retired(_task, identity=identity, state=state):
                     state.release(state.occupied)
@@ -275,14 +306,21 @@ async def realtime(websocket: WebSocket) -> None:
                     state.acknowledge(command.consumed_bytes)
             else:
                 raise ValueError("实时连接不能重复认证")
+    try:
+        try:
+            await serve()
+        except (HTTPException, ValidationError, ValueError, TimeoutError) as error:
+            detail = public_error(error, stage="realtime-connection")
+            await send({"type": "error", "status": error.status_code if isinstance(error, HTTPException) else 400,
+                        "message": detail["message"], "detail": detail, "request_id": get_request_id(websocket)})
+            await close_connection(1008, "realtime_protocol_error")
     except WebSocketDisconnect:
         pass
-    except (HTTPException, ValidationError, ValueError, TimeoutError) as error:
-        detail = public_error(error, stage="realtime-connection")
-        await send({"type": "error", "status": error.status_code if isinstance(error, HTTPException) else 400,
-                    "message": detail["message"], "detail": detail, "request_id": get_request_id(websocket)})
-        await websocket.close(code=1008, reason="realtime_protocol_error")
+    except asyncio.CancelledError as error:
+        if error.args != (transport_disconnected,):
+            raise
     finally:
+        closing = True
         tasks = [state.task for state in subscriptions.values() if state.task is not None]
         for task in tasks:
             task.cancel()

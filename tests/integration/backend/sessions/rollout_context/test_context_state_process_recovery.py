@@ -32,6 +32,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from tests.harness.python.run_context import TestRunContext
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.unit.services.infrastructure.rollout_context.conftest import SourceSealCase
 
 _CHILD_READ = r"""
@@ -153,7 +154,7 @@ def test_independent_process_reads_frozen_owner_state_after_live_sources_and_des
     )
     helper = SourceSealCase(saver, owner, accepted, frozen_provider_wire, frozen_provider_activation)
     _batch, _binding = helper.seal(manager, tool_set=tool_set)
-    (snapshot,) = saver.list_context_assemblies(session, thread)
+    (snapshot,) = read_retained_request_snapshots(saver._storage, session, thread)
     sealed = saver.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id)
     sealed_bytes = canonical_json_bytes(sealed.to_dict())
     sealed_frame_bytes = tuple(frame.frame_bytes() for frame in sealed.seal_binding.prefix.state.frames)

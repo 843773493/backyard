@@ -1,5 +1,6 @@
 """管理目录从原 registry 投影零成员连接及真实来源，不暴露凭据。"""
 
+import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -11,7 +12,8 @@ from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import verify_gateway_token
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
 from app.gateway.registry import GatewayWorkspaceRegistry
-from app.gateway.routes import workspaces
+from app.gateway.routes import remote_connections, workspaces
+from app.protocol.federation import FEDERATION_AUTHORIZATION_REVOKED, FederationError
 
 
 @pytest.fixture
@@ -36,6 +38,7 @@ def management_app(management_registry: GatewayWorkspaceRegistry) -> FastAPI:
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
     application.include_router(workspaces.router)
+    application.include_router(remote_connections.router)
     application.dependency_overrides[verify_gateway_token] = lambda: "test-token"
     application.dependency_overrides[workspaces.get_registry] = lambda: management_registry
     return application
@@ -63,3 +66,58 @@ async def test_management_directory_serializes_zero_workspace_connections(
     assert manual["private_key_path"] == config["private_key_path"] == "/private/key"
     assert "token" not in response.text
     assert "BEGIN OPENSSH PRIVATE KEY" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_reverse_access_authenticates_local_decision_and_cancels_owned_wait(
+    management_app: FastAPI, management_registry: GatewayWorkspaceRegistry, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    management_app.dependency_overrides.pop(verify_gateway_token)
+    monkeypatch.setattr("app.gateway.auth.get_gateway_local_token", lambda: "test-token")
+    registry = management_registry
+    connection_id = "rgw_config"
+    peer = registry.remote_gateway_connection(connection_id).remote_gateway_id
+    started = asyncio.Event()
+
+    async def wait_for_peer() -> None:
+        async with registry.authorize_reverse_access(connection_id, peer, "key-1", True):
+            started.set()
+            await asyncio.Future()
+
+    async def assert_denied(fingerprint: str, reason: str) -> None:
+        with pytest.raises(FederationError) as denied:
+            async with registry.authorize_reverse_access(connection_id, peer, fingerprint, False):
+                pytest.fail("未授权的反向请求进入业务执行")
+        assert denied.value.detail["reason"] == reason
+
+    await assert_denied("key-1", "reverse_access_confirmation_required")
+    pending = registry.remote_gateway_connection(connection_id).reverse_access
+    assert pending is not None and pending.status == "pending"
+    await assert_denied("key-1", "reverse_access_confirmation_required")
+    assert registry.remote_gateway_connection(connection_id).reverse_access == pending
+
+    path = f"/api/gateway/remote-gateways/{connection_id}/reverse-access"
+    auth = {"X-Local-Token": "test-token"}
+    decision = {"expected_revision": pending.revision, "allowed": True}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=management_app), base_url="http://gateway") as client:
+        assert (await client.put(path, json=decision, headers={"X-BoxTeam-Federation-Token": "test-token"})).status_code == 401
+        response = await client.put(path, headers=auth, json=decision)
+        assert response.status_code == 200, response.text
+        assert (await client.put(path, json=decision, headers=auth)).status_code == 409
+        allowed = registry.remote_gateway_connection(connection_id).reverse_access
+        assert allowed is not None and allowed.status == "allowed"
+        assert "key-1" not in response.text
+        task = asyncio.create_task(wait_for_peer())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            response = await client.put(path, json={"expected_revision": allowed.revision, "allowed": False}, headers=auth)
+            assert response.status_code == 200, response.text
+            with pytest.raises(FederationError) as revoked:
+                await asyncio.wait_for(task, timeout=1)
+            assert revoked.value.code == FEDERATION_AUTHORIZATION_REVOKED
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    await assert_denied("key-1", "reverse_access_blocked")
+    await assert_denied("key-2", "reverse_access_confirmation_required")

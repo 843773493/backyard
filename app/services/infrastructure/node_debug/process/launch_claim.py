@@ -30,7 +30,7 @@ def new_launch_claim(
     session_id: str | None,
     thread_id: str | None,
     run_id: str,
-    configuration_id: str,
+    configuration_id: str | None,
     debugger_binding: NodeDebugBindingSnapshotDTO,
     script_path: str,
     args: list[str],
@@ -44,7 +44,6 @@ def new_launch_claim(
         "run_id": run_id,
         "process_instance_id": create_prefixed_id("node-debug-proc"),
         "phase": "launch_pending",
-        "configuration_id": configuration_id,
         "debugger_binding": debugger_binding,
         "script_path": script_path,
         "args": list(args),
@@ -57,7 +56,7 @@ def new_launch_claim(
     }
 
     if session_id is None and thread_id is None:
-        return NodeDebugWorkspaceLaunchClaimDTO(**fields)
+        return NodeDebugWorkspaceLaunchClaimDTO(configuration_id=configuration_id, **fields)
     return NodeDebugLaunchClaimDTO(session_id=session_id, thread_id=thread_id, **fields)
 
 

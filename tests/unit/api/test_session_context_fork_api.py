@@ -29,7 +29,7 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_uri,
@@ -124,7 +124,9 @@ def failing_fork_service(request: pytest.FixtureRequest) -> _FailingForkService:
     return _FailingForkService(request.param)
 
 
-def _request(mode: SessionForkMode, creation_kind: SessionForkCreationKind, relationship: Literal["detached", "pinned"]) -> SessionForkRequest:
+def _request(
+    mode: SessionForkMode, creation_kind: SessionForkCreationKind, relationship: Literal["detached", "pinned"] | None,
+) -> SessionForkRequest:
     return SessionForkRequest(
         idempotency_key="api-fork", source_uri=thread_resource_uri(WORKSPACE_ID, SOURCE_SESSION_ID, SOURCE_THREAD_ID),
         source_view_id="view-source", source_view_revision=4,
@@ -138,6 +140,7 @@ def _request(mode: SessionForkMode, creation_kind: SessionForkCreationKind, rela
 @pytest.mark.parametrize(
     ("mode", "creation_kind", "relationship"),
     [
+        ("view_prefix_fork", "new_child_thread", None),
         ("view_prefix_fork", "new_child_thread", "detached"),
         ("last_completed_turn_fork", "new_child_thread", "pinned"),
         ("full_rollout_copy", "new_session_main", "detached"),
@@ -145,9 +148,12 @@ def _request(mode: SessionForkMode, creation_kind: SessionForkCreationKind, rela
 )
 async def test_fork_route_preserves_frozen_request_and_complete_result(
     fork_service: _ForkService, mode: SessionForkMode,
-    creation_kind: SessionForkCreationKind, relationship: Literal["detached", "pinned"],
+    creation_kind: SessionForkCreationKind, relationship: Literal["detached", "pinned"] | None,
 ) -> None:
-    payload = _request(mode, creation_kind, relationship)
+    payload = SessionForkRequest.model_validate(_request(
+        mode, creation_kind, relationship,
+    ).model_dump(mode="json"))
+    assert ("relationship" in payload.model_dump(mode="json")) == (relationship is not None)
     response = await fork_session_context(
         SOURCE_SESSION_ID, payload=payload, _="local",
         request_id="req_session_fork", fork_service=fork_service,
@@ -191,6 +197,7 @@ async def test_full_source_point_route_serializes_absent_anchor(fork_service: _F
     )
     assert fork_service.source_calls == [{
         "session_id": SOURCE_SESSION_ID, "thread_id": SOURCE_THREAD_ID, "turn_id": None, "item_id": None,
+        "upper_bound_item_id": None, "group_item_ids": None,
         "source_view_id": "view-source", "source_view_revision": 4, "mode": "full_rollout_copy", "anchor_mode": "inclusive",
         "quick": False,
     }]

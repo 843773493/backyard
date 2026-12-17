@@ -125,7 +125,7 @@ def test_unknown_version_and_old_active_without_sources_preserve_original(tmp_pa
     home = tmp_path / "home"
     path = home / "config/gateway.jsonc"
     unknown = _write(path, {"config_version": 7, "workspaces": []})
-    with pytest.raises(ValueError, match="版本不在日志迁移支持范围"):
+    with pytest.raises(ValueError, match=r"实际 v7，目标 v6.*gateway\.jsonc"):
         preview_runtime_logging_migration(boxteam_home=home)
     assert path.read_bytes() == unknown
 

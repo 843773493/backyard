@@ -196,15 +196,15 @@ def _state(request: GatewayDiagnosticLogQueryRequest, gateway_id: str, sources_v
         raw = base64.b64decode(request.cursor + "=" * (-len(request.cursor) % 4), altchars=b"-_", validate=True)
         previous = _Cursor.model_validate_json(raw)
     except (ValueError, binascii.Error, ValidationError) as error:
-        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "malformed", "运行日志 cursor 格式无效") from error
+        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "malformed", "运行日志 cursor 格式无效", requery=True) from error
     if previous.gateway_id != gateway_id:
-        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "owner_mismatch", "运行日志 cursor 属于其它 Gateway")
+        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "owner_mismatch", "运行日志 cursor 属于其它 Gateway", requery=True)
     if previous.scope != request.scope:
-        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "scope_mismatch", "运行日志 cursor 的来源范围不符")
+        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "scope_mismatch", "运行日志 cursor 的来源范围不符", requery=True)
     if previous.query != request.query:
-        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "query_mismatch", "运行日志 cursor 的查询不符")
+        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "query_mismatch", "运行日志 cursor 的查询不符", requery=True)
     if previous.sources_version != sources_version:
-        raise RuntimeLogQueryError("stale_runtime_log_cursor", "sources_changed", "运行日志来源或工作区关联已变化")
+        raise RuntimeLogQueryError("stale_runtime_log_cursor", "sources_changed", "运行日志来源或工作区关联已变化", requery=True)
     return previous
 
 
@@ -216,9 +216,9 @@ def _query(
     if state.source_offset > len(sources) or state.source_offset == len(sources) and (
         state.file is not None or state.line_offset or state.match_offset
     ):
-        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "position_out_of_bounds", "运行日志来源续点越界")
+        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "position_out_of_bounds", "运行日志来源续点越界", requery=True)
     if state.file is None and (state.line_offset or state.match_offset):
-        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "malformed", "运行日志续点缺少当前文件观察版本")
+        raise RuntimeLogQueryError("invalid_runtime_log_cursor", "malformed", "运行日志续点缺少当前文件观察版本", requery=True)
     budget = LogQueryBudget.create(request.deadline_at)
     items: list[GatewayDiagnosticLogMatchDTO] = []
     descriptions: list[GatewayDiagnosticLogQuerySourceDTO] = []
@@ -240,7 +240,7 @@ def _query(
                 page = query_runtime_log(path, request.query, limit=request.limit - len(items), budget=budget,
                     offset=state.line_offset, match_offset=state.match_offset, observation=state.file)
             except FileNotFoundError as error:
-                raise RuntimeLogQueryError("stale_runtime_log_cursor", "file_deleted", "运行日志在查询时已删除") from error
+                raise RuntimeLogQueryError("stale_runtime_log_cursor", "file_deleted", "运行日志在查询时已删除", requery=True) from error
             for hit in page.items:
                 ref = hit.reference
                 items.append(GatewayDiagnosticLogMatchDTO(source=description, reference=GatewayDiagnosticLogReferenceDTO(
@@ -253,7 +253,7 @@ def _query(
                 reason = page.limited_reason
                 break
         elif state.file is not None:
-            raise RuntimeLogQueryError("stale_runtime_log_cursor", "file_deleted", "续查的运行日志文件已不可用")
+            raise RuntimeLogQueryError("stale_runtime_log_cursor", "file_deleted", "续查的运行日志文件已不可用", requery=True)
         state.source_offset += 1
         state.file, state.line_offset, state.match_offset = None, 0, 0
     exhausted = state.source_offset == len(sources)
@@ -276,7 +276,7 @@ async def query_diagnostic_logs(
     sources, version, limited = await _sources(registry, request.scope)
     result = await run_sync_shielded(_query, request, gateway_id, sources, version, limited)
     if (await _sources(registry, request.scope))[1] != version:
-        raise RuntimeLogQueryError("stale_runtime_log_cursor", "sources_changed", "查询期间运行日志来源已变化")
+        raise RuntimeLogQueryError("stale_runtime_log_cursor", "sources_changed", "查询期间运行日志来源已变化", requery=True)
     return result
 
 

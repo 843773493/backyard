@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getThreadToolApprovals, submitToolApprovals } from "../../api/jobs";
 import type { ToolApproval, ToolApprovalCommand, ToolApprovalSubmitRequest } from "../../types/backend";
+import type { ConversationView } from "../../types/frontend";
+import { isLiveConversationView } from "../../state/trace/traceAggregation";
 import { errorMessage } from "../../utils/errorMessage";
+
+export function toolApprovalWaits(conversations: readonly ConversationView[], sessionId: string, threadId: string) {
+  return conversations.flatMap(conversation =>
+    conversation.sessionId === sessionId && conversation.threadId === threadId
+      && isLiveConversationView(conversation) && conversation.status === "running"
+      ? (conversation.messageStream?.activities ?? [])
+        .filter(activity => activity.kind === "approval.wait" && (activity.status === "running" || activity.status === "waiting"))
+        .map(activity => [conversation.jobId, activity.activity_id])
+      : []);
+}
 
 export function useToolApprovals(port: number, workspaceId: string | null | undefined, sessionId: string, threadId: string) {
   const [approvals, setApprovals] = useState<ToolApproval[]>([]);
@@ -36,7 +48,8 @@ export function useToolApprovals(port: number, workspaceId: string | null | unde
     setBusy(true);
     setError(null);
     try {
-      const accepted = await submitToolApprovals(port, workspaceId, jobId, payload, signal);
+      // 审批完成事件可能先关闭表单；卸载不取消已向原 Job 发出的决定。
+      const accepted = await submitToolApprovals(port, workspaceId, jobId, payload);
       if (!signal.aborted) setReceipt(accepted);
     } catch (failure) {
       if (!signal.aborted) setError(errorMessage(failure));

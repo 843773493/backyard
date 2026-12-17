@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from app.agents.tools.apply_patch import (
     create_apply_patch_tool,
 )
+from app.core.filesystem import _atomic, native_io_path
 from app.core.model_delta_context import (
     AgentRunLifecycleCallbackHandler,
     model_tool_invocation_scope,
@@ -18,8 +19,8 @@ from app.core.model_delta_context import (
 from app.core.path_utils import get_workspace_root
 from app.core.resource_uri import parse_resource_uri
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.schemas.internal_v2.text_mutation import PatchText
-from app.services.infrastructure.workspace_files import text_mutation, text_publication
+from app.schemas.internal_v2.text_mutation import CreateText, EditText, PatchText
+from app.services.infrastructure.workspace_files import text_mutation
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
@@ -359,7 +360,7 @@ def test_apply_patch_invalid_later_file_leaves_all_files_unchanged(
 
 def test_apply_patch_stops_after_partial_publication_without_rollback(empty_workspace_scope, monkeypatch) -> None:
     root = empty_workspace_scope[1]
-    original = text_publication.rename_entry_exclusive
+    original = _atomic.rename_entry_exclusive
     calls = []
 
     def fail_second(source, target):
@@ -368,7 +369,7 @@ def test_apply_patch_stops_after_partial_publication_without_rollback(empty_work
             raise OSError("simulated publish failure")
         original(source, target)
 
-    monkeypatch.setattr(text_publication, "rename_entry_exclusive", fail_second)
+    monkeypatch.setattr(_atomic, "rename_entry_exclusive", fail_second)
     result = _apply("""*** Begin Patch
 *** Add File: first-created.txt
 +first
@@ -473,10 +474,7 @@ def test_apply_patch_tool_returns_json_result(text_mutations_factory,
 
     result = json.loads(result_text)
     assert result["status"] == "success"
-    journal_id = result["journal_id"]
-    assert isinstance(journal_id, str)
-    assert journal_id.startswith("text_")
-    assert (workspace_root / ".boxteam" / "cache" / "text_mutations" / f"{journal_id}.json").is_file()
+    assert not (workspace_root / ".boxteam/cache/text_mutations").exists()
     published, = result["files"]
     assert published == {
         "path": result["target"] + "/tool.txt", "operation": "add", "state": "published",
@@ -485,8 +483,6 @@ def test_apply_patch_tool_returns_json_result(text_mutations_factory,
     }
     assert (workspace_root / "tool.txt").read_text(encoding="utf-8") == "created by tool"
     assert result["effect"] == "completed"
-    journal = json.loads((workspace_root / ".boxteam/cache/text_mutations" / f"{journal_id}.json").read_text())
-    assert journal["files"] == result["files"]
 
 
 def test_apply_patch_tool_rejects_success_when_write_does_not_change_bytes(text_mutations_factory,
@@ -514,47 +510,62 @@ def test_apply_patch_tool_rejects_success_when_write_does_not_change_bytes(text_
     assert (workspace_root / "same.txt").read_text(encoding="utf-8") == "same\n"
 
 
-def test_apply_patch_tool_rejects_success_when_written_bytes_are_not_expected(text_mutations_factory,
-    empty_workspace_scope: tuple[str, Path],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    workspace_root = empty_workspace_scope[1]
-    target = workspace_root / "target.txt"
-    target.write_text("before\n", encoding="utf-8")
+def test_patch_reads_current_source_at_execution_and_does_not_read_after_write(
+    empty_workspace_scope, monkeypatch,
+):
+    root = empty_workspace_scope[1]
+    target = root / "target.txt"
+    target.write_bytes(b"before\n")
+    native_target = native_io_path(target)
+    open_file = Path.open
+    publish = text_mutation.write_file_content
+    reads = []
 
-    real_replace = text_publication.os.replace
+    def observe(path, mode="r", *args, **kwargs):
+        if path == native_target and "r" in mode:
+            reads.append(target)
+        return open_file(path, mode, *args, **kwargs)
 
-    def write_wrong_content(source, destination):
-        real_replace(source, destination)
-        target.write_bytes(b"wrong\n")
+    def change_before_next_operation(path, *args, **kwargs):
+        publish(path, *args, **kwargs)
+        if path.name == "first.txt":
+            target.write_bytes(b"before\nexternal change\n")
 
-    monkeypatch.setattr(text_publication.os, "replace", write_wrong_content)
-    tool = create_apply_patch_tool(text_mutations=text_mutations_factory(empty_workspace_scope[1]))
-
-    result = json.loads(
-        tool.invoke(
-            {
-                "input": """*** Begin Patch
-*** Update File: target.txt
-@@
--before
-+after
-*** End Patch""",
-                "explanation": "拒绝错位写入结果",
-            }
-        )
-    )
-
-    assert result["status"] == "error"
-    assert "实际效果未知" in result["error"]
-    assert result["effect"] == "unknown"
-    assert result["files"][0]["state"] == "unknown"
-    assert target.read_text(encoding="utf-8") == "wrong\n"
-    journal_root = workspace_root / ".boxteam" / "cache" / "text_mutations"
-    assert len(list(journal_root.glob("*.json"))) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", observe)
+        patch.setattr(text_mutation, "write_file_content", change_before_next_operation)
+        result = _apply("*** Begin Patch\n*** Add File: first.txt\n+first\n"
+                        "*** Update File: target.txt\n@@\n-before\n+after\n*** End Patch")
+    assert result["effect"] == "completed"
+    assert reads == [target, target]
+    assert target.read_bytes() == b"after\nexternal change\n"
 
 
-def test_apply_patch_uses_explicit_workspace_for_write_and_journal(text_mutations_factory,
+@pytest.mark.parametrize("edit", [False, True])
+def test_exact_text_tools_do_not_reread_target_after_publication(text_mutations_factory, empty_workspace_scope, monkeypatch, edit):
+    root = empty_workspace_scope[1]
+    target = root / "target.txt"
+    native_target = native_io_path(target)
+    if edit:
+        target.write_bytes(b"before\n")
+    owner = text_mutations_factory(root)
+    command = EditText(target=target.name, old_string="before", new_string="after") if edit else CreateText(target=target.name, content="after\n")
+    open_file = Path.open
+    reads = []
+
+    def observe(path, mode="r", *args, **kwargs):
+        if path == native_target and "r" in mode:
+            reads.append(target)
+        return open_file(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", observe)
+        result = owner.execute(command)
+    assert reads == ([target] if edit else [])
+    assert result["effect"] == "completed" and target.read_bytes() == b"after\n"
+
+
+def test_apply_patch_uses_explicit_workspace_for_write(text_mutations_factory,
     empty_workspace_scope: tuple[str, Path],
 ) -> None:
     context_root = empty_workspace_scope[1]
@@ -580,22 +591,6 @@ def test_apply_patch_uses_explicit_workspace_for_write_and_journal(text_mutation
         "written to explicit workspace"
     )
     assert not (context_root / "explicit-root-target.txt").exists()
-    explicit_journal = (
-        explicit_root
-        / ".boxteam"
-        / "cache"
-        / "text_mutations"
-        / f"{result['journal_id']}.json"
-    )
-    context_journal = (
-        context_root
-        / ".boxteam"
-        / "cache"
-        / "text_mutations"
-        / f"{result['journal_id']}.json"
-    )
-    assert explicit_journal.is_file()
-    assert not context_journal.exists()
 
 
 def test_apply_patch_tool_rejects_automatic_retry_for_invalid_patch(text_mutations_factory,
@@ -673,61 +668,21 @@ def test_move_source_delete_failure_preserves_published_destination(empty_worksp
     assert not (root / "untouched.txt").exists()
 
 
-def test_expected_absent_race_uses_exclusive_publish_without_overwrite(empty_workspace_scope, monkeypatch):
+@pytest.mark.parametrize("external", [b"external creator\n", b"draft"])
+def test_exclusive_create_does_not_replace_or_claim_external_file(empty_workspace_scope, monkeypatch, external):
     root = empty_workspace_scope[1]
-    original = text_publication.rename_entry_exclusive
+    original = _atomic.rename_entry_exclusive
 
     def race(source, destination):
-        destination.write_bytes(b"external creator\n")
+        destination.write_bytes(external)
         original(source, destination)
 
-    monkeypatch.setattr(text_publication, "rename_entry_exclusive", race)
+    monkeypatch.setattr(_atomic, "rename_entry_exclusive", race)
     result = _apply("*** Begin Patch\n*** Add File: race.txt\n+draft\n*** End Patch")
-    assert result["status"] == "error" and result["effect"] == "unknown"
-    assert result["files"][0]["state"] == "unknown" and result["retryable"] is False
-    assert (root / "race.txt").read_bytes() == b"external creator\n"
-    assert not list(root.glob(".race.txt.*.tmp"))
-
-
-def test_exclusive_create_race_with_identical_bytes_does_not_claim_publication(empty_workspace_scope, monkeypatch):
-    original = text_publication.rename_entry_exclusive
-
-    def race(source, destination):
-        destination.write_bytes(b"draft")
-        original(source, destination)
-
-    monkeypatch.setattr(text_publication, "rename_entry_exclusive", race)
-    result = _apply("*** Begin Patch\n*** Add File: race.txt\n+draft\n*** End Patch")
-    assert result["status"] == "error" and result["effect"] == "unknown"
-    assert result["files"][0]["state"] == "unknown"
-    assert (empty_workspace_scope[1] / "race.txt").read_bytes() == b"draft"
-
-
-@pytest.mark.parametrize("after_verification", [False, True])
-def test_external_restore_after_publication_is_unknown_not_unexecuted(empty_workspace_scope, monkeypatch, after_verification):
-    target = empty_workspace_scope[1] / "restored.txt"
-    target.write_bytes(b"old\n")
-    if after_verification:
-        publish = text_mutation.publish_file_content
-
-        def restore(path, *args, **kwargs):
-            result = publish(path, *args, **kwargs)
-            path.write_bytes(b"old\n")
-            return result
-
-        monkeypatch.setattr(text_mutation, "publish_file_content", restore)
-    else:
-        replace = text_publication.os.replace
-
-        def restore(source, destination):
-            replace(source, destination)
-            destination.write_bytes(b"old\n")
-
-        monkeypatch.setattr(text_publication.os, "replace", restore)
-    result = _apply("*** Begin Patch\n*** Update File: restored.txt\n@@\n-old\n+new\n*** End Patch")
-    assert result["status"] == "error" and result["effect"] == "unknown"
-    assert result["files"][0]["state"] == "unknown"
-    assert target.read_bytes() == b"old\n" and result["retryable"] is False
+    assert result["status"] == "error" and result["effect"] == "not_executed"
+    assert result["files"][0]["state"] == "not_published" and result["retryable"] is False
+    assert (root / "race.txt").read_bytes() == external
+    assert not list(root.glob(".race.txt.*"))
 
 
 @pytest.mark.parametrize("input_form", ["relative", "absolute", "uri"])
@@ -778,13 +733,12 @@ def test_lock_release_failure_does_not_erase_confirmed_publication(empty_workspa
     assert (empty_workspace_scope[1] / "confirmed.txt").read_bytes() == b"published"
 
 
-@pytest.mark.parametrize("target", [".boxteam", "boxteam://workspace/bad/resources/files/root", "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/skills/demo"])
-def test_patch_invalid_or_private_root_fails_before_publication(text_mutations_factory, empty_workspace_scope, target):
+@pytest.mark.parametrize("target", ["boxteam://workspace/bad/resources/files/root", "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/skills/demo"])
+def test_patch_invalid_root_fails_before_publication(text_mutations_factory, empty_workspace_scope, target):
     root = empty_workspace_scope[1]
     tool = create_apply_patch_tool(text_mutations=text_mutations_factory(root))
     result = json.loads(tool.invoke({"input": "*** Begin Patch\n*** Add File: forbidden.txt\n+private\n*** End Patch", "explanation": "边界拒绝",
                                     "target": target}))
     assert result["status"] == "error" and result["effect"] == "not_executed"
-    assert not (root / "forbidden.txt").exists() and not (root / ".boxteam/forbidden.txt").exists()
-    if target.startswith("boxteam:"):
-        assert result["owner"] in {"resource_uri_grammar", "resource_uri_resolver"}
+    assert not (root / "forbidden.txt").exists()
+    assert result["owner"] in {"resource_uri_grammar", "resource_uri_resolver"}

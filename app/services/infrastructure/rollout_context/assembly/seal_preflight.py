@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.enums import BaseDeltaRole, SemanticKind
+from app.domain.itemized.enums import BaseDeltaRole, CanonicalItemStatus, SemanticKind
 from app.domain.itemized.identity.refs import (
     ContextRef,
     ref_identity,
@@ -61,6 +61,7 @@ def validate_seal_dispatch_invariants(
 
 def canonical_tool_pairings(
     items: Mapping[tuple[str, str, str], CanonicalItemRecord],
+    *, fork_receipts: Mapping[str, str] | None = None,
 ) -> tuple[tuple[tuple[str, str, str], tuple[str, str, str]], ...]:
     """不同线程的同名 carrier 和 provider call ID 分别配对。"""
     groups: dict[str, list[CanonicalItemRecord]] = {}
@@ -70,21 +71,23 @@ def canonical_tool_pairings(
         if ref_type != "canonical_item" or item_id != item.item_id or not thread_id:
             raise ValueError("source-mismatch: tool pairing registry identity 不一致")
         groups.setdefault(thread_id, []).append(item)
+    receipt_ids = set(fork_receipts.values()) if fork_receipts else set()
     return tuple(
-        (("canonical_item", call, thread_id), ("canonical_item", result, thread_id))
+        (("canonical_item", call, thread_id),
+         ("request_only" if result in receipt_ids else "canonical_item", result, thread_id))
         for thread_id, values in groups.items()
-        for call, result in _thread_tool_pairings(values)
+        for call, result in _thread_tool_pairings(values, fork_receipts or {})
     )
 
 
 def _thread_tool_pairings(
     items: Iterable[CanonicalItemRecord],
+    fork_receipts: Mapping[str, str],
 ) -> tuple[tuple[str, str], ...]:
     """从已提交 canonical items 的显式 tool_call_id 派生 (call, result) 配对。
 
     这是唯一 seal owner 边界的 typed 配对来源：tool call 正文携带
-    codec 落盘约定内的显式 call id（缺失时回退 item_id，与 codec 投影
-    逐字节一致），tool result 正文携带显式 tool_call_id。stream carrier
+    codec 落盘约定内的显式 call id，tool result 携带显式 tool_call_id。stream carrier
     可能保存 model-call scoped ID，先经 provider_tool_call_id 还原为 provider
     call 身份；stream 影子 carrier 与 checkpoint carrier 属同一次调用，全部
     与同一 result 配对。任何缺少显式链接或身份无法消歧的条目直接 fail
@@ -94,6 +97,11 @@ def _thread_tool_pairings(
     for item in item_tuple:
         if not isinstance(item, CanonicalItemRecord):
             raise TypeError("canonical tool pairing 只接受 CanonicalItemRecord")
+        if item.semantic_kind in _TOOL_KINDS and item.status != CanonicalItemStatus.COMPLETED:
+            raise ContextAssemblySealPreflightError(
+                "seal-dispatch-tool-pairing-conflict",
+                f"工具成员尚未完成: {item.item_id!r} ({item.status})",
+            )
     try:
         for item in item_tuple:
             item.validate()
@@ -103,8 +111,8 @@ def _thread_tool_pairings(
             "seal-dispatch-tool-pairing-conflict",
             f"工具 carrier 身份无法消歧: {error}",
         ) from error
-    call_carriers: dict[tuple[str | None, str], list[str]] = {}
-    result_ids: dict[tuple[str | None, str], str] = {}
+    call_carriers: dict[tuple[str | None, str | None, str], list[str]] = {}
+    result_ids: dict[tuple[str | None, str | None, str], str] = {}
     for item in item_tuple:
         payload = item.payload if isinstance(item.payload, Mapping) else {}
         if item.semantic_kind == SemanticKind.TOOL_CALL.value:
@@ -122,13 +130,8 @@ def _thread_tool_pairings(
                         "seal-dispatch-tool-pairing-conflict",
                         f"tool call item {item.item_id!r} 缺少显式 call id，禁止猜测配对",
                     )
-                key = (
-                    _model_call_scope(item),
-                    provider_tool_call_id(item.projection_identity, explicit),
-                )
-                carriers = call_carriers.setdefault(key, [])
-                if item.item_id not in carriers:
-                    carriers.append(item.item_id)
+                key = _tool_pair_scope(item, explicit)
+                call_carriers.setdefault(key, []).append(item.item_id)
         elif item.semantic_kind == SemanticKind.TOOL_RESULT.value:
             if item.item_id in superseded_ids:
                 # stream 影子 result：由 checkpoint result carrier 参与配对。
@@ -142,10 +145,7 @@ def _thread_tool_pairings(
                     f"tool result item {item.item_id!r} 缺少显式 tool_call_id，"
                     "禁止猜测配对",
                 )
-            key = (
-                _model_call_scope(item),
-                provider_tool_call_id(item.projection_identity, explicit),
-            )
+            key = _tool_pair_scope(item, explicit)
             prior = result_ids.get(key)
             if prior is not None and prior != item.item_id:
                 raise ContextAssemblySealPreflightError(
@@ -161,8 +161,15 @@ def _thread_tool_pairings(
         if len(survivors) > 1:
             raise ContextAssemblySealPreflightError(
                 "seal-dispatch-tool-pairing-conflict",
-                f"显式 call id {key[1]!r} 被多个 call item 声明: {survivors!r}",
+                f"显式 call id {key[2]!r} 被多个 call item 声明: {survivors!r}",
             )
+        receipts = tuple(fork_receipts[item_id] for item_id in carriers if item_id in fork_receipts)
+        if len(receipts) > 1 or (receipts and result is not None):
+            raise ContextAssemblySealPreflightError(
+                "seal-dispatch-tool-pairing-conflict", f"工具调用重复封存结果: {key[2]!r}",
+            )
+        if receipts:
+            result = receipts[0]
         if result is None:
             continue
         # 影子 stream carrier 与 checkpoint carrier 是同一次调用，全部
@@ -171,13 +178,13 @@ def _thread_tool_pairings(
     return tuple(pairings)
 
 
-def _model_call_scope(item: CanonicalItemRecord) -> str | None:
-    """读取 tool 条目的可验证 model-call provenance。"""
-
-    model_call_id = (item.projection_identity.model_call_id if item.projection_identity is not None else None)
-    if isinstance(model_call_id, str) and model_call_id:
-        return f"model-call:{model_call_id}"
-    return None
+def _tool_pair_scope(item: CanonicalItemRecord, tool_call_id: str) -> tuple[str | None, str | None, str]:
+    identity = item.projection_identity
+    return (
+        item.turn_id,
+        identity.model_call_id if identity is not None else None,
+        provider_tool_call_id(identity, tool_call_id),
+    )
 
 
 def _included_entries(
@@ -293,7 +300,12 @@ def _validate_tool_pairing(
 ) -> None:
     calls: dict[tuple[str, str, str], int] = {}
     results: dict[tuple[str, str, str], int] = {}
+    receipt_ids = {source.contribution_id for source in snapshot.contributions
+                   if source.contribution_kind == "fork_tool_receipt"}
     for ordinal, ref in _included_entries(snapshot):
+        if ref.ref_type == "request_only" and ref.ref_id in receipt_ids:
+            results[ref_identity(ref)] = ordinal
+            continue
         if ref.ref_type != "canonical_item" or ref.semantic_kind not in _TOOL_KINDS:
             continue
         target = calls if ref.semantic_kind == SemanticKind.TOOL_CALL.value else results

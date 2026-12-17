@@ -84,7 +84,7 @@ async def read_diagnostic_log_target(
         else:
             result = await read_diagnostic_log_history(registry, payload, gateway_id=gateway_id)
         if len(result.model_dump_json().encode()) > max_bytes:
-            raise RuntimeLogQueryError("delivery_limit", "response_size_limit", "运行日志页超过本次字节配额，请缩小页大小后继续原分支")
+            raise RuntimeLogQueryError("delivery_limit", "response_size_limit", "运行日志页超过本次字节配额，请缩小页大小后继续原分支", retryable=True)
         return result
     if gateway_connection_id is None:
         connections = [connection for connection in registry.remote_gateway_connections() if connection.remote_gateway_id == gateway_id]
@@ -127,7 +127,7 @@ async def read_diagnostic_log_target(
             body = bytearray()
             async for chunk in response.aiter_bytes(chunk_size=65536):
                 if len(body) + len(chunk) > max_bytes:
-                    raise RuntimeLogQueryError("delivery_limit", "response_size_limit", "远端运行日志响应超过本次字节配额，请缩小页大小")
+                    raise RuntimeLogQueryError("delivery_limit", "response_size_limit", "远端运行日志响应超过本次字节配额，请缩小页大小", retryable=True)
                 body.extend(chunk)
             if response.headers.get("X-Request-ID") != request_id:
                 raise RuntimeLogQueryError("invalid_response", "request_id_mismatch", "运行日志管理响应丢失本次 request_id")
@@ -140,7 +140,8 @@ async def read_diagnostic_log_target(
                 if isinstance(detail, dict) and detail.get("owner") == "runtime_log" and all(
                     isinstance(detail.get(field), str) for field in ("code", "reason", "message")
                 ):
-                    raise RuntimeLogQueryError(detail["code"], detail["reason"], detail["message"], http_status=response.status_code)
+                    raise RuntimeLogQueryError(detail["code"], detail["reason"], detail["message"], http_status=response.status_code,
+                                               retryable=detail.get("retryable") is True, requery=True if detail.get("requery") is True else None)
                 if response.status_code in (401, 403):
                     raise RuntimeLogQueryError("permission_denied", "target_read_denied", "目标 Gateway 拒绝读取运行日志",
                                                http_status=response.status_code)

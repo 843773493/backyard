@@ -308,14 +308,16 @@ try {
   await thread.getByRole("button", { name: "冻结请求", exact: true }).click();
   const inspector = thread.getByRole("region", { name: "冻结请求上下文" });
   await expect(inspector).toHaveAttribute("data-owner-session-id", owner.sessionId);
-  const choices = inspector.getByLabel("选择冻结 assembly");
-  // 首次挂载会异步读取目录，选项到达后才能判断是否还有后续页。
-  await expect(choices.locator("option")).not.toHaveCount(1);
+  const choices = inspector.getByRole("button", { name: "选择冻结 assembly" });
+  const dropdown = page.locator(".boxteam-search-dropdown");
   await loadInspectionPages(inspector, "加载更早请求");
-  await expect(choices.locator("option")).toHaveCount(facts.assemblies.length + 1);
+  await choices.click();
+  await expect(dropdown.getByRole("option")).toHaveCount(facts.assemblies.length + 1);
+  await page.keyboard.press("Escape");
   for (const assembly of facts.assemblies) {
     phase(`inspect-${assembly.assemblyId}`);
-    await choices.selectOption(assembly.assemblyRef);
+    await choices.click();
+    await dropdown.getByText(assembly.assemblyId, { exact: true }).click();
     const projection = inspector.locator(`.context-projection[data-assembly-id="${assembly.assemblyId}"]`);
     await expect.poll(async () => await projection.locator(".context-inspection-items > li").count()
       + await projection.getByRole("button", { name: "加载下一页上下文", exact: true }).count()).toBeGreaterThan(0);

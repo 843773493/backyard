@@ -10,7 +10,7 @@
 # 不可修改内容
 
 - 不向主聊天 Turn timeline、live Trace 镜像或 pending conversation 写入历史事件。
-- 不连接实时 SSE；实时事件仍由 `useSessionEventStream` 负责。
+- Trace 实时订阅由 [useSessionEventStream](../sessionEventStream/useSessionEventStream.ts)管理。
 
 # 规范
 

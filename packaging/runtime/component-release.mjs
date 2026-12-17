@@ -1,10 +1,11 @@
 import { createPrivateKey, createPublicKey, randomUUID, sign } from "node:crypto";
+import { constants } from "node:fs";
 import { copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { c as createTar } from "tar";
-import { inspectComponent, sha256File } from "../../packages/launcher/src/configuration/component-files.mjs";
+import { inspectComponent, sha256File, verifyComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import {
-  COMPONENT_PROTOCOL, componentObject, componentTargets, manifestObject, readComponentManifest, readSignedObject, sha256,
+  COMPONENT_PROTOCOL, componentChannelObject, componentObject, componentTargets, manifestObject, readComponentManifest, readSignedObject, sha256,
 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 
 const runtimeGroups = [
@@ -57,8 +58,31 @@ async function placeFixed(destination, expected, stage) {
   }
 }
 
-export async function buildComponentRelease({ root, output, target, version, commit }) {
-  const manifest = { protocol: COMPONENT_PROTOCOL, target, ...componentTargets[target], version, commit, components: [] };
+export async function buildComponentRelease({ root, output, target, version, commit, reuseFrom }) {
+  const runtimeRoot = target === "windows-x64" ? path.join(root, "runtime") : root;
+  const { node_runtime: { version: nodeVersion, abi: nodeAbi } } = JSON.parse(
+    await readFile(path.join(runtimeRoot, "THIRD_PARTY_LICENSES.json"), "utf8"),
+  );
+  const { chromium_executable: chromiumExecutable } = JSON.parse(
+    await readFile(path.join(runtimeRoot, "runtime-manifest.json"), "utf8"),
+  );
+  // 目录名由锁定 Playwright 为实际目标选择，已包含平台特定的修订覆盖。
+  const chromiumRevision = /^chromium[\\/]chromium-([1-9]\d*)[\\/]/.exec(chromiumExecutable)?.[1];
+  if (!chromiumRevision) throw new Error(`打包的 Chromium 缺少 Playwright 修订号: ${chromiumExecutable}`);
+  const manifest = {
+    protocol: COMPONENT_PROTOCOL, target, ...componentTargets[target], version, commit,
+    runtime_assets: {
+      node: { version: nodeVersion, abi: nodeAbi },
+      chromium: { revision: chromiumRevision },
+    },
+    components: [],
+  };
+  // 只读取显式指定的可信本机构建产物，不另存缓存清单或继承旧版发行身份。
+  let previous;
+  if (reuseFrom) {
+    const candidate = JSON.parse(await readFile(path.join(reuseFrom, "manifest.unsigned.json"), "utf8"));
+    previous = readComponentManifest(candidate, target, candidate.version);
+  }
   await mkdir(output, { recursive: true });
   const layout = await componentLayout(root, target);
   for (const id of ["application", "python", "python-dependencies", "node", "chromium", "workbench",
@@ -67,6 +91,25 @@ export async function buildComponentRelease({ root, output, target, version, com
   }
   for (const [id, paths] of layout) {
     const { digest, bytes, stats } = await inspectComponent(root, paths, target);
+    const reusable = previous?.components.find((component) =>
+      component.id === id && component.content_sha256 === digest && component.content_bytes === bytes &&
+      component.paths.length === paths.length && component.paths.every((entry, index) => entry === paths[index]));
+    if (reusable) {
+      // 清单校验已检查 layout 版本与归档地址；还要核实实际保留下来的压缩字节。
+      const source = path.resolve(reuseFrom, reusable.archive);
+      const destination = path.resolve(output, reusable.archive);
+      if (source === destination) {
+        await verifyComponentArchive(source, reusable);
+      } else {
+        await placeFixed(destination, reusable.archive_sha256, async (file) => {
+          await copyFile(source, file, constants.COPYFILE_FICLONE);
+          await verifyComponentArchive(file, reusable);
+        });
+      }
+      console.log(`[component-archive] 复用 ${id} (${reusable.archive_bytes} bytes)`);
+      manifest.components.push(reusable);
+      continue;
+    }
     const temporary = path.join(output, `${id}.${randomUUID()}.part`);
     try {
       await createTar({
@@ -120,19 +163,17 @@ export async function publishComponentRelease({ source, destination, privateKey,
   await placeFixed(path.join(destination, object), digest, (temporary) => writeFile(temporary, bytes, { flag: "wx" }));
   const publicKey = createPublicKey(key).export({ type: "spki", format: "pem" });
   if (channel) {
-    if (manifest.target !== "windows-x64" || !/^[a-z][a-z0-9-]*$/.test(channel.name) ||
-        !Number.isSafeInteger(channel.sequence) || channel.sequence < 1 ||
-        !(Date.parse(channel.expiresAt) > Date.now()) || !channel.sources.length ||
-        channel.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))) throw new Error("Windows 渠道发布参数无效");
+    const channelPath = path.join(destination, componentChannelObject(manifest.target, channel.name));
+    if (!(Date.parse(channel.expiresAt) > Date.now()) || !channel.sources.length ||
+        channel.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))) throw new Error("组件渠道发布参数无效");
     const index = signedObject({
       protocol: COMPONENT_PROTOCOL, product: manifest.product, target: manifest.target, channel: channel.name,
       sequence: channel.sequence, expires_at: channel.expiresAt, sources: channel.sources,
       version: manifest.version, manifest_sha256: digest,
     }, key);
-    const channelPath = path.join(destination, "channels", channel.name + ".json");
     await mkdir(path.dirname(channelPath), { recursive: true });
     // 固定序号先写入，禁止发布重试用同一序号替换索引内容。
-    await placeFixed(path.join(destination, "channels", channel.name, channel.sequence + ".json"),
+    await placeFixed(path.join(destination, componentChannelObject(manifest.target, channel.name, channel.sequence)),
       sha256(index), (temporary) => writeFile(temporary, index, { flag: "wx" }));
     const { Lock, openLock } = await import("@lickle/lock");
     const guard = await openLock(channelPath + ".lock", Lock.Exclusive, { timeout: 5_000 });

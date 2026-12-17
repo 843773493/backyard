@@ -15,7 +15,6 @@ from io import BytesIO
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, message_to_dict
@@ -29,6 +28,11 @@ from app.agents.graph_binding import (
 )
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.identifier import create_uuid_hex
 from app.core.resource_uri import (
     file_uri_root,
@@ -44,11 +48,6 @@ from app.core.session_lifecycle_gate import (
 )
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.thread_creation import ThreadCreationService
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
-)
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.refs import ContextRef
@@ -315,8 +314,7 @@ def fork_source_point_service(attachment_tool_owner):
         session_service=SimpleNamespace(get=get_session, thread_selection=thread_selection),
         checkpointer=attachment_tool_owner.saver,
         thread_creation_factory=SimpleNamespace(), goal_service=SimpleNamespace(get=get_goal),
-        terminal_resource_owner=SimpleNamespace(list_resources=AsyncMock(return_value=[])),
-        browser_resource_owner=SimpleNamespace(list_resources=AsyncMock(return_value=[])),
+        resource_owners={},
     )
     token = set_current_gateway_id("gateway_332f92ee6191880e797569a47e22922b")
     try:

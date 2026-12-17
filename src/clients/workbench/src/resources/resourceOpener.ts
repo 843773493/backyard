@@ -1,12 +1,11 @@
-import { gatewayWorkspaceKey, type GatewayRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, type GatewayRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { Disposable, type IReference } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { ITextModelService, type IResolvedTextEditorModel } from '../../upstream/src/vs/editor/common/services/resolverService.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { IOpenerService, type IOpener, type OpenOptions } from '../../upstream/src/vs/platform/opener/common/opener.js';
-import { getWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
-import type { IResourceDiffEditorInput } from '../../upstream/src/vs/workbench/common/editor.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import type { IResourceEditorInput, ITextEditorOptions } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
@@ -14,12 +13,10 @@ import { IEditorResolverService } from '../../upstream/src/vs/workbench/services
 import type { GatewayResourceAddressDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { inspectItem } from '../sessions/itemActions.js';
-import { ThreadInput } from '../sessions/threadInput.js';
-import { workspaceFileEditorInput, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { ThreadInput, threadOpenOptions } from '../sessions/threadInput.js';
+import { withWorkspaceFileConnection, workspaceFileEditorInput, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { sourceDocumentUri } from './sourceDocuments.js';
-import { ChangeDocuments } from './changeFiles.js';
-import { changeFileUri } from './readonlyDocuments.js';
 import { captureSearchOwner } from '../search/target.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
 import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/sources/commands.js';
@@ -27,7 +24,7 @@ import type { ThreadEditorOptions } from '../sessions/threadPane.js';
 import { t } from '../../../shared/core/i18n/index.js';
 
 export interface ResourceOpenOptions extends OpenOptions {
-  boxteamResourceOwner?: WorkspaceOwner;
+  boxteamResourceOwner?: WorkspaceRouteOwner;
   boxteamResourceLabel?: string;
   editorOptions?: ThreadEditorOptions & ITextEditorOptions;
 }
@@ -94,9 +91,11 @@ export class ResourceOpener extends Disposable implements IOpener {
           throw new Error(t('quickAccess.resource.configOwnerMismatch'));
         }
         const matches = (await Promise.all(targets.map(async target => {
-          const listed = await new ConfigurationSourceOwner(target).list();
+          const routed = sourceOwner?.gatewayId === target.gateway_id && (!target.workspace_id || target.workspace_id === sourceOwner.workspaceId)
+            ? { ...target, gateway_connection_id: sourceOwner.gatewayConnectionId } : target;
+          const listed = await new ConfigurationSourceOwner(routed).list();
           return listed.sources.flatMap(source => source.uri === address.uri && source.source_key
-            ? [{ target, sourceKey: source.source_key }] : []);
+            ? [{ target: routed, sourceKey: source.source_key }] : []);
         }))).flat();
         assertAccess();
         if (matches.length !== 1) throw new Error(t(matches.length ? 'quickAccess.resource.configMultipleSources' : 'quickAccess.resource.configSourceMissing'));
@@ -107,7 +106,7 @@ export class ResourceOpener extends Disposable implements IOpener {
         } satisfies ConfigurationSourceOpenRequest);
         return true;
       }
-      let owner: WorkspaceOwner;
+      let owner: WorkspaceRouteOwner;
       if (address.scope === 'workspace') {
         owner = { gatewayId: address.gateway_id, workspaceId: address.scope_id };
       } else if (address.scope === 'gateway' && address.kind === 'skills') {
@@ -120,22 +119,10 @@ export class ResourceOpener extends Disposable implements IOpener {
       if (resourceOwner && (address.gateway_id !== resourceOwner.gatewayId || owner.workspaceId !== resourceOwner.workspaceId)) {
         throw new Error(t('quickAccess.resource.ownerMismatch'));
       }
-      let input: ThreadOwner | IResourceEditorInput | IResourceDiffEditorInput;
-      if (address.kind === 'changes') {
-        if (!address.session_id || !address.changeset_id || !address.change_file_uri) throw new Error(t('quickAccess.resource.changeReferenceMissing'));
-        const changeOwner = { ...owner, sessionId: address.session_id };
-        const changesetId = address.changeset_id;
-        input = await getWorkbenchContribution<ChangeDocuments>(ChangeDocuments.ID).withFile({ owner: changeOwner,
-          changesetId, filePath: address.change_file_uri }, async file => {
-          assertAccess();
-          const original = { resource: changeFileUri(changeOwner, changesetId, file, 'before') };
-          const modified = { resource: changeFileUri(changeOwner, changesetId, file, 'after') };
-          references.push(await this.models.createModelReference(original.resource));
-          assertAccess();
-          references.push(await this.models.createModelReference(modified.resource));
-          return { original, modified, label: file.file_path };
-        });
-      } else if (address.session_id || address.file_root_uri) {
+      const matchingSource = sourceOwner?.gatewayId === owner.gatewayId && sourceOwner.workspaceId === owner.workspaceId;
+      owner.gatewayConnectionId = matchingSource ? sourceOwner?.gatewayConnectionId : undefined;
+      let input: ThreadOwner | IResourceEditorInput;
+      if (address.session_id || address.file_root_uri) {
         const trace = editorOptions?.boxteamTrace?.reference, requestLog = editorOptions?.boxteamRequestLog?.reference;
         if (trace && (trace.session_id !== address.session_id || address.thread_id && trace.thread_id !== address.thread_id)
           || requestLog && requestLog.session_id !== address.session_id) {
@@ -143,16 +130,16 @@ export class ResourceOpener extends Disposable implements IOpener {
         }
         const target = await gateway.resolveWorkspaceTarget(owner);
         assertAccess();
-        if (target.status !== 'ready') throw new Error(t('quickAccess.resource.workspaceUnavailable', target.status));
+        if (!owner.gatewayConnectionId && target.status !== 'ready') throw new Error(t('quickAccess.resource.workspaceUnavailable', target.status));
         input = address.session_id
           ? { ...owner, workspaceKey: gatewayWorkspaceKey(target), sessionId: address.session_id,
-            threadId: address.thread_id ?? trace?.thread_id ?? (await gateway.mainThread(gatewayWorkspaceKey(target), address.session_id)).thread_id,
+            threadId: address.thread_id ?? trace?.thread_id ?? (await gateway.mainThread(target, address.session_id)).thread_id,
             title: label ?? address.thread_id ?? address.session_id }
-          : { resource: workspaceFileUri(owner, address.uri, address.file_root_uri!) };
+          : { resource: withWorkspaceFileConnection(workspaceFileUri(owner, address.uri, address.file_root_uri!), owner.gatewayConnectionId) };
       } else {
         // 单文件来源（包括 Session 产物）交原导航 owner 核验读取能力，不在客户端重复 URI 模板。
         const sourceUri = address.gateway_id === gatewayId ? address.uri : address.reference_uri;
-        input = { resource: sourceDocumentUri(owner, sourceUri), description: `${owner.workspaceId} · ${address.kind}` };
+        input = { resource: withWorkspaceFileConnection(sourceDocumentUri(owner, sourceUri), owner.gatewayConnectionId), description: `${owner.workspaceId} · ${address.kind}` };
         // 沿原 resolver 先取得引用：一次重解路由及读取即可完成核验，失败时不创建空分屏。
         references.push(await this.models.createModelReference(input.resource));
       }
@@ -163,11 +150,13 @@ export class ResourceOpener extends Disposable implements IOpener {
         if (!result.location) throw new Error(t('quickAccess.resource.itemLocationMissing'));
         Object.assign(editorOptions, { boxteamMessage: result.location });
       }
-      if (!('threadId' in input)) input = await workspaceFileEditorInput({ ...input, options: editorOptions }, this.resolver);
+      if (!('threadId' in input)) {
+        input = await workspaceFileEditorInput({ ...input, options: editorOptions }, this.resolver);
+      }
       assertAccess();
       if (!this.groups.getGroup(groupId)) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
       const group = openToSide ? SIDE_GROUP : ACTIVE_GROUP;
-      if ('threadId' in input) await this.editors.openEditor(new ThreadInput(input), editorOptions, group);
+      if ('threadId' in input) await this.editors.openEditor(new ThreadInput(input), threadOpenOptions(input.gatewayConnectionId, editorOptions), group);
       else await this.editors.openEditor(input, group);
       return true;
     } finally { for (const reference of references) reference.dispose(); releaseToken(); releaseGateway(); }

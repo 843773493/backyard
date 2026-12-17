@@ -132,7 +132,6 @@ async function mountTree(port: number): Promise<Harness> {
         apiPort={port}
         workspaceId={WORKSPACE_KEY}
         workspaceName="project"
-        sessionId=""
         activeFilePath={null}
         searchOpen={false}
         collapseVersion={0}
@@ -158,8 +157,8 @@ async function mountTree(port: number): Promise<Harness> {
 
 function titlesOf(renderer: ReactTestRenderer): string[] {
   return renderer.root
-    .findAll((node) => typeof node.props?.onClick === "function")
-    .map((node) => String(node.props.title));
+    .findAll((node) => node.type === "button" && typeof node.props?.onClick === "function")
+    .map((node) => String(node.props["data-file-uri"]));
 }
 
 async function settle(ms = 30): Promise<void> {
@@ -170,7 +169,7 @@ async function settle(ms = 30): Promise<void> {
 
 function clickByTitle(renderer: ReactTestRenderer, title: string): void {
   const target = renderer.root.find(
-    (node) => typeof node.props?.onClick === "function" && node.props.title === title,
+    (node) => node.type === "button" && typeof node.props?.onClick === "function" && node.props["data-file-uri"] === title,
   );
   act(() => {
     target.props.onClick();

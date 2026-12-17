@@ -1,4 +1,4 @@
-"""app/core/atomic_fs.py 崩溃安全语义测试。
+"""app.core.filesystem 崩溃安全语义测试。
 
 守护真正重要的语义：中途失败不留半截目标文件、临时文件不残留、
 文件 fsync 先于 os.replace、目录项 fsync 在 replace 之后。
@@ -13,13 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from app.core import atomic_fs
+from app.core.filesystem import _atomic as atomic_fs
 
 
 def test_atomic_write_replaces_target_and_leaves_no_temp(tmp_path: Path) -> None:
     target = tmp_path / "session.json"
     target.write_bytes(b"old")
-    atomic_fs.atomic_write_bytes(target, b"new")
+    atomic_fs.atomic_write(target, b"new")
     assert target.read_bytes() == b"new"
     # 临时文件（前缀 .<name>.）不得残留。
     leftovers = [p.name for p in tmp_path.iterdir() if p.name != "session.json"]
@@ -36,7 +36,7 @@ def test_atomic_write_failure_keeps_original_target(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(atomic_fs.os, "fsync", failing_fsync)
     with pytest.raises(OSError, match="模拟写盘失败"):
-        atomic_fs.atomic_write_bytes(target, b"new")
+        atomic_fs.atomic_write(target, b"new")
 
     assert target.read_bytes() == b"old"
     leftovers = [p.name for p in tmp_path.iterdir() if p.name != "session.json"]
@@ -66,15 +66,38 @@ def test_atomic_write_fsyncs_file_then_directory(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(atomic_fs.os, "replace", recording_replace)
     monkeypatch.setattr(atomic_fs, "fsync_directory", recording_dir_fsync)
 
-    atomic_fs.atomic_write_bytes(target, b"new")
+    atomic_fs.atomic_write(target, b"new")
 
     assert target.read_bytes() == b"new"
     assert events == ["fsync", "replace", "dir_fsync"]
 
 
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_directory_sync_failure_reports_already_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exclusive: bool,
+) -> None:
+    target = tmp_path / "state.json"
+    if not exclusive:
+        target.write_bytes(b"old")
+    failure = OSError("目录同步失败")
+
+    def fail_sync(directory: Path) -> None:
+        assert directory == atomic_fs.native_io_path(tmp_path)
+        assert target.read_bytes() == b"new"
+        raise failure
+
+    monkeypatch.setattr(atomic_fs, "fsync_directory", fail_sync)
+    with pytest.raises(OSError) as caught:
+        atomic_fs.atomic_write(target, b"new", exclusive=exclusive)
+
+    assert caught.value is failure
+    assert ("文件已发布" if exclusive else "文件已替换") in failure.__notes__[0]
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_atomic_write_creates_parent_directory(tmp_path: Path) -> None:
     target = tmp_path / "nested" / "deep" / "session.json"
-    atomic_fs.atomic_write_bytes(target, b"payload")
+    atomic_fs.atomic_write(target, b"payload")
     assert target.read_bytes() == b"payload"
 
 
@@ -82,13 +105,13 @@ def test_fsync_directory_observable(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     """目录同步必须实际到达平台屏障。"""
     if os.name == "nt":
         directories: list[Path] = []
-        original = atomic_fs.windows_fs.flush_directory
+        original = atomic_fs._windows.flush_directory
 
         def recording_flush(directory: Path) -> None:
             directories.append(directory)
             original(directory)
 
-        monkeypatch.setattr(atomic_fs.windows_fs, "flush_directory", recording_flush)
+        monkeypatch.setattr(atomic_fs._windows, "flush_directory", recording_flush)
         atomic_fs.fsync_directory(tmp_path)
         assert directories == [atomic_fs.native_io_path(tmp_path)]
         return

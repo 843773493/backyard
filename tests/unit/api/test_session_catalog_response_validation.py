@@ -27,7 +27,7 @@ from app.schemas.internal_v2.session_navigation import SessionCatalogPageDTO
 from app.services.business.search.providers import register_navigation_search
 from app.services.business.search.service import WorkspaceSearchService
 from app.services.business.session_navigation.catalog_query import (
-    catalog_projection_revision,
+    compute_catalog_view_revision,
 )
 from app.services.business.session_navigation.read_service import (
     SessionCatalogReadService,
@@ -169,7 +169,7 @@ def test_real_read_service_response_retries_after_source_metadata_repair(
     scope = CatalogReadRange({native: native}, [], {}, frozenset(), frozenset())
     resolver.catalog_store.read_catalog_children.return_value = scope
     resolver.project_catalog_range.return_value = []
-    sessions = Mock(spec=SessionService, path_resolver=resolver, workspace_id="workspace-validation", catalog_projection_revision="config-test")
+    sessions = Mock(spec=SessionService, path_resolver=resolver, workspace_id="workspace-validation", compute_catalog_view_revision="config-test")
     sessions.catalog_projection.side_effect = lambda: nullcontext("config-test")
     service = SessionCatalogReadService(session_service=sessions)
     catalog_case.application.dependency_overrides[get_session_catalog_service] = lambda: service
@@ -193,7 +193,7 @@ def test_real_read_service_response_retries_after_source_metadata_repair(
     repaired = _request(catalog_case.client, route)
     assert repaired.status_code == 200, repaired.text
     expected: dict[str, object] = {
-        "revision": catalog_projection_revision(1, "config-test"),
+        "revision": compute_catalog_view_revision(1, "config-test"),
         "catalog_revision": 1,
         "items": [], "cursor": None, "total": 0,
     }

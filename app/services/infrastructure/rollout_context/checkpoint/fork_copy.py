@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import TYPE_CHECKING
 
@@ -13,9 +12,6 @@ from app.domain.session_catalog import ForkCapturedPoint
 from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
     CheckpointForkSource,
     RolloutForkResult,
-)
-from app.services.infrastructure.rollout_context.fork.node_debug_materialization import (
-    materialize_node_debug_fork,
 )
 from app.services.infrastructure.rollout_context.fork.snapshot_copy import (
     install_captured_rollout,
@@ -36,12 +32,11 @@ if TYPE_CHECKING:
 class CheckpointForkCopy:
     def __init__(
         self, *, checkpoint: RolloutCheckpointSaver, source: CheckpointForkSource,
-        storage, context_reader,
+        storage,
     ) -> None:
         self._checkpoint = checkpoint
         self._source = source
         self._storage = storage
-        self._context_reader = context_reader
 
     async def _afork_from_snapshot(
         self, *, source_session_id: str, target_session_id: str,
@@ -57,6 +52,7 @@ class CheckpointForkCopy:
         storage = self._storage.storage
         point = capture_record.captured_point
         selection = json.loads(capture_record.request_json)
+        context_cutoff = None
         if source_snapshot.rollout.selected_prefix:
             if mode == "full_rollout_copy" or point != source_snapshot.source_point:
                 raise RuntimeError("source-mismatch: captured prefix 与冻结 journal 不一致")
@@ -69,7 +65,7 @@ class CheckpointForkCopy:
                 session_id=source_session_id, thread_id=source_owner.thread_id,
                 captured_root=source_snapshot.captured_root,
             ), session_thread_owner_scope(source_owner, langgraph_thread_id=source_owner.thread_id):
-                resolved = self._source._resolve_fork_source(
+                source_selection = self._source._resolve_fork_source(
                     source_session_id=source_session_id, source_thread_id=source_owner.thread_id,
                     mode=mode,
                     source_view_id=selection["source_view_id"] if mode == "view_prefix_fork" else point.source_view_id,
@@ -77,6 +73,8 @@ class CheckpointForkCopy:
                     anchor_item_id=selection["anchor_item_id"] if mode == "view_prefix_fork" else point.anchor_item_id,
                     anchor_mode=anchor_mode, checkpoint_ns=checkpoint_ns,
                 )
+                resolved = source_selection.point
+                context_cutoff = source_selection.context_cutoff
                 if resolved.source_view_id is None or resolved.source_view_revision is None:
                     raise RuntimeError("source-mismatch: captured source 缺少真实 view/revision")
                 if ForkCapturedPoint(
@@ -102,7 +100,7 @@ class CheckpointForkCopy:
             install_captured_rollout, storage, source_snapshot, capture_record,
             fork_store=self._storage.forks, source_uri=source_uri, source_view_id=source_view_id,
             checkpoint_ns=checkpoint_ns, prefix=mode != "full_rollout_copy",
-            anchor_item_id=anchor_item_id, anchor_mode=anchor_mode, source_view_revision=source_view_revision,
+            anchor_item_id=anchor_item_id, context_cutoff=context_cutoff,
             source_checkpoint_id=source_checkpoint_id,
         )
         if source_snapshot.attachments:
@@ -111,12 +109,6 @@ class CheckpointForkCopy:
             await self._source.attachment_store.reserve_copy_attachments(
                 capture_record, creation_record, source_snapshot.attachments,
             )
-        await asyncio.to_thread(
-            materialize_node_debug_fork, self._storage, source_snapshot.node_debug,
-            self._source.node_debug_workspace_config, materialization_id=materialization_id,
-            fork_id=fork_id, target_session_id=target_session_id,
-            target_thread_id=target_owner.thread_id, checkpoint_ns=checkpoint_ns,
-        )
         with storage._connect(target_owner.thread_id, checkpoint_ns,
                               session_id=target_session_id, read_only=True) as connection:
             status = connection.execute(
@@ -137,13 +129,9 @@ class CheckpointForkCopy:
             source_thread_id=source_owner.thread_id, target_thread_id=target_owner.thread_id,
             source_snapshot_sha256=source_snapshot.snapshot_sha256, defer_completion=True,
         )
-        with self._context_reader.open_snapshot(
-            target_session_id, target_owner.thread_id, checkpoint_ns,
-        ) as target_snapshot:
-            revision = target_snapshot.manifest.history_view_revision
         self._checkpoint.reconcile_context(
             target_session_id, target_owner.thread_id, operation="fork",
-            checkpoint_ns=checkpoint_ns, history_view_revision=revision,
+            checkpoint_ns=checkpoint_ns,
         )
         return RolloutForkResult(
             source_checkpoint_id=source_checkpoint_id, source_view_id=source_view_id,

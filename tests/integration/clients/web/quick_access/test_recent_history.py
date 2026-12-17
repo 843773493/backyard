@@ -7,9 +7,9 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
@@ -51,8 +51,7 @@ async def test_closed_resources_survive_history_reload_without_deleting_business
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "最近历史验收需要 Chromium"
     output = context.artifacts_dir / "recent-history.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                "--timeout-seconds", "210", "--", "node", "tests/integration/clients/web/quick_access/recent_history.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
@@ -105,8 +104,7 @@ async def test_deleted_thread_recent_history_rejects_cached_content_and_same_nam
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "已删除最近历史验收需要 Chromium"
     output = context.artifacts_dir / "deleted-thread-history.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
                "node", "tests/integration/clients/web/quick_access/deleted_thread_history.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "deleted-history-chromium") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,

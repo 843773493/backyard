@@ -14,7 +14,7 @@ from app.core.mounted_workspaces import MountedWorkspace
 from app.core.resource_uri import resource_display_uri
 from app.services.business.terminal_resources.operations import TerminalOperations
 from app.services.business.workspace_resources import operations as operations_module
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -33,7 +33,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_admission_keeps_original_resource(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
     _client, root, run = resource_client
@@ -150,7 +150,7 @@ async def test_real_admission_keeps_original_resource(
 
 
 async def test_terminal_cwd_resolution_does_not_block_peer_http_or_change_native_target(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api,
 ) -> None:
     _client, root, run = resource_client

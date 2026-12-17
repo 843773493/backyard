@@ -21,7 +21,10 @@ from app.gateway.routes.workspaces import management_directory
 from app.gateway.runtime.port_forwarding import PortForwardManager
 from app.gateway.server.port_forwarding import get_port_forward_manager
 from app.gateway.ssh_config import resolve_user_ssh_host
-from app.schemas.gateway.management_targets import GatewayManagementDirectoryDTO
+from app.schemas.gateway.management_targets import (
+    GatewayManagementDirectoryDTO,
+    UpdateReverseGatewayAccessRequest,
+)
 from app.schemas.gateway.ssh import (
     RemoteGatewayTestRequest,
     RemoteGatewayTestResultDTO,
@@ -82,6 +85,21 @@ async def update_gateway_connection(
         raise HTTPException(409, str(error)) from error
     except (OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(502, detail=failure_detail(error, stage="connection_update", label="连接保存失败")) from error
+    return APIResponse(data=management_directory(registry), request_id=request_id)
+
+
+@router.put("/api/gateway/remote-gateways/{connection_id}/reverse-access", response_model=APIResponse[GatewayManagementDirectoryDTO])
+async def update_reverse_gateway_access(
+    connection_id: str, payload: UpdateReverseGatewayAccessRequest,
+    _: Annotated[str, Depends(verify_gateway_token)], request_id: Annotated[str, Depends(get_request_id)],
+    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
+) -> APIResponse[GatewayManagementDirectoryDTO]:
+    try:
+        registry.decide_reverse_access(connection_id, payload.expected_revision, payload.allowed)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     return APIResponse(data=management_directory(registry), request_id=request_id)
 
 

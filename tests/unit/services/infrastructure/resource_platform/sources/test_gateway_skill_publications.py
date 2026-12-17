@@ -23,7 +23,10 @@ from app.core.trace_middleware import TraceMiddleware
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes.skill_sources import router
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
-from app.schemas.gateway.skill_sources import GatewaySkillPublicationRequest
+from app.schemas.gateway.skill_sources import (
+    GatewaySkillPublicationDTO,
+    GatewaySkillPublicationRequest,
+)
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
     ResourceObservationChannel,
@@ -169,7 +172,41 @@ async def test_event_observation_closes_fetch_subscribe_window_without_periodic_
     await _until(lambda: len([r for r in case.requests if r.method == "POST"]) >= 4)
     assert len(case.snapshot_requests) == 2
     await case.source.close()
-    assert case.owner._publications.subscriber_ids == ()
+    assert case.source._state(GATEWAY).task is None
+
+
+async def test_stopping_publication_waits_is_explicit_and_keeps_snapshot_available(
+    publication_case: PublicationCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = publication_case
+    path = BASE + "/publications/wait"
+    notice = (await case.client.post(path, json={})).json()["data"]
+    snapshot = (await case.client.get(BASE)).json()["data"]
+    initial_wait = case.owner.wait_for_publication
+    both_entered = asyncio.Event()
+    entries = 0
+
+    async def observe_wait(query: GatewaySkillPublicationRequest, *, workspace_id: str) -> GatewaySkillPublicationDTO:
+        nonlocal entries
+        entries += 1
+        if entries == 2:
+            both_entered.set()
+        return await initial_wait(query, workspace_id=workspace_id)
+
+    monkeypatch.setattr(case.owner, "wait_for_publication", observe_wait)
+    body = {"after_cursor": notice["cursor"], "wait_ms": 4000}
+    async with asyncio.TaskGroup() as group:
+        first = group.create_task(case.client.post(path, json=body))
+        second = group.create_task(case.client.post(path, json=body))
+        await asyncio.wait_for(both_entered.wait(), 2)
+        assert not first.done() and not second.done()
+        case.owner.stop_publication_waits()
+        await asyncio.wait_for(asyncio.gather(first, second), 1)
+    for reply in (first.result(), second.result(), await case.client.post(path, json={})):
+        assert reply.status_code == 503
+        assert reply.json()["detail"] == "Gateway 已停止等待 Skill 发布"
+        assert reply.headers["X-Request-ID"]
+    assert (await case.client.get(BASE)).json()["data"] == snapshot
 
 
 async def test_notification_disconnect_blocks_dispatch_and_reconciles_on_reconnect(publication_case):
@@ -317,7 +354,7 @@ async def test_policy_candidate_rollback_then_manual_and_event_switch_share_acce
         assert len(case.snapshot_requests) == count + 1
         assert state.client is client and case.source.snapshot(gateway_id=GATEWAY).entries[0].content == case.skill.read_text()
         await event.close()
-        assert state.task is None and case.owner._publications.subscriber_ids == ()
+        assert state.task is None
     finally:
         await aborted.close()
         await manual.close()

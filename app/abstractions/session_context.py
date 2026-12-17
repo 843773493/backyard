@@ -15,8 +15,20 @@ if TYPE_CHECKING:
 
     from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
     from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+    from app.schemas.gateway.workspaces import (
+        RunWorkspaceCopy,
+        WorkspaceCopyRoutes,
+        WorkspaceCopySourceBinding,
+    )
+    from app.schemas.internal_v2.session_navigation.copy_scope import (
+        WorkspaceCopyCapture,
+    )
 
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+)
 from app.schemas.internal_v2.session import (
     SessionInformationSnapshotDTO,
 )
@@ -36,12 +48,32 @@ class SessionForkTransportProtocol(Protocol):
     async def fork_transfer(self, request: SessionForkTransferRequest) -> SessionForkTransferResultDTO: ...
 
 
+class WorkspaceCopySourceProtocol(Protocol):
+    async def bind_workspace_copy(self, payload: RunWorkspaceCopy) -> WorkspaceCopySourceBinding: ...
+
+    async def check_workspace_copy(self, routes: WorkspaceCopyRoutes) -> None: ...
+
+    async def capture_workspace_copy(
+        self, routes: WorkspaceCopyRoutes, session_id: str, revision: int,
+    ) -> WorkspaceCopyCapture: ...
+
+    def workspace_copy_artifacts(self, routes: WorkspaceCopyRoutes) -> SessionForkTransportProtocol: ...
+
+
+class WorkspaceCopyTransportError(RuntimeError):
+    def __init__(self, status_code: int, detail: str | dict) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
 class WorkspaceSessionContextAccessError(RuntimeError):
     """模型可通过修正目标标识或提醒用户来处理的跨工作区访问错误。"""
 
-    def __init__(self, message: str, *, owner_rejected: bool = False) -> None:
+    def __init__(self, message: str, *, owner_rejected: bool = False, status_code: int | None = None) -> None:
         super().__init__(message)
         self.owner_rejected = owner_rejected
+        self.status_code = status_code
 
 
 class ForkTargetAgentUnavailableError(ClientStateConflictError):
@@ -142,14 +174,6 @@ class SessionContextAssemblySummary:
 class SessionContextAssemblySourceProtocol(Protocol):
     """上下文检查面只消费 Saver 冻结的 assembly 和 history diagnostics。"""
 
-    def list_context_assembly_ids(
-        self,
-        session_id: str,
-        thread_id: str,
-        *,
-        turn_id: str | None = None,
-    ) -> tuple[str, ...]: ...
-
     def list_context_assembly_summaries(
         self,
         session_id: str,
@@ -191,6 +215,10 @@ class SessionContextQueryProtocol(Protocol):
 
 
 class WorkspaceSessionContextClientProtocol(Protocol):
+    async def read_history_evidence(
+        self, thread_uri: str, request: HistoryEvidenceRequest, connection_id: str | None,
+    ) -> HistoryEvidencePage: ...
+
     @property
     def resource_search(self) -> GatewayResourceSearchProtocol: ...
 
@@ -215,6 +243,10 @@ class WorkspaceSessionContextClientProtocol(Protocol):
 
 
 class WorkspaceSessionContextTransportProtocol(Protocol):
+    async def read_history_evidence(
+        self, thread_uri: str, request: HistoryEvidenceRequest, connection_id: str | None,
+    ) -> HistoryEvidencePage: ...
+
     async def read_resource_context(
         self, request: SessionContextReadRequest,
     ) -> SessionContextReadResultDTO: ...

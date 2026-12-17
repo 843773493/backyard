@@ -1,5 +1,6 @@
 import React from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
+import { ComposerContext } from "../../../hooks/app/appContext";
 import { useAttachmentUpload } from "../../../hooks/composer/useAttachmentUpload";
 import { useMessageMediaSources } from "../../../hooks/media/useMessageMediaSources";
 import type { Message } from "../../../types/backend";
@@ -19,6 +20,9 @@ export default function ChatTurnEditForm({
   message: Message;
   actions: ChatTurnActions;
 }) {
+  const threadWrite = React.useContext(ComposerContext)?.threadWrite;
+  // 历史校准期间可以暂停写入，但不能卸载表单丢掉用户的改稿。
+  const backendBlocked = !actions.canReplay || threadWrite?.reason != null;
   const originalMedia = React.useMemo(() => buildMessageMediaItems(message.attachments ?? []), [message.attachments]);
   const retainedIds = React.useMemo(() => new Set(originalMedia.map(item => item.attachment.file_id)), [originalMedia]);
   const [content, setContent] = React.useState(message.content);
@@ -36,7 +40,7 @@ export default function ChatTurnEditForm({
   });
   const upload = useAttachmentUpload({
     apiPort, workspaceId, sessionId: message.session_id, threadId: message.thread_id,
-    attachments, setAttachments, setError, retainedIds,
+    attachments, setAttachments, setError, retainedIds, requireWrite: threadWrite?.require,
   });
   const { sources } = useMessageMediaSources(originalMedia, apiPort, message.session_id, workspaceId);
   const originalPreviews = new Map(originalMedia.map(item => [item.attachment.file_id, sources.get(item.id)]));
@@ -54,13 +58,13 @@ export default function ChatTurnEditForm({
   const submitLabel = t(actions.actionRunning ? "chat.turn.saving" : "chat.turn.continue");
   return <form className="chat-request-edit-form" onSubmit={event => {
     event.preventDefault();
-    if (selection.blocksSubmit() || actions.actionRunning) return;
+    if (backendBlocked || selection.blocksSubmit() || actions.actionRunning) return;
     if (upload.blocksSubmit()) {
       setError(t("composer.attachments.waitForUpload"));
       return;
     }
     if (!content.trim() && attachments.length === 0) return;
-    void actions.executeReplay("edit_and_continue", {
+    void actions.submitEdit({
       content: content.trim(),
       attachments: attachments.map(({ file_id, directory_uri, name, content_type }) =>
         ({ file_id, directory_uri, name, content_type })),
@@ -69,7 +73,7 @@ export default function ChatTurnEditForm({
     });
   }}>
     <ComposerInput
-      inputRef={inputRef}
+      inputRef={inputRef} backendBlocked={backendBlocked}
       input={{ value: content, "aria-label": t("chat.turn.edit"), autoFocus: true, disabled: actions.actionRunning,
         onChange: event => { setContent(event.target.value); references.capture(true); },
         onSelect: () => references.capture(),
@@ -92,11 +96,12 @@ export default function ChatTurnEditForm({
           <span className="codicon codicon-close" aria-hidden="true" />
         </TooltipButton>
         <ComposerSendButton type="submit" label={submitLabel} aria-busy={actions.actionRunning}
-          disabled={actions.actionRunning || selection.blocked || upload.blocksSubmit()
+          disabled={backendBlocked || actions.actionRunning || selection.blocked || upload.blocksSubmit()
             || (!content.trim() && attachments.length === 0)}>
           {actions.actionRunning ? <span className="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" /> : null}
         </ComposerSendButton>
       </>} />
+    {actions.actionError ? <div className="chat-turn-edit-error" role="alert">{actions.actionError}</div> : null}
     <div className="chat-turn-action-warning">{t("chat.turn.rewindWarning")}</div>
   </form>;
 }

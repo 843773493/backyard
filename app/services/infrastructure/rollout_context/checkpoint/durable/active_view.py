@@ -2,18 +2,14 @@
 
 from __future__ import annotations
 
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    add_turn_coordinate,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_text,
     strict_text,
 )
-
-
-def _turn_root_json(value: object) -> str:
-    import rfc8785
-
-    return rfc8785.dumps(value).decode("utf-8")
-
 
 __all__ = ["RolloutActiveViewMixin"]
 
@@ -117,20 +113,7 @@ class RolloutActiveViewMixin:
                     raise RuntimeError(
                         f"active view Turn ordinal 不能为 0: {view_id}"
                     )
-                turn_result = connection.execute(
-                    "INSERT INTO context_view_turns(view_id, turn_id, logical_turn_ordinal, user_message_sequence, final_message_sequence, root_input_item_id, fork_lineage_json) VALUES (?, ?, ?, NULL, NULL, ?, ?)",
-                    (
-                        view_id,
-                        turn_id,
-                        logical_turn_ordinal,
-                        item_id,
-                        _turn_root_json({"source": "turn_root_reconciliation"}),
-                    ),
-                )
-                if turn_result.rowcount != 1:
-                    raise RuntimeError(
-                        f"active view Turn root 写入失败: {view_id}/{turn_id}"
-                    )
+                add_turn_coordinate(connection, view_id, (turn_id, logical_turn_ordinal, None, None, item_id))
                 header_result = connection.execute(
                     "UPDATE context_views SET head_turn_id = ?, logical_turn_count = MAX(logical_turn_count, ?) WHERE view_id = ?",
                     (turn_id, logical_turn_ordinal, view_id),

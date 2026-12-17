@@ -208,10 +208,12 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   if (binding && !otherVersion) action('plugin.pinVersion', t(binding.pinned ? 'plugins.unpinVersion' : 'plugins.pinVersion'),
     () => manageConfig(scope, target, workspace, quickInput, notifications, { ...value, pinned: !binding.pinned },
       'preserve', false, undefined, lifecycle.check, lifecycle.token, lifecycle.signal));
-  if (binding && !binding.pinned && state.inventory?.packages.some(item => item.bundled_state === 'current'
-    && item.manifest?.package_id === manifest.package_id && item.manifest.version === manifest.version)) {
+  const bundled = state.inventory?.packages.find(item => item.bundled_state === 'current'
+    && item.manifest?.package_id === manifest.package_id && item.manifest.plugins.some(item =>
+      item.id === plugin.id && item.instance_scope === plugin.instance_scope))?.manifest;
+  if (binding && !binding.pinned && bundled) {
     action('plugin.followBundled', t('plugins.followBundled'), () => manageConfig(scope, target, workspace, quickInput,
-      notifications, { ...value, fromVersion: binding.package_version, followBundled: true }, 'preserve',
+      notifications, { ...value, package_version: bundled.version, fromVersion: binding.package_version, followBundled: true }, 'preserve',
       false, undefined, lifecycle.check, lifecycle.token, lifecycle.signal));
   }
   if (themes.length && !plugin.runtime && !configuration) return actions;

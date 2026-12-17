@@ -157,15 +157,22 @@ test("状态摘要使用原提交存储，关闭详情后保留失败输入，�
   await act(async () => { renderer = create(draw(true)); await settle(); await settle(); });
   expect(summary?.rows).toHaveLength(1);
   expect(summary?.attention).toBe(true);
-  expect(summary?.rejection).toEqual({ id: "op_status_recovery", kind: "submission", message: "后端拒绝" });
+  expect(summary?.rejection).toMatchObject({ id: "op_status_recovery", kind: "submission", message: "后端拒绝" });
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "重新编辑但不发送" } }));
   act(() => renderer.update(draw(false)));
   act(() => renderer.update(draw(true)));
   expect(renderer.root.findByType("textarea").props.value).toBe("重新编辑但不发送");
+  await act(async () => { summary?.rejection?.onDismiss?.(); await settle(); await settle(); });
+  expect(summary?.rejection).toBeUndefined();
+  expect((await loadMessageSubmissions(OWNER_A))[0]).toMatchObject({ failureAcknowledged: true });
   await act(async () => { renderer.update(draw(true, OWNER_B)); await settle(); await settle(); });
   expect(summary?.rows).toHaveLength(0);
   expect(summary?.rejection).toBeUndefined();
   expect(renderer.root.findAllByType("textarea")).toHaveLength(0);
+  act(() => renderer.unmount());
+  await act(async () => { renderer = create(draw(true)); await settle(); await settle(); });
+  expect(summary?.rejection).toBeUndefined();
+  expect(summary?.rows).toHaveLength(1);
   act(() => renderer.unmount());
 });
 

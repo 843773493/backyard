@@ -54,13 +54,13 @@ def lifecycle_factory():
                             self.connecting.set()
                             await asyncio.Event().wait()
                         if self.fail_connect and server.server_id == "beta":
-                            raise RuntimeError("private initialize failure")
+                            raise RuntimeError("initialize failure for Bearer synthetic-initialize-token")
                         async with original as port:
                             group.start_soon(crash_when_requested)
                             yield port
                             group.cancel_scope.cancel()
                         if self.fail_close:
-                            raise RuntimeError("private close failure")
+                            raise RuntimeError("close failure for Bearer synthetic-close-token")
                 finally:
                     if self.block_cleanup:
                         self.cleanup_entered.set()
@@ -222,11 +222,15 @@ async def test_scope_close_does_not_cancel_initializing_session_cleanup_twice(
     assert not owner.started
 
 
-async def test_startup_and_cleanup_failures_keep_both_causes(lifecycle_owner, lifecycle_factory):
+async def test_startup_and_cleanup_failures_keep_both_causes(lifecycle_owner, lifecycle_factory, caplog):
     lifecycle_factory.fail_connect = lifecycle_factory.fail_close = True
     with pytest.raises(McpCatalogError) as raised:
         await lifecycle_owner.start()
-    assert "private" not in str(raised.value)
+    public = str(raised.value)
+    assert "initialize failure" in public
+    for secret in ("synthetic-initialize-token", "synthetic-close-token"):
+        assert secret not in public
+        assert secret not in caplog.text
     causes = []
     pending = [raised.value.__cause__]
     while pending:
@@ -237,8 +241,8 @@ async def test_startup_and_cleanup_failures_keep_both_causes(lifecycle_owner, li
         if isinstance(error, BaseExceptionGroup):
             pending.extend(error.exceptions)
         pending.append(error.__cause__)
-    assert "private initialize failure" in causes
-    assert "private close failure" in causes
+    assert "initialize failure for Bearer synthetic-initialize-token" in causes
+    assert "close failure for Bearer synthetic-close-token" in causes
     assert lifecycle_factory.closed == lifecycle_factory.entered
     assert lifecycle_owner._session_scope is not None
     assert lifecycle_owner._session_scope.state == "close_failed"
@@ -340,15 +344,14 @@ async def test_lost_sdk_and_terminal_write_failure_are_both_reported_immediately
             raise original
         update(resource_id, **kwargs)
 
-    def contains(error):
-        return error is original or isinstance(error, BaseExceptionGroup) and any(contains(child) for child in error.exceptions)
-
     monkeypatch.setattr(owner._leases, "update_external_state", failed_update)
     factory.crash.set()
     await asyncio.wait_for(asyncio.gather(*(runtime._task for runtime in owner._runtimes.values())), 2)
     # 不能只把写盘错误留到shutdown；原owner必须立即取得原SDK与原存储失败。
-    failures = [record.exc_info[1] for record in caplog.records if record.exc_info is not None]
-    assert any(contains(error) for error in failures)
+    assert any(
+        "private SDK reader failure" in message and str(original) in message
+        for message in caplog.messages
+    )
     assert owner.publication_snapshot().status == "unavailable"
     assert owner._leases.get(connection_ref).status == "running"
     with pytest.raises(ExceptionGroup, match="MCP Owner 关闭失败"):

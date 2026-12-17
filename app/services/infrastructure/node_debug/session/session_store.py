@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 import stat
 from datetime import UTC, datetime
@@ -9,12 +8,14 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import atomic_write, native_io_path
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
     NodeDebugLaunchClaimDTO,
+    NodeDebugPersistedLaunchClaimDTO,
+    NodeDebugPersistedWorkspaceLaunchClaimDTO,
     NodeDebugRunClaim,
     NodeDebugSessionManifestDTO,
     NodeDebugWorkspaceLaunchClaimDTO,
@@ -31,9 +32,9 @@ ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class NodeDebugSessionStore:
-    """保存会话 manifest、可移植调试方案与线程级启动登记。
+    """保存工作区配置、运行启动登记和 Thread 审计。
 
-    写路径（manifest/方案/启动登记）只接受权威折叠后的 owner 形态：``(P, child)``
+    Thread 写路径（manifest/启动登记）只接受权威折叠后的 owner 形态：``(P, child)``
     这类别名必须由服务入口先折叠为 ``(child, main)``，否则拒绝写入，避免两个 key
     共写同一 ``debug/node/`` 目录。
     """
@@ -85,17 +86,10 @@ class NodeDebugSessionStore:
     def read_manifest(
         self, session_id: str, thread_id: str
     ) -> NodeDebugSessionManifestDTO | None:
-        _payload, manifest = self.read_manifest_payload(session_id, thread_id)
-        return manifest
-
-    def read_manifest_payload(
-        self, session_id: str, thread_id: str
-    ) -> tuple[bytes | None, NodeDebugSessionManifestDTO | None]:
-        """读取 manifest 原始 bytes 与 DTO，供 source capture 做前后漂移校验。"""
         reference = f"session_id={session_id}, thread_id={thread_id}, artifact=manifest"
         payload = self._read_payload(self._manifest_path(session_id, thread_id), reference)
         if payload is None:
-            return None, None
+            return None
         manifest = self._read_model_bytes(payload, NodeDebugSessionManifestDTO, reference)
         if manifest.session_id != session_id or manifest.thread_id != thread_id:
             raise RuntimeError(
@@ -103,22 +97,10 @@ class NodeDebugSessionStore:
                 f"expected=({session_id}, {thread_id}), "
                 "reason=owner_mismatch"
             )
-        return payload, manifest
+        return manifest
 
     def write_manifest(self, manifest: NodeDebugSessionManifestDTO) -> None:
         self._assert_canonical_owner(manifest.session_id, manifest.thread_id)
-        # manifest 是方案登记的唯一清单；每次写入都从当前持久方案重新生成，
-        # 避免新增/删除方案后沿用旧 manifest 的陈旧 ID。source capture 只读取
-        # 已落盘清单，不在 capture 阶段扫描目录补齐。
-        configuration_ids = tuple(
-            item.configuration_id
-            for item in self.list_configurations(
-                manifest.session_id, manifest.thread_id
-            )
-        )
-        manifest = manifest.model_copy(
-            update={"configuration_ids": configuration_ids}
-        )
         self._atomic_write(
             self._manifest_path(manifest.session_id, manifest.thread_id),
             manifest.model_copy(update={"updated_at": datetime.now(UTC)}),
@@ -132,7 +114,11 @@ class NodeDebugSessionStore:
         payload = self._read_payload(self._launch_claim_path(session_id, thread_id), reference)
         if payload is None:
             return None
-        claim = self._read_model_bytes(payload, NodeDebugLaunchClaimDTO, reference)
+        # 读取形态忽略未知字段：claim 跨版本存活，字段增删不能把删除排空卡死；
+        # 再收敛回严格模型，调用方拿到的仍是发布契约里的 claim 形态。
+        claim = NodeDebugLaunchClaimDTO.model_validate(
+            self._read_model_bytes(payload, NodeDebugPersistedLaunchClaimDTO, reference).model_dump()
+        )
         if claim.session_id != session_id or claim.thread_id != thread_id:
             raise RuntimeError(
                 "调试启动登记的 SessionThread 不匹配: "
@@ -156,7 +142,9 @@ class NodeDebugSessionStore:
         raw = self._read_payload(self._workspace_claim_path(key), reference)
         if raw is None:
             return None
-        claim = self._read_model_bytes(raw, NodeDebugWorkspaceLaunchClaimDTO, reference)
+        claim = NodeDebugWorkspaceLaunchClaimDTO.model_validate(
+            self._read_model_bytes(raw, NodeDebugPersistedWorkspaceLaunchClaimDTO, reference).model_dump()
+        )
         if claim.configuration_id != key:
             raise RuntimeError(f"Workspace 调试启动登记的方案身份不匹配: {reference}")
         return claim
@@ -176,13 +164,9 @@ class NodeDebugSessionStore:
             f"session_id={claim.session_id}, thread_id={claim.thread_id}, artifact=launch_claim",
         )
 
-    def list_configurations(
-        self, session_id: str | None, thread_id: str | None
-    ) -> list[NodeDebugConfigurationDTO]:
-        directory = native_io_path(self._configurations_directory(session_id, thread_id))
-        list_reference = (
-            f"session_id={session_id}, thread_id={thread_id}, artifact=configurations"
-        )
+    def list_configurations(self) -> list[NodeDebugConfigurationDTO]:
+        directory = native_io_path(self._configurations_directory())
+        list_reference = "workspace artifact=configurations"
         try:
             try:
                 mode = directory.lstat().st_mode
@@ -199,10 +183,10 @@ class NodeDebugSessionStore:
                 f"调试存储 list 失败: {list_reference}, error={type(error).__name__}, errno={error.errno}",
             ) from error
         configurations: list[NodeDebugConfigurationDTO] = []
-        configuration_reference = (
-            f"session_id={session_id}, thread_id={thread_id}, artifact=configuration"
-        )
         for configuration_path in configuration_paths:
+            configuration_reference = "workspace artifact=configuration"
+            if re.fullmatch(r"dbgcfg_[0-9a-f]{32}", configuration_path.stem):
+                configuration_reference += f" configuration_id={configuration_path.stem}"
             payload = self._read_payload(
                 configuration_path,
                 configuration_reference,
@@ -223,93 +207,21 @@ class NodeDebugSessionStore:
             configurations.append(configuration)
         return configurations
 
-    def read_registered_configuration_payloads(
-        self,
-        session_id: str,
-        thread_id: str,
-        configuration_ids: tuple[str, ...],
-    ) -> dict[str, tuple[NodeDebugConfigurationDTO, bytes]]:
-        """只按 manifest 已登记 ID 定点读取配置正文及 bytes。
-
-        该方法禁止 glob/目录枚举；登记缺失、文件名漂移、symlink 或 DTO
-        owner/ID 不一致都会直接失败，供 source capture 前后两次调用比较。
-        """
-        result: dict[str, tuple[NodeDebugConfigurationDTO, bytes]] = {}
-        for configuration_id in configuration_ids:
-            if configuration_id in result:
-                raise RuntimeError(
-                    f"source manifest 登记重复调试方案 ID: {configuration_id}"
-                )
-            path = self._configuration_path(session_id, thread_id, configuration_id)
-            reference = f"session_id={session_id}, thread_id={thread_id}, configuration_id={configuration_id}"
-            payload = self._read_payload(path, reference)
-            if payload is None:
-                raise RuntimeError(
-                    "source manifest 登记的调试方案文件不存在: "
-                    f"{reference}"
-                )
-            configuration = self._read_model_bytes(
-                payload, NodeDebugConfigurationDTO, reference
-            )
-            if configuration.configuration_id != configuration_id:
-                raise RuntimeError(
-                    "调试方案文件内容与 manifest 登记不匹配: "
-                    f"{reference}, expected={configuration_id}, "
-                    f"actual={configuration.configuration_id}"
-                )
-            result[configuration_id] = (configuration, payload)
-        return result
-
-    def read_configuration(
-        self,
-        session_id: str | None,
-        configuration_id: str,
-        thread_id: str | None,
-    ) -> NodeDebugConfigurationDTO | None:
-        path = self._configuration_path(session_id, thread_id, configuration_id)
-        reference = f"session_id={session_id}, thread_id={thread_id}, configuration_id={configuration_id}"
-        payload = self._read_payload(path, reference)
-        if payload is None:
-            return None
-        configuration = self._read_model_bytes(payload, NodeDebugConfigurationDTO, reference)
-        if configuration.configuration_id != configuration_id:
-            raise RuntimeError(
-                "调试方案文件内容与文件名不匹配: "
-                f"{reference}, actual={configuration.configuration_id}"
-            )
-        return configuration
-
-    def write_configuration(
-        self,
-        session_id: str | None,
-        configuration: NodeDebugConfigurationDTO,
-        thread_id: str | None,
-    ) -> NodeDebugConfigurationDTO:
-        if session_id is not None and thread_id is not None:
-            self._assert_canonical_owner(session_id, thread_id)
-        persisted = configuration.model_copy(update={"updated_at": datetime.now(UTC)})
+    def write_configuration(self, configuration: NodeDebugConfigurationDTO) -> None:
         self._atomic_write(
-            self._configuration_path(
-                session_id, thread_id, configuration.configuration_id
-            ),
-            persisted,
-            f"session_id={session_id}, thread_id={thread_id}, configuration_id={configuration.configuration_id}",
+            self._configuration_path(configuration.configuration_id),
+            configuration,
+            f"workspace configuration_id={configuration.configuration_id}",
         )
-        return persisted
 
-    def delete_configuration(
-        self, session_id: str | None, configuration_id: str, thread_id: str | None
-    ) -> None:
-        if session_id is not None and thread_id is not None:
-            self._assert_canonical_owner(session_id, thread_id)
-        path = self._configuration_path(session_id, thread_id, configuration_id)
+    def delete_configuration(self, configuration_id: str) -> None:
+        path = native_io_path(self._configuration_path(configuration_id))
         try:
-            native_io_path(path).unlink()
+            path.unlink()
         except OSError as error:
             raise type(error)(
                 error.errno,
-                "调试存储 delete 失败: "
-                f"session_id={session_id}, thread_id={thread_id}, configuration_id={configuration_id}, "
+                f"调试存储 delete 失败: workspace configuration_id={configuration_id}, "
                 f"error={type(error).__name__}, errno={error.errno}",
             ) from error
 
@@ -350,24 +262,15 @@ class NodeDebugSessionStore:
             / self.LAUNCH_CLAIM_FILE_NAME
         )
 
-    def _configurations_directory(self, session_id: str | None, thread_id: str | None) -> Path:
-        if session_id is not None and thread_id is not None:
-            debug_directory = self._debug_directory(session_id, thread_id)
-        elif session_id is None and thread_id is None and self._workspace_debug_directory is not None:
-            debug_directory = self._workspace_debug_directory
-        else:
-            raise ValueError("Node 调试配置缺少明确的存储归属")
-        return debug_directory / self.CONFIGURATIONS_DIRECTORY_NAME
+    def _configurations_directory(self) -> Path:
+        if self._workspace_debug_directory is None:
+            raise ValueError("Node 调试配置缺少工作区存储目录")
+        return self._workspace_debug_directory / self.CONFIGURATIONS_DIRECTORY_NAME
 
-    def _configuration_path(
-        self, session_id: str | None, thread_id: str | None, configuration_id: str
-    ) -> Path:
+    def _configuration_path(self, configuration_id: str) -> Path:
         if re.fullmatch(r"dbgcfg_[0-9a-f]{32}", configuration_id) is None:
-            raise ValueError(
-                f"非法调试方案 ID: session_id={session_id}, thread_id={thread_id}, "
-                "expected=dbgcfg_[0-9a-f]{32}"
-            )
-        return self._configurations_directory(session_id, thread_id) / f"{configuration_id}.json"
+            raise ValueError("非法调试方案 ID，格式必须为 dbgcfg_[0-9a-f]{32}")
+        return self._configurations_directory() / f"{configuration_id}.json"
 
     @staticmethod
     def _read_payload(path: Path, reference: str) -> bytes | None:
@@ -413,11 +316,7 @@ class NodeDebugSessionStore:
     @staticmethod
     def _atomic_write(path: Path, model: BaseModel, reference: str) -> None:
         try:
-            path = native_io_path(path)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            temporary.write_text(model.model_dump_json(indent=2), encoding="utf-8")
-            os.replace(temporary, path)
+            atomic_write(path, model.model_dump_json(indent=2), sync_file=False, sync_directory=False)
         except OSError as error:
             raise type(error)(
                 error.errno,

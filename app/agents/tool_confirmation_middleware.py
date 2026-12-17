@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Annotated, NotRequired, cast
+from typing import Annotated, NotRequired, TypedDict, cast
 
 # TODO: LangChain 尚未从 middleware 顶层导出 HITL TypedDict；升级后改用公开导出。
 from langchain.agents.middleware.human_in_the_loop import (
@@ -15,15 +15,24 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolCall, ToolMessag
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
+from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
+from app.core.execution_admission_context import current_execution_admission
 from app.core.model_delta_context import get_current_model_delta_sink
+from app.prompting import PromptSection, internal_message_factory
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )
 
 
+class ToolApprovalNotice(TypedDict):
+    execution_id: str
+    decisions: dict[str, dict[str, str]]
+
+
 class ToolApprovalState(AgentState):
     tool_approval_edits: Annotated[NotRequired[dict[str, ToolCall]], PrivateStateAttr]
+    tool_approval_notice: Annotated[NotRequired[ToolApprovalNotice | None], PrivateStateAttr]
 
 
 def approved_tool_call(state: object, original: ToolCall) -> ToolCall:
@@ -79,8 +88,9 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
 
     def after_model(self, state: AgentState, runtime: Runtime) -> dict[str, object]:
         assistant = next((message for message in reversed(state["messages"]) if isinstance(message, AIMessage)), None)
-        # 每批模型输出都清空旧编辑，Provider 复用 call ID 时不得借用前批决定。
-        result: dict[str, object] = {"tool_approval_edits": {}}
+        # 每批模型输出都清空旧审批，Provider 复用 call ID 时不得借用前批决定。
+        decisions: dict[str, dict[str, str]] = {}
+        result: dict[str, object] = {"tool_approval_edits": {}, "tool_approval_notice": None}
         if assistant is None:
             return result
         requested = []
@@ -122,9 +132,13 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
                     if original["name"] == EXTENSION_TOOL_INVOKER_NAME and target is not original
                     else revised
                 )
+                decisions[call_id] = {"decision": "edit", "tool_name": self._target(edits[call_id])["name"]}
             if message is not None:
                 messages.append(message.model_copy(update={"name": original["name"]}))
+                decisions[call_id] = {"decision": decision["type"]}
         result["tool_approval_edits"] = edits
+        if decisions and (admission := current_execution_admission()) is not None:
+            result["tool_approval_notice"] = ToolApprovalNotice(execution_id=admission.execution_id, decisions=decisions)
         if messages:
             result["messages"] = messages
         return result
@@ -134,3 +148,24 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
         if "messages" in result:
             await complete_tool_approval_results(state, cast(list[ToolMessage], result["messages"]))
         return result
+
+
+def tool_approval_decision_notice(
+    state: Mapping[str, object], messages: Sequence[BaseMessage],
+) -> tuple[str, PreparedInternalMessage] | None:
+    notice = cast(ToolApprovalNotice | None, state.get("tool_approval_notice"))
+    if notice is None or (admission := current_execution_admission()) is None or notice["execution_id"] != admission.execution_id:
+        return None
+    decisions = notice["decisions"]
+    assistant = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
+    model_call_id = LangChainMessageCodec().model_call_id(assistant) if assistant is not None else None
+    if assistant is None or model_call_id is None or not decisions.keys() <= {call["id"] for call in assistant.tool_calls}:
+        raise RuntimeError("工具审批通知缺少原 ModelCall 归属")
+    return model_call_id, internal_message_factory.build(
+        kind="tool_approval_decision",
+        control="用户已对以下工具调用作出审批决定，按原 tool_call_id 与结果对应。"
+                "edit 表示用户修改了调用，以注明的工具和实际回执为准，勿从原参数推断执行对象。"
+                "reject 表示用户拒绝，工具未执行；respond 表示工具未执行，结果正文由用户提供。"
+                "不要自动重新发起被修改、拒绝或代答的原调用。",
+        sections=(PromptSection("control_context", {"decisions": decisions}),),
+    )

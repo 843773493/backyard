@@ -3,12 +3,10 @@
 .context-inspector-controls, .context-selection-heading, .context-inspection-mode { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .context-inspection-mode { flex: 0 0 auto; padding: 4px 8px; border-bottom: var(--bt-surface-border); }
 .context-inspector-controls label { display: grid; gap: 4px; flex: 1 1 260px; min-width: 0; }
-.context-inspector select { width: 100%; min-width: 0; }
-.context-inspector button, .context-inspector select, .context-inspection-mode button { color: var(--bt-input-foreground); background: var(--bt-input-background); border: 1px solid var(--bt-input-border); padding: 4px 8px; border-radius: 4px; }
-.context-inspector button, .context-inspection-mode button { cursor: pointer; }
+.context-inspector button:not(.boxteam-search-trigger), .context-inspection-mode button { color: var(--bt-input-foreground); background: var(--bt-input-background); border: 1px solid var(--bt-input-border); padding: 4px 8px; border-radius: 4px; cursor: pointer; }
 .context-inspection-mode button[aria-pressed="true"] { border-color: var(--bt-focus-border); color: var(--bt-active-selection-foreground); background: var(--bt-active-selection-background); }
-.context-inspector button:focus-visible, .context-inspector select:focus-visible, .context-inspection-mode button:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
-.context-inspector button:disabled { opacity: .55; }
+.context-inspector button:not(.boxteam-search-trigger):focus-visible, .context-inspection-mode button:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
+.context-inspector button:not(.boxteam-search-trigger):disabled { opacity: .55; }
 .context-inspection-items { list-style: none; padding: 0; display: grid; gap: 10px; }
 .context-inspection-items > li { border: var(--bt-surface-border); padding: 10px; border-radius: 5px; overflow-wrap: anywhere; }
 .context-inspection-items pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--bt-font-size); max-height: 360px; overflow: auto; }

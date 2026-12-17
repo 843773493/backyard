@@ -14,7 +14,6 @@ from typing import Any
 from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.core.failures import report_failure
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.tool_testing.definitions import tool_test_failure_detail
 
 _SAFE_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -38,43 +37,40 @@ class ToolTestStore:
     def tool_dir(self, tool_name: str) -> Path:
         return self.root / _safe_segment(tool_name, label="工具名")
 
-    def case_dir(self, tool_name: str, model_ref: ModelReferenceDTO, case_id: str) -> Path:
+    def attempt_dir(self, tool_name: str, run_id: str, attempt_id: str) -> Path:
         return (
             self.tool_dir(tool_name)
-            / _safe_segment(model_ref.provider_id, label="provider ID")
-            / _safe_segment(model_ref.model_id, label="model ID")
-            / _safe_segment(case_id, label="测试用例 ID")
+            / _safe_segment(run_id, label="运行 ID")
+            / _safe_segment(attempt_id, label="尝试 ID")
         )
 
-    def prepare_case_dir(
+    def prepare_attempt_dir(
         self,
         *,
         tool_name: str,
-        model_ref: ModelReferenceDTO,
-        case_id: str,
+        run_id: str,
+        attempt_id: str,
     ) -> Path:
-        target = self.case_dir(tool_name, model_ref, case_id)
-        with _store_access("prepare_case"):
-            if target.exists():
-                shutil.rmtree(target)
+        target = self.attempt_dir(tool_name, run_id, attempt_id)
+        with _store_access("prepare_attempt"):
             target.mkdir(parents=True)
         return target
 
-    def write_case_json(
+    def write_attempt_json(
         self,
         *,
         tool_name: str,
-        model_ref: ModelReferenceDTO,
-        case_id: str,
+        run_id: str,
+        attempt_id: str,
         file_name: str,
         payload: dict[str, Any],
     ) -> Path:
         if file_name not in {"request.json", "response.json", "result.json"}:
             raise ValueError("不允许写入未知的测试文件")
-        target = self.case_dir(tool_name, model_ref, case_id) / file_name
-        with _store_access("write_case"):
+        target = self.attempt_dir(tool_name, run_id, attempt_id) / file_name
+        with _store_access("write_attempt"):
             if not target.parent.is_dir():
-                raise FileNotFoundError(f"测试用例目录不存在: {target.parent}")
+                raise FileNotFoundError(f"测试尝试目录不存在: run_id={run_id}, attempt_id={attempt_id}")
             _write_json_atomic(target, payload)
         return target
 
@@ -135,7 +131,7 @@ class ToolTestStore:
 
 
 def _safe_segment(value: str, *, label: str) -> str:
-    if not value or not _SAFE_SEGMENT_PATTERN.fullmatch(value):
+    if value in {".", ".."} or not _SAFE_SEGMENT_PATTERN.fullmatch(value):
         raise ValueError(f"{label} 不能安全用作目录名")
     return value
 

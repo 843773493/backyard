@@ -7,6 +7,7 @@ session/
 ├── agentSessionsPanel.css  # Agent 会话列表
 ├── agentState.css          # Agent 状态查看
 ├── chatMessages.css        # 对话消息
+├── sessionTeams.css        # 团队成员与任务详情
 ├── childThreadPanel.css    # 子线程会话展示
 ├── eventQueue.css          # 会话事件队列
 └── requestLog.css          # 会话模型请求记录

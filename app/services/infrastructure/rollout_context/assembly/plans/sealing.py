@@ -19,9 +19,6 @@ from app.services.infrastructure.rollout_context.assembly.plans.registry import 
     require_owner,
     require_transaction,
 )
-from app.services.infrastructure.rollout_context.assembly.plans.rows import (
-    validate_registry,
-)
 from app.services.infrastructure.rollout_context.assembly.plans.types import (
     ContextPlanSeal,
 )
@@ -42,7 +39,7 @@ def preflight_seal(
         snapshot, detail_key, seal_input_hash,
     )
     registered = read_registration(
-        connection, snapshot.session_id, snapshot.thread_id, snapshot.plan_id
+        connection, snapshot.session_id, snapshot.thread_id, snapshot.plan_id,
     )
     if registered.plan_state == "sealed" and (
         registered.assembly_id != snapshot.assembly_id
@@ -68,7 +65,7 @@ def bind_sealed_registration(
     connection: sqlite3.Connection,
     prepared: ContextPlanSeal,
     *,
-    snapshot_json: str,
+    snapshot_blob: bytes,
 ) -> ContextPlanRegistration:
     """核对同事务实际写入的清单后绑定 plan；不重新展开刚封存的内容 DAG。"""
     require_transaction(connection)
@@ -82,7 +79,7 @@ def bind_sealed_registration(
     if (
         row is None
         or row[1] != prepared.detail_key
-        or row[0] != snapshot_json
+        or row[0] != snapshot_blob
     ):
         raise ValueError(
             "source-mismatch: plan seal 必须与同事务 assembly snapshot 相符"
@@ -93,7 +90,7 @@ def bind_sealed_registration(
         "UPDATE context_plans SET plan_state = 'sealed', assembly_id = ?, "
         "seal_idempotency_key = ?, seal_hash = ?, seal_input_hash = ?, updated_at = ? "
         "WHERE session_id = ? AND thread_id = ? AND plan_id = ? AND plan_state = 'unsealed' AND revision = ? "
-        "AND draft_hash = ? AND draft_json = ? AND creation_hash = ?",
+        "AND draft_hash = ? AND draft_manifest = ? AND creation_hash = ?",
         (
             snapshot.assembly_id,
             prepared.seal_idempotency_key,
@@ -104,28 +101,20 @@ def bind_sealed_registration(
             snapshot.thread_id,
             snapshot.plan_id,
             registered.revision,
-            registered.draft_hash, registered.draft_json, registered.creation_hash,
+            registered.draft_hash, registered.draft_manifest, registered.creation_hash,
         ),
     )
     if cursor.rowcount != 1:
         current = connection.execute(
-            "SELECT revision, draft_hash, draft_json FROM context_plans "
+            "SELECT revision, draft_hash, draft_manifest FROM context_plans "
             "WHERE session_id = ? AND thread_id = ? AND plan_id = ?",
             (snapshot.session_id, snapshot.thread_id, snapshot.plan_id),
         ).fetchone()
         if current is not None and current[0] == registered.revision and current[1:] != (
-            registered.draft_hash, registered.draft_json,
+            registered.draft_hash, registered.draft_manifest,
         ):
             raise ValueError("source-mismatch: plan draft manifest hash/文本在 seal preflight 后变化")
         raise RuntimeError("assembly-idempotency-conflict: plan seal CAS 失败")
-    cursor = connection.execute(
-        "UPDATE tool_set_snapshots SET assembly_id = ? "
-        "WHERE session_id = ? AND thread_id = ? AND plan_id = ? AND assembly_id IS NULL",
-        (snapshot.assembly_id, snapshot.session_id, snapshot.thread_id, snapshot.plan_id),
-    )
-    if cursor.rowcount != len(registered.draft.tool_set_refs):
-        raise RuntimeError("source-mismatch: draft ToolSetSnapshot 绑定行数不一致")
-    validate_registry(connection, registered.draft, snapshot.assembly_id)
     return replace(
         registered, plan_state="sealed", assembly_id=snapshot.assembly_id,
         seal_idempotency_key=prepared.seal_idempotency_key,

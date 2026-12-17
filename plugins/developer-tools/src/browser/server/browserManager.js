@@ -12,6 +12,7 @@ import { DEFAULT_OPERATION_DRAIN_TIMEOUT_MS, drainBrowserExecutions } from "./br
 import { BrowserStateStore } from "./browserStateStore.js";
 import { normalizeBrowserUrl, nowIso } from "./url.js";
 import { BrowserRuntimePool } from "./resources/browserRuntimePool.js";
+import { BrowserMemoryPressureMonitor } from "./resources/memoryPressure.js";
 import { BrowserResourceGovernor } from "./resources/resourceGovernor.js";
 import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import {
@@ -34,6 +35,10 @@ export class BrowserTransportGrantRejected extends Error {
 }
 
 const DEFAULT_CHECKPOINT_RESERVATION_BYTES = 4 * 1024 * 1024;
+const MIB = 1024 * 1024;
+// 准入预算，不是 Chromium 的进程硬限额。冷启动另为 Chromium 本体预留空间。
+const CONTEXT_MEMORY_BUDGET = 512 * MIB;
+const COLD_BROWSER_MEMORY_BUDGET = 1024 * MIB;
 
 function checkpointPageSummaries(checkpoint) {
   return checkpoint.pages.map((page) => ({
@@ -87,13 +92,15 @@ export class BrowserManager {
   constructor({
     workspaceRoot = resolveWorkspaceRoot(),
     workspaceId,
+    gatewayId,
     runtimePool = null,
+    memoryMonitor = new BrowserMemoryPressureMonitor(),
     maxLogicalBrowsersPerWorkspace = DEFAULT_MAX_LOGICAL_BROWSERS_PER_WORKSPACE,
     checkpointReservationBytes = DEFAULT_CHECKPOINT_RESERVATION_BYTES,
   } = {}) {
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.workspaceId = validateWorkspaceId(workspaceId);
-    this.stateStore = new BrowserStateStore({ workspaceRoot: this.workspaceRoot, workspaceId: this.workspaceId });
+    this.stateStore = new BrowserStateStore({ workspaceRoot: this.workspaceRoot, workspaceId: this.workspaceId, gatewayId });
     /** @type {Map<string, BrowserSession>} 以browser_id定位浏览器资源实例，不是聊天Session集合。 */
     this.browsersById = new Map();
     this.stateObservers = new Set();
@@ -110,6 +117,8 @@ export class BrowserManager {
     this.shutdownBrowserIds = new Set();
     this.runtimeShutdownComplete = false;
     this.pendingCreations = new Set();
+    this.pendingCreationBytes = 0;
+    this.memoryMonitor = memoryMonitor;
     this.checkpointCaptureTail = Promise.resolve();
     this.runtimePool = runtimePool || new BrowserRuntimePool({
       onDisconnect: (chromiumInstanceGeneration) => this.handleChromiumDisconnect(chromiumInstanceGeneration),
@@ -121,7 +130,7 @@ export class BrowserManager {
 
   startResourceGovernor(options = {}) {
     if (this.resourceGovernor) return this.resourceGovernor.snapshot();
-    this.resourceGovernor = new BrowserResourceGovernor({ manager: this, ...options });
+    this.resourceGovernor = new BrowserResourceGovernor({ ...options, manager: this, memoryMonitor: this.memoryMonitor });
     this.resourceGovernor.start();
     return this.resourceGovernor.snapshot();
   }
@@ -405,7 +414,7 @@ export class BrowserManager {
   issueTransportGrant(id, { ownerRevision, association }) {
     const browser = this.get(id);
     browser.assertReconciled();
-    if (browser.transportOwnerRevision !== ownerRevision || browser.status !== "running") {
+    if (browser.transportOwnerRevision !== ownerRevision || browser.status !== "running" || browser.closingRequested) {
       // 拒绝发生在生成 token 和修改 grant Map 前，快照就是本次无副作用拒绝的事实。
       throw new BrowserTransportGrantRejected(browser.snapshot());
     }
@@ -459,16 +468,11 @@ export class BrowserManager {
     this.assertCreationAdmission({ workspaceId, browserId, ownerRevision });
     const settled = Promise.withResolvers();
     this.pendingCreations.add(settled.promise);
+    let memoryBudget = 0;
     try {
       const admission = this.createAdmissionTail.then(async () => {
         this.assertCreationAdmission({ workspaceId, browserId, ownerRevision });
         try {
-          const pressureLevel = this.resourceGovernor?.snapshot().last_sample?.level || "normal";
-          if (["critical", "emergency"].includes(pressureLevel)) {
-            const error = new Error(`当前内存压力为 ${pressureLevel}，暂时不能新建浏览器`);
-            error.code = "browser_creation_paused_memory_pressure";
-            throw error;
-          }
           let logicalBrowserCount = 0;
           for (const session of this.browsersById.values()) {
             if (session.status === "created" || session.status === "running") {
@@ -480,6 +484,7 @@ export class BrowserManager {
               `工作区浏览器数量达到硬上限: workspace_id=${workspaceId}, count=${logicalBrowserCount}, max=${this.maxLogicalBrowsersPerWorkspace}`,
             );
             error.code = "browser_workspace_logical_limit_exceeded";
+            error.limit = this.maxLogicalBrowsersPerWorkspace;
             throw error;
           }
           if (persistent && [...this.browsersById.values()].some(session => session.persistent && session.status !== "deleted")) {
@@ -504,7 +509,21 @@ export class BrowserManager {
             error.code = "browser_checkpoint_workspace_quota_exceeded";
             error.projected_workspace_bytes = projectedReservedBytes;
             error.max_workspace_bytes = budget.max_bytes;
+            error.limit = budget.max_bytes;
             throw error;
+          }
+          const canReuse = !persistent && this.runtimePool.snapshot().connected;
+          const requestedBytes = canReuse ? CONTEXT_MEMORY_BUDGET : COLD_BROWSER_MEMORY_BUDGET;
+          const availableBytes = await this.memoryMonitor.availableMemoryBytes();
+          const requiredBytes = requestedBytes + this.pendingCreationBytes;
+          if (availableBytes < requiredBytes) {
+            throw Object.assign(new Error(
+              `目标机器可用内存 ${Math.floor(availableBytes / MIB)} MiB，本次创建需要 ${requiredBytes / MIB} MiB（含在途预留）。未启动新浏览器；请复用已打开的浏览器，或释放目标机器内存后再试，不要连续重试。`,
+            ), {
+              code: "browser_creation_paused_memory_pressure",
+              retryable: false,
+              recovery: "free_memory_or_reuse_browser",
+            });
           }
           this.assertCreationAdmission({ workspaceId, browserId, ownerRevision });
           const id = browserId;
@@ -542,6 +561,8 @@ export class BrowserManager {
             },
           });
           this.browsersById.set(id, session);
+          memoryBudget = requestedBytes;
+          this.pendingCreationBytes += memoryBudget;
           return session;
         } catch (error) {
           error.creationReceipt = {
@@ -576,14 +597,19 @@ export class BrowserManager {
       await this.persist();
       return session.snapshot();
     } finally {
+      this.pendingCreationBytes -= memoryBudget;
       this.pendingCreations.delete(settled.promise);
       settled.resolve();
     }
   }
 
-  async close(id) {
+  async close(id, { agentOwnerRevision } = {}) {
     const session = this.get(id);
-    return await session.close({ status: "closed", reason: "browser_closed_by_user" });
+    return await session.close({
+      status: "closed",
+      reason: agentOwnerRevision === undefined ? "browser_closed_by_user" : "browser_closed_by_agent",
+      agentOwnerRevision,
+    });
   }
 
   async reopenPersistent(id) {

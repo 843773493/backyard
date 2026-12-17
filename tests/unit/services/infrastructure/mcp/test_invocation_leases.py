@@ -227,9 +227,9 @@ async def test_startup_reconciles_only_previous_mcp_instances(lease_case):
     await owner.shutdown()
     for resource_id, kind in (("lost-connection", "mcp_connection"), ("running-terminal", "terminal")):
         ledger.register_external(resource_id=resource_id, kind=kind, lifetime_scope="workspace")
-        ledger.acquire_operation(resource_id=resource_id, turn_stream_id="lost-holder", operation_id=resource_id)
+        ledger.acquire_operation(resource_id=resource_id, holder_id="lost-holder", operation_id=resource_id)
         ledger.acquire_operation(
-            resource_id=resource_id, turn_stream_id="prepared-holder", operation_id="prepared",
+            resource_id=resource_id, holder_id="prepared-holder", operation_id="prepared",
             lease_id="mcp-prepared:v1:" + resource_id, expires_at="2026-10-26T01:30:00+00:00",
         )
     await owner.start()
@@ -440,12 +440,12 @@ async def startup_recovery_write(
     for resource_id, kind in (("old-mcp", "mcp_connection"), ("peer-terminal", "terminal")):
         ledger.register_external(resource_id=resource_id, kind=kind, lifetime_scope="workspace")
     pending = tuple(ledger.acquire_operation(
-        resource_id=resource_id, turn_stream_id=lease_id, operation_id=lease_id, lease_id=lease_id,
+        resource_id=resource_id, holder_id=lease_id, operation_id=lease_id, lease_id=lease_id,
     ) for resource_id, lease_id in (("old-mcp", "mcp-prepared:v1:prepared"),
                                    ("old-mcp", "mcp-execution:v1:execution"),
                                    ("old-mcp", "mcp-invocation:v1:unknown"),
                                    ("peer-terminal", "mcp-prepared:v1:peer")))
-    ledger.mark_operation_dispatched(pending[2].lease_id)
+    ledger.record_operation_dispatch_intent(pending[2].lease_id)
     dispatched = ledger.get_lease(pending[2].lease_id)
     assert dispatched is not None and dispatched.status == "dispatching"
     pending = (pending[0], pending[1], dispatched, pending[3])

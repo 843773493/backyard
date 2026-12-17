@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BrowserManager } from "../../src/browser/server/browserManager.js";
 import { BrowserSession } from "../../src/browser/server/browserSession.js";
+import { BrowserMemoryPressureMonitor } from "../../src/browser/server/resources/memoryPressure.js";
 
 const WORKSPACE_ID = "00000000-0000-4000-8000-000000000001";
 const workspaceRunRoot = testWorkspace(import.meta.url);
@@ -18,7 +19,8 @@ function createBrowserManagerWithStateWriter(writer, options = {}) {
     workspaceRoot,
     { recursive: true },
   );
-  const manager = new BrowserManager({ workspaceRoot, workspaceId: WORKSPACE_ID, ...options });
+  const manager = new BrowserManager({ workspaceRoot, workspaceId: WORKSPACE_ID,
+    memoryMonitor: { availableMemoryBytes: async () => 4 * 1024 ** 3 }, ...options });
   if (writer !== null) manager.stateStore.write = writer;
   return manager;
 }
@@ -202,6 +204,7 @@ for (const releaseFailure of [false, true]) {
       newPage: async () => { pageEntered.resolve(); return await pageResult.promise; },
     };
     const manager = createBrowserManagerWithStateWriter(null, { runtimePool: {
+      snapshot: () => ({ connected: false }),
       acquireContext: async () => { acquisitions += 1; return { browser: {}, context, chromiumInstanceGeneration: 1 }; },
       releaseContext: async (actual) => {
         expect(actual).toBe(context);
@@ -271,15 +274,63 @@ describe("浏览器创建准入", () => {
     });
   });
 
-  test("严重内存压力下暂停创建新浏览器", async () => {
-    const manager = createBrowserManagerWithStateWriter(async () => undefined);
-    manager.resourceGovernor = {
-      snapshot: () => ({ last_sample: { level: "critical" } }),
-    };
-
-    await expect(manager.create(createOptions())).rejects.toMatchObject({
-      code: "browser_creation_paused_memory_pressure",
+  test("创建基于实际剩余字节，冷启动比复用运行时需要更多余量", async () => {
+    const MiB = 1024 ** 2;
+    let available = 256 * MiB;
+    const memoryMonitor = new BrowserMemoryPressureMonitor({
+      platform: "win32", totalMemory: () => 24 * 1024 * MiB, freeMemory: () => available,
     });
+    const manager = createBrowserManagerWithStateWriter(async () => undefined, { memoryMonitor });
+    const start = BrowserSession.prototype.start;
+    BrowserSession.prototype.start = async function () { this.record.status = "running"; };
+    try {
+      await expect(manager.create(createOptions())).rejects.toMatchObject({
+        code: "browser_creation_paused_memory_pressure", retryable: false,
+        recovery: "free_memory_or_reuse_browser", creationReceipt: { outcome: "not_created" },
+        message: expect.stringContaining("256 MiB，本次创建需要 1024 MiB"),
+      });
+      available = 1536 * MiB;
+      expect((await memoryMonitor.sample()).level).toBe("emergency");
+      expect((await manager.create(createOptions())).status).toBe("running");
+      available = 640 * MiB;
+      await expect(manager.create(createOptions())).rejects.toMatchObject({
+        code: "browser_creation_paused_memory_pressure",
+      });
+      manager.runtimePool.browser = { isConnected: () => true };
+      expect((await manager.create(createOptions())).status).toBe("running");
+      await expect(manager.create({ ...createOptions(), persistent: true })).rejects.toMatchObject({
+        code: "browser_creation_paused_memory_pressure",
+      });
+    } finally {
+      BrowserSession.prototype.start = start;
+    }
+  });
+
+  test("并发创建计入在途内存余量，原创建结束后释放预留", async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const manager = createBrowserManagerWithStateWriter(async () => undefined, {
+      memoryMonitor: { availableMemoryBytes: async () => 1536 * 1024 ** 2 },
+    });
+    const start = BrowserSession.prototype.start;
+    BrowserSession.prototype.start = async function () {
+      entered.resolve();
+      await release.promise;
+      this.record.status = "running";
+    };
+    const first = manager.create(createOptions());
+    try {
+      await entered.promise;
+      await expect(manager.create(createOptions())).rejects.toMatchObject({
+        code: "browser_creation_paused_memory_pressure",
+        message: expect.stringContaining("1536 MiB，本次创建需要 2048 MiB"),
+      });
+      release.resolve();
+      await first;
+      expect((await manager.create(createOptions())).status).toBe("running");
+    } finally {
+      release.resolve();
+      try { await first; } finally { BrowserSession.prototype.start = start; }
+    }
   });
 
   test("创建前为未生成检查点的资源预留工作区预算", async () => {

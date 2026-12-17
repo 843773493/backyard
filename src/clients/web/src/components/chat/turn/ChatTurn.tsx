@@ -23,7 +23,7 @@ export interface ChatTurnProps extends ChatTurnHandlers {
   showRawDetails: boolean;
   isLastTurn: boolean;
   sessionBusy: boolean;
-  onLoadAgentStateMessageRawContent: (
+  onLoadAgentStateMessageRawContent?: (
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
@@ -50,15 +50,16 @@ function ChatTurn({
   onOpenAttachment,
   onForkConversation,
 }: ChatTurnProps): React.ReactNode {
+  const rowRef = React.useRef<HTMLElement>(null);
   const actions = useChatTurnActions({
     conversation,
     sessionBusy,
     onReplayTurn,
   });
   return (
-    <ChatItemOwnerContext.Provider value={conversation.threadId ? { sessionId: conversation.sessionId, threadId: conversation.threadId } : null}><article className="chat-turn" data-conversation-id={conversation.conversationId} data-turn-id={conversation.turnId} data-root-logical-item-ordinal={conversation.rootLogicalItemOrdinal}>
+    <ChatItemOwnerContext.Provider value={conversation.threadId ? { sessionId: conversation.sessionId, threadId: conversation.threadId } : null}><article ref={rowRef} className="chat-turn" data-conversation-id={conversation.conversationId} data-turn-id={conversation.turnId} data-root-logical-item-ordinal={conversation.rootLogicalItemOrdinal}>
       <MessageSearchLocation turnId={conversation.turnId} supplementalInputs={conversation.supplementalInputs} />
-      <TurnLeadingContext parts={conversation.responseItems} taskTrigger={conversation.taskTrigger} />
+      <TurnLeadingContext rowRef={rowRef} parts={conversation.responseItems} taskTrigger={conversation.taskTrigger} />
       <ChatTurnUserSection
         apiPort={apiPort}
         workspaceId={workspaceId}
@@ -69,18 +70,17 @@ function ChatTurn({
         onOpenAttachment={onOpenAttachment}
         onForkConversation={onForkConversation}
       />
-      <div className="chat-assistant-row chat-assistant-content">
+      {(!conversation.localTranscriptEcho || conversation.turnId) && <div className="chat-assistant-row chat-assistant-content">
         <ChatTurnResponseBody
           apiPort={apiPort}
           conversation={conversation}
           workspaceId={workspaceId}
           showRawDetails={showRawDetails}
-          actions={actions}
           onLoadTurnDetails={onLoadTurnDetails}
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
         />
-      </div>
+      </div>}
     </article></ChatItemOwnerContext.Provider>
   );
 }
@@ -135,6 +135,8 @@ function responseItemsEqual(
       && part.context_anchor === other.context_anchor
       && part.context_before_item_id === other.context_before_item_id
       && part.context_anchor_ordinal === other.context_anchor_ordinal
+      && part.context_call_order === other.context_call_order
+      && part.context_plan_ordinal === other.context_plan_ordinal
       && part.context_source_revision === other.context_source_revision
       && Object.keys(part.source).length === Object.keys(other.source).length
       && (Object.keys(part.source) as Array<keyof typeof part.source>).every(key => part.source[key] === other.source[key]);
@@ -181,9 +183,11 @@ export function areChatTurnPropsEqual(
     && left.executionId === right.executionId
     && left.turnStartedAt === right.turnStartedAt
     && left.taskTrigger === right.taskTrigger
+    && left.rootLogicalItemOrdinal === right.rootLogicalItemOrdinal
     && left.turnRevision === right.turnRevision
     && left.turnStatus === right.turnStatus
     && left.turnFailure === right.turnFailure
+    && left.firstModelRequest === right.firstModelRequest
     && left.lastModelRequest === right.lastModelRequest
     && left.sessionId === right.sessionId
     && left.threadId === right.threadId
@@ -200,6 +204,7 @@ export function areChatTurnPropsEqual(
     // Job 终态与消息流独立交付；同 Turn revision 仍须显示后到的失败与诊断。
     && left.messageStream?.connectionStatus === right.messageStream?.connectionStatus
     && left.messageStream?.streamStatus === right.messageStream?.streamStatus
+    && left.messageStream?.terminalOutcome === right.messageStream?.terminalOutcome
     && left.messageStream?.lastEventSeq === right.messageStream?.lastEventSeq
     && left.messageStream?.failure === right.messageStream?.failure
     && left.messageStream?.protocolError === right.messageStream?.protocolError

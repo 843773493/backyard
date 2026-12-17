@@ -87,7 +87,7 @@ export async function configurationSourcesContract(mode) {
         const item = picker.items.find(item => mode === 'copy-gateway'
           ? item.description?.includes('配置来源 · Gateway ·') : item.detail?.includes(owners[1].workspaceId));
         if (!item) throw new Error('配置来源复制候选缺失');
-        const button = item.buttons?.find(button => button.tooltip === '复制资源 URI');
+        const button = item.buttons?.find(button => button.tooltip === '复制资源链接');
         if (!button) throw new Error('正式配置 URI 没有复制按钮');
         buttons.fire({ item, button });
         await until(() => clipboard.length || errors.length);

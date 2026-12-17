@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -21,6 +20,7 @@ import httpx
 import psutil
 import pytest
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from boxteam_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
@@ -80,8 +80,7 @@ def test_workbench_settings_selects_remote_gateway_and_returns_to_local(
     settings_build = Path(os.environ["BOXTEAM_WEB_ASSETS"])
     assert settings_build.is_dir(), "必须显式复用已验收的完整 Workbench 构建"
     result_path = context.artifacts_dir / "settings-target-gateway-result.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
         "--", "bun", str(Path(__file__).with_name("settings_target_gateway_ui.mjs"))]
     environment = os.environ | {
         "BOXTEAM_SETTINGS_TARGET_UI_FIXTURE": json.dumps({"baseUrl": str(client_a.base_url), "gatewayA": gateway_a,
@@ -258,10 +257,9 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     slots = [_wait_ready(client, gateway_id, "1.0.0")
              for client, gateway_id in zip(network.clients, network.gateway_ids, strict=True)]
     result_path = context.artifacts_dir / "log-navigation-ui.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
     node = shutil.which("node")
     assert node, "Playwright 日志驱动需要 Node"
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
         "--", node, str(Path(__file__).with_name("service_plugin_log_navigation.mjs"))]
     log_contract = load_runtime_log_contract()
     remote_log_path = log_contract.path_for(
@@ -325,7 +323,7 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     assert result["activeWorkspaceUnchanged"] is True
     if not result["navigationOnly"]:
         assert result["detailLog"]["gateway_id"] == result["managementLog"]["gateway_id"] == gateway_b
-        assert result["settingsLog"]["gateway_id"] == gateway_b
+        assert result["diagnosticsLog"]["gateway_id"] == gateway_b
     assert result["location"]["copied_selection"] == result["location"]["query"]
     assert result["lateLocation"]["old_operation"]["ok"] is False
     assert result["lateLocation"]["visible_gateway_id"] == gateway_a
@@ -476,8 +474,7 @@ def test_workbench_extension_title_target_keeps_remote_plugin_state_on_original_
     initial_a_instance = initial_a["instance"]
     initial_b_instance = initial_b["instance"]
     result_path = context.artifacts_dir / "target-gateway-plugin-ui.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
         "--timeout-seconds", "240", "--", "bun", str(Path(__file__).with_name("service_plugin_target_gateway_ui.mjs"))]
     environment = os.environ | {
         "BOXTEAM_TARGET_PLUGIN_UI_FIXTURE": json.dumps({

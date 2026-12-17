@@ -148,7 +148,7 @@ MCP 提交 SHALL 复用现有配置 applying journal、claim 与 promotion owner
 
 每个配置域 SHALL（必须）为配置提交维护以下状态：`none`、`candidate_validated`、`pending_restart`、`applying`、`active`、`rejected`、`discarded`、`conflict` 和 `recovery_required`。持久化候选 MUST（必须）包含完整规范化候选配置、来源层标识、各来源基线 revision/digest、候选 digest、基于的 active revision 以及配置域的持久化位置；Workspace 候选存放在当前工作区状态 SQLite，Gateway 候选存放在 Gateway 控制面 SQLite。Workspace 的 source layer/desired state、active snapshot 和 pending candidate 必须是可分别读取的记录：导入可先更新 source layer，但 active snapshot 在 promotion 前保持旧值；旧 runtime 只绑定 active snapshot，新 generation 只通过 candidate ref 绑定 pending candidate。
 
-状态只能按以下语义迁移：初始候选经过校验后进入 `candidate_validated`；校验失败进入 `rejected`；CAS/TOCTOU 失败进入 `conflict`；可在当前 runtime 应用的候选从 `candidate_validated` 进入 `applying`，副作用全部成功后进入 `active`；需要重启的候选从 `candidate_validated` 进入 `pending_restart`，用户接受应用后进入 `applying`。`pending_restart` 可在来源基线未变时激活，或在不重叠变化时基于最新 active 重建后替换；用户显式丢弃进入 `discarded`；副作用失败但旧 runtime 恢复成功时回到 `pending_restart`，旧 runtime 无法恢复时进入 `recovery_required`。不得通过重启隐式丢弃 pending。
+状态只能按以下语义迁移：初始候选经过校验后进入 `candidate_validated`；校验失败进入 `rejected`；CAS/TOCTOU 失败进入 `conflict`；可在当前 runtime 应用的候选从 `candidate_validated` 进入 `applying`，副作用全部成功后进入 `active`；需要重启的候选从 `candidate_validated` 进入 `pending_restart`，用户接受应用或满足下述发行版内置配置升级条件后进入 `applying`。`pending_restart` 可在来源基线未变时激活，或在不重叠变化时基于最新 active 重建后替换；用户显式丢弃进入 `discarded`；副作用失败但旧 runtime 恢复成功时回到 `pending_restart`，旧 runtime 无法恢复时进入 `recovery_required`。不得通过重启隐式丢弃 pending。
 
 #### Scenario: 有效候选进入待重启
 - **WHEN** 候选通过完整校验但至少一个路径的策略为 `restart_workspace` 或 `restart_gateway`
@@ -224,13 +224,19 @@ MCP 提交 SHALL 复用现有配置 applying journal、claim 与 promotion owner
 
 ### Requirement: Gateway 自身 pending 重启必须由持久启动意图驱动
 
-Gateway SHALL（必须）为自身的 `restart_gateway` 维护独立于 Workspace backend 的 pending candidate、active snapshot、runtime generation、restart intent 和 apply claim。普通崩溃恢复与用户确认的 pending 应用 MUST（必须）使用不同的判定路径：没有未过期且完全匹配的 restart intent 时，只能从 active snapshot 启动并保留 pending；用户确认时，intent 与 apply claim 必须绑定 candidate、source baseline、target generation 和 fencing token。
+Gateway SHALL（必须）为自身的 `restart_gateway` 维护独立于 Workspace backend 的 pending candidate、active snapshot、runtime generation、restart intent 和 apply claim。普通恢复、发行版升级与用户确认的 pending 应用 MUST（必须）使用各自的准入条件。加载 pending 必须持有未过期且完全匹配的 restart intent；intent 与 apply claim 必须绑定 candidate、source baseline、target generation 和 fencing token。
 
 Gateway 新 generation 的启动契约 MUST（必须）只携带不透明 `gateway_candidate_ref`，由 Gateway-owned loader 读取本 Gateway SQLite 中与 ref 完全匹配的 pending。健康 proof MUST（必须）包含 gateway identity、generation、loaded source、candidate/pending revision、effective/candidate digest、secret binding digest、fencing token 摘要，以及目录/Generator scheduler、health controller、registry batch、SSH tunnel/proxy、Workspace process、remote projection 六类 consumer 的脱敏 proof digest；普通 HTTP healthy 不能代替该 proof。
 
 #### Scenario: 普通 Gateway 崩溃恢复
-- **WHEN** Gateway 进程崩溃后重启，SQLite 中存在 pending 但没有未过期的用户确认 intent
-- **THEN** 新 Gateway 只加载 active snapshot，保留 pending_restart，并报告这是普通恢复而不是 pending 应用
+- **WHEN** Gateway 普通重启，SQLite 中存在 pending，但本次启动未获得匹配的 restart intent
+- **THEN** 新 Gateway 加载 active snapshot，并保留原 pending
+
+#### Scenario: 冷启动应用发行版内置配置变更
+- **WHEN** Gateway 在同一发行类型的版本升级后冷启动，当前来源组成有效候选，且候选中所有需重启的变更均由内置配置提供
+- **THEN** Gateway 使用原 restart intent、apply claim 和健康 proof 发布整个候选，已保存的热更新项一同生效
+- **AND** 用户来源包含需重启的变更时，整个候选仍等待用户确认。已丢弃的来源变更保持未应用
+- **AND** 发行版升级意图若在开始应用前过期，且仍满足相同升级条件，可沿原重试入口更新 generation 和 fencing token。进入 `recovery_required` 的候选保留原失败，等待显式处理
 
 #### Scenario: 用户确认 Gateway pending
 - **WHEN** 用户确认应用一个 `restart_gateway` 候选

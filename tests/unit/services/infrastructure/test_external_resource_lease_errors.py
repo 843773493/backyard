@@ -1,4 +1,4 @@
-"""原资源账本的文件错误不泄露位置，失败不改变真实占用事实。"""
+"""资源账本保留已知文件操作的诊断，失败不改变实际占用。"""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def ledger(tmp_path: Path) -> tuple[ExternalResourceLeaseLedger, Path]:
     path = tmp_path / "private" / "resources.sqlite"
     owner = ExternalResourceLeaseLedger(state_path=path)
     owner.register_external(resource_id="terminal_original", kind="terminal", lifetime_scope="workspace")
-    owner.acquire_operation(resource_id="terminal_original", turn_stream_id="holder", operation_id="original")
+    owner.acquire_operation(resource_id="terminal_original", holder_id="holder", operation_id="original")
     return owner, path
 
 
@@ -97,11 +97,12 @@ def test_native_failure_preserves_original_lease_and_explicit_retry(
             if stage == "read":
                 ExternalResourceLeaseLedger(state_path=path)
             else:
-                owner.acquire_operation(resource_id="terminal_original", turn_stream_id="holder", operation_id="new")
+                owner.acquire_operation(resource_id="terminal_original", holder_id="holder", operation_id="new")
     error = raised.value
-    assert str(path) not in str(error) and error.filename is None
+    assert str(path) in str(error) and "原生拒绝" in str(error)
+    assert error.filename is None
     assert error.errno == errno.EACCES and error.__cause__ is native
-    assert f"stage={'read' if stage == 'read' else 'write'}" in str(error)
+    assert f"stage={stage}" in str(error)
     assert str(path) in caplog.text and "原生拒绝" in caplog.text
     if ledger_log_failure is not None:
         assert "diagnostic_sink_error=OSError" in str(error)
@@ -113,8 +114,8 @@ def test_native_failure_preserves_original_lease_and_explicit_retry(
     assert owner.leases_for_resource("terminal_original") == original_leases
     cold = ExternalResourceLeaseLedger(state_path=path)
     assert cold.leases_for_resource("terminal_original") == original_leases
-    retried = owner.acquire_operation(resource_id="terminal_original", turn_stream_id="holder", operation_id="new")
-    assert owner.acquire_operation(resource_id="terminal_original", turn_stream_id="holder", operation_id="new") == retried
+    retried = owner.acquire_operation(resource_id="terminal_original", holder_id="holder", operation_id="new")
+    assert owner.acquire_operation(resource_id="terminal_original", holder_id="holder", operation_id="new") == retried
     assert ExternalResourceLeaseLedger(state_path=path).get_lease(retried.lease_id) == retried
 
 
@@ -228,7 +229,7 @@ def test_competing_writers_preserve_both_mutations_and_published_reads(
     original_lease, = owner.leases_for_resource("terminal_original")
     mutations: dict[str, Callable[[], object]] = {
         "register": lambda: owner.register_external(resource_id="terminal_peer", kind="terminal", lifetime_scope="workspace"),
-        "acquire": lambda: owner.acquire_operation(resource_id="terminal_original", turn_stream_id="parallel", operation_id="new"),
+        "acquire": lambda: owner.acquire_operation(resource_id="terminal_original", holder_id="parallel", operation_id="new"),
         "release": lambda: owner.release(original_lease.lease_id),
         "settle": lambda: asyncio.run(owner.settle(original_lease.lease_id)),
         "release_turn": lambda: owner.release_turn_leases("holder"),
@@ -279,7 +280,7 @@ def test_competing_mutations_recheck_state_after_previous_commit(
         first = lambda: asyncio.run(owner.settle(original_lease.lease_id))
     mutations: dict[str, Callable[[], object]] = {
         "register": lambda: owner.register_external(resource_id="terminal_original", kind="terminal", lifetime_scope="workspace"),
-        "acquire": lambda: owner.acquire_operation(resource_id="terminal_original", turn_stream_id="parallel", operation_id="new"),
+        "acquire": lambda: owner.acquire_operation(resource_id="terminal_original", holder_id="parallel", operation_id="new"),
         "release_turn": lambda: owner.release_turn_leases("holder"),
         "reconcile": lambda: asyncio.run(owner.reconcile({"terminal_original": "running"})),
         "update": lambda: owner.update_external_state(

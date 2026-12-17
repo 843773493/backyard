@@ -1,3 +1,4 @@
+import type { WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { useEffect, useState } from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { getWorkspaceResource, observeWorkspaceResources, type WorkspaceResourceDTO } from "../../api/workspaceResources";
@@ -21,7 +22,7 @@ export function BrowserActivityList({ resource }: { resource: WorkspaceResourceD
 }
 
 /** 展开才读取目标 Browser，关闭只撤销本视图；失效观察走原共享入口。 */
-export function BrowserActivityDialog({ workspaceId, browserId, onClose }: { workspaceId: string; browserId: string; onClose: () => void }) {
+export function BrowserActivityDialog({ workspaceId, browserId, onClose }: { workspaceId: WorkspaceRequestSelection; browserId: string; onClose: () => void }) {
   const [resource, setResource] = useState<WorkspaceResourceDTO>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -54,7 +55,7 @@ export function BrowserActivityDialog({ workspaceId, browserId, onClose }: { wor
   const count = resource?.metadata?.recent_activity;
   const title = Array.isArray(count) ? t("bottom.browser.recentActivity", formatNumber(count.length))
     : t("bottom.browser.activityTitle");
-  return <ModalDialog className="session-name-dialog" aria-label={title} initialFocus="button" onClose={onClose}>
+  return <ModalDialog className="compact-dialog" aria-label={title} initialFocus="button" onClose={onClose}>
     <header className="workspace-dialog-header">
       <strong>{title}</strong>
       <button type="button" className="workspace-dialog-icon-button" aria-label={t("workspace.runtime.closePreview")} onClick={onClose}>

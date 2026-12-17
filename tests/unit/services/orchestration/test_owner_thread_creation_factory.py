@@ -15,6 +15,7 @@ from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_creation import SessionCreationService
 from app.core.session_lifecycle_gate import NavigationTopologyGate
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.orchestration import owner_thread_creation_factory as factory_module
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
@@ -22,8 +23,6 @@ from app.services.orchestration.owner_thread_creation_factory import (
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 
 SESSION_ID = "ses_019bfb6b5f3c72178c7e8393ce89e7a6"
-
-WORKSPACE_ID = "0197d9a3-7d2a-7c29-8d76-58b3cf3f8a21"
 
 def _sessions_root(tmp_path: Path, label: str) -> Path:
     root = tmp_path / label / ".boxteam" / "sessions"
@@ -45,6 +44,7 @@ def test_factory_uses_catalog_resolver(tmp_path: Path) -> None:
 
 
 async def _create_sessions(sessions_root: Path, count: int) -> list[str]:
+    workspace_id = load_or_create_workspace_id(sessions_root.parent.parent)
     catalog = SessionCatalogStore(
         sessions_root.parent / "navigation" / "session-catalog.sqlite",
         sessions_root,
@@ -52,7 +52,7 @@ async def _create_sessions(sessions_root: Path, count: int) -> list[str]:
     creation = SessionCreationService(
         store=catalog,
         sessions_root=sessions_root,
-        workspace_id=WORKSPACE_ID,
+        workspace_id=workspace_id,
         gate=NavigationTopologyGate(sessions_root),
     )
     session_ids: list[str] = []
@@ -66,7 +66,6 @@ async def _create_sessions(sessions_root: Path, count: int) -> list[str]:
             session_metadata={
                 "kind": "normal",
                 "delegation": None,
-                "generation_origin": None,
                 "current_agent_id": "default",
                 "current_model_plan_id": "default",
                 "context_source_session_id": None,
@@ -82,9 +81,10 @@ async def _create_sessions(sessions_root: Path, count: int) -> list[str]:
 async def owner_factory(tmp_path: Path) -> tuple[OwnerThreadCreationFactory, list[str]]:
     sessions_root = _sessions_root(tmp_path, "scoped")
     session_ids = await _create_sessions(sessions_root, 2)
+    resolver = get_session_path_resolver(sessions_root)
     return OwnerThreadCreationFactory(
-        sessions_root=sessions_root, workspace_id=WORKSPACE_ID,
-        path_resolver=get_session_path_resolver(sessions_root),
+        sessions_root=sessions_root, workspace_id=resolver.workspace_id,
+        path_resolver=resolver,
     ), session_ids
 
 
@@ -97,9 +97,10 @@ def _assert_physically_closed(control) -> None:
 async def test_sequential_owners_close_connections_without_gc(tmp_path: Path) -> None:
     sessions_root = _sessions_root(tmp_path, "bounded")
     session_ids = await _create_sessions(sessions_root, 104)
+    resolver = get_session_path_resolver(sessions_root)
     factory = OwnerThreadCreationFactory(
-        sessions_root=sessions_root, workspace_id=WORKSPACE_ID,
-        path_resolver=get_session_path_resolver(sessions_root),
+        sessions_root=sessions_root, workspace_id=resolver.workspace_id,
+        path_resolver=resolver,
     )
     retained = []
     was_enabled = gc.isenabled()

@@ -6,6 +6,7 @@ import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
 import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
 
 import { ChannelProviderOwner } from "./accounts.mjs";
+import { credentials } from "./shared.mjs";
 import { FeishuAccountConnection, createFeishuQr, feishuTextLimits,
   verifyFeishuCredentials } from "./platforms/feishu.mjs";
 import { QqAccountConnection, createQqQr, qqTextLimits, verifyQqCredentials } from "./platforms/qq.mjs";
@@ -16,7 +17,7 @@ const qq = new ChannelProviderOwner({
   providerId: "channels.qq",
   textLimits: qqTextLimits,
   runtimeLogger: logger,
-  verifyCredentials: verifyQqCredentials,
+  verifyCredentials: value => verifyQqCredentials({ ...value, credentials: credentials(value.credentials) }),
   createQr: createQqQr,
   Connection: QqAccountConnection,
 });
@@ -24,7 +25,7 @@ const feishu = new ChannelProviderOwner({
   providerId: "channels.feishu",
   textLimits: feishuTextLimits,
   runtimeLogger: logger,
-  verifyCredentials: verifyFeishuCredentials,
+  verifyCredentials: value => verifyFeishuCredentials({ ...value, credentials: credentials(value.credentials) }),
   createQr: createFeishuQr,
   Connection: FeishuAccountConnection,
 });

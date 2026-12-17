@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Literal
 
 from boxteam_plugin_sdk.failures import bounded_failure_text
+from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
 
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 
@@ -30,6 +31,7 @@ class RipgrepError(ValueError):
 
 class Ripgrep:
     def __init__(self, project_root: Path, deadline: float, check: Callable[[], None]) -> None:
+        self.supervisor = process_supervisor_path(project_root)
         self.executable = project_root / "out/native/ripgrep" / ("rg.exe" if os.name == "nt" else "rg")
         self.deadline, self.check = deadline, check
         self.output_bytes = 0
@@ -43,9 +45,17 @@ class Ripgrep:
                data: bytes | None = None) -> Iterator[bytes]:
         """两个有界管道读者避免 Windows 匿名管道 select 差异，关闭迭代即回收。"""
         self.checkpoint()
-        process = subprocess.Popen([str(self.executable), "--no-config", *arguments], cwd=cwd,
-            stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            process = spawn_owned_process(
+                self.supervisor, [str(self.executable), "--no-config", *arguments], cwd=cwd,
+                stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                startup_timeout=max(0, self.deadline - time.monotonic()),
+            )
+        except TimeoutError as error:
+            raise SearchStopped("work_budget") from error
+        stdout, stderr, stdin = process.stdout, process.stderr, process.stdin
+        assert stdout is not None and stderr is not None
         stopped = threading.Event()
         chunks: queue.Queue[bytes | BaseException | None] = queue.Queue(maxsize=8)
         errors = bytearray()
@@ -63,7 +73,7 @@ class Ripgrep:
         def read_stdout() -> None:
             try:
                 while not stopped.is_set():
-                    chunk = process.stdout.read1(65536)
+                    chunk = stdout.read1(65536)
                     if not chunk:
                         break
                     enqueue(chunk)
@@ -74,7 +84,7 @@ class Ripgrep:
 
         def read_stderr() -> None:
             try:
-                while chunk := process.stderr.read(4096):
+                while chunk := stderr.read(4096):
                     if len(errors) + len(chunk) > 65536:
                         stderr_overflow.set()
                     errors.extend(chunk[:max(0, 65536 - len(errors))])
@@ -83,9 +93,10 @@ class Ripgrep:
                 enqueue(error)
 
         def write_stdin() -> None:
+            assert stdin is not None and data is not None
             try:
-                with process.stdin:
-                    process.stdin.write(data)
+                with stdin:
+                    stdin.write(data)
             except BrokenPipeError:
                 # 例如 --max-count 首次命中后正常退出；最终仍以进程退出及 stderr 为准。
                 pass
@@ -98,7 +109,7 @@ class Ripgrep:
             readers.append(threading.Thread(target=write_stdin, daemon=True))
         for reader in readers:
             reader.start()
-        finished = False
+        confirmed = False
         try:
             buffer = bytearray()
             while True:
@@ -131,35 +142,35 @@ class Ripgrep:
             if buffer:
                 raise RipgrepError("ripgrep 返回不完整协议帧")
             # stdout EOF 不等于进程已退出，等待仍消费同一预算。
-            while process.poll() is None:
+            while (returncode := process.poll()) is None:
                 self.checkpoint()
                 stopped.wait(0.01)
+            confirmed = True
             for reader in readers:
                 reader.join(timeout=max(0, min(1, self.deadline - time.monotonic())))
             if pipe_errors:
                 raise pipe_errors[0]
             if stderr_overflow.is_set():
                 raise RipgrepError("ripgrep 错误输出超过 64KiB: " + bounded_failure_text(errors.decode("utf-8", errors="replace"), max_bytes=1024))
-            if process.returncode not in (0, 1) or errors:
-                raise RipgrepError(f"ripgrep 执行失败: exit={process.returncode}, stderr={bounded_failure_text(errors.decode('utf-8', errors='replace'), max_bytes=1024)}")
-            finished = True
+            if returncode not in (0, 1) or errors:
+                raise RipgrepError(f"ripgrep 执行失败: exit={returncode}, stderr={bounded_failure_text(errors.decode('utf-8', errors='replace'), max_bytes=1024)}")
         finally:
             stopped.set()
             end = time.monotonic() + 1
-            if not finished and process.poll() is None:
-                process.kill()
-            try:
-                process.wait(timeout=max(0.001, end - time.monotonic()))
-            except subprocess.TimeoutExpired as error:
-                raise RipgrepError("ripgrep 停止未确认") from error
+            if not confirmed:
+                process.close_owner()
+                try:
+                    process.wait(timeout=max(0, end - time.monotonic()))
+                except subprocess.TimeoutExpired as error:
+                    raise RipgrepError("ripgrep 停止未确认") from error
             for reader in readers:
                 reader.join(timeout=max(0, end - time.monotonic()))
             if any(reader.is_alive() for reader in readers):
                 raise RipgrepError("ripgrep 管道释放未确认")
-            process.stdout.close()
-            process.stderr.close()
-            if process.stdin is not None:
-                process.stdin.close()
+            stdout.close()
+            stderr.close()
+            if stdin is not None:
+                stdin.close()
 
     def discover(self, root: Path, patterns: tuple[str, ...], excludes: tuple[str, ...],
                  ignore_mode: str) -> Iterator[Path]:
@@ -167,7 +178,7 @@ class Ripgrep:
                      "--no-ignore-global", "--no-ignore-exclude", "--no-require-git"]
         if ignore_mode != "respect":
             arguments.append("--no-ignore")
-        # 与原 **/pattern 一致；关闭 ignore 也不能恢复硬性私有／分区排除。
+        # 与原 **/pattern 一致；关闭 ignore 也不能恢复显式分区排除。
         # rg 的正向 -g 会覆盖 ignore 否定；respect 模式只原生剪枝排除项，
         # 正向模式交同一 owner 准入，避免恢复用户明确忽略的文件。
         # 正向规则是 OR；任一分支不能等价下推时，整组交给原 owner，不能丢掉该分支。

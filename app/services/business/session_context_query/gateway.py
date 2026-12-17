@@ -9,8 +9,12 @@ from app.abstractions.session_context import (
     WorkspaceSessionContextAccessError,
     WorkspaceSessionContextTransportProtocol,
 )
-from app.core.trace_middleware import require_current_gateway_id
+from app.core.execution_identity import require_current_gateway_id
 from app.schemas.gateway.workspaces import GatewayWorkspaceDTO, GatewayWorkspaceListDTO
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+)
 from app.schemas.internal_v2.session_context import (
     SessionContextItemDTO,
     SessionContextReadRequest,
@@ -31,9 +35,8 @@ from app.services.business.session_context_query.pagination import (
     session_context_read_operation,
     set_exact_returned_chars,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     ParsedSessionContextResource,
-    gateway_session_inventory_identity,
     parse_session_context_ref,
     validate_session_context_read_view,
     workspace_session_inventory_identity,
@@ -61,6 +64,11 @@ class GatewayContextQueryService:
 
     async def list_gateway_workspaces(self) -> GatewayWorkspaceListDTO:
         return await self._transport.list_gateway_workspaces()
+
+    async def read_history_evidence(
+        self, thread_uri: str, request: HistoryEvidenceRequest, connection_id: str | None,
+    ) -> HistoryEvidencePage:
+        return await self._transport.read_history_evidence(thread_uri, request, connection_id)
 
     async def read_resource_context(
         self, request: SessionContextReadRequest,
@@ -266,7 +274,7 @@ def require_gateway_inventory(
         resource.scope != "gateway"
         or resource.scope_id != gateway_id
         or resource.kind != "workspace_sessions"
-        or resource.resource_identity != gateway_session_inventory_identity(gateway_id)
+        or not resource.identity_matches_uri()
         or resource.gateway_authority not in {None, gateway_id}
     ):
         raise WorkspaceSessionContextAccessError(

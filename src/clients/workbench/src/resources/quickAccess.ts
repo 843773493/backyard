@@ -23,7 +23,7 @@ import { errorDiagnostic, errorMessage } from '../../../web/src/utils/errorMessa
 import { failureSummary } from '../../../shared/core/failurePresentation.js';
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, type WorkspaceOwner, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import type { ResourceNavigationResultDTO, SessionChangesetListDTO, ThreadAttachmentListDTO, ThreadToolResultListDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ResourceNavigationResultDTO, ThreadAttachmentListDTO, ThreadToolResultListDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { LocalSkillsMetadataDTO, SkillSourcesMetadataDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/skill_sources.js';
 import type { GatewaySkillSourcesMetadataDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/skill_sources.js';
 import { listWorkspaceResources, type ResourceAction, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
@@ -189,7 +189,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
       '': '', 'AGENTS ': 'AGENTS ', 'Skill ': 'Skill ', 'Gateway Skill ': 'Gateway Skill ', 'MCP ': 'MCP ',
       'Gateway 配置 ': t('quickAccess.sources.gatewayConfigurationKind'), '配置 ': t('quickAccess.sources.configurationKind'),
       '附件 ': t('quickAccess.sources.attachmentKind'), '工具结果 ': t('quickAccess.sources.toolKind'),
-      '变更 ': t('quickAccess.sources.changesKind'), '本地 Skill ': t('quickAccess.sources.localSkillKind'),
+      '本地 Skill ': t('quickAccess.sources.localSkillKind'),
       '终端': t('quickAccess.sources.terminalKind'), '浏览器': t('quickAccess.sources.browserKind'),
     };
     const failed = (owner: WorkspaceOwner, kind: keyof typeof sourceKindLabels, cause: unknown): SourcePick[] => [{
@@ -400,21 +400,6 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
           };
           const tools = !run.referencesOnly && run.thread?.owner.gatewayId === owner.gatewayId && run.thread.owner.workspaceId === owner.workspaceId
             ? limiter.queue(() => toolPicks()).catch(cause => failed(owner, '工具结果 ', cause)) : Promise.resolve([]);
-          const changes = !run.referencesOnly && run.thread?.owner.gatewayId === owner.gatewayId && run.thread.owner.workspaceId === owner.workspaceId
-            ? limiter.queue(async () => {
-              const thread = run.thread!;
-              run.signal.throwIfAborted();
-              const result = await gateway.request<SessionChangesetListDTO>(`/api/v1/sessions/${encodeURIComponent(thread.session_id)}/changesets`,
-                { signal: run.signal }, key);
-              if (result.session_id !== thread.session_id) throw new Error(t('quickAccess.sources.changesOwnerMismatch'));
-              return result.items.map(changeset => ({
-                id: JSON.stringify([owner.gatewayId, owner.workspaceId, thread.session_id, 'changeset', changeset.changeset_id]),
-                label: changeset.label, filterLabel: changeset.label, resourceId: changeset.changeset_id,
-                description: t('quickAccess.sources.changes', target.name, formatNumber(changeset.summary?.files ?? 0)),
-                detail: `${owner.gatewayId} · ${owner.workspaceId} · ${thread.session_id} · ${changeset.changeset_id}`,
-                accept: threadResourceAccept(owner, { resourceTab: 'changes', selectedChangesetId: changeset.changeset_id }),
-              } satisfies SourcePick));
-            }).catch(cause => failed(owner, '变更 ', cause)) : Promise.resolve([]);
           const agents = limiter.queue(async () => {
             run.signal.throwIfAborted();
             const result = await gateway.request<ResourceNavigationResultDTO>('/api/v1/resources/agent-spec', { signal: run.signal }, key);
@@ -471,7 +456,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
               };
             });
           }).catch(cause => failed(owner, kind === 'terminal' ? '终端' : '浏览器', cause)));
-          await Promise.all([agents, skills, gatewaySkills, localSkills, configuration, attachments, tools, changes, ...runtime, mcp].map(collect));
+          await Promise.all([agents, skills, gatewaySkills, localSkills, configuration, attachments, tools, ...runtime, mcp].map(collect));
         } catch (cause) { await collect(Promise.resolve(failed(owner, '', cause))); }
       });
       await Promise.all([...results, ...gatewayConfigurations.map(collect)]);

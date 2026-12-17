@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from uuid import uuid4
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from app.abstractions.job_service import ThreadNotIdleError
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_control_store.contracts import (
@@ -17,12 +19,14 @@ from app.core.session_control_store.contracts import (
 )
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_thread_context import session_thread_owner_scope
+from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.common import JobStatus, RunMode
-from app.schemas.internal_v2.job import JobDispatchSnapshotDTO, JobDTO
-from app.schemas.internal_v2.message import MessageReplayRequest, MessageRunAccepted
+from app.schemas.internal_v2.job import JobDTO
+from app.schemas.internal_v2.message import MessageReplayRequest
 from app.services.business.job.input_admission import ThreadInputAdmission
+from app.services.business.job.lifecycle import TERMINAL_JOB_STATUSES
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     checkpoint_messages,
 )
@@ -68,22 +72,16 @@ def _job(message_id: str, status: JobStatus, *, job_id: str = "job_target") -> d
 class FakeJobService:
     def __init__(self, jobs: list[JobDTO]) -> None:
         self.jobs = jobs
-        self.thread_input_admission = ThreadInputAdmission().hold
+        self.admission = ThreadInputAdmission()
 
-    async def list(self, session_id: str | None = None) -> list[JobDTO]:
-        return [
-            job
-            for job in self.jobs
-            if session_id is None or job.session_id == session_id
-        ]
-
-
-class FakeTraceEventStore:
-    def __init__(self, events: list[object] | None = None) -> None:
-        self.events = events or []
-
-    def iter_message_job_events(self, session_id: str, message_id: str) -> list[object]:
-        return self.events
+    async def run_thread_idle_operation(self, session_id, thread_id, operation):
+        async with self.admission.hold(session_id, thread_id):
+            if any(
+                (job.session_id, job.thread_id) == (session_id, thread_id)
+                and job.status not in TERMINAL_JOB_STATUSES for job in self.jobs
+            ):
+                raise ThreadNotIdleError("线程仍有执行")
+            return await operation()
 
 
 class RecordingDispatcher:
@@ -92,18 +90,12 @@ class RecordingDispatcher:
         self.pre_dispatch_message_ids: list[str] = []
         self.dispatched_message_id = ""
 
-    async def dispatch_prepared_message(
-        self,
-        session_id: str,
-        message,
-        *,
-        selection: ThreadSelection,
-        prepare_context,
-    ) -> MessageRunAccepted:
-        assert selection == ThreadSelection("reviewer", "review", 4)
-        await prepare_context()
-        owner = self.saver.forks.source.resolve_main_thread_owner(session_id)
-        with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
+    async def dispatch_composer_input(self, session_id: str, thread_id: str) -> None:
+        head = self.saver.composer_queue_head(session_id, thread_id)
+        if head is None:
+            return
+        owner = MutationIntentOwner(session_id=session_id, thread_id=thread_id)
+        with session_thread_owner_scope(owner, langgraph_thread_id=thread_id):
             checkpoint_tuple = await self.saver.aget_tuple(
                 build_checkpoint_config(owner.thread_id)
             )
@@ -112,29 +104,22 @@ class RecordingDispatcher:
             self.pre_dispatch_message_ids = [
                 item.response_metadata.get("message_id", "") for item in messages
             ]
-            self.dispatched_message_id = message.message_id
-
-            assert message.thread_id == owner.thread_id
-            accepted = self.saver.accept_turn(
-                session_id, thread_id=owner.thread_id,
-                accepted_ingress_id=message.message_id,
-                acceptance_idempotency_key=f"acceptance:{message.message_id}",
-                job_id="job_replayed", admission_idempotency_key=f"admission:{message.message_id}",
-                payload=message.content, root_item_id=f"item-{message.message_id}",
+            self.dispatched_message_id = head.message_id
+            record = self.saver.claim_composer_root(
+                session_id, thread_id, operation_id=head.operation_id, claim_owner="replay-test",
+                completed_execution_id=None,
             )
-            admission = self.saver.execution_admission(
-                session_id, thread_id=owner.thread_id, execution_id=accepted["initial_execution_id"],
+            assert (record.input.agent_id, record.input.model_plan_id, record.input.reasoning_effort) == (
+                "reviewer", "review", "high",
             )
-            # 模拟真实 dispatcher 的 acceptance/admission，再提交同一用户根输入。
+            admission, message = self.saver.accepted_user_message(
+                session_id, thread_id=thread_id, job_id=record.input.execution_binding.job_id, message_id=head.message_id,
+            )
             checkpoint = deepcopy(checkpoint_tuple.checkpoint)
             values = dict(checkpoint["channel_values"])
             values["messages"] = [
                 *messages,
-                HumanMessage(
-                    id=message.message_id,
-                    content=message.content,
-                    response_metadata=_metadata(message.message_id),
-                ),
+                message,
             ]
             versions = dict(checkpoint["channel_versions"])
             next_version = self.saver.get_next_version(versions.get("messages"), None)
@@ -152,23 +137,6 @@ class RecordingDispatcher:
                     {"source": "test_dispatch", "step": -1, "writes": {}},
                     {"messages": next_version},
                 )
-            return MessageRunAccepted(
-                message_id=message.message_id,
-                job_id="job_replayed",
-                turn_id=accepted["turn_id"],
-                status="running",
-                thread_id=owner.thread_id,
-                dispatch=JobDispatchSnapshotDTO(
-                    session_id=session_id,
-                    thread_id=owner.thread_id,
-                    job_id="job_replayed",
-                    job_status="running",
-                    active_job_id="job_replayed",
-                    queued_jobs_ahead=0,
-                    queued_job_count=0,
-                    pending_job_count=1,
-                ),
-            )
 
 
 async def _put_checkpoint(
@@ -218,9 +186,9 @@ async def _build_service(
     tmp_path,
     session_bundle_factory,
     jobs: list[dict[str, object]],
-    trace_events: list[object] | None = None,
     *,
     second_reply_content: str | list[str | dict[str, object]] = "第二答",
+    include_tool_history: bool = True,
 ):
     session_bundle_factory(tmp_path, "ses_019c205391bb7a4b81b6728df70f63e6")
     saver = RolloutCheckpointSaver(sessions_dir=tmp_path)
@@ -263,15 +231,18 @@ async def _build_service(
     second_admission = saver.execution_admission(
         owner.session_id, thread_id=owner.thread_id, execution_id="execution-turn-2",
     )
-    second_messages = [
-        *first_messages,
-        HumanMessage(id="msg_2", content="第二问", response_metadata=_metadata("msg_2")),
+    tool_history = [
         AIMessage(
             id="assistant-call-1",
             content="",
             tool_calls=[{"id": "call_1", "name": "read_file", "args": {}}],
         ),
         ToolMessage(id="tool-result-1", content="partial", tool_call_id="call_1"),
+    ] if include_tool_history else []
+    second_messages = [
+        *first_messages,
+        HumanMessage(id="msg_2", content="第二问", response_metadata=_metadata("msg_2")),
+        *tool_history,
         AIMessage(id="assistant_2", content=second_reply_content, response_metadata=_metadata("assistant_2")),
     ]
     await _put_checkpoint(
@@ -281,6 +252,7 @@ async def _build_service(
         messages=second_messages,
         todos=["after_second"],
     )
+    load_or_create_workspace_id(tmp_path)
     dispatcher = RecordingDispatcher(saver)
     async def resolve_main_thread(session_id: str) -> str:
         return saver.forks.source.resolve_main_thread_owner(session_id).thread_id
@@ -289,17 +261,30 @@ async def _build_service(
         assert (session_id, thread_id) == (owner.session_id, owner.thread_id)
         if expected_revision not in (None, 4):
             raise ThreadSelectionChangedError("Thread 选择已变更")
-        return ThreadSelection("reviewer", "review", 4)
+        return ThreadSelection("reviewer", "review", 4, "high")
 
+    @asynccontextmanager
+    async def history_rewrite(session_id: str, thread_id: str):
+        assert (session_id, thread_id) == (owner.session_id, owner.thread_id)
+        yield
+
+    async def resolve_thread_input_selection_for_read(session_id: str, thread_id: str):
+        return await resolve_thread_input_selection(session_id, thread_id, expected_revision=None)
+
+    jobs = FakeJobService([JobDTO(thread_id=owner.thread_id, **job) for job in jobs])
+    jobs.dispatch_composer_input = dispatcher.dispatch_composer_input
     service = SessionTurnReplayService(
         attachment_holder=OperationHolderGate(tmp_path, namespace="attachment_ingest"),
         checkpointer=saver,
-        message_service=build_message_service(tmp_path, checkpointer=saver),
+        message_service=build_message_service(tmp_path, checkpointer=saver, workspace_root=tmp_path),
         session_service=SimpleNamespace(resolve_main_thread=resolve_main_thread,
-            resolve_thread_input_selection=resolve_thread_input_selection),
-        job_service=FakeJobService([JobDTO(thread_id=owner.thread_id, **job) for job in jobs]),
-        dispatcher=dispatcher,
-        trace_event_store=FakeTraceEventStore(trace_events),
+            resolve_thread_input_selection=resolve_thread_input_selection,
+            session_read_admission=lambda session_id: history_rewrite(session_id, owner.thread_id),
+            session_write_admission=history_rewrite,
+            resolve_thread=resolve_thread_input_selection_for_read),
+        job_service=jobs,
+        publish_history_changed=lambda *_: None,
+        history_rewrite=history_rewrite,
     )
     return service, saver, dispatcher
 
@@ -340,6 +325,39 @@ async def test_regenerate_uses_public_visibility_of_the_frozen_reply(
 
 
 @pytest.mark.asyncio
+async def test_replay_rollback_and_retry_share_one_replacement(
+    tmp_path, session_bundle_factory, frozen_provider_prepare, monkeypatch,
+):
+    service, saver, dispatcher = await _build_service(
+        frozen_provider_prepare, tmp_path, session_bundle_factory, [],
+    )
+    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    request = MessageReplayRequest(
+        action="edit_and_continue", content="替换输入", acknowledge_context_only=True, operation_id="replay-atomic",
+    )
+    original = await _read_latest(saver)
+    write_replacement = saver.write_turn_replacement
+
+    def fail_after_checkpoint(*args):
+        write_replacement(*args)
+        raise RuntimeError("回退写入后队列受理前失败")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(saver, "write_turn_replacement", fail_after_checkpoint)
+        with pytest.raises(RuntimeError, match="回退写入后队列受理前失败"):
+            await service.replay_turn(owner.session_id, "turn-2", request, thread_id=owner.thread_id)
+    assert (await _read_latest(saver)).config == original.config
+    assert saver.composer_queue_receipt(owner.session_id, owner.thread_id, request.operation_id) is None
+    assert not dispatcher.dispatched_message_id
+
+    result = await service.replay_turn(owner.session_id, "turn-2", request, thread_id=owner.thread_id)
+    latest = await _read_latest(saver)
+    assert result.disposition == "opened" and result.replaced_message_id == "msg_2"
+    assert await service.replay_turn(owner.session_id, "turn-2", request, thread_id=owner.thread_id) == result
+    assert (await _read_latest(saver)).config == latest.config
+
+
+@pytest.mark.asyncio
 async def test_replay_rejects_stale_selection_before_mutating_checkpoint(
     tmp_path, session_bundle_factory, frozen_provider_prepare,
 ) -> None:
@@ -372,7 +390,7 @@ async def test_replay_holds_attachments_after_replacement_creation_until_dispatc
     session_id = "ses_019c205391bb7a4b81b6728df70f63e6"
     paused = asyncio.Event()
     release = asyncio.Event()
-    create = service._message_service.create
+    create = service._message_service.prepare_user_input
 
     async def paused_create(*args, **kwargs):
         replacement = await create(*args, **kwargs)
@@ -380,7 +398,7 @@ async def test_replay_holds_attachments_after_replacement_creation_until_dispatc
         await release.wait()
         return replacement
 
-    monkeypatch.setattr(service._message_service, "create", paused_create)
+    monkeypatch.setattr(service._message_service, "prepare_user_input", paused_create)
     replay = asyncio.create_task(service.replay_message(
         session_id, "msg_1",
         MessageReplayRequest(
@@ -486,6 +504,9 @@ async def test_replay_rejects_a_changed_frozen_range_before_branch_or_admission(
         frozen_provider_prepare, tmp_path, session_bundle_factory, [],
     )
     owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    assert saver.mark_turn_terminal_status(
+        session_id=owner.session_id, thread_id=owner.thread_id, turn_id="turn-2", status="failed",
+    )
     storage = saver._storage.storage
 
     def read_boundary_state():
@@ -497,20 +518,21 @@ async def test_replay_rejects_a_changed_frozen_range_before_branch_or_admission(
                 connection.execute("SELECT * FROM executions ORDER BY execution_id").fetchall(),
             )
 
-    original = saver.arewind_to_turn
+    original = service._prepare_replacement
+
+    async def advance_history_before_write(**kwargs):
+        replacement = await original(**kwargs)
+        with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
+            history = saver.history_replay(build_checkpoint_config(owner.thread_id), turn_id="turn-1")
+        assert history["configurable"]["history_view_id"] != replacement.anchor.active_view_id
+        return replacement
+
+    monkeypatch.setattr(service, "_prepare_replacement", advance_history_before_write)
     before = read_boundary_state()
-
-    async def advance_history_before_write(config, **kwargs):
-        # 同一 active head 上增加只读历史 selector，只推进作者已冻结的 view revision。
-        history = saver.history_replay(config, turn_id="turn-1")
-        assert history["configurable"]["history_view_id"] != kwargs["frozen_anchor"].active_view_id
-        return await original(config, **kwargs)
-
-    monkeypatch.setattr(saver, "arewind_to_turn", advance_history_before_write)
     with pytest.raises(ValueError, match="replay-source-conflict"):
         await service.replay_turn(
             owner.session_id, "turn-2",
-            MessageReplayRequest(action="edit_and_continue", content="仍是已冻结的切点", acknowledge_context_only=True),
+            MessageReplayRequest(action="retry_failed", acknowledge_context_only=True),
         )
     assert read_boundary_state() == before
     assert dispatcher.dispatched_message_id == ""
@@ -542,17 +564,21 @@ async def test_regenerate_last_reply_reuses_original_prompt(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_status", [JobStatus.failed, JobStatus.timed_out])
+@pytest.mark.parametrize("failure_status", ["failed", "timed_out", "execution_lost"])
 async def test_retry_failed_clears_partial_tool_messages(
     tmp_path,
     session_bundle_factory,
-    failure_status: JobStatus,
+    failure_status: str,
     frozen_provider_prepare,
 ) -> None:
     service, saver, dispatcher = await _build_service(frozen_provider_prepare,
         tmp_path,
         session_bundle_factory,
-        [_job("msg_2", failure_status)],
+        [], include_tool_history=failure_status != "execution_lost",
+    )
+    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    assert saver.mark_turn_terminal_status(
+        session_id=owner.session_id, thread_id=owner.thread_id, turn_id="turn-2", status=failure_status,
     )
 
     result = await service.replay_message(
@@ -585,83 +611,33 @@ async def test_retry_failed_clears_partial_tool_messages(
 
 
 @pytest.mark.asyncio
-async def test_retry_failed_uses_persisted_trace_after_job_service_restart(
-    tmp_path,
-    session_bundle_factory,
-    frozen_provider_prepare,
+@pytest.mark.parametrize(("latest_outcome", "reason"), [
+    (None, "没有已提交终态"),
+    ("completed_empty", "不是失败轮次"),
+    ("cancelled", "不是失败轮次"),
+])
+async def test_retry_uses_latest_execution_even_when_an_earlier_attempt_timed_out(
+    tmp_path, session_bundle_factory, frozen_provider_prepare, latest_outcome, reason,
 ) -> None:
-    service, _, _ = await _build_service(frozen_provider_prepare,
-        tmp_path,
-        session_bundle_factory,
-        [],
-        trace_events=[
-            SimpleNamespace(
-                type="job_created",
-                job_id="job_persisted_failure",
-                payload=SimpleNamespace(message_id="msg_2"),
-            ),
-            SimpleNamespace(
-                type="job_failed",
-                job_id="job_persisted_failure",
-                payload=SimpleNamespace(error="模型失败"),
-            ),
-        ],
+    service, saver, dispatcher = await _build_service(
+        frozen_provider_prepare, tmp_path, session_bundle_factory, [],
     )
-
-    assert await service._turn_has_failed("ses_019c205391bb7a4b81b6728df70f63e6", "msg_2") is True
-
-
-@pytest.mark.asyncio
-async def test_retry_failed_accepts_execution_lost_session_interrupted_trace(
-    tmp_path,
-    session_bundle_factory,
-    frozen_provider_prepare,
-):
-    service, _, _ = await _build_service(frozen_provider_prepare,
-        tmp_path,
-        session_bundle_factory,
-        [],
-        trace_events=[
-            SimpleNamespace(
-                type="job_created",
-                job_id="job_lost",
-                payload=SimpleNamespace(message_id="msg_2"),
-            ),
-            SimpleNamespace(
-                type="session_interrupted",
-                job_id="job_lost",
-                payload=SimpleNamespace(
-                    phase="process_exit",
-                    code="execution_lost",
-                ),
-            ),
-        ],
+    owner = saver.forks.source.resolve_main_thread_owner("ses_019c205391bb7a4b81b6728df70f63e6")
+    assert saver.mark_turn_terminal_status(
+        session_id=owner.session_id, thread_id=owner.thread_id, turn_id="turn-2", status="timed_out",
     )
-
-    assert await service._turn_has_failed("ses_019c205391bb7a4b81b6728df70f63e6", "msg_2") is True
-
-
-@pytest.mark.asyncio
-async def test_retry_requires_failed_or_timed_out_job(
-    tmp_path,
-    session_bundle_factory,
-    frozen_provider_prepare,
-) -> None:
-    service, _, _ = await _build_service(frozen_provider_prepare,
-        tmp_path,
-        session_bundle_factory,
-        [_job("msg_2", JobStatus.completed)],
-    )
-
-    with pytest.raises(ValueError, match="不是失败轮次"):
-        await service.replay_message(
-            "ses_019c205391bb7a4b81b6728df70f63e6",
-            "msg_2",
-            MessageReplayRequest(
-                action="retry_failed",
-                acknowledge_context_only=True,
-            ),
+    resumed = saver.resume_turn(owner.session_id, thread_id=owner.thread_id, turn_id="turn-2", job_id="job_resumed")
+    if latest_outcome is not None:
+        saver.converge_execution(
+            owner.session_id, thread_id=owner.thread_id, turn_id="turn-2",
+            execution_id=resumed["execution_id"], outcome=latest_outcome, turn_status=latest_outcome,
         )
+    before = await _read_latest(saver)
+    request = MessageReplayRequest(action="retry_failed", acknowledge_context_only=True)
+    with pytest.raises(ValueError, match=reason):
+        await service.replay_turn(owner.session_id, "turn-2", request)
+    assert await _read_latest(saver) == before
+    assert dispatcher.dispatched_message_id == ""
 
 
 @pytest.mark.asyncio
@@ -683,7 +659,7 @@ async def test_replay_rejects_running_job_before_mutating_checkpoint(
     before = await _read_latest(saver)
     assert before is not None
 
-    with pytest.raises(ValueError, match="仍有运行中任务"):
+    with pytest.raises(ValueError, match="仍有未结任务"):
         await service.replay_message(
             "ses_019c205391bb7a4b81b6728df70f63e6",
             "msg_2",
@@ -710,9 +686,9 @@ async def test_replay_does_not_treat_child_jobs_as_main_activity(
         [_job("msg_2", JobStatus.completed)],
     )
     # 这里只核 Job owner 筛选；真实 child 由 Gateway/fork 集成用例创建。
-    service._job_service = FakeJobService([
+    service._job_service.jobs = [
         JobDTO(thread_id=f"thr_{uuid4().hex}", **_job("child-input", status, job_id="child-job")),
-    ])
+    ]
     result = await service.replay_message(
         "ses_019c205391bb7a4b81b6728df70f63e6", "msg_2",
         MessageReplayRequest(action="regenerate", acknowledge_context_only=True),

@@ -4,7 +4,6 @@ import sqlite3
 
 from app.core.session_control_store.thread_creation_record import (
     _IDX_THREAD_CREATION_DELEGATION_DDL,
-    _THREAD_CREATION_RECORDS_TABLE_DDL,
 )
 from app.core.sqlite_state import _execute_migration_sql, load_sql
 
@@ -15,7 +14,7 @@ def upgrade_control_v26(connection: sqlite3.Connection) -> None:
         if connection.execute("PRAGMA user_version").fetchone()[0] != 26:
             raise ValueError("工作区复制升级仅接受会话控制库 v26")
         connection.execute("ALTER TABLE thread_creation_records RENAME TO thread_creation_records_v26")
-        connection.execute(_THREAD_CREATION_RECORDS_TABLE_DDL)
+        connection.execute(load_sql("app.core.session_control_store", "migrations/thread_creation_records_v27.sql"))
         _execute_migration_sql(connection, load_sql(
             "app.core.session_control_store", "migrations/v26_sqlite_to_v27_sqlite.sql",
         ))

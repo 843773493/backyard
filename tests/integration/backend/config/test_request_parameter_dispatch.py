@@ -24,6 +24,7 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
 from tests.integration.backend.sessions.test_itemized_dispatch_contract import (
     dispatch_bridge,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["dispatch_bridge", "dispatch_saver", "native_dispatch_workspace", "native_http_server"]
 
@@ -43,11 +44,12 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
         "api_mode": {"protocol": protocol, "streaming": True,
                      "model_info": {}, "supports_reasoning": {}},
         "request_options": {"parameters": {
-            "temperature": 1, "top_p": 0.9, "max_tokens": 128,
+            "temperature": 1, "top_p": 0.9,
+            ("max_completion_tokens" if protocol == "responses" else "max_tokens"): 128,
             "extra_body": {"parent_only": True},
         }},
         "proxy_routes": ProxyRoutes.from_configuration(DirectProxy()),
-    }, runtime_config={"temperature": 0, "top_p": None, "max_output_tokens": None})
+    }, request_overrides={"temperature": 0, "top_p": None, "max_output_tokens": None})
     execution = dispatch_bridge(
         session_id=session_id, instruction="验证参数继承与封存", checkpointer=saver,
     )
@@ -63,10 +65,22 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
         )),
     )
     try:
-        for parameters, error in (
+        invalid_parameters = [
             ({"extra_body": {"temperature": 0}}, "extra_body"),
+            ({"vendor_switch": None, "extra_body": {"vendor_switch": True}}, "extra_body.*vendor_switch"),
             ({"max_tokens": 16, "max_output_tokens": 16}, "别名重复"),
-        ):
+        ]
+        if protocol == "responses":
+            invalid_parameters.extend([
+                ({"max_output_tokens": 16, "max_completion_tokens": 17}, "别名重复"),
+                ({"extra_body": {"max_completion_tokens": 17}}, "extra_body"),
+                ({"extra_body": {"reasoning_effort": "low"}}, "extra_body.*reasoning_effort"),
+                ({"extra_body": {"verbosity": "low"}}, "extra_body.*verbosity"),
+                ({"extra_body": {"response_format": {"type": "json_object"}}}, "extra_body.*response_format"),
+            ])
+        else:
+            invalid_parameters.append(({"max_tokens": 16, "max_completion_tokens": 17}, "多个非空长度参数"))
+        for parameters, error in invalid_parameters:
             with dispatch_execution_scope(saver, session_id, turn_id), pytest.raises(ValueError, match=error):
                 invalid = request.override(model_settings=parameters)
                 if mode == "sync":
@@ -74,7 +88,7 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
                 else:
                     await execution.aexecute(invalid)
             assert state.requests == []
-            assert saver.list_context_assemblies(session_id, thread_id) == ()
+            assert read_retained_request_snapshots(saver._storage, session_id, thread_id) == ()
         with dispatch_execution_scope(saver, session_id, turn_id):
             if mode == "sync":
                 await asyncio.to_thread(execution.execute, request)
@@ -93,7 +107,7 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
             assert body["stream_options"] == {"include_usage": True}
         else:
             assert "stream_options" not in body
-        snapshot, = saver.list_context_assemblies(session_id, thread_id)
+        snapshot, = read_retained_request_snapshots(saver._storage, session_id, thread_id)
         snapshot.validate_hashes()
         assert snapshot.request_hash_preimage == normalize_wire_request(body)
         assert snapshot.request_hash == context_request_hash(

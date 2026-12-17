@@ -24,11 +24,14 @@ MAX_LOG_QUERY_LINE_BYTES = 256 * 1024
 
 
 class RuntimeLogQueryError(ValueError):
-    def __init__(self, code: str, reason: str, message: str, *, http_status: int | None = None) -> None:
+    def __init__(self, code: str, reason: str, message: str, *, http_status: int | None = None,
+                 retryable: bool = False, requery: bool | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.reason = reason
         self.http_status = http_status
+        self.retryable = retryable
+        self.requery = requery
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +100,7 @@ class LogFileQueryPage:
 
 
 def _stale_cursor(reason: str, message: str) -> RuntimeLogQueryError:
-    return RuntimeLogQueryError("stale_runtime_log_cursor", reason, message)
+    return RuntimeLogQueryError("stale_runtime_log_cursor", reason, message, requery=True)
 
 
 @contextmanager
@@ -141,11 +144,11 @@ def query_runtime_log(
         if observation is not None and current != observation:
             raise _stale_cursor("file_changed", "续查的诊断日志已追加、轮转或改写")
         if offset < 0 or offset > current.size or match_offset < 0 or (offset == current.size and match_offset):
-            raise RuntimeLogQueryError("invalid_runtime_log_cursor", "position_out_of_bounds", "日志续点越界")
+            raise RuntimeLogQueryError("invalid_runtime_log_cursor", "position_out_of_bounds", "日志续点越界", requery=True)
         if offset:
             stream.seek(offset - 1)
             if offset != current.size and stream.read(1) != b"\n":
-                raise RuntimeLogQueryError("invalid_runtime_log_cursor", "position_out_of_bounds", "日志续点不在原行边界")
+                raise RuntimeLogQueryError("invalid_runtime_log_cursor", "position_out_of_bounds", "日志续点不在原行边界", requery=True)
         reason: LogQueryLimit | None = None
         while offset < current.size:
             reason = budget.limited_reason
@@ -163,7 +166,7 @@ def query_runtime_log(
                 break
             text = raw.removesuffix(b"\n").removesuffix(b"\r").decode("utf-8", errors="replace")
             if match_offset > len(text):
-                raise RuntimeLogQueryError("invalid_runtime_log_cursor", "position_out_of_bounds", "日志行内续点越界")
+                raise RuntimeLogQueryError("invalid_runtime_log_cursor", "position_out_of_bounds", "日志行内续点越界", requery=True)
             budget.lines += 1
             position = text.find(query, match_offset)
             version = hashlib.sha256(raw).hexdigest() if position >= 0 else ""

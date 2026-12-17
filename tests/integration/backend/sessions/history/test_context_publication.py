@@ -159,7 +159,7 @@ async def test_context_publication_rejects_copied_paths_without_rewriting_histor
             case.write_actual("context-publication-progress", {"responses": failures})
             assert response.status_code == 500, response.text
             assert response.headers["X-Request-ID"] == response.json()["request_id"]
-            assert response.json()["message"] == "请求处理失败: stage=http_request, error=PydanticSerializationError"
+            assert response.json()["message"].startswith("请求处理失败: stage=http_request, error=PydanticSerializationError")
             assert native not in response.text and json.dumps(native)[1:-1] not in response.text
             with pytest.raises(PydanticSerializationError):
                 await _result_json(service.read_context(SessionContextReadRequest.model_validate(read_payload)))

@@ -1,11 +1,19 @@
 import React from "react";
-import type { SessionViewState } from "../../state/sessionViewState";
+import type { ThreadSystemNotice } from "../../state/threadStatus";
 import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from "./useTranscriptNavigation";
 import type { DisclosureOverrides, TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { disclosureKey } from "../../state/timeline/transcriptNodes";
 
 /** Workbench 编辑器的可见性；只控制本地阅读 UI 的后台开销。 */
 export const TranscriptVisibilityContext = React.createContext(true);
+
+/** 当前 Thread 编辑器接收历史过程提示，实时和缓存 Transcript 使用同一个入口。 */
+export const OpenHistoricalNoticeContext = React.createContext<((notice: ThreadSystemNotice) => void) | null>(null);
+
+/** 虚线插入前交由当前编辑器记录位置，DOM 提交后同步恢复。 */
+export const TranscriptInsertionContext = React.createContext<
+  ((row: HTMLElement) => (() => void) | undefined) | null
+>(null);
 
 export interface TranscriptView {
   disclosures: DisclosureOverrides;
@@ -25,39 +33,28 @@ export function useTranscriptDisclosure(key: TranscriptNodeKey, defaultValue = f
 }
 
 /** 当前编辑器的单一展示态 owner；预览也复用此入口，但不写持久默认位置。 */
-export function useTranscriptView(scope: string, viewState?: SessionViewState | null,
+export function useTranscriptView(scope: string, initialDisclosures?: DisclosureOverrides,
   onViewStateChange?: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void,
   capture?: () => TranscriptViewportPosition | undefined) {
-  const [disclosureState, setDisclosureState] = React.useState<{scope: string; values: DisclosureOverrides}>({scope: scope, values: viewState?.disclosures ?? {}});
-  const interacted = React.useRef(false);
-  const hydratedScope = React.useRef(viewState ? scope : null);
+  const [disclosureState, setDisclosureState] = React.useState({scope, values: initialDisclosures ?? {}});
   const lastPosition = React.useRef<TranscriptViewportPosition>({reading_anchor: null, follow_latest: true});
-  const disclosures = disclosureState.scope === scope ? disclosureState.values : viewState?.disclosures ?? {};
-  const valuesRef = React.useRef(disclosures); valuesRef.current = disclosures;
+  const disclosures = disclosureState.scope === scope ? disclosureState.values : initialDisclosures ?? {};
+  const valuesRef = React.useRef(disclosures);
+  valuesRef.current = disclosures;
   React.useLayoutEffect(() => {
-    interacted.current = false;
-    lastPosition.current = viewState ?? {reading_anchor: null, follow_latest: true};
-    hydratedScope.current = viewState ? scope : null;
-    setDisclosureState(previous => previous.scope === scope ? previous : {scope, values: viewState?.disclosures ?? {}});
-  }, [scope]);
-  React.useLayoutEffect(() => {
-    // 只水合首次异步读取；其它编辑器随后写入的持久默认值不拉动当前视图。
-    if (!viewState || hydratedScope.current === scope || interacted.current) return;
-    hydratedScope.current = scope;
-    lastPosition.current = viewState;
-    setDisclosureState({scope, values: viewState?.disclosures ?? {}});
-  }, [viewState, scope]);
+    lastPosition.current = {reading_anchor: null, follow_latest: true};
+    setDisclosureState(previous => previous.scope === scope ? previous : {scope, values: initialDisclosures ?? {}});
+  }, [scope, initialDisclosures]);
   const publishPosition = React.useCallback((position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => {
     lastPosition.current = position;
-    if (reason !== "layout") interacted.current = true;
     onViewStateChange?.({...position, disclosures: valuesRef.current}, reason);
   }, [onViewStateChange]);
   const setDisclosure = React.useCallback((key: string, value: boolean, defaultValue: boolean) => {
     if ((valuesRef.current[key] ?? defaultValue) === value) return;
     const next = {...valuesRef.current};
     if (value === defaultValue) delete next[key]; else next[key] = value;
-    valuesRef.current = next; interacted.current = true;
-    setDisclosureState({scope: scope, values: next});
+    valuesRef.current = next;
+    setDisclosureState({scope, values: next});
     onViewStateChange?.({...capture?.() ?? lastPosition.current, disclosures: next}, "disclosure");
   }, [scope, onViewStateChange, capture]);
   const transcriptView = React.useMemo(() => ({disclosures, setDisclosure}), [disclosures, setDisclosure]);

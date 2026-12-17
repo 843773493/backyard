@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.phase_observer import observe_phase, observe_phase_sync
 
 from .assets import (

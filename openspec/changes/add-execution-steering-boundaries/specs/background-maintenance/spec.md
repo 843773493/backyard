@@ -2,7 +2,7 @@
 
 ### Requirement: 本次接入保持原周期与清理资格
 
-系统 SHALL 将活动事件、配置事件、HTML 快照、未发送附件和上下文详情五项小时级清理独立调度，首次周期执行保持在启动周期任务一小时后；Browser 孤儿检查 SHALL 保持首次立即及随后每秒检查。原启动清理 SHALL 保持原依赖位置且不因接入再执行一遍。本次 MUST NOT 改变保留期限、已接受附件保护、配置事件连续后缀及上下文引用规则，也不新增 terminal completion notification 内孤儿检查的第二调用方。
+系统 SHALL 独立调度活动事件、配置事件、HTML 快照与未发送附件的小时级清理，首次在周期维护启动一小时后执行。Rollout 历史存储回收每五分钟执行，首次在周期维护启动五分钟后执行，并沿 rollout owner 的保留规则结算。Browser 孤儿检查 SHALL 保持首次立即及随后每秒检查。原启动清理沿既有依赖顺序执行一次。已接受附件保护与配置事件连续后缀仍由各原 owner 维护。Terminal completion notification 内的孤儿检查沿同一调用方执行。
 
 #### Scenario: 正常启动后的首次调度
 

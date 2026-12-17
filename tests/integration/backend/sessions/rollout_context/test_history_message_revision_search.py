@@ -82,7 +82,7 @@ def test_message_search_byte_and_time_budgets_keep_explicit_coverage(revision_ca
     reader = saver._context_reader
     with reader.open_snapshot(session, thread) as snapshot:
         rows = reader.read_message_search_candidates(
-            snapshot, reader.resolve_chain(snapshot), lower_ordinal=0, limit=10,
+            snapshot, reader.context_view_id(reader.resolve_chain(snapshot)), lower_ordinal=0, limit=10,
             deadline=monotonic() + 1,
         )
     assert len(rows) == 2

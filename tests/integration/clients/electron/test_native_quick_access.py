@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.paths import chromium_temporary_environment
@@ -78,7 +79,7 @@ async def test_packaged_electron_quick_access_scoped_search_and_command_center(
         assert all_workspaces.status_code == 200, all_workspaces.text
         other_owner = next(item for item in all_workspaces.json()["data"]["items"] if item["name"] == "原生范围 B")
         assert other_owner["workspace_id"] != owner["workspace_id"]
-    command = [sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+    command = [*bounded_command_args(context.project_root),
         "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/native_quick_access.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:

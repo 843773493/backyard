@@ -1,5 +1,5 @@
 import { inspect } from "node:util";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { describe, expect, spyOn, test } from "bun:test";
 import { BrowserSession } from "../../src/browser/server/browserSession.js";
 import { BrowserPageDiagnostics } from "../../src/browser/server/diagnostics/pageDiagnostics.js";
@@ -9,6 +9,7 @@ function session() {
   return new BrowserSession({
     manager: {
       persist: async () => undefined,
+      notifyWorkspaceChange: () => undefined,
       stateStore: { deleteCheckpoint: async () => undefined },
     },
     record: {
@@ -91,6 +92,92 @@ function transitionSession(onCommand = () => undefined) {
 }
 
 describe("浏览器帧回调与关闭的生命周期", () => {
+  test("Agent 停止拒绝保留连接和修订；接纳后禁止后到附着和操作", async () => {
+    const { browser } = transitionSession();
+    const client = { close: () => { throw new Error("拒绝停止不应关闭用户连接"); } };
+    browser.clients.add(client);
+    browser.transports.set(client, { transportOwnerRevision: 1 });
+    await expect(browser.close({ agentOwnerRevision: 1 })).rejects.toMatchObject({ code: "browser_agent_stop_protected" });
+    expect(browser.transports.has(client)).toBe(true);
+    expect(browser.closingRequested).toBe(false);
+    expect(browser.transportOwnerRevision).toBe(1);
+    browser.clients.clear();
+    browser.transports.clear();
+
+    const pending = Promise.withResolvers();
+    browser.operationQueue.track(pending.promise);
+    await expect(browser.close({ agentOwnerRevision: 1 })).rejects.toMatchObject({ code: "browser_agent_stop_protected" });
+    expect(browser.closingRequested).toBe(false);
+    pending.resolve();
+    await pending.promise;
+    expect(await browser.operationQueue.drain(100)).toBe(true);
+
+    const release = Promise.withResolvers();
+    const releasing = Promise.withResolvers();
+    browser.manager.runtimePool.releaseContext = () => {
+      releasing.resolve();
+      return release.promise;
+    };
+    const stop = browser.close({ agentOwnerRevision: 1 });
+    expect(browser.closingRequested).toBe(true);
+    await releasing.promise;
+    browser.transports.set(client, { transportOwnerRevision: 1 });
+    await expect(browser.runInteractiveOperation({ actor: "user:late", action: "attach" },
+      () => browser.attachClient(client))).rejects.toMatchObject({ code: "browser_closing" });
+    expect(browser.clients.has(client)).toBe(false);
+    browser.transports.delete(client);
+    await expect(browser.prepareForOperation({ actor: "user" })).rejects.toMatchObject({ code: "browser_closing" });
+    release.resolve();
+    await expect(stop).resolves.toMatchObject({
+      status: "closed", reconciliation_status: "verified", transport_owner_revision: 1,
+    });
+  });
+
+  test("冷回收后修改软保活只提交原策略并通知资源观察，不创建运行时", async () => {
+    const browser = session();
+    browser.record.resource_state = "discarded";
+    const published = [];
+    const persisted = [];
+    browser.manager.persist = async () => persisted.push(browser.toRecord());
+    browser.manager.notifyWorkspaceChange = id => published.push(id);
+    await expect(browser.setResourcePolicy("keep_alive")).resolves.toMatchObject({
+      resource_policy: "keep_alive", resource_state: "discarded", status: "running",
+    });
+    await browser.setResourcePolicy("keep_alive");
+    expect(browser.browser).toBeNull();
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0].resource_policy).toBe("keep_alive");
+    expect(published).toEqual([browser.id]);
+  });
+
+  test("主文档推进后即使 CDP 没有重绘，也先发布新身份再交付画面", async () => {
+    const browser = session();
+    let url = "https://example.test/";
+    const page = Object.assign(new EventEmitter(), {
+      url: () => url, title: async () => "静态页", isClosed: () => false,
+      mainFrame: () => page,
+    });
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async method => method === "Page.captureScreenshot" ? { data: "c3RhdGlj" } : undefined,
+    });
+    browser.browser = {};
+    browser.context = { newCDPSession: async () => cdp };
+    browser.manager.schedulePersist = () => undefined;
+    await browser.registerPage(page, { pageId: "page_static" });
+    browser.clients.add({ frameDeliveryPaused: false });
+    const revisions = [];
+    browser.on("state", state => revisions.push(state.document_revision));
+    const received = once(browser, "frame", { signal: AbortSignal.timeout(1200) });
+    url += "#fragment";
+    page.emit("framenavigated", page);
+
+    const [frame] = await received;
+    expect(revisions.at(-1)).toBe(1);
+    expect(frame).toMatchObject({ pageId: "page_static", documentRevision: 1 });
+    expect(frame.jpeg.toString()).toBe("static");
+    expect(browser.snapshot().url).toBe(url);
+  });
+
   function pendingFrame() {
     const { browser } = liveSession();
     const entry = browser.pageEntries.get(browser.activePageId);

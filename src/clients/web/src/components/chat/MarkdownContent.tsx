@@ -1,3 +1,4 @@
+import CopyButton from '../feedback/CopyButton.js';
 import { t, formatNumber } from "../../../../shared/core/i18n/index.js";
 import React, {
   startTransition,
@@ -20,7 +21,7 @@ import {
 } from "../../utils/workspaceFileReferences";
 import WorkspaceFileReferenceLink, { workspaceReferenceActions } from "./WorkspaceFileReferenceLink";
 import { truncateDisplayText } from "../../utils/displayText";
-import { TranscriptEditorContext, useChatItemMenu, type ChatItemMenuHandlers } from "./itemContextMenu";
+import { TranscriptCodeMenuContext, TranscriptEditorContext, useChatItemMenu, type ChatItemMenuHandlers } from "./itemContextMenu";
 import { TranscriptMedia } from "./TranscriptMedia";
 import { useWorkspaceFileReferenceContext } from "../workspace/WorkspaceFileReferenceContext";
 import { WorkspaceFileMarkdownImage } from "../workspace/preview/WorkspaceMarkdownImage";
@@ -101,8 +102,9 @@ const INLINE_MARKDOWN_COMPONENTS: Components = {
 
 const MarkdownCodeBlock: NonNullable<Components["pre"]> = ({ node, children }) => {
   const [wrap, setWrap] = useState(false);
-  const [copyResult, setCopyResult] = useState({ text: "", error: false });
+  const copyButton = useRef<HTMLButtonElement>(null);
   const editor = useContext(TranscriptEditorContext);
+  const itemMenu = useContext(TranscriptCodeMenuContext);
   const code = node?.children[0];
   const isCode = code?.type === "element" && code.tagName === "code";
   const source = isCode ? code.children.map(child => child.type === "text" ? child.value : "").join("") : "";
@@ -111,21 +113,15 @@ const MarkdownCodeBlock: NonNullable<Components["pre"]> = ({ node, children }) =
     ? classNames.find((name): name is string => typeof name === "string" && name.startsWith("language-"))
     : undefined;
   const language = languageClass?.slice(9);
-  const copy = async () => {
-    try {
-      await copyTextToClipboard(source);
-      setCopyResult({ text: t("chat.markdown.codeCopied"), error: false });
-    } catch (error) {
-      setCopyResult({ text: t("chat.markdown.codeCopyFailed", errorMessage(error)), error: true });
-    }
-  };
+  const copy = () => copyButton.current?.click();
   const menu = useChatItemMenu(() => [
     ...(editor ? [{ id: "openCodeInEditor", label: t("chat.itemMenu.openInEditor"),
       tooltip: t("chat.itemMenu.openCodeHint"), run: () => editor.openCode(source, language) }] : []),
     { id: "copyCode", label: t("chat.markdown.codeCopy"), tooltip: t("chat.markdown.codeCopy"), run: copy },
     { id: "wrapCode", label: t(wrap ? "chat.markdown.codeUnwrap" : "chat.markdown.codeWrap"),
       tooltip: t(wrap ? "chat.markdown.codeUnwrap" : "chat.markdown.codeWrap"), run: () => setWrap(!wrap) },
-  ], isCode);
+    ...(itemMenu?.actions().map((action, index) => index ? action : { ...action, separatorBefore: true }) ?? []),
+  ], isCode, itemMenu?.target);
   if (!isCode) return <pre>{children}</pre>;
   return <div className="chat-code-block" {...menu}>
     <div className="chat-code-toolbar">
@@ -134,13 +130,9 @@ const MarkdownCodeBlock: NonNullable<Components["pre"]> = ({ node, children }) =
         tooltip={t("chat.markdown.codeWrap")} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
         <span className="codicon codicon-word-wrap" aria-hidden="true" />
       </TooltipButton>
-      <TooltipButton type="button" className="button-with-icon" aria-label={t("chat.markdown.codeCopy")}
-        tooltip={copyResult.text && !copyResult.error ? copyResult.text : t("chat.markdown.codeCopy")} onClick={() => void copy()}>
-        <span className={`codicon ${copyResult.text && !copyResult.error ? "codicon-check" : "codicon-copy"}`} aria-hidden="true" />
-      </TooltipButton>
+      <CopyButton buttonRef={copyButton} iconOnly className="button-with-icon" label={t("chat.markdown.codeCopy")} text={source} />
     </div>
     <pre className={wrap ? "chat-code-wrap" : undefined}>{children}</pre>
-    <div className={copyResult.error ? "chat-code-copy-error" : "chat-code-copy-status"} role="status">{copyResult.text}</div>
   </div>;
 };
 
@@ -361,7 +353,7 @@ function MarkdownContent({
           </div>
           <button
             type="button"
-            className="chat-markdown-show-full"
+            className="chat-markdown-show-full button-with-icon"
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >

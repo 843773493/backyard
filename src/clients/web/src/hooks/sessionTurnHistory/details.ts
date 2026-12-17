@@ -1,3 +1,4 @@
+import type { ExecutionItemReference, InternalExecutionRecord } from "../../state/session/internalExecutionHistory";
 import type { ProcessDetailSelection } from "../../api/session/sessionTurnHistory";
 import {
   startTransition,
@@ -9,7 +10,9 @@ import {
   loadSessionHistory,
   StaleTurnCursorHttpError,
   StaleTurnReferenceHttpError,
+  type LoadTurnDetails,
   type TurnHistoryInclude,
+  type TurnHistoryLoadRequestPayload,
 } from "../../api/session/sessionTurnHistory";
 import {
   applyTurnDetails,
@@ -42,6 +45,48 @@ function detailRequestIds(turnIds: string[]): TurnDetailBatchRequest["turn_ids"]
     throw new Error(`Turn 详情请求数量必须在 1 到 4 之间，实际为 ${uniqueIds.length}`);
   }
   return uniqueIds as TurnDetailBatchRequest["turn_ids"];
+}
+
+/** 编辑器与内嵌报告的过程详情都绑定同一冻结历史位置。 */
+export function processDetailQuery(
+  selection: ProcessDetailSelection, turnIds: string[], include: TurnHistoryInclude[] | undefined,
+): TurnHistoryLoadRequestPayload {
+  return {
+    direction: selection.beforeCursor ? "before" : "tail",
+    ...(selection.executionId ? { execution_id: selection.executionId } : { turn_ids: turnIds }),
+    item_ids: selection.itemIds, cursor: selection.beforeCursor,
+    source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
+    include,
+  };
+}
+
+/** 可见 execution 正文回补使用冻结版本和固定窗口，滚出视野的 Item 无需再读。 */
+export async function restoreExecutionItemBodies(
+  executions: readonly InternalExecutionRecord[], requested: ExecutionItemReference[],
+  visibleItemIds: () => readonly string[], signal: AbortSignal, loadDetails: LoadTurnDetails,
+): Promise<void> {
+  const byExecution = new Map<string, Set<string>>();
+  for (const { executionId, itemId } of requested) {
+    const execution = executions.find(item => item.execution_id === executionId);
+    if (!execution?.response_items.some(part => part.source.item_id === itemId && part.bodyEvicted)) continue;
+    const ids = byExecution.get(executionId) ?? new Set<string>();
+    ids.add(itemId);
+    byExecution.set(executionId, ids);
+  }
+  for (const [executionId, itemIds] of byExecution) {
+    const execution = executions.find(item => item.execution_id === executionId);
+    if (!execution?.sourceViewId || execution.sourceViewRevision === undefined) continue;
+    const ids = [...itemIds];
+    for (let offset = 0; offset < ids.length; offset += 4) {
+      if (signal.aborted) return;
+      const selection = ids.slice(offset, offset + 4).filter(id => visibleItemIds().includes(id));
+      if (!selection.length) continue;
+      await loadDetails([], null, false, ["internal", "assistant", "thinking", "tool_call", "tool_result"],
+        undefined, {
+          executionId, itemIds: selection, sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision,
+        });
+    }
+  }
 }
 
 export function useTurnDetailLoader({
@@ -88,12 +133,12 @@ export function useTurnDetailLoader({
     if (apiPort === null || !sessionId || !sessionCacheKey) return;
     const targetGeneration = generationRef.current;
     setState((previous) => {
-      const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+      const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
       if (timeline.generation !== targetGeneration) return previous;
       return {
         ...previous,
-        turnTimelinesBySession: writeTurnTimelineCache(
-          previous.turnTimelinesBySession,
+        turnTimelinesByThreadScope: writeTurnTimelineCache(
+          previous.turnTimelinesByThreadScope,
           sessionCacheKey,
           markTurnsLoading(timeline, requestIds),
         ),
@@ -150,7 +195,7 @@ export function useTurnDetailLoader({
       startTransition(() => {
         setState((previous) => {
           if (requestSignal.aborted || generationRef.current !== targetGeneration) return previous;
-          const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+          const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
           const epochDecision = decideTurnProjectionEpoch(
             timeline.projectionEpoch,
@@ -166,8 +211,8 @@ export function useTurnDetailLoader({
           }
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               include?.includes("user") && include.every(field => field === "user" || field === "metadata")
                 ? applyTurnInputHistory(timeline, page) : applyTurnDetails(
@@ -203,12 +248,12 @@ export function useTurnDetailLoader({
       }
       if (isTransientNetworkError(error)) {
         setState((previous) => {
-          const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+          const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               {
                 ...timeline,
@@ -249,13 +294,7 @@ export function useTurnDetailLoader({
     if (apiPort === null || !sessionId || !sessionCacheKey) return;
     if (selection) {
       const targetGeneration = generationRef.current;
-      const query = {
-        direction: selection.beforeCursor ? "before" as const : "tail" as const,
-        ...(selection.executionId ? { execution_id: selection.executionId } : { turn_ids: turnIds }),
-        item_ids: selection.itemIds, cursor: selection.beforeCursor,
-        source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
-        include,
-      };
+      const query = processDetailQuery(selection, turnIds, include);
       const key = JSON.stringify([targetGeneration, query]);
       const inFlight = selectedDetailsInFlight.current;
       const previousRequest = inFlight.get(key);
@@ -275,9 +314,9 @@ export function useTurnDetailLoader({
         }
         if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
         setState(previous => {
-          const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+          const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
-          return { ...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession,
+          return { ...previous, turnTimelinesByThreadScope: writeTurnTimelineCache(previous.turnTimelinesByThreadScope,
             sessionCacheKey, applyHistoryFragment(timeline, page, include?.includes("activity_outline"))) };
         });
       })();

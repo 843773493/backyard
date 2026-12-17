@@ -6,11 +6,14 @@ Linux 的 npm 平台包目前也下载并解压整个运行时归档，运行时
 
 ## What Changes
 
-- Windows x64 桌面安装版提供检查更新、下载和退出并安装。先展示目标版本和预计下载量，用户确认后才进入停机和替换。
+- Windows x64 桌面安装版在 Workbench 原生「帮助 → 检查更新」、标题栏和托盘共用本机更新服务，保留显式检查、下载和退出安装。Linux x64 GNU npm 运行时与 Windows 桌面版跟随已配置签名渠道时，启动约五分钟后首次后台检查，此后每小时检查并准备有变化的组件。
 - 正式发布从同一候选生成各平台可独立下载的组件和签名版本清单。Windows 桌面同时生成完整离线 EXE。应用单独更新时复用已安装的相同运行环境。
+- Chromium、Node.js 等随包资产沿现有固定来源独立维护版本或修订号。每次发布锁定整套兼容组件，在线更新只下载缺失或变化组件的完整归档。文件级和二进制差分暂缓。
+- 先用本地静态更新源和独立测试渠道验收。Windows 打包嵌入渠道和 Ed25519 公钥，签名私钥仅供发布端使用。安装执行器在停止旧版前用已安装的公钥验证签名和实际消费的组件。
+- Windows 桌面安装版默认从 `main` 对应的 GitHub Latest Release 发现稳定更新。本机设置可换为内网镜像，两个地址使用同一稳定渠道、公钥和已接受记录。固定 release worktree 可提供最新完整包和原签名组件的镜像。
 - 在线更新与离线安装共用 Windows 安装执行器、实例停止和替换回滚流程。安装失败明确报告阶段，用户配置、凭据和工作区数据仍由原有模块管理。
-- 保留离线首装、覆盖安装和同版本修复。首期在线更新面向有可核对安装记录、符合升级条件的 Windows x64 桌面安装。
-- Linux x64 GNU 的 npm 发行按精确版本清单准备缺少的组件。已在运行的进程继续读取原版本的资源，用户在显式重启时启用新版。Windows x64 保留既有后台 npm 分发，桌面安装版走签名更新渠道。
+- Windows 完整 EXE 首次默认按用户安装到 `%LOCALAPPDATA%\Programs\BoxTeam`，允许选可写的本机目录；折叠的高级设置可选独立 Home。按用户安装在正常退出后用原位事务免 UAC 安装已准备的新版。既有机器级安装沿原目录与授权流程升级，仍支持离线首装、覆盖安装和同版本修复。
+- Windows 与 Linux npm 通过 registry 取得精确版本和摘要寻址组件。Linux npm 包提供渠道信任，Launcher 使用 npm registry 发现新版。常驻 Launcher 准备并在可安全停止时自动切换运行时代，验证就绪后记录当前启用版本供下次启动使用。显式版本和重启仍可用，npm 全局入口继续由 npm 管理。Windows npm 后台版通过 npm 更新、显式重启启用。
 - 正式构建按目标平台原生执行，本地与 CI 共用打包入口。Windows 和 Linux 各自构建其产品及内置 MCP stdio 插件。后续公开发布由 GitHub Actions 并行构建同一候选，在 GitHub Release 提供直接下载，在 npm registry 提供主包和平台包。
 - macOS arm64 / x64 的原生打包、npm 发布及验收延后，首批公开候选只声明 Windows x64 和 Linux x64 GNU。Linux 独立桌面安装器作为后续直接下载项，待建立实际安装和卸载入口后发布。现有桌面归档按其实际交付方式标注。
 
@@ -22,9 +25,9 @@ Linux 的 npm 平台包目前也下载并解压整个运行时归档，运行时
 
 ### Modified Capabilities
 
-- `packaged-runtime-distribution` 定义原生构建与发行发布的边界，以及 Linux 的 npm 安装准备和组件回收。
-- `runtime-launcher` 定义 npm 运行时代的实例归属、显式切换与失败恢复，并统一已安装发行的 Node 解析规则。
+- `packaged-runtime-distribution` 定义原生构建、签名渠道、Linux 的 npm 安装准备和组件回收。
+- `runtime-launcher` 定义 Linux 的后台检查、运行时代选择、切换与失败恢复，并统一已安装发行的 Node 解析规则。
 
 ## Impact
 
-涉及运行时发布流水线、npm 平台包和安装脚本、Launcher 生命周期、Windows 安装执行器及 Electron 本机更新入口。组件由静态文件源分发。本变更的固定候选先走隔离签名渠道验证，公开发布独立授权。
+涉及运行时发布流水线、npm 平台包和安装脚本、Launcher 生命周期、Windows 安装执行器及 Electron 本机更新入口。Windows 桌面组件走 GitHub Release 或内网镜像，npm 组件走 registry。本变更的固定候选先走隔离签名渠道验证，公开发布独立授权。

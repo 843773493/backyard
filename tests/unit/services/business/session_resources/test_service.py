@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import portalocker
@@ -367,6 +366,7 @@ async def test_session_resource_provider_preserves_regular_cold_listing_errors(
         if kind == "terminal"
         else build_browser_owner_fixture(tmp_path)
     )
+    await bundle.create()
     owner = bundle.restart()
     failure = ConnectionError("首次资源清单未取得回执")
 
@@ -724,8 +724,8 @@ async def test_cleanup_session_cleans_jobs_background_tasks_and_terminals(
         sessions=FakeSessionService(), jobs=job_service, interrupt=None,
         resources=_provider_registry(
             task_registry=registry, terminal_owner=terminal_owner, browser_owner=browser_owner,
-        ), debug=SimpleNamespace(drain_session=AsyncMock()), policy=None,
-        drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(), advancement_changed=lambda: None, pause_automations=AsyncMock(), resume_execution=AsyncMock(),
+        ), policy=None,
+        drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(), advancement_changed=lambda: None, pause_persistent_tasks=AsyncMock(), resume_execution=AsyncMock(),
     )
 
     assert await service.drain_for_deletion(session_id) is None

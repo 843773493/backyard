@@ -3,10 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import threading
 from collections.abc import Mapping
-from contextlib import aclosing
-from datetime import UTC, datetime
+from contextlib import ExitStack, aclosing, closing, nullcontext
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, TypeAlias
@@ -20,15 +21,20 @@ from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_control_store import SessionControlStore
+from app.core.session_lifecycle_gate import SessionLifecycleGate
+from app.core.sqlite_state import SQLiteStateDatabase, load_sql
 from app.schemas.internal_v2.message_stream import (
     TranscriptHistoryVersionDTO,
     TranscriptPositionDTO,
     TranscriptSettledDTO,
 )
+from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
 from app.services.infrastructure.message_stream_store import (
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
     MessageStreamError,
+    MessageStreamExpiredError,
+    MessageStreamMissingProcessError,
     MessageStreamNotFoundError,
     MessageStreamRecord,
     MessageStreamStore,
@@ -571,6 +577,48 @@ async def test_thread_observer_rechecks_transitions_during_initial_history_read(
         assert opened["turn_stream_id"] == next_stream.turn_stream_id
     assert store._thread_observers == {}
     assert store._subscriptions == {}
+
+
+@pytest.mark.asyncio
+async def test_thread_context_projection_shares_reads_and_replays_at_body_cursor(
+    message_stream_store: MessageStreamStoreCase,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="paired")
+    version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    position = TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=writer.turn_stream_id)
+    start = await writer.commit("model.started", {"model_call_id": "paired-call", "attempt": 1})
+    marker = TranscriptContextNoticesDTO.model_validate({
+        "turn_id": writer.turn_id, "turn_stream_id": writer.turn_stream_id,
+        "event_seq": start["event_seq"], "projection_epoch": 1,
+        "items": [{"id": "reminder", "kind": "context_notice", "projection": "summary",
+                   "source": {"message_sequence": 1}, "context_model_call_id": "paired-call",
+                   "context_anchor": "before_user_message",
+                   "context_content_ref": {"kind": "item", "item_id": "reminder"}}],
+    })
+    read = AsyncMock(return_value=marker)
+
+    def observe(after_seq: int = 0):
+        return store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=writer.turn_stream_id,
+            after_seq=after_seq, read_history_version=AsyncMock(return_value=version), read_context_notices=read,
+        )
+
+    async with asyncio.timeout(5), aclosing(observe()) as first, aclosing(observe()) as second:
+        for records in (first, second):
+            assert await anext(records) == position
+            opened = await anext(records)
+            assert isinstance(opened, dict) and opened["type"] == "stream.opened"
+            assert await anext(records) == marker
+        read.assert_awaited_once_with(start)
+        await first.aclose()
+        assert await anext(second) == start
+        async with aclosing(observe(after_seq=1)) as reconnected:
+            assert await anext(reconnected) == position
+            assert await anext(reconnected) == marker
+            assert await anext(reconnected) == start
+        read.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1807,12 +1855,14 @@ async def test_fsync_failure_reloads_uncertain_append_before_next_commit(
     writer = await store.open(thread_id=store._path_resolver.main_thread_id(session_id), session_id=session_id, turn_id="job_fsync_uncertain")
     subscription = await store.subscribe(writer.turn_stream_id)
 
+    stream_stat = store._stream_path(session_id, writer.turn_stream_id).stat()
     original_fsync = os.fsync
     failed = False
 
     def fail_once(fd: int) -> None:
         nonlocal failed
-        if not failed:
+        # 打开流可能还有后台快照写入，只让目标 JSONL 的 fsync 失败。
+        if not failed and os.path.samestat(os.fstat(fd), stream_stat):
             failed = True
             raise OSError("模拟 fsync 边界失败")
         original_fsync(fd)
@@ -2145,6 +2195,137 @@ async def test_activity_lifecycle_is_replayable_and_snapshot_safe(
     )
     restarted_snapshot = await restarted_writer.snapshot()
     assert restarted_snapshot["payload"]["activities"][0]["detail_available"] is False
+
+
+async def test_activity_notice_can_confirm_original_attempt_after_retry(
+    message_stream_store: MessageStreamStoreCase, sibling_thread: str,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    turn_id = "turn-retried"
+    first = await store.open(session_id=session_id, thread_id=thread_id, turn_id=turn_id, execution_id="execution-first")
+    runtime = ActivityRuntime(first, ActivityHandlerRegistry())
+    await runtime.started(activity_id="work", kind="resource.operation")
+    await runtime.failed(activity_id="work", kind="resource.operation", summary="第一次失败")
+    await runtime.started(activity_id="settled-by-turn", kind="resource.operation")
+    await first.commit("stream.failed", {"status": "failed", "message": "第一次失败"})
+    await first.commit("interrupt.rejected", {"interrupt_request_id": "late-interrupt", "reason": "already_terminal"})
+    notices = (await store.failed_activity_notices(session_id, thread_id, turn_id)).items
+    assert len(notices) == 1
+    original = notices[0].notice_id
+    second = await store.open(session_id=session_id, thread_id=thread_id, turn_id=turn_id, execution_id="execution-second")
+    runtime = ActivityRuntime(second, ActivityHandlerRegistry())
+    await runtime.started(activity_id="work", kind="resource.operation")
+    await runtime.failed(activity_id="work", kind="resource.operation", summary="第二次失败")
+
+    restarted = MessageStreamStore(path_resolver=resolver)
+    notices = (await restarted.failed_activity_notices(session_id, thread_id, turn_id)).items
+    assert len(notices) == 1 and notices[0].notice_id != original
+    requested = {original, notices[0].notice_id}
+    assert await restarted.verify_activity_notices(session_id, thread_id, first.turn_stream_id, requested) == {original}
+    assert await restarted.verify_activity_notices(session_id, sibling_thread, first.turn_stream_id, requested) == set()
+
+
+async def test_activity_notice_pages_remain_bound_to_the_original_stream(
+    message_stream_store: MessageStreamStoreCase, sibling_thread: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    stream = await store.open(session_id=session_id, thread_id=thread_id, turn_id="turn-paged")
+    runtime = ActivityRuntime(stream, ActivityHandlerRegistry())
+    # 同一 Turn 包含数 MB 无关正文，提醒冷读不能按原流大小增长。
+    await stream.commit("block.started", {"block_id": "answer", "block_index": 0, "carrier_type": "text"})
+    for _ in range(32):
+        await stream.commit("block.delta", {
+            "block_id": "answer", "block_index": 0, "carrier_type": "text",
+            "operation": "append", "text": "历史正文" * 8192,
+        })
+    await stream.commit("block.completed", {
+        "block_id": "answer", "block_index": 0, "carrier_type": "text",
+        "status": "completed", "completion_reason": "upstream_completed",
+    })
+    for index in range(66):
+        await runtime.started(activity_id=f"work-{index}", kind="resource.operation")
+        await runtime.failed(activity_id=f"work-{index}", kind="resource.operation", summary=f"失败 {index}")
+    await stream.commit("stream.completed", {"status": "completed"})
+    assert store._stream_path(session_id, stream.turn_stream_id).stat().st_size > 3 * 1024 * 1024
+
+    # 模拟旧版本有原消息流、没有派生 SQLite 索引。恢复走真实 owner。
+    store._stream_index(session_id)._required.unlink()
+    store._stream_index(session_id).path.unlink()
+    restarted = MessageStreamStore(path_resolver=resolver)
+    assert await restarted.reconcile_unfinished_streams() == 0
+
+    def forbid_history(*_args, **_kwargs):
+        raise AssertionError("冷读活动摘要和确认不能打开原消息流历史")
+
+    monkeypatch.setattr(restarted, "_read_index", forbid_history)
+    monkeypatch.setattr(restarted, "_read_state_from_disk", forbid_history)
+    first = await restarted.failed_activity_notices(session_id, thread_id, "turn-paged")
+    assert [notice.message for notice in first.items] == [f"失败 {index}" for index in range(65, 1, -1)]
+    assert first.next_after == first.items[-1].notice_id
+    older = await restarted.adjacent_activity_notices(session_id, thread_id, first.next_after, newer=False)
+    assert older.previous_before == older.items[0].notice_id
+    newer = await restarted.adjacent_activity_notices(session_id, thread_id, older.previous_before, newer=True)
+    assert newer == first
+    assert [notice.message for notice in older.items] == ["失败 1", "失败 0"]
+    assert older.next_after is None
+    wanted = {first.items[3].notice_id, older.items[1].notice_id, f"activity:{stream.turn_stream_id}:missing"}
+    assert await restarted.verify_activity_notices(session_id, thread_id, stream.turn_stream_id, wanted) == wanted - {
+        f"activity:{stream.turn_stream_id}:missing",
+    }
+    with pytest.raises(MessageStreamNotFoundError):
+        await restarted.adjacent_activity_notices(session_id, sibling_thread, first.next_after, newer=False)
+
+
+async def test_message_stream_index_recovers_append_before_index_publication(
+    message_stream_store: MessageStreamStoreCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    stream = await store.open(session_id=session_id, thread_id=thread_id, turn_id="turn-index-failure")
+    runtime = ActivityRuntime(stream, ActivityHandlerRegistry())
+    await runtime.started(activity_id="work", kind="resource.operation")
+
+    def unavailable(*_args):
+        raise RuntimeError("模拟索引未提交")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(type(store._stream_index(session_id)), "update", unavailable)
+        with pytest.raises(RuntimeError, match="索引未提交"):
+            await runtime.failed(activity_id="work", kind="resource.operation", summary="原流已提交")
+    await stream.commit("stream.completed", {"status": "completed"})
+    cold = MessageStreamStore(path_resolver=resolver)
+    assert [item.message for item in (await cold.failed_activity_notices(session_id, thread_id, "turn-index-failure")).items] == [
+        "原流已提交",
+    ]
+
+
+async def test_message_stream_index_fails_explicitly_until_startup_recovers(
+    message_stream_store: MessageStreamStoreCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    stream = await store.open(session_id=session_id, thread_id=thread_id, turn_id="turn-index-unavailable")
+    runtime = ActivityRuntime(stream, ActivityHandlerRegistry())
+    await runtime.started(activity_id="work", kind="resource.operation")
+    await runtime.failed(activity_id="work", kind="resource.operation", summary="主执行前的独立失败")
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError("模拟索引持续无法提交")
+
+    with monkeypatch.context() as failure:
+        index = type(store._stream_index(session_id))
+        failure.setattr(index, "update", unavailable)
+        failure.setattr(index, "recover", unavailable)
+        with pytest.raises(OSError, match="持续无法提交"):
+            await stream.commit("stream.failed", {"status": "failed", "message": "执行失败"})
+        with pytest.raises(MessageStreamError, match="活动索引不可用"):
+            await store.failed_activity_notices(session_id, thread_id, stream.turn_id)
+
+    assert await store.reconcile_unfinished_streams() == 0
+    page = await store.failed_activity_notices(session_id, thread_id, stream.turn_id)
+    assert [notice.message for notice in page.items] == ["主执行前的独立失败"]
 
 
 @pytest.mark.asyncio
@@ -2908,3 +3089,234 @@ async def test_index_locks_are_bounded_and_stable_per_session(
     distinct_locks = {store._index_lock_for(f"ses_index_bound_{index}") for index in range(1000)}
     assert len(distinct_locks) <= shards
     assert len(store._index_locks) == shards
+
+
+@pytest.mark.asyncio
+async def test_settled_process_expires_after_read_release_then_retries_cleanup_and_resumes(
+    message_stream_store: MessageStreamStoreCase, sibling_thread: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    turn_id = "retirement-resume"
+    selector = {"session_id": session_id, "thread_id": thread_id, "turn_id": turn_id}
+    writer = await store.open(**selector, job_id="job-retirement", execution_id=f"execution:{turn_id}")
+    owner = admit_message_stream_writer(writer, resolver)
+    admission = owner.execution_admission_for_job(session_id, thread_id=thread_id, job_id=writer.job_id)
+    runtime = ActivityRuntime(writer, ActivityHandlerRegistry())
+    await runtime.started(activity_id="independent-failure", kind="resource.operation")
+    await runtime.failed(activity_id="independent-failure", kind="resource.operation", summary="稍后仍可确认")
+    await runtime.started(activity_id="subsequent-failure", kind="resource.operation")
+    await runtime.failed(activity_id="subsequent-failure", kind="resource.operation", summary="另一次独立失败")
+    owner.mark_execution_lost(session_id, thread_id=thread_id, turn_id=turn_id, execution_id=admission.execution_id,
+                              failure={"code": "execution_lost", "message": "验收前序执行"})
+    admit_session = lambda _: nullcontext()
+    before = await store.retire_settled_streams(owner, admit_session)
+    assert before.candidates == 0
+    terminal = await writer.close_from_execution(owner, admission)
+    await asyncio.gather(*store._snapshot_tasks.values())
+    index = store._stream_index(session_id)
+    record = index.stream(writer.turn_stream_id)
+    assert record.terminal_commit_id == terminal["payload"]["terminal_commit_id"]
+    assert record.retire_after <= int(datetime.now(UTC).timestamp() * 1_000_000)
+    legacy_deadline = int((datetime.now(UTC) + timedelta(days=7)).timestamp() * 1_000_000)
+    with index._connection(write=True) as connection:
+        connection.execute("UPDATE activity_streams SET retire_after=? WHERE stream_id=?",
+                           (legacy_deadline, writer.turn_stream_id))
+    paths = store._process_paths(session_id, writer.turn_stream_id)
+    expected_bytes = sum(path.stat().st_size for path in paths if path.exists())
+    with ExitStack() as scope:
+        await store.open_existing(**selector, read_scope=scope)
+        held = await store.retire_settled_streams(owner, admit_session)
+        assert (held.candidates, held.expired) == (1, 0)
+        assert paths[0].is_file()
+    unlink = Path.unlink
+
+    def fail_snapshot(path: Path, *args, **kwargs):
+        if path == paths[1]:
+            raise PermissionError("测试占用原快照")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "unlink", fail_snapshot)
+        with pytest.raises(ExceptionGroup, match="消息流回收存在失败"):
+            await store.retire_settled_streams(owner, admit_session)
+    assert not paths[0].exists() and paths[1].exists()
+    assert index.stream(writer.turn_stream_id).retirement_state == 1
+    with pytest.raises(MessageStreamExpiredError):
+        await store.open_existing(**selector)
+    with pytest.raises(MessageStreamNotFoundError):
+        await store.open_existing(**{**selector, "thread_id": sibling_thread}, turn_stream_id=writer.turn_stream_id)
+    with pytest.raises(MessageStreamNotFoundError):
+        await store.open_existing(**selector, turn_stream_id=writer.turn_stream_id, execution_id="another-execution")
+
+    cold = MessageStreamStore(path_resolver=resolver)
+    with monkeypatch.context() as probe:
+        probe.setattr(cold, "_read_state_from_disk", lambda *_: pytest.fail("重启不得重放已过期原件"))
+        assert await cold.reconcile_unfinished_streams(terminal_status_writer=owner) == 0
+    retained_bytes = paths[1].stat().st_size
+    gate = SessionLifecycleGate(resolver.sessions_root)
+    cleanup_entered, cleanup_released = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    remove = cold._remove_process_files
+
+    def pause_cleanup(session_id, stream_id):
+        loop.call_soon_threadsafe(cleanup_entered.set)
+        assert cleanup_released.wait(5), "清理屏障未释放"
+        return remove(session_id, stream_id)
+
+    monkeypatch.setattr(cold, "_remove_process_files", pause_cleanup)
+    sweep = asyncio.create_task(cold.retire_settled_streams(owner, gate.shared))
+    try:
+        await asyncio.wait_for(cleanup_entered.wait(), 3)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05), gate.exclusive(session_id):
+                pytest.fail("Session 删除准入不得越过仍在清理的流")
+        async with asyncio.timeout(3):
+            successor = owner.resume_turn(session_id, thread_id=thread_id, turn_id=turn_id, job_id="job-successor")
+            writers = await asyncio.gather(*(cold.open(
+                **selector, job_id=successor["job_id"], execution_id=successor["execution_id"],
+            ) for _ in range(2)))
+            with pytest.raises(MessageStreamExpiredError):
+                await cold.open_existing(**selector, execution_id=admission.execution_id)
+    finally:
+        cleanup_released.set()
+        swept = await sweep
+    assert swept.expired == 0 and swept.cleaned == 1 and swept.released_bytes == retained_bytes < expected_bytes
+    assert not any(path.exists() for path in paths)
+    assert index.stream(writer.turn_stream_id).retirement_state == 2
+    notices = await cold.failed_activity_notices(session_id, thread_id, turn_id, execution_id=admission.execution_id)
+    cursor, original = notices.items
+    older = await cold.adjacent_activity_notices(session_id, thread_id, cursor.notice_id, newer=False)
+    assert older.items == [original]
+    notice_id = original.notice_id
+    assert await cold.verify_activity_notices(session_id, thread_id, writer.turn_stream_id, {notice_id}) == {notice_id}
+    assert await cold.verify_activity_notices(session_id, sibling_thread, writer.turn_stream_id, {notice_id}) == set()
+
+    assert writers[0].turn_stream_id == writers[1].turn_stream_id != writer.turn_stream_id
+    with pytest.raises(MessageStreamExpiredError):
+        await cold.open_existing(**selector, execution_id=admission.execution_id)
+    with pytest.raises(MessageStreamExpiredError):
+        await cold.open(**selector, execution_id=admission.execution_id)
+    await cold.publish_interrupt_terminal(owner, admission)
+    assert (await cold.get_state(writers[0].turn_stream_id))["stream_status"] == "open"
+    async with asyncio.timeout(3), gate.exclusive(session_id):
+        assert not any(path.exists() for path in paths)
+    index.path.unlink()
+    with pytest.raises(RuntimeError, match="消息流活动索引缺失"):
+        await MessageStreamStore(path_resolver=resolver).reconcile_unfinished_streams(terminal_status_writer=owner)
+    assert not index.path.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["failed", "interrupted"])
+async def test_known_v1_index_backup_and_handoff_survive_restarts(
+    message_stream_store: MessageStreamStoreCase, monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    turn_id, job_id = "v1-upgrade", "job-v1-upgrade"
+    writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id=turn_id, job_id=job_id)
+    owner = admit_message_stream_writer(writer, resolver)
+    admission = owner.execution_admission_for_job(session_id, thread_id=thread_id, job_id=job_id)
+    commit_id = owner.converge_execution(session_id, thread_id=thread_id, turn_id=turn_id,
+        execution_id=admission.execution_id, outcome=outcome, turn_status=outcome)
+    await writer.close_from_execution(owner, admission)
+    await asyncio.gather(*store._snapshot_tasks.values())
+    paths = store._process_paths(session_id, writer.turn_stream_id)
+    original = {path: path.read_bytes() for path in paths if path.exists()}
+
+    index = store._stream_index(session_id)
+    index.path.unlink()
+    index._required.unlink()
+    v1 = load_sql("app.services.infrastructure.message_stream_index", "migrations/001_activity_index.sql")
+    with (
+        SQLiteStateDatabase(path=index.path, schema_version=1, migrations=(v1,)),
+        closing(sqlite3.connect(index.path)) as connection,
+        connection,
+    ):
+        connection.execute(
+            "INSERT INTO activity_streams VALUES (?, ?, ?, NULL, 1)", (writer.turn_stream_id, thread_id, turn_id),
+        )
+
+    cold = MessageStreamStore(path_resolver=resolver)
+    assert cold.preview_stream_index_upgrade() == 1
+    assert await cold.reconcile_unfinished_streams(terminal_status_writer=owner) == 0
+    assert cold.preview_stream_index_upgrade() is None
+    registered = index.stream(writer.turn_stream_id)
+    assert registered.retire_after <= int(datetime.now(UTC).timestamp() * 1_000_000)
+    assert registered.execution_id == admission.execution_id
+    assert (registered.terminal_commit_id, registered.terminal_outcome) == (commit_id, outcome)
+    backups = list(index.path.parent.glob("activity-index.sqlite.v1-*.bak"))
+    backup, = backups
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+        assert connection.execute("SELECT stream_id FROM activity_streams").fetchall() == [(writer.turn_stream_id,)]
+    assert await cold.reconcile_unfinished_streams(terminal_status_writer=owner) == 0
+    assert index.stream(writer.turn_stream_id) == registered
+    assert {path: path.read_bytes() for path in original} == original
+    assert list(index.path.parent.glob("activity-index.sqlite.v1-*.bak")) == backups
+
+    monkeypatch.setattr(resolver, "list_nodes", lambda **_: pytest.fail("维护不应投影全部会话"))
+    paths[0].unlink()
+    with pytest.raises(ExceptionGroup) as failure:
+        await cold.retire_settled_streams(owner, lambda _: nullcontext())
+    assert any(isinstance(error, MessageStreamMissingProcessError) for error in failure.value.exceptions)
+    assert index.stream(writer.turn_stream_id).retirement_state == 0
+
+
+@pytest.mark.asyncio
+async def test_retirement_batch_advances_past_busy_stream_and_drains_cancelled_cleanup(
+    message_stream_store: MessageStreamStoreCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    streams = []
+    for turn_id in ("batch-one", "batch-two"):
+        writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id=turn_id,
+                                  job_id=f"job-{turn_id}", execution_id=f"execution:{turn_id}")
+        owner = admit_message_stream_writer(writer, resolver)
+        admission = owner.execution_admission_for_job(session_id, thread_id=thread_id, job_id=writer.job_id)
+        owner.mark_execution_lost(session_id, thread_id=thread_id, turn_id=turn_id, execution_id=admission.execution_id,
+                                  failure={"code": "execution_lost", "message": "验收批次推进"})
+        await writer.close_from_execution(owner, admission)
+        streams.append(writer)
+    await asyncio.gather(*store._snapshot_tasks.values())
+    monkeypatch.setattr(message_stream_store_module, "MESSAGE_STREAM_MAINTENANCE_STREAMS", 1)
+    gate = SessionLifecycleGate(resolver.sessions_root)
+    index = store._stream_index(session_id)
+    remove = store._remove_process_files
+    entered, released = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def pause_cleanup(session_id, stream_id):
+        assert stream_id == streams[1].turn_stream_id
+        loop.call_soon_threadsafe(entered.set)
+        assert released.wait(5), "清理屏障未释放"
+        return remove(session_id, stream_id)
+
+    with ExitStack() as scope:
+        await store.open_existing(session_id=session_id, thread_id=thread_id, turn_id="batch-one", read_scope=scope)
+        blocked = await store.retire_settled_streams(owner, gate.shared)
+        assert (blocked.candidates, blocked.expired) == (1, 0)
+        with monkeypatch.context() as probe:
+            probe.setattr(store, "_remove_process_files", pause_cleanup)
+            sweep = asyncio.create_task(store.retire_settled_streams(owner, gate.shared))
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                sweep.cancel()
+                with pytest.raises(TimeoutError):
+                    async with asyncio.timeout(0.05), gate.exclusive(session_id):
+                        pytest.fail("维护取消后仍须等待原文件删除完成")
+                assert not sweep.done()
+            finally:
+                released.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await sweep
+        assert index.stream(streams[0].turn_stream_id).retirement_state == 0
+        assert index.stream(streams[1].turn_stream_id).retirement_state == 1
+        retried = await store.retire_settled_streams(owner, gate.shared)
+        assert (retried.candidates, retried.expired, retried.cleaned) == (1, 0, 1)
+
+    await store.retire_settled_streams(owner, gate.shared)
+    wrapped = await store.retire_settled_streams(owner, gate.shared)
+    assert (wrapped.candidates, wrapped.expired, wrapped.cleaned) == (1, 1, 1)

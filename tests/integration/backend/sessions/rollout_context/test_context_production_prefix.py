@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from types import SimpleNamespace
+from zlib import compress
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -40,6 +41,7 @@ from app.services.infrastructure.rollout_context.assembly import (
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
     store_snapshot,
+    without_snapshot_replay,
 )
 from app.services.infrastructure.rollout_context.assembly.plans import (
     registry as plan_registry,
@@ -73,6 +75,7 @@ from app.services.mapping.itemized.canonical_langchain import (
     project_summary_source,
     summary_source_groups,
 )
+from tests.support.rollout.context_registry import mutate_seal_projection
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
@@ -215,7 +218,7 @@ def test_cold_projection_preserves_content_and_rejects_damaged_storage(
             hidden.rename(node)
 
 
-def test_prepare_reads_predecessor_once_per_attempt_and_public_composition_per_snapshot(
+def test_prepare_bounds_predecessor_reads_and_public_composition_per_snapshot(
     production_context, monkeypatch,
 ):
     saver, session, thread, _connection, manager, prepare = production_context
@@ -249,10 +252,7 @@ def test_prepare_reads_predecessor_once_per_attempt_and_public_composition_per_s
     first = prepare("snapshot-first")
     manager.observe("instruction:R01", "基础规则第二版", revision="instructions:2")
     second = prepare("snapshot-second")
-    assert len(reads) == len({id(snapshot) for snapshot, _ in reads}) == 2
-    assert [None if previous is None else previous.assembly_id for _, previous in reads] == [
-        None, first["assembly_id"],
-    ]
+    assert not reads
     assert seal_predecessors == [first["assembly_id"], second["assembly_id"]]
     assert identities == [None] * 3 + [first["assembly_id"]] * 3
     cold = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
@@ -270,7 +270,7 @@ def test_prepare_reads_predecessor_once_per_attempt_and_public_composition_per_s
         )
         assert reads[-1][0] is snapshot
         assert reads[-1][1].assembly_id == second["assembly_id"]
-    assert len(reads) == 3
+    assert len(reads) == 1
     assert (plan.session_id, plan.thread_id) == (session, thread)
 
 
@@ -310,26 +310,27 @@ def test_source_frontier_reads_only_its_consumed_history(production_context, dam
     saver, session, thread, connection, manager, prepare = production_context
     first = prepare("source-history-first")
     manager.observe("instruction:R01", "基础规则第二版", revision="instructions:2")
-    prepare("source-history-second")
+    second = prepare("source-history-second")
     if damage == "old-request-body":
         raw = connection.execute("SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (first["assembly_id"],)).fetchone()[0]
-        node_id = json.loads(raw)["request_hash_preimage"]["node"]
-        connection.execute("UPDATE assembly_content_nodes SET body_json='{}' WHERE node_id=?", (node_id,))
+        connection.execute(
+            "UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?",
+            (without_snapshot_replay(raw) + b"broken", first["assembly_id"]),
+        )
     elif damage == "source-binding":
-        connection.execute("UPDATE context_assembly_contributions SET binding_manifest_json=json_set(binding_manifest_json, '$.source_binding.source_ref', 'forged-source') WHERE assembly_id=?", (first["assembly_id"],))
+        mutate_seal_projection(connection,"UPDATE context_assembly_contributions SET binding_manifest_json=json_set(binding_manifest_json, '$.source_binding.source_ref', 'forged-source') WHERE assembly_id=?", (first["assembly_id"],))
     else:
-        connection.execute("UPDATE context_assembly_selections SET source_cut_position_kind=NULL, source_cut_item_id=NULL WHERE assembly_id=?", (first["assembly_id"],))
+        mutate_seal_projection(connection,"UPDATE context_assembly_selections SET source_cut_position_kind=NULL, source_cut_item_id=NULL WHERE assembly_id=?", (first["assembly_id"],))
     connection.commit()
-    if damage == "old-request-body":
-        third = prepare("source-history-third")
-        assert third["snapshot"].seal_binding.previous_assembly_id != first["assembly_id"]
-        with pytest.raises(ValueError, match="assembly content hash"):
-            saver.get_context_assembly(session, thread, assembly_id=first["assembly_id"])
-    else:
-        before = connection.execute("SELECT assembly_id FROM context_assemblies").fetchall()
-        with pytest.raises(RuntimeError, match="source-cut"):
-            prepare("source-history-third")
-        assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == before
+    third = prepare("source-history-third")
+    assert third["snapshot"].seal_binding.previous_assembly_id == second["assembly_id"]
+    match = {
+        "old-request-body": "assembly content 精确正文损坏",
+        "source-binding": "context assembly frozen sources",
+        "source-position": "context assembly frozen sources",
+    }[damage]
+    with pytest.raises((ValueError, RuntimeError), match=match):
+        saver.get_context_assembly(session, thread, assembly_id=first["assembly_id"])
 
 
 @pytest.mark.parametrize("production_context", [False], indirect=True, ids=["no-sources"])
@@ -343,10 +344,9 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
     original_read = assemblies._read_context_assembly_connection
     original_validate = plan_registry.validate_sealed_plan
     original_hash = plan_registry.persisted_runtime_seal_hash
-    original_registry = plan_registry.validate_registry
     original_parse = ContextAssemblySnapshot.from_dict
     original_draft_hash = plan_registry.canonical_json_bytes_and_hash
-    validations, hashes, registries, parsed, drafts, reads, registrations = [], [], [], [], [], [], []
+    validations, hashes, parsed, drafts, reads, registrations = [], [], [], [], [], []
 
     def validate(plan, snapshot):
         original_validate(plan, snapshot)
@@ -356,10 +356,6 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
         result = original_hash(snapshot_json, *args)
         hashes.append(json.loads(snapshot_json)["assembly_id"])
         return result
-
-    def validate_registry(connection, plan, assembly_id):
-        original_registry(connection, plan, assembly_id)
-        registries.append(plan.plan_id)
 
     def parse(cls, value):
         snapshot = original_parse(value)
@@ -373,11 +369,11 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
 
     def read_registration(connection, *args, **kwargs):
         validated_rows = kwargs.get("validated_predecessors")
-        before = (len(validations), len(hashes), len(registries), len(parsed), len(drafts))
+        before = (len(validations), len(hashes), len(parsed), len(drafts))
         initial_size = None if validated_rows is None else len(validated_rows)
         result = original_registration(connection, *args, **kwargs)
         delta = tuple(after - start for after, start in zip(
-            (len(validations), len(hashes), len(registries), len(parsed), len(drafts)), before, strict=True,
+            (len(validations), len(hashes), len(parsed), len(drafts)), before, strict=True,
         ))
         registrations.append((validated_rows, initial_size, result, delta))
         return result
@@ -394,14 +390,13 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
 
     monkeypatch.setattr(plan_registry, "validate_sealed_plan", validate)
     monkeypatch.setattr(plan_registry, "persisted_runtime_seal_hash", seal_hash)
-    monkeypatch.setattr(plan_registry, "validate_registry", validate_registry)
     monkeypatch.setattr(plan_registry, "canonical_json_bytes_and_hash", draft_hash)
     monkeypatch.setattr(ContextAssemblySnapshot, "from_dict", classmethod(parse))
     monkeypatch.setattr(assembly_reader, "read_registration", read_registration)
     monkeypatch.setattr(assemblies, "_read_context_assembly_connection", read)
     second = prepare("pure-validation-second")
     assert [entry[1] for entry in registrations] == [0, 1]
-    assert [entry[3] for entry in registrations] == [(1, 1, 1, 1, 1), (0, 0, 1, 1, 1)]
+    assert [entry[3] for entry in registrations] == [(1, 1, 1, 1), (0, 0, 1, 1)]
     assert registrations[0][0] is registrations[1][0]
     assert registrations[0][2] is not registrations[1][2]
     assert registrations[0][2].draft is not registrations[1][2].draft
@@ -411,8 +406,8 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
     for _connection, _snapshot, statements in reads:
         assert any("FROM context_assemblies WHERE assembly_id =" in sql for sql in statements)
         for table in (
-            "context_plans", "context_plan_refs", "context_plan_contributions", "tool_set_snapshots",
-            "assembly_item_refs", "context_assembly_contributions", "context_assembly_selections",
+            "context_plans",
+            "context_assembly_contributions", "context_assembly_selections",
         ):
             assert any(f"FROM {table} WHERE" in sql for sql in statements), table
 
@@ -420,7 +415,7 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
     prepare("pure-validation-third")
     assert [entry[1] for entry in registrations] == [0, 1, 0, 1]
     assert [entry[2].assembly_id for entry in registrations[2:]] == [second["assembly_id"]] * 2
-    assert [entry[3] for entry in registrations[2:]] == [(1, 1, 1, 1, 1), (0, 0, 1, 1, 1)]
+    assert [entry[3] for entry in registrations[2:]] == [(1, 1, 1, 1), (0, 0, 1, 1)]
     assert registrations[2][0] is registrations[3][0]
     assert registrations[0][0] is not registrations[2][0]
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
@@ -428,7 +423,7 @@ def test_prepare_reuses_only_pure_predecessor_validation_within_one_attempt(
         again = cold.get_context_assembly(session, thread, assembly_id=second["assembly_id"])
     assert again is not restored
     assert [entry[0] for entry in registrations[-2:]] == [None, None]
-    assert [entry[3] for entry in registrations[-2:]] == [(1, 1, 1, 1, 1), (1, 1, 1, 1, 1)]
+    assert [entry[3] for entry in registrations[-2:]] == [(1, 1, 1, 1), (1, 1, 1, 1)]
 
 
 @pytest.mark.parametrize("production_context", [False], indirect=True, ids=["no-sources"])
@@ -453,10 +448,10 @@ def test_prepare_revalidates_predecessor_changed_after_assembly_insert(
         changed_value = json.dumps(DetailRef(session, thread, assembly_id, "forged-detail").to_dict())
     elif changed_field == "snapshot_json":
         table, identity, identity_value = "context_assemblies", "assembly_id", assembly_id
-        changed_value = " " + connection.execute(
+        changed_value = b" " + connection.execute(
             "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (assembly_id,),
         ).fetchone()[0]
-    changed_sql = "'" + changed_value.replace("'", "''") + "'"
+    changed_sql = f"X'{changed_value.hex()}'" if isinstance(changed_value, bytes) else "'" + changed_value.replace("'", "''") + "'"
     connection.execute(
         "CREATE TRIGGER change_predecessor_after_insert AFTER INSERT ON context_assemblies "
         f"BEGIN UPDATE {table} SET {changed_field}={changed_sql} "
@@ -490,7 +485,7 @@ def test_prepare_revalidates_predecessor_changed_after_assembly_insert(
     monkeypatch.setattr(assembly_reader, "read_registration", read_registration)
     monkeypatch.setattr(plan_registry, "validate_sealed_plan", validate)
     monkeypatch.setattr(plan_registry, "persisted_runtime_seal_hash", seal_hash)
-    expected_error = "source-mismatch: assembly content manifest 非canonical JSON" if changed_field == "snapshot_json" else "source-mismatch: sealed plan preimage 与 assembly 不一致"
+    expected_error = "source-mismatch: assembly content manifest 格式不受支持" if changed_field == "snapshot_json" else "source-mismatch: sealed plan preimage 与 assembly 不一致"
     with pytest.raises(ValueError, match=expected_error):
         prepare("predecessor-after-trigger")
     assert len(stages) == 2
@@ -512,7 +507,7 @@ def test_prepare_revalidates_predecessor_changed_after_assembly_insert(
     ]
     assert connection.execute("SELECT plan_state FROM context_plans WHERE plan_id<>?", (plan_id,)).fetchall() == [("unsealed",)]
     for table in (
-        "assembly_item_refs", "context_assembly_contributions", "context_assembly_selections",
+        "context_assembly_contributions", "context_assembly_selections",
         "resource_activation_assembly_bindings",
     ):
         assert connection.execute(f"SELECT DISTINCT assembly_id FROM {table} WHERE assembly_id<>?", (assembly_id,)).fetchall() == []
@@ -820,14 +815,19 @@ def test_independent_cold_projection_and_retry_reject_persisted_damage_after_ack
     def acknowledge_then_damage(*args, **kwargs):
         receipt = original_ack(*args, **kwargs)
         acknowledged.append(receipt.assembly_id)
-        table, column = (
-            ("context_assemblies", "plan_hash") if damage == "assembly-manifest"
-            else ("resource_activation_assembly_bindings", "request_hash")
-        )
-        connection.execute(
-            f"UPDATE {table} SET {column}='forged-after-ack' WHERE assembly_id=?",
-            (receipt.assembly_id,),
-        )
+        if damage == "assembly-manifest":
+            connection.execute(
+                "UPDATE context_assemblies SET plan_hash='forged-after-ack' WHERE assembly_id=?",
+                (receipt.assembly_id,),
+            )
+        else:
+            connection.execute(
+                "UPDATE resource_activation_snapshot_facts SET bindings_hash='forged-after-ack' "
+                "WHERE facts_id=(SELECT facts_id FROM resource_activation_snapshots "
+                "JOIN resource_activation_assembly_bindings USING(session_id,thread_id,activation_snapshot_id) "
+                "WHERE assembly_id=?)",
+                (receipt.assembly_id,),
+            )
         connection.commit()
         return receipt
 
@@ -858,7 +858,7 @@ def test_independent_cold_projection_and_retry_reject_persisted_damage_after_ack
         "SELECT latest_visible_committed_revision FROM context_source_control_states"
     ).fetchone() == ("instructions:1",)
     assert connection.execute("SELECT assembly_id FROM context_assemblies").fetchall() == [(acknowledged[0],)]
-    assert list(saver._prepared_dispatches.values()) == [[result]]
+    assert list(saver._pending_sealed_dispatches.values()) == [[result]]
     assert connection.execute(
         "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?",
         (result["assembly_id"],),
@@ -1068,10 +1068,9 @@ def test_summary_prepare_does_not_read_unrelated_parent_detail(frozen_provider_w
     [
         ("UPDATE context_plans SET revision=revision+1 WHERE plan_id=NEW.plan_id;", RuntimeError, "CAS"),
         ("UPDATE context_plans SET draft_hash='forged' WHERE plan_id=NEW.plan_id;", ValueError, "draft manifest hash"),
-        ("UPDATE context_plans SET draft_json='{}' WHERE plan_id=NEW.plan_id;", ValueError, "draft manifest hash"),
-        ("DELETE FROM tool_set_snapshots WHERE plan_id=NEW.plan_id;", RuntimeError, "绑定行数"),
+        (f"UPDATE context_plans SET draft_manifest=X'{compress(b'{}').hex()}' WHERE plan_id=NEW.plan_id;", ValueError, "draft manifest hash"),
     ],
-    ids=["revision-cas", "draft-hash-cas", "draft-text-cas", "tool-rowcount"],
+    ids=["revision-cas", "draft-hash-cas", "draft-text-cas"],
 )
 def test_prepare_rejects_registry_changes_after_preflight(
     production_context, change, error, match,

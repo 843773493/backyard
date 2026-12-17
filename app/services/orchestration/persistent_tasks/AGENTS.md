@@ -18,7 +18,7 @@ start 只等待 worker 初始化；慢任务不得阻塞其他已恢复任务。
 
 `contexts.py`只从冻结定义、触发及判断构造动作输入。event保留逐次运行身份；state以任务为稳定来源，内容revision不包含run_id、触发键和判断理由，状态素材仍是原trigger payload及condition result。正文归原canonical owner，禁止任务另存上下文历史。
 
-执行结束事件只唤醒同一worker；触发事实来自原canonical终态提交，按原owner有界读取并与来源游标原子接受，不建立第二份执行历史。新订阅/更换来源和暂停后恢复取当前明确起点，改名保留游标。
+执行结束事件冻结原 Job 身份并唤醒同一 worker，任务归属查询及执行触发匹配在 worker 内进行。触发事实来自原 canonical 终态提交，按原 owner 有界读取并与来源游标原子接受。新订阅、更换来源和暂停后恢复取当前明确起点，改名保留游标。任务 worker 将尚在判断接力的 Thread 交回 Job owner，由 Job owner 核对后继准入并发布调度收敛。
 
 模型判断通过原派生执行入口，使用判断 Thread 的 Agent、模型与获准的只读工具。Run 只保存派生任务引用，等待时释放 worker 槽并订阅后台注册器变更。恢复先核对原任务身份。开始前核对 Run 的控制资格，成功后只读最终 Model Call 已完成的 canonical 输出；迟到结果由原决定事务抑制动作。
 

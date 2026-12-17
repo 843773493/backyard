@@ -24,10 +24,18 @@ from app.agents.summarization.state import (
     SummaryGenerationError,
 )
 from app.domain.itemized.compaction import ReadyCompactionCandidate
+from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import sha256_jcs
+from app.services.infrastructure.agent_memory.store import MemoryView, PublishedMemory
 from app.services.infrastructure.compaction_policy import (
     CompactionPolicyOwner,
     EndpointIdentity,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
+    PendingContextSourceBatch,
+)
+from app.services.infrastructure.rollout_context.runtime.prefix_compiler import (
+    source_contributions,
 )
 from app.testing.model_stream import chat_completion_frames
 from tests.integration.backend.sessions.rollout_context.test_compaction_generation import (
@@ -260,7 +268,10 @@ async def test_business_rejected_complete_output_is_not_a_success_sample(
 
 
 @pytest.mark.asyncio
-async def test_summary_keeps_source_update_after_excluded_canonical_tail(generation_case, production_context):
+@pytest.mark.parametrize("initial_sources", [False, True], ids=["sealed-sources", "initial-sources"])
+async def test_summary_keeps_source_update_after_excluded_canonical_tail(
+    generation_case, production_context, initial_sources,
+):
     saver, session, thread, connection, model, controller, activation, freeze = generation_case
     previous = freeze(count=1, payload_size=400)
     manager, prepare = production_context[4:]
@@ -269,16 +280,27 @@ async def test_summary_keeps_source_update_after_excluded_canonical_tail(generat
         job_id="excluded-job", admission_idempotency_key="excluded-admit", payload="UNSELECTED_LATEST_INPUT", payload_kind="text",
     )
     manager.observe("instruction:R01", "SOURCE_UPDATED_AFTER_TAIL", revision="instructions:2")
+    memory = PublishedMemory("memory-summary-regression", "PUBLISHED_MEMORY_NOT_CONVERSATION_EVIDENCE")
+    saver.read_memory_view = lambda: MemoryView("summary-regression", (memory,))
     parent = prepare("source-update-after-tail")
+    assert memory.text in str(parent["snapshot"].request_hash_preimage)
     candidate = saver._storage.compactions.freeze(
         session, thread, candidate_id="updated-source-candidate", task_id="updated-source-task",
         item_ids=tuple(ref.ref_id for ref in previous.refs), model_config_hash=previous.model_config_hash,
     )
     assert candidate.source_assembly_id == parent["snapshot"].assembly_id
     before = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall()
-    result = await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(
-        candidate, budget=SummaryCallBudget(time.time() + 30),
-    )
+    live_sources, live_tools = (), None
+    if initial_sources:
+        live_sources = source_contributions(PendingContextSourceBatch(
+            deltas=(), sources=manager.read_sources().sources,
+        ))
+        live_tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
+        assert any(memory.text in str(source.body) for source in live_sources)
+    result = await CompactionGenerator(
+        saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
+        activation=activation, initial_sources=live_sources, initial_tool_set=live_tools,
+    ).generate(candidate, budget=SummaryCallBudget(time.time() + 30))
     wire = saver.read_context_for_dispatch(
         result.dispatch_ref,
         wire_profile=responses_wire_profile(model) if result.dispatch_ref.target_format == "responses" else chat_wire_profile(model),
@@ -286,6 +308,7 @@ async def test_summary_keeps_source_update_after_excluded_canonical_tail(generat
     )["snapshot"].request_hash_preimage
     assert "SOURCE_UPDATED_AFTER_TAIL" in str(wire)
     assert "UNSELECTED_LATEST_INPUT" not in str(wire)
+    assert memory.text not in str(wire)
     assert result.source_versions == (("instruction:R01", "instructions:2"),)
     assert saver._storage.compactions.latest_ready(session, thread) == ReadyCompactionCandidate(candidate, result, False)
     assert connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchall() == before

@@ -6,8 +6,10 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
+
+import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -27,7 +29,12 @@ from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 
 
-async def test_questions_and_queue_reorder_through_real_workbench(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request):
+@pytest.mark.parametrize("scenario", ["async_user_questions", "composer_status_notices"])
+async def test_composer_status_through_real_workbench(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request, scenario):
+    await run_composer_status(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request, scenario)
+
+
+async def run_composer_status(chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request, scenario, *, retirement=False):
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
@@ -37,14 +44,16 @@ async def test_questions_and_queue_reorder_through_real_workbench(chat_backend, 
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "需要真实 Chromium"
     result_path = context.artifacts_dir / "browser-result.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
-               "node", "tests/integration/clients/web/async_user_questions.mjs"]
+    timeout_seconds = 320 if scenario == "composer_status_notices" else 150
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", str(timeout_seconds), "--",
+               "node", f"tests/integration/clients/web/{scenario}.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
-            result = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root, capture_output=True, text=True, timeout=135, check=False,
+            result = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root, capture_output=True, text=True, timeout=timeout_seconds + 15, check=False,
                 env={**os.environ, **temporary, **replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}", "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
+                    "BOXTEAM_BROWSER_BACKEND_URL": backend_url,
+                    "BOXTEAM_MESSAGE_STREAM_RETIREMENT_TEST": str(int(retirement)),
                     "BOXTEAM_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
                     "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir)})
     finally:
@@ -55,8 +64,23 @@ async def test_questions_and_queue_reorder_through_real_workbench(chat_backend, 
     assert result.returncode == 0, result.stdout + result.stderr
     actual = json.loads(result_path.read_text())
     assert actual["phase"] == "complete" and actual["pageErrors"] == []
+    if retirement:
+        return actual
+    if scenario == "composer_status_notices":
+        assert len(actual["warm"]) == 20
+        assert actual["idleRequests"] == []
+        assert actual["p95"] <= 500 and actual["max"] <= 1500
+        assert actual["openMilliseconds"][0] <= 3000
+        assert max(actual["openMilliseconds"][1], actual["warmOpenMilliseconds"]) <= 2000
+        assert actual["olderPage"]["requestId"]
+        assert actual["composerAvailableWhileReadingActivity"]
+        assert actual["historicalFailure"]["retainedAcrossConfirmationAndBootstrap"]
+        return actual
     assert actual["collapsedBodyReads"] == 0
     assert actual["questionsAfterDelete"] == 2
     assert actual["questionsAfterClear"] == 0
+    assert actual["narrowStatus"]["focusRestored"]
     assert actual["order"] == ["B 用户回答", "A 普通消息"]
-    assert actual["consumedOrder"] == ["B 用户回答", "A 普通消息"]
+    assert actual["consumedOrder"] == ["B 用户回答", "A 普通消息", "执行领取与撤回竞争"]
+    assert actual["claimedWithdrawal"]["requestId"]
+    assert actual["batchWithdrawal"]["requestId"] and actual["batchWithdrawal"]["concurrentMessageId"]

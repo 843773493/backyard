@@ -38,24 +38,8 @@ class GatewayThreadAddressRequest(_message.Message):
     item_id: str
     def __init__(self, local_gateway_id: _Optional[str] = ..., resource_gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., item_id: _Optional[str] = ...) -> None: ...
 
-class GatewayChangeAddressRequest(_message.Message):
-    __slots__ = ("local_gateway_id", "resource_gateway_id", "workspace_id", "session_id", "changeset_id", "file_uri")
-    LOCAL_GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
-    RESOURCE_GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
-    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    CHANGESET_ID_FIELD_NUMBER: _ClassVar[int]
-    FILE_URI_FIELD_NUMBER: _ClassVar[int]
-    local_gateway_id: str
-    resource_gateway_id: str
-    workspace_id: str
-    session_id: str
-    changeset_id: str
-    file_uri: str
-    def __init__(self, local_gateway_id: _Optional[str] = ..., resource_gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., session_id: _Optional[str] = ..., changeset_id: _Optional[str] = ..., file_uri: _Optional[str] = ...) -> None: ...
-
 class GatewayResourceAddressDTO(_message.Message):
-    __slots__ = ("uri", "gateway_id", "scope", "scope_id", "kind", "file_root_uri", "session_id", "thread_id", "reference_uri", "changeset_id", "change_file_uri", "item_id")
+    __slots__ = ("uri", "gateway_id", "scope", "scope_id", "kind", "file_root_uri", "session_id", "thread_id", "reference_uri", "item_id")
     URI_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     SCOPE_FIELD_NUMBER: _ClassVar[int]
@@ -65,8 +49,6 @@ class GatewayResourceAddressDTO(_message.Message):
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     THREAD_ID_FIELD_NUMBER: _ClassVar[int]
     REFERENCE_URI_FIELD_NUMBER: _ClassVar[int]
-    CHANGESET_ID_FIELD_NUMBER: _ClassVar[int]
-    CHANGE_FILE_URI_FIELD_NUMBER: _ClassVar[int]
     ITEM_ID_FIELD_NUMBER: _ClassVar[int]
     uri: str
     gateway_id: str
@@ -77,10 +59,8 @@ class GatewayResourceAddressDTO(_message.Message):
     session_id: str
     thread_id: str
     reference_uri: str
-    changeset_id: str
-    change_file_uri: str
     item_id: str
-    def __init__(self, uri: _Optional[str] = ..., gateway_id: _Optional[str] = ..., scope: _Optional[str] = ..., scope_id: _Optional[str] = ..., kind: _Optional[str] = ..., file_root_uri: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., reference_uri: _Optional[str] = ..., changeset_id: _Optional[str] = ..., change_file_uri: _Optional[str] = ..., item_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, uri: _Optional[str] = ..., gateway_id: _Optional[str] = ..., scope: _Optional[str] = ..., scope_id: _Optional[str] = ..., kind: _Optional[str] = ..., file_root_uri: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., reference_uri: _Optional[str] = ..., item_id: _Optional[str] = ...) -> None: ...
 
 class NativeDirectoryBindRequest(_message.Message):
     __slots__ = ("native_root",)
@@ -149,16 +129,18 @@ class CreateFederationManagedWorkspaceRequest(_message.Message):
     def __init__(self, root_path: _Optional[str] = ..., name: _Optional[str] = ..., create_directory: _Optional[bool] = ...) -> None: ...
 
 class CreateGatewayManagedWorkspaceRequest(_message.Message):
-    __slots__ = ("root_path", "name", "create_directory", "gateway_connection_id")
+    __slots__ = ("root_path", "name", "create_directory", "gateway_connection_id", "navigation_parent_node_id")
     ROOT_PATH_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     CREATE_DIRECTORY_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
+    NAVIGATION_PARENT_NODE_ID_FIELD_NUMBER: _ClassVar[int]
     root_path: str
     name: str
     create_directory: bool
     gateway_connection_id: str
-    def __init__(self, root_path: _Optional[str] = ..., name: _Optional[str] = ..., create_directory: _Optional[bool] = ..., gateway_connection_id: _Optional[str] = ...) -> None: ...
+    navigation_parent_node_id: str
+    def __init__(self, root_path: _Optional[str] = ..., name: _Optional[str] = ..., create_directory: _Optional[bool] = ..., gateway_connection_id: _Optional[str] = ..., navigation_parent_node_id: _Optional[str] = ...) -> None: ...
 
 class PortForwardEndpoint(_message.Message):
     __slots__ = ("host_id", "address", "port")
@@ -1115,18 +1097,20 @@ class GatewayManagedWorkspaceDTO(_message.Message):
     def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., name: _Optional[str] = ..., status: _Optional[str] = ..., removable: _Optional[bool] = ..., system_default: _Optional[bool] = ...) -> None: ...
 
 class GatewayManagedWorkspaceListDTO(_message.Message):
-    __slots__ = ("gateway_connection_id", "gateway_id", "gateway_name", "connection_kind", "items")
+    __slots__ = ("gateway_connection_id", "gateway_id", "gateway_name", "connection_kind", "items", "created_workspace_id")
     GATEWAY_CONNECTION_ID_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_NAME_FIELD_NUMBER: _ClassVar[int]
     CONNECTION_KIND_FIELD_NUMBER: _ClassVar[int]
     ITEMS_FIELD_NUMBER: _ClassVar[int]
+    CREATED_WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     gateway_connection_id: str
     gateway_id: str
     gateway_name: str
     connection_kind: str
     items: _containers.RepeatedCompositeFieldContainer[GatewayManagedWorkspaceDTO]
-    def __init__(self, gateway_connection_id: _Optional[str] = ..., gateway_id: _Optional[str] = ..., gateway_name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagedWorkspaceDTO, _Mapping]]] = ...) -> None: ...
+    created_workspace_id: str
+    def __init__(self, gateway_connection_id: _Optional[str] = ..., gateway_id: _Optional[str] = ..., gateway_name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagedWorkspaceDTO, _Mapping]]] = ..., created_workspace_id: _Optional[str] = ...) -> None: ...
 
 class GatewayRemoteConnectionSummaryDTO(_message.Message):
     __slots__ = ("gateway_connection_id", "gateway_id", "name", "host", "port", "username", "ssh_config_host", "remote_gateway_port", "config_event_cursor", "config_reload_state", "restart_required", "candidate_ref")
@@ -1411,7 +1395,7 @@ class GatewayUIAssetListDTO(_message.Message):
     def __init__(self, items: _Optional[_Iterable[_Union[GatewayUIAssetDTO, _Mapping]]] = ...) -> None: ...
 
 class GatewayManagementTargetDTO(_message.Message):
-    __slots__ = ("gateway_id", "name", "connection_kind", "gateway_connection_id", "connection_error", "source_owner", "remote_gateway_port", "host", "port", "username", "ssh_config_host", "private_key_path", "configuration_revision", "status", "enabled")
+    __slots__ = ("gateway_id", "name", "connection_kind", "gateway_connection_id", "connection_error", "source_owner", "remote_gateway_port", "host", "port", "username", "ssh_config_host", "private_key_path", "configuration_revision", "status", "enabled", "reverse_access_status", "reverse_access_revision")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     CONNECTION_KIND_FIELD_NUMBER: _ClassVar[int]
@@ -1427,6 +1411,8 @@ class GatewayManagementTargetDTO(_message.Message):
     CONFIGURATION_REVISION_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     ENABLED_FIELD_NUMBER: _ClassVar[int]
+    REVERSE_ACCESS_STATUS_FIELD_NUMBER: _ClassVar[int]
+    REVERSE_ACCESS_REVISION_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     name: str
     connection_kind: str
@@ -1442,7 +1428,9 @@ class GatewayManagementTargetDTO(_message.Message):
     configuration_revision: str
     status: str
     enabled: bool
-    def __init__(self, gateway_id: _Optional[str] = ..., name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., connection_error: _Optional[str] = ..., source_owner: _Optional[str] = ..., remote_gateway_port: _Optional[int] = ..., host: _Optional[str] = ..., port: _Optional[int] = ..., username: _Optional[str] = ..., ssh_config_host: _Optional[str] = ..., private_key_path: _Optional[str] = ..., configuration_revision: _Optional[str] = ..., status: _Optional[str] = ..., enabled: _Optional[bool] = ...) -> None: ...
+    reverse_access_status: str
+    reverse_access_revision: str
+    def __init__(self, gateway_id: _Optional[str] = ..., name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., connection_error: _Optional[str] = ..., source_owner: _Optional[str] = ..., remote_gateway_port: _Optional[int] = ..., host: _Optional[str] = ..., port: _Optional[int] = ..., username: _Optional[str] = ..., ssh_config_host: _Optional[str] = ..., private_key_path: _Optional[str] = ..., configuration_revision: _Optional[str] = ..., status: _Optional[str] = ..., enabled: _Optional[bool] = ..., reverse_access_status: _Optional[str] = ..., reverse_access_revision: _Optional[str] = ...) -> None: ...
 
 class GatewayManagementDirectoryDTO(_message.Message):
     __slots__ = ("local_gateway_id", "items", "revision")
@@ -1455,7 +1443,7 @@ class GatewayManagementDirectoryDTO(_message.Message):
     def __init__(self, local_gateway_id: _Optional[str] = ..., items: _Optional[_Iterable[_Union[GatewayManagementTargetDTO, _Mapping]]] = ..., revision: _Optional[int] = ...) -> None: ...
 
 class GatewayWorkspaceDTO(_message.Message):
-    __slots__ = ("workspace_id", "name", "backend_url", "connection_kind", "status", "active", "managed", "removable", "system_default", "runtime_action", "config_reload", "services", "connection_error", "checked_at", "backend_generation", "affected_workspace_ids", "gateway_id", "parent_workspace", "remote_gateways", "backend_id")
+    __slots__ = ("workspace_id", "name", "backend_url", "connection_kind", "status", "active", "managed", "removable", "system_default", "runtime_action", "services", "connection_error", "checked_at", "backend_generation", "affected_workspace_ids", "gateway_id", "parent_workspace", "remote_gateways", "backend_id")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     BACKEND_URL_FIELD_NUMBER: _ClassVar[int]
@@ -1466,7 +1454,6 @@ class GatewayWorkspaceDTO(_message.Message):
     REMOVABLE_FIELD_NUMBER: _ClassVar[int]
     SYSTEM_DEFAULT_FIELD_NUMBER: _ClassVar[int]
     RUNTIME_ACTION_FIELD_NUMBER: _ClassVar[int]
-    CONFIG_RELOAD_FIELD_NUMBER: _ClassVar[int]
     SERVICES_FIELD_NUMBER: _ClassVar[int]
     CONNECTION_ERROR_FIELD_NUMBER: _ClassVar[int]
     CHECKED_AT_FIELD_NUMBER: _ClassVar[int]
@@ -1486,7 +1473,6 @@ class GatewayWorkspaceDTO(_message.Message):
     removable: bool
     system_default: bool
     runtime_action: str
-    config_reload: GatewayConfigReloadStatusDTO
     services: _struct_pb2.Struct
     connection_error: str
     checked_at: str
@@ -1496,7 +1482,7 @@ class GatewayWorkspaceDTO(_message.Message):
     parent_workspace: GatewaySearchWorkspaceOwnerDTO
     remote_gateways: _containers.RepeatedCompositeFieldContainer[GatewayRemoteConnectionSummaryDTO]
     backend_id: str
-    def __init__(self, workspace_id: _Optional[str] = ..., name: _Optional[str] = ..., backend_url: _Optional[str] = ..., connection_kind: _Optional[str] = ..., status: _Optional[str] = ..., active: _Optional[bool] = ..., managed: _Optional[bool] = ..., removable: _Optional[bool] = ..., system_default: _Optional[bool] = ..., runtime_action: _Optional[str] = ..., config_reload: _Optional[_Union[GatewayConfigReloadStatusDTO, _Mapping]] = ..., services: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., connection_error: _Optional[str] = ..., checked_at: _Optional[str] = ..., backend_generation: _Optional[str] = ..., affected_workspace_ids: _Optional[_Iterable[str]] = ..., gateway_id: _Optional[str] = ..., parent_workspace: _Optional[_Union[GatewaySearchWorkspaceOwnerDTO, _Mapping]] = ..., remote_gateways: _Optional[_Iterable[_Union[GatewayRemoteConnectionSummaryDTO, _Mapping]]] = ..., backend_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, workspace_id: _Optional[str] = ..., name: _Optional[str] = ..., backend_url: _Optional[str] = ..., connection_kind: _Optional[str] = ..., status: _Optional[str] = ..., active: _Optional[bool] = ..., managed: _Optional[bool] = ..., removable: _Optional[bool] = ..., system_default: _Optional[bool] = ..., runtime_action: _Optional[str] = ..., services: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., connection_error: _Optional[str] = ..., checked_at: _Optional[str] = ..., backend_generation: _Optional[str] = ..., affected_workspace_ids: _Optional[_Iterable[str]] = ..., gateway_id: _Optional[str] = ..., parent_workspace: _Optional[_Union[GatewaySearchWorkspaceOwnerDTO, _Mapping]] = ..., remote_gateways: _Optional[_Iterable[_Union[GatewayRemoteConnectionSummaryDTO, _Mapping]]] = ..., backend_id: _Optional[str] = ...) -> None: ...
 
 class GatewayWorkspaceListDTO(_message.Message):
     __slots__ = ("items", "active_workspace")
@@ -1617,6 +1603,14 @@ class UpdateRemoteGatewayRequest(_message.Message):
     connection: AddRemoteGatewayRequest
     enabled: bool
     def __init__(self, expected_revision: _Optional[str] = ..., name: _Optional[str] = ..., connection: _Optional[_Union[AddRemoteGatewayRequest, _Mapping]] = ..., enabled: _Optional[bool] = ...) -> None: ...
+
+class UpdateReverseGatewayAccessRequest(_message.Message):
+    __slots__ = ("expected_revision", "allowed")
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    ALLOWED_FIELD_NUMBER: _ClassVar[int]
+    expected_revision: str
+    allowed: bool
+    def __init__(self, expected_revision: _Optional[str] = ..., allowed: _Optional[bool] = ...) -> None: ...
 
 class RemoteGatewayTestRequest(_message.Message):
     __slots__ = ("connection", "gateway_connection_id")

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from typing import Literal
 
 from langchain_core.tools import BaseTool
@@ -11,35 +10,43 @@ from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
     ToolInvocationContext,
 )
-from app.agents.tools.debug_redaction import redact_variable_value
+from app.agents.tools.debug_redaction import (
+    REDACTION_NOTICE,
+    contains_redaction,
+    redact_variable_value,
+)
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import execution_failure_message, report_failure
-from app.core.trace_middleware import require_current_gateway_id
 from app.schemas.internal_v2.node_debug import (
     ExtensionCatalogBindingAuditDTO,
     NodeDebugActionRequest,
+    NodeDebugBreakpointRequest,
     NodeDebugClearBreakpointActionRequest,
     NodeDebugClearBreakpointParams,
-    NodeDebugConfigurationCreateRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugConfigurationDTO,
+    NodeDebugConfigurationSummaryDTO,
     NodeDebugControlActionRequest,
     NodeDebugEvaluateActionRequest,
     NodeDebugEvaluateParams,
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
     NodeDebugStateDTO,
+    NodeDebugVariableDTO,
     NodeDebugWorkspaceStateDTO,
+)
+from app.services.infrastructure.node_debug.configuration.configuration_registry import (
+    NodeDebugConfigurationNotFound,
 )
 from app.services.infrastructure.node_debug.service import NodeDebugService
 
 from .contracts import DebugScope
 from .payloads import (
-    REDACTION_NOTICE,
     _failure,
-    _include_invalid_breakpoints,
     _json_result,
     _state_payload,
     _success,
-    contains_redaction,
+    _text_preview,
 )
 from .registration import build_debugging_tool, build_debugging_tools
 
@@ -50,14 +57,6 @@ _RUN_TOOLS = frozenset({
     "remove_breakpoint", "clear_all_breakpoints", "list_breakpoints", "evaluate_expression",
     "list_variable_names", "get_variables_values",
 })
-
-
-@dataclass(frozen=True, slots=True)
-class _LaunchConfigurationSelection:
-    """启动前的方案选择结果：命中方案或明确的“显式 ID 不存在”。"""
-
-    configuration: NodeDebugConfigurationDTO | None = None
-    missing_configuration_id: str | None = None
 
 
 class DebuggingToolFactory:
@@ -105,25 +104,22 @@ class DebuggingToolFactory:
         tool_call_id = self._tool_call_id()
         try:
             state = await operation(tool_call_id)
-            if tool_name == "stop_debugging" and state.status == "reconcile_required":
-                return _failure(
-                    "DEBUG_STOP_RESULT_UNKNOWN",
-                    state.error_message or "未能核实原调试进程退出；不要自动重试",
-                    state,
-                )
+            if tool_name == "stop_debugging" and state.status in {"reconcile_required", "execution_lost"}:
+                message = state.error_message or "未能核实原调试进程退出；不要自动重试"
+                if not targeted_selection:
+                    await self._record_action(tool_name, "error", message, tool_call_id=tool_call_id)
+                return _failure("DEBUG_STOP_RESULT_UNKNOWN", message, state, tool_name=tool_name)
+            evaluation = state.last_evaluation if tool_name == "evaluate_expression" else None
+            if evaluation is not None and evaluation.error is not None:
+                message = "表达式求值失败；原因见 state.last_evaluation.error"
+                if not targeted_selection:
+                    await self._record_action(tool_name, "error", message, tool_call_id=tool_call_id)
+                return _failure("DEBUG_EVALUATION_FAILED", message, state, tool_name=tool_name)
             if not targeted_selection:
                 await self._record_action(
                     tool_name, "success", f"工具调用成功: {tool_name}", tool_call_id=tool_call_id,
                 )
-                state = await self._safe_state() or state
-            return _success(
-                f"{tool_name} 执行成功",
-                state,
-                include_invalid_breakpoints=_include_invalid_breakpoints(
-                    tool_name,
-                    state,
-                ),
-            )
+            return _success(f"{tool_name} 执行成功", state, tool_name=tool_name)
         except Exception as error:  # noqa: BLE001 - 工具协议必须把运行时错误转成结构化结果
             return await self._failure_from_error(
                 tool_name,
@@ -141,19 +137,7 @@ class DebuggingToolFactory:
     ) -> None:
         session_id, thread_id = self._owner
         resolved_tool_call_id = tool_call_id or self._tool_call_id()
-        binding = self._invocation_context.current_extension_catalog_binding()
-        binding_audit: ExtensionCatalogBindingAuditDTO | None = None
-        if binding is not None:
-            target = binding.resolve(tool_name)
-            binding_audit = ExtensionCatalogBindingAuditDTO(
-                binding_id=binding.binding_id,
-                binding_hash=binding.binding_hash,
-                catalog_revision=binding.catalog_revision,
-                generation=binding.generation,
-                provider_binding_identity=binding.provider_binding_identity,
-                target_id=target.target_id,
-                target_schema_hash=target.schema_hash,
-            )
+        binding_audit = self._binding_audit(tool_name)
         try:
             await self._node_debug_service.record_tool_action(
                 session_id=session_id,
@@ -164,10 +148,24 @@ class DebuggingToolFactory:
                 result=result,
                 message=message,
             )
-        except RuntimeError:
-            # 动作审计不可掩盖调试器已经返回的原错误。
-            if result == "error":
-                return
+        except RuntimeError as error:
+            # 已执行的动作不能因审计写入失败被报告为可重试；保留原回执并记录次错。
+            report_failure(error, detail=f"调试工具动作审计失败: {tool_name}")
+
+    def _binding_audit(self, tool_name: str) -> ExtensionCatalogBindingAuditDTO | None:
+        binding = self._invocation_context.current_extension_catalog_binding()
+        if binding is None:
+            return None
+        target = binding.resolve(tool_name)
+        return ExtensionCatalogBindingAuditDTO(
+            binding_id=binding.binding_id,
+            binding_hash=binding.binding_hash,
+            catalog_revision=binding.catalog_revision,
+            generation=binding.generation,
+            provider_binding_identity=binding.provider_binding_identity,
+            target_id=target.target_id,
+            target_schema_hash=target.schema_hash,
+        )
 
     def _tool_call_id(self) -> str:
         try:
@@ -175,10 +173,6 @@ class DebuggingToolFactory:
         except RuntimeError:
             # 直接调用 factory 的后端测试没有 Agent middleware；仍保留明确身份。
             return "direct-backend-test"
-
-    async def _safe_state(self) -> NodeDebugStateDTO | None:
-        session_id, thread_id = self._owner
-        return await self._node_debug_service.get_state(session_id, thread_id)
 
     async def _failure_from_error(
         self,
@@ -190,26 +184,21 @@ class DebuggingToolFactory:
     ) -> str:
         if targeted_selection is None:
             targeted_selection = self._targets_selection(tool_name)
-        message = report_failure(error, detail=execution_failure_message(error))
+        detail = str(error) if isinstance(error, NodeDebugConfigurationNotFound) else execution_failure_message(error)
+        message = report_failure(error, detail=detail)
         state = None
         if not targeted_selection:
-            state = await self._safe_state()
             await self._record_action(tool_name, "error", message, tool_call_id=tool_call_id)
-            state = await self._safe_state() or state
-        return _failure(
-            self._error_code(error),
-            message,
-            state,
-            include_invalid_breakpoints=_include_invalid_breakpoints(
-                tool_name,
-                state,
-            ),
-        )
+            try:
+                state = await self._node_debug_service.get_state(*self._owner)
+            except (RuntimeError, ValueError, OSError) as snapshot_error:
+                report_failure(snapshot_error, detail=f"失败后无法读取调试状态: {tool_name}")
+        return _failure(self._error_code(error), message, state, tool_name=tool_name)
 
     @staticmethod
     def _error_code(error: Exception) -> str:
         message = str(error)
-        if "调试方案不存在" in message:
+        if isinstance(error, NodeDebugConfigurationNotFound):
             return "debug_configuration_not_found"
         if "不支持" in message:
             return "UNSUPPORTED_DEBUG_FEATURE"
@@ -230,43 +219,17 @@ class DebuggingToolFactory:
         )
         return "" if normalized == "." else normalized
 
-    async def _select_launch_configuration(
-        self,
-        *,
-        session_id: str,
-        thread_id: str,
-        state: NodeDebugStateDTO,
-        configuration_id: str | None,
-    ) -> _LaunchConfigurationSelection:
-        """按 显式 ID → 当前 thread 活动方案 → 无方案 的顺序解析启动方案。
-
-        显式 ID 只在受信 thread 内解析；ID 不存在时立即返回 not-found 选择，
-        绝不先激活方案或触碰任何进程。
-        """
-        selected_id = configuration_id or state.active_configuration_id
-        if selected_id is None:
-            return _LaunchConfigurationSelection()
-        configurations = self._node_debug_service.list_configurations(
-            session_id,
-            thread_id,
-        )
-        for configuration in configurations:
-            if configuration.configuration_id == selected_id:
-                return _LaunchConfigurationSelection(configuration=configuration)
-        return _LaunchConfigurationSelection(missing_configuration_id=selected_id)
-
     def _launch_parameter_conflicts(
         self,
         configuration: NodeDebugConfigurationDTO,
         *,
-        path: str,
-        working_directory: str,
+        path: str | None,
+        working_directory: str | None,
         launch_profile_name: str | None,
     ) -> dict[str, dict[str, str]]:
         """比较启动请求与选中方案；返回按字段聚合的冲突明细。
 
-        两个必填路径必须与方案的有效入口/工作目录规范化相等；显式 profile 必须与
-        方案解析结果一致。调用方必须在激活方案、停止旧进程和启动新进程之前检查。
+        显式路径和 profile 必须与保存内容解析后的值一致。启动前先检查这些约束。
         """
         if configuration.script_path is None:
             raise ValueError(f"调试方案没有目标文件: {configuration.name}")
@@ -275,7 +238,7 @@ class DebuggingToolFactory:
             configuration.script_path,
             "script_path",
         )
-        if path != expected_path:
+        if path is not None and path != expected_path:
             conflicts["fileFullPath"] = {
                 "provided": path,
                 "expected": expected_path,
@@ -284,7 +247,7 @@ class DebuggingToolFactory:
             configuration.working_directory,
             "working_directory",
         )
-        if working_directory != expected_directory:
+        if working_directory is not None and working_directory != expected_directory:
             conflicts["workingDirectory"] = {
                 "provided": working_directory,
                 "expected": expected_directory,
@@ -302,107 +265,73 @@ class DebuggingToolFactory:
 
     async def start_debugging(
         self,
-        fileFullPath: str,
-        workingDirectory: str,
+        fileFullPath: str | None = None,
+        workingDirectory: str | None = None,
         testName: str | None = None,
         configurationName: str | None = None,
         debugConfigurationId: str | None = None,
+        breakpoints: list[NodeDebugBreakpointRequest] | None = None,
     ) -> str:
-        session_id, thread_id = self._owner
         if testName:
-            message = "当前 Node Inspector adapter 暂不支持通过 testName 启动单个测试。"
-            await self._record_action("start_debugging", "error", message)
-            return _failure(
-                "UNSUPPORTED_TEST_TARGET",
-                message,
-                await self._safe_state(),
-                include_invalid_breakpoints=True,
-            )
+            return _failure("UNSUPPORTED_TEST_TARGET", "当前 Node Inspector adapter 暂不支持启动单个测试。", None)
         try:
-            state = await self._node_debug_service.get_state(session_id, thread_id)
-            selection = await self._select_launch_configuration(
-                session_id=session_id,
-                thread_id=thread_id,
-                state=state,
-                configuration_id=debugConfigurationId,
-            )
-            if selection.missing_configuration_id is not None:
-                # 启动前拒绝不写调试动作时间线：此时没有方案被激活、没有进程被触碰，
-                # 失败事实由 Agent 工具轨迹与这里的结构化错误承载。
-                return _failure(
-                    "debug_configuration_not_found",
-                    "显式指定的调试方案不存在于当前 SessionThread: "
-                    f"{selection.missing_configuration_id}",
-                    state,
-                    include_invalid_breakpoints=True,
-                    error_details={
-                        "configuration_id": selection.missing_configuration_id,
-                        "available_configuration_ids": [
-                            item.configuration_id for item in state.configurations
-                        ],
-                    },
-                )
-            selected_configuration = selection.configuration
-            path = self._node_debug_service.workspace_relative_path(
-                fileFullPath, "fileFullPath"
-            )
-            working_directory = self._canonical_directory(
-                workingDirectory,
-                "workingDirectory",
-            )
-            if selected_configuration is not None:
+            configuration = (self._node_debug_service.get_workspace_configuration(debugConfigurationId)
+                             if debugConfigurationId is not None else None)
+            if configuration is None and self._has_run_selection():
+                return _failure("DEBUG_THREAD_TARGET_REQUIRED", "临时启动前请先解除当前运行的附加。", None)
+            path = self._node_debug_service.workspace_relative_path(fileFullPath, "fileFullPath") if fileFullPath is not None else None
+            directory = self._canonical_directory(workingDirectory, "workingDirectory") if workingDirectory is not None else None
+            if configuration is not None:
                 conflicts = self._launch_parameter_conflicts(
-                    selected_configuration,
-                    path=path,
-                    working_directory=working_directory,
+                    configuration, path=path, working_directory=directory,
                     launch_profile_name=configurationName,
                 )
-                if conflicts:
+                if conflicts or breakpoints:
                     return _failure(
                         "debug_launch_parameter_conflict",
-                        "启动参数与选中调试方案不一致；已拒绝在启动前覆盖方案: "
-                        f"{', '.join(sorted(conflicts))}",
-                        state,
-                        include_invalid_breakpoints=True,
-                        error_details={
-                            "configuration_id": selected_configuration.configuration_id,
-                            "configuration_name": selected_configuration.name,
-                            "fields": sorted(conflicts),
-                            "conflicts": conflicts,
-                        },
+                        "共享运行使用已保存的启动参数和断点。",
+                        None, tool_name="start_debugging",
+                        error_details={"configuration_id": debugConfigurationId, "conflicts": conflicts},
                     )
+                return await self._invoke(
+                    "start_debugging",
+                    lambda tool_call_id: self._node_debug_service.start_workspace_debug_for_agent(
+                        self._owner, self._gateway, configuration.configuration_id, configuration.revision,
+                        tool_call_id=tool_call_id,
+                    ),
+                )
+            if path is None:
+                raise ValueError("临时启动需要 fileFullPath")
             return await self._invoke(
                 "start_debugging",
                 lambda tool_call_id: self._node_debug_service.start(
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    configuration_id=(
-                        selected_configuration.configuration_id
-                        if selected_configuration is not None
-                        else None
-                    ),
-                    path=path,
-                    args=[],
-                    breakpoints=[],
-                    launch_profile_name=configurationName,
-                    working_directory=working_directory,
-                    actor="ai",
-                    tool_name="start_debugging",
-                    tool_call_id=tool_call_id,
+                    session_id=self._owner[0], thread_id=self._owner[1],
+                    path=path, args=[], breakpoints=breakpoints or [],
+                    launch_profile_name=configurationName, working_directory=directory,
+                    actor="ai", tool_name="start_debugging", tool_call_id=tool_call_id,
                 ),
             )
-        except Exception as error:  # noqa: BLE001 - 参数错误也必须返回可审计的工具结果
+        except Exception as error:  # noqa: BLE001 - 参数错误也通过工具信封返回。
             return await self._failure_from_error("start_debugging", error)
 
-    async def list_debug_configurations(self) -> str:
-        session_id, thread_id = self._owner
-        return await self._invoke(
-            "list_debug_configurations",
-            lambda _tool_call_id: self._node_debug_service.get_state(
-                session_id,
-                thread_id,
-            ),
-        )
+    @staticmethod
+    def _configuration_summary(configuration: NodeDebugConfigurationDTO) -> dict[str, object]:
+        return NodeDebugConfigurationSummaryDTO(
+            configuration_id=configuration.configuration_id, name=configuration.name,
+            script_path=configuration.script_path, launch_profile_name=configuration.launch_profile_name,
+            breakpoint_count=len(configuration.breakpoints),
+            revision=configuration.revision, updated_at=configuration.updated_at,
+        ).model_dump(mode="json")
+
+    async def list_debug_configurations(self, query: str = "", limit: int = 20) -> str:
+        try:
+            configurations = self._node_debug_service.list_workspace_configurations(query, limit=limit)
+            return _json_result({
+                "ok": True, "scope": "workspace",
+                "configurations": [self._configuration_summary(item) for item in configurations],
+            })
+        except Exception as error:  # noqa: BLE001 - 工具信封保留失败详情。
+            return await self._failure_from_error("list_debug_configurations", error)
 
     async def create_debug_configuration(
         self,
@@ -411,80 +340,33 @@ class DebuggingToolFactory:
         workingDirectory: str,
         configurationName: str | None = None,
         arguments: list[str] | None = None,
+        breakpoints: list[NodeDebugBreakpointRequest] | None = None,
     ) -> str:
-        session_id, thread_id = self._owner
         try:
-            path = self._node_debug_service.workspace_relative_path(
-                fileFullPath, "fileFullPath"
-            )
-            working_directory = self._canonical_directory(
-                workingDirectory,
-                "workingDirectory",
-            )
-            return await self._invoke(
-                "create_debug_configuration",
-                lambda tool_call_id: self._node_debug_service.create_configuration(
-                    NodeDebugConfigurationCreateRequest(
-                        session_id=session_id,
-                        thread_id=thread_id,
-                        name=name,
-                        script_path=path,
-                        working_directory=working_directory,
-                        launch_profile_name=configurationName,
-                        args=arguments or [],
-                        activate=True,
-                    ),
-                    actor="ai",
-                    tool_name="create_debug_configuration",
-                    tool_call_id=tool_call_id,
+            path = self._node_debug_service.workspace_relative_path(fileFullPath, "fileFullPath")
+            directory = self._canonical_directory(workingDirectory, "workingDirectory")
+            configuration = self._node_debug_service.create_workspace_configuration(
+                NodeDebugConfigurationDraftRequest(
+                    name=name, script_path=path, working_directory=directory,
+                    launch_profile_name=configurationName, args=arguments or [], breakpoints=breakpoints or [],
                 ),
             )
-        except Exception as error:  # noqa: BLE001 - 参数错误必须返回结构化结果
-            return await self._failure_from_error(
-                "create_debug_configuration",
-                error,
-            )
-
-    async def activate_debug_configuration(
-        self,
-        debugConfigurationId: str,
-    ) -> str:
-        session_id, thread_id = self._owner
-        return await self._invoke(
-            "activate_debug_configuration",
-            lambda tool_call_id: self._node_debug_service.activate_configuration(
-                session_id,
-                debugConfigurationId,
-                thread_id=thread_id,
-                actor="ai",
-                tool_name="activate_debug_configuration",
-                tool_call_id=tool_call_id,
-            ),
-        )
-
-    async def delete_debug_configuration(
-        self,
-        debugConfigurationId: str,
-    ) -> str:
-        session_id, thread_id = self._owner
-        return await self._invoke(
-            "delete_debug_configuration",
-            lambda tool_call_id: self._node_debug_service.delete_configuration(
-                session_id,
-                debugConfigurationId,
-                thread_id=thread_id,
-                actor="ai",
-                tool_name="delete_debug_configuration",
-                tool_call_id=tool_call_id,
-            ),
-        )
+            await self._record_action("create_debug_configuration", "success", f"已创建工作区调试方案 {configuration.name}")
+            return _json_result({
+                "ok": True, "scope": "workspace", "created_configuration": self._configuration_summary(configuration),
+            })
+        except Exception as error:  # noqa: BLE001 - 工具信封保留失败详情。
+            return await self._failure_from_error("create_debug_configuration", error)
 
     @property
     def _gateway(self) -> str:
         return require_current_gateway_id("Agent 源码调试")
 
     def _targets_selection(self, tool_name: str) -> bool:
-        return tool_name in _RUN_TOOLS and self._node_debug_service.has_debug_run_selection(self._owner) is True
+        return tool_name in _RUN_TOOLS and self._has_run_selection()
+
+    def _has_run_selection(self) -> bool:
+        return self._node_debug_service.has_debug_run_selection(self._owner) is True
 
     async def list_debug_runs(self) -> str:
         try:
@@ -543,8 +425,13 @@ class DebuggingToolFactory:
         )
 
     async def restart_debugging(self) -> str:
-        if self._targets_selection("restart_debugging"):
-            return _failure("DEBUG_ACTION_NOT_SUPPORTED", "已附加运行不能由 Agent 隐式换绑；请在原入口重启后重新选择运行。", None)
+        if self._has_run_selection():
+            return await self._invoke(
+                "restart_debugging",
+                lambda tool_call_id: self._node_debug_service.restart_selected_debug_run(
+                    self._owner, self._gateway, tool_call_id=tool_call_id,
+                ),
+            )
         session_id, thread_id = self._owner
         return await self._invoke(
             "restart_debugging",
@@ -716,30 +603,28 @@ class DebuggingToolFactory:
             "list_breakpoints", lambda _: self._target_state("list_breakpoints", record=True),
         )
 
-    async def _selected_variables(self, tool_name: str, scope: DebugScope, names: list[str] | None = None):
-        state = await self._target_state(tool_name, record=True)
-        return self._node_debug_service.variables_from_snapshot(state, scope=scope, variable_names=names), state
+    async def _read_variables(
+        self, tool_name: str, scope: DebugScope, *, targeted_selection: bool, names: list[str] | None = None,
+    ) -> tuple[list[NodeDebugVariableDTO], DebugState]:
+        if targeted_selection:
+            return await self._node_debug_service.read_selected_debug_variables(
+                self._owner, self._gateway, scope=scope, variable_names=names,
+                tool_name=tool_name, tool_call_id=self._tool_call_id(),
+                extension_catalog_binding=self._binding_audit(tool_name),
+            )
+        session_id, thread_id = self._owner
+        variables, state = await self._node_debug_service.get_variables(
+            session_id=session_id, thread_id=thread_id, scope=scope, variable_names=names,
+        )
+        await self._record_action(tool_name, "success", "Agent 检查暂停位置的变量")
+        return variables, state
 
     async def list_variable_names(self, scope: DebugScope | None = None) -> str:
-        session_id, thread_id = self._owner
-        selected_scope = scope or "all"
         targeted_selection = self._targets_selection("list_variable_names")
         try:
-            if targeted_selection:
-                variables, state = await self._selected_variables("list_variable_names", selected_scope)
-            else:
-                variables = await self._node_debug_service.get_variables(
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    scope=selected_scope,
-                )
-                state = await self._safe_state()
-                await self._record_action(
-                    "list_variable_names",
-                    "success",
-                    "已列出暂停上下文变量名",
-                )
-                state = await self._safe_state() or state
+            variables, state = await self._read_variables(
+                "list_variable_names", scope or "all", targeted_selection=targeted_selection,
+            )
             return _json_result(
                 {
                     "ok": True,
@@ -748,7 +633,7 @@ class DebuggingToolFactory:
                         {"name": item.name, "type": item.type, "scope": item.scope}
                         for item in variables
                     ],
-                    "state": _state_payload(state),
+                    "state": _state_payload(state, "list_variable_names"),
                 }
             )
         except Exception as error:  # noqa: BLE001 - 调试适配器错误必须原样返回给 Agent
@@ -759,40 +644,25 @@ class DebuggingToolFactory:
         variableNames: list[str],
         scope: DebugScope | None = None,
     ) -> str:
-        session_id, thread_id = self._owner
-        selected_scope = scope or "all"
         targeted_selection = self._targets_selection("get_variables_values")
         try:
-            if targeted_selection:
-                variables, state = await self._selected_variables("get_variables_values", selected_scope, variableNames)
-            else:
-                variables = await self._node_debug_service.get_variables(
-                    session_id=session_id,
-                    thread_id=thread_id,
-                    variable_names=variableNames,
-                    scope=selected_scope,
-                )
-                state = await self._safe_state()
-                await self._record_action(
-                    "get_variables_values",
-                    "success",
-                    "已读取暂停上下文变量值",
-                )
-                state = await self._safe_state() or state
+            variables, state = await self._read_variables(
+                "get_variables_values", scope or "all", names=variableNames, targeted_selection=targeted_selection,
+            )
             redacted = False
             variable_payloads: list[dict[str, object]] = []
             for item in variables:
                 variable_payload = item.model_dump(mode="json")
                 variable_payload.pop("object_id", None)
                 value, item_redacted = redact_variable_value(item.name, item.value)
-                variable_payload["value"] = value
+                variable_payload["value"] = _text_preview(value)
                 redacted = redacted or item_redacted
                 variable_payloads.append(variable_payload)
             payload: dict[str, object] = {
                 "ok": True,
                 "message": "已读取变量值",
                 "variables": variable_payloads,
-                "state": _state_payload(state),
+                "state": _state_payload(state, "get_variables_values"),
             }
             if redacted or contains_redaction(payload):
                 payload["redaction_notice"] = REDACTION_NOTICE

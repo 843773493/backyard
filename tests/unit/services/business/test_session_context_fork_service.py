@@ -10,8 +10,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import thread_resource_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.session import (
     SessionDTO,
     SessionForkCreationKind,
@@ -23,12 +26,12 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferResultDTO,
 )
 from app.services.business.session_context_fork_service import SessionContextForkService
-from app.services.business.session_context_query.resources import (
+from app.services.business.session_service import SessionService
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_uri,
 )
-from app.services.business.session_service import SessionService
 from app.services.infrastructure.rollout_context.checkpoint.fork_owner import (
     CheckpointForkOwner,
 )
@@ -77,7 +80,7 @@ def fork_boundary(monkeypatch: pytest.MonkeyPatch) -> Iterator[_ForkBoundary]:
     transport = _ForkTransport()
     service = SessionContextForkService(
         session_service=sessions, checkpointer=Mock(), thread_creation_factory=Mock(),
-        goal_service=Mock(), terminal_resource_owner=Mock(), browser_resource_owner=Mock(),
+        goal_service=Mock(), resource_owners={},
         transport=transport,
     )
     main_owner = AsyncMock(side_effect=AssertionError("远端目标不得调用本地创建 owner"))
@@ -131,7 +134,7 @@ def fork_result(fork_request: SessionForkRequest) -> SessionForkResultDTO:
 @pytest.fixture
 def source_intent(fork_request: SessionForkRequest) -> dict[str, object]:
     return {
-        "request": fork_request.model_dump(mode="json"), "generation_origin": None,
+        "request": fork_request.model_dump(mode="json"),
         "source_uri": fork_request.source_uri, "source_session_id": SOURCE_SESSION_ID,
         "source_thread_id": SOURCE_THREAD_ID, "source_gateway_id": "gateway_source",
         "source_point": asdict(RolloutForkResult(source_checkpoint_id="checkpoint-frozen",
@@ -158,7 +161,7 @@ async def test_remote_intent_consumes_runtime_owner_facts_before_creation(
     owner.instance_id = "ephemeral-source-instance" if shared_owner else "ephemeral-target-instance"
     owner.verify_source_domain = partial(CheckpointForkOwner.verify_source_domain, owner)
     fork_boundary.transport.reply = SessionForkTransferResultDTO(intent=source_intent)
-    intent = await fork_boundary.service._new_intent(fork_request, SOURCE_SESSION_ID, SOURCE_THREAD_ID, None)
+    intent = await fork_boundary.service._new_intent(fork_request, SOURCE_SESSION_ID, SOURCE_THREAD_ID)
     assert intent["source_remote"] is True and intent["source_point"] == source_intent["source_point"]
     assert "source_owner_instance_id" not in intent and "source_target_creation_preimage_hash" not in intent
     assert "source_storage_domain_id" not in intent
@@ -182,7 +185,7 @@ async def test_remote_intent_rejects_missing_actual_owner_handshake(
         source_intent["source_owner_instance_id"] = instance
     fork_boundary.transport.reply = SessionForkTransferResultDTO(intent=source_intent)
     with pytest.raises(RuntimeError, match="fork_response_protocol_invalid"):
-        await fork_boundary.service._new_intent(fork_request, SOURCE_SESSION_ID, SOURCE_THREAD_ID, None)
+        await fork_boundary.service._new_intent(fork_request, SOURCE_SESSION_ID, SOURCE_THREAD_ID)
     fork_boundary.main_owner.assert_not_awaited()
     fork_boundary.child_owner.assert_not_awaited()
 
@@ -204,7 +207,7 @@ async def test_same_domain_different_owner_stops_before_durable_capture_decision
     owner.verify_source_domain = partial(CheckpointForkOwner.verify_source_domain, owner)
     owner.afork = AsyncMock()
     with pytest.raises(ValueError, match="fork_owner_overlap"):
-        await fork_boundary.service._new_intent(request, SOURCE_SESSION_ID, SOURCE_THREAD_ID, None)
+        await fork_boundary.service._new_intent(request, SOURCE_SESSION_ID, SOURCE_THREAD_ID)
     owner.afork.assert_not_awaited()
     fork_boundary.sessions.prepare_context_fork.assert_not_called()
     assert [call.action for call in fork_boundary.transport.calls] == ["intent"]

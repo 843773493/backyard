@@ -11,6 +11,7 @@ import pytest
 from langchain_core.tools import StructuredTool
 
 from app.agents.model_tool_schema import export_model_tool_json_schema
+from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.policy.tool_capability import metadata_for_tool
 from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
@@ -41,6 +42,7 @@ def catalog_case(workspace_config_snapshots, empty_workspace_scope):
         descriptors=(), definitions={}, tools={}, status="available",
     )
     dependencies = MagicMock()
+    dependencies.get_contribution_tool_specs.return_value = TEAM_TOOL_SPECS
     catalog = AgentToolCatalog(
         config_service=config, dependency_provider=dependencies,
         background_task_registry=MagicMock(), background_mailbox=MagicMock(),
@@ -63,13 +65,16 @@ def test_current_definitions_include_real_custom_schema_and_policy_identity(cata
     assert custom["group_id"] == "extension:testing"
     assert by_id["read_context"]["group_id"] == "agent-collaboration"
     assert by_id["read_context"]["parameters"]["properties"]
+    assert {item["id"] for item in definitions if item["group_id"] == "team"} == {
+        spec.name for spec in TEAM_TOOL_SPECS
+    }
     for name in DEBUGGING_TOOL_NAMES:
         definition = by_id[name]
         assert definition["origin"] == "custom"
         assert definition["group_id"] == "debugging"
         assert definition["parameters"]["additionalProperties"] is False
     assert set(by_id["start_debugging"]["parameters"]["properties"]) == {
-        "fileFullPath", "workingDirectory", "testName", "configurationName", "debugConfigurationId",
+        "fileFullPath", "workingDirectory", "testName", "configurationName", "debugConfigurationId", "breakpoints",
     }
     catalog_case.dependencies.get_checkpointer.assert_not_called()
     catalog_case.dependencies.get_session_service.assert_not_called()

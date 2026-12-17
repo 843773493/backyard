@@ -1,28 +1,57 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import partial
 from typing import TypeVar
 
 import httpx
 from boxteam_plugin_sdk.request_context import require_current_request_id
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.abstractions.session_context import (
     ForkTargetAgentUnavailableError,
     SessionContextCursorError,
+    SessionContextRevisionChangedError,
     SessionContextSearchBudgetError,
     SessionContextSearchPatternError,
+    WorkspaceCopyTransportError,
     WorkspaceSessionContextAccessError,
 )
-from app.core.trace_middleware import require_current_gateway_id
+from app.core.execution_identity import require_current_gateway_id
+from app.core.resource_uri import parse_session_thread_uri
 from app.protocol.federation import (
     FEDERATION_ERROR_CODES,
     FEDERATION_TARGET_OWNER_REJECTED,
 )
+from app.protocol.gateway_http import (
+    TARGET_GATEWAY_ID_HEADER,
+    WORKSPACE_COPY_ROUTES_HEADER,
+    WORKSPACE_COPY_SOURCE_PATH,
+)
+from app.protocol.realtime import (
+    REALTIME_ERROR_EVENT,
+    REALTIME_STALL_SECONDS,
+    RealtimeLines,
+    realtime_frame,
+)
 from app.schemas.gateway.federation_targets import ContextGrantTarget
-from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
+from app.schemas.gateway.workspaces import (
+    GatewayWorkspaceListDTO,
+    RunWorkspaceCopy,
+    WorkspaceCopyRoutes,
+    WorkspaceCopySourceBinding,
+)
+from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import ContextQueryRequest
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidenceBoundaryCheck,
+    HistoryEvidenceBoundaryStatus,
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+    HistorySourceDirectoryPage,
+    HistorySourceDirectoryRequest,
+)
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextReadResultDTO,
@@ -35,12 +64,10 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
 )
+from app.schemas.internal_v2.session_navigation.copy_scope import WorkspaceCopyCapture
 from app.schemas.search_federation import (
     GatewayContextSearchRequest,
     GatewayContextSearchResultDTO,
-)
-from app.services.business.session_context_query.resources import (
-    parse_session_context_ref,
 )
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_client_common import (
@@ -54,6 +81,9 @@ from app.services.infrastructure.gateway_search.client import (
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     RESOURCE_URI_RESOLVE_REASON_CODES,
 )
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    parse_session_context_ref,
+)
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     IncompleteForkSourceCaptureError,
 )
@@ -62,6 +92,7 @@ from app.services.infrastructure.rollout_context.fork.transfer import (
 )
 
 ResponseDTO = TypeVar("ResponseDTO", bound=BaseModel)
+T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
 
@@ -82,14 +113,19 @@ class GatewaySessionContextClient:
             config_service=config_service,
         )
         self._local_token_supplier = local_token_supplier
-        self._http_client = httpx.AsyncClient(trust_env=False, verify=httpx.create_ssl_context(trust_env=True))
+        ssl_context = httpx.create_ssl_context(trust_env=True)
+        self._http_client = httpx.AsyncClient(trust_env=False, verify=ssl_context)
+        self._history_observation_http_client = httpx.AsyncClient(trust_env=False, verify=ssl_context)
         self.resource_search = GatewayResourceSearchClient(
             http_client=self._http_client, connection=self._connection,
             local_token_supplier=local_token_supplier,
         )
 
     async def aclose(self) -> None:
-        await self._http_client.aclose()
+        try:
+            await self._history_observation_http_client.aclose()
+        finally:
+            await self._http_client.aclose()
 
     async def list_gateway_workspaces(self) -> GatewayWorkspaceListDTO:
         return await self._request(
@@ -102,6 +138,81 @@ class GatewaySessionContextClient:
         self, request: SessionContextReadRequest,
     ) -> SessionContextReadResultDTO:
         return await self._resource_query(request, SessionContextReadResultDTO)
+
+    async def read_history_evidence(
+        self, thread_uri: str, request: HistoryEvidenceRequest, connection_id: str | None,
+    ) -> HistoryEvidencePage:
+        return await self._history_evidence_request(
+            thread_uri, connection_id, request, HistoryEvidencePage, suffix="",
+        )
+
+    async def validate_history_evidence_boundary(
+        self, thread_uri: str, boundary: str, connection_id: str | None,
+    ) -> None:
+        await self._history_evidence_request(
+            thread_uri, connection_id, HistoryEvidenceBoundaryCheck(boundary=boundary),
+            HistoryEvidenceBoundaryStatus, suffix="/validate",
+        )
+
+    async def history_evidence_changes(self, gateway_id: str, workspace_id: str, connection_id: str) -> AsyncIterator[str | None]:
+        path = "/api/v1/sessions/history/evidence/events"
+        headers = self._history_target_headers(gateway_id, workspace_id, connection_id)
+        headers["X-Local-Token"] = self._local_token_supplier()
+        timeout = httpx.Timeout(self._connection.resolve_timeout_seconds(), read=REALTIME_STALL_SECONDS + 5)
+        try:
+            async with self._history_observation_http_client.stream(
+                "GET", self._connection.resolve_gateway_url() + path,
+                headers=headers, timeout=timeout,
+            ) as response:
+                if not response.is_success:
+                    await response.aread()
+                    self._raise_http_error(response, method="GET", path=path, request_id=response.headers.get("X-Request-ID"))
+                if response.headers.get("content-type", "").partition(";")[0] != "application/x-ndjson":
+                    raise RuntimeError("历史变更观察未返回 NDJSON")
+                lines = RealtimeLines()
+                async for chunk in response.aiter_bytes():
+                    for line in lines.feed(chunk):
+                        event = realtime_frame(line)
+                        if event.get("event") == "history_changed":
+                            session_id = event["data"]["session_id"]
+                            if session_id is not None and not isinstance(session_id, str):
+                                raise ValueError("历史变更通知的 Session 身份无效")
+                            yield session_id
+                        elif event.get("event") == REALTIME_ERROR_EVENT:
+                            error = event["data"]
+                            raise WorkspaceSessionContextAccessError(error["message"], status_code=error["status"])
+                lines.finish()
+        except httpx.RequestError as error:
+            raise WorkspaceSessionContextAccessError(f"原历史观察连接中断: {path}") from error
+
+    async def list_history_sources(
+        self, gateway_id: str, workspace_id: str, request: HistorySourceDirectoryRequest, connection_id: str | None,
+    ) -> HistorySourceDirectoryPage:
+        return await self._request(
+            "POST", "/api/v1/sessions/history/evidence/sources",
+            response_type=HistorySourceDirectoryPage, json_body=request.model_dump(mode="json"),
+            target_headers=self._history_target_headers(gateway_id, workspace_id, connection_id),
+        )
+
+    async def _history_evidence_request(
+        self, thread_uri: str, connection_id: str | None, payload: BaseModel,
+        response_type: type[ResponseDTO], *, suffix: str,
+    ) -> ResponseDTO:
+        resource, session_id, thread_id = parse_session_thread_uri(thread_uri)
+        if resource.gateway_authority is None or thread_id is None:
+            raise ValueError("指定取材来源时需要带 Gateway 的精确 Thread URI")
+        return await self._request(
+            "POST", f"/api/v1/sessions/{session_id}/threads/{thread_id}/history/evidence{suffix}",
+            response_type=response_type, json_body=payload.model_dump(mode="json"),
+            target_headers=self._history_target_headers(resource.gateway_authority, resource.scope_id, connection_id),
+        )
+
+    @staticmethod
+    def _history_target_headers(gateway_id: str, workspace_id: str, connection_id: str | None) -> dict[str, str]:
+        headers = {TARGET_GATEWAY_ID_HEADER: gateway_id, "X-BoxTeam-Workspace-Id": workspace_id}
+        if connection_id is not None:
+            headers["X-BoxTeam-Gateway-Connection-Id"] = connection_id
+        return headers
 
     async def search_resource_context(
         self, request: SessionContextSearchRequest,
@@ -150,7 +261,9 @@ class GatewaySessionContextClient:
             json_body={"operation":"read", "resource_target":target.to_payload(), "body":query.model_dump(mode="json")},
         )
 
-    async def fork_transfer(self, request: SessionForkTransferRequest) -> SessionForkTransferResultDTO:
+    async def fork_transfer(
+        self, request: SessionForkTransferRequest, *, copy_routes: WorkspaceCopyRoutes | None = None,
+    ) -> SessionForkTransferResultDTO:
         """只传一个有界 artifact 分块；正文冻结及目标发布归两端 owner。"""
         if request.source_gateway_id != require_current_gateway_id("fork relay"):
             raise ValueError("fork transport origin 与当前 Gateway 不一致")
@@ -160,6 +273,7 @@ class GatewaySessionContextClient:
             json_body={"operation": "fork_" + request.fork_target.fork_role,
                        "fork_target": request.fork_target.to_payload(), "body": request.model_dump(mode="json")},
             read_timeout=FORK_OWNER_RESPONSE_TIMEOUT_SECONDS if request.waits_for_owner else None,
+            copy_routes=copy_routes,
         )
         if not response.is_success:
             self._raise_incomplete_capture(response, request=request, request_id=request_id)
@@ -179,6 +293,48 @@ class GatewaySessionContextClient:
             logger.error("%s；完整诊断见异常链", detail, exc_info=error)
             raise RuntimeError(detail) from error
 
+    async def bind_workspace_copy(self, payload: RunWorkspaceCopy) -> WorkspaceCopySourceBinding:
+        return await self._workspace_copy_request("bind", payload, WorkspaceCopySourceBinding)
+
+    async def check_workspace_copy(self, routes: WorkspaceCopyRoutes) -> None:
+        await self._workspace_copy_request("check", routes, bool)
+
+    async def capture_workspace_copy(
+        self, routes: WorkspaceCopyRoutes, session_id: str, revision: int,
+    ) -> WorkspaceCopyCapture:
+        return await self._workspace_copy_request(
+            f"capture/{session_id}?expected_node_revision={revision}", routes, WorkspaceCopyCapture,
+        )
+
+    def workspace_copy_artifacts(self, routes: WorkspaceCopyRoutes) -> _WorkspaceCopyArtifacts:
+        return _WorkspaceCopyArtifacts(partial(self.fork_transfer, copy_routes=routes))
+
+    async def _workspace_copy_request(
+        self, action: str, payload: BaseModel, result_type: type[T],
+    ) -> T:
+        try:
+            response, request_id = await self._send_request(
+                "POST", f"{WORKSPACE_COPY_SOURCE_PATH}/{action}", json_body=payload.model_dump(mode="json"),
+            )
+        except WorkspaceSessionContextAccessError as error:
+            raise WorkspaceCopyTransportError(502, str(error)) from error
+        if request_id != response.headers.get("X-Request-ID"):
+            raise WorkspaceCopyTransportError(502, "会话复制路由回执 request_id 不一致")
+        if not response.is_success:
+            try:
+                error_body = response.json()
+            except ValueError:
+                error_body = None
+            detail = error_body.get("detail") if isinstance(error_body, dict) else None
+            raise WorkspaceCopyTransportError(response.status_code, detail or "会话复制路由请求失败")
+        try:
+            result = APIResponse[result_type].model_validate_json(response.content)
+        except ValidationError as error:
+            raise WorkspaceCopyTransportError(502, "会话复制路由响应不符合协议") from error
+        if result.request_id != request_id or result.data is None:
+            raise WorkspaceCopyTransportError(502, "会话复制路由回执缺少本次请求的数据")
+        return result.data
+
     async def _request(
         self,
         method: str,
@@ -186,8 +342,9 @@ class GatewaySessionContextClient:
         *,
         response_type: type[ResponseDTO],
         json_body: dict[str, object] | None = None,
+        target_headers: dict[str, str] | None = None,
     ) -> ResponseDTO:
-        response, request_id = await self._send_request(method, path, json_body=json_body)
+        response, request_id = await self._send_request(method, path, json_body=json_body, target_headers=target_headers)
         self._raise_http_error(response, method=method, path=path, request_id=request_id,
                                response_type=response_type)
         try:
@@ -240,12 +397,16 @@ class GatewaySessionContextClient:
         self, method: str, path: str, *,
         json_body: dict[str, object] | None = None,
         read_timeout: float | None = None,
+        copy_routes: WorkspaceCopyRoutes | None = None,
+        target_headers: dict[str, str] | None = None,
     ) -> tuple[httpx.Response, str | None]:
-        headers = {"X-Local-Token": self._local_token_supplier()}
+        headers = {**(target_headers or {}), "X-Local-Token": self._local_token_supplier()}
         request_id = None
-        if path == "/api/gateway/federation/relay":
+        if target_headers or path == "/api/gateway/federation/relay" or path.startswith(WORKSPACE_COPY_SOURCE_PATH + "/"):
             request_id = require_current_request_id("上下文资源 relay")
             headers["X-Request-ID"] = request_id
+        if copy_routes is not None:
+            headers[WORKSPACE_COPY_ROUTES_HEADER] = copy_routes.model_dump_json()
         try:
             timeout = self._connection.resolve_timeout_seconds()
             response = await self._http_client.request(
@@ -311,10 +472,23 @@ class GatewaySessionContextClient:
                 cursor_error = SessionContextCursorError(detail["reason"], original_message)
                 cursor_error.add_note(message)
                 raise cursor_error
-            if response.status_code in MODEL_RECOVERABLE_HTTP_STATUSES:
+            if (response_type in {SessionContextReadResultDTO, SessionContextSearchResultDTO}
+                    and response.status_code == 409 and identity_valid
+                    and isinstance(federation, dict) and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED
+                    and isinstance(detail, dict) and detail.get("owner") == "context_revision"
+                    and detail.get("code") == "snapshot_changed"):
+                expected, actual = detail.get("expected_revision"), detail.get("actual_revision")
+                if isinstance(expected, str) and isinstance(actual, str):
+                    revision_error = SessionContextRevisionChangedError(expected_revision=expected, actual_revision=actual)
+                    revision_error.add_note(message)
+                    raise revision_error
+            if response.status_code in MODEL_RECOVERABLE_HTTP_STATUSES or (
+                response.status_code == 408 and response_type in {HistoryEvidencePage, HistoryEvidenceBoundaryStatus}
+            ):
                 raise WorkspaceSessionContextAccessError(
                     message, owner_rejected=identity_valid and isinstance(federation, dict)
                     and federation.get("code") == FEDERATION_TARGET_OWNER_REJECTED,
+                    status_code=response.status_code,
                 )
             raise RuntimeError(message)
 
@@ -353,3 +527,8 @@ class GatewaySessionContextClient:
         if request_id is not None and (payload.get("request_id") != request_id or response.headers.get("X-Request-ID") != request_id):
             raise RuntimeError("上下文资源 relay 响应 request_id 漂移")
         return response_type.model_validate(payload["data"])
+
+
+class _WorkspaceCopyArtifacts:
+    def __init__(self, fork_transfer: Callable[[SessionForkTransferRequest], Awaitable[SessionForkTransferResultDTO]]) -> None:
+        self.fork_transfer = fork_transfer

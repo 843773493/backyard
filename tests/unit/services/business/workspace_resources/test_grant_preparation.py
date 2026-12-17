@@ -97,7 +97,7 @@ async def test_queued_cancelled_grant_does_not_write_preparation_or_emit_token(
     loop, occupied, queued, free = asyncio.get_running_loop(), asyncio.Event(), asyncio.Event(), Event()
     occupying: asyncio.Future[None] | None = None
     run = operations_module.run_sync_shielded
-    mark = bundle.leases.mark_operation_dispatched
+    mark = bundle.leases.record_operation_dispatch_intent
     marks: list[str] = []
     issued: list[str] = []
     issue = bundle.transport.issue_transport_grant
@@ -125,7 +125,7 @@ async def test_queued_cancelled_grant_does_not_write_preparation_or_emit_token(
     with ThreadPoolExecutor(max_workers=1) as executor, monkeypatch.context() as fault:
         fault.setattr(loop, "_default_executor", executor)
         fault.setattr(operations_module, "run_sync_shielded", intercept)
-        fault.setattr(bundle.leases, "mark_operation_dispatched", marked)
+        fault.setattr(bundle.leases, "record_operation_dispatch_intent", marked)
         fault.setattr(bundle.transport, "issue_transport_grant", issuing)
         pending = asyncio.create_task(grant(rid))
         try:

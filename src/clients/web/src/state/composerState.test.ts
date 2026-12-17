@@ -42,8 +42,8 @@ function state(): AppState {
     goalError: null,
     compactLoading: false,
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
   } as unknown as AppState;
 }
 
@@ -56,7 +56,7 @@ describe("Composer 独立状态快照", () => {
     );
     const timelineUpdated = {
       ...initial,
-      turnTimelinesBySession: new Map([
+      turnTimelinesByThreadScope: new Map([
         ["workspace::session", { phase: "ready" }],
       ]),
     } as AppState;
@@ -73,7 +73,7 @@ describe("Composer 独立状态快照", () => {
     const first = selectComposerState(initial, "workspace::session");
     const active = {
       ...initial,
-      activeJobIdsBySession: new Map([["workspace::session", "job_1"]]),
+      activeJobIdsByThreadScope: new Map([["workspace::session", "job_1"]]),
     } as AppState;
     const second = reuseComposerStateSnapshot(
       first,

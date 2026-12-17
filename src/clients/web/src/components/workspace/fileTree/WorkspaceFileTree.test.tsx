@@ -1,19 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { SessionFileTreeSettings } from "../../../types/backend";
-import { readFilePathTextFromClipboardData } from "../../../utils/clipboard";
+import { readFilePathTextFromClipboardData } from "./fileClipboard";
 import WorkspaceFileTree from "./WorkspaceFileTree";
-import { runCurrentAndDefaultShortcutMutation } from "./useWorkspaceFileTreeContextMenu";
 import { parseClipboardFilePaths } from "./workspaceFileTreePaths";
-
-const emptySettings: SessionFileTreeSettings = {
-  session_id: "ses_file_tree",
-  session_shortcuts: [],
-  workspace_shortcuts: [],
-  default_shortcuts: [],
-  effective_shortcuts: [],
-};
-
 
 describe("工作区文件树根节点", () => {
   test("根 URI 尚未返回时显示加载态并禁止操作", () => {
@@ -23,7 +12,6 @@ describe("工作区文件树根节点", () => {
         apiPort={8014}
         workspaceId="gw_workspace"
         workspaceName="project"
-        sessionId="ses_file_tree"
         activeFilePath={null}
         searchOpen={false}
         collapseVersion={0}
@@ -36,15 +24,10 @@ describe("工作区文件树根节点", () => {
     );
 
     expect(html).toContain("project");
-    expect(html).toContain("正在读取文件根");
+    expect(html).toContain('role="tree" aria-label="工作区文件树" aria-busy="true"');
     expect(html).toContain("文件系统");
     expect(html).toContain('disabled=""');
 
-    const notificationSlot = html.match(
-      /<div class="files-tree-notifications">([\s\S]*?)<\/div>/,
-    )?.[1] ?? "";
-    expect(notificationSlot).toContain('class="files-tree-notification-loading"');
-    expect(notificationSlot).toContain("正在读取文件根…");
   });
 
   test("解析纯路径、file URI 和多文件剪贴板", () => {
@@ -97,54 +80,6 @@ describe("工作区文件树根节点", () => {
     expect(parseClipboardFilePaths(text)).toEqual([
       "/home/hyf/project one",
       "/home/hyf/project-two",
-    ]);
-  });
-
-  test("快捷添加依次更新当前会话和工作区默认配置", async () => {
-    const calls: string[] = [];
-
-    const result = await runCurrentAndDefaultShortcutMutation(
-      async () => {
-        calls.push("add-current-session");
-        return emptySettings;
-      },
-      async () => {
-        calls.push("update-workspace-default");
-        return emptySettings;
-      },
-      async () => {
-        calls.push("recover");
-      },
-    );
-
-    expect(result).toBe(emptySettings);
-    expect(calls).toEqual([
-      "add-current-session",
-      "update-workspace-default",
-    ]);
-  });
-
-  test("快捷删除失败后重新读取后端权威状态", async () => {
-    const calls: string[] = [];
-    const failure = new Error("workspace config failed");
-
-    await expect(runCurrentAndDefaultShortcutMutation(
-      async () => {
-        calls.push("remove-current-session");
-        return emptySettings;
-      },
-      async () => {
-        calls.push("remove-workspace-default");
-        throw failure;
-      },
-      async () => {
-        calls.push("recover");
-      },
-    )).rejects.toBe(failure);
-    expect(calls).toEqual([
-      "remove-current-session",
-      "remove-workspace-default",
-      "recover",
     ]);
   });
 });

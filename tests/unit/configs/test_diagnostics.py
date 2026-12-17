@@ -421,6 +421,38 @@ def test_diagnostic_reads_committed_wal_without_changing_persistent_bytes(
         state.close()
 
 
+@pytest.mark.parametrize("case", ["empty", "unknown", "missing-table", "missing-column"])
+def test_diagnostic_distinguishes_empty_and_invalid_offline_database(
+    diagnostic_home: Path, invoke_diagnostic: Callable, case: str,
+) -> None:
+    database = diagnostic_home / "state" / "gateway" / "gateway.sqlite"
+    _write_gateway_sources(diagnostic_home / "config")
+    GatewayStateStore(path=database).close()
+    if case != "empty":
+        with sqlite3.connect(database) as source:
+            if case == "unknown":
+                source.execute("UPDATE schema_migrations SET version=99999 WHERE version=(SELECT MAX(version) FROM schema_migrations)")
+            elif case == "missing-table":
+                source.execute("DROP TABLE config_source_layers")
+            else:
+                source.execute("ALTER TABLE config_source_layers RENAME COLUMN layer_digest TO private_unused_column")
+        source.close()
+    before = {path.name: path.read_bytes() for path in database.parent.iterdir() if path.is_file()}
+
+    output, _ = invoke_diagnostic()
+    result = output["gateway"]["sqlite"]
+    assert result["path"] == str(database.resolve())
+    assert result["sources"] == []
+    if case == "empty":
+        assert result["format_status"] == "supported"
+        assert "error" not in result
+    else:
+        assert result["format_status"] == ("unknown_format" if case == "unknown" else "invalid_structure")
+        assert "stage=sqlite_" in result["error"]
+        assert "private_unused_column" not in result["error"]
+    assert {path.name: path.read_bytes() for path in database.parent.iterdir() if path.is_file()} == before
+
+
 @pytest.mark.parametrize("action", ["doctor", "diagnose"])
 def test_real_cli_missing_distribution_asset_reports_safe_failure(
     tmp_path: Path,

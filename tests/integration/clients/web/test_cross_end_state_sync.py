@@ -7,11 +7,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import commentjson
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from app.testing.model_stream import build_cassette, chat_completion_frames
@@ -26,6 +26,7 @@ from tests.harness.python.web_workbench import (
 from tests.support.communication.federation import open_communication_triad
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.paths import chromium_temporary_environment
+from tests.support.ports import TestFilePorts
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
@@ -70,9 +71,10 @@ def state_sync_web_assets(request: pytest.FixtureRequest) -> Path:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "file_route"])
+@pytest.mark.parametrize("scope", ["goal_catalog", "messages", "transcript", "queue_configuration", "archive", "archive_route", "file_route", "thread_availability", "composer_notices"])
 async def test_cross_end_state_sync_through_two_gateways(
     request: pytest.FixtureRequest, state_sync_web_assets: Path, scope: str,
+    integration_service_ports: TestFilePorts,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     chromium = shutil.which("chromium") or shutil.which("chromium-browser")
@@ -89,7 +91,7 @@ async def test_cross_end_state_sync_through_two_gateways(
         ) as nodes:
             source, target, secondary = nodes["a"], nodes["b"], nodes["c"]
             assert source.gateway is not None and target.gateway is not None and secondary.gateway is not None
-            if scope == "transcript":
+            if scope in {"transcript", "thread_availability"}:
                 replay.control.bind_process_control("b", target.restart_backend)
             if scope == "queue_configuration":
                 # 管理能力经 B 的原来源 writer 精确授予两端，不改产品默认授权边界。
@@ -129,13 +131,20 @@ async def test_cross_end_state_sync_through_two_gateways(
                 "BOXTEAM_SYNC_BASE_URL": f"http://127.0.0.1:{source.gateway.port}",
                 "BOXTEAM_SYNC_SECONDARY_URL": f"http://127.0.0.1:{secondary.gateway.port}",
                 "BOXTEAM_SYNC_TARGET_GATEWAY": target.gateway_id,
+                "BOXTEAM_SYNC_LOCAL_GATEWAY": source.gateway_id,
+                "BOXTEAM_SYNC_LOCAL_WORKSPACE": source.workspace_id,
                 "BOXTEAM_SYNC_WORKSPACE": target.workspace_id,
                 "BOXTEAM_SYNC_WORKSPACE_PATH": str(target.workspace),
                 "BOXTEAM_SYNC_ARTIFACTS": str(context.artifacts_dir),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
             }
+            if scope == "archive_route" and os.getenv("BOXTEAM_TEST_ARCHIVE_THEME_CONTRAST") == "1":
+                environment["BOXTEAM_SYNC_CHROMIUM_CDP_PORT"] = str(integration_service_ports.port("archive-theme-cdp"))
+            if scope == "composer_notices":
+                environment["BOXTEAM_SYNC_NATIVE_URL"] = f"http://127.0.0.1:{target.gateway.port}"
+                environment["BOXTEAM_SYNC_ENTRY_PRINCIPAL"] = principal_ref_for_gateway(source.gateway_id)
             command = [
-                sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+                *bounded_command_args(context.project_root),
                 "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route", "transcript"} else "240", "--",
                 "bun", "tests/integration/clients/web/cross_end_state_sync.mjs",
             ]
@@ -154,6 +163,50 @@ async def test_cross_end_state_sync_through_two_gateways(
             assert completed.returncode == 0, log.read_text(encoding="utf-8")
             result = json.loads((context.artifacts_dir / "state-sync.json").read_text(encoding="utf-8"))
             assert result["status"] == "passed", result
+            if scope == "composer_notices":
+                evidence = result["composerNotices"]
+                assert evidence["confirmedRequestId"] and evidence["archivedAndRestored"]
+                assert evidence["revokedRead"] == evidence["revokedWrite"] == 403
+                assert evidence["revokedObservation"] and evidence["survivingObservation"]
+                assert evidence["recoveredWithoutReopeningDetail"]
+            if scope == "archive_route":
+                evidence = result["archiveRoutes"]
+                assert all(evidence[key] for key in (
+                    "ambiguousRejected", "reopened", "appliedAfterSelectionChanged", "selectedRouteRevoked", "latePageIgnored",
+                )), evidence
+                catalog_request = result["explicitCatalogRequestId"]
+                target_log = (context.artifacts_dir / "gateway-b/gateway.stderr.log").read_text(encoding="utf-8")
+                assert any(f'request_id="{catalog_request}"' in line and "GET /api/v1/session-catalog/roots" in line
+                           and "uvicorn.access" in line for line in target_log.splitlines()), catalog_request
+                samples = result["archiveSamples"]["warm"]
+                measured = distribution([sample["ms"] for sample in samples])
+                assert len(samples) == 20 and all(sample["requestId"] for sample in samples)
+                (context.artifacts_dir / "archive-latency.json").write_text(
+                    json.dumps({**result["archiveSamples"], "distribution": measured}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                assert measured["p95_ms"] <= 500 and measured["max_ms"] <= 1500, measured
+            if scope == "transcript":
+                assert result["offlineComposer"]["postedOnce"] is True
+                assert result["offlineComposer"]["requestId"]
+                reads = result["threadControlReads"]
+                warm = reads["warm"]
+                measured = distribution([sample["ms"] for sample in warm])
+                (context.artifacts_dir / "thread-control-latency.json").write_text(
+                    json.dumps({**reads, "distribution": measured}, indent=2) + "\n", encoding="utf-8",
+                )
+                assert len(warm) == 20
+                assert len({sample["requestId"] for sample in [reads["first"], *warm]}) == 21
+                assert max(sample["bytes"] for sample in warm) <= 512 * 1024
+                assert measured["p95_ms"] <= 500 and measured["max_ms"] <= 1500, measured
+            if scope == "thread_availability":
+                evidence = result["availability"]
+                assert all(evidence[key] for key in (
+                    "backendRestarted", "staleMenuBlocked", "heldConfirmationBlocked", "draftPreserved",
+                    "noReplay", "archiveProgressAndRestore", "coldIdentityAndTargetIsolation",
+                )), evidence
+                assert evidence["independentWorkspace"] == source.workspace_id
+                assert evidence["realtimeConnections"] == 1
             if scope == "file_route":
                 evidence = result["fileRoute"]
                 assert evidence["reopened"] and evidence["otherSubscriptionUnchanged"], evidence

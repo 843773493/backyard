@@ -14,6 +14,8 @@ if (!Array.isArray(declarations) || declarations.length !== 1 || typeof declarat
   throw new Error("Channel fixture 必须由清单注入唯一 provider");
 }
 const providerId = declarations[0].id;
+const isTelegramFixture = providerId === "telegram.mock";
+const telegramToken = "12345:fixture-telegram-token";
 const flows = new Map();
 const active = new Map();
 const receipts = [];
@@ -51,15 +53,24 @@ const handler = {
       } };
     }
     if (request.action === "begin") {
-      if (request.registration_method !== "credentials" || !request.credentials?.app_id
-          || !request.credentials?.app_secret || flows.has(request.flow_id)) {
+      if (request.registration_method !== "credentials" || flows.has(request.flow_id)) {
         throw Object.assign(new PluginChannelError("fixture_registration_invalid", "Fixture 注册参数无效"), { statusCode: 422 });
       }
-      flows.set(request.flow_id, { appId: request.credentials.app_id, appSecret: request.credentials.app_secret });
+      const credentials = request.credentials;
+      if (isTelegramFixture && credentials.bot_token !== telegramToken) {
+        // 本地模拟 Bot API 错误，SDK 应移除 URL 中的秘密值。
+        return { flow: {
+          flow_id: request.flow_id, provider: providerIdentity(context), registration_method: "credentials",
+          status: "failed", next_action: "done",
+          failure: { code: "invalid_bot_token", message: `GET https://api.telegram.org/bot${credentials.bot_token}/getMe: 401` },
+        } };
+      }
+      const platformIdentity = isTelegramFixture ? "telegram-fixture-bot" : credentials.app_id;
+      flows.set(request.flow_id, { platformIdentity, credentials });
       return { flow: {
         flow_id: request.flow_id, provider: providerIdentity(context), registration_method: "credentials",
         status: "save_ready", next_action: "confirm",
-        candidate: { platform_identity: request.credentials.app_id, display_name: request.credentials.app_id },
+        candidate: { platform_identity: platformIdentity, display_name: platformIdentity },
       } };
     }
     const flow = flows.get(request.flow_id);
@@ -72,17 +83,17 @@ const handler = {
     if (request.action === "poll") return { flow: {
       flow_id: request.flow_id, provider: providerIdentity(context), registration_method: "credentials",
       status: "save_ready", next_action: "confirm",
-      candidate: { platform_identity: flow.appId, display_name: flow.appId },
+      candidate: { platform_identity: flow.platformIdentity, display_name: flow.platformIdentity },
     } };
     if (request.action !== "confirm") throw Object.assign(new Error("Fixture 注册 action 无效"), { statusCode: 422 });
     flows.delete(request.flow_id);
     return {
       flow: { flow_id: request.flow_id, provider: providerIdentity(context), registration_method: "credentials",
         status: "saved", next_action: "done",
-        candidate: { platform_identity: flow.appId, display_name: flow.appId } },
+        candidate: { platform_identity: flow.platformIdentity, display_name: flow.platformIdentity } },
       material: {
-        account: { platform_identity: flow.appId, display_name: flow.appId },
-        parameters: {}, credentials: { app_id: flow.appId, app_secret: flow.appSecret },
+        account: { platform_identity: flow.platformIdentity, display_name: flow.platformIdentity },
+        parameters: {}, credentials: flow.credentials,
       },
     };
   },
@@ -104,6 +115,9 @@ const handler = {
     }
     for (const account of request.accounts) {
       if (!account.connect_enabled || active.has(account.account_id)) continue;
+      if (isTelegramFixture && account.credentials.bot_token !== telegramToken) {
+        throw new Error("Telegram fixture 未收到原 bot_token");
+      }
       active.set(account.account_id, { provider_id: account.provider_id, platform_identity: account.platform_identity });
       starts += 1;
     }

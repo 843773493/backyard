@@ -36,7 +36,7 @@ export default function ComposerAttachmentTray({
   onRetry,
 }: {
   attachments: SelectedAttachment[];
-  error: string;
+  error?: string;
   progress: ReadonlyMap<string, number>;
   disabled?: boolean;
   onRemove: (fileId: string) => void;

@@ -5,7 +5,6 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping
 
-from app.core.hashing import sha256_hex as _hash_bytes
 from app.core.identifier import create_uuid_hex
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     persist_state_value,
@@ -39,6 +38,12 @@ class RolloutTransactionProjectionMixin:
         )
         view_id = strict_text(view_id, field="checkpoint_channels.context_view_id")
         strict_text(timestamp, field="checkpoint_channels.created_at")
+        checkpoint_sequence, = connection.execute(
+            "SELECT control_sequence FROM checkpoints WHERE checkpoint_id=?", (checkpoint_id,),
+        ).fetchone()
+        view_sequence, = connection.execute(
+            "SELECT creation_sequence FROM context_views WHERE view_id=?", (view_id,),
+        ).fetchone()
         if messages_state not in {"view", "delta", "snapshot"}:
             raise ValueError(f"checkpoint messages value_state 非法: {messages_state!r}")
         values = checkpoint.get("channel_values", {})
@@ -80,13 +85,13 @@ class RolloutTransactionProjectionMixin:
             updated_index = updated_index_by_name.get(name)
             if name == "messages":
                 result = connection.execute(
-                    "INSERT INTO checkpoint_channels(checkpoint_id, channel_name, storage_kind, value_state, channel_version, context_view_id, updated_index, created_at) VALUES (?, ?, 'rollout_view', ?, ?, ?, ?, ?)",
+                    "INSERT INTO checkpoint_channel_bindings(checkpoint_sequence, channel_name, storage_kind, value_state, channel_version, view_sequence, updated_index, created_at) VALUES (?, ?, 'rollout_view', ?, ?, ?, ?, ?)",
                     (
-                        checkpoint_id,
+                        checkpoint_sequence,
                         name,
                         messages_state,
                         version,
-                        view_id,
+                        view_sequence,
                         updated_index,
                         timestamp,
                     ),
@@ -103,9 +108,9 @@ class RolloutTransactionProjectionMixin:
                     is_new_version=name in new_versions,
                 )
                 result = connection.execute(
-                    "INSERT INTO checkpoint_channels(checkpoint_id, channel_name, storage_kind, value_state, channel_version, value_id, value_session_id, value_thread_id, updated_index, created_at) VALUES (?, ?, 'sqlite_value', 'present', ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO checkpoint_channel_bindings(checkpoint_sequence, channel_name, storage_kind, value_state, channel_version, value_id, value_session_id, value_thread_id, updated_index, created_at) VALUES (?, ?, 'sqlite_value', 'present', ?, ?, ?, ?, ?, ?)",
                     (
-                        checkpoint_id,
+                        checkpoint_sequence,
                         name,
                         version,
                         value_id,
@@ -121,9 +126,9 @@ class RolloutTransactionProjectionMixin:
                     )
             else:
                 result = connection.execute(
-                    "INSERT INTO checkpoint_channels(checkpoint_id, channel_name, storage_kind, value_state, channel_version, updated_index, created_at) VALUES (?, ?, 'sqlite_value', 'absent', ?, ?, ?)",
+                    "INSERT INTO checkpoint_channel_bindings(checkpoint_sequence, channel_name, storage_kind, value_state, channel_version, updated_index, created_at) VALUES (?, ?, 'sqlite_value', 'absent', ?, ?, ?)",
                     (
-                        checkpoint_id,
+                        checkpoint_sequence,
                         name,
                         version,
                         updated_index,
@@ -134,6 +139,15 @@ class RolloutTransactionProjectionMixin:
                     raise RuntimeError(
                         f"checkpoint absent channel 写入失败: {checkpoint_id}/{name}"
                     )
+
+    @staticmethod
+    def next_control_sequence(connection: sqlite3.Connection) -> int:
+        """检查点和独立控制事件共享提交顺序，均在原写事务内分配。"""
+        return connection.execute(
+            "SELECT max(last_control_sequence,COALESCE("
+            "(SELECT seq FROM sqlite_sequence WHERE name='control_events'),0))+1 "
+            "FROM database_meta WHERE singleton_id=1",
+        ).fetchone()[0]
 
     @staticmethod
     def _insert_control(
@@ -158,27 +172,11 @@ class RolloutTransactionProjectionMixin:
         strict_text(transaction_id, field="control_events.transaction_id")
         if not isinstance(payload, Mapping):
             raise TypeError("control event payload 必须是 object")
-        previous = connection.execute(
-            "SELECT event_hash FROM control_events ORDER BY control_sequence DESC LIMIT 1"
-        ).fetchone()
-        previous_hash = (
-            strict_text(previous[0], field="control_events.event_hash")
-            if previous
-            else ""
-        )
-        event_hash = _hash_bytes(
-            _json(
-                {
-                    "kind": kind,
-                    "entity": entity_id,
-                    "payload": payload,
-                    "previous": previous_hash,
-                }
-            ).encode()
-        )
         cursor = connection.execute(
-            "INSERT INTO control_events(control_id, control_kind, entity_type, entity_id, branch_id, view_id, checkpoint_id, payload_json, transaction_id, previous_event_hash, event_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO control_events(control_sequence,control_id,control_kind,entity_type,entity_id,branch_id,"
+            "view_id,checkpoint_id,payload_json,transaction_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
+                RolloutTransactionProjectionMixin.next_control_sequence(connection),
                 create_uuid_hex(),
                 kind,
                 entity_type,
@@ -188,8 +186,6 @@ class RolloutTransactionProjectionMixin:
                 checkpoint_id,
                 _json(payload),
                 transaction_id,
-                previous_hash or None,
-                event_hash,
                 timestamp,
             ),
         )

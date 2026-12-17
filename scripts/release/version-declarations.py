@@ -127,14 +127,18 @@ def _fixed_steps(tag: str, value: ast.expr, metadata: list[str], symbols: dict, 
     contract, *single_edge = tag.removeprefix(MIGRATIONS).split(":")
     plan = _metadata(metadata, PLAN)
     source_symbol = _metadata(metadata, SOURCE)
+    artifact = _metadata(metadata, ARTIFACT)
     if source_symbol and source_symbol not in symbols:
         raise ValueError(f"{location} 找不到维护方案来源常量：{source_symbol}")
     source_commit = ast.literal_eval(symbols[source_symbol]) if source_symbol else None
-    if not plan:
+    # 由原 owner 启动时直接调用的转换可以只登记版本边和实现。
+    direct_handler = isinstance(value, ast.Name) and isinstance(
+        symbols.get(value.id), (ast.FunctionDef, ast.AsyncFunctionDef),
+    )
+    if not plan and (not single_edge or not direct_handler or source_symbol or artifact):
         raise ValueError(f"{location} 显式转换缺少维护方案")
     if source_symbol and (not isinstance(source_commit, str) or not re.fullmatch(r"[a-f0-9]{40,64}", source_commit)):
         raise ValueError(f"{location} 维护方案来源须引用完整提交 SHA")
-    artifact = _metadata(metadata, ARTIFACT)
     if single_edge:
         steps = [(tuple(map(int, single_edge)), value)]
     elif isinstance(value, ast.Dict):
@@ -146,7 +150,7 @@ def _fixed_steps(tag: str, value: ast.expr, metadata: list[str], symbols: dict, 
                 and 0 <= edge[0] < edge[1] and isinstance(handler, (ast.Name, ast.Attribute))):
             raise ValueError(f"{location} 转换须登记正向版本对及实际函数引用")
         start, end = edge
-        yield contract, (plan, artifact or "", start, end), {
+        yield contract, (plan or "", artifact or "", start, end), {
             "from": start, "to": end, "plan": plan, "artifact": artifact, "source_commit": source_commit,
             "handler": ast.unparse(handler), "declared_in": file,
         }

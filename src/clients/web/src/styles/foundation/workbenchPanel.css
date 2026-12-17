@@ -9,53 +9,41 @@
   color: var(--bt-terminal-foreground);
 }
 
-.terminal-panel-error-slot {
+.panel-corner-feedback {
   position: absolute;
   z-index: 5;
-  inset-inline: 8px;
-  bottom: 4px;
+  inset-block-start: 4px;
+  inset-inline-end: 10px;
+  border-radius: var(--bt-radius-small);
   background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
-  display: flex;
-  flex-direction: column;
-  max-height: 40%;
-  align-items: stretch;
-  min-width: 0;
-  padding: 0 10px;
-  overflow: auto;
-  border-bottom: 1px solid var(--bt-panel-border);
-  font-size: var(--bt-font-size-small);
-  line-height: 18px;
-}
-
-.terminal-panel-error-slot:empty { display: none; }
-
-.terminal-panel-resource-warning {
-  width: 100%;
-  color: var(--bt-status-warning);
-  overflow-wrap: anywhere;
-}
-
-.terminal-panel-resource-warning summary {
-  cursor: pointer;
-}
-
-.terminal-panel-error-slot [role="alert"] {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 
 .terminal-panel-final-output {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
   width: 100%;
-  overflow: auto;
+  overflow: hidden;
   text-align: left;
   color: var(--bt-terminal-foreground);
 }
 
-.terminal-panel-output-screen { font-family: var(--bt-editor-font-family, monospace); }
+.terminal-panel-output-screen {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--bt-editor-font-family, monospace);
+}
+
+.terminal-panel-output-screen > .xterm { width: 100%; height: 100%; }
+
+/* 回放与交互终端一样使用 xterm 的主题滑块。 */
+.terminal-panel-output-screen .xterm .xterm-viewport { overflow: visible; }
+.terminal-panel-output-screen .xterm-slider { border-radius: 5px; }
 
 .terminal-panel-viewer-empty button {
   display: inline-flex;
@@ -165,6 +153,11 @@
   cursor: pointer;
 }
 
+.terminal-panel-list-item .terminal-panel-list-custom-icon::before {
+  content: var(--bt-terminal-icon-content);
+  font-family: var(--bt-terminal-icon-font);
+}
+
 .terminal-panel-list-row:hover,
 .terminal-panel-list-row.active {
   background: var(--bt-toolbar-hover-background);
@@ -245,9 +238,16 @@
   flex-direction: column;
 }
 
+.terminal-panel-frame-slot {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .terminal-panel-frame {
+  display: block;
   /* 与内嵌页面的 color-scheme 一致，避免浏览器给透明 iframe 补上实色画布。 */
   color-scheme: var(--bt-color-scheme, light dark);
+  pointer-events: var(--bt-terminal-frame-pointer-events, auto);
   width: 100%;
   height: 100%;
   min-height: 0;

@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 import zipfile
 from collections.abc import Callable
@@ -14,6 +13,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
@@ -178,8 +178,7 @@ asyncio.run(server.serve())
     script = "tests/integration/clients/web/plugin_command_remote_reconnect.mjs"
     node = shutil.which("node")
     assert node, "Workbench Playwright 驱动需要发行 Node"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
         "--", node, script]
     with chromium_temporary_environment(context.runtime_root_for_node("remote-command-browser") / "chromium-tmp") as temporary:
         completed = subprocess.run(command, cwd=context.project_root, timeout=195, check=False,

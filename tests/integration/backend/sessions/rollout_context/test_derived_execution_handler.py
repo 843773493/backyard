@@ -19,20 +19,21 @@ from boxteam_plugin_sdk.request_context import (
 from app.agents.instruction_producers import freeze_initial_derived_sources
 from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.policy import ToolPolicyResolver
-from app.core.identifier import create_uuid_hex
-from app.core.job_context import (
-    reset_current_agent_id,
-    reset_current_model_plan,
-    set_current_agent_id,
-    set_current_model_plan,
-)
-from app.core.path_utils import get_session_catalog_components
-from app.core.session_control_store.contracts import ThreadSelection
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     get_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.history_loading import HistoryLoadingConfig
+from app.core.identifier import create_uuid_hex
+from app.core.job_context import (
+    reset_current_agent_id,
+    reset_current_model_plan_binding,
+    set_current_agent_id,
+    set_current_model_plan_binding,
+)
+from app.core.path_utils import get_session_catalog_components
+from app.core.session_control_store.contracts import ThreadSelection
 from app.domain.background_work import BackgroundTaskDescriptor
 from app.domain.itemized.hashing import sha256_jcs
 from app.runtime.derived_tools import build_derived_tools
@@ -86,6 +87,7 @@ from tests.integration.backend.sessions.rollout_context.test_derived_summary_req
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.unit.services.business.session_service_test_support import (
     SessionServiceConfigStub,
 )
@@ -108,7 +110,7 @@ def derived_history(production_context, derived_trace):
     sessions = SessionService(config_service=SessionServiceConfigStub(), trace_event_store=derived_trace,
         workspace_id=catalog.resolver.workspace_id, path_resolver=catalog.resolver, creation_service=None)
     return SessionTurnHistoryService(checkpointer=saver, session_service=sessions, job_service=None,
-        trace_event_store=derived_trace)
+        trace_event_store=derived_trace, history_loading=HistoryLoadingConfig)
 
 
 @pytest.mark.asyncio
@@ -180,15 +182,19 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
               "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
     model_plan = {"config_revision": "config-first", "model_plan_id": "summary", "model_plan_name": "摘要",
                   "models": [recipe]}
-    frozen_ref = saver.freeze_derived_input(session, thread, task_id="derived-handler-task", plan_id="derived-handler-plan",
-        instruction="归纳已提交资料", allowed_tool_ids=(), deadline=deadline, max_model_calls=1,
-        submission_hash=sha256_jcs({"input": "handler"}), model_plan=model_plan,
-        initial_sources=freeze_initial_derived_sources(agent_id="default",
-            runtime_config={"system_prompt": "初始冻结规则", "runtime_identity_description": "独立派生"},
-            config_revision="config-first", provider_candidates=(("summary", "summary"),)))
+
+    def freeze(task_id, plan_id):
+        return saver.freeze_derived_input(session, thread, task_id=task_id, plan_id=plan_id,
+            instruction="归纳已提交资料", allowed_tool_ids=(), deadline=deadline, max_model_calls=1,
+            submission_hash=sha256_jcs({"input": "handler"}), model_plan=model_plan,
+            initial_sources=freeze_initial_derived_sources(agent_id="default",
+                runtime_config={"system_prompt": "初始冻结规则", "runtime_identity_description": "独立派生"},
+                config_revision="config-first", provider_candidates=(("summary", "summary"),)))
+
+    frozen_ref = freeze("derived-handler-task", "derived-handler-plan")
     preparations = []
 
-    async def prepare_frozen_model_plan(frozen):
+    async def prepare_frozen_model_plan_binding(frozen):
         preparations.append(dict(frozen))
         assert frozen == model_plan
         return frozen, {}
@@ -199,7 +205,7 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
     activation = ResourceActivationCoordinator(registry=ResourceRegistry(), saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store))
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
-    handler = DerivedExecutionHandler(saver=saver, config=SimpleNamespace(model_cooldowns=ModelCooldowns(), prepare_frozen_model_plan=prepare_frozen_model_plan,
+    handler = DerivedExecutionHandler(saver=saver, config=SimpleNamespace(model_cooldowns=ModelCooldowns(), prepare_frozen_model_plan_binding=prepare_frozen_model_plan_binding,
             expand_llm_model=expand_llm_model, use_llm_credentials=nullcontext),
         activation=activation, registry=lambda: registry,
         workspace_id=catalog.resolver.workspace_id, workspace_root=catalog.sessions_root.parent.parent, session_catalog=catalog,
@@ -270,6 +276,39 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
         assert derived_trace.read_events(session) == events
         assert len(preparations) == 1
         assert summary_model[1].transport.hit_counts == {0: 1}
+        if sealed:
+            assert saver._storage.executions.mark_turn_terminal_status(
+                session_id=session, thread_id=thread, turn_id=parent["snapshot"].turn_id, status="cancelled",
+            )
+            for index in range(3):
+                task_id = f"derived-handler-later-{index}"
+                ref = freeze(task_id, f"derived-handler-later-plan-{index}")
+                await registry.spawn_derived(session_id=session, thread_id=thread, agent_id="default",
+                    task_id=task_id, descriptor=BackgroundTaskDescriptor(kind=handler.kind, version=handler.version,
+                        payload={"input_ref": ref.to_dict(), "checkpoint_ns": "", "deadline": deadline.isoformat()}))
+                async with asyncio.timeout(20):
+                    while (later := registry.get_handle(session, task_id)).status in {"pending", "running"}:
+                        await asyncio.sleep(0.01)
+                assert later.status == "completed", later.metadata
+            assert saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) == 4
+            with pytest.raises(KeyError, match="context-request-expired"):
+                saver.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id)
+            assert read_retained_request_snapshots(saver._storage, session, thread) == (parent["snapshot"],)
+            assert saver._storage.assemblies.latest_context_activation_identity(session, thread, checkpoint_ns="") == (
+                parent["snapshot"].assembly_id, parent["snapshot"].plan_hash, parent["snapshot"].request_hash,
+            )
+            assert (await handler.reconcile(current)).result == result
+            assert summary_model[1].transport.hit_counts == {0: 4}
+            follow_up = saver.accept_turn(
+                session, thread_id=thread, accepted_ingress_id="post-retirement",
+                acceptance_idempotency_key="post-retirement", job_id="post-retirement",
+                admission_idempotency_key="post-retirement", payload="继续刚才的对话", payload_kind="text",
+            )
+            next_call = prepare("normal-after-derived-retirement", accepted_turn=follow_up)
+            previous_messages = parent["snapshot"].request_hash_preimage["messages"]
+            assert next_call["snapshot"].request_hash_preimage["messages"][:len(previous_messages)] == previous_messages
+            assert [message["content"] for message in next_call["snapshot"].request_hash_preimage["messages"]
+                    if message["role"] == "user"] == ["独立草稿", "继续刚才的对话"]
     finally:
         await registry.stop()
 
@@ -361,7 +400,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
                   "config_revision": config.get_snapshot().revision,
                   **config.get_agent_runtime_config("default")}
 
-    async def prepare_frozen_model_plan(frozen):
+    async def prepare_frozen_model_plan_binding(frozen):
         assert frozen == model_plan
         assert require_current_request_id("派生模型方案凭据解析") == request_id
         assert get_current_gateway_id() == gateway_id
@@ -370,13 +409,13 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     def expand_llm_model(model):
         return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
 
-    def freeze_model_plan(agent_id, model_plan_id):
+    def freeze_model_plan_binding(agent_id, model_plan_id):
         assert not sealed
         assert (agent_id, model_plan_id) == ("default", "summary")
         return model_plan
 
-    config.freeze_model_plan = freeze_model_plan
-    config.prepare_frozen_model_plan = prepare_frozen_model_plan
+    config.freeze_model_plan_binding = freeze_model_plan_binding
+    config.prepare_frozen_model_plan_binding = prepare_frozen_model_plan_binding
     config.expand_llm_model = expand_llm_model
     config.use_llm_credentials = nullcontext
     roles = ["system", "user"] if empty else ["system", "user", "user"]
@@ -410,14 +449,14 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
         token = set_current_gateway_id(gateway_id)
         request_token = set_current_request_id(request_id)
         agent_token = set_current_agent_id("default" if sealed else None)
-        plan_token = set_current_model_plan(model_plan) if sealed else None
+        plan_token = set_current_model_plan_binding(model_plan) if sealed else None
         try:
             accepted = await service.submit(DerivedExecutionSubmitRequest(session_id=session, thread_id=thread,
                 idempotency_key="read-files", instruction="读取两份文件后回答", allowed_tool_ids=["read_file"],
                 timeout_seconds=30, max_model_calls=len(interactions)))
         finally:
             if plan_token is not None:
-                reset_current_model_plan(plan_token)
+                reset_current_model_plan_binding(plan_token)
             reset_current_agent_id(agent_token)
             reset_current_request_id(request_token)
             reset_current_gateway_id(token)

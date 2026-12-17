@@ -12,8 +12,8 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import get_current_gateway_id
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
-from app.core.trace_middleware import get_current_gateway_id
 from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
 )

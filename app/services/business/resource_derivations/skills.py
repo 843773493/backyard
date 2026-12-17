@@ -7,11 +7,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
-from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
-from app.services.business.resource_derivations.skill_frontmatter import (
+from app.domain.skill_frontmatter import (
     SkillFrontmatterError,
     parse_skill_frontmatter,
 )
+from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 from app.services.infrastructure.resource_platform.derivation.types import (
     SemanticInput,
     SemanticPayload,
@@ -29,6 +29,7 @@ class SkillDerivationEntry:
     display_uri: str
     priority: int = 0
     plugin: PluginSkillSourceDTO | None = None
+    codex_frontmatter: bool = False
 
     def resource_id(self, facet: str) -> str:
         return f"{self.entry_identity}:{facet}"
@@ -47,7 +48,7 @@ class SkillFacetLoader:
         if not isinstance(content, str):
             raise TypeError("Skill accepted 来源正文必须是字符串")
         try:
-            parsed = parse_skill_frontmatter(content)
+            parsed = parse_skill_frontmatter(content, codex=self.entry.codex_frontmatter)
         except SkillFrontmatterError as error:
             logging.getLogger(__name__).error(
                 "Skill frontmatter 解析失败: uri=%s error_code=%s error=%s",

@@ -4,13 +4,10 @@ RUNTIME_IDENTITY_HEADER = "## 当前运行时身份与路径边界（系统权�
 RUNTIME_WORKSPACE_SCOPE_FIELD = "- workspace 根目录（exec_command 未提供 workdir 时的 cwd）："
 RUNTIME_IDENTITY_PROTOCOL = "boxteam-runtime-identity:v1"
 
-GOAL_CONTROL_PROMPT = (
-    "Goal 是跨轮次持续的目标。以当前线程的最新控制状态和用户意图为准，不把历史续跑当成当前授权。"
-    "用户明确要求暂停时，如果控制工具可用就直接暂停，不需要先查状态或等待工作完成；"
-    "只有实际收到成功回执才答复已暂停。如果无法操作，说明原因，不假称成功。"
-    "保持目标的完整范围，用现状和可核实证据确认完成；等待外部操作时核对确有未结束的操作，不无进展空转。"
-    "仅当同一阻塞连续至少三轮，且必须依赖用户输入或外部状态变化才可推进时标记阻塞；"
-    "恢复后重新计数。困难、缓慢或预算即将耗尽都不是完成或阻塞。"
+PERSISTENT_TASK_SYSTEM_PROMPT = (
+    "持久任务包括 Goal 和自动化，由任务运行时跨轮次管理。"
+    "任务触发的输入是运行时上下文，不是用户发言；历史任务、旧状态和续跑记录不代表当前授权。"
+    "以当前任务状态和用户意图为准，不把接收触发、开始执行或执行结果未知误报为任务完成。"
 )
 
 TODO_SYSTEM_PROMPT = (
@@ -27,12 +24,13 @@ TODO_TOOL_DESCRIPTION = (
 SKILLS_SYSTEM_PROMPT = """Available skills:
 {skills_list}
 
-When the user's request matches a skill, call `skill_load` with the skill name before acting. The name is resolved by the application; do not ask for or invent a file path. `snapshot` is the default: load or refresh the skill to the version frozen for this call and stop any existing tracking of that name. `tracked` loads or refreshes that version and enables later observed changes. Repeating the same version reuses its content but still applies the requested mode; no reload flag or unload step is needed. Use `untrack` only to stop tracking without removing already injected context. Follow the loaded instructions and do not infer omitted tool names or arguments."""
+Reuse an applicable Skill body already active in the current context; do not reload it just because a new turn starts. If a matching Skill is not active, call `skill_load(name="...")` before using it. A catalog entry, a file read, or an earlier receipt alone is not the active body.
+
+Call again only to deliberately refresh or change tracking. `snapshot` (default) selects the version frozen for this call and stops tracking, even for the same version. To refresh while keeping or enabling tracking, use `tracked`. `untrack` stops tracking without removing the active body."""
 
 FILESYSTEM_SYSTEM_PROMPT = (
     "Use the available filesystem tools according to their schemas. Read existing files before "
     "editing them, preserve the repository's conventions, and inspect large results in bounded chunks. "
-    "Do not grep or glob the .boxteam runtime directory; it contains session logs, streams, and traces. "
     "Prefer workspace-relative paths. `.` denotes the workspace root directory, not a file to read. "
     "Use `glob({})` to list the first directory level or supply a nonempty pattern for recursive discovery. "
     "Pass a specific file path such as `src/main.js` or a resource URI for a file to `read_file`. "
@@ -44,7 +42,7 @@ FILESYSTEM_SYSTEM_PROMPT = (
     "read_file, write_file, edit_file, and workspace source-debugging tools. Skill directory/file URIs support glob/read_file/grep "
     "without activation or tracking; only `skill_load` by name activates instructions. "
     "Session attachment/tool-output URIs permit exact-file reads; tool outputs also permit content search. "
-    "Never access their private directories or modify these artifacts. read_file uses a 1-indexed `line_offset`, "
+    "These domain URIs do not expose backing storage directories or write operations. read_file uses a 1-indexed `line_offset`, "
     "reports truncation, and has explicit byte/response/deadline budgets."
     "\n\nLink to files in your final response using Markdown, e.g. [report.pdf](<exports/report.pdf>). "
     "Use a workspace-relative path for the current workspace. When the user asks to download a file "
@@ -65,7 +63,7 @@ FILESYSTEM_TOOL_DESCRIPTIONS = {
         "Text uses 1-indexed line_offset and optional max_lines. "
         "Images, audio, video and PDFs return multimodal content without pagination; media must fit both byte budgets. "
         "Images return a bounded first-frame preview with EXIF orientation applied; the original file is preserved. "
-        "Skill reads do not activate instructions; use skill_load. Never read `.boxteam` paths directly. "
+        "Skill reads do not activate instructions; use skill_load. "
         "max_bytes includes skipped lines; increase it explicitly for later lines."
     ),
     "write_file": "Create a UTF-8 text file; an existing destination is rejected. Use a workspace-relative/native path or resource URI.",
@@ -83,7 +81,7 @@ FILESYSTEM_TOOL_DESCRIPTIONS = {
         "Defaults: literal, case-sensitive, files_with_matches, root-local ignore rules, 100 files. "
         "content returns bounded snippets and coordinates; count returns complete matching-line counts per file. "
         "Results are JSON with coverage, truncation_reason and optional cursor. Empty partial results do not prove no matches. "
-        "Reuse a reliable cursor with the same query; without one, narrow scope. Runtime private paths stay inaccessible."
+        "Reuse a reliable cursor with the same query; without one, narrow scope."
     ),
 }
 
@@ -92,25 +90,12 @@ COMPACT_CONVERSATION_SYSTEM_PROMPT = (
     "context will materially help later work. Do not compact during a short or unfinished request."
 )
 
-TEAM_COORDINATION_SYSTEM_PROMPT = (
-    "Team collaboration is event-driven. After assign_team_task starts another Session, end the "
-    "current response promptly and tell the user the task was dispatched. Do not poll with "
-    "get_team_board, exec_command/sleep, filesystem reads, wait_for_session, or "
-    "collect_background_messages, and do not redo the assignee's review or test yourself. A terminal "
-    "team task update automatically starts a coordinator Job. In that notification Job, call "
-    "get_team_board once and provide one complete result containing team, member Session IDs, task "
-    "status, and conclusion. The notification is emitted only after the board update is persisted, so "
-    "never claim that the team board is pending, stale, or not yet synchronized when the returned board "
-    "contains that update. Even when the user says to wait, use this asynchronous notification flow."
-)
-
-
 __all__ = [
     "COMPACT_CONVERSATION_SYSTEM_PROMPT",
     "FILESYSTEM_SYSTEM_PROMPT",
     "FILESYSTEM_TOOL_DESCRIPTIONS",
+    "PERSISTENT_TASK_SYSTEM_PROMPT",
     "SKILLS_SYSTEM_PROMPT",
-    "TEAM_COORDINATION_SYSTEM_PROMPT",
     "TODO_SYSTEM_PROMPT",
     "TODO_TOOL_DESCRIPTION",
 ]

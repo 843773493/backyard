@@ -4,11 +4,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import commentjson
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -61,10 +61,8 @@ def test_six_generating_sessions_keep_reading_and_following_responsive(
                 boxteam_home=home, artifacts_dir=artifacts,
                 extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
             try:
-                supervisor = context.project_root / "app/runtime" / (
-                    "windows_job.py" if sys.platform == "win32" else "posix_job.py")
                 browser_timeout = 600 + 60 * int(os.getenv("BOXTEAM_MEMORY_REPEAT_ROUNDS", "0"))
-                command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+                command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                     "--timeout-seconds", str(browser_timeout), "--", "bun",
                     "tests/integration/clients/web/multisession_stream_memory.mjs"]
                 environment = os.environ | replay.environment | {

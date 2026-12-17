@@ -6,23 +6,21 @@ import { errorMessage } from "../../../utils/errorMessage";
 export default function MermaidDiagram({ source }: { source: string }) {
   const reactId = useId();
   const diagramId = `workspace-mermaid-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const [svg, setSvg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{ source: string; svg: string } | { source: string; error: string }>();
+  const pending = result?.source !== source;
 
   useEffect(() => {
     let cancelled = false;
-    setSvg(null);
-    setError(null);
     void loadMermaid()
       .then((mermaid) => mermaid.render(diagramId, source))
       .then((result) => {
         if (!cancelled) {
-          setSvg(result.svg);
+          setResult({ source, svg: result.svg });
         }
       })
       .catch((renderError: unknown) => {
         if (!cancelled) {
-          setError(errorMessage(renderError));
+          setResult({ source, error: errorMessage(renderError) });
         }
       });
     return () => {
@@ -30,21 +28,16 @@ export default function MermaidDiagram({ source }: { source: string }) {
     };
   }, [diagramId, source]);
 
-  if (error) {
-    return (
-      <div className="workspace-markdown-mermaid-error bt-error-notice" role="alert">
-        <strong>{t("workspace.markdown.mermaid.renderFailed")}</strong>
-        <pre>{error}</pre>
-      </div>
-    );
+  if (!pending && "error" in result) {
+    return <div className="workspace-markdown-mermaid-error bt-error-notice" role="alert">
+      <strong>{t("workspace.markdown.mermaid.renderFailed")}</strong>
+      <pre>{result.error}</pre>
+      <details><summary>{t("workspace.markdown.mermaid.source")}</summary><pre>{source}</pre></details>
+    </div>;
   }
-  if (!svg) {
-    return <div className="workspace-markdown-mermaid-loading">{t("workspace.markdown.mermaid.rendering")}</div>;
-  }
-  return (
-    <div
-      className="workspace-markdown-mermaid"
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
-  );
+  return <div className="workspace-markdown-mermaid" aria-busy={pending}>
+    {pending && <div className="workspace-markdown-mermaid-loading" role="status">{t("workspace.markdown.mermaid.rendering")}</div>}
+    {result && "svg" in result && <div style={{ visibility: pending ? "hidden" : undefined }}
+      dangerouslySetInnerHTML={{ __html: result.svg }} />}
+  </div>;
 }

@@ -34,7 +34,7 @@ def target(tmp_path: Path) -> WorkspaceTarget:
     return WorkspaceTarget(
         gateway_id=load_proxy_gateway_id(), workspace_id=WORKSPACE_ID,
         name="测试工作区", root_path=str(tmp_path / "catalog"),
-        backend_url="http://workspace.test", connection_kind="local", managed=True,
+        backend_url="http://workspace.test", connection_kind="local", managed=False,
     )
 
 
@@ -228,7 +228,7 @@ def owner_target(
         registry.remove(target.key)
         target = replace(target, gateway_id="gateway_" + "c" * 32, connection_kind="remote_gateway",
                          root_path=None, managed=False, owner="remote_projection", target_namespace="gateway-remote",
-                         remote_gateway_connection_ids=("rgw_owner",))
+                         remote_gateway_connection_ids=("rgw_owner",), remote_service_names=("workspace_api",))
         connection = RemoteGatewayConnection(
             connection_id="rgw_owner", name="远端 Gateway", host="peer.test", port=22,
             username="unit", private_key_path=None, ssh_config_host=None, remote_gateway_port=8014,

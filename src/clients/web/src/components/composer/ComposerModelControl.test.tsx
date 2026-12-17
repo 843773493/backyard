@@ -37,10 +37,11 @@ describe("ComposerModelControl", () => {
       expect(renderer.root.findByType("button").props["aria-expanded"]).toBe(false);
     } finally { act(() => renderer.unmount()); }
   });
-  test("失效绑定保留身份与错误，仍可打开宿主重新选择", () => {
+  test("失效绑定显示错误及重选入口，界面隐藏方案身份", () => {
     const html = renderToStaticMarkup(<ComposerModelControl {...ready}
       invalid isAgentDefault name="removed-plan" onOpen={() => {}} />);
-    expect(html).toContain("removed-plan");
+    expect(html).not.toContain("removed-plan");
+    expect(html).toContain("请重新选择");
     expect(html).toContain("configuration-error");
     expect(html).not.toContain('disabled=""');
   });

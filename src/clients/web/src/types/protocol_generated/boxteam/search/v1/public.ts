@@ -89,6 +89,8 @@ export interface FederatedSearchBranchDTO {
   /** 仅真实 HTTP 拒绝携带；本地调度、取消或网络失败不伪造状态码。 */
   http_status?: number | undefined;
   diagnostics: SearchDiagnosticDTO[];
+  /** 原查询 owner 已拒绝续点，只能从该分支首屏重新查询。 */
+  requery?: boolean | undefined;
 }
 
 export interface FederatedSearchSummaryDTO {
@@ -466,6 +468,7 @@ function createBaseFederatedSearchBranchDTO(): FederatedSearchBranchDTO {
     reason: undefined,
     http_status: undefined,
     diagnostics: [],
+    requery: undefined,
   };
 }
 
@@ -487,6 +490,7 @@ export const FederatedSearchBranchDTO: MessageFns<FederatedSearchBranchDTO> = {
       diagnostics: globalThis.Array.isArray(object?.diagnostics)
         ? object.diagnostics.map((e: any) => SearchDiagnosticDTO.fromJSON(e))
         : [],
+      requery: isSet(object.requery) ? globalThis.Boolean(object.requery) : undefined,
     };
   },
 
@@ -531,6 +535,9 @@ export const FederatedSearchBranchDTO: MessageFns<FederatedSearchBranchDTO> = {
     if (message.diagnostics?.length) {
       obj.diagnostics = message.diagnostics.map((e) => SearchDiagnosticDTO.toJSON(e));
     }
+    if (message.requery !== undefined) {
+      obj.requery = message.requery;
+    }
     return obj;
   },
 
@@ -554,6 +561,7 @@ export const FederatedSearchBranchDTO: MessageFns<FederatedSearchBranchDTO> = {
     message.reason = object.reason ?? undefined;
     message.http_status = object.http_status ?? undefined;
     message.diagnostics = object.diagnostics?.map((e) => SearchDiagnosticDTO.fromPartial(e)) || [];
+    message.requery = object.requery ?? undefined;
     return message;
   },
 };

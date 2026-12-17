@@ -37,7 +37,9 @@ from app.schemas.gateway.channels import (
     ChannelRegistrationFlowDTO,
     ChannelRegistrationFlowRequest,
     ChannelRuntimeEventDTO,
+    ChannelRuntimeTarget,
     ChannelSendEventDTO,
+    ChannelSnapshotDTO,
 )
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.infrastructure.config.state import ConfigConflictError
@@ -54,6 +56,13 @@ def _provider_identity(*, provider_id: str = "fixture.mock") -> ChannelProviderI
         package_version="1.0.0",
         plugin_id="fixture",
         provider_id=provider_id,
+    )
+
+
+def _runtime_target() -> ChannelRuntimeTarget:
+    return ChannelRuntimeTarget(
+        **_provider_identity().model_dump(), gateway_id=GATEWAY_ID, instance_id="instance",
+        registration_id="registration", service_id="fixture",
     )
 
 
@@ -307,11 +316,16 @@ async def test_save_after_known_expiration_settles_expired_without_calling_candi
         next_action="confirm",
         expires_at=(datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
     )
-    channel_service._flows[flow.flow_id] = _FlowRecord(flow=flow, account_id=None)
-    snapshot = MagicMock()
+    channel_service._flows[flow.flow_id] = _FlowRecord(flow=flow, target=_runtime_target(), account_id=None)
+    snapshot = ChannelSnapshotDTO(
+        gateway_id=GATEWAY_ID, revision="1", configuration_revision="revision",
+        writable_source_keys=[], providers=[], accounts=[], chats=[], bindings=[], deliveries=[], flows=[],
+    )
     monkeypatch.setattr(channel_service, "snapshot", AsyncMock(return_value=snapshot))
 
-    assert await channel_service.registration(_flow_request("save")) is snapshot
+    receipt = await channel_service.registration(_flow_request("save"))
+    assert receipt.flow_id == flow.flow_id
+    assert receipt.snapshot is snapshot
 
     runtime.registration_flow.assert_not_awaited()
     settled = channel_service._flows[flow.flow_id].flow
@@ -331,6 +345,7 @@ async def test_page_poll_rejection_does_not_cancel_gateway_poll_task(
     task = asyncio.create_task(blocker.wait())
     channel_service._flows[flow.flow_id] = _FlowRecord(
         flow=flow,
+        target=_runtime_target(),
         account_id=None,
         poll_task=task,
     )
@@ -357,7 +372,7 @@ async def test_poll_invalid_transition_releases_candidate_and_settles_failed(
         ChannelRegistrationFlowCallResult(flow=invalid),
         ChannelRegistrationFlowCallResult(flow=cancelled),
     ])
-    channel_service._flows[flow.flow_id] = _FlowRecord(flow=flow, account_id=None)
+    channel_service._flows[flow.flow_id] = _FlowRecord(flow=flow, target=_runtime_target(), account_id=None)
 
     await channel_service._poll_flow(flow.flow_id)
 
@@ -386,12 +401,12 @@ async def test_local_poll_expiration_releases_candidate_before_expired(
     runtime.registration_flow = AsyncMock(
         return_value=ChannelRegistrationFlowCallResult(flow=cancelled),
     )
-    channel_service._flows[flow.flow_id] = _FlowRecord(flow=flow, account_id=None)
+    channel_service._flows[flow.flow_id] = _FlowRecord(flow=flow, target=_runtime_target(), account_id=None)
 
     await channel_service._poll_flow(flow.flow_id)
 
     runtime.registration_flow.assert_awaited_once_with(
-        identity=flow.provider,
+        target=_runtime_target(),
         action="cancel",
         flow_id=flow.flow_id,
     )
@@ -413,11 +428,12 @@ async def test_confirm_failure_releases_candidate_and_settles_flow_failed(
         expires_at=(datetime.now(UTC) + timedelta(minutes=1)).isoformat(),
     )
     cancelled = _registration_flow(status="cancelled", next_action="done")
+    runtime.registrations.return_value = {"fixture.mock": _provider_registration()}
     runtime.registration_flow = AsyncMock(side_effect=[
         RuntimeError("confirm failed"),
         ChannelRegistrationFlowCallResult(flow=cancelled),
     ])
-    channel_service._flows[flow.flow_id] = _FlowRecord(flow=flow, account_id=None)
+    channel_service._flows[flow.flow_id] = _FlowRecord(flow=flow, target=_runtime_target(), account_id=None)
 
     with pytest.raises(RuntimeError, match="confirm failed"):
         await channel_service.registration(_flow_request("save"))
@@ -445,7 +461,7 @@ async def test_late_message_for_revoked_account_does_not_change_channel_state(
         channel_service.configuration.account.return_value = _account(connect_enabled=False)
     before = channel_state.revision()
 
-    await channel_service.on_event(_slot(), _message_event())
+    await channel_service.on_event(_slot().runtime_view(), _message_event())
 
     assert channel_state.revision() == before
     assert channel_service._chats == {}
@@ -465,7 +481,7 @@ async def test_late_connected_status_cannot_override_disabled_account(
     channel_service._account_statuses["account"] = stopped
     before = channel_state.revision()
 
-    await channel_service.on_event(_slot(), _status_event("connected"))
+    await channel_service.on_event(_slot().runtime_view(), _status_event("connected"))
 
     assert channel_service._account_statuses["account"] == stopped
     assert channel_state.revision() == before
@@ -492,6 +508,7 @@ async def test_delete_account_removes_discovery_settles_flow_and_rejects_old_cha
     flow = _registration_flow(status="save_ready", next_action="confirm")
     channel_service._flows[flow.flow_id] = _FlowRecord(
         flow=flow,
+        target=_runtime_target(),
         account_id=account.account_id,
     )
     runtime = MagicMock(spec=ChannelPluginRuntimeBridge)
@@ -518,7 +535,7 @@ async def test_delete_account_removes_discovery_settles_flow_and_rejects_old_cha
     assert channel_service._chats == {}
     assert channel_service._flows[flow.flow_id].flow.status == "cancelled"
     runtime.registration_flow.assert_awaited_once_with(
-        identity=flow.provider,
+        target=_runtime_target(),
         action="cancel",
         flow_id=flow.flow_id,
     )
@@ -575,7 +592,7 @@ async def test_late_message_still_rejects_cross_provider_account_identity(
     )
 
     with pytest.raises(ValueError, match="不属于当前插件 provider"):
-        await channel_service.on_event(_slot(), _message_event())
+        await channel_service.on_event(_slot().runtime_view(), _message_event())
 
 
 @pytest.mark.asyncio
@@ -588,7 +605,7 @@ async def test_duplicate_source_with_changed_chat_projection_advances_revision(
         account_id="account",
         connection_state="connected",
     )
-    slot = _slot()
+    slot = _slot().runtime_view()
     await channel_service.on_event(slot, _message_event(text="first", display_name="First"))
     first_revision = channel_state.revision()
 
@@ -608,7 +625,7 @@ def sending_service(channel_service, channel_chat):
     channel_service._account_statuses[channel_chat.account_id] = ChannelAccountRuntimeStatus(
         account_id=channel_chat.account_id, connection_state="connected")
     runtime = MagicMock(spec=ChannelPluginRuntimeBridge)
-    runtime.registration.return_value = (MagicMock(), _provider_registration(max_segment_characters=3))
+    runtime.registration.return_value = (_runtime_target(), _provider_registration(max_segment_characters=3))
 
     async def send(**values):
         common = {"instance_id": "instance", "registration_id": "registration", "provider_id": "fixture.mock",
@@ -634,6 +651,45 @@ async def test_tool_send_waits_for_all_receipts_without_local_quota(sending_serv
     assert all(call.kwargs["source_message_id"] is None for call in runtime.send_segment.await_args_list)
     assert await service.send_message(request) == result
     assert runtime.send_segment.await_count == 10
+
+
+@pytest.mark.asyncio
+async def test_send_keeps_first_receipt_when_original_registration_is_replaced(
+    sending_service, channel_state, channel_chat, binding_target,
+):
+    from app.schemas.gateway.channels import ChannelMessageSendRequest
+
+    service, runtime = sending_service
+    channel_state.bind(chat=channel_chat, target=binding_target, expected_revision=0)
+    original = _runtime_target()
+    replacement = original.model_copy(update={"instance_id": "replacement", "registration_id": "new-registration"})
+    active = original
+    send = runtime.send_segment.side_effect
+
+    def require_target(target):
+        if target != active:
+            raise LookupError("原通道插件实例或 provider 登记已失效")
+
+    async def confirm_first_segment(**values):
+        nonlocal active
+        result = await send(**values)
+        active = replacement
+        runtime.registration.return_value = (replacement, _provider_registration(max_segment_characters=3))
+        return result
+
+    runtime.require_target.side_effect = require_target
+    runtime.send_segment.side_effect = confirm_first_segment
+    request = ChannelMessageSendRequest(owner=binding_target, source_operation_id="workbench",
+        operation_id="send-before-replacement", text="first then more")
+    result = await service.send_message(request)
+    assert result.delivery.status == "partial"
+    assert result.delivery.sent_segments == 1
+    assert result.delivery.platform_message_ids == ["receipt"]
+    assert result.delivery.failure.code == "send_revoked"
+    assert await service.send_message(request) == result
+    assert runtime.registration.call_count == 1
+    assert runtime.send_segment.await_count == 1
+    assert runtime.send_segment.await_args.kwargs["target"] == original
 
 
 @pytest.mark.asyncio

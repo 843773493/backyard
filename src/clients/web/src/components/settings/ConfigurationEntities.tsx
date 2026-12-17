@@ -1,13 +1,33 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import ListFeedback from '../feedback/ListFeedback.js';
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import type { ConfigSourceDocumentDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ModelOptionFields } from './ModelOptionFields.js';
 import { ModelOptionsInspection, type ConfigurationOptionsReceipt } from './ModelOptionsInspection.js';
 import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
 import { ModelCatalogSelect, type CatalogChoice } from './ModelCatalogSelect.js';
+import TooltipButton, { TooltipText } from '../overlays/TooltipButton.js';
 import type { ModelProbeContent } from './ModelConnectionProbe.js';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
+import { settingCompletion } from './settingCompletion.js';
 import { errorSummary } from '../../utils/errorMessage.js';
+
+function ConfigurationTextField({ id, label, path, value, suggestion, disabled, onChange, onRestore, hint }: {
+  id: string; label: string; path: (string | number)[]; value: string; suggestion: string;
+  disabled: boolean; onChange: (value: string) => void; onRestore?: () => void; hint?: ReactNode;
+}) {
+  const completion = settingCompletion(id, suggestion, disabled, () => onChange(suggestion));
+  return <div className="configuration-entity-field" data-search-key={path.join('.')}>
+    <label htmlFor={id}>{label}</label>
+    <div className="configuration-field-control">
+      <input id={id} value={value} disabled={disabled} {...completion.inputProps} onChange={event => onChange(event.target.value)} />
+      {onRestore && <button className="configuration-field-reset" type="button" disabled={disabled}
+        onClick={onRestore}>{t('configuration.entities.restoreField')}</button>}
+    </div>
+    {completion.hint ?? hint}
+  </div>;
+}
 
 export type DefinitionObject = Record<string, unknown>;
 export type ConfigurationSelector = { provider_id: string; model_id?: string };
@@ -33,15 +53,16 @@ export function definitionValue(value: unknown, path: readonly (string | number)
 }
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
 
-function AddModel({ disabled, catalog, onAdd }: { disabled: boolean; catalog: (value: string, select: (model: string) => void) => ReactNode;
+function AddModel({ disabled, inline, catalog, onAdd }: { disabled: boolean; inline: boolean;
+  catalog: (value: string, select: (model: string) => void) => ReactNode;
   onAdd: (model: string) => void }) {
   const [model, setModel] = useState('');
   const form = useRef<HTMLFormElement>(null);
-  useEffect(() => { form.current?.querySelector('input')?.focus(); }, []);
+  useEffect(() => { if (!inline) form.current?.querySelector('input')?.focus(); }, [inline]);
   return <form ref={form} className="configuration-add-model" onSubmit={event => {
     event.preventDefault(); if (model.trim()) { onAdd(model.trim()); setModel(''); }
   }}>
-    <label className="configuration-entity-field">{t('configuration.catalog.newModel')}
+    <label className="configuration-entity-field">{t(inline ? 'configuration.catalog.litellmCandidates' : 'configuration.catalog.newModel')}
       {catalog(model, setModel) ?? <input disabled={disabled} value={model} onChange={event => setModel(event.target.value)} />}
     </label>
     <button type="submit" disabled={disabled || !model.trim()}>{t('configuration.entities.addModel')}</button>
@@ -50,9 +71,9 @@ function AddModel({ disabled, catalog, onAdd }: { disabled: boolean; catalog: (v
 
 /** 只投影当前来源草稿与后端继承回执，不在客户端重建生效配置。 */
 export function ConfigurationEntities({ draft, document, selectedId, selectedModelId, error, onSelect, onSelectModel, onAddModel, onShowActions, onEdit,
-  onSetSecret, onEditOptions, onEditNodeParent, readPreparedConnection, pendingSubmission, onQuerySubmission,
-  onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, credentialNames = {}, dirty = false }: {
-  credentialNames?: Record<string, string>; dirty?: boolean;
+  onSetSecret, onEditOptions, onEditNodeParent, readPreparedConnection, submissionPending,
+  onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, credentialNames = {} }: {
+  credentialNames?: Record<string, string>;
   draft?: DefinitionObject; document: ConfigSourceDocumentDTO; selectedId?: string; selectedModelId?: string; error?: string;
   onSelect: (id: string) => void;
   onSelectModel?: (id: string) => void;
@@ -64,11 +85,11 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   readPreparedConnection?: (providerId: string) => DefinitionObject | undefined;
   onOpenSource: (sourceKey?: string, definitionPath?: string) => void;
   onConnectionCommit?: (id: string) => void;
-  renderModelProbe?: (id: string, models: { id: string; model: string }[], selectedModelId: string | undefined, content: ModelProbeContent) => ReactNode;
-  onSetSecret?: (id: string, modelId?: string) => void; pendingSubmission?: string; onQuerySubmission?: () => void;
+  renderModelProbe?: (id: string, providerName: string, models: { id: string; name: string; model: string }[], selectedModelId: string | undefined, content: ModelProbeContent) => ReactNode;
+  onSetSecret?: (id: string, modelId?: string) => void; submissionPending?: boolean;
   draftVersion?: number;
   onInspectModel?: (reference: ConfigurationSelector, signal: AbortSignal) => Promise<ConfigurationOptionsReceipt>;
-  isNodeReady: (selector: ConfigurationSelector) => boolean;
+  isNodeReady: (selector: ConfigurationSelector, forParent?: boolean) => boolean;
   onPrepareOptions: (selector: ConfigurationSelector, signal: AbortSignal, showDefaults: boolean) => Promise<ConfigurationOptionsReceipt | void>;
   catalogTarget?: GatewayWorkspaceRequestTarget; catalogSignal?: AbortSignal;
   onProviderTemplate?: (id: string, choice: CatalogChoice) => void;
@@ -102,10 +123,21 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     if (!owner) throw new Error(t('configuration.node.inheritedOriginMissing', id));
     inheritedDefinitions.set(id, owner);
   }
-  const entries = [...new Set([...inheritedDefinitions.keys(), ...Object.keys(localDefinitions)])].map(id => ({
-    id, value: definitionObject(localDefinitions[id]), local: Object.hasOwn(localDefinitions, id),
-    sourceKey: Object.hasOwn(localDefinitions, id) ? document.source_key : inheritedDefinitions.get(id)!,
-  }));
+  const entries = [...new Set([...inheritedDefinitions.keys(), ...Object.keys(localDefinitions)])].map(id => {
+    const value = definitionObject(localDefinitions[id]);
+    const local = Object.hasOwn(localDefinitions, id);
+    const inherited = definitionObject(definitionValue(document.source_inherited, [...basePath, id]));
+    const profile = localProfilePath(value.config_ref, document.source_baseline[document.source_key]?.uri);
+    const adapter = profile ? text(definitionValue(draft, [...profile, 'settings', 'model_options', 'custom_llm_provider'])) : '';
+    const localModels = definitionObject(value.models);
+    const lowerModels = definitionObject(inherited.models);
+    const models = [...new Set([...Object.keys(lowerModels), ...Object.keys(localModels)])].map(key => {
+      const current = definitionObject(localModels[key]), lower = definitionObject(lowerModels[key]);
+      return { id: key, name: text(current.name ?? lower.name), model: text(current.model ?? lower.model) };
+    });
+    const name = text(value.name) || text(inherited.name) || adapter || models[0]?.model || t('configuration.modelPicker.unnamedProvider');
+    return { id, value, local, name, models, sourceKey: local ? document.source_key : inheritedDefinitions.get(id)! };
+  });
   const selected = selectedId === undefined ? entries[0] : entries.find(entry => entry.id === selectedId);
   const preparedConnection = selected ? readPreparedConnection?.(selected.id) : undefined;
   const providerDetail = Boolean(selected && providerListFrom !== selected.id && selectedId);
@@ -117,9 +149,11 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     }
     providerFocus.current = undefined;
   });
-  const entryName = (entry: typeof entries[number]) => text(entry.value.name)
-    || text(definitionValue(document.source_inherited, [...basePath, entry.id, 'name'])) || entry.id;
-  const visibleEntries = entries.filter(entry => `${entryName(entry)} ${entry.id}`.toLowerCase().includes(providerSearch.toLowerCase()));
+  const providerNames = Map.groupBy(entries, entry => entry.name);
+  const term = providerSearch.trim().toLowerCase();
+  const visibleEntries = entries.filter(entry => !term || [entry.name, entry.id, ...entry.models.flatMap(model => [model.name, model.model])]
+    .some(value => value.toLowerCase().includes(term)));
+  const modelsSection = useRef<HTMLElement>(null);
   const editable = Boolean(document.writable && selected && draft);
   const inherited = (path: (string | number)[]): unknown => {
     if (!selected) return undefined;
@@ -127,12 +161,11 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   };
   const selectedValue = (path: (string | number)[]): unknown => selected?.local
     ? definitionValue(selected.value, path) : inherited(path);
-  const localModels = definitionObject(definitionValue(selected?.value, ['models']));
-  const inheritedModels = definitionObject(inherited(['models']));
-  const modelIds = [...new Set([...Object.keys(inheritedModels), ...Object.keys(localModels)])];
-  const visibleModels = modelIds.filter(id => `${id} ${text(selectedValue(['models', id, 'name']) ?? inherited(['models', id, 'name']))} ${text(selectedValue(['models', id, 'model']) ?? inherited(['models', id, 'model']))}`
-    .toLowerCase().includes(modelSearch.toLowerCase()));
-  const modelId = selectedModelId === undefined ? modelIds[0] : selectedModelId;
+  const models = selected?.models ?? [];
+  const modelTerm = modelSearch.trim().toLowerCase();
+  const visibleModels = models.filter(({ id, name, model }) => !modelTerm || `${id} ${name} ${model}`.toLowerCase().includes(modelTerm));
+  const modelId = selectedModelId === undefined ? models[0]?.id : selectedModelId;
+  const hasModel = models.some(model => model.id === modelId);
   const providerReady = selected !== undefined && isNodeReady({ provider_id: selected.id });
   const modelReady = selected !== undefined && (modelId === undefined || isNodeReady({ provider_id: selected.id, model_id: modelId }));
   const currentReceipt = inspected && inspected.version === draftVersion && inspected.document === document ? inspected.data : undefined;
@@ -157,23 +190,16 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     return () => { clearTimeout(timer); controller.abort(); };
   }, [selected?.id, modelId, draftVersion, document, providerReady, modelReady, openModelOverrides, missingDefaults]);
   const modelPath = modelId === undefined ? [] : ['models', modelId];
-  const modelTitle = text(selectedValue([...modelPath, 'model']) ?? inherited([...modelPath, 'model'])) || modelId || '';
+  const modelTitle = text(selectedValue([...modelPath, 'model']) ?? inherited([...modelPath, 'model'])) || t('configuration.modelPicker.unnamedModel');
   const field = (label: string, path: (string | number)[]) => {
     const value = selectedValue(path);
     const placeholder = selected?.local && value === undefined ? text(inherited(path)) : '';
-    const props = { value: text(value), placeholder, disabled: !editable,
-      onChange: (event: ChangeEvent<HTMLInputElement>) => onEdit(selected!.id, path,
-        path.at(-1) === 'name' && !event.target.value ? undefined : event.target.value) };
     const inputId = `${formId}-${path.join('.')}`;
-    return <div className="configuration-entity-field" data-search-key={path.join('.')}>
-      <label htmlFor={inputId}>{label}</label>
-      <div className="configuration-field-control">
-      <input id={inputId} {...props} />
-      {editable && definitionValue(selected?.value, path) !== undefined && inherited(path) !== undefined
-        ? <button className="configuration-field-reset" type="button" onClick={() => onEdit(selected!.id, path, undefined)}>{t('configuration.entities.restoreField')}</button> : null}
-      </div>
-      {placeholder ? <small>{t('configuration.entities.inheritedValue', placeholder)}</small> : null}
-    </div>;
+    const edit = (input: string) => onEdit(selected!.id, path, path.at(-1) === 'name' && !input ? undefined : input);
+    return <ConfigurationTextField id={inputId} label={label} path={path} value={text(value)} suggestion={placeholder}
+      disabled={!editable} onChange={edit} hint={placeholder ? <small>{t('configuration.entities.inheritedValue', placeholder)}</small> : null}
+      onRestore={editable && definitionValue(selected?.value, path) !== undefined && inherited(path) !== undefined
+        ? () => onEdit(selected!.id, path, undefined) : undefined} />;
   };
   const active = definitionValue(document.effective, [...basePath, selected?.id ?? '']);
   const nodeView = (targetModel?: string) => {
@@ -200,27 +226,25 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   };
   const optionFields = (targetModel?: string) => <ModelOptionFields
     scope={targetModel === undefined ? 'provider' : 'model'}
+    parameterSchema={definitionObject(definitionValue(document.json_schema, ['$defs', 'modelRequestParameters']))}
     schema={definitionObject(definitionValue(document.json_schema, ['$defs', 'modelOptions']))} disabled={!editable || !onEditOptions || !nodeView(targetModel).ready}
     read={path => definitionValue(nodeView(targetModel).local, ['model_options', ...path])}
     inherited={path => definitionValue(nodeView(targetModel).lower, ['model_options', ...path])}
     capabilityDefault={targetModel !== undefined ? modelCapabilityDefault : undefined}
     capabilityFeedback={targetModel !== undefined && missingDefaults
-      ? (preparationError ? <small className="failure-summary" role="alert">{errorSummary(preparationError)}</small>
-        : <small role="status">{t('configuration.inspect.loading')}</small>) : undefined}
+      ? (preparationError ? <PanelFeedback message={errorSummary(preparationError)} />
+        : <span className="codicon codicon-loading codicon-modifier-spin" role="status" aria-label={t('configuration.inspect.loading')} />) : undefined}
     onEdit={(path, value) => onEditOptions?.(nodeView(targetModel).selector, ['model_options', ...path], value)} />;
   const optionField = (label: string, path: string[], targetModel?: string) => {
     const node = nodeView(targetModel), local = definitionValue(node.local, path), lower = definitionValue(node.lower, path);
-    const placeholder = lower ?? (targetModel === undefined ? definitionValue(preparedConnection, path.slice(1)) : undefined);
+    const suggestion = text(local) ? '' : text(lower ?? (targetModel === undefined ? definitionValue(preparedConnection, path.slice(1)) : undefined));
     const scope = targetModel === undefined ? 'provider' : `model-${targetModel}`;
     const id = `${formId}-${scope}-${path.join('.')}`;
-    return <div className="configuration-entity-field" data-search-key={path.join('.')}>
-      <label htmlFor={id}>{label}</label>
-      <div className="configuration-field-control"><input id={id} value={text(local)} placeholder={text(placeholder)} disabled={!editable || !onEditOptions || !node.ready}
-        onChange={event => onEditOptions?.(node.selector, path, event.target.value)} />
-      {local !== undefined && lower !== undefined ? <button className="configuration-field-reset" type="button" disabled={!editable || !node.ready}
-        onClick={() => onEditOptions?.(node.selector, path, undefined)}>{t('configuration.entities.restoreField')}</button> : null}
-      </div>
-    </div>;
+    const disabled = !editable || !onEditOptions || !node.ready;
+    const edit = (value: string) => onEditOptions?.(node.selector, path, value);
+    return <ConfigurationTextField id={id} label={label} path={path} value={text(local)} suggestion={suggestion}
+      disabled={disabled} onChange={edit} onRestore={local !== undefined && lower !== undefined
+        ? () => onEditOptions?.(node.selector, path, undefined) : undefined} />;
   };
   const nodeFields = (targetModel?: string) => {
     const node = nodeView(targetModel), profile = definitionObject(node.profilePath ? definitionValue(draft, node.profilePath) : undefined);
@@ -231,8 +255,9 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     return <details className="configuration-node-reference"><summary>{t('configuration.node.title')}</summary>
       {field(t('configuration.node.reference'), [...node.prefix, 'config_ref'])}
       <label className="configuration-entity-field">{t('configuration.node.parent')}
-        <input value={text(profile.extends)} placeholder={parent?.reference ?? ''} disabled={!editable || !onEditNodeParent || !node.ready}
+        <input value={text(profile.extends)} disabled={!editable || !onEditNodeParent || !isNodeReady(node.selector, true)}
           onChange={event => onEditNodeParent?.(node.selector, event.target.value || undefined)} /></label>
+      {profile.extends === undefined && parent ? <p>{t('configuration.node.currentParent', parent.reference)}</p> : null}
       <p>{t('configuration.node.isolation')}</p>
       {!node.ready ? <p role={preparationError ? 'alert' : 'status'}>{preparationError ? errorSummary(preparationError) : t('configuration.inspect.loading')}</p> : null}
       <ConfigurationProxyFields local={proxy === undefined ? undefined : definitionObject(proxy)}
@@ -253,7 +278,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     const auth = definitionObject(definitionValue(node.local, ['model_options', 'auth']) ?? definitionValue(node.lower, ['model_options', 'auth']) ?? prepared?.auth);
     const oauth = auth.type === 'oauth';
     const env = /^(?:\$\{(.+)\}|env:(.+))$/.exec(reference);
-    const label = oauth ? t('configuration.entities.oauth') : value === '' ? t('configuration.entities.noAuthentication')
+    const label = oauth ? t(auth.method === 'chatgpt' ? 'configuration.catalog.codexAuthFile' : 'configuration.entities.oauth') : value === '' ? t('configuration.entities.noAuthentication')
       : reference.startsWith('secret:') ? t('configuration.credentials.named', credentialNames[reference.slice(7)] ?? t('configuration.credentials.unavailable'))
       : env ? t('configuration.credentials.environment', env[1] ?? env[2])
       : t(reference ? 'configuration.entities.credentialConfigured'
@@ -263,9 +288,9 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
       <h4>{t(oauth ? 'configuration.entities.authentication' : 'configuration.entities.apiKey')}</h4>
       <div className="configuration-credential-controls">
       <p role={!node.ready && preparationError ? 'alert' : undefined}>{!node.ready && preparationError ? errorSummary(preparationError) : label}</p>
-      {onSetSecret && !oauth ? <button type="button" disabled={!editable || !node.ready || Boolean(pendingSubmission)}
+      {onSetSecret && !oauth ? <button type="button" disabled={!editable || !node.ready || submissionPending}
         onClick={() => onSetSecret(selected!.id, targetModel)}>{t('configuration.entities.setSecret')}</button> : null}
-      {!oauth && local !== undefined && (local !== '' || lower !== undefined || targetModel !== undefined) ? <button type="button" disabled={!editable || !onEditOptions || !node.ready || Boolean(pendingSubmission)}
+      {!oauth && local !== undefined && (local !== '' || lower !== undefined || targetModel !== undefined) ? <button type="button" disabled={!editable || !onEditOptions || !node.ready || submissionPending}
         onClick={() => onEditOptions?.(node.selector, path, lower !== undefined || targetModel !== undefined ? undefined : '')}>{t(lower !== undefined ? 'configuration.entities.restoreField'
           : targetModel !== undefined ? 'configuration.entities.useServiceDefault' : 'configuration.entities.clearKey')}</button> : null}
       </div>
@@ -280,48 +305,46 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
       needsConnection={kind === 'provider' && selected !== undefined && !text(definitionValue(providerNode?.local, ['model_options', 'endpoint'])
         ?? definitionValue(providerNode?.lower, ['model_options', 'endpoint']) ?? preparedConnection?.endpoint)}
       onSelect={onSelect} /> : null;
+  const codex = provider === 'chatgpt';
   const addModelOpen = selected !== undefined && modelAddFor === selected.id;
   const addModelButton = useRef<HTMLButtonElement>(null);
-  const addModelAction = selected && onAddModel ? <button ref={addModelButton} type="button" disabled={!editable} aria-expanded={addModelOpen}
+  const addModelAction = selected && onAddModel && !codex ? <button ref={addModelButton} type="button" disabled={!editable} aria-expanded={addModelOpen}
     aria-controls={`${formId}-add-model`} onClick={() => setModelAddFor(addModelOpen ? undefined : selected.id)}>
     <span className="codicon codicon-add" aria-hidden="true" /> {t('configuration.catalog.addModel')}
   </button> : null;
   const renderModels = (testAction?: ReactNode) => {
     if (!selected) return null;
+    const addModelForm = onAddModel && (codex || addModelOpen) ? <AddModel key={selected.id} disabled={!editable} inline={codex} onAdd={model => {
+      addModelButton.current?.focus();
+      onAddModel(selected.id, model);
+      setModelAddFor(undefined);
+    }} catalog={(value, select) => catalog('model', value, choice => select(choice.id), select)} /> : null;
     return <>
-      <div id={`${formId}-add-model`} hidden={!addModelOpen}>{addModelOpen && onAddModel ?
-        <AddModel disabled={!editable} onAdd={model => {
-          addModelButton.current?.focus();
-          onAddModel(selected.id, model);
-          setModelAddFor(undefined);
-        }}
-          catalog={(value, select) => catalog('model', value, choice => select(choice.id), select)} /> : null}
-      </div>
-      {modelIds.length > 6 || modelSearch ? <div className="configuration-entity-field configuration-model-search">
+      {!codex ? <div id={`${formId}-add-model`} hidden={!addModelOpen}>{addModelForm}</div> : null}
+      {models.length > 6 || modelSearch ? <div className="configuration-entity-field configuration-model-search">
         <input type="search" aria-label={t('configuration.catalog.searchModels')} placeholder={t('configuration.catalog.searchModels')}
           value={modelSearch} onChange={event => setModelSearch(event.target.value)} />
       </div> : null}
-      {modelIds.length ? <nav aria-label={t('configuration.entities.models')} className="configuration-model-list">
-        {visibleModels.map(id => {
-          const name = text(selectedValue(['models', id, 'name']) ?? inherited(['models', id, 'name']));
-          const upstream = text(selectedValue(['models', id, 'model']) ?? inherited(['models', id, 'model'])) || id;
-          return <button type="button" key={id} aria-pressed={id === modelId} title={name && name !== upstream ? `${name}\n${upstream}` : upstream} onClick={() => onSelectModel?.(id)}>
+      {models.length ? <nav aria-label={t('configuration.entities.models')} className="configuration-model-list">
+        {visibleModels.map(({ id, name, model }) => {
+          const upstream = model || t('configuration.modelPicker.unnamedModel');
+          return <TooltipButton type="button" key={id} aria-pressed={id === modelId} tooltip={name && name !== upstream ? `${name}\n${upstream}` : upstream} onClick={() => onSelectModel?.(id)}>
             <strong>{name || upstream}</strong>{name && name !== upstream ? <small>{upstream}</small> : null}
             <span className="codicon codicon-chevron-right" aria-hidden="true" />
-          </button>;
+          </TooltipButton>;
         })}
-        {!visibleModels.length ? <p role="status">{t('configuration.catalog.noMatches')}</p> : null}
-      </nav> : <p>{t('configuration.entities.noModels')}</p>}
-      {modelId !== undefined && modelIds.includes(modelId) ? <section key={JSON.stringify([selected.id, modelId])} data-model-id={modelId} className="configuration-model-detail">
+        {!visibleModels.length ? <ListFeedback kind="empty" icon="search" message={t('configuration.catalog.noMatches')} /> : null}
+      </nav> : !codex ? <ListFeedback kind="empty" icon="symbol-class" message={t('configuration.entities.noModels')} /> : null}
+      {modelId !== undefined && hasModel ? <section key={JSON.stringify([selected.id, modelId])} data-model-id={modelId} className="configuration-model-detail">
         <div className="configuration-section-heading">
-          <h4 title={modelTitle}>{t('configuration.catalog.selectedModel', modelTitle)}</h4>
+          <h4><TooltipText tooltip={modelTitle}>{t('configuration.catalog.selectedModel', modelTitle)}</TooltipText></h4>
           <div className="configuration-model-actions">
             {testAction}
-            {onShowActions ? <button type="button" className="configuration-actions-button"
-              aria-label={t('configuration.entities.modelActions', modelTitle)} title={t('configuration.entities.modelActions', modelTitle)}
+            {onShowActions ? <TooltipButton type="button" className="configuration-actions-button"
+              aria-label={t('configuration.entities.modelActions', modelTitle)} tooltip={t('configuration.entities.modelActions', modelTitle)}
               aria-haspopup="menu" onClick={event => onShowActions(selected.id, modelId, event.currentTarget)}>
               <span className="codicon codicon-more" aria-hidden="true" />
-            </button> : null}
+            </TooltipButton> : null}
           </div>
         </div>
         <div className="configuration-form-grid">
@@ -338,6 +361,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
           {nodeFields(modelId)}
         </details>
       </section> : selectedModelId !== undefined ? <p role="alert">{t('configuration.entities.definitionChanged', selectedModelId)}</p> : null}
+      {codex ? addModelForm : null}
     </>;
   };
   const definitionDetails = selected ? <details className="configuration-definition-details">
@@ -348,22 +372,25 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     {!selected.local ? <button type="button" onClick={() => onOpenSource(selected.sourceKey)}>{t('configuration.entities.editOwningSource')}</button> : null}
   </details> : null;
   return <section ref={root} className="configuration-entity-content" data-definition-kind="providers" data-provider-detail={providerDetail}>
-    {pendingSubmission || (selectedId !== undefined && !selected) ? <div className="configuration-entity-feedback">
-      {pendingSubmission ? <p role="status">{t('settings.editor.originalSaveUnknown', pendingSubmission)} <button type="button" onClick={onQuerySubmission}>{t('configuration.entities.querySave')}</button></p> : null}
-      {selectedId !== undefined && !selected ? <p role="alert">{t('configuration.entities.definitionChanged', selectedId)}</p> : null}
+    {selectedId !== undefined && !selected ? <div className="configuration-entity-feedback">
+      <p role="alert">{t('configuration.entities.definitionChanged', selectedId)}</p>
     </div> : null}
     {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
       <div className="configuration-definition-selector" ref={providerList}>
+        <div className="configuration-directory-heading">{t('configuration.entities.providerList')} · {entries.length}</div>
         {(entries.length > 1 || providerSearch) ? <div className="configuration-entity-field configuration-provider-search">
           <input type="search" aria-label={t('configuration.catalog.searchConfigured')} placeholder={t('configuration.catalog.searchConfigured')}
             value={providerSearch} onChange={event => setProviderSearch(event.target.value)} />
         </div> : null}
         <nav aria-label={t('configuration.entities.providerList')}>
           {entries.length ? visibleEntries.map(entry => {
-            const name = entryName(entry);
-            const showId = name !== entry.id;
-            return <button type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
-              title={showId ? `${name}\n${entry.id}` : name} onClick={() => {
+            const name = entry.name;
+            const peers = providerNames.get(name)!;
+            const firstModel = entry.models[0]?.model;
+            const detail = [firstModel !== name ? firstModel : undefined, t('configuration.catalog.modelCount', entry.models.length),
+              peers.length > 1 ? t('configuration.modelPicker.entry', peers.indexOf(entry) + 1) : undefined].filter(Boolean).join(' · ');
+            return <TooltipButton type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
+              tooltip={`${name} · ${detail}`} onClick={() => {
                 if (!providerHeading.current?.getClientRects().length) providerFocus.current = 'detail';
                 if (entry.id !== selected?.id && root.current) root.current.scrollTop = 0;
                 setProviderListFrom(undefined);
@@ -371,11 +398,11 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
                 setModelAddFor(undefined);
                 onSelect(entry.id);
               }}>
-              <strong>{name}</strong>{showId ? <small>{entry.id}</small> : null}
+              <strong>{name}</strong><small>{detail}</small>
               <span className="codicon codicon-chevron-right" aria-hidden="true" />
-            </button>;
-          }) : <p>{t('configuration.entities.empty')}</p>}
-          {entries.length > 0 && !visibleEntries.length ? <p role="status">{t('configuration.catalog.noMatches')}</p> : null}
+            </TooltipButton>;
+          }) : <ListFeedback kind="empty" icon="plug" message={t(document.writable ? 'configuration.catalog.startProvider' : 'configuration.entities.empty')} />}
+          {entries.length > 0 && !visibleEntries.length ? <ListFeedback kind="empty" icon="search" message={t('configuration.catalog.noMatches')} /> : null}
         </nav>
       </div>
       {selected ? <article key={selected.id} data-definition-id={selected.id}>
@@ -383,13 +410,16 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
           providerFocus.current = 'list'; setProviderListFrom(selected.id);
         }}><span className="codicon codicon-chevron-left" aria-hidden="true" /> {t('configuration.catalog.backToProviders')}</button>
         <div className="configuration-definition-heading">
-          <h2 ref={providerHeading} tabIndex={-1} title={entryName(selected)}>{entryName(selected)}</h2>
-          {dirty ? <span className="configuration-draft-status">{t('configuration.status.unsaved')}</span> : null}
-          {selected.local && onShowActions ? <button type="button" className="configuration-actions-button"
-            aria-label={t('configuration.entities.definitionActions', entryName(selected))} title={t('configuration.entities.definitionActions', entryName(selected))}
+          <h2 ref={providerHeading} tabIndex={-1}><TooltipText tooltip={selected.name}>{selected.name}</TooltipText></h2>
+          <button type="button" className="configuration-jump-models" onClick={() => {
+            modelsSection.current?.focus({ preventScroll: true });
+            modelsSection.current?.scrollIntoView({ block: 'start' });
+          }}>{t('configuration.catalog.jumpModels', models.length)}</button>
+          {selected.local && onShowActions ? <TooltipButton type="button" className="configuration-actions-button"
+            aria-label={t('configuration.entities.definitionActions', selected.name)} tooltip={t('configuration.entities.definitionActions', selected.name)}
             aria-haspopup="menu" onClick={event => onShowActions(selected.id, undefined, event.currentTarget)}>
             <span className="codicon codicon-more" aria-hidden="true" />
-          </button> : null}
+          </TooltipButton> : null}
         </div>
           {definitionDetails}
           <section className="configuration-connection-section" aria-label={t('configuration.catalog.connection')} onBlur={event => {
@@ -415,10 +445,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
               {nodeFields()}
             </details>
           </section>
-          <section className="configuration-models-section">
-          {renderModelProbe ? renderModelProbe(selected.id, modelIds.map(id => ({ id,
-            model: text(selectedValue(['models', id, 'model']) ?? inherited(['models', id, 'model'])),
-          })), modelIds.includes(modelId ?? '') ? modelId : undefined, { addModel: addModelAction, renderModels }) : <>
+          <section ref={modelsSection} tabIndex={-1} className="configuration-models-section">
+          {renderModelProbe ? renderModelProbe(selected.id, selected.name, selected.models, hasModel ? modelId : undefined, { addModel: addModelAction, renderModels, upstreamDiscovery: !codex }) : <>
             <div className="configuration-section-heading"><h3>{t('configuration.entities.models')}</h3>{addModelAction}</div>
             {renderModels()}
           </>}

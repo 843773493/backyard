@@ -223,10 +223,11 @@ def build_deep_agent_middleware(
             ("R06", "filesystem-rules", FILESYSTEM_SYSTEM_PROMPT, "filesystem_rules", bool(filesystem_middleware.tools)),
             ("R07", "compact-tool-usage", COMPACT_CONVERSATION_SYSTEM_PROMPT, "compact_conversation", "compact_conversation" not in resolved_tool_denylist),
         ):
-            if present:
+            source_id = f"instruction:{source_name}"
+            if present or context_source_manager.has_source(source_id):
                 publication_revision = sha256_jcs({"content": content})
                 register_instruction_producer(context_source_manager, InstructionProducerSpec(
-                    producer_id=producer_id, source_id=f"instruction:{source_name}",
+                    producer_id=producer_id, source_id=source_id,
                     source_kind=source_name, name=source_name, content=content,
                     revision=publication_revision,
                     root_placement="root_eligible", policy_key=policy_key,

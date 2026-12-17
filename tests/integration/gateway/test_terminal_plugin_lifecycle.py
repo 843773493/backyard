@@ -17,6 +17,7 @@ import pytest
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
+from tests.harness.performance.report import distribution
 from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import seed_developer_tools_package
 from tests.support.paths import chromium_temporary_environment
@@ -331,6 +332,25 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
             }, timeout=45))["data"]
             assert resource["status"] == "running"
             assert resource["retention_scope"] == "workspace"
+            samples = []
+            for index in range(21):
+                started = time.perf_counter()
+                observed = client.get(f"{plugin_http_root}/api/terminals", params=plugin_query, headers={
+                    "X-BoxTeam-Resource-Owner": "workspace-terminal",
+                    "X-Request-ID": f"terminal-plugin-warm-{index}",
+                })
+                envelope = _json(observed)
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                assert resource["resource_id"] in {item["terminal_id"] for item in envelope["data"]}
+                request_id = observed.headers["X-Request-ID"]
+                assert request_id == f"terminal-plugin-warm-{index}"
+                samples.append({"elapsed_ms": elapsed_ms, "response_bytes": len(observed.content), "request_id": request_id})
+            warm = distribution([sample["elapsed_ms"] for sample in samples[1:]])
+            (context.artifacts_dir / "terminal-plugin-warm-read.json").write_text(json.dumps({
+                "terminal_count": len(envelope["data"]), "http_requests_per_sample": 1,
+                "external_wait": None, "first": samples[0], "samples": samples[1:], "distribution": warm,
+            }, indent=2), encoding="utf-8")
+            assert warm["p95_ms"] <= 500 and warm["max_ms"] <= 1500, warm
             grant = _json(client.post(
                 f"/api/v1/resources/{resource['resource_id']}/transport-grant",
                 headers=workspace_headers,

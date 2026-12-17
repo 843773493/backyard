@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from contextlib import nullcontext
 from functools import partial
 
 from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
@@ -23,7 +24,7 @@ from app.domain.itemized.mutation_intents import (
     RebuildContextEpochIntent,
 )
 from app.services.infrastructure.rollout_context.activation.reads import (
-    read_activation_refs_for_view,
+    validate_view_activation_owners,
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
@@ -39,6 +40,7 @@ from app.services.infrastructure.rollout_context.checkpoint.message_commit.compa
     prepare_candidate_compaction,
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_commit.prepare import (
+    MessageBatch,
     inherit_message_selection,
     prepare_messages,
 )
@@ -46,6 +48,10 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry i
     is_view_ancestor,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    CHECKPOINT_INDEX_COLUMNS,
+    INSERT_CHECKPOINT_RUNTIME,
+    checkpoint_history_metadata,
+    encode_submitted_message_ranges,
     require_checkpoint_messages_view,
     write_checkpoint_rewind_index,
 )
@@ -77,13 +83,15 @@ class RolloutCheckpointPersistenceMixin:
         branch_id: str | None = None,
         consume_epoch_intent: Callable[[RebuildContextEpochIntent, sqlite3.Connection], None] | None = None,
         compaction_intent: ApplyCompactionCandidateIntent | None = None,
+        writer_connection: sqlite3.Connection | None = None,
     ) -> None:
         owner = require_current_session_thread_owner(
             langgraph_thread_id=thread_id
         )
-        with self._storage.write_connection(owner.session_id, owner.thread_id, checkpoint_ns) as connection:
-            # 候选适用性、预算 CAS 与后续全部写入必须属于同一 SQLite 快照。
-            connection.execute("BEGIN IMMEDIATE")
+        with (self._storage.write_connection(owner.session_id, owner.thread_id, checkpoint_ns)
+              if writer_connection is None else nullcontext(writer_connection)) as connection:
+            if writer_connection is None:
+                connection.execute("BEGIN IMMEDIATE")
             candidate_result = None
             if compaction_intent is not None:
                 frozen = compaction_intent.frozen
@@ -147,11 +155,15 @@ class RolloutCheckpointPersistenceMixin:
             if not isinstance(checkpoint_timestamp_value, str) or not checkpoint_timestamp_value:
                 raise ValueError("checkpoint.ts 必须是非空字符串")
             existing_checkpoint = connection.execute(
-                "SELECT commit_id, checkpoint_json, metadata_json, status FROM checkpoints WHERE checkpoint_id = ? AND checkpoint_ns = ?",
+                "SELECT c.commit_id,r.checkpoint_json,r.metadata_json,c.status,r.submitted_message_ranges_json,r.checkpoint_id "
+                "FROM checkpoints c LEFT JOIN checkpoint_runtime r USING(checkpoint_id) "
+                "WHERE c.checkpoint_id=? AND c.checkpoint_ns=?",
                 (checkpoint_id, checkpoint_ns),
             ).fetchone()
             repeated_checkpoint = False
             if existing_checkpoint is not None:
+                if existing_checkpoint[5] is None:
+                    raise ValueError(f"checkpoint-runtime-retired: {checkpoint_id}")
                 existing_commit_id = strict_non_negative_int(
                     existing_checkpoint[0], field="checkpoints.commit_id"
                 )
@@ -205,6 +217,8 @@ class RolloutCheckpointPersistenceMixin:
             )
             last_message_sequence = strict_non_negative_int(meta[1], field="database_meta.last_message_sequence")
             next_item_sequence = strict_non_negative_int(meta[3], field="database_meta.last_item_sequence") + 1
+            inherited_messages_view = None
+            inherits_head_view = False
             if current_messages is None:
                 if parent is None or parent_messages is None:
                     raise RuntimeError("继承 messages 缺少父 checkpoint selection")
@@ -212,11 +226,24 @@ class RolloutCheckpointPersistenceMixin:
                     connection, checkpoint_id=parent[0], history_view_id=parent[6],
                     branch_id=parent[7], messages_view_id=parent_messages[0],
                 )
-                batch = inherit_message_selection(
-                    connection, sequences=self._storage._view_message_sequences_from_connection(connection, inherited_view),
-                    history_view_id=parent[6], next_item_sequence=next_item_sequence,
-                    last_message_sequence=last_message_sequence, owner=(owner.session_id, owner.thread_id),
+                if parent[7] == active_branch:
+                    inherited_messages_view = inherited_view
+                sequences = self._storage._view_message_sequences_from_connection(connection, inherited_view)
+                inherits_head_view = (
+                    inherited_messages_view is not None and messages_state == "view" and compaction_intent is None
+                    and connection.execute(
+                        "SELECT head_checkpoint_id,head_view_id FROM branches WHERE branch_id=?", (active_branch,),
+                    ).fetchone() == (parent[0], parent[6])
                 )
+                if inherits_head_view:
+                    # 图节点既没有改 messages，也没有越过任何已提交的展示变化。
+                    # 此处只更新运行 checkpoint，沿用同一个已校验的历史成员集合。
+                    batch = MessageBatch(next_item_sequence, last_message_sequence, visible_sequences=sequences)
+                else:
+                    batch = inherit_message_selection(
+                        connection, sequences=sequences, history_view_id=parent[6], next_item_sequence=next_item_sequence,
+                        last_message_sequence=last_message_sequence, owner=(owner.session_id, owner.thread_id),
+                    )
                 message_count = len(batch.visible_sequences)
             else:
                 # 同批复用已成功校验的提交与历史授权；每个 item 的边界、正文和投影仍逐条核对。
@@ -245,31 +272,23 @@ class RolloutCheckpointPersistenceMixin:
                     ), checkpoint_id=checkpoint_id,
                     timestamp=checkpoint_timestamp_value, view_id=compaction_intent.expected_view_id,
                 )
+                # 共享成员继续由原冻结段提供，目标 view 只保存本地成员及新摘要。
+                if self._storage.fork_history_segments(owner.session_id, owner.thread_id):
+                    local_ids = {row[0] for row in connection.execute(
+                        "SELECT item_id FROM item_catalog WHERE item_id IN (SELECT value FROM json_each(?))",
+                        (_json(compaction_selection),),
+                    )}
+                    summary_id = f"item-summary-{compaction_intent.frozen.candidate_id}"
+                    compaction_selection = tuple(item_id for item_id in compaction_selection
+                                                 if item_id in local_ids or item_id == summary_id)
                 messages_state = "snapshot"
             prepared = batch.prepared
-            first_sequence = batch.first_message_sequence
             last_sequence = batch.last_message_sequence
             visible_sequences = batch.visible_sequences
             if repeated_checkpoint:
                 if prepared:
                     raise ValueError("重复 checkpoint 的 canonical message group 发生变化")
-                old_view = connection.execute(
-                    "SELECT context_view_id FROM checkpoint_channels WHERE checkpoint_id = ? AND channel_name='messages'",
-                    (checkpoint_id,),
-                ).fetchone()
-                ranges = connection.execute(
-                    "SELECT start_message_sequence, end_message_sequence FROM context_view_ranges "
-                    "WHERE view_id = ? AND source_kind = 'messages' ORDER BY range_index",
-                    (old_view[0],),
-                ).fetchall()
-                original_sequences = [
-                    sequence for start, end in ranges
-                    for sequence in range(
-                        strict_non_negative_int(start, field="context_view_ranges.start_message_sequence"),
-                        strict_non_negative_int(end, field="context_view_ranges.end_message_sequence") + 1,
-                    )
-                ]
-                if original_sequences != visible_sequences:
+                if existing_checkpoint[4] != encode_submitted_message_ranges(visible_sequences):
                     raise ValueError("重复 checkpoint 的消息顺序或成员发生变化")
                 return
             # SQLite 事务必须先建立，再写 JSONL。这样 JSONL append、catalog、
@@ -288,9 +307,7 @@ class RolloutCheckpointPersistenceMixin:
                     session_id=owner.session_id, commit_kind="item_convergence",
                     subject_id=checkpoint_id,
                     idempotency_key=f"checkpoint-view:{checkpoint_id}",
-                    begin_transaction=False, transaction_id=transaction_id,
-                    timestamp=timestamp, first_message_sequence=first_sequence,
-                    last_message_sequence=last_sequence if first_sequence is not None else None,
+                    begin_transaction=False, timestamp=timestamp,
                 )
             else:
                 if meta[0] is None:
@@ -447,7 +464,7 @@ class RolloutCheckpointPersistenceMixin:
             parent_members = connection.execute(
                 "SELECT item_id, context_selected, context_ordinal FROM context_view_items "
                 "WHERE view_id=? AND visible=1", (parent_view_id,),
-            ).fetchall() if parent_view_id is not None else []
+            ).fetchall() if parent_view_id is not None and not inherits_head_view else []
             parent_item_ids = {row[0] for row in parent_members}
             inherited = [row[0] for row in sorted(
                 (row for row in parent_members if row[1] == 1),
@@ -499,19 +516,18 @@ class RolloutCheckpointPersistenceMixin:
                 )} - set(batch.item_ids)
                 context_append_only = context_append_only and removed_items.isdisjoint(inherited)
                 inherited = [item_id for item_id in inherited if item_id not in removed_items]
-            context_selection = compaction_selection if compaction_selection is not None else (
-                *inherited, *(item_id for item_id in batch.item_ids
-                              if item_id not in parent_item_ids and item_id not in excluded_parent_items)
-            )
-            view_id = self._storage._create_view(
-                connection,
-                active_branch,
-                parent_view_id,
-                [*visible_sequences, compaction_summary_sequence] if compaction_summary_sequence is not None else visible_sequences,
-                timestamp,
-                view_kind=view_kind,
-                ordered_context_item_ids=context_selection,
-            )
+            if inherits_head_view:
+                view_id = parent[6]
+            else:
+                context_selection = compaction_selection if compaction_selection is not None else (
+                    *inherited, *(item_id for item_id in batch.item_ids
+                                  if item_id not in parent_item_ids and item_id not in excluded_parent_items)
+                )
+                view_id = self._storage._create_view(
+                    connection, active_branch, parent_view_id,
+                    [*visible_sequences, compaction_summary_sequence] if compaction_summary_sequence is not None else visible_sequences,
+                    timestamp, view_kind=view_kind, ordered_context_item_ids=context_selection,
+                )
             # canonical history 保留两个 sink 的全部事实；LangGraph messages
             # channel 只冻结本次提供的消息和声明的父 channel，不能夹带尚未
             # 进入 checkpoint 的 stream result。两种 selection 均由同一
@@ -541,47 +557,45 @@ class RolloutCheckpointPersistenceMixin:
                         if sequence in selected
                     ] + visible_sequences
                     parent_messages_view = None
-            messages_view_id = self._storage._create_view(
-                connection, active_branch, parent_messages_view, messages_sequences,
-                timestamp, view_kind="checkpoint_messages",
-                ordered_context_item_ids=compaction_selection,
-            )
-            (
-                versions_seen_type,
-                versions_seen_blob,
-                versions_seen_length,
-                versions_seen_hash,
-            ) = self._storage._encode(checkpoint.get("versions_seen", {}))
-            pending_type, pending_blob, pending_length, pending_hash = self._storage._encode(
-                checkpoint.get("pending_sends", [])
-            )
+            if inherited_messages_view is not None and not stale_parent:
+                # Delta 图节点未提交 messages，直接引用父检查点已经冻结的选集。
+                messages_view_id = inherited_messages_view
+            else:
+                messages_view_id = self._storage._create_view(
+                    connection, active_branch, parent_messages_view, messages_sequences,
+                    timestamp, view_kind="checkpoint_messages",
+                    ordered_context_item_ids=compaction_selection,
+                )
+            versions = self._storage._encode(checkpoint.get("versions_seen", {}))
+            pending_type, pending_blob, _, _ = self._storage._encode(checkpoint.get("pending_sends", []))
             message_sequence = max(visible_sequences, default=last_sequence)
             connection.execute(
-                "INSERT INTO checkpoints(checkpoint_id, checkpoint_ns, commit_id, message_sequence, message_count, parent_checkpoint_id, view_id, branch_id, checkpoint_version, checkpoint_timestamp, checkpoint_kind, status, checkpoint_json, metadata_json, envelope_serializer_name, versions_seen_type, versions_seen_blob, versions_seen_length, versions_seen_hash, pending_sends_type, pending_sends_blob, pending_sends_length, pending_sends_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    checkpoint_id,
-                    checkpoint_ns,
-                    commit_id,
-                    message_sequence,
-                    message_count,
-                    parent_checkpoint_id,
-                    view_id,
-                    active_branch,
-                    checkpoint_version_value,
-                    checkpoint_timestamp_value,
-                    checkpoint_kind,
-                    encoded_checkpoint_core,
-                    encoded_metadata,
-                    "json",
-                    versions_seen_type,
-                    versions_seen_blob,
-                    versions_seen_length,
-                    versions_seen_hash,
-                    pending_type,
-                    pending_blob,
-                    pending_length,
-                    pending_hash,
-                ),
+                "INSERT INTO checkpoints(checkpoint_id,checkpoint_ns,commit_id,message_sequence,"
+                "message_count,parent_checkpoint_id,view_id,branch_id,checkpoint_version,checkpoint_timestamp,"
+                "checkpoint_kind,status,checkpoint_json,metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,'active',?,?)",
+                (checkpoint_id, checkpoint_ns, commit_id, message_sequence, message_count, parent_checkpoint_id,
+                 view_id, active_branch, checkpoint_version_value, checkpoint_timestamp_value, checkpoint_kind,
+                 _json({key: value for key, value in checkpoint_core.items() if key not in {"id", "v", "ts"}}),
+                 checkpoint_history_metadata(metadata)),
+            )
+            connection.execute(
+                INSERT_CHECKPOINT_RUNTIME,
+                (checkpoint_id, encoded_checkpoint_core, encoded_metadata, *versions, pending_type, pending_blob,
+                 encode_submitted_message_ranges(messages_sequences)),
+            )
+            if view_kind == "compaction":
+                control_payload: dict[str, object] = {"message_count": message_count, "context_append_only": False}
+                if compaction_intent is not None:
+                    control_payload["candidate_id"] = compaction_intent.frozen.candidate_id
+                control_sequence = self._storage._insert_control(
+                    connection, "checkpoint_created", "checkpoint", checkpoint_id, active_branch,
+                    view_id, checkpoint_id, control_payload, transaction_id, timestamp,
+                )
+            else:
+                control_sequence = self._storage.next_control_sequence(connection)
+            connection.execute(
+                "UPDATE checkpoints SET control_sequence=? WHERE checkpoint_id=?",
+                (control_sequence, checkpoint_id),
             )
             self._storage._insert_checkpoint_channels(
                 connection, checkpoint_id, checkpoint, messages_view_id, timestamp,
@@ -595,47 +609,24 @@ class RolloutCheckpointPersistenceMixin:
                 checkpoint_ns=checkpoint_ns,
                 session_id=owner.session_id,
                 thread_id=owner.thread_id,
-                timestamp=timestamp,
                 active_head_checkpoint_id=active_head_checkpoint_id,
             )
+            if compaction_intent is not None:
+                validate_view_activation_owners(
+                    connection, session_id=owner.session_id, thread_id=owner.thread_id, view_id=view_id,
+                )
             branch_cursor = connection.execute(
-                "UPDATE branches SET head_view_id = ?, head_checkpoint_id = ?, updated_at = ? WHERE branch_id = ?",
-                (view_id, checkpoint_id, timestamp, active_branch),
+                "UPDATE branches SET head_view_id=?,head_checkpoint_id=?,updated_at=?,"
+                "last_context_rewrite_sequence=CASE WHEN ? THEN last_context_rewrite_sequence ELSE ? END "
+                "WHERE branch_id=?",
+                (view_id, checkpoint_id, timestamp, context_append_only, control_sequence, active_branch),
             )
             if branch_cursor.rowcount != 1:
-                raise RuntimeError(
-                    "checkpoint branch head 更新行数异常: "
-                    f"branch_id={active_branch}, rowcount={branch_cursor.rowcount}"
-                )
-            control_sequence = self._storage._insert_control(
-                connection,
-                "checkpoint_created",
-                "checkpoint",
-                checkpoint_id,
-                active_branch,
-                view_id,
-                checkpoint_id,
-                self._checkpoint_control_payload(
-                    connection,
-                    session_id=owner.session_id,
-                    thread_id=owner.thread_id,
-                    view_id=view_id,
-                    message_count=message_count,
-                    context_append_only=context_append_only,
-                    compaction_intent=compaction_intent,
-                ),
-                transaction_id,
-                timestamp,
-            )
-            view_cursor = connection.execute(
-                "UPDATE context_views SET control_sequence = ? WHERE view_id IN (?, ?)",
+                raise RuntimeError(f"checkpoint branch head 不存在: {active_branch}")
+            connection.execute(
+                "UPDATE context_views SET control_sequence=? WHERE view_id IN (?,?) AND control_sequence IS NULL",
                 (control_sequence, view_id, messages_view_id),
             )
-            if view_cursor.rowcount != 2:
-                raise RuntimeError(
-                    "checkpoint view control_sequence 更新行数异常: "
-                    f"view_id={view_id}, messages_view_id={messages_view_id}, rowcount={view_cursor.rowcount}"
-                )
             write_checkpoint_rewind_index(connection, checkpoint_id)
             meta_cursor = connection.execute(
                 "UPDATE database_meta SET last_message_sequence = ?, last_control_sequence = ?, history_view_revision = history_view_revision + 1, updated_at = ? WHERE singleton_id = 1",
@@ -673,30 +664,8 @@ class RolloutCheckpointPersistenceMixin:
                         connection, compaction_intent, view_id=view_id,
                         summary_item_id=f"item-summary-{compaction_intent.frozen.candidate_id}",
                     )
-            self._storage._commit_connection(connection)
-
-    @staticmethod
-    def _checkpoint_control_payload(
-        connection: sqlite3.Connection,
-        *,
-        session_id: str,
-        thread_id: str,
-        view_id: str,
-        message_count: int,
-        context_append_only: bool,
-        compaction_intent: ApplyCompactionCandidateIntent | None = None,
-    ) -> dict[str, object]:
-        """真实采用事件只保存候选身份及冻结资源引用，不保存数组 offset。"""
-        payload: dict[str, object] = {"message_count": message_count, "context_append_only": context_append_only}
-        if compaction_intent is None:
-            return payload
-        payload["candidate_id"] = compaction_intent.frozen.candidate_id
-        activation_refs = read_activation_refs_for_view(
-            connection, session_id=session_id, thread_id=thread_id, view_id=view_id,
-        )
-        if activation_refs:
-            payload["resource_activation_refs"] = list(activation_refs)
-        return payload
+            if writer_connection is None:
+                self._storage._commit_connection(connection)
 
     @staticmethod
     def _checkpoint_row(
@@ -706,10 +675,16 @@ class RolloutCheckpointPersistenceMixin:
     ) -> tuple[object, ...] | None:
         if checkpoint_id is None:
             return connection.execute(
-                "SELECT c.checkpoint_id, c.checkpoint_ns, c.commit_id, c.message_sequence, c.message_count, c.parent_checkpoint_id, c.view_id, c.branch_id, c.checkpoint_version, c.checkpoint_timestamp, c.checkpoint_json, c.metadata_json, c.versions_seen_type, c.versions_seen_blob, c.pending_sends_type, c.pending_sends_blob FROM checkpoints c JOIN branches b ON b.head_checkpoint_id = c.checkpoint_id WHERE b.branch_id = (SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns = ?) AND c.checkpoint_ns = ? AND c.status = 'active' LIMIT 1",
+                f"SELECT {CHECKPOINT_INDEX_COLUMNS} FROM checkpoints c "
+                "JOIN branches b ON b.head_checkpoint_id=c.checkpoint_id "
+                "LEFT JOIN checkpoint_runtime runtime ON runtime.checkpoint_id=c.checkpoint_id "
+                "WHERE b.branch_id=(SELECT active_branch_id FROM checkpoint_namespace_state WHERE checkpoint_ns=?) "
+                "AND c.checkpoint_ns=? AND c.status='active' LIMIT 1",
                 (checkpoint_ns, checkpoint_ns),
             ).fetchone()
         return connection.execute(
-            "SELECT checkpoint_id, checkpoint_ns, commit_id, message_sequence, message_count, parent_checkpoint_id, view_id, branch_id, checkpoint_version, checkpoint_timestamp, checkpoint_json, metadata_json, versions_seen_type, versions_seen_blob, pending_sends_type, pending_sends_blob FROM checkpoints WHERE checkpoint_id = ? AND checkpoint_ns = ? AND status = 'active'",
+            f"SELECT {CHECKPOINT_INDEX_COLUMNS} FROM checkpoints c "
+            "LEFT JOIN checkpoint_runtime runtime USING(checkpoint_id) "
+            "WHERE c.checkpoint_id=? AND c.checkpoint_ns=? AND c.status='active'",
             (checkpoint_id, checkpoint_ns),
         ).fetchone()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.domain.itemized.enums import CanonicalItemStatus
+from app.domain.itemized.records import CanonicalItemRecord
 
 
 class MessageStreamFinalizationMixin:
@@ -11,11 +12,13 @@ class MessageStreamFinalizationMixin:
         *,
         completion_reason: str = "upstream_completed",
         partial: bool = False,
+        accepted_items: tuple[CanonicalItemRecord, ...] | None = None,
     ) -> None:
         async with self._stream_state_lock:
             await self._finish_model(
                 completion_reason=completion_reason,
                 partial=partial,
+                accepted_items=accepted_items,
             )
 
     async def _finish_model(
@@ -23,6 +26,7 @@ class MessageStreamFinalizationMixin:
         *,
         completion_reason: str = "upstream_completed",
         partial: bool = False,
+        accepted_items: tuple[CanonicalItemRecord, ...] | None = None,
     ) -> None:
         model_call_id = self.current_model_call_id
         if model_call_id is not None:
@@ -46,7 +50,13 @@ class MessageStreamFinalizationMixin:
             if model_call_id is not None
             else self._canonical_block_accumulator
         )
-        if accumulator is not None and self._canonical_item_sink is not None:
+        if accepted_items is not None:
+            # Graph 采用的完整消息直接成为 canonical group，checkpoint 复用其 locator。
+            if self._canonical_item_sink is None:
+                raise RuntimeError("模型响应结算缺少 canonical 写入端口")
+            if accepted_items:
+                await self._canonical_item_sink(accepted_items)
+        elif accumulator is not None and self._canonical_item_sink is not None:
             # 参数片段只在 Runtime 累计；封存时一次交给原 canonical draft。
             for call_id in self._tool_call_order:
                 if self._tool_call_model_call_ids.get(call_id) == model_call_id:

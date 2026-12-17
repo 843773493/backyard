@@ -7,6 +7,8 @@ import inspect
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from typing import Generic, Self, TypeVar
 
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+
 from app.core.turn_execution_scope import CancellationSignal, ScopeCancelledError
 
 StreamItem = TypeVar("StreamItem")
@@ -19,18 +21,7 @@ async def _invoke_close(close: CloseUpstream) -> None:
         await result
 
 
-async def _await_cleanup(cleanup: Awaitable[None]) -> None:
-    """让关闭动作脱离当前 task 的一次取消，确保 close 能完成。"""
-    cleanup_task = asyncio.ensure_future(cleanup)
-    try:
-        await asyncio.shield(cleanup_task)
-    except asyncio.CancelledError:
-        await asyncio.shield(cleanup_task)
-        raise
-
-
-async def close_async_stream(stream: object) -> None:
-    """调用并等待上游异步流的 aclose/close；没有关闭接口时明确为空操作。"""
+async def _close_stream(stream: object) -> None:
     close = getattr(stream, "aclose", None)
     if close is None:
         close = getattr(stream, "close", None)
@@ -38,7 +29,12 @@ async def close_async_stream(stream: object) -> None:
         return
     if not callable(close):
         raise TypeError(f"异步上游流的 close 成员不可调用: {stream!r}")
-    await _await_cleanup(_invoke_close(close))
+    await _invoke_close(close)
+
+
+async def close_async_stream(stream: object) -> None:
+    """等待上游异步流的 aclose 或 close 完成。"""
+    await run_cleanup_shielded(lambda: _close_stream(stream), propagate_cancel=True)
 
 
 async def _cancel_and_wait(task: asyncio.Task[object]) -> None:
@@ -54,53 +50,33 @@ async def cancelable_next(
     close_upstream_stream: CloseUpstream,
 ) -> StreamItem:
     """读取一个元素，并保证取消时不遗留挂起的 ``anext`` 任务。"""
-    if signal is None:
-        return await anext(iterator)
-
+    read_task = cancel_task = None
     try:
+        if signal is None:
+            return await anext(iterator)
         signal.raise_if_cancelled()
-    except ScopeCancelledError:
-        await _await_cleanup(_invoke_close(close_upstream_stream))
-        raise
-
-    next_task = asyncio.create_task(anext(iterator))
-    cancel_task = asyncio.create_task(signal.wait())
-    try:
-        done, _pending = await asyncio.wait(
-            {next_task, cancel_task},
+        read_task = asyncio.create_task(anext(iterator))
+        cancel_task = asyncio.create_task(signal.wait())
+        await asyncio.wait(
+            {read_task, cancel_task},
             return_when=asyncio.FIRST_COMPLETED,
         )
-        if cancel_task in done:
-            next_task.cancel()
-            close_error: BaseException | None = None
-            try:
-                await _await_cleanup(_invoke_close(close_upstream_stream))
-            except BaseException as error:  # noqa: BLE001
-                close_error = error
-            finally:
-                await _cancel_and_wait(next_task)
-            if close_error is not None:
-                raise close_error
-            signal.raise_if_cancelled()
-            raise RuntimeError("CancellationSignal 已唤醒但没有取消原因")
+        await _cancel_and_wait(cancel_task)
+        signal.raise_if_cancelled()
+        return read_task.result()
+    except (asyncio.CancelledError, ScopeCancelledError) as cancellation:
+        async def settle() -> None:
+            if read_task is not None:
+                await _cancel_and_wait(read_task)
+            if cancel_task is not None:
+                await _cancel_and_wait(cancel_task)
+            await _invoke_close(close_upstream_stream)
 
-        await _cancel_and_wait(cancel_task)
-        item = next_task.result()
         try:
-            signal.raise_if_cancelled()
-        except ScopeCancelledError:
-            await _await_cleanup(_invoke_close(close_upstream_stream))
-            raise
-        return item
-    except asyncio.CancelledError:
-        next_task.cancel()
-        try:
-            await _await_cleanup(_invoke_close(close_upstream_stream))
-        finally:
-            await _cancel_and_wait(next_task)
+            await run_cleanup_shielded(settle)
+        except (asyncio.CancelledError, Exception) as error:
+            raise cancellation from error
         raise
-    finally:
-        await _cancel_and_wait(cancel_task)
 
 
 class CancelableStream(AsyncIterator[StreamItem], Generic[StreamItem]):
@@ -117,7 +93,7 @@ class CancelableStream(AsyncIterator[StreamItem], Generic[StreamItem]):
         self._iterator = stream.__aiter__()
         self._signal = signal
         self._close_upstream_stream = close_upstream_stream
-        self._closed = False
+        self._close_task: asyncio.Task[None] | None = None
 
     def __aiter__(self) -> Self:
         return self
@@ -138,13 +114,20 @@ class CancelableStream(AsyncIterator[StreamItem], Generic[StreamItem]):
         _exc: BaseException | None,
         _traceback: object,
     ) -> None:
-        await self.close()
+        try:
+            await self.close(propagate_cancel=_exc is None)
+        except (asyncio.CancelledError, Exception) as error:
+            if _exc is None:
+                raise
+            if _exc is not error and _exc.__cause__ is not error:
+                raise _exc from error
 
-    async def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if self._close_upstream_stream is not None:
-            await _await_cleanup(_invoke_close(self._close_upstream_stream))
+    async def close(self, *, propagate_cancel: bool = True) -> None:
+        if self._close_task is None:
+            close = self._close_upstream_stream
+            close_task = self._close_task = asyncio.create_task(
+                _invoke_close(close) if close is not None else _close_stream(self._stream)
+            )
         else:
-            await close_async_stream(self._stream)
+            close_task = self._close_task
+        await run_cleanup_shielded(lambda: close_task, propagate_cancel=propagate_cancel)

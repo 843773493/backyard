@@ -14,9 +14,11 @@ from fastapi import (
     HTTPException,
     Request,
 )
+from starlette.requests import HTTPConnection
 
 from app.core.exceptions import ForbiddenError
 from app.core.failures import failure_detail, mark_public_failure
+from app.core.filesystem import logical_drive_roots
 from app.core.path_utils import (
     get_gateway_root,
     is_resource_uri_input,
@@ -36,7 +38,6 @@ from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceKey
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
-from app.runtime.windows_fs import logical_drive_roots
 from app.schemas.gateway.directory import (
     GatewayDirectoryEntryDTO,
     GatewayDirectoryListDTO,
@@ -46,6 +47,9 @@ from app.schemas.gateway.workspaces import GatewayManagedWorkspaceListDTO
 
 logger = logging.getLogger(__name__)
 _DIRECTORY_FULL_SORT_THRESHOLD = 1024
+# 工作区目录请求等待启动恢复的总预算：并发等待全部 pending 任务，不随工作区数量累加。
+# 前端目录请求上限是 150s（LIFECYCLE_REQUEST_TIMEOUT_MS），这里必须严格小于它。
+MANAGED_RUNTIME_RESTORE_WAIT_BUDGET_SECONDS = 120.0
 
 
 def _gateway_root() -> Path:
@@ -66,13 +70,16 @@ async def _wait_for_managed_runtime_restore_tasks(restore_tasks: object) -> None
         len(restore_tasks),
         len(pending_tasks),
     )
-    for task in pending_tasks:
-        try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=120.0)
-        except TimeoutError:
-            # 启动恢复超时不是隐藏错误；list_dtos 会返回 connection_error，
-            # 让调用方看到工作区仍未就绪以及具体的恢复状态。
-            return
+    if not pending_tasks:
+        return
+    try:
+        # 并发等待 + 单一总预算：N 个工作区同时恢复不会把请求拖成 N×120s。
+        async with asyncio.timeout(MANAGED_RUNTIME_RESTORE_WAIT_BUDGET_SECONDS):
+            await asyncio.gather(*(asyncio.shield(task) for task in pending_tasks))
+    except TimeoutError:
+        # 启动恢复超时不是隐藏错误；list_dtos 会返回 connection_error，
+        # 让调用方看到工作区仍未就绪以及具体的恢复状态。
+        return
 
 
 def resolve_management_directory(
@@ -256,7 +263,7 @@ async def _managed_workspace_list(
     )
 
 
-def get_registry(request: Request) -> GatewayWorkspaceRegistry:
+def get_registry(request: HTTPConnection) -> GatewayWorkspaceRegistry:
     registry = getattr(request.app.state, "registry", None)
     if not isinstance(registry, GatewayWorkspaceRegistry):
         raise RuntimeError("Gateway registry 尚未初始化")

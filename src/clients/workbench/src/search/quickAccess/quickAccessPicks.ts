@@ -5,7 +5,6 @@ import type { IAnythingQuickPickItem } from '../../../upstream/src/vs/workbench/
 import type { WorkspaceOwner } from '../../../../web/src/api/workspaceIdentity.js';
 import { ThreadInput } from '../../sessions/threadInput.js';
 import { workspaceFileSource } from '../../workspace/workspaceFiles.js';
-import { changeFileSource } from '../../resources/readonlyDocuments.js';
 import { sourceDocumentSource } from '../../resources/sourceDocuments.js';
 import type { IRange } from '../../../upstream/src/vs/editor/common/core/range.js';
 import type { SessionActionTarget } from '../sessionActions.js';
@@ -16,7 +15,6 @@ export interface ResourcePick extends IAnythingQuickPickItem { id: string; sessi
 export function editorResourceOwner(resource: URI): WorkspaceOwner | undefined {
   if (resource.scheme === 'boxteam-thread') return ThreadInput.ownerFromResource(resource);
   if (resource.scheme === 'boxteam-file') return workspaceFileSource(resource);
-  if (resource.scheme === 'boxteam-change') return changeFileSource(resource).owner;
   if (resource.scheme === 'boxteam-source') return sourceDocumentSource(resource);
   return undefined;
 }

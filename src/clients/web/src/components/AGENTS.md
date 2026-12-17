@@ -13,7 +13,8 @@ components/
 ├── chat/                对话 transcript、turn 展示、滚动定位与待处理队列
 ├── composer/            消息输入、附件、工具选择和发送交互
 ├── overlays/            锚定浮层、菜单和确认/命名对话框
-├── cards/               Goal 等嵌入式卡片
+├── feedback/            操作、列表和错误反馈
+├── cards/               附件图标等嵌入式展示
 ├── contextInspection/   冻结请求的 selection 与 history 只读检查
 ├── eventQueue/          诊断事件历史的分页与滚动窗口
 ├── settings/            原来源 JSONC 模型上的 Provider／Agent 表单

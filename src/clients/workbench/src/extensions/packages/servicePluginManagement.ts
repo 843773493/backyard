@@ -28,7 +28,7 @@ import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/work
 import { manageConfig, setPluginBindings, type Scope } from '../../settings/sources/pluginConfiguration.js';
 
 import { PluginScope, pluginActions, pluginStateLabel, pluginIcon, pluginDescription } from './pluginScope.js';
-import { installedPluginGroups, type InstalledPlugin } from './pluginInventory.js';
+import { installedPluginGroups, pluginDisplayVersion, type InstalledPlugin } from './pluginInventory.js';
 import { PluginEditorInput } from './pluginEditor.js';
 import { installPackageFromView, uninstallPackageFromView, pluginGatewayLabel } from './pluginInstallation.js';
 import { updatePlugins } from './pluginUpdates.js';
@@ -42,9 +42,11 @@ import { IEditorGroupsService } from '../../../upstream/src/vs/workbench/service
 import { Action } from '../../../upstream/src/vs/base/common/actions.js';
 import { ActionBar } from '../../../upstream/src/vs/base/browser/ui/actionbar/actionbar.js';
 import { InputBox } from '../../../upstream/src/vs/base/browser/ui/inputbox/inputBox.js';
-import { SelectActionViewItem } from '../../../upstream/src/vs/base/browser/ui/actionbar/actionViewItems.js';
+import { addDisposableListener } from '../../../upstream/src/vs/base/browser/dom.js';
+import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
+import { appendSearchTrigger, SearchDropdown, type SearchDropdownChoice } from '../../controls/searchDropdown.js';
 import { IContextViewService } from '../../../upstream/src/vs/platform/contextview/browser/contextView.js';
-import { defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
+import { defaultInputBoxStyles } from '../../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
 import { WorkbenchList } from '../../../upstream/src/vs/platform/list/browser/listService.js';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extension.css';
 import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/extensionsWidgets.css';
@@ -52,12 +54,7 @@ import '../../../upstream/src/vs/workbench/contrib/extensions/browser/media/exte
 import './plugins.css';
 const pluginRowHeight = 96;
 
-/** 用选项索引保留同名目标的精确身份。 */
-class PluginScopeSelect extends SelectActionViewItem<number> {
-  protected override getActionContext(_option: string, index: number): number { return index; }
-}
-
-type PluginScopeChoice = { scope: Scope; workspaceId?: string; text: string; detail?: string; isDisabled?: boolean };
+type PluginScopeChoice = SearchDropdownChoice & { scope: Scope; workspaceId?: string };
 
 /** 原 Extensions Viewlet 中展示 Gateway 自有插件模型，不伪造 IExtension 或 Gallery 对象。 */
 export class ServicePluginPackagesView extends ViewPane {
@@ -76,7 +73,8 @@ export class ServicePluginPackagesView extends ViewPane {
   private readonly rememberedWorkspaces = new Map<string, string>();
   private useInitialWorkspace = true;
   private targetSelector: ManagementTargetSelect | undefined;
-  private scopeSelector: PluginScopeSelect | undefined;
+  private scopeTrigger?: ReturnType<typeof appendSearchTrigger>;
+  private readonly scopeMenu: SearchDropdown;
   private scopeChoices: PluginScopeChoice[] = [];
   private readonly lists: WorkbenchList<InstalledPlugin>[] = [];
   private bodyWidth = 0;
@@ -86,21 +84,27 @@ export class ServicePluginPackagesView extends ViewPane {
     @IContextMenuService private readonly pluginMenus: IContextMenuService, @IConfigurationService configuration: IConfigurationService,
     @IContextKeyService contextKeys: IContextKeyService, @IViewDescriptorService descriptors: IViewDescriptorService,
     @IInstantiationService instantiation: IInstantiationService, @IOpenerService opener: IOpenerService,
-    @IThemeService theme: IThemeService, @IHoverService hover: IHoverService,
+    @IThemeService theme: IThemeService, @IHoverService private readonly controlHover: IHoverService,
     @IQuickInputService private readonly quickInput: IQuickInputService,
     @INotificationService private readonly notifications: INotificationService,
     @ICommandService private readonly commands: ICommandService,
     @IProgressService private readonly progress: IProgressService,
     @IDialogService private readonly dialogs: IDialogService,
     @IEditorService private readonly editors: IEditorService,
-    @IContextViewService private readonly contextView: IContextViewService) {
-    super(options, keybindings, pluginMenus, configuration, contextKeys, descriptors, instantiation, opener, theme, hover);
+    @IContextViewService private readonly contextView: IContextViewService,
+    @ILayoutService private readonly workbenchLayout: ILayoutService) {
+    super(options, keybindings, pluginMenus, configuration, contextKeys, descriptors, instantiation, opener, theme, controlHover);
+    this.scopeMenu = this._register(new SearchDropdown(workbenchLayout));
     this._register(onDidChangeExtensionManagementTarget(() => {
       this.stopRuntimeStatus();
       this.refreshRevision++;
       this.workspaceTarget = undefined;
       this.scopeChoices = [];
-      this.scopeSelector?.setOptions([], 0);
+      this.scopeMenu.close();
+      if (this.scopeTrigger) {
+        this.scopeTrigger.text.textContent = t('plugins.managementScope');
+        this.scopeTrigger.button.disabled = true;
+      }
       const gatewayId = workspaceContext.getSnapshot().gatewayId;
       this.targetSelector?.setCurrent(gatewayId ? managementGateway('extensions') : undefined);
       if (this.content) clearNode(this.content);
@@ -108,7 +112,7 @@ export class ServicePluginPackagesView extends ViewPane {
     }));
     this._register(this.onDidChangeBodyVisibility(visible => {
       if (visible) void this.refresh();
-      else { this.targetSelector?.stop(); this.refreshRevision++; this.stopRuntimeStatus(); this.refreshProgress?.done(); }
+      else { this.scopeMenu.close(); this.targetSelector?.stop(); this.refreshRevision++; this.stopRuntimeStatus(); this.refreshProgress?.done(); }
     }));
   }
 
@@ -123,29 +127,43 @@ export class ServicePluginPackagesView extends ViewPane {
     this._register(this.searchInput.onDidChange(value => void this.commands.executeCommand('workbench.extensions.search', value)
       .catch(error => this.notifications.error(error instanceof Error ? error : errorMessage(error)))));
     const controls = this.controls = append(container, $('.service-plugin-controls'));
-    this.targetSelector = this._register(new ManagementTargetSelect(append(controls, $('.service-plugin-target')), this.contextView,
+    this.targetSelector = this._register(new ManagementTargetSelect(append(controls, $('.service-plugin-target')), this.workbenchLayout, this.controlHover,
       target => selectManagementTarget('extensions', target),
       error => this.notifications.error(error)));
     const scopeLabel = t('plugins.managementScope');
-    const scopeAction = this._register(new Action('plugins.scope', scopeLabel, undefined, true, index => {
-      const choice = this.scopeChoices[index as number];
-      if (!choice || choice.isDisabled || (this.scope === choice.scope && this.workspaceTarget?.workspace_id === choice.workspaceId)) return;
-      this.scope = choice.scope;
-      if (choice.workspaceId) this.rememberedWorkspaces.set(this.targetKey(managementGateway('extensions')), choice.workspaceId);
-      if (this.content) clearNode(this.content);
-      void this.refresh();
+    const { button } = this.scopeTrigger = appendSearchTrigger(append(controls, $('.service-plugin-scope')), scopeLabel);
+    button.disabled = true;
+    this._register(addDisposableListener(button, 'click', () => {
+      const targetKey = this.targetKey(managementGateway('extensions'));
+      this.scopeMenu.toggle(button, {
+        label: scopeLabel, searchLabel: t('workbench.workspace.search'),
+        fixed: this.scopeChoices.filter(choice => choice.scope !== 'workspace'),
+        items: this.scopeChoices.filter(choice => choice.scope === 'workspace'),
+        selected: this.scope === 'workspace' ? this.workspaceTarget?.workspace_id : this.scope,
+        onSelect: ({ id }) => {
+          const choice = this.scopeChoices.find(item => item.id === id);
+          const current = managementGateway('extensions');
+          if (!choice || targetKey !== this.targetKey(current) ||
+            choice.workspaceId && !workspaceContext.getSnapshot().workspaces.some(item =>
+              item.gateway_id === current.gateway_id && item.workspace_id === choice.workspaceId)) {
+            this.notifications.error(t('plugins.operationTargetChanged'));
+            return;
+          }
+          if (this.scope === choice.scope && this.workspaceTarget?.workspace_id === choice.workspaceId) return;
+          this.scope = choice.scope;
+          if (choice.workspaceId) this.rememberedWorkspaces.set(targetKey, choice.workspaceId);
+          if (this.content) clearNode(this.content);
+          void this.refresh();
+        },
+      });
     }));
-    this.scopeSelector = new PluginScopeSelect(undefined, scopeAction, [], 0, this.contextView, defaultSelectBoxStyles,
-      { ariaLabel: scopeLabel, useCustomDrawn: true });
-    const toolbar = this._register(new ActionBar(append(controls, $('div')), { focusOnlyEnabledItems: true,
-      actionViewItemProvider: action => action === scopeAction ? this.scopeSelector : undefined,
-    }));
+    const toolbar = this._register(new ActionBar(append(controls, $('div')), { focusOnlyEnabledItems: true }));
     this._register(toolbar.onDidRun(({ error }) => { if (error) this.notifications.error(error instanceof Error ? error : errorMessage(error)); }));
     const moreAction = this._register(new Action('plugins.manage', t('plugins.scopeMenu'), 'codicon codicon-ellipsis', true, () => {
       const target = { ...managementGateway('extensions') };
       const state = this.state;
       const scopeLabel = state && this.scopeChoices.find(choice => choice.scope === state.scope
-        && choice.workspaceId === state.workspace?.workspace_id)?.text;
+        && choice.workspaceId === state.workspace?.workspace_id)?.label;
       const actions = [
         new Action('plugins.updateAll', t('plugins.updateAll'), undefined, Boolean(state?.inventory && scopeLabel) && !this.updating, async () => {
           if (!state?.inventory || !scopeLabel || state !== this.state || this.updating) return;
@@ -179,7 +197,7 @@ export class ServicePluginPackagesView extends ViewPane {
       this.pluginMenus.showContextMenu({ getAnchor: () => toolbar.domNode.querySelector<HTMLElement>('.action-item:last-child')!, getActions: () => actions,
         onHide: () => actions.forEach(action => action.dispose()) });
     }));
-    toolbar.push([scopeAction, moreAction], { icon: true, label: false });
+    toolbar.push(moreAction, { icon: true, label: false });
     this.content = append(container, $('.service-plugin-packages-content'));
     this.feedback = append(container, $('.service-plugin-feedback'));
     this.feedback.setAttribute('role', 'alert');
@@ -329,13 +347,19 @@ export class ServicePluginPackagesView extends ViewPane {
     this.workspaceTarget = workspaceId && workspaces.some(item => item.workspace_id === workspaceId)
       ? { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id, workspace_id: workspaceId } : undefined;
     const choices: PluginScopeChoice[] = [
-      { scope: 'gateway', text: t('plugins.scopeGatewayConfig') },
-      { scope: 'defaults', text: t('plugins.scopeDefaultsConfig') },
-      ...workspaces.map(item => ({ scope: 'workspace' as const, workspaceId: item.workspace_id, text: item.name, detail: t('plugins.scopeWorkspaceKind') })),
+      { id: 'gateway', scope: 'gateway', label: t('plugins.scopeGatewayConfig') },
+      { id: 'defaults', scope: 'defaults', label: t('plugins.scopeDefaultsConfig') },
+      ...workspaces.map(item => ({ id: item.workspace_id, scope: 'workspace' as const, workspaceId: item.workspace_id, label: item.name,
+        description: workspaces.some(other => other !== item && other.name === item.name) ? item.workspace_id : undefined })),
     ];
-    if (scope === 'workspace' && !this.workspaceTarget) choices.unshift({ scope, text: t(workspaces.length ? 'plugins.chooseWorkspace' : 'plugins.noWorkspaces'), isDisabled: true });
     this.scopeChoices = choices;
-    this.scopeSelector!.setOptions(choices, choices.findIndex(choice => choice.scope === scope && choice.workspaceId === this.workspaceTarget?.workspace_id));
+    if (this.scopeTrigger) {
+      const label = choices.find(choice => choice.scope === scope && choice.workspaceId === this.workspaceTarget?.workspace_id)?.label
+        ?? t(workspaces.length ? 'plugins.chooseWorkspace' : 'plugins.noWorkspaces');
+      this.scopeTrigger.text.textContent = label;
+      this.scopeTrigger.button.disabled = false;
+      this.scopeTrigger.button.setAttribute('aria-label', `${t('plugins.managementScope')} · ${label}`);
+    }
   }
 
   private async renderPackages(container: HTMLElement, revision: number, scope: Scope): Promise<void> {
@@ -357,7 +381,7 @@ export class ServicePluginPackagesView extends ViewPane {
     ]);
     if (this.content !== container || revision !== this.refreshRevision) return;
     const packageVersions = (value: PluginInventoryResultDTO) => JSON.stringify(value.packages.map(item =>
-      [item.manifest?.package_id, item.manifest?.version, item.digest]));
+      [item.manifest?.package_id, item.manifest?.version, item.digest, item.bundled_state]));
     const renderedPackages = packageVersions(inventory);
     state.observeInventory(inventory);
     const runtime = state.runtime, scopeBindings = state.bindings;
@@ -400,16 +424,36 @@ export class ServicePluginPackagesView extends ViewPane {
       const packageBar = this.packageActions.add(new ActionBar(packageMenu));
       const openVersion = async (pluginId?: string) => {
         const versions = group.versions.filter(item => item.plugins.some(plugin => plugin.instance_scope === pluginScope && (!pluginId || plugin.id === pluginId)));
-        const selected = await this.quickInput.pick(versions.map(manifest => ({ label: manifest.version,
-          description: bindings.some(binding => binding.package_id === manifest.package_id && binding.package_version === manifest.version && (!pluginId || binding.plugin_id === pluginId)) ? t('plugins.boundVersion') : undefined,
-          manifest })), { title: t('plugins.installedVersions'), placeHolder: manifest.name }, state.lifecycle.token);
+        const packageBindings = bindings.filter(binding => binding.package_id === manifest.package_id && (!pluginId || binding.plugin_id === pluginId));
+        const versionItems = versions.map(manifest => {
+          const boundPlugins = manifest.plugins.filter(plugin => packageBindings.some(binding =>
+            binding.package_version === manifest.version && binding.plugin_id === plugin.id));
+          const isBound = boundPlugins.length > 0;
+          const isBundled = manifest.version === group.bundledVersion;
+          const version = pluginDisplayVersion(manifest.version);
+          const status = isBound ? t('plugins.boundVersion') : isBundled ? t('plugins.bundledVersion') : undefined;
+          const label = version === manifest.version ? version : status ?? version;
+          const description = [label === version ? status : version, isBound && isBundled ? t('plugins.bundledVersion') : undefined,
+            !pluginId && boundPlugins.length < packageBindings.length ? boundPlugins.map(plugin => plugin.name).join(', ') : undefined]
+            .filter(Boolean).join(' · ');
+          return { label, description, order: isBound ? 0 : isBundled ? 1 : 2, manifest };
+        }).sort((left, right) => left.order - right.order);
+        const history = versionItems.filter(item => item.order === 2 && group.historicalVersions.has(item.manifest.version));
+        const choices: { label: string; description?: string; manifest?: typeof manifest }[] =
+          versionItems.filter(item => !history.includes(item));
+        if (history.length) choices.push({ label: t('plugins.bundledVersionHistory') });
+        const selected = await this.quickInput.pick(choices, { title: t('plugins.installedVersions'), placeHolder: manifest.name }, state.lifecycle.token);
         if (!selected) return;
-        const plugins = selected.manifest.plugins.filter(plugin => plugin.instance_scope === pluginScope && (!pluginId || plugin.id === pluginId));
+        const selectedManifest = selected.manifest ?? (await this.quickInput.pick(history.map(item => ({
+          label: item.label, description: item.manifest.version, manifest: item.manifest,
+        })), { title: t('plugins.bundledVersionHistory'), placeHolder: manifest.name, matchOnDescription: true }, state.lifecycle.token))?.manifest;
+        if (!selectedManifest) return;
+        const plugins = selectedManifest.plugins.filter(plugin => plugin.instance_scope === pluginScope && (!pluginId || plugin.id === pluginId));
         const plugin = plugins.length === 1 ? plugins[0] : (await this.quickInput.pick(plugins.map(plugin => ({ label: plugin.name, plugin })),
           { title: manifest.name }, state.lifecycle.token))?.plugin;
         if (!plugin) return;
         state.lifecycle.check();
-        await this.editors.openEditor(new PluginEditorInput(pluginTarget, workspace, scope, manifest.package_id, selected.manifest.version, plugin.id, plugin.name));
+        await this.editors.openEditor(new PluginEditorInput(pluginTarget, workspace, scope, manifest.package_id, selectedManifest.version, plugin.id, plugin.name));
       };
       const packageActions: Action[] = [];
       if (group.versions.length > 1) packageActions.push(new Action('plugin.package.versions', t('plugins.installedVersions'), undefined, true,
@@ -500,7 +544,6 @@ export class ServicePluginPackagesView extends ViewPane {
             const header = append(append(body, $('.header-container')), $('.header'));
             const open = append(header, $('span.name'));
             open.textContent = plugin.name;
-            open.title = `${manifest.package_id}/${plugin.id} @${manifest.version}`;
             append(body, $('.description.ellipsis')).textContent = pluginDescription(plugin, manifest);
             const footer = append(body, $('.footer'));
             const publisher = append(footer, $('.publisher-container.ellipsis'));

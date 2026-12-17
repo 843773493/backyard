@@ -7,10 +7,6 @@ on:
       ref:
         type: string
         required: true
-      channel-url:
-        type: string
-      channel-name:
-        type: string
       channel-public-key:
         type: string
   push:
@@ -62,15 +58,13 @@ jobs:
         working-directory: out/worktrees/release
         shell: pwsh
         env:
-          CHANNEL_URL: ${{ inputs.channel-url }}
-          CHANNEL_NAME: ${{ inputs.channel-name }}
           CHANNEL_PUBLIC_KEY: ${{ inputs.channel-public-key }}
         run: |
           $arguments = @('run', 'package:desktop', '--platform', 'windows-x64')
-          if ($env:CHANNEL_URL -or $env:CHANNEL_NAME -or $env:CHANNEL_PUBLIC_KEY) {
+          if ($env:CHANNEL_PUBLIC_KEY) {
             $key = Join-Path $env:RUNNER_TEMP 'boxteam-components-public.pem'
             [IO.File]::WriteAllText($key, $env:CHANNEL_PUBLIC_KEY)
-            $arguments += @('--windows-channel-url', $env:CHANNEL_URL, '--windows-channel-name', $env:CHANNEL_NAME, '--windows-channel-public-key', $key)
+            $arguments += @('--windows-channel-public-key', $key)
           }
           bun @arguments
           exit $LASTEXITCODE
@@ -84,8 +78,8 @@ jobs:
             out/worktrees/release/out/packaging/electron/releases/*.exe
             out/worktrees/release/out/packaging/electron/releases/*.exe.sha256
             out/worktrees/release/out/packaging/electron/component-release/
-            out/worktrees/release/out/packaging/electron/runtime/tarballs/*.tgz
-            out/worktrees/release/out/packaging/electron/runtime/release-assets/*.tgz
+            out/worktrees/release/out/packaging/electron/runtime/tarballs/boxteam-[0-9]*.tgz
+            out/worktrees/release/out/packaging/electron/runtime/component-release/
             out/worktrees/release/out/packaging/electron/runtime/standalone/*.zip
             out/worktrees/release/out/packaging/electron/release.json
             out/worktrees/release/out/packaging/electron/runtime/size-report.json

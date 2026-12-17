@@ -42,7 +42,7 @@ class StepModelCallAdapter:
         self._ports: dict[str, Callable[..., object]] = {}
         for name in (
             "register_model_call",
-            "consume_prepared_context_for_dispatch",
+            "consume_pending_sealed_dispatch",
             "update_model_call_outcome",
             "converge_execution",
             "read_canonical_items",
@@ -70,7 +70,7 @@ class StepModelCallAdapter:
     ) -> str:
         """只绑定 dispatch 前已封存的 assembly，不从事件重建请求事实。"""
         register = self._ports["register_model_call"]
-        consume_prepared = self._ports["consume_prepared_context_for_dispatch"]
+        consume_prepared = self._ports["consume_pending_sealed_dispatch"]
         admission = require_current_execution_admission(
             langgraph_thread_id=self._thread_id
         )

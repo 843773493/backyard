@@ -1,5 +1,29 @@
 import { encodeNode, type ReadingAnchor, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
+/** 只量已挂载的历史节点；工具卡使用标题中的调用位置，忽略卡内归并的后到结果。 */
+export function transcriptForkUpperBound(scroller: HTMLElement, y: number, tailIndex: number | undefined) {
+  const viewport = scroller.getBoundingClientRect();
+  if (y < viewport.top || y > viewport.bottom) return;
+  const rows = scroller.querySelectorAll<HTMLElement>("[data-index]");
+  const last = rows.item(rows.length - 1);
+  if (last && Number(last.dataset.index) !== tailIndex && y > last.getBoundingClientRect().bottom) return;
+  let candidate: { element: HTMLElement; selection?: { upperBoundItemId: string } | { turnId: string }; top: number } | undefined;
+  for (const element of scroller.querySelectorAll<HTMLElement>("[data-transcript-node], .chat-virtual-item[aria-busy=true]")) {
+    const rect = element.getBoundingClientRect();
+    if (rect.top > y || !intersectsTranscriptViewport(scroller, element, rect, viewport)) continue;
+    const node = element.dataset.transcriptNode;
+    const key = node ? JSON.parse(node) as TranscriptNodeKey : undefined;
+    if (key?.slot === "tool_output" || element.closest(".chat-tool-details")) continue;
+    const selection = key?.source_ref.kind === "item" ? { upperBoundItemId: key.source_ref.id }
+      : key?.source_ref.kind === "turn" && key.slot === "user" ? { turnId: key.source_ref.id } : undefined;
+    if (!selection && key && key.source_ref.kind !== "stream") continue;
+    if (!candidate || rect.top >= candidate.top) {
+      candidate = { element, selection, top: rect.top };
+    }
+  }
+  return candidate?.selection ? { element: candidate.element, selection: candidate.selection } : undefined;
+}
+
 /** DOM 只保存测量坐标；业务成员仍由原投影持有。 */
 export function findTranscriptNode(scroller: HTMLElement, key: TranscriptNodeKey): { element: HTMLElement; ancestor: boolean; pending?: string } | undefined {
   const encoded = encodeNode(key);

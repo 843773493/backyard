@@ -11,7 +11,9 @@ export async function spawnDetachedProcess({
   logPath,
   contract,
 }) {
-  const file = await openServiceLogFile(logPath, contract, { source: "detached" });
+  const file = await openServiceLogFile(logPath, contract, {
+    source: "detached", processRuntimeRoot: environment.BOXTEAM_PROJECT_ROOT,
+  });
   let child;
   const failures = [];
   try {

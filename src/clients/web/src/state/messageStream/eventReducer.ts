@@ -153,6 +153,12 @@ export function applyMessageStreamEvent(
         status: "running",
       };
       break;
+    case "model.usage": {
+      const id = stringValue(payload.model_call_id);
+      const call = id ? state.modelCalls[id] : undefined;
+      if (call) upsertModelCall(state, payload, stringValue(call.status) ?? "running", event);
+      break;
+    }
     case "model.completed":
       state.agentLoopStatus = "validating";
       upsertModelCall(
@@ -258,6 +264,20 @@ export function applyMessageStreamEvent(
           status: stringValue(payload.status) ?? "accumulating",
         };
       }
+      break;
+    }
+    case "tool.items_committed": {
+      const items = payload.items;
+      if (!Array.isArray(items)) break;
+      const toolCalls = { ...state.toolCalls };
+      for (const item of items) {
+        if (!isRecord(item) || typeof item.tool_call_id !== "string" || !toolCalls[item.tool_call_id]) continue;
+        const field = item.is_result ? "result_anchor" : "arguments_anchor";
+        toolCalls[item.tool_call_id] = { ...toolCalls[item.tool_call_id], [field]: {
+          item_id: item.item_id, view_id: payload.view_id, view_revision: payload.view_revision,
+        } };
+      }
+      state.toolCalls = toolCalls;
       break;
     }
     case "tool_call.completed": {

@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from app.runtime.network_proxy import ProxyRoutes
 from copy import deepcopy
 from dataclasses import replace
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
+from app.agents.providers.chat_history_projection import finalize_chat_messages
 from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
-from app.agents.providers.wire_finalize import ChatWireProfile, finalize_chat_messages
+from app.agents.providers.wire_finalize import ChatWireProfile
 from app.domain.itemized.identity.model_source import ModelSource
+from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )

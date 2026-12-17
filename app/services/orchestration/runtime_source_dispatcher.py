@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import asdict
 from typing import cast
@@ -22,23 +22,33 @@ from app.abstractions.internal_message import (
 )
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.state_conflict import SessionArchiveConflictError
-from app.core.failures import failure_detail
-from app.core.key_lock_pool import KeyLockPool
-from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.session_control_store import SessionControlStore
-from app.core.session_control_store.contracts import ThreadSelection
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     get_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.failures import failure_detail
+from app.core.key_lock_pool import KeyLockPool
+from app.core.phase_observer import observe_phase
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
+from app.core.session_control_store import SessionControlStore
+from app.core.session_control_store.contracts import ThreadSelection
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TaskTrigger,
 )
-from app.domain.itemized.execution_queue import ExecutionQueuePause, InterruptDependency
+from app.domain.itemized.execution_queue import (
+    ComposerQueueReceipt,
+    DispatchPrerequisite,
+    ExecutionQueuePause,
+    InterruptDependency,
+    MessageSubmissionConflictError,
+)
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
-from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
+from app.domain.itemized.runtime_wakeup import (
+    RuntimeExecutionWakeup,
+    runtime_source_operation_digest,
+)
 from app.prompting import PromptSection, internal_message_factory
 from app.prompting.validation import validate_internal_message
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO, JobDispatchStatus
@@ -66,6 +76,71 @@ class RuntimeSourceDispatcher:
         self._jobs = job_service
         self._dispatch_locks = KeyLockPool()
 
+    async def submit_background_result(
+        self, session_id: str, thread_id: str, message: PreparedInternalMessage, *,
+        source_id: str, idempotency_key: str, batch: str, source_execution_id: str | None,
+        expected_agent_id: str | None = None, authorize: Callable[[], None] | None = None,
+        required_catalog_member: tuple[str, str] | None = None,
+        required_source_revision: tuple[str, str, int] | None = None,
+    ) -> ComposerQueueReceipt:
+        """与普通待发共用队列和封存事务。入队不分配 Turn，也不打断原请求。"""
+        validate_internal_message(message.content, message.metadata)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
+        operation_id = f"result:{digest}"
+        submission_hash = sha256_jcs({
+            "source_id": source_id, "batch": batch, "source_execution_id": source_execution_id,
+            "content": message.content, "metadata": message.metadata,
+            **({"required_catalog_member": required_catalog_member} if required_catalog_member is not None else {}),
+            **({"required_source_revision": required_source_revision} if required_source_revision is not None else {}),
+        })
+        async with self._jobs.thread_input_admission(session_id, thread_id, require_open_admission=False):
+            receipt = self._saver.composer_queue_receipt(session_id, thread_id, operation_id)
+            created = receipt is None
+            if receipt is None:
+                selection = await self._sessions.resolve_thread_input_selection(
+                    session_id, thread_id, expected_agent_id=expected_agent_id,
+                )
+                async with self._sessions.session_write_admission(session_id, thread_id=thread_id):
+                    self._sessions.assert_new_work(session_id, thread_id)
+                    self._jobs.assert_session_control_open(session_id, thread_id)
+                    if authorize is not None:
+                        authorize()
+                    receipt = self._saver.enqueue_background_result(
+                        session_id, thread_id, operation_id=operation_id, message_id=f"rmsg_{digest}",
+                        message=message, submission_hash=submission_hash, source_id=source_id,
+                        batch=batch, source_execution_id=source_execution_id,
+                        agent_id=selection.agent_id, model_plan_id=selection.model_plan_id,
+                        gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
+                        required_catalog_member=required_catalog_member,
+                        required_source_revision=required_source_revision,
+                    )
+            elif receipt.submission_hash != submission_hash:
+                raise MessageSubmissionConflictError("后台结果身份与其原提交不一致")
+        if created:
+            await observe_phase(operation_id, "background_result.committed", details={
+                "session_id": session_id, "thread_id": thread_id,
+                "received_commit_id": receipt.received_commit_id, "request_id": get_current_request_id(),
+            })
+        if receipt.disposition == "queued":
+            await self._jobs.dispatch_composer_input(session_id, thread_id)
+        return receipt
+
+    def background_result_receipt(
+        self, session_id: str, thread_id: str, *, idempotency_key: str,
+    ) -> ComposerQueueReceipt | None:
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
+        return self._saver.composer_queue_receipt(session_id, thread_id, f"result:{digest}")
+
+    async def recover_background_result(
+        self, session_id: str, thread_id: str, *, idempotency_key: str,
+    ) -> bool:
+        receipt = self.background_result_receipt(session_id, thread_id, idempotency_key=idempotency_key)
+        if receipt is None:
+            return False
+        if receipt.disposition == "queued":
+            await self._jobs.dispatch_composer_input(session_id, thread_id)
+        return True
+
     async def resume_execution(self, pause: ExecutionQueuePause) -> str:
         """原暂停身份提供幂等键；新执行沿现有 source 准入，不重放旧工具节点。"""
         if pause.execution_id is None or pause.outcome != "execution_lost":
@@ -80,7 +155,7 @@ class RuntimeSourceDispatcher:
             sections=(PromptSection("control_context", {"previous_execution_id": pause.execution_id}),),
         )
         if admission.turn_id is not None:
-            digest = self._digest(pause.session_id, pause.thread_id, pause.pause_id)
+            digest = runtime_source_operation_digest(pause.session_id, pause.thread_id, pause.pause_id)
             job_id = f"rjob_{digest}"
             notice = runtime_context_decision(
                 pause.session_id, pause.thread_id, message, source_id="execution_resume",
@@ -101,18 +176,25 @@ class RuntimeSourceDispatcher:
         )
         return accepted.job_id
 
-    @staticmethod
-    def _digest(session_id: str, thread_id: str, idempotency_key: str) -> str:
-        return hashlib.sha256(
-            f"runtime-source\0{session_id}\0{thread_id}\0{idempotency_key}".encode(),
-        ).hexdigest()
-
     def submitted(
         self, session_id: str, thread_id: str, *, idempotency_key: str,
     ) -> RuntimeExecutionWakeup | None:
         """区分已提交的准入恢复与尚未发生的新准入，不以邮箱事实代替。"""
-        digest = self._digest(session_id, thread_id, idempotency_key)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         return self._saver.runtime_wakeup_for_admission(session_id, thread_id, f"radm_{digest}")
+
+    async def recover_submission(
+        self, session_id: str, thread_id: str, *, source_id: str, idempotency_key: str,
+    ) -> bool:
+        """可信生产者凭已冻结身份恢复投递，不重新解释原提交正文。"""
+        wakeup = self.submitted(session_id, thread_id, idempotency_key=idempotency_key)
+        if wakeup is None:
+            return False
+        if wakeup.source_id != source_id:
+            raise RuntimeError("runtime wakeup 已提交的来源与恢复身份不一致")
+        if not self._saver.runtime_wakeup_dispatch_settled(wakeup):
+            await self.dispatch(wakeup)
+        return True
 
     def context_published(
         self, session_id: str, thread_id: str, message: PreparedInternalMessage,
@@ -120,7 +202,7 @@ class RuntimeSourceDispatcher:
         context_mode: RuntimeContextMode = "event",
     ) -> RuntimeContextReceipt | None:
         """只查询原发布事实；任务暂停、编辑或重启后也不能丢失已提交回执。"""
-        digest = self._digest(session_id, thread_id, idempotency_key)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         item_id = f"item-rstate_{digest}" if context_mode == "state" else f"item-rmsg_{digest}"
         published = self._saver.runtime_context_publication(session_id, thread_id, item_id, context_mode=context_mode)
         if published is None:
@@ -143,7 +225,7 @@ class RuntimeSourceDispatcher:
     ) -> RuntimeContextReceipt:
         """仅发布事件或状态，沿唯一source owner入库，不分配执行。"""
         validate_internal_message(message.content, message.metadata)
-        digest = self._digest(session_id, thread_id, idempotency_key)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         item_id = f"item-rstate_{digest}" if context_mode == "state" else f"item-rmsg_{digest}"
         decision = runtime_context_decision(
             session_id, thread_id, message, source_id=source_id, item_id=item_id, context_mode=context_mode,
@@ -237,6 +319,9 @@ class RuntimeSourceDispatcher:
         continuation_selection: ThreadSelection | None = None,
         task_trigger: TaskTrigger,
         interrupt_dependency: InterruptDependency | None = None,
+        dispatch_prerequisite: DispatchPrerequisite | None = None,
+        state_dispatch_metadata: Mapping[str, object] | None = None,
+        authorize: Callable[[], None] | None = None,
     ) -> MessageRunAccepted:
         validate_internal_message(message.content, message.metadata)
         state_message = message if context_mode == "state" else None
@@ -246,12 +331,9 @@ class RuntimeSourceDispatcher:
                 sections=(PromptSection("control_context", {
                     "source_id": source_id,
                     "content_revision": sha256_jcs({"content": state_message.content, "metadata": state_message.metadata}),
-                }),), metadata={"source": "runtime_state", **{
-                    key: state_message.metadata[key] for key in ("task_id", "task_revision", "task_check_only")
-                    if key in state_message.metadata
-                }},
+                }),), metadata={"source": "runtime_state", **(state_dispatch_metadata or {})},
             )
-        digest = self._digest(session_id, thread_id, idempotency_key)
+        digest = runtime_source_operation_digest(session_id, thread_id, idempotency_key)
         intent = InternalExecutionIntent(
             message_id=f"rmsg_{digest}", execution_id=f"rexec_{digest}",
             admission_idempotency_key=f"radm_{digest}",
@@ -288,6 +370,8 @@ class RuntimeSourceDispatcher:
                 message_metadata = {**message.metadata, "boxteam_model_plan_id": model}
                 if original_wakeup is None:
                     # 模型选择可以等待；从这里到 source 与队列落盘均同步执行。
+                    if authorize is not None:
+                        authorize()
                     self._jobs.assert_session_control_open(session_id, thread_id)
                 lease = control.create_or_get_lease(
                     operation_kind="context_control",
@@ -300,6 +384,7 @@ class RuntimeSourceDispatcher:
                         "expected_agent_id": expected_agent_id,
                         "task_trigger": task_trigger,
                         **({"interrupt_dependency": asdict(interrupt_dependency)} if interrupt_dependency is not None else {}),
+                        **({"dispatch_prerequisite": asdict(dispatch_prerequisite)} if dispatch_prerequisite is not None else {}),
                     }).rsplit(":", 1)[1],
                     recovery_ref=_WAKEUP_RECOVERY_REF + canonical_json_bytes([execution_id, agent_id, model]).decode(),
                 )
@@ -330,6 +415,7 @@ class RuntimeSourceDispatcher:
                     ),
                     state_message=state_message, background=background, task_trigger=task_trigger,
                     interrupt_dependency=interrupt_dependency,
+                    dispatch_prerequisite=dispatch_prerequisite,
                 )
                 if lease.state == "settling":
                     control.settle_lease(

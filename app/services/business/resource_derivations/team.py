@@ -14,10 +14,22 @@ from app.services.infrastructure.resource_platform.derivation.types import (
 )
 
 TEAM_FACETS = ("membership", "tasks")
-TEAM_RESOURCE_IDS = {facet: f"team-state:{facet}:v1" for facet in TEAM_FACETS}
-TEAM_SOURCE_IDS = {facet: f"team-source:{facet}:v1" for facet in TEAM_FACETS}
+TEAM_RESOURCE_KIND = "team_state"
 TEAM_LEDGER_SOURCE_ID = "collaboration-ledger:v1"
 TEAM_EVENT_SOURCE_ID = "collaboration-event:v1"
+
+
+def team_facet_id(team_id: str, thread_id: str, facet: str) -> str:
+    return f"team-state:collaboration:{team_id}:{thread_id}:{facet}:v1"
+
+
+def team_source_qualifications(ledger: dict[str, object], thread_id: str) -> dict[str, int]:
+    """返回每个可见团队的本次资格开始版本，用于拒绝再加入前取得的快照。"""
+    qualifications = {member["team_id"]: member["registered_revision"] for member in ledger["members"]
+                      if member["child_thread_id"] == thread_id and member["state"] == "published"}
+    qualifications.update((board["team_id"], 0) for board in ledger["boards"]
+                          if board["coordinator_thread_id"] == thread_id)
+    return qualifications
 
 
 def team_guidance_content(payload: object) -> str:
@@ -27,38 +39,33 @@ def team_guidance_content(payload: object) -> str:
 
 
 def team_facet_payload(
-    ledger: dict[str, object], *, thread_id: str, facet: str
+    ledger: dict[str, object], *, team_id: str, thread_id: str, facet: str
 ) -> dict[str, str]:
-    """唯一投影同时供 loader 与 Saver 校验原持久 observation 使用。"""
+    """按精确 Thread 计算原账本版本的可见正文。"""
     if facet not in TEAM_FACETS:
         raise ValueError(f"未知团队 facet: {facet}")
-    members_by_team_id: dict[str, list[dict[str, object]]] = {}
-    if ledger["boards"]:
-        for member in ledger["members"]:
-            if member["state"] == "registering" or member["child_thread_id"] is None:
-                continue
-            team_id = member["team_id"]
-            if isinstance(team_id, str):
-                members_by_team_id.setdefault(team_id, []).append(member)
-    selected_boards = []
-    for board in ledger["boards"]:
-        team_members = members_by_team_id.get(board["team_id"], [])
-        if thread_id != board["coordinator_thread_id"] and not any(
-            member["child_thread_id"] == thread_id and member["state"] == "published" for member in team_members
-        ):
-            continue
-        selected_boards.append(board if facet == "tasks" else {
-            "team_id": board["team_id"], "coordinator_thread_id": board["coordinator_thread_id"],
-            "members": [{key: member[key] for key in ("delegation_id", "child_thread_id", "role", "state", "admission_state")}
-                        for member in team_members],
-        })
-    event = ledger["event"]
-    departed = event is not None and event["type"] == "member.left" and event["payload"]["thread_id"] == thread_id
-    if not selected_boards and not departed:
+    board = next((board for board in ledger["boards"] if board["team_id"] == team_id), None)
+    members = [member for member in ledger["members"] if member["team_id"] == team_id
+               and member["state"] != "registering" and member["child_thread_id"] is not None]
+    if board is None or (thread_id != board["coordinator_thread_id"] and not any(
+        member["child_thread_id"] == thread_id and member["state"] == "published" for member in members
+    )):
         return {"content": ""}
-    content = {"session_id": ledger["session_id"], "thread_id": thread_id, facet: selected_boards}
-    if departed:
-        content["withdrawn_team_id"] = event["team_id"]
+    if facet == "tasks":
+        task_board = {**board, "version": ledger["task_versions"][team_id]}
+        task_board.pop("updated_at", None)
+        content = {"session_id": ledger["session_id"], "thread_id": thread_id, facet: [task_board]}
+    else:
+        content = {"session_id": ledger["session_id"], "thread_id": thread_id, facet: [{
+            "team_id": team_id, "coordinator_thread_id": board["coordinator_thread_id"],
+            "members": [{key: member[key] for key in ("delegation_id", "child_thread_id", "role", "state", "admission_state")}
+                        for member in members],
+        }]}
+        content["workflow"] = (
+            "团队工具通过 search_tools 发现，并通过 invoke_extension_tool 调用。"
+            "团队任务使用看板中的任务标识分派和更新。需要向用户汇报时，依据已提供的任务版本和结论。"
+            "成员的完成、失败或阻塞由团队流程通知协调者，无需轮询成员或阻塞当前执行。"
+        )
     return {"content": canonical_json_bytes(content).decode()}
 
 
@@ -66,8 +73,9 @@ def team_facet_payload(
 class TeamFacetLoader:
     """只接受同一原 fanout 的 ledger/event 向量，不访问当前团队状态。"""
 
-    version: ClassVar[str] = "team-ledger-facet:v1"
+    version: ClassVar[str] = "team-ledger-facet:v3"
     session_id: str
+    team_id: str
     thread_id: str
     facet: str
 
@@ -84,8 +92,11 @@ class TeamFacetLoader:
             value = json.loads(ledger.content)
         except json.JSONDecodeError as error:
             return SemanticPayload(available=False, error=f"Team 冻结 ledger JSON 无效: {error.msg}")
-        if not isinstance(value, dict) or not isinstance(value.get("boards"), list) or not isinstance(value.get("members"), list):
-            return SemanticPayload(available=False, error="Team 冻结 ledger 缺少 boards/members")
+        if (
+            not isinstance(value, dict) or not isinstance(value.get("boards"), list)
+            or not isinstance(value.get("members"), list) or not isinstance(value.get("task_versions"), dict)
+        ):
+            return SemanticPayload(available=False, error="Team 冻结 ledger 缺少看板、成员或任务版本")
         if (
             value.get("session_id") != self.session_id
             or str(value.get("ledger_revision")) != ledger.revision
@@ -95,6 +106,6 @@ class TeamFacetLoader:
             return SemanticPayload(available=False, error="Team 已接受来源 owner/revision/event 向量不一致")
         return SemanticPayload(
             payload=team_facet_payload(
-                value, thread_id=self.thread_id, facet=self.facet
+                value, team_id=self.team_id, thread_id=self.thread_id, facet=self.facet
             )
         )

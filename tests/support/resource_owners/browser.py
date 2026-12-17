@@ -65,8 +65,14 @@ class BrowserTransportFake:
 
     async def issue_transport_grant(self, resource_id: str, *, owner_revision: int, association: str | None) -> dict[str, object]:
         assert self.records[resource_id]["transport_owner_revision"] == owner_revision
+        instance = {
+            "gateway_id": "gateway_00000000000040008000000000000001", "workspace_id": WORKSPACE_ID,
+            "package_id": "boxteam.developer-tools", "package_version": "0.1.0",
+            "plugin_id": "browser", "instance_id": "fixture-browser-instance",
+        }
         return {"resource_id": resource_id, "owner_revision": owner_revision, "grant_token": "once",
-                "expires_at": "2026-10-05T00:00:30Z"}
+                "expires_at": "2026-10-05T00:00:30Z", "service": {**instance, "service_id": "socket"},
+                "download_service": {**instance, "service_id": "http"}}
 
     async def perform(self, resource_id: str, action: str, payload: dict[str, object], *, actor: str) -> dict[str, object]:
         self.calls.append((resource_id, action, payload, actor))

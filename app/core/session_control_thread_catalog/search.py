@@ -56,11 +56,7 @@ def read_thread_name_page(
                 thread_id=main["thread_id"], kind="main", title=main_title or None,
                 created_at=datetime.fromisoformat(main["created_at"]),
             ))
-    title = (
-        "COALESCE(member.title, CASE WHEN creation.purpose IN ('fork', 'workspace_copy') "
-        "THEN json_extract(creation.request_intent_json, '$.display_title') END)"
-    )
-    predicates = ["thread.kind = 'child'", "thread.thread_id > ?"]
+    predicates = ["thread.kind = 'child'", "thread.deletion_revision IS NULL", "thread.thread_id > ?"]
     parameters: list[str | int] = [after_thread_id or ""]
     if scope != "all":
         predicates.append("thread.archived_at IS " + ("NOT NULL" if scope == "archived" else "NULL"))
@@ -69,13 +65,12 @@ def read_thread_name_page(
         parameters.extend(only_thread_ids)
     if query:
         connection.create_function("thread_name_matches", 1, lambda value: is_subsequence(query, value.casefold()))
-        predicates.append(f"(thread_name_matches(COALESCE({title}, thread.thread_id)) OR thread_name_matches(thread.thread_id))")
+        predicates.append("(thread_name_matches(COALESCE(thread.display_title, '')) OR thread_name_matches(thread.thread_id))")
     rows = connection.execute(
         "SELECT thread.thread_id, thread.kind, thread.created_at, thread.archived_at, "
-        f"creation.state AS creation_state, {title} AS title "
+        "creation.state AS creation_state, thread.display_title AS title "
         "FROM thread_catalog AS thread "
         "LEFT JOIN thread_creation_records AS creation ON creation.child_thread_id = thread.thread_id "
-        "LEFT JOIN collaboration_members AS member ON member.child_thread_id = thread.thread_id "
         f"WHERE {' AND '.join(predicates)} ORDER BY thread.thread_id LIMIT ?",
         (*parameters, limit + 1 - len(result)),
     ).fetchall()

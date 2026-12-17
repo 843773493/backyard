@@ -1,3 +1,7 @@
+import PathLabel from '../../feedback/PathLabel.js';
+import { ActionButton } from '../../feedback/ActionButton.js';
+import ListFeedback from '../../feedback/ListFeedback.js';
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import React from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import {
@@ -37,12 +41,13 @@ export default function WorkspaceAttachmentPreview({
   workspaceId?: string | null;
   onDirectoryShortcutUpdated?: () => void;
 }): React.ReactNode {
-  const [shortcutBusy, setShortcutBusy] = React.useState(false);
-  const [shortcutError, setShortcutError] = React.useState<string | null>(null);
+  const [favoriteBusy, setFavoriteBusy] = React.useState(false);
+  const [favoriteError, setFavoriteError] = React.useState<string | null>(null);
   const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [source, setSource] = React.useState<string | null>(null);
   const [text, setText] = React.useState<string | null>(null);
   const [truncated, setTruncated] = React.useState(false);
+  const [attempt, retry] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const name = attachmentName(attachment);
@@ -97,7 +102,7 @@ export default function WorkspaceAttachmentPreview({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [apiPort, attachment.file_id, contentType, sessionId, workspaceId]);
+  }, [apiPort, attachment.file_id, contentType, sessionId, workspaceId, attempt]);
 
   async function downloadOriginal() {
     setDownloadError(null);
@@ -112,18 +117,18 @@ export default function WorkspaceAttachmentPreview({
 
   const addDirectoryShortcut = async () => {
     if (!attachment.directory_uri) return;
-    setShortcutBusy(true);
-    setShortcutError(null);
+    setFavoriteBusy(true);
+    setFavoriteError(null);
     try {
       await addSessionFileTreeShortcut(apiPort, sessionId, {
         path: attachment.directory_uri, label: t("workspace.attachment.directoryShortcutLabel", name),
       }, workspaceId);
     } catch (reason: unknown) {
-      setShortcutError(errorMessage(reason));
+      setFavoriteError(errorMessage(reason));
     } finally {
-      // 成功或响应丢失都重新读取原后端设置，不能仅在本地插入快捷路径。
+      // 成功或响应丢失都重新读取原后端设置，不能仅在本地插入收藏。
       onDirectoryShortcutUpdated?.();
-      setShortcutBusy(false);
+      setFavoriteBusy(false);
     }
   };
 
@@ -131,25 +136,23 @@ export default function WorkspaceAttachmentPreview({
     <section className="workspace-attachment-preview panel-feedback-host" aria-busy={loading} aria-label={t("workspace.attachment.preview", name)}>
       <header className="workspace-attachment-preview-header">
         <div>
-          <strong title={name}>{name}</strong>
+          <strong><PathLabel path={name} /></strong>
           <span>{contentType}</span>
         </div>
+        {(favoriteError || downloadError) && <PanelFeedback message={[
+          favoriteError && t("workspace.attachment.addDirectoryFailed", favoriteError),
+          downloadError && t("fileTree.menu.downloadFailed") + " · " + downloadError,
+        ].filter(Boolean).join("\n")} />}
         {attachment.directory_uri && onDirectoryShortcutUpdated ? (
-          <button type="button" disabled={shortcutBusy}
-            onClick={() => void addDirectoryShortcut()}>
-            {shortcutBusy ? t("workspace.attachment.addingDirectory") : t("workspace.attachment.addDirectoryShortcut")}
-          </button>
+          <ActionButton busy={favoriteBusy} onClick={() => void addDirectoryShortcut()}
+            label={t("workspace.attachment.addDirectoryShortcut")} progress={t("workspace.attachment.addingDirectory")} />
         ) : null}
         <button type="button" className="workspace-attachment-download" onClick={() => void downloadOriginal()}>
           {t("workspace.attachment.downloadOriginal")}
         </button>
       </header>
 
-      <div className="panel-feedback" role="alert">
-        {shortcutError ? <p>{t("workspace.attachment.addDirectoryFailed", shortcutError)}</p> : null}
-        {downloadError ? <p>{t("fileTree.menu.downloadFailed")} · {downloadError}</p> : null}
-        {error ? <p>{t("workspace.attachment.readOriginalFailed", error)}</p> : null}
-      </div>
+      {error && <ListFeedback kind="error" message={t("workspace.attachment.readOriginalFailed", error)} retry={() => retry(value => value + 1)} />}
       {!loading && !error && text !== null ? (
         <div className="workspace-attachment-text-preview">
           <pre>{text}</pre>

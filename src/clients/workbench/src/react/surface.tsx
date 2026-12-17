@@ -3,6 +3,13 @@ import type { ReactNode } from 'react';
 import { OverlayRootContext } from '../../../web/src/components/overlays/OverlayRootContext.js';
 import AppErrorBoundary from '../../../web/src/components/shell/AppErrorBoundary.js';
 import { ComposerDiagnosticsContext } from '../../../web/src/components/composer/ComposerDiagnosticsContext.js';
+import { SearchDropdownContext, type SearchDropdownChoice, type SearchDropdownOptions } from '../../../web/src/components/overlays/SearchDropdownField.js';
+import type { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
+import { SearchDropdown } from '../controls/searchDropdown.js';
+import searchMenuStyle from '../controls/searchDropdown.css?text';
+import searchInputStyle from '../../upstream/src/vs/base/browser/ui/inputbox/inputBox.css?text';
+import contextViewStyle from '../../upstream/src/vs/base/browser/ui/contextview/contextview.css?text';
+import feedbackStyle from '../../../web/src/components/feedback/feedback.css?text';
 import baseStyle from './surface.css?text';
 import themeStyle from '../../../web/src/styles/foundation/theme.css?text';
 import codiconStyle from '../../node_modules/@vscode/codicons/dist/codicon.css?text';
@@ -14,8 +21,11 @@ export class ReactSurface {
   private readonly host: HTMLElement;
   readonly content: HTMLElement;
   private readonly sheets = new WeakMap<Document, CSSStyleSheet>();
+  private readonly dropdown?: SearchDropdown;
 
-  constructor(container: HTMLElement, private readonly styles: readonly string[], private readonly onDiagnostic?: (message: string) => void) {
+  constructor(container: HTMLElement, private readonly styles: readonly string[],
+    private readonly onDiagnostic?: (message: string) => void, layout?: ILayoutService) {
+    if (layout) this.dropdown = new SearchDropdown(layout);
     const document = container.ownerDocument;
     this.host = document.createElement('div');
     this.overlay = document.createElement('div');
@@ -39,8 +49,9 @@ export class ReactSurface {
     if (!sheet) {
       sheet = new document.defaultView!.CSSStyleSheet();
       // 构造样式表归所属文档。字体由工作台注册，ShadowRoot 只复用图标类。
-      sheet.replaceSync([themeStyle.replaceAll(':root', ':host'), baseStyle,
-        codiconStyle.slice(codiconStyle.indexOf('.codicon')), ...this.styles].join('\n'));
+      sheet.replaceSync([themeStyle.replaceAll(':root', ':host'), baseStyle, feedbackStyle,
+        codiconStyle.slice(codiconStyle.indexOf('.codicon')), ...this.styles,
+        ...(this.dropdown ? [contextViewStyle, searchInputStyle, searchMenuStyle] : [])].join('\n'));
       this.sheets.set(document, sheet);
     }
     shadow.adoptedStyleSheets = [sheet];
@@ -65,8 +76,21 @@ export class ReactSurface {
     return mount;
   }
 
+  readonly openSearchDropdown = <T extends SearchDropdownChoice>(anchor: HTMLButtonElement, options: SearchDropdownOptions<T>) => {
+    if (!this.dropdown) throw new Error('缺少下拉菜单宿主');
+    // 原生模态框位于浏览器顶层，浮层随触发按钮留在同一个模态框。
+    this.dropdown.toggle(anchor, { ...options, container: anchor.closest('dialog') ?? undefined });
+    return () => this.dropdown?.close(anchor);
+  };
+
   render(children: ReactNode): void {
-    this.root.render(<ComposerDiagnosticsContext.Provider value={this.onDiagnostic ?? console.error}><AppErrorBoundary onDiagnostic={this.onDiagnostic}><OverlayRootContext.Provider value={this.overlay}>{children}</OverlayRootContext.Provider></AppErrorBoundary></ComposerDiagnosticsContext.Provider>);
+    this.root.render(<ComposerDiagnosticsContext.Provider value={this.onDiagnostic ?? console.error}>
+      <AppErrorBoundary onDiagnostic={this.onDiagnostic}>
+        <OverlayRootContext.Provider value={this.overlay}>
+          <SearchDropdownContext.Provider value={this.dropdown ? this.openSearchDropdown : undefined}>{children}</SearchDropdownContext.Provider>
+        </OverlayRootContext.Provider>
+      </AppErrorBoundary>
+    </ComposerDiagnosticsContext.Provider>);
   }
 
   focus(selector: string): boolean {
@@ -75,5 +99,5 @@ export class ReactSurface {
     return Boolean(element && this.host.shadowRoot?.activeElement === element);
   }
 
-  dispose(): void { this.root.unmount(); this.host.remove(); }
+  dispose(): void { this.root.unmount(); this.dropdown?.dispose(); this.host.remove(); }
 }

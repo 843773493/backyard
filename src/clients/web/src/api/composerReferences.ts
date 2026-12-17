@@ -12,12 +12,17 @@ export async function listComposerSkills(port: number, workspace: string, query:
 }
 
 export async function searchComposerFiles(port: number, workspace: string, query: string, signal: AbortSignal) {
-  const { workspaceId } = workspaceOwnerFromKey(workspace);
   const roots = await getWorkspaceFileRoots(port, workspace, signal);
+  return searchWorkspaceFileNames(port, workspace, roots.workspace_uri, query, signal, 20);
+}
+
+export async function searchWorkspaceFileNames(port: number, workspace: string, uri: string,
+  query: string, signal: AbortSignal, limit: number) {
+  const { workspaceId } = workspaceOwnerFromKey(workspace);
   return unwrapApiData(await requestJson<APIResponse<ResourceNavigationResultDTO>>(port,
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/resources/navigation`, {
       method: "POST", headers: workspaceHeader(workspace), signal,
-      body: JSON.stringify({ uri: roots.workspace_uri, operation: "search", query, search_mode: "fuzzy",
-        search_options: { files_only: true }, limit: 20, timeout_ms: 5000 }),
+      body: JSON.stringify({ uri, operation: "search", query, search_mode: "fuzzy",
+        search_options: { files_only: true }, limit, timeout_ms: 5000 }),
     }));
 }

@@ -14,8 +14,8 @@ from app.schemas.gateway.federation_targets import ContextGrantTarget
 from app.schemas.gateway.search import (
     GatewaySearchScopeRequest,
     GatewaySearchScopeResolutionDTO,
-    GatewaySearchWorkspaceOwnerDTO,
 )
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.resource_navigation import NavigationResourceURI
 from app.schemas.internal_v2.search import (
     SearchDiagnosticDTO,
@@ -140,6 +140,7 @@ class FederatedSearchBranchDTO(BaseModel):
     code: str | None = None
     message: str | None = None
     retryable: bool = False
+    requery: bool | None = None
     cursor: str | None = None
     allocated_results: int = Field(ge=0)
     returned_results: int = Field(default=0, ge=0)

@@ -82,13 +82,15 @@ def select_withdrawal_candidates(
     where = """i.source_gateway_id=? AND i.source_workspace_id=? AND i.source_session_id=? AND i.source_thread_id=?
                AND i.target_thread_id=? AND json_extract(i.collaboration_json,'$.team.team_id') IS ?
                AND json_extract(i.collaboration_json,'$.team.source_revision') IS ?
+               AND json_extract(i.collaboration_json,'$.team.sender') IS NULL
                AND (CASE WHEN i.kind='reply' THEN ? = 1 ELSE ? = 1 END)
                AND i.acceptance_sequence < ?"""
     # 绑定后的候选从原 live queue / active Steer 出发，不比较每一条已结算历史。
     # 使用只读 attach；任何写入及领取/封存竞争仍走原 owner。
     has_rollout = rollout_index.is_file()
     sql = ("SELECT i.acceptance_sequence, i.communication_id, i.kind FROM communication_inbox i "
-           "WHERE i.state='target_accepted' AND " + where)
+           "WHERE i.state='target_accepted' "
+           "AND (json_extract(i.collaboration_json,'$.mailbox') IS NOT 1 OR i.admission_claim_owner IS NULL) AND " + where)
     if has_rollout:
         connection.execute("ATTACH DATABASE ? AS execution_owner", (rollout_index.as_uri() + "?mode=ro",))
         sql += """

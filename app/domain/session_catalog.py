@@ -7,21 +7,10 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SessionKind = Literal["normal", "context_fork"]
-
-
-class SessionGenerationOriginDTO(BaseModel):
-    """nodes 与 API 共用的不可变生成来源合同，不依赖业务 schema 聚合出口。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    generator_id: str
-    run_id: str
-    idempotency_key: str
-    generator_type_id: str
-    generator_type_version: str
+NavigationDeleteSettlement = Literal["pending", "repair_required", "settled"]
 
 
 def fork_source_capture_relative_locator(snapshot_id: str) -> str:
@@ -59,6 +48,61 @@ class ForkCapturedPoint(BaseModel):
         if point.frozen_json(preimage_hash=preimage_hash, snapshot_sha256=snapshot_sha256, marker_sha256=marker_sha256) != encoded:
             raise RuntimeError("fork captured point 的 canonical 编码或 journal 绑定 hash 冲突")
         return point
+
+
+class SharedForkSegment(BaseModel):
+    """冻结选集中的一段物理 Rollout，保留原 view 和上下文坐标。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    thread_id: str = Field(min_length=1)
+    rollout_id: str = Field(min_length=1)
+    view_id: str = Field(min_length=1)
+    context_cutoff: int = Field(ge=0)
+    commit_cutoff: int = Field(ge=1)
+    checkpoint_id: str | None = Field(default=None, min_length=1)
+    missing_tool_item_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    original_session_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    copy_thread_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+
+
+class SharedForkPrefix(ForkCapturedPoint):
+    """同一 Session 内由 Rollout 冻结的前缀依赖，随子 Thread 创建回执发布。"""
+
+    source_thread_id: str = Field(min_length=1)
+    source_rollout_id: str = Field(min_length=1)
+    anchor_mode: Literal["inclusive", "before"]
+    has_dependencies: bool
+    segments: tuple[SharedForkSegment, ...]
+
+
+class ThreadForkCompletion(BaseModel):
+    """子 Thread 创建发布及恢复共用的落盘证明。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    fork_id: str | None = Field(default=None, min_length=1)
+    materialization_id: str | None = Field(default=None, min_length=1)
+    source_snapshot_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    target_session_id: str = Field(min_length=1)
+    target_thread_id: str = Field(min_length=1)
+    shared_prefix: SharedForkPrefix | None = None
+
+    @model_validator(mode="after")
+    def validate_completion_kind(self) -> ThreadForkCompletion:
+        artifact = (self.fork_id, self.materialization_id, self.source_snapshot_sha256)
+        if self.shared_prefix is None and None not in artifact:
+            return self
+        if self.shared_prefix is not None and artifact == (None, None, None):
+            return self
+        raise ValueError("Fork 完成证明必须包含冻结前缀或独立制品坐标")
+
+    def frozen_json(self) -> str:
+        omitted = {"shared_prefix"} if self.shared_prefix is None else {
+            "fork_id", "materialization_id", "source_snapshot_sha256",
+        }
+        fields = self.model_dump(mode="json", exclude=omitted)
+        return json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(frozen=True, slots=True)

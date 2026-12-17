@@ -9,6 +9,7 @@ import commentjson
 import httpx
 import pytest
 
+from app.core.path_utils import get_session_path_resolver
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import with_message_run_operation_id
@@ -81,17 +82,20 @@ async def test_persisted_failed_session_retries_after_model_configuration_reload
         encoding="utf-8",
     )
 
-    backend = start_backend_process(
-        workspace_root=str(workspace_root),
-        port=port_block.port(0),
-        log_name="config-reload-session-retry",
-        asgi_app="tests.support.e2e_control.backend_app:app",
-        env_overrides={
-            **retry_model.environment,
-            "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(1)}",
-            "LITELLM_LOCAL_MODEL_COST_MAP": "true",
-        },
-    )
+    def start_backend(log_name: str):
+        return start_backend_process(
+            workspace_root=str(workspace_root),
+            port=port_block.port(0),
+            log_name=log_name,
+            asgi_app="tests.support.e2e_control.backend_app:app",
+            env_overrides={
+                **retry_model.environment,
+                "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(1)}",
+                "LITELLM_LOCAL_MODEL_COST_MAP": "true",
+            },
+        )
+
+    backend = start_backend("config-reload-session-retry")
     gateway = None
     try:
         gateway = await asyncio.to_thread(
@@ -147,13 +151,24 @@ async def test_persisted_failed_session_retries_after_model_configuration_reload
                 encoding="utf-8",
             )
             for _ in range(100):
-                current = await client.get("/api/v1/agents/default")
+                current = await client.get(f"/api/v1/workspaces/{backend.workspace_id}/model-plans")
                 assert current.status_code == 200, current.text
-                if current.json()["data"]["models"][0]["model"] == "e2e-retry-model":
+                plan = next(item for item in current.json()["data"]["plans"] if item["model_plan_id"] == "default")
+                if plan["primary"]["model"] == "e2e-retry-model":
                     break
                 await asyncio.sleep(0.05)
             else:
                 pytest.fail("等待当前格式模型配置生效超时")
+
+            prior_pid = backend.process.pid
+            await asyncio.to_thread(close_backend_process, backend)
+            resolver = get_session_path_resolver(workspace_root / ".boxteam" / "sessions")
+            trace = resolver.resolve_session_node(session_id) / "logs" / "traces" / "trace.sqlite"
+            # 缺失诊断记录时，重启后的重试仍应依据原已提交终态。
+            assert trace.is_file()
+            trace.rename(retry_model.artifacts / "trace-before-retry.sqlite")
+            backend = await asyncio.to_thread(start_backend, "config-reload-session-retry-cold")
+            assert backend.process.pid != prior_pid
 
             replay_response = await client.post(
                 f"/api/v1/sessions/{session_id}/messages/{message_id}/replay",
@@ -185,4 +200,4 @@ async def test_persisted_failed_session_retries_after_model_configuration_reload
 
     saved = commentjson.loads(config_path.read_text(encoding="utf-8"))
     assert saved["config_version"] == config["config_version"]
-    assert saved["llm"]["providers"]["primary"]["models"]["default"]["model"] == "e2e-retry-model"
+    assert saved["settings"]["workspace"]["llm"]["providers"]["primary"]["models"]["default"]["model"] == "e2e-retry-model"

@@ -1,9 +1,4 @@
-"""冻结「会话不存在」在 API 适配层统一映射为 404。
-
-业务服务用 ``NotFoundError``（Session 详情）或目录解析器的 ``KeyError``
-（``会话目录节点不存在``）表达会话缺失。``NotFoundError`` 继承 ``HTTPException``
-但基类默认 ``status_code=500``；适配层漏接就会把「找不到」报成服务端故障。
-"""
+"""验证缺失会话在 API 边界统一返回 404。"""
 
 from __future__ import annotations
 
@@ -15,6 +10,7 @@ from fastapi import HTTPException
 from app.api import messages as messages_api
 from app.api import sessions as sessions_api
 from app.core.exceptions import NotFoundError
+from app.schemas.internal_v2.pending_request import PendingRequestWithdrawalRequest
 from app.schemas.internal_v2.session_resource import SessionResourceControlRequest
 
 MISSING = "ses_019c1ef767ab76f28d14b4197977b6c3"
@@ -31,10 +27,10 @@ def _raise(error: Exception):
 class _FakeJobService:
     """pending-request 入口在会话缺失时由存储层抛 KeyError。"""
 
-    async def list_pending(self, session_id: str):
+    async def list_pending(self, session_id: str, *, thread_id=None):
         raise CATALOG_KEY_ERROR
 
-    async def clear_pending(self, session_id: str, *, thread_id=None):
+    async def withdraw_pending(self, session_id: str, thread_id: str, *, message_ids):
         raise CATALOG_KEY_ERROR
 
 
@@ -56,6 +52,9 @@ def read_session_service():
         async def session_read_admission(self, session_id: str):
             yield
 
+        async def resolve_thread(self, session_id: str, thread_id: str):
+            raise CATALOG_KEY_ERROR
+
     return ReadSessionService()
 
 
@@ -66,11 +65,6 @@ class _FakeGoalService:
 
 class _FakeInformationService:
     async def get_information(self, session_id: str):
-        raise NotFoundError(f"Session {session_id} not found")
-
-
-class _FakeChangesService:
-    async def list_changesets(self, session_id: str):
         raise NotFoundError(f"Session {session_id} not found")
 
 
@@ -113,10 +107,12 @@ async def test_list_pending_requests_maps_missing_session_to_404(read_session_se
 
 
 @pytest.mark.asyncio
-async def test_clear_pending_requests_maps_missing_session_to_404(read_session_service) -> None:
+async def test_withdraw_pending_requests_maps_missing_session_to_404(read_session_service) -> None:
     with pytest.raises(HTTPException) as captured:
-        await messages_api.clear_pending_requests(
+        await messages_api.withdraw_pending_requests(
             MISSING,
+            "thr_018f0000000070008000000000000002",
+            PendingRequestWithdrawalRequest(message_ids=["msg_one"]),
             _="local",
             request_id="req",
             job_service=_FakeJobService(),
@@ -210,19 +206,6 @@ async def test_get_session_information_maps_missing_session_to_404() -> None:
             _="local",
             request_id="req",
             information_service=_FakeInformationService(),
-        )
-
-    assert captured.value.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_list_session_changesets_maps_missing_session_to_404() -> None:
-    with pytest.raises(HTTPException) as captured:
-        await sessions_api.list_session_changesets(
-            MISSING,
-            _="local",
-            request_id="req",
-            session_changes_service=_FakeChangesService(),
         )
 
     assert captured.value.status_code == 404

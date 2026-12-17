@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from types import EllipsisType
 
+from app.domain.itemized.epoch.root_compilation import RETIRED_INSTRUCTION_SOURCE_IDS
 from app.services.infrastructure.events.channel_events import ContextSourceEvent
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceControlState,
@@ -92,13 +93,15 @@ class ContextSourceManager(
         ] | None = None
         self.refresh_control_states()
 
-    def restore_committed_baseline(self, source_id: str, read_content: Callable[[str], str]) -> None:
+    def restore_committed_baseline(self, source_id: str, read_content: Callable[[str], str | None]) -> None:
         """只补齐已 applied revision 的内存正文；不改 observation、pending 或控制版本。"""
         state = self._sources[source_id]
         revision = state.latest_visible_committed_revision
         if revision is None or state.latest_visible_committed_content is not None:
             return
         content = read_content(revision)
+        if content is None:
+            return
         if not isinstance(content, str):
             raise TypeError("ContextSourceManager.restore_committed_baseline 正文必须是字符串")
         state.latest_visible_committed_content = content
@@ -138,6 +141,8 @@ class ContextSourceManager(
         for stored in rebuild.states:
             if stored.owner != owner:
                 raise RuntimeError("context-source-rebuild-conflict: 目标控制状态 owner 不一致")
+            if stored.source_id in RETIRED_INSTRUCTION_SOURCE_IDS:
+                continue
             old = self._sources.get(stored.source_id)
             if old is not None and old.latest_revision is not None and old.latest_content is not None:
                 self._published_source_revisions[stored.source_id] = PublishedContextSourceRevision(

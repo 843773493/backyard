@@ -6,6 +6,7 @@ from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.api.deps import get_user_question_service, verify_local_token
 from app.api.errors import (
     client_error_message,
@@ -52,7 +53,7 @@ async def delete_question(session_id: CanonicalSessionId, thread_id: CanonicalTh
         summary = await service.delete(session_id, thread_id, question_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    except SessionDeletionPendingError as error:
+    except (SessionDeletionPendingError, ClientStateConflictError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=summary, request_id=request_id)
 
@@ -64,7 +65,7 @@ async def clear_questions(session_id: CanonicalSessionId, thread_id: CanonicalTh
         summary = await service.delete(session_id, thread_id)
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    except SessionDeletionPendingError as error:
+    except (SessionDeletionPendingError, ClientStateConflictError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=summary, request_id=request_id)
 
@@ -84,10 +85,17 @@ async def question_events(session_id: CanonicalSessionId, thread_id: CanonicalTh
     async def stream():
         subscription = channel.subscribe(label="user-questions")
         try:
+            summary = await service.summary(session_id, thread_id)
+            yield encode_event("changed", summary)
             while True:
-                summary = await service.summary(session_id, thread_id)
-                yield encode_event("changed", summary)
-                await subscription.next()
+                delivery = await subscription.next()
+                if delivery.gap or not isinstance(delivery.event, UserQuestionSummaryDTO):
+                    current = await service.summary(session_id, thread_id)
+                else:
+                    current = delivery.event
+                if current.revision > summary.revision:
+                    summary = current
+                    yield encode_event("changed", summary)
         except (KeyError, NotFoundError, SessionDeletionPendingError) as error:
             yield encode_event("error", SseErrorDTO(message=client_error_message(error)))
         finally:

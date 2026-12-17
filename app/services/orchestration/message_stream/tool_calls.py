@@ -29,6 +29,7 @@ from app.services.orchestration.event_stream.contracts import CanonicalItemObser
 @dataclass(slots=True)
 class ToolCallbackBinding:
     tool_call_id: str
+    model_call_id: str
     started_at: str
     ui: ToolUi | None = None
 
@@ -91,7 +92,7 @@ class MessageStreamToolCallsMixin:
         binding = self._tool_call_binding(callback_run_id)
         if binding.done():
             raise RuntimeError(f"工具开始回调重复绑定: {callback_run_id}")
-        binding.set_result(ToolCallbackBinding(call_id, started_at, ui))
+        binding.set_result(ToolCallbackBinding(call_id, model_call_id, started_at, ui))
 
     async def bind_tool_ui(self, model_call_id: str, tool_call_id: str, ui: ToolUi | None) -> None:
         """目标解析之后只补原 attempt 的展示值，下一份正常快照自然交付。"""
@@ -319,6 +320,13 @@ class MessageStreamToolCallsMixin:
                 )
             )
         return tuple(pending)
+
+    def unsettled_tool_calls_for_model(self, model_call_id: str) -> set[str]:
+        """冷恢复只取原模型尚未提交结果的 provider calls。"""
+        return {
+            provider_id for (source, provider_id), call_id in self._tool_call_ids_by_provider_key.items()
+            if source == model_call_id and call_id not in self._completed_tool_result_call_ids
+        }
 
     async def fail_pending_tool_calls(
         self,

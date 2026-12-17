@@ -72,6 +72,7 @@ class TurnUserMessageDTO(BaseModel):
     steer: ExecutionSteerReceiptDTO | None = None
     supplement_item_id: str | None = None
     logical_item_ordinal: int | None = Field(default=None, ge=0)
+    supplement_model_call_id: str | None = None
     content: str
     content_truncated: bool = False
     attachments: list[TurnAttachmentDTO] = Field(default_factory=list)
@@ -84,6 +85,7 @@ class TurnUserMessageSummaryDTO(BaseModel):
     steer: ExecutionSteerReceiptDTO | None = None
     supplement_item_id: str | None = None
     logical_item_ordinal: int | None = Field(default=None, ge=0)
+    supplement_model_call_id: str | None = None
     preview: str = Field(default="", max_length=500)
     content_truncated: bool = False
     attachment_count: int = Field(default=0, ge=0)
@@ -218,11 +220,13 @@ class TurnResponseItemDTO(BaseModel):
     context_before_item_id: str | None = None
     context_content_ref: ContextContentReference | None = None
     context_source_revision: str | None = None
+    context_source_tracking_at_seal: Literal["tracked", "untracked"] | None = None
     context_content_length: int | None = Field(default=None, ge=0)
     context_availability: str | None = None
     context_anchor: Literal["before_user_message", "before_model_call"] | None = None
     context_anchor_ordinal: int | None = Field(default=None, ge=0)
     context_plan_ordinal: int | None = Field(default=None, ge=0)
+    context_call_order: int | None = Field(default=None, ge=1)
     context_cursor: str | None = None
 
     @model_validator(mode="after")
@@ -281,6 +285,10 @@ class TurnActivityStatsDTO(BaseModel):
 class TurnModelRequestDTO(BaseModel):
     model: str | None = Field(default=None, min_length=1)
     usage: ModelTokenUsagePayload | None = None
+    model_call_id: str | None = None
+    outcome: str | None = None
+    session_id: str | None = None
+    thread_id: str | None = None
 
 
 class TurnBaseDTO(BaseModel):
@@ -300,18 +308,20 @@ class TurnBaseDTO(BaseModel):
     execution_id: str | None = None
     started_at: datetime | None = None
     task_trigger: str | None = None
+    composer_operation_id: str | None = None
     last_model_request: TurnModelRequestDTO | None = None
+    first_model_request: TurnModelRequestDTO | None = None
     # revision 精确绑定 Session/thread rollout 的 database_meta.history_view_revision；不是单 view、Turn 或 projection_epoch。
     # 同一 owner 的 COW 换 view 仍可比较，跨 owner 不可比；逐行冻结绑定，接受新页不会改写旧行。
     source_view_id: str = Field(min_length=1, description="实际历史读取快照的 view；消息操作原样携带。")
     source_view_revision: int = Field(ge=0, description="实际历史读取快照的 history_view_revision。")
     revision: int = Field(ge=1)
-    status: JobStatus = Field(
-        description="Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；这是 Turn 历史投影，不代表 Job 状态事实。",
+    status: JobStatus | Literal["truncated"] = Field(
+        description="Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。",
     )
     created_at: datetime = Field(description="带时区 ISO8601 展示时刻：非空 Turn projection 的 created_at 会先校验为有效且带时区，即使消息自身有时间也不能省略。随后取本次实际加载的首个非 internal HumanMessage 的 response_metadata.created_at，否则取首个已加载消息；候选消息或其时间缺失时，回退已校验的 turns.created_at，两者均无可用时间则报错。非空但非法的消息日期字符串直接报错，不触发回退。消息时间保留显式时区偏移，无时区按 UTC 解释；展示值受 include 加载范围影响。")
     updated_at: datetime = Field(description="带时区 ISO8601 展示时刻：取本次所选 canonical Turn projection 的 turns.updated_at；缺少 projection、时刻非法或无时区时历史读取失败，不回退到消息时间；保留显式时区偏移。fork 历史沿用来源投影的原始时刻。")
-    completed_at: datetime | None = Field(default=None, description="直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。")
+    completed_at: datetime | None = Field(default=None, description="截断历史为空，其余直接映射 updated_at 的同一时刻。")
 
     @model_validator(mode="after")
     def validate_turn_identity(self) -> TurnBaseDTO:
@@ -590,39 +600,6 @@ class TurnHistoryLoadRequest(BaseModel):
         return self
 
 
-class InternalDisplayProvenanceDTO(BaseModel):
-    """仅包含 canonical display part 已记录的 typed 来源 identity。"""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    source_session_id: str | None = Field(default=None, min_length=1, max_length=256)
-    source_thread_id: str | None = Field(default=None, min_length=1, max_length=256)
-    delegation_id: str | None = Field(default=None, min_length=1, max_length=256)
-    source_execution_id: str | None = Field(default=None, min_length=1, max_length=256)
-    source_turn_id: str | None = Field(default=None, min_length=1, max_length=256)
-    source_item_id: str | None = Field(default=None, min_length=1, max_length=256)
-
-
-class InternalExecutionDisplayItemDTO(BaseModel):
-    """独立 internal execution 的安全展示文本和 canonical 定位。"""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    kind: Literal["generated_session_result"]
-    text: str = Field(min_length=1, max_length=4096)
-    item_id: str = Field(min_length=1, max_length=256)
-    item_sequence: int = Field(ge=1)
-    logical_item_ordinal: int = Field(ge=0)
-    created_at: datetime
-    provenance: InternalDisplayProvenanceDTO
-
-    @model_validator(mode="after")
-    def validate_safe_text(self) -> InternalExecutionDisplayItemDTO:
-        if not self.text.strip():
-            raise ValueError("internal display text 不能为空")
-        return self
-
-
 class InternalExecutionHistoryDTO(BaseModel):
     """Turn 之外的 standalone internal execution 历史投影。"""
 
@@ -653,9 +630,6 @@ class InternalExecutionHistoryDTO(BaseModel):
     ] = Field(description="对应 executions.outcome 的独立 internal execution 历史结果，不是 Job 或 Turn 状态。")
     created_at: datetime = Field(description="对应 executions 持久记录不可变的 UTC 创建时刻，接口按 ISO8601 表达，复制保留源值。")
     updated_at: datetime = Field(description="对应 executions.updated_at 的来源更新时刻，接口按 ISO8601 表达；fork 保留全部历史行的原始时间，不用目标安装、发布或取消时间覆盖。")
-    display_items: list[InternalExecutionDisplayItemDTO] = Field(
-        max_length=256,
-    )
     response_items: list[TurnResponseItemDTO] = Field(default_factory=list, max_length=640)
 
     @model_validator(mode="after")
@@ -676,6 +650,18 @@ class ContextNoticeBatchDTO(BaseModel):
     owner_id: str
     owner_kind: Literal["turn", "execution"]
     items: list[TurnResponseItemDTO] = Field(max_length=128)
+
+
+class TranscriptContextNoticesDTO(BaseModel):
+    """与紧随其后的正文帧共用续点；不承载冻结正文。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: str = Field(min_length=1)
+    turn_stream_id: str = Field(min_length=1)
+    event_seq: int = Field(ge=1)
+    projection_epoch: int = Field(ge=1)
+    items: list[TurnResponseItemDTO] = Field(min_length=1, max_length=128)
 
 
 class TurnHistoryPageDTO(BaseModel):
@@ -710,13 +696,6 @@ class TurnHistoryPageDTO(BaseModel):
         execution_ids = [entry.execution_id for entry in self.internal_executions]
         if len(execution_ids) != len(set(execution_ids)):
             raise ValueError("internal_executions 中 execution_id 不能重复")
-        item_ids = [
-            part.item_id
-            for entry in self.internal_executions
-            for part in entry.display_items
-        ]
-        if len(item_ids) != len(set(item_ids)):
-            raise ValueError("internal_executions 中 display item_id 不能重复")
         response_item_ids = [
             part.id
             for entry in self.internal_executions

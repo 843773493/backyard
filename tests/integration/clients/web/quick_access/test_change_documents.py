@@ -1,11 +1,10 @@
-"""真实执行生成更改，正式 Workbench 验只读模型、原 Diff 和刷新恢复。"""
+"""真实执行生成更改，正式 Workbench 验只读模型、当前 Git 差异 和刷新恢复。"""
 
 import asyncio
 import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable, Generator
 from contextlib import ExitStack
 from pathlib import Path
@@ -14,6 +13,7 @@ from typing import cast
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.core.workspace_identity import read_workspace_id
 from app.testing.model_stream import build_cassette, chat_completion_frames
@@ -78,7 +78,7 @@ def change_document_backend(
     with model_stream_replay(
         context.run_root / "artifacts",
         runtime_root=context.runtime_root_for_node(request.node.nodeid),
-        business_assertion="real-workbench-changeset-and-diff-navigation",
+        business_assertion="real-workbench-current-git-diff-navigation",
     ) as replay, ExitStack() as services:
         for offset in (0, 10, 20):
             port_block.port(offset)
@@ -119,6 +119,7 @@ async def test_diff_and_source_models_share_references_and_restore(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
     (workspace / "AGENTS.md").write_text("只读来源模型验收\n", encoding="utf-8")
+    await asyncio.to_thread(subprocess.run, ("git", "init"), cwd=workspace, check=True, capture_output=True, timeout=10)
     before = "".join(f"history v1 line {index:02d}\n" for index in range(1, 21))
     after = before.replace("v1", "v2")
     replies = [
@@ -140,8 +141,7 @@ async def test_diff_and_source_models_share_references_and_restore(
         port=ports.port(20), boxteam_home=boxteam_home, artifacts_dir=context.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(change_document_web_assets)})
     command = ["node", "tests/integration/clients/web/quick_access/change_documents.mjs"]
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    supervised_command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    supervised_command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                           "--timeout-seconds", "240", "--", *command]
     result_path = context.artifacts_dir / "change-documents.json"
     try:
@@ -161,22 +161,16 @@ async def test_diff_and_source_models_share_references_and_restore(
             "supervised_command": supervised_command, "exit_code": completed.returncode}) + "\n")
         assert completed.returncode == 0, f"{completed.stdout}\n{completed.stderr}\n{result_path}"
         result = json.loads(result_path.read_text())
-        for key in ("singleDiffRead", "splitShared", "readonly", "patch", "legacyMigrated", "diffRestored", "sourceRestored", "lastCloseRereads",
-                    "sourceSplitShared", "editorGroupAndMru", "editorDirtyClose", "editorCloseIsolated", "textSymbolsAfterThread",
-                    "changesetBrowseOnly", "changesetOpened", "pasteRestored", "diffUriReopened", "diffReferenceNotOfferedAsReadable"):
+        for key in ("changeListWithoutDiff", "singleDiffRead", "splitShared", "readonly", "diffRestored", "sourceRestored",
+                    "lastCloseRereads", "sourceSplitShared", "editorGroupAndMru", "editorDirtyClose", "editorCloseIsolated",
+                    "textSymbolsAfterThread", "pasteRestored"):
             assert result[key], key
-        assert [item["phase"] for item in result["pastes"]] == [
-            "paste-diff-original", "paste-diff-modified", "paste-patch",
-        ]
-        assert [item["content"] for item in result["pastes"][:2]] == ["history v1 line 01", "history v2 line 01"]
-        assert "+history v2 line 01" in result["pastes"][2]["content"]
-        assert "-history v1 line 01" in result["pastes"][2]["content"]
         assert len(result["executions"]) == 2
         assert result["pageErrors"] == []
         assert [item["mode"] for item in result["readonlyRecovery"]] == ["unknown-version", "broken-json"]
         assert all(item["retainedAcrossReload"] and item["removedOnlyDisplayRecord"] and item["sourceReads"] == 0
                    for item in result["readonlyRecovery"])
-        assert result["existingWorkspaceViews"] == ["terminal", "output", "automation", "ports", "mcp", "browser"]
+        assert result["existingWorkspaceViews"] == ["terminal", "output", "persistentTasks", "ports", "mcp", "browser"]
         assert (workspace / "diff-history.txt").read_text(encoding="utf-8") == after
     finally:
         try:

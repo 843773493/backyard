@@ -123,7 +123,10 @@ async def mcp_plugin_case(
                 port=gateway_port, boxteam_home=home,
                 artifacts_dir=context.artifacts_dir / "gateway",
                 extra_env={"BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port),
-                    "MCP_PLUGIN_REPLAY_KEY": "replay-only-not-a-credential", **replay.environment},
+                    "MCP_PLUGIN_REPLAY_KEY": "replay-only-not-a-credential", **replay.environment,
+                    "BOXTEAM_TEST_DROP_PLUGIN_CANDIDATE_RESPONSE": str(
+                        context.artifacts_dir / "drop-plugin-candidate-response",
+                    )},
                 asgi_app="tests.support.e2e_control.gateway_app:app",
             )
 

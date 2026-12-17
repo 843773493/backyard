@@ -42,7 +42,7 @@ web/
 
 ## 规范
 
-- 页面常驻事件使用 `tests/support/workbench/realtime.mjs` 观察共享 WS 的真实逻辑订阅；按原 owner 核字节、游标、错误和回收，不再等待旧 observation 或独立插件 SSE 的 HTTP 请求。有限搜索／模型测试流和后端 SSE owner 的 HTTP 验证仍保留，不以全局忽略网络中断的方式迁移测试。
+- 页面常驻事件使用 [Workbench 实时观察装具](../../../support/workbench/realtime.mjs)验证共享 WebSocket 上的逻辑订阅，按原 owner 核对字节、游标、错误及回收。直接验证领域常驻 HTTP 事件源时使用其 NDJSON 合同，有限搜索／模型测试仍验证各自的 HTTP 流。
 
 - 完整产品页面场景必须通过真实 Gateway 访问；局部组件 harness 必须明确标识为 Integration。
 - 完整 Workbench 页面使用 Gateway 默认根 URL，不依赖测试专用的 Agent 查询参数；独立 MCP 授权仍使用既有授权路由。
@@ -70,13 +70,13 @@ web/
   - 授权管理窗口的目录首次加载使用明确的 503 响应替身，直到原列表实际展示错误；随后沿真实 Gateway 自动恢复同一列表并清除面板错误，再继续真实 OAuth、目录与工具调用。该检查证明原控件失败恢复，不称为真实服务离线验收。
   - MCP 专项在打开 Thread 前，经真实目标的 `/api/v1/agents` 等待 SDK 配置检查就绪并保存耗时／request_id；不改可用性语义，也不将它视作冷启动 Thread 的性能验收。首次 SDK 导入导致的冷初始化超时仍须单独处理。
 - 附件目录页面使用正式 Workbench，按精确 Session/Thread 进入附件预览及派生文件编辑；刷新后核对浏览器恢复的文件预览及真实文件 owner 的冷读。会话快捷目录仍由后端保存，原件不变和快捷目录不扩散的断言保持，不再等待旧服务端布局写入。
-- Backend 完整组管理从原生设置的运行与高级设置分类进入服务管理，确认操作定位独立的业务确认对话框；公开错误与原始诊断按同一 request_id 核对。手动浏览器从所属 Thread 的运行与连接创建，在该 Thread 内预览，不等待旧扩展窗口。
+- 后端管理从主窗口底部面板「工作区后端」进入，确认操作使用原生对话框；公开错误与原始诊断按同一 request_id 核对，关闭面板后仍通过 Workbench 通知显示失败。手动浏览器从所属 Thread 的运行与连接创建，在该 Thread 内预览，不等待旧扩展窗口。
 - 认证恢复和渐进历史场景加载正式 Workbench。资源页验证真实 401 恢复、可见性轮询及窄宽布局；历史滚动先确认精确 owner 和正文节点，再测分页、工具详情与渲染耗时，不能用全局 document 查询的空结果证明成功。
 - `navigation_mutation_measurements` 是显式独立组件量化 harness，保留其受控挂载边界；不因完整页面改用 ShadowRoot 就机械改写该 harness 的 document 查询。
 - 子 Thread 委派场景使用明确的模型回放与真实 Gateway/Agent/task 工具，属于 Integration；工作台按精确 main/child owner 操作，保留原三次父调用与一次子调用，并额外核验当前自动回报父 Thread 的一次内部调用（合计五次）。子请求必须包含完整冻结任务来源，父回报必须包含真实子结果；保留 SSE 断言，并验证首次与复用标签都展开 child 调试资源。
-- `test_browser_view_sessions.py` 加载正式 Workbench，用真实滚轮和控件产生 IndexedDB 展示态，验证刷新及同浏览器新页面恢复、独立 BrowserContext 隔离、草稿隔离和未打开会话的真实未读通知。旧账户／游客生命周期及视图 HTTP API 已删除，页面只取得既有本机凭据；不再期望另一浏览器自动继承视图，不预写数据库，不向服务端写展示态。历史装具与受控模型回放必须明确保留 Integration 边界。
-  - 未读验收先在两个独立 BrowserContext 观察真实后台完成提示，再聚焦其中一个页面，延迟精确工作区／Session 的真实详情 GET，由 Session DTO 取得主 Thread 身份。树行打开中会以加载图标替换活动指示，必须通过真实搜索中的同一会话确认未读保留，核搜索回执的精确 owner／request_id，不能用加载图标或不可见节点证明未读状态。放行真实查询并核 Session／Thread／request_id，打开精确 Thread，核正文和输入可用后搜索结果与树行提示均消失；另一页面仍保持未读。不直接改 React 状态、不伪造活动事件。
-  - 历史缓存验收在新页面导航前延迟精确 owner 的真实 Thread bootstrap GET，只使用 `route.continue()`；同浏览器重开先显示已持久化的只读历史、没有输入框，独立 BrowserContext 先显示加载状态且无缓存正文（输入仍沿用既有可用行为）。放行后核真实响应 owner／request_id、缓存退出与输入恢复；不得以预写 IndexedDB、伪造 HTTP 响应或组件单测代替。释放延迟点后等待路由回调结束，再关闭页面。
+- `test_browser_view_sessions.py` 加载正式 Workbench，用真实滚轮和控件保存原生编辑器阅读位置及浏览器草稿，验证刷新及同浏览器新页面恢复、独立 BrowserContext 的草稿和阅读状态隔离。页面使用既有本机凭据，展示态由浏览器保存；测试不预写数据库，不向服务端写展示态。历史装具与受控模型回放保留 Integration 边界。
+  - 未读验收先在两个独立 BrowserContext 核实从未打开的会话收到真实完成事件后无未读提示，活动摘要不携带正文。通过真实详情 GET 校验工作区、Session、主 Thread 和 request_id，打开目标 Thread 后切回另一编辑器。再发送消息，确认后台回复同时点亮两边的会话树和标签，并通过真实搜索核对同一会话的 owner 和 request_id。窗口回到前台仍保留提示，激活标签只清除当前页面的未读。不直接改 React 状态、不伪造活动事件。
+  - 历史缓存验收在新页面导航前延迟精确 owner 的真实 Thread bootstrap GET，只使用 `route.continue()`；同浏览器重开先显示已持久化的只读历史，已有可信会话身份时可编辑草稿但不能发送。独立 BrowserContext 先显示加载状态且无缓存正文。放行后核真实响应 owner／request_id、缓存退出、同一输入框及草稿保持和发送恢复；不得以预写 IndexedDB、伪造 HTTP 响应或组件单测代替。释放延迟点后等待路由回调结束，再关闭页面。
 
 - `test_persistent_resource_lifecycle.py` 使用正式 Workbench 和显式精确模型回放；真实 Terminal/Browser 经 Gateway 管理。`unload-restart` 参数场景从 Thread 内创建，到工作区底部面板管理解除关联的保留资源，保留真实 PTY、Browser 导航、安全重启、跨 Thread 关联、确认期间并发修改的 409 与失败重读、删除来源 Session 后仍可操作的断言。`workspace-browser` 参数场景独立验证工作区 Browser 按当前 Thread 创建、预览、解除关联及删除，核对请求 owner、request_id 和确认前 revision；它不替代重启场景，也不修改退出期限。
 

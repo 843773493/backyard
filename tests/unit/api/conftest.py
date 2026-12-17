@@ -20,8 +20,8 @@ from app.core.path_utils import workspace_context
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import bind_workspace_id
 from app.schemas.gateway.service_plugin import PluginBinding
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.workspace_service import WorkspaceService
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
@@ -54,10 +54,10 @@ def browser_owner_bundle(tmp_path: Path) -> BrowserOwnerFixture:
 
 
 @pytest.fixture
-async def browser_manager_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[BrowserManagerClient]:
-    monkeypatch.setattr("app.services.infrastructure.browser_manager_client.get_gateway_local_token",
+async def browser_plugin_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[BrowserPluginClient]:
+    monkeypatch.setattr("app.services.infrastructure.gateway_plugin_transport.get_gateway_local_token",
                         lambda: "local-dev-token")
-    client = BrowserManagerClient(
+    client = BrowserPluginClient(
         workspace_id=WORKSPACE_ID, config_service=Mock(), gateway_url="http://browser.test",
         binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
             plugin_id="browser", enabled=True, workspace_id=WORKSPACE_ID),
@@ -69,10 +69,10 @@ async def browser_manager_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
 
 
 @pytest.fixture
-async def terminal_manager_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[TerminalManagerClient]:
-    monkeypatch.setattr("app.services.infrastructure.terminal_manager_client.get_gateway_local_token",
+async def terminal_plugin_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[TerminalPluginClient]:
+    monkeypatch.setattr("app.services.infrastructure.gateway_plugin_transport.get_gateway_local_token",
                         lambda: "local-dev-token")
-    client = TerminalManagerClient(
+    client = TerminalPluginClient(
         workspace_id=WORKSPACE_ID, config_service=Mock(), gateway_url="http://terminal.test",
         binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
             plugin_id="terminal", enabled=True, workspace_id=WORKSPACE_ID),

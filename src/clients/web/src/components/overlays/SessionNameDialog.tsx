@@ -1,6 +1,7 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import React, { useEffect, useId, useRef, useState } from 'react';
 import ModalDialog from "./ModalDialog";
+import { errorMessage } from "../../utils/errorMessage";
 
 interface SessionNameDialogProps {
   open: boolean;
@@ -11,7 +12,8 @@ interface SessionNameDialogProps {
   submitting: boolean;
   error: string | null;
   onCancel: () => void;
-  onSubmit: (title: string) => void;
+  onSubmit: (title: string, expectedRevision?: number) => void;
+  suggest?: (signal: AbortSignal) => Promise<{ title: string; revision: number }>;
 }
 
 export default function SessionNameDialog({
@@ -24,9 +26,13 @@ export default function SessionNameDialog({
   error,
   onCancel,
   onSubmit,
+  suggest,
 }: SessionNameDialogProps): React.ReactNode {
   const [draft, setDraft] = useState(initialValue);
   const [localError, setLocalError] = useState('');
+  const [suggesting, setSuggesting] = useState(false);
+  const targetRevision = useRef<number>();
+  const suggestionRequest = useRef<AbortController>();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const inputId = useId();
 
@@ -36,9 +42,30 @@ export default function SessionNameDialog({
     }
 
     setDraft(initialValue);
+    targetRevision.current = undefined;
     setLocalError('');
     inputRef.current?.select();
-  }, [initialValue, open]);
+    if (suggest) requestSuggestion(suggest);
+    return () => suggestionRequest.current?.abort();
+  }, [initialValue, open, suggest]);
+
+  const requestSuggestion = (generate: NonNullable<SessionNameDialogProps["suggest"]>) => {
+    suggestionRequest.current?.abort();
+    const request = new AbortController();
+    suggestionRequest.current = request;
+    setSuggesting(true);
+    setLocalError('');
+    void generate(request.signal).then(({ title: proposed, revision }) => {
+      if (!request.signal.aborted) {
+        targetRevision.current = revision;
+        setDraft(proposed);
+      }
+    }).catch(cause => {
+      if (!request.signal.aborted) setLocalError(errorMessage(cause));
+    }).finally(() => {
+      if (!request.signal.aborted) setSuggesting(false);
+    });
+  };
 
   if (!open) {
     return null;
@@ -54,11 +81,13 @@ export default function SessionNameDialog({
       return;
     }
     setLocalError('');
-    onSubmit(normalizedDraft);
+    suggestionRequest.current?.abort();
+    setSuggesting(false);
+    onSubmit(normalizedDraft, targetRevision.current);
   };
 
   return (
-    <ModalDialog className="session-name-dialog" labelledBy={`${inputId}-title`}
+    <ModalDialog className="compact-dialog" labelledBy={`${inputId}-title`}
       initialFocus="input" dismissOnBackdrop busy={submitting} onClose={onCancel}
     >
       <form
@@ -86,13 +115,18 @@ export default function SessionNameDialog({
             maxLength={120}
             required
             onChange={(event) => {
+              suggestionRequest.current?.abort();
+              setSuggesting(false);
               setDraft(event.target.value);
               setLocalError('');
             }}
           />
         </label>
         {message ? <div className="session-name-error">{message}</div> : null}
-        <div className="session-name-actions">
+        <div className="compact-dialog-actions">
+          {suggest ? <button type="button" disabled={submitting || suggesting} onClick={() => requestSuggestion(suggest)}>
+            {t(suggesting ? 'navigation.sessions.suggestingName' : 'navigation.sessions.suggestName')}
+          </button> : null}
           <button type="button" disabled={submitting} onClick={onCancel}>
             {t("dialogs.cancel")}
           </button>

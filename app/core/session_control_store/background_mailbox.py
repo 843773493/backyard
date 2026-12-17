@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime
 from time import monotonic
 
 from app.core.session_control_thread_catalog.thread_catalog import read_fence_row
@@ -40,9 +41,9 @@ class BackgroundMailboxMixin:
             return BackgroundMessageDTO.model_validate_json(row["message_json"])
         connection.execute(
             "INSERT INTO background_mailbox "
-            "(message_id,session_id,thread_id,agent_id,source_id,preimage_hash,message_json) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (message.message_id, message.session_id, message.thread_id, message.agent_id,
+            "(message_id,session_id,thread_id,source_id,preimage_hash,message_json) "
+            "VALUES (?,?,?,?,?,?)",
+            (message.message_id, message.session_id, message.thread_id,
              message.source_id, digest, message.model_dump_json()),
         )
         return message
@@ -55,19 +56,20 @@ class BackgroundMailboxMixin:
             return self._insert_background_message(connection, message)
 
     def list_background_messages(
-        self, thread_id: str, agent_id: str, *,
+        self, thread_id: str, *,
         source_id: str | None = None, after_message_id: str | None = None, limit: int = 1000,
     ) -> list[BackgroundMessageDTO]:
         self._ensure_open()
         if not 1 <= limit <= 1000:
             raise ValueError("邮箱 limit 必须位于 1..1000")
-        cursor = _message_sequence(self._connection, thread_id, agent_id, after_message_id)
+        cursor = _message_sequence(self._connection, thread_id, after_message_id)
         rows = self._connection.execute(
-            "SELECT message_json FROM background_mailbox "
-            "WHERE thread_id=? AND agent_id=? AND sequence>? "
-            + ("AND source_id=? " if source_id is not None else "")
-            + "ORDER BY sequence LIMIT ?",
-            (thread_id, agent_id, cursor, *([source_id] if source_id is not None else []), limit),
+            "SELECT m.message_json FROM background_mailbox m "
+            "LEFT JOIN communication_inbox i ON i.communication_id=m.message_id "
+            "WHERE m.thread_id=? AND m.sequence>? AND i.state IS NOT 'cancelled' "
+            + ("AND m.source_id=? " if source_id is not None else "")
+            + "ORDER BY m.sequence LIMIT ?",
+            (thread_id, cursor, *([source_id] if source_id is not None else []), limit),
         ).fetchall()
         return [BackgroundMessageDTO.model_validate_json(row["message_json"]) for row in rows]
 
@@ -78,13 +80,13 @@ class BackgroundMailboxMixin:
             existing = _consumption_state(connection, batch.consumption_id, preimage_hash)
             if existing is not None:
                 return existing
-            cursor = _message_sequence(connection, batch.thread_id, batch.agent_id, batch.last_message_id)
+            cursor = _message_sequence(connection, batch.thread_id, batch.last_message_id)
             connection.execute(
                 "INSERT INTO background_consumptions "
-                "(consumption_id,session_id,thread_id,agent_id,preimage_hash,source_id,"
+                "(consumption_id,session_id,thread_id,preimage_hash,source_id,"
                 "after_sequence,through_sequence,message_count,interrupted,timed_out,collected_at,tool_result_identity_json) "
-                "VALUES (?,?,?,?,?,?,?,?,0,0,0,?,?)",
-                (batch.consumption_id, batch.session_id, batch.thread_id, batch.agent_id,
+                "VALUES (?,?,?,?,?,?,?,0,0,0,?,?)",
+                (batch.consumption_id, batch.session_id, batch.thread_id,
                  preimage_hash, batch.source_id, cursor, cursor, batch.collected_at.isoformat(),
                  batch.tool_result_identity.model_dump_json() if batch.tool_result_identity else None),
             )
@@ -102,11 +104,13 @@ class BackgroundMailboxMixin:
             if state.interrupted or state.timed_out:
                 return state, True
             rows = connection.execute(
-                "SELECT sequence,message_json FROM background_mailbox "
-                "WHERE thread_id=? AND agent_id=? AND sequence>? "
-                + ("AND source_id=? " if state.source_id is not None else "")
-                + "ORDER BY sequence LIMIT 1000",
-                (state.thread_id, state.agent_id, state.through_sequence,
+                "SELECT m.sequence,m.message_json,i.communication_id FROM background_mailbox m "
+                "LEFT JOIN communication_inbox i ON i.communication_id=m.message_id "
+                "WHERE m.thread_id=? AND m.sequence>? "
+                "AND (i.communication_id IS NULL OR (i.state='target_accepted' AND i.admission_claim_owner IS NULL)) "
+                + ("AND m.source_id=? " if state.source_id is not None else "")
+                + "ORDER BY m.sequence LIMIT 1000",
+                (state.thread_id, state.through_sequence,
                  *([state.source_id] if state.source_id is not None else [])),
             ).fetchall()
             through = state.through_sequence
@@ -116,6 +120,12 @@ class BackgroundMailboxMixin:
             for row in rows:
                 message = BackgroundMessageDTO.model_validate_json(row["message_json"])
                 through, last_id, count = row["sequence"], message.message_id, count + 1
+                if row["communication_id"] is not None:
+                    # 使用原收件准入的 claim 冻结首次消费，撤回和并行收集同事务裁决。
+                    connection.execute(
+                        "UPDATE communication_inbox SET admission_claim_owner=?,admission_claim_generation=1 "
+                        "WHERE communication_id=?", (consumption_id, row["communication_id"]),
+                    )
                 if stop_on_interrupt and message.kind.value == "interrupt":
                     interrupted = True
                     break
@@ -137,11 +147,13 @@ class BackgroundMailboxMixin:
         if state is None:
             raise KeyError(consumption_id)
         rows = self._connection.execute(
-            "SELECT message_json FROM background_mailbox "
-            "WHERE thread_id=? AND agent_id=? AND sequence>? AND sequence<=? "
-            + ("AND source_id=? " if state.source_id is not None else "")
-            + "ORDER BY sequence",
-            (state.thread_id, state.agent_id, state.after_sequence, state.through_sequence,
+            "SELECT m.message_json FROM background_mailbox m "
+            "LEFT JOIN communication_inbox i ON i.communication_id=m.message_id "
+            "WHERE m.thread_id=? AND m.sequence>? AND m.sequence<=? "
+            "AND (i.communication_id IS NULL OR i.admission_claim_owner=?) "
+            + ("AND m.source_id=? " if state.source_id is not None else "")
+            + "ORDER BY m.sequence",
+            (state.thread_id, state.after_sequence, state.through_sequence, consumption_id,
              *([state.source_id] if state.source_id is not None else [])),
         ).fetchall()
         if len(rows) != state.message_count:
@@ -163,7 +175,8 @@ class BackgroundMailboxMixin:
     def acknowledge_background_consumption(self, consumption_id: str, *, if_present: bool = False) -> None:
         with self._write_transaction() as connection:
             row = connection.execute(
-                "SELECT interrupted,timed_out FROM background_consumptions WHERE consumption_id=?",
+                "SELECT interrupted,timed_out,acknowledged,thread_id,after_sequence,through_sequence "
+                "FROM background_consumptions WHERE consumption_id=?",
                 (consumption_id,),
             ).fetchone()
             if row is None:
@@ -172,19 +185,46 @@ class BackgroundMailboxMixin:
                 raise KeyError(consumption_id)
             if not (row["interrupted"] or row["timed_out"]):
                 raise RuntimeError("邮箱消费尚未 durable 完成，拒绝 ack")
+            if row["acknowledged"]:
+                return
+            connection.execute(
+                "UPDATE communication_inbox SET state='terminal',terminal_outcome='mailbox_consumed',updated_at=? "
+                "WHERE state='target_accepted' AND admission_claim_owner=? AND communication_id IN "
+                "(SELECT message_id FROM background_mailbox WHERE thread_id=? AND sequence>? AND sequence<=?)",
+                (datetime.now(UTC).isoformat(), consumption_id, row["thread_id"],
+                 row["after_sequence"], row["through_sequence"]),
+            )
             connection.execute(
                 "UPDATE background_consumptions SET acknowledged=1 WHERE consumption_id=?",
                 (consumption_id,),
             )
 
+    def withdraw_communication_mailbox(self, communication_id: str) -> str:
+        with self._write_transaction() as connection:
+            row = connection.execute(
+                "SELECT state,terminal_outcome,admission_claim_owner FROM communication_inbox WHERE communication_id=?",
+                (communication_id,),
+            ).fetchone()
+            if row["terminal_outcome"] == "withdrawn":
+                return "withdrawn"
+            if row["state"] != "target_accepted":
+                return "already_settled"
+            if row["admission_claim_owner"] is not None:
+                return "already_started"
+            connection.execute(
+                "UPDATE communication_inbox SET state='cancelled',terminal_outcome='withdrawn',updated_at=? "
+                "WHERE communication_id=?", (datetime.now(UTC).isoformat(), communication_id),
+            )
+            return "withdrawn"
 
-def _message_sequence(connection: sqlite3.Connection, thread_id: str, agent_id: str,
+
+def _message_sequence(connection: sqlite3.Connection, thread_id: str,
                       message_id: str | None) -> int:
     if message_id is None:
         return 0
     row = connection.execute(
-        "SELECT sequence FROM background_mailbox WHERE message_id=? AND thread_id=? AND agent_id=?",
-        (message_id, thread_id, agent_id),
+        "SELECT sequence FROM background_mailbox WHERE message_id=? AND thread_id=?",
+        (message_id, thread_id),
     ).fetchone()
     if row is None:
         raise ValueError("after_message_id 不属于指定 Thread 邮箱")
@@ -196,7 +236,7 @@ def _consumption_state(connection: sqlite3.Connection, consumption_id: str,
     row = connection.execute(
         "SELECT c.*,m.message_id AS last_message_id FROM background_consumptions c "
         "LEFT JOIN background_mailbox m ON m.sequence=c.through_sequence "
-        "AND m.thread_id=c.thread_id AND m.agent_id=c.agent_id WHERE c.consumption_id=?",
+        "AND m.thread_id=c.thread_id WHERE c.consumption_id=?",
         (consumption_id,),
     ).fetchone()
     if row is None:
@@ -206,7 +246,7 @@ def _consumption_state(connection: sqlite3.Connection, consumption_id: str,
     if row["through_sequence"] and row["last_message_id"] is None:
         raise RuntimeError("邮箱消费的冻结消息边界缺失或归属不一致")
     return BackgroundConsumptionState(
-        session_id=row["session_id"], thread_id=row["thread_id"], agent_id=row["agent_id"],
+        session_id=row["session_id"], thread_id=row["thread_id"],
         consumption_id=consumption_id, source_id=row["source_id"], last_message_id=row["last_message_id"],
         interrupted=bool(row["interrupted"]), timed_out=bool(row["timed_out"]), collected_at=row["collected_at"],
         tool_result_identity=BackgroundToolResultIdentity.model_validate_json(row["tool_result_identity_json"])

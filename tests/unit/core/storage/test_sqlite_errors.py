@@ -17,7 +17,7 @@ import portalocker
 import pytest
 
 from app.core import sqlite_state
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 
 
 @pytest.fixture(autouse=True, params=[False, True], ids=["diagnostics", "sink-failure"])

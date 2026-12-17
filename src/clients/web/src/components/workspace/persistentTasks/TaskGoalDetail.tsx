@@ -1,12 +1,13 @@
 import { useMemo } from "react";
-import GoalManagerCard from "../../cards/GoalManagerCard";
+import GoalManagerCard from "./GoalManagerCard";
 import { useTaskGoal } from "../../../hooks/persistentTasks/useTaskGoal";
+import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
 import type { PersistentTaskDTO } from "../../../api/persistentTasks";
 import { parseSessionGoal } from "../../../protocol/sessionGoal";
 import type { SessionGoalSnapshotDTO } from "../../../types/backend";
 
 export default function TaskGoalDetail({ apiPort, workspaceId, sessionId, goal, snapshot, onHistory }: {
-  apiPort: number; workspaceId: string; sessionId: string; goal?: PersistentTaskDTO["goal"]; snapshot?: SessionGoalSnapshotDTO | null;
+  apiPort: number; workspaceId: WorkspaceRequestSelection; sessionId: string; goal?: PersistentTaskDTO["goal"]; snapshot?: SessionGoalSnapshotDTO | null;
   onHistory?: () => void;
 }) {
   const seed = useMemo(() => {

@@ -332,7 +332,7 @@ def task_input_notice(payload: object) -> object:
     if not {"trigger", "source_id", "input"} <= raw.keys():
         raise ItemSchemaError("task_input 缺少 trigger、source_id 或 input")
     trigger = _non_empty_string(raw["trigger"], "task_input.trigger")
-    if trigger not in {"goal", "automation", "seed", "delegation", "communication", "follow_up"}:
+    if trigger not in {"goal", "persistent_task", "seed", "delegation", "communication", "follow_up"}:
         raise ItemSchemaError("task_input.trigger 未登记")
     _non_empty_string(raw["source_id"], "task_input.source_id")
     if "reference" in raw:
@@ -525,7 +525,7 @@ class CanonicalItemRecord:
     tool_result_evidence: ToolResultEvidence | None = None
     # 语义 source revision/可见性/保护可空；不存在时使用 canonical 自身身份。
     source_manifest: ItemSourceManifest | None = None
-    # 已提交替换与导入/fork 来源；item_relations 只镜像这份 typed 关系。
+    # 已提交替换与导入/fork 来源；canonical 关系索引只镜像这份 typed 关系。
     provenance_relations: tuple[ItemProvenanceRelation, ...] = ()
 
     def __post_init__(self) -> None:

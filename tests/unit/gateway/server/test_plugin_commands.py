@@ -94,6 +94,24 @@ async def test_command_requires_declared_business_permission_before_upstream(
         assert len(calls) == 1 and calls[0].headers["X-Request-ID"] == "command-business-only"
 
 
+@pytest.mark.parametrize("operation", ["call", "cancel"])
+async def test_command_rejects_unknown_and_retired_targets_after_base_authorization(
+    command_gateway, operation: str,
+) -> None:
+    app, calls, payload = command_gateway
+    if operation == "call":
+        payload = {**payload, "arguments": {}, "remaining_ms": 5000}
+    path = f"/api/gateway/service-plugins/commands/{operation}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for mismatch in ({"instance_id": "retired"}, {"command_id": "unknown"}, {"registration_id": "expired"}):
+            rejected = await client.post(path, json={**payload, **mismatch})
+            assert rejected.status_code == 409
+        app.state.federation_policy_store.publish({"rules": [{"capability": "send", "effect": "deny"}]})
+        denied = await client.post(path, json={**payload, "command_id": "unknown"})
+        assert denied.status_code == 403 and "send" in denied.text
+    assert not calls
+
+
 async def test_command_publications_use_business_read_and_current_permissions(
     command_gateway: tuple[FastAPI, list[httpx.Request], dict[str, object]],
 ) -> None:
@@ -149,7 +167,9 @@ async def test_publication_subscription_updates_permissions_and_finishes_revoked
         assert snapshot["publications"][0]["registrations"][0]["registration_id"] == "registration"
         app.state.federation_policy_store.publish({"rules": [{"capability": "read", "effect": "deny"}]})
         final = await asyncio.wait_for(outgoing.get(), 3)
-        assert final == {"type": "http.response.body", "body": b"", "more_body": False}
+        assert final["type"] == "http.response.body" and final["more_body"] is False
+        terminal = json.loads(final["body"])
+        assert terminal["event"] == "realtime_error" and terminal["data"]["status"] == 403
         await asyncio.wait_for(running, 3)
         assert calls == []
     finally:

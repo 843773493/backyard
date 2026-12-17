@@ -5,16 +5,10 @@ from typing import Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.canonical_params import CanonicalGatewayId, CanonicalWorkspaceId
+from app.schemas.canonical_params import CanonicalGatewayId
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 
 MAX_SEARCH_WORKSPACES = 64
-
-
-class GatewaySearchWorkspaceOwnerDTO(BaseModel, frozen=True):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    gateway_id: CanonicalGatewayId = Field(min_length=1)
-    workspace_id: CanonicalWorkspaceId = Field(min_length=1, description="目标后端的稳定 workspace UUID，不是任一 Gateway 的路由别名")
 
 
 class GatewayWorkspaceDiscoveryHitDTO(BaseModel):

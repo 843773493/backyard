@@ -15,7 +15,6 @@
           "username": "boxteam",
           "private_key_path": "~/.ssh/boxteam-container",
           "ssh_config_host": "boxteam-container",
-          "remote_pair_command": "BOXTEAM_HOME=/home/boxteam/.boxteams-dev BOXTEAM_GATEWAY_ROOT=/home/boxteam/.boxteams-dev/state/gateway boxteam gateway issue-federation-token",
           "remote_gateway_port": 8014,
           "activate": false
         }

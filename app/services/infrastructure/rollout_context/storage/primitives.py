@@ -22,8 +22,8 @@ from weakref import WeakValueDictionary
 
 import portalocker
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import report_failure
+from app.core.filesystem import native_io_path
 from app.core.sqlite_state import sqlite_file_uri, validate_sqlite_path_budget
 from app.domain.itemized.identity.item_projection import ToolExecutionEvidence
 from app.domain.itemized.records import CanonicalItemRecord
@@ -657,6 +657,8 @@ class _RolloutSQLiteConnection(sqlite3.Connection):
             if read_only:
                 connection.execute("PRAGMA query_only = ON")
             else:
+                if connection.execute("PRAGMA page_count").fetchone()[0] == 0:
+                    storage_version.configure_rollout_pages(connection)
                 connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA busy_timeout = 30000")
@@ -696,7 +698,12 @@ class RolloutReadSnapshot:
     # 本次快照建立时已由 catalog 解析的物理节点；关闭后不得借用于 detail 读取。
     thread_node: Path
     sessions_root: Path
+    frozen_copy: bool = False
     _closed: bool = False
+
+    @property
+    def jsonl_path(self) -> Path:
+        return self.thread_node / "rollout" / "rollout.jsonl"
 
     @property
     def rollout_id(self) -> str:

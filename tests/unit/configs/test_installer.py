@@ -13,6 +13,7 @@ import commentjson
 import jsonschema
 import pytest
 
+from app.core.filesystem import _atomic as atomic_fs
 from configs import installer
 from configs.boxteam import (
     SSH_BLOCK_BEGIN,
@@ -24,7 +25,29 @@ from configs.boxteam import (
     install_user_configuration,
 )
 from configs.installer import install_bundled_plugins, validate_config_resource_pair
-from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
+from configs.plugin_versions import (
+    BUNDLED_PLUGIN_VERSION,
+    follows_bundled,
+    resolve_plugin_version,
+)
+
+
+def test_workspace_configuration_reports_sync_failure_after_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failure = OSError("目录同步失败")
+
+    def fail_directory_sync(_path: Path) -> None:
+        raise failure
+
+    monkeypatch.setattr(atomic_fs, "fsync_directory", fail_directory_sync)
+    with pytest.raises(OSError) as caught:
+        installer.install_workspace_configuration(workspace_root=tmp_path)
+    assert caught.value is failure
+    assert any("文件已替换" in note and "stage=sync_directory" in note for note in caught.value.__notes__)
+    target = tmp_path / ".boxteam" / "workspace.jsonc"
+    assert json.loads(target.read_bytes())["extends"] == "user:workspace_local"
+    assert list(target.parent.iterdir()) == [target]
 
 
 def _load_jsonc_object(path: Path) -> dict[str, object]:
@@ -104,20 +127,45 @@ def test_first_install_follows_bundled_version_without_rewriting_existing_defaul
     assert (config_root / "gateway.jsonc").read_text() == saved
 
 
-def test_bundled_selector_does_not_guess_or_replace_exact_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bundled_selector_follows_manifest_and_keeps_pinned_exact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     entry = {"package_id": "boxteam.developer-tools", "plugin_id": "terminal", "package_version": BUNDLED_PLUGIN_VERSION}
     monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
     with pytest.raises(ValueError, match="未提供内置插件"):
         resolve_plugin_version(entry)
     with pytest.raises(ValueError, match="固定插件"):
         resolve_plugin_version({**entry, "pinned": True})
+    exact = {**entry, "package_version": "0.1.1+bundle.old"}
+    # 没有发行清单时没有“内置”概念，确切绑定原样保留，不报错也不推断。
+    assert resolve_plugin_version(exact) is exact
     for version in ("0.1.1+bundle.old", "0.1.1+bundle.new"):
         manifest = tmp_path / version
         manifest.write_text(json.dumps({"bundled_plugins": [{"package_id": entry["package_id"], "package_version": version}]}))
         monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
         assert resolve_plugin_version(entry)["package_version"] == version
-        exact = {**entry, "package_version": "0.1.1+bundle.old"}
-        assert resolve_plugin_version(exact) is exact
+        # 未固定的确切内置绑定同样跟随当前清单，升级后不再运行旧制品。
+        assert resolve_plugin_version(exact)["package_version"] == version
+        # 固定必须显式 `pinned`；固定后不随清单变化。
+        pinned = {**exact, "pinned": True}
+        assert resolve_plugin_version(pinned) is pinned
+        # 清单未声明的第三方包保持确切绑定。
+        external = {**exact, "package_id": "example.external"}
+        assert resolve_plugin_version(external) is external
+
+
+def test_follows_bundled_requires_manifest_and_absence_of_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = {"package_id": "boxteam.developer-tools", "plugin_id": "terminal",
+             "package_version": "0.1.1+bundle.old"}
+    monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
+    # 没有发行清单时没有“内置”概念，不能推断为跟随。
+    assert not follows_bundled(entry)
+    manifest = tmp_path / "runtime-manifest.json"
+    manifest.write_text(json.dumps({"bundled_plugins": [
+        {"package_id": entry["package_id"], "package_version": "0.1.1+bundle.new"},
+    ]}))
+    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
+    assert follows_bundled(entry)
+    assert not follows_bundled({**entry, "pinned": True})
+    assert not follows_bundled({**entry, "package_id": "example.external"})
 
 
 def _default_custom_tool_names(config: dict[str, object]) -> set[str]:
@@ -293,19 +341,19 @@ def test_explicit_workspace_initialization_writes_only_its_default_parent_chain(
     other.mkdir()
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     assert _load_jsonc_object(config_root / "workspace.jsonc") == {
-        "$schema": "./workspace_schema.jsonc", "config_version": 6,
+        "$schema": "./workspace_schema.jsonc", "config_version": 7,
         "extends": "builtin:workspace", "settings": {},
     }
     assert _load_jsonc_object(config_root / "workspace_local.jsonc") == {
-        "$schema": "./workspace_schema.jsonc", "config_version": 6,
+        "$schema": "./workspace_schema.jsonc", "config_version": 7,
         "extends": "user:workspace", "settings": {},
     }
     path = workspace / ".boxteam/workspace.jsonc"
     assert _load_jsonc_object(path) == {
-        "config_version": 6, "extends": "user:workspace_local", "settings": {},
+        "config_version": 7, "extends": "user:workspace_local", "settings": {},
     }
     assert not (other / ".boxteam").exists()
-    custom = '{"config_version":6,"extends":"custom.jsonc","settings":{}}\n'
+    custom = '{"config_version":7,"extends":"custom.jsonc","settings":{}}\n'
     path.write_text(custom)
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     assert path.read_text() == custom

@@ -48,6 +48,12 @@ class ProcessProbe:
         self.alive = False
         self.closed = True
 
+    def release_if_exited(self) -> bool:
+        if self.alive:
+            return False
+        self.closed = True
+        return True
+
     def detach(self) -> None:
         self.events.append(f"detach:{self.name}")
         self.detached = True

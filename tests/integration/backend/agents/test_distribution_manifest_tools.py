@@ -12,8 +12,11 @@ from deepagents.middleware.filesystem import FilesystemMiddleware
 from app.agents.workspace_backend import build_workspace_backend
 from app.agents.workspace_filesystem_tools import configure_workspace_filesystem_tools
 from app.core.distribution_identity import MANIFEST_ENV
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import resource_display_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,

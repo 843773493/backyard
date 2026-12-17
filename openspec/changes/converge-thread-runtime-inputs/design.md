@@ -109,6 +109,12 @@ seal 冻结某次请求，不等于它已经发出。首次携带重试提示的
 
 沿现有 `ContextNotice`、Transcript 节点和「查看上下文内容」菜单。列表只读页级元数据；悬停、展开和打开菜单不拉正文。对受保护任务正文仍走既有权限：可显示安全名称、已有安全摘要及具名来源跳转（例如子会话结果）；不能把内部任务 prompt、模型检查输入、未公开分支正文或附件预览通过正文链接绕过保护。保留业务链接但不再为同一任务根另外占一条独立展示。旧历史可合法查看的投影不为视觉改动迁写原记录。该变化不重画压缩摘要组件或改变其替换语义。
 
+### 请求准备、封存和待派发记录的命名
+
+- `freeze_registered_context()` 的常规新请求路径返回内存准备结果，后续才登记草稿、提交 seal。原请求重试可直接复用已封存投影。用 `prepare_context_or_reuse_seal()` 表达两个结果来源。调用方的 `prepared_context` 指准备结果或复用输入，`sealed_payload` 指已核对 seal 并可交给原派发绑定的结果。[准备入口](../../../app/services/infrastructure/rollout_context/checkpoint/seal/preparation.py#L313) · [封存与派发登记](../../../app/services/infrastructure/rollout_context/checkpoint/owner/context_dispatch.py#L347)
+- `_prepared_dispatches` 保存已封存、待按模型调用身份领取的 payload。用 `_pending_sealed_dispatches` 标明阶段，领取入口用 `consume_pending_sealed_dispatch()`。已登记与实际派发的区别继续由原派发引用和发送证据表达。[登记与领取](../../../app/services/infrastructure/rollout_context/checkpoint/owner/context_dispatch.py#L360)
+- `replacing_revision` 是封存时用于修订原未封存草稿的预期版本。用 `expected_draft_revision` 贯穿冲突对象、重试和 CAS 调用，区分来源 revision 和已封存请求身份。继续使用同一草稿、创建键和封存回执。[草稿 CAS](../../../app/services/infrastructure/rollout_context/checkpoint/seal/preparation.py#L876) · [调用方](../../../app/agents/model_call_execution.py#L1314)
+
 ## Risks / Trade-offs
 
 - **任务历史增大** → 将有业务意义的输入和输出保留到普通合法压缩；不添加按条临时删除、专用 TTL 或额外摘要。验收比较实际封存／发送的连续前缀，不以单次 Provider usage 判结论。

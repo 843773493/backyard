@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import sqlite3
 from collections.abc import AsyncIterator, Generator
 from pathlib import Path
@@ -11,6 +10,7 @@ import commentjson
 import httpx
 import pytest
 
+from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.core.path_utils import get_session_path_resolver
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
@@ -22,6 +22,7 @@ from tests.support.processes.gateway import (
     start_gateway_process,
 )
 from tests.support.trace import get_trace_payload
+from tests.support.workspaces import install_test_workspace_config
 
 
 @pytest.fixture(scope="module")
@@ -30,18 +31,16 @@ def e2e_workspace_config_path(
     e2e_config_path: str,
 ) -> str:
     """本场景需要可靠工具调用，避开只返回 reasoning 的默认测试模型。"""
-    source_path = Path(e2e_config_path).resolve()
-    target_path = Path(e2e_workspace_root_path) / ".boxteam" / "workspace.jsonc"
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = commentjson.loads(source_path.read_text(encoding="utf-8"))
-    payload["llm"]["model_plans"]["default"]["primary"] = {"provider_id": "backup_3", "model_id": "default"}
-    payload.setdefault("runtime", {}).setdefault("agent", {})["run"] = {"mode": "team"}
-    # TODO：团队协作按用户裁定延期；这里只迁齐模型配置，不重启该功能的实现与验收。
-    target_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    shutil.copy2(
-        Path.cwd().resolve() / "configs" / "workspace_schema.jsonc",
-        target_path.parent / "workspace_schema.jsonc",
+    target_path = install_test_workspace_config(
+        workspace_root=Path(e2e_workspace_root_path),
+        config_path=Path(e2e_config_path),
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
     )
+    payload = commentjson.loads(target_path.read_text(encoding="utf-8"))
+    payload["settings"]["workspace"]["llm"]["model_plans"]["default"]["primary"] = {
+        "provider_id": "backup_3", "model_id": "default",
+    }
+    target_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return str(target_path)
 
 
@@ -167,6 +166,9 @@ async def _run_required_tool_turn(
     prompt: str,
     required_tool: str,
 ) -> str:
+    if any(spec.name == required_tool for spec in TEAM_TOOL_SPECS):
+        prompt = ("下述团队工具请先用 search_tools 查询定义，再用 invoke_extension_tool 调用。"
+                  "后续步骤如需使用其它团队工具也按这个入口执行。\n" + prompt)
     job_id = await _run_turn(client, session_id=session_id, prompt=prompt)
     tool_names = await _job_tool_names(
         client, session_id=session_id, job_id=job_id

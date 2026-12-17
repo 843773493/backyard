@@ -1,6 +1,6 @@
 # 目录用途
 
-编排精确 Session／Thread 的后台工具工作，与 Job 执行和工作区自动化定义分开。
+编排精确 Session／Thread 的后台工具工作及其持久邮箱。
 
 ```text
 background_work/
@@ -19,7 +19,7 @@ background_work/
 
 ## 不可修改内容
 
-- 不实现工作区自动化任务定义、触发调度或 Job／Agent step 执行；这些分别归 persistent_tasks/、JobService 和 execution_step/。
+- 工作区持久任务的触发编排归 `persistent_tasks/`，Job 和 Agent step 执行分别归 JobService 与 `execution_step/`。
 - 不另存任务或消息；持久事实由 BackgroundWorkStore 定位原 SessionControlStore，纯数据合同归 app/domain/background_work.py。
 - 不在外部等待期间持有写事务或 Session gate，不盲重放未知外部效果。
 

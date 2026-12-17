@@ -17,18 +17,15 @@ def build_apply_patch_test_tool(file_paths: ToolTestFilePaths) -> BaseTool:
         WorkspaceTextMutationOwner,
     )
 
-    return create_apply_patch_tool(text_mutations=WorkspaceTextMutationOwner(paths=file_paths))
+    return create_apply_patch_tool(text_mutations=WorkspaceTextMutationOwner(paths=file_paths), permissions=[])
 
 
 def build_edit_file_test_tool(file_paths: ToolTestFilePaths) -> tuple[BaseTool, ToolRuntime]:
-    from deepagents.middleware.filesystem import FilesystemMiddleware
     from langchain_core.tools import StructuredTool
     from langgraph.prebuilt.tool_node import ToolRuntime
 
+    from app.agents.middleware_assembly import build_workspace_filesystem_middleware
     from app.agents.workspace_backend import build_workspace_backend
-    from app.agents.workspace_filesystem_tools import (
-        configure_workspace_filesystem_tools,
-    )
     from app.services.infrastructure.resource_platform.sources.resource_navigation import (
         ResourceNavigation,
     )
@@ -37,17 +34,18 @@ def build_edit_file_test_tool(file_paths: ToolTestFilePaths) -> tuple[BaseTool, 
     )
 
     workspace_root, workspace_id = file_paths.workspace, file_paths.workspace_id
-    middleware = FilesystemMiddleware(backend=build_workspace_backend(workspace_root))
     navigation = ResourceNavigation(
         workspace_root=workspace_root,
         workspace_id=workspace_id,
         file_paths=file_paths,
     )
-    configure_workspace_filesystem_tools(
-        middleware,
+    middleware = build_workspace_filesystem_middleware(
+        backend=build_workspace_backend(workspace_root),
         workspace_root=workspace_root,
         resource_navigation=navigation,
         text_mutations=WorkspaceTextMutationOwner(paths=file_paths),
+        artifact_reader=None,
+        permissions=[],
     )
     matches = [tool for tool in middleware.tools if tool.name == "edit_file"]
     if len(matches) != 1:

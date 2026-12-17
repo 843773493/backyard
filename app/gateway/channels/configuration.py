@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 from uuid import uuid4
 
 from pydantic import JsonValue, Secret
@@ -12,14 +12,12 @@ from pydantic import JsonValue, Secret
 from app.core.config_sources import config_revision
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.config import GatewayConfig, GatewayConfigReloadService
-from app.gateway.runtime.service_plugins.runtime import (
-    GatewayPluginRuntime,
-    gateway_plugin_bindings,
-)
 from app.schemas.gateway.channels import (
     ChannelConfigMutation,
+    ChannelCredentialField,
     ChannelProviderIdentity,
     ChannelRegistrationMaterial,
+    check_channel_credentials,
 )
 from app.schemas.gateway.config import GatewayConfigSourceEditRequest
 from app.services.infrastructure.config.plugin_private_inputs import (
@@ -30,6 +28,18 @@ from app.services.infrastructure.config.source_document import set_source_value
 from app.services.infrastructure.config.state import ConfigConflictError
 from configs.inheritance.values import thaw
 from configs.plugin_parameters import PluginPrivateInputReference, plugin_parameters
+
+if TYPE_CHECKING:
+    from app.gateway.runtime.service_plugins.runtime import (
+        GatewayPluginRuntime,
+        PluginRuntimeView,
+    )
+
+
+# 两个已发布贡献的原配置也是卸载后的归属证据。
+_HISTORICAL_PROVIDERS = {
+    ("boxteam.gateway-channels", "channels"): frozenset({"channels.qq", "channels.feishu"}),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +59,7 @@ class ConfiguredChannelAccount:
 
     @property
     def credentials_configured(self) -> bool:
-        return bool(self.credentials.get("app_id")) and self.credentials.get("app_secret") is not None
+        return bool(self.credentials)
 
 
 def _account_entry(value: object, *, package_id: str, plugin_id: str, account_id: str) -> ConfiguredChannelAccount:
@@ -77,9 +87,7 @@ def _account_entry(value: object, *, package_id: str, plugin_id: str, account_id
             or not isinstance(connect_enabled, bool)
             or not isinstance(parameters, dict)
             or not isinstance(credentials, dict)
-            or not isinstance(credentials.get("app_id"), str)
-            or not credentials.get("app_id")
-            or not credentials.keys() <= {"app_id", "app_secret"}):
+            or any(not isinstance(key, str) or not key for key in credentials)):
         raise ValueError(f"通道账号配置结构无效: account_id={account_id}")
     return ConfiguredChannelAccount(
         package_id=package_id,
@@ -95,6 +103,35 @@ def _account_entry(value: object, *, package_id: str, plugin_id: str, account_id
         credentials=cast(dict[str, JsonValue], credentials),
         revision=config_revision(cast(dict[str, object], value)),
     )
+
+
+def channel_account_entries(values: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    channels = values.get("channels", {})
+    if not isinstance(channels, dict):
+        raise TypeError("插件参数 channels 必须是对象")
+    accounts = channels.get("accounts", {})
+    if not isinstance(accounts, dict):
+        raise TypeError("插件参数 channels.accounts 必须是对象")
+    entries = accounts.get("entries", {})
+    if not isinstance(entries, dict):
+        raise TypeError("插件参数 channels.accounts.entries 必须是 account_id 对象")
+    return cast(dict[str, JsonValue], entries)
+
+def parse_channel_accounts(
+    values: dict[str, JsonValue], *, package_id: str, plugin_id: str, provider_ids: set[str],
+) -> tuple[ConfiguredChannelAccount, ...]:
+    accounts = []
+    identities = set()
+    for account_id, value in channel_account_entries(values).items():
+        account = _account_entry(value, package_id=package_id, plugin_id=plugin_id, account_id=account_id)
+        if account.provider_id not in provider_ids:
+            raise ValueError(f"账号引用未声明的通道 provider: account_id={account_id}")
+        identity = account.provider_id, account.tenant_id, account.platform_identity
+        if identity in identities:
+            raise ValueError("同 provider 的稳定平台账号身份不得重复")
+        identities.add(identity)
+        accounts.append(account)
+    return tuple(accounts)
 
 
 class ChannelAccountConfigurationOwner:
@@ -115,31 +152,34 @@ class ChannelAccountConfigurationOwner:
             "config_version": 6,
         }
 
-    @staticmethod
-    def _entries(values: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        channels = values.get("channels", {})
-        if not isinstance(channels, dict):
-            raise TypeError("插件参数 channels 必须是对象")
-        accounts = channels.get("accounts", {})
-        if not isinstance(accounts, dict):
-            raise TypeError("插件参数 channels.accounts 必须是对象")
-        entries = accounts.get("entries", {})
-        if not isinstance(entries, dict):
-            raise TypeError("插件参数 channels.accounts.entries 必须是 account_id 对象")
-        return cast(dict[str, JsonValue], entries)
-
-    def accounts(self) -> tuple[ConfiguredChannelAccount, ...]:
+    def _accounts_from(self, payload: dict[str, object]) -> tuple[ConfiguredChannelAccount, ...]:
+        bound = {
+            (view.binding.package_id, view.binding.plugin_id): {
+                channel.id for channel in view.declaration.contributes.channels
+            }
+            for view in self.runtime.gateway_binding_views() if view.declaration is not None
+        }
         result = []
-        for package_id, plugins in plugin_parameters(self._unbound_gateway_payload()).items():
+        for package_id, plugins in plugin_parameters(payload).items():
             for plugin_id, values in plugins.items():
-                for account_id, value in self._entries(values).items():
-                    result.append(_account_entry(
-                        value, package_id=package_id, plugin_id=plugin_id, account_id=account_id,
+                if "channels" not in values:
+                    continue
+                key = package_id, plugin_id
+                provider_ids = bound.get(key)
+                if provider_ids is None:
+                    provider_ids = self.runtime.packages.installed_channel_ids(package_id, plugin_id)
+                provider_ids = provider_ids | _HISTORICAL_PROVIDERS.get(key, frozenset())
+                if provider_ids:
+                    result.extend(parse_channel_accounts(
+                        values, package_id=package_id, plugin_id=plugin_id, provider_ids=provider_ids,
                     ))
         ids = [item.account_id for item in result]
         if len(ids) != len(set(ids)):
             raise ValueError("Gateway 通道 account_id 必须全局唯一")
         return tuple(result)
+
+    def accounts(self) -> tuple[ConfiguredChannelAccount, ...]:
+        return self._accounts_from(self._unbound_gateway_payload())
 
     def account(self, account_id: str) -> ConfiguredChannelAccount:
         matches = [item for item in self.accounts() if item.account_id == account_id]
@@ -154,7 +194,7 @@ class ChannelAccountConfigurationOwner:
         if not document.writable:
             raise ValueError("所选 Gateway 配置来源只读")
         values = plugin_parameters(document.source_effective).get(package_id, {}).get(plugin_id, {})
-        return document, self._entries(values)
+        return document, channel_account_entries(values)
 
     @staticmethod
     def _source_path(package_id: str, plugin_id: str, *tail: str) -> tuple[str, ...]:
@@ -222,10 +262,13 @@ class ChannelAccountConfigurationOwner:
         *,
         provider: ChannelProviderIdentity,
         material: ChannelRegistrationMaterial,
+        credential_fields: list[ChannelCredentialField],
         registration_method: Literal["qr", "credentials"],
         mutation: ChannelConfigMutation,
         expected_account_id: str | None,
+        require_original: Callable[[], PluginRuntimeView],
     ) -> str:
+        instance = require_original()
         if mutation.expected_configuration_revision != self.reload.config.revision:
             raise ConfigConflictError("Gateway 配置 revision 已变化，请重新读取通道快照")
         document, entries = self._document_entries(
@@ -272,43 +315,39 @@ class ChannelAccountConfigurationOwner:
                 "账号由其他配置来源定义；请选择该来源编辑，避免生成无效覆盖"
             )
 
-        credentials: dict[str, JsonValue] = {"app_id": material.credentials.app_id}
-        reference: PluginPrivateInputReference | None = None
+        check_channel_credentials(credential_fields, set(material.credentials))
+        credentials: dict[str, JsonValue] = {}
         written_references: list[PluginPrivateInputReference] = []
-        app_secret = material.credentials.app_secret
+        assert instance.declaration is not None
+        values = plugin_parameters(document.source_effective).get(
+            provider.package_id, {},
+        ).get(provider.plugin_id, {})
+        pointer_account = account_id.replace("~", "~0").replace("/", "~1")
         try:
-            if app_secret is not None:
-                pointer_account = account_id.replace("~", "~0").replace("/", "~1")
-                pointer = f"/channels/accounts/entries/{pointer_account}/credentials/app_secret"
-                bindings = [
-                    binding for binding in gateway_plugin_bindings(self.reload.config.payload)
-                    if (binding.package_id, binding.plugin_id) == (provider.package_id, provider.plugin_id)
-                ]
-                if len(bindings) != 1:
-                    raise LookupError("注册保存需要唯一的当前 Gateway 插件绑定")
-                declaration = self.runtime.declaration(bindings[0])
-                values = plugin_parameters(document.source_effective).get(
-                    provider.package_id, {},
-                ).get(provider.plugin_id, {})
+            for field in credential_fields:
+                if field.key not in material.credentials:
+                    continue
+                value = material.credentials[field.key].get_secret_value()
+                if not field.secret:
+                    credentials[field.key] = value
+                    continue
+                pointer = f"/channels/accounts/entries/{pointer_account}/credentials/{field.key}"
                 validate_private_input(
-                    declaration.contributes.configuration,
-                    values,
-                    pointer,
-                    app_secret.get_secret_value(),
+                    instance.declaration.contributes.configuration, values, pointer, value,
                 )
 
-                def write_private_input() -> PluginPrivateInputReference:
+                def write_private_input(pointer: str, value: str) -> PluginPrivateInputReference:
                     created = self.runtime.private_inputs.write(
                         package_id=provider.package_id,
                         plugin_id=provider.plugin_id,
                         parameter_pointer=pointer,
-                        value=Secret[JsonValue](app_secret.get_secret_value()),
+                        value=Secret[JsonValue](value),
                     )
                     written_references.append(created)
                     return created
 
-                reference = await run_sync_shielded(write_private_input)
-                credentials["app_secret"] = cast(JsonValue, reference.model_dump(mode="json"))
+                reference = await run_sync_shielded(write_private_input, pointer, value)
+                credentials[field.key] = cast(JsonValue, reference.model_dump(mode="json"))
 
             entry: dict[str, JsonValue] = {
                 "provider_id": provider.provider_id,
@@ -332,17 +371,8 @@ class ChannelAccountConfigurationOwner:
             )
 
             def validate_saved_account(candidate: GatewayConfig) -> None:
-                candidate_accounts = [
-                    _account_entry(
-                        value,
-                        package_id=package_id,
-                        plugin_id=plugin_id,
-                        account_id=candidate_account_id,
-                    )
-                    for package_id, plugins in plugin_parameters(candidate.payload).items()
-                    for plugin_id, values in plugins.items()
-                    for candidate_account_id, value in self._entries(values).items()
-                ]
+                require_original()
+                candidate_accounts = self._accounts_from(candidate.payload)
                 saved = next(
                     (item for item in candidate_accounts if item.account_id == account_id),
                     None,
@@ -405,7 +435,7 @@ class ChannelAccountConfigurationOwner:
             values = plugin_parameters(candidate.payload).get(account.package_id, {}).get(
                 account.plugin_id, {},
             )
-            raw = self._entries(values).get(account.account_id)
+            raw = channel_account_entries(values).get(account.account_id)
             if raw is None or _account_entry(
                 raw,
                 package_id=account.package_id,
@@ -458,7 +488,7 @@ class ChannelAccountConfigurationOwner:
             values = plugin_parameters(candidate.payload).get(account.package_id, {}).get(
                 account.plugin_id, {},
             )
-            if account.account_id in self._entries(values):
+            if account.account_id in channel_account_entries(values):
                 raise ConfigConflictError(
                     "账号删除不会成为当前有效配置，请选择实际定义来源重试"
                 )

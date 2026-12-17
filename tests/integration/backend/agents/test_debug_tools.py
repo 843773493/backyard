@@ -28,9 +28,12 @@ from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
     create_extension_tool_invoker_tool,
 )
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugConfigurationCreateRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugControlActionRequest,
 )
 from app.services.infrastructure.config_service import ConfigService
@@ -41,6 +44,7 @@ from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
 )
+from configs import WORKSPACE_CONFIG_VERSION
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
     developer_tools_gateway_for_workspace,
@@ -53,6 +57,7 @@ from tests.support.node_debug_dependencies import (
 )
 from tests.support.ports import integration_ports_for_file
 
+TEST_SESSION_ID = "ses_e2e_debug"
 DEBUG_TARGET_NAMES = frozenset(
     {
         "start_debugging",
@@ -77,8 +82,6 @@ DEBUG_CONFIGURATION_TOOL_NAMES = frozenset(
     {
         "list_debug_configurations",
         "create_debug_configuration",
-        "activate_debug_configuration",
-        "delete_debug_configuration",
     }
 )
 FORBIDDEN_RUNTIME_FIELDS = frozenset(
@@ -298,7 +301,7 @@ async def _wait_for_debug_state(
 def _debug_tools_by_name(
     service: NodeDebugService,
     *,
-    session_id: str = "ses_e2e_debug",
+    session_id: str = TEST_SESSION_ID,
 ) -> dict[str, object]:
     binding = ThreadRuntimeBinding(
         session_id=session_id,
@@ -357,6 +360,7 @@ async def test_backend_catalog_exposes_debug_custom_tool_group(
         "testName",
         "configurationName",
         "debugConfigurationId",
+        "breakpoints",
     }
 
 
@@ -417,25 +421,11 @@ async def test_node_inspector_tool_adapter_integration_session(
     tools = _debug_tools_by_name(service)
 
     try:
-        breakpoint_result = _payload(
-            await tools["add_breakpoint"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "line": breakpoint_line,
-                }
-            )
-        )
-        assert breakpoint_result["ok"] is True
-        assert breakpoint_result["state"]["status"] == "idle"
-
-        start_result = _payload(
-            await tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
+        start_result = _payload(await tools["start_debugging"].ainvoke({
+            "fileFullPath": _relative_path(workspace_root, fixture_path),
+            "workingDirectory": ".",
+            "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line}],
+        }))
         assert start_result["ok"] is True, start_result
         assert start_result["state"]["status"] == "paused"
         assert start_result["state"]["error_message"] is None
@@ -443,17 +433,18 @@ async def test_node_inspector_tool_adapter_integration_session(
         assert "session_id" not in start_result["state"]
         assert "pid" not in start_result["state"]
         assert "call_frame_id" not in start_result["state"]["call_stack"][0]
-        assert "tool_call_id" not in start_result["state"]["actions"][-1]
-        assert "action_id" not in start_result["state"]["actions"][-1]
+        assert "actions" not in start_result["state"]
+        assert "debugger_binding" not in start_result["state"]
+        assert "variables" not in start_result["state"]["call_stack"][0]
         assert start_result["state"]["call_stack"][0]["path"] == (
             fixture_path.relative_to(workspace_root).as_posix()
         )
         assert start_result["state"]["call_stack"][0]["line"] == breakpoint_line
-        assert start_result["state"]["actions"][-1]["tool_name"] == ("start_debugging")
-        assert start_result["state"]["actions"][-1]["actor"] == "ai"
+        started = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+        assert started.actions[-1].tool_name == "start_debugging"
+        assert started.actions[-1].actor == "ai"
         assert not any(
-            action["action"] == "start" and action["tool_name"] is None
-            for action in start_result["state"]["actions"]
+            action.action == "start" and action.tool_name is None for action in started.actions
         )
 
         names_result = _payload(
@@ -475,6 +466,17 @@ async def test_node_inspector_tool_adapter_integration_session(
         assert evaluation_result["ok"] is True
         assert evaluation_result["state"]["last_evaluation"]["value"] == "42"
 
+        evaluation_failure = _payload(await tools["evaluate_expression"].ainvoke(
+            {"expression": '(() => { throw new Error("debug-evaluation-failure") })()'},
+        ))
+        assert evaluation_failure["ok"] is False
+        assert evaluation_failure["error"]["code"] == "DEBUG_EVALUATION_FAILED"
+        assert evaluation_failure["state"]["status"] == "paused"
+        assert "debug-evaluation-failure" in evaluation_failure["state"]["last_evaluation"]["error"]
+        evaluated = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+        assert evaluated.actions[-1].tool_name == "evaluate_expression"
+        assert evaluated.actions[-1].result == "error"
+
         step_result = _payload(await tools["step_over"].ainvoke({}))
         assert step_result["ok"] is True
         assert step_result["state"]["status"] == "paused"
@@ -493,16 +495,11 @@ async def test_node_inspector_tool_adapter_integration_session(
         listed_result = _payload(await tools["list_breakpoints"].ainvoke({}))
         assert listed_result["ok"] is True
         assert listed_result["state"]["breakpoints"][0]["condition"] is None
-        assert listed_result["state"]["actions"][-1]["tool_name"] == "list_breakpoints"
+        assert "actions" not in listed_result["state"]
+        listed = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
+        assert listed.actions[-1].tool_name == "list_breakpoints"
 
-        restarted_from_start = _payload(
-            await tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
+        restarted_from_start = _payload(await tools["restart_debugging"].ainvoke({}))
         assert restarted_from_start["ok"] is True
         assert restarted_from_start["state"]["status"] == "paused"
         assert len(restarted_from_start["state"]["breakpoints"]) == 1
@@ -561,8 +558,12 @@ async def test_node_inspector_tool_adapter_integration_isolation(
             )
         )
         assert virtual_root_configuration["ok"] is True
-        assert virtual_root_configuration["state"]["script_path"] == fixture_path.name
-        assert virtual_root_configuration["state"]["working_directory"] == ""
+        receipt = virtual_root_configuration["created_configuration"]
+        assert virtual_root_configuration["scope"] == "workspace"
+        assert receipt["name"] == "Agent 虚拟根路径" and receipt["script_path"] == fixture_path.name
+        listed = _payload(await other_tools["list_debug_configurations"].ainvoke({"query": "虚拟根路径"}))
+        assert listed["configurations"] == [receipt]
+        assert listed["scope"] == "workspace"
 
         unsupported_test_result = _payload(
             await by_name["start_debugging"].ainvoke(
@@ -587,99 +588,33 @@ async def test_node_inspector_tool_adapter_integration_isolation(
         assert invalid_path_result["ok"] is False
         assert invalid_path_result["error"]["code"] == "INVALID_DEBUG_ARGUMENT"
 
-        logpoint_result = _payload(
-            await by_name["add_logpoint"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "line": breakpoint_line,
-                    "logMessage": "localValue={localValue}",
-                }
-            )
-        )
-        assert logpoint_result["ok"] is True
-        assert logpoint_result["state"]["status"] == "idle"
-        assert logpoint_result["state"]["breakpoints"][0]["log_message"] == (
-            "localValue={localValue}"
-        )
-        assert "inspector_url" not in logpoint_result["state"]
+        premature = _payload(await by_name["add_breakpoint"].ainvoke({"fileFullPath": fixture_path.name, "line": breakpoint_line}))
+        assert not premature["ok"] and premature["error"]["code"] == "NO_ACTIVE_DEBUG_SESSION"
+        assert service.list_workspace_configurations()[0].breakpoints == []
+        other_session = await service.get_state("ses_other_debug_session", TEST_THREAD_ID)
+        assert other_session.status == "idle" and other_session.breakpoints == []
+        assert not other_session.actions
 
-        removed_logpoint = _payload(
-            await by_name["remove_breakpoint"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "line": breakpoint_line,
-                }
-            )
-        )
-        assert removed_logpoint["ok"] is True
-
-        other_session = await service.get_state(
-            "ses_other_debug_session", TEST_THREAD_ID
-        )
-        assert other_session.status == "idle"
-        assert other_session.breakpoints == []
-        assert other_session.actions == []
-
-        add_result = _payload(
-            await by_name["add_breakpoint"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "line": breakpoint_line,
-                    "condition": "input === 41",
-                }
-            )
-        )
-        assert add_result["state"]["breakpoints"][0]["path"] == (
-            fixture_path.relative_to(workspace_root).as_posix()
-        )
-        assert "session_id" not in add_result["state"]
-        assert "breakpoint_id" not in add_result["state"]["breakpoints"][0]
-        assert "inspector_id" not in add_result["state"]["breakpoints"][0]
-        start_result = _payload(
-            await by_name["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
-        assert start_result["ok"] is True
-        assert start_result["state"]["status"] == "paused"
-        assert start_result["state"]["breakpoints"][0]["condition"] == "input === 41"
-        other_add_result = _payload(
-            await other_tools["add_breakpoint"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "line": breakpoint_line,
-                }
-            )
-        )
-        assert other_add_result["ok"] is True
-        other_start_result = _payload(
-            await other_tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
-        assert other_start_result["ok"] is True
-        assert other_start_result["state"]["status"] == "paused"
-        state = await service.get_state(
-            "ses_e2e_debug_isolated", TEST_THREAD_ID
-        )
-        other_state = await service.get_state(
-            "ses_other_debug_session", TEST_THREAD_ID
-        )
-        assert state.pid is not None
-        assert other_state.pid is not None
-        assert state.pid != other_state.pid
-        assert "pid" not in start_result["state"]
-        assert "pid" not in other_start_result["state"]
-        stop_result = _payload(await by_name["stop_debugging"].ainvoke({}))
-        assert stop_result["ok"] is True
-        other_stop_result = _payload(await other_tools["stop_debugging"].ainvoke({}))
-        assert other_stop_result["ok"] is True
+        start_result = _payload(await by_name["start_debugging"].ainvoke({
+            "fileFullPath": fixture_path.name,
+            "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line, "condition": "input === 41"}],
+        }))
+        other_start_result = _payload(await other_tools["start_debugging"].ainvoke({
+            "fileFullPath": fixture_path.name,
+            "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line}],
+        }))
+        assert start_result["ok"] and start_result["state"]["status"] == "paused"
+        assert other_start_result["ok"] and other_start_result["state"]["status"] == "paused"
+        point = start_result["state"]["breakpoints"][0]
+        assert point["path"] == fixture_path.name and point["condition"] == "input === 41"
+        assert {"breakpoint_id", "inspector_id"}.isdisjoint(point)
+        assert "session_id" not in start_result["state"]
+        state = await service.get_state("ses_e2e_debug_isolated", TEST_THREAD_ID)
+        other_state = await service.get_state("ses_other_debug_session", TEST_THREAD_ID)
+        assert state.pid and other_state.pid and state.pid != other_state.pid
+        assert "pid" not in start_result["state"] and "pid" not in other_start_result["state"]
+        assert _payload(await by_name["stop_debugging"].ainvoke({}))["ok"]
+        assert _payload(await other_tools["stop_debugging"].ainvoke({}))["ok"]
     finally:
         await service.close()
 
@@ -701,26 +636,11 @@ async def test_node_inspector_hit_count_and_logpoint_runtime_semantics(
     tools = _debug_tools_by_name(service)
 
     try:
-        added = _payload(
-            await tools["add_breakpoint"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "line": breakpoint_line,
-                    "hitCondition": 3,
-                }
-            )
-        )
-        assert added["ok"] is True
-        assert added["state"]["breakpoints"][0]["hit_condition"] == 3
-
-        started = _payload(
-            await tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
+        started = _payload(await tools["start_debugging"].ainvoke({
+            "fileFullPath": fixture_path.name,
+            "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line, "hit_condition": 3}],
+        }))
+        assert started["state"]["breakpoints"][0]["hit_condition"] == 3
         assert started["state"]["status"] == "paused"
         values = _payload(
             await tools["get_variables_values"].ainvoke(
@@ -735,21 +655,11 @@ async def test_node_inspector_hit_count_and_logpoint_runtime_semantics(
             "ses_e2e_debug",
             expected_status="exited",
         )
-        await tools["clear_all_breakpoints"].ainvoke({})
-        logpoint = _payload(
-            await tools["add_logpoint"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "line": breakpoint_line,
-                    "logMessage": "index={index}",
-                    "condition": "index % 2 === 0",
-                    "hitCondition": 2,
-                }
-            )
-        )
-        assert logpoint["ok"] is True
-
-        restarted = _payload(await tools["restart_debugging"].ainvoke({}))
+        restarted = _payload(await tools["start_debugging"].ainvoke({
+            "fileFullPath": fixture_path.name,
+            "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line,
+                "condition": "index % 2 === 0", "hit_condition": 2, "log_message": "index={index}"}],
+        }))
         assert restarted["state"]["status"] in {"running", "exited"}
         completed = await _wait_for_debug_state(
             service,
@@ -780,6 +690,11 @@ async def test_node_logpoint_reports_invalid_interpolation_without_pausing(
     tools = _debug_tools_by_name(service)
 
     try:
+        paused = _payload(await tools["start_debugging"].ainvoke({
+            "fileFullPath": fixture_path.name,
+            "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line}],
+        }))
+        assert paused["ok"] and paused["state"]["status"] == "paused", paused
         malformed = _payload(
             await tools["add_logpoint"].ainvoke(
                 {
@@ -791,27 +706,14 @@ async def test_node_logpoint_reports_invalid_interpolation_without_pausing(
         )
         assert malformed["ok"] is False
         assert malformed["error"]["code"] == "INVALID_DEBUG_ARGUMENT"
-        assert malformed["state"]["breakpoints"] == []
+        assert malformed["state"]["breakpoints"] == paused["state"]["breakpoints"]
+        stopped = _payload(await tools["stop_debugging"].ainvoke({}))
+        assert stopped["ok"] and stopped["state"]["status"] == "exited", stopped
 
-        added = _payload(
-            await tools["add_logpoint"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "line": breakpoint_line,
-                    "logMessage": "missing={doesNotExist}",
-                }
-            )
-        )
-        assert added["ok"] is True
-
-        started = _payload(
-            await tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
+        started = _payload(await tools["start_debugging"].ainvoke({
+            "fileFullPath": fixture_path.name,
+            "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line, "log_message": "missing={doesNotExist}"}],
+        }))
         assert started["ok"] is True
         completed = await _wait_for_debug_state(
             service,
@@ -836,24 +738,14 @@ async def test_node_debug_rejects_unimplemented_adapter(
     fixture_path, _ = _write_debug_fixture(workspace_root)
     boxteam_root = workspace_root / ".boxteam"
     boxteam_root.mkdir(parents=True, exist_ok=True)
-    config_path = workspace_root / "base.jsonc"
-    config_path.write_text(
-        json.dumps(
-            {
-                "runtime": {
-                    "gateway": {
-                        "connection": {"url": debug_plugin_gateway.gateway_url}
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
     workspace_config_path = boxteam_root / "workspace.jsonc"
     workspace_config_path.write_text(
         json.dumps(
             {
-                "runtime": {
+                "config_version": WORKSPACE_CONFIG_VERSION,
+                "extends": "builtin:workspace",
+                "settings": {"workspace": {"runtime": {
+                    "gateway": {"connection": {"url": debug_plugin_gateway.gateway_url}},
                     "debug": {
                         "launch_profiles": {
                             "python-debugpy": {
@@ -865,25 +757,17 @@ async def test_node_debug_rejects_unimplemented_adapter(
                             }
                         }
                     }
-                }
+                }}},
             }
         ),
         encoding="utf-8",
     )
     config_service = ConfigService(
         config_dir=Path.cwd() / "configs",
-        config_path=config_path,
         workspace_root=workspace_root,
     )
     config_service.validate_workspace_config()
-    service = NodeDebugService(
-        workspace_root=workspace_root,
-        workspace_id=debug_plugin_gateway.workspace_id,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=config_service,
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
+    service = _debug_service(workspace_root, config_service, debug_plugin_gateway)
     binding = ThreadRuntimeBinding(
         session_id="ses_debugpy_rejection",
         thread_id=TEST_THREAD_ID,
@@ -934,22 +818,12 @@ async def test_node_inspector_agent_results_enforce_least_privilege_and_redactio
     tools = _debug_tools_by_name(service)
 
     try:
-        await tools["add_breakpoint"].ainvoke(
-            {
-                "fileFullPath": _relative_path(workspace_root, fixture_path),
-                "line": breakpoint_line,
-            }
-        )
-        start_result = _payload(
-            await tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, fixture_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
+        start_result = _payload(await tools["start_debugging"].ainvoke({
+            "fileFullPath": fixture_path.name,
+            "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line}],
+        }))
         assert start_result["state"]["status"] == "paused"
-        assert start_result["state"]["call_stack"][0]["variables"] == []
+        assert "variables" not in start_result["state"]["call_stack"][0]
         assert "hunter2" not in json.dumps(start_result)
         assert "ghp_" not in json.dumps(start_result)
 
@@ -1001,26 +875,10 @@ async def test_human_and_agent_share_cross_file_debug_runtime(
     tools = _debug_tools_by_name(service)
 
     try:
-        await tools["add_breakpoint"].ainvoke(
-            {
-                "fileFullPath": _relative_path(workspace_root, entry_path),
-                "line": entry_line,
-            }
-        )
-        await tools["add_breakpoint"].ainvoke(
-            {
-                "fileFullPath": _relative_path(workspace_root, worker_path),
-                "line": worker_line,
-            }
-        )
-        started = _payload(
-            await tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, entry_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
+        started = _payload(await tools["start_debugging"].ainvoke({
+            "fileFullPath": entry_path.name,
+            "breakpoints": [{"path": entry_path.name, "line": entry_line}, {"path": worker_path.name, "line": worker_line}],
+        }))
         assert started["state"]["status"] == "paused"
         assert started["state"]["call_stack"][0]["path"] == "debug-entry.mjs"
         assert started["state"]["call_stack"][0]["line"] == entry_line
@@ -1070,32 +928,10 @@ async def test_active_debug_session_invalidates_changed_source_without_blocking_
     tools = _debug_tools_by_name(service)
 
     try:
-        configured = _payload(
-            await tools["create_debug_configuration"].ainvoke(
-                {
-                    "name": "跨文件失效提醒",
-                    "fileFullPath": _relative_path(workspace_root, entry_path),
-                    "workingDirectory": ".",
-                    "configurationName": "node-default",
-                    "arguments": [],
-                }
-            )
-        )
-        assert configured["ok"] is True
-        await tools["add_breakpoint"].ainvoke(
-            {
-                "fileFullPath": _relative_path(workspace_root, worker_path),
-                "line": worker_line,
-            }
-        )
-        started = _payload(
-            await tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, entry_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
+        started = _payload(await tools["start_debugging"].ainvoke({
+            "fileFullPath": entry_path.name,
+            "breakpoints": [{"path": worker_path.name, "line": worker_line}],
+        }))
         assert started["state"]["call_stack"][0]["path"] == "debug-worker.mjs"
 
         original = worker_path.read_text(encoding="utf-8")
@@ -1152,44 +988,13 @@ async def test_start_and_finish_report_invalid_breakpoints_at_both_boundaries(
     tools = _debug_tools_by_name(service)
 
     try:
-        configured = _payload(
-            await tools["create_debug_configuration"].ainvoke(
-                {
-                    "name": "开始结束失效反馈",
-                    "fileFullPath": _relative_path(workspace_root, entry_path),
-                    "workingDirectory": ".",
-                    "configurationName": "node-default",
-                    "arguments": [],
-                }
-            )
-        )
-        assert configured["ok"] is True
-        await tools["add_breakpoint"].ainvoke(
-            {
-                "fileFullPath": _relative_path(workspace_root, entry_path),
-                "line": entry_line,
-            }
-        )
-        await tools["add_breakpoint"].ainvoke(
-            {
-                "fileFullPath": _relative_path(workspace_root, worker_path),
-                "line": worker_line,
-            }
-        )
-
-        # 启动前只修改 worker，让它的断点先失效；entry 断点仍应真实命中。
-        worker_path.write_text(
-            "// 启动前新增说明\n" + worker_path.read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
-        started = _payload(
-            await tools["start_debugging"].ainvoke(
-                {
-                    "fileFullPath": _relative_path(workspace_root, entry_path),
-                    "workingDirectory": ".",
-                }
-            )
-        )
+        configured = service.create_workspace_configuration(NodeDebugConfigurationDraftRequest(
+            name="开始结束失效反馈", script_path=entry_path.name,
+            breakpoints=[{"path": entry_path.name, "line": entry_line}, {"path": worker_path.name, "line": worker_line}],
+        ))
+        # 启动前只修改 worker，让保存的 worker 断点先失效。
+        worker_path.write_text("// 启动前新增说明\n" + worker_path.read_text(encoding="utf-8"), encoding="utf-8")
+        started = _payload(await tools["start_debugging"].ainvoke({"debugConfigurationId": configured.configuration_id}))
         assert started["ok"] is True
         assert started["state"]["status"] == "paused"
         assert started["state"]["call_stack"][0]["path"] == "debug-entry.mjs"
@@ -1213,7 +1018,7 @@ async def test_start_and_finish_report_invalid_breakpoints_at_both_boundaries(
             "// 运行中新增说明\n" + entry_path.read_text(encoding="utf-8"),
             encoding="utf-8",
         )
-        changed = await service.get_state("ses_e2e_debug", TEST_THREAD_ID)
+        changed = await service.read_selected_debug_state(("ses_e2e_debug", TEST_THREAD_ID), debug_plugin_gateway.gateway_id)
         assert changed.status == "paused"
         assert {breakpoint.relocation_status for breakpoint in changed.breakpoints} == {
             "pending_update"
@@ -1241,7 +1046,7 @@ async def test_start_and_finish_report_invalid_breakpoints_at_both_boundaries(
 
 
 @pytest.mark.asyncio
-async def test_session_launch_configuration_is_restored_after_service_restart(
+async def test_workspace_launch_configuration_is_restored_after_service_restart(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
     debug_plugin_gateway: DeveloperToolsGateway,
@@ -1259,75 +1064,30 @@ async def test_session_launch_configuration_is_restored_after_service_restart(
     resolver = _SessionCatalogResolverStub(
         workspace_root / ".boxteam" / "test-debug-session-nodes"
     )
-    store = NodeDebugSessionStore(resolver)
-    session_id = "ses_persisted_debug_configuration"
-    first = NodeDebugService(
-        workspace_root=workspace_root,
-        workspace_id=debug_plugin_gateway.workspace_id,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=config_service,
-        session_store=store,
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
-
+    store = NodeDebugSessionStore(resolver, workspace_debug_directory=workspace_root / ".boxteam/debug/node")
+    first = _debug_service(workspace_root, config_service, debug_plugin_gateway, session_store=store)
     try:
-        configured = await first.create_configuration(
-            NodeDebugConfigurationCreateRequest(
-                session_id=session_id,
-                thread_id=TEST_THREAD_ID,
-                name="可恢复方案",
-                script_path="debug-entry.mjs",
-                working_directory="",
-                launch_profile_name="node-default",
-                args=["session-argument"],
-                breakpoints=[
-                    {
-                        "path": "debug-worker.mjs",
-                        "line": worker_line,
-                    }
-                ],
-            )
-        )
-        configuration_id = configured.active_configuration_id
-        assert configuration_id is not None
-        started = await first.start(
-            session_id=session_id,
-                thread_id=TEST_THREAD_ID,
-            configuration_id=configuration_id,
-            path=str(worker_path),
-            working_directory=str(workspace_root),
-            launch_profile_name=None,
-            args=["ignored-argument"],
-            breakpoints=[],
-        )
-        assert started.status == "paused"
-        assert started.script_path == entry_path.relative_to(workspace_root).as_posix()
-        assert started.args == ["session-argument"]
+        configured = first.create_workspace_configuration(NodeDebugConfigurationDraftRequest(
+            name="可恢复方案", script_path=entry_path.name, args=["workspace-argument"],
+            launch_profile_name="node-default", breakpoints=[{"path": worker_path.name, "line": worker_line}],
+        ))
+        tools = _debug_tools_by_name(first)
+        started = _payload(await tools["start_debugging"].ainvoke({"debugConfigurationId": configured.configuration_id}))
+        assert started["ok"] and started["state"]["status"] == "paused"
+        assert started["state"]["script_path"] == entry_path.name
+        assert started["state"]["breakpoints"][0]["path"] == worker_path.name
     finally:
         await first.close()
 
-    restored = NodeDebugService(
-        workspace_root=workspace_root,
-        workspace_id=debug_plugin_gateway.workspace_id,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=config_service,
-        session_store=store,
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
-    restored_state = await restored.get_state(session_id, TEST_THREAD_ID)
-    assert restored_state.status == "idle"
-    assert restored_state.script_path == "debug-entry.mjs"
-    assert restored_state.working_directory == ""
-    assert restored_state.launch_profile_name == "node-default"
-    assert restored_state.args == ["session-argument"]
-    assert restored_state.breakpoints[0].path == "debug-worker.mjs"
-    assert "inspector_id" not in restored_state.breakpoints[0].model_dump()
+    restored = _debug_service(workspace_root, config_service, debug_plugin_gateway, session_store=store)
+    assert restored.list_workspace_configurations() == [configured]
+    assert restored.get_workspace_configuration(configured.configuration_id) == configured
+    assert configured.args == ["workspace-argument"]
+    assert "inspector_id" not in configured.breakpoints[0].model_dump()
 
 
 @pytest.mark.asyncio
-async def test_node_debug_config_integration_profile_override_and_legacy_compatibility(
+async def test_node_debug_config_integration_profile_override_and_default(
     integration_workspace_root_path: str,
 ) -> None:
     workspace_root = (
@@ -1335,12 +1095,23 @@ async def test_node_debug_config_integration_profile_override_and_legacy_compati
     )
     boxteam_root = workspace_root / ".boxteam"
     boxteam_root.mkdir(parents=True, exist_ok=True)
-    base_config_path = workspace_root / "legacy.jsonc"
-    base_config_path.write_text(json.dumps({"runtime": {}}), encoding="utf-8")
-    (boxteam_root / "workspace.jsonc").write_text(
+    default_source = {
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "builtin:workspace",
+        "settings": {"workspace": {}},
+    }
+    config_path = boxteam_root / "workspace.jsonc"
+    config_path.write_text(json.dumps(default_source), encoding="utf-8")
+    default_service = ConfigService(config_dir=Path.cwd() / "configs", workspace_root=workspace_root)
+    default_config = default_service.get_debug_runtime_config()
+    assert default_config["default_adapter"] == "node_inspector"
+    assert default_config["node"]["inspector_port"] == 0
+
+    config_path.write_text(
         json.dumps(
             {
-                "runtime": {
+                "config_version": WORKSPACE_CONFIG_VERSION,
+                "extends": "builtin:workspace",
+                "settings": {"workspace": {"runtime": {
                     "debug": {
                         "command_timeout_seconds": 2,
                         "launch_profiles": {
@@ -1353,14 +1124,13 @@ async def test_node_debug_config_integration_profile_override_and_legacy_compati
                             }
                         },
                     }
-                }
+                }}},
             }
         ),
         encoding="utf-8",
     )
     service = ConfigService(
         config_dir=Path.cwd() / "configs",
-        config_path=base_config_path,
         workspace_root=workspace_root,
     )
 
@@ -1369,16 +1139,3 @@ async def test_node_debug_config_integration_profile_override_and_legacy_compati
     assert config["command_timeout_seconds"] == 2.0
     assert config["launch_profiles"]["node-test"]["args"] == ["--from-profile"]
     assert config["node"]["inspector_port"] == 0
-
-    legacy_config_path = workspace_root / "legacy-without-debug.jsonc"
-    legacy_config_path.write_text(
-        json.dumps({"runtime": {}}),
-        encoding="utf-8",
-    )
-    legacy_service = ConfigService(
-        config_dir=Path.cwd() / "configs",
-        config_path=legacy_config_path,
-    )
-    legacy_config = legacy_service.get_debug_runtime_config()
-    assert legacy_config["default_adapter"] == "node_inspector"
-    assert legacy_config["node"]["inspector_port"] == 0

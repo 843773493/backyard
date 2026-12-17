@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.domain.itemized.records import CANONICAL_ITEM_FORMAT_VERSION
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )
@@ -223,7 +224,7 @@ def test_provider_128_turn_fixture_preserves_canonical_semantics(
     )
     items = storage.storage.read_items(REAL_SESSION_ID, resolver.main_thread_id(REAL_SESSION_ID))
     assert len(items) >= 288
-    assert all(item.format_version == 3 for item in items)
+    assert all(item.format_version == CANONICAL_ITEM_FORMAT_VERSION for item in items)
     assert {item.semantic_kind for item in items} >= {
         "user_input",
         "assistant_output",

@@ -208,7 +208,7 @@ async def test_real_config_reload_refreshes_instruction_generation_without_rewri
                 if input_kind == "file":
                     instruction_file_input[0].write_text(new_content, encoding="utf-8")
                     assert not await config.reload(idempotency_key="file-available-after-sealed-retry")
-                saver.discard_prepared_context_for_dispatch(
+                saver.discard_pending_sealed_dispatch(
                     session_id, thread_id,
                     execution_id=first_admission.execution_id,
                     assembly_id=first_snapshot.assembly_id,

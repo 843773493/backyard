@@ -62,13 +62,13 @@ def test_candidate_preserves_source_schema_precedence(
     user_schema.write_bytes(schema.read_bytes())
     user = directory / "workspace.jsonc"
     user_text = json.dumps({
-        "$schema": schema_reference, "config_version": 6,
+        "$schema": schema_reference, "config_version": 7,
         "extends": "builtin:workspace", "settings": {},
     })
     user.write_text(user_text)
     # 子节点的 schema 引用不取代当前 Workspace owner 的 schema 选择。
     (directory / "workspace_local.jsonc").write_text(json.dumps({
-        "$schema": "local_schema.jsonc", "config_version": 6,
+        "$schema": "local_schema.jsonc", "config_version": 7,
         "extends": "user:workspace", "settings": {},
     }))
     (directory / "local_schema.jsonc").write_text(json.dumps({"not": {}}))
@@ -102,6 +102,42 @@ def test_missing_schema_reports_resolution_failure_without_native_paths(validati
     assert str(directory) not in str(failure.value)
     assert isinstance(failure.value.__cause__, FileNotFoundError)
     assert str(schema) in str(failure.value.__cause__)
+
+
+def test_session_naming_inherits_model_and_overrides_mode_without_persisting_prompt(validation_files) -> None:
+    inline, _schema, directory = validation_files
+    defaults = read_jsonc_object(inline)
+    defaults["settings"]["workspace"]["llm"]["tasks"]["session_naming"] = {
+        "mode": "automatic", "model_plan_id": "default",
+    }
+    inline.write_text(json.dumps(defaults))
+    user = directory / "workspace.jsonc"
+    source = read_jsonc_object(user)
+    source["settings"]["workspace"] = {"llm": {"tasks": {"session_naming": {"mode": "off"}}}}
+    user.write_text(json.dumps(source))
+    service = ConfigService(config_dir=directory, inline_config_path=inline, config_path=user)
+    service.validate_workspace_config()
+    settings = service.get_session_naming_settings()
+    assert settings.mode == "off"
+    assert settings.model_plan_id == "default"
+    assert settings.input_scope == "latest_user_message"
+    assert settings.instruction
+    assert "instruction" not in service.get_snapshot().to_dict()["llm"]["tasks"]["session_naming"]
+
+
+def test_session_naming_validates_enabled_reference_at_its_declaring_scope(validation_files) -> None:
+    inline, _schema, directory = validation_files
+    defaults = read_jsonc_object(inline)
+    llm = defaults["settings"]["workspace"]["llm"]
+    llm["tasks"]["session_naming"] = {"mode": "automatic", "model_plan_id": "workspace-only"}
+    inline.write_text(json.dumps(defaults))
+    user = directory / "workspace.jsonc"
+    source = read_jsonc_object(user)
+    source["settings"]["workspace"] = {"llm": {"model_plans": {"workspace-only": llm["model_plans"]["default"]}}}
+    user.write_text(json.dumps(source))
+    service = ConfigService(config_dir=directory, inline_config_path=inline, config_path=user)
+    with pytest.raises(ValueError, match="会话命名必须选择在当前来源可用的模型方案"):
+        service.validate_workspace_config()
 
 
 def test_workspace_startup_rejects_invalid_schema_without_echoing_source(validation_files) -> None:

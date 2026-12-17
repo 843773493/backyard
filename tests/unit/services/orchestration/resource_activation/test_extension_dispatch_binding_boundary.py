@@ -16,9 +16,11 @@ hash，但不会改变已封存的 dispatch binding hash。
 from __future__ import annotations
 
 from dataclasses import replace
+from unittest.mock import Mock
 
 import pytest
 
+from app.agents.extension_dispatch_batch import ExtensionDispatchBatch
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.refs import ToolSetRef
 from app.domain.itemized.plans.request import ContextRequestPlan
@@ -29,6 +31,10 @@ from app.services.infrastructure.mcp.extension_catalog import (
     ExtensionDispatchBindingRef,
     ExtensionTargetBindingInput,
     build_extension_catalog_binding,
+)
+from app.services.infrastructure.mcp.frozen_catalog import FrozenExtensionDispatch
+from app.services.infrastructure.rollout_context.activation.common import (
+    ResourceActivationStoreError,
 )
 
 SESSION_ID = "ses_boundary"
@@ -113,6 +119,72 @@ def _dispatch(
         execution_id="execution:boundary",
         turn_id="turn:boundary",
     )
+
+
+@pytest.fixture
+def dispatch_batch() -> tuple[ExtensionDispatchBatch, ExtensionDispatchBindingRef]:
+    return ExtensionDispatchBatch(SESSION_ID, "main"), replace(
+        _dispatch(catalog_revision="sha256:" + "a" * 64, guidance_revision="sha256:" + "b" * 64),
+        model_call_id="model-call",
+    )
+
+
+@pytest.mark.parametrize("warm", [False, True])
+async def test_dispatch_batch_reuses_only_original_model_call(
+    dispatch_batch: tuple[ExtensionDispatchBatch, ExtensionDispatchBindingRef], warm: bool,
+) -> None:
+    batch, first = dispatch_batch
+    calls = []
+    second = replace(
+        _dispatch(catalog_revision="sha256:" + "c" * 64, guidance_revision="sha256:" + "d" * 64),
+        model_call_id="next-model-call",
+    )
+
+    first_frozen = Mock(spec=FrozenExtensionDispatch, dispatch=first)
+    second_frozen = Mock(spec=FrozenExtensionDispatch, dispatch=second)
+
+    async def resolve(frozen: FrozenExtensionDispatch, call_id: str) -> FrozenExtensionDispatch:
+        async def restore() -> FrozenExtensionDispatch:
+            calls.append(frozen.dispatch.model_call_id)
+            return frozen
+
+        assert frozen.dispatch.model_call_id is not None
+        return await batch.prepare(
+            model_call_id=frozen.dispatch.model_call_id, tool_call_id=call_id,
+            pending_calls=lambda: {"one", "two"}, restore=restore,
+        )
+
+    if warm:
+        batch.retain(first_frozen, {"one", "two"})
+    assert await resolve(first_frozen, "one") is first_frozen
+    assert await resolve(first_frozen, "two") is first_frozen
+    assert batch.require(owner=(SESSION_ID, "main"), model_call_id="model-call", tool_call_id="one") is first_frozen
+    with pytest.raises(ExtensionCatalogUnavailableError, match="原模型响应"):
+        await resolve(first_frozen, "forged")
+    assert calls == ([] if warm else ["model-call"])
+
+    assert await resolve(second_frozen, "one") is second_frozen
+    assert calls[-1] == "next-model-call"
+
+
+async def test_dispatch_batch_shares_missing_snapshot_failure(
+    dispatch_batch: tuple[ExtensionDispatchBatch, ExtensionDispatchBindingRef],
+) -> None:
+    batch, _ = dispatch_batch
+    reads = 0
+
+    async def restore() -> FrozenExtensionDispatch:
+        nonlocal reads
+        reads += 1
+        raise ResourceActivationStoreError("resource-activation-unavailable", "原目录正文已丢失")
+
+    for call_id in ("one", "two"):
+        with pytest.raises(ExtensionCatalogUnavailableError, match="原目录正文已丢失"):
+            await batch.prepare(
+                model_call_id="model-call", tool_call_id=call_id,
+                pending_calls=lambda: {"one", "two"}, restore=restore,
+            )
+    assert reads == 1
 
 
 def _captured_preimages(monkeypatch: pytest.MonkeyPatch, plan: ContextRequestPlan):

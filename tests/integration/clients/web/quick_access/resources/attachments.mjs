@@ -172,7 +172,7 @@ try {
     await rows(name).hover();
     const received = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === '/api/gateway/resource-addresses/parse');
-    await rows(name).getByRole('button', { name: '复制资源 URI', exact: true }).click();
+    await rows(name).getByRole('button', { name: '复制资源链接', exact: true }).click();
     const response = await received, payload = await response.json();
     expect(response.status()).toBe(200);
     expect(response.request().postDataJSON()).toEqual({ uri: fileId, local_gateway_id: fixture.gatewayId, resource_gateway_id: fixture.gatewayId });

@@ -55,7 +55,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
     function Harness({ reloadNonce }: { reloadNonce: number }): React.ReactNode {
       history = useSessionTurnHistory({ apiPort, sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce, setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
         } });
@@ -72,10 +72,10 @@ describe("useSessionTurnHistory detail invalidation", () => {
     await act(async () => { renderer.update(<Harness reloadNonce={1} />); await wait(40); await oldRefresh; });
     await act(async () => { await history.loadTurnDetails([turnId], "terminal-new-scope", true); });
     expect(detailCalls).toBe(2);
-    const refreshedTurn = currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId];
+    const refreshedTurn = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.turnsById[turnId];
     expect(refreshedTurn && "final_response" in refreshedTurn ? refreshedTurn.final_response : null).toBe("scope 2");
     await act(async () => { releaseOld(); await wait(30); });
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId]?.revision).toBe(2);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.turnsById[turnId]?.revision).toBe(2);
     act(() => renderer.unmount());
   });
 
@@ -140,7 +140,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -168,7 +168,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
     });
 
     expect(detailCalls).toBe(3);
-    const finalTurn = currentState.turnTimelinesBySession
+    const finalTurn = currentState.turnTimelinesByThreadScope
       .get(SCOPE_KEY)?.turnsById.job_latest;
     expect(finalTurn?.revision).toBe(3);
     expect(finalTurn && "final_response" in finalTurn
@@ -231,7 +231,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -252,7 +252,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
       ]);
     });
 
-    const timeline = currentState.turnTimelinesBySession.get(SCOPE_KEY);
+    const timeline = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY);
     expect(timeline?.projectionEpoch).toBe(1);
     expect(timeline?.turnsById.job_latest).toBeUndefined();
     expect(currentState.sessionHistoryReloadNonce).toBe(1);
@@ -312,7 +312,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -327,7 +327,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
       await wait(250);
     });
 
-    const timeline = currentState.turnTimelinesBySession.get(SCOPE_KEY);
+    const timeline = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY);
     expect(historyCalls).toBe(1);
     expect(bootstrapCalls).toBe(1);
     expect(timeline?.orderedTurnIds).toContain("job_latest");
@@ -390,7 +390,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -470,7 +470,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -487,7 +487,7 @@ describe("useSessionTurnHistory detail invalidation", () => {
 
     expect(detailCalls).toBe(3);
     expect(currentState.sessionHistoryReloadNonce).toBe(0);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.error).toBeNull();
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.error).toBeNull();
     act(() => renderer!.unmount());
   });
 });

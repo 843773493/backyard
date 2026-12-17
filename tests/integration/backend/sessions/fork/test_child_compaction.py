@@ -14,7 +14,6 @@ from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
-from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.turn import ToolExecutionSummaryDTO, TurnHistoryPageDTO
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
@@ -22,6 +21,7 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.attachments.test_thread_isolation import (
     history,
@@ -30,11 +30,11 @@ from tests.integration.backend.sessions.attachments.test_thread_isolation import
 from tests.integration.backend.sessions.fork.test_thread_rewind import (
     complete,
     fork_child,
+    submit,
 )
 from tests.support.api_helpers import (
     create_session,
     patch_main_thread_selection,
-    with_message_run_operation_id,
 )
 from tests.support.communication.cases import (
     CommunicationCase,
@@ -69,7 +69,7 @@ def _prepare_child_workspace(context: TestRunContext, model_port: int, gateway_p
 def _history_ranges(root: Path) -> list[tuple[object, ...]]:
     with sqlite3.connect((root / "index.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
         return connection.execute(
-            "SELECT checkpoint_ns,item_id,source_revision,ref_json,render_version,line_start,line_count,adopted_control_sequence "
+            "SELECT checkpoint_ns,item_id,source_revision,source_session_id,source_thread_id,content_hash,render_version,line_start,line_count,adopted_control_sequence "
             "FROM compaction_history_ranges ORDER BY line_start",
         ).fetchall()
 
@@ -120,10 +120,13 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     assert child != main
     resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
     roots = {thread: resolver.resolve_thread_node(session, thread) / "rollout" for thread in (main, child)}
-    assert all(not _history_ranges(root) for root in roots.values())
-    child_before = state(roots[child])
+    assert not _history_ranges(roots[main])
+    child_before = await history(case, session, child)
+    assert [turn.turn_id for turn in child_before.items] == [accepted.turn_id for accepted in initial]
+    assert not (roots[child] / "index.sqlite").exists()
     main_private = await complete(case, session, main, "main-private-question", "main-private-answer")
-    assert state(roots[child]) == child_before
+    assert await history(case, session, child) == child_before
+    assert not (roots[child] / "index.sqlite").exists()
     main_before = state(roots[main])
     main_history = await history(case, session, main)
 
@@ -136,13 +139,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     control = case.replay.control
     phase = "test.tool_result.committed"
     control.arm(compact_tool, phase)
-    sent = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json=with_message_run_operation_id({
-        "message": {"content": "child-only-compaction-question"},
-        "run": {"mode": "single_agent", "agent_id": "default"},
-    }))
-    assert sent.status_code == 200, sent.text
-    compacted = MessageRunAccepted.model_validate(sent.json()["data"])
-    assert compacted.thread_id == compacted.dispatch.thread_id == child
+    compacted = await submit(case, session, child, "child-only-compaction-question")
     try:
         await asyncio.to_thread(control.acknowledged, compact_tool, phase, 30)
         compact_result = case.tool_result(session, compact_tool)
@@ -163,6 +160,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
         candidate_id, task_id = candidate_row[:2]
         assert candidate_row[3] is None and task_id in compact_result["content"]
         assert not _history_ranges(roots[child])
+        child_canonical_before_adoption = (roots[child] / "rollout.jsonl").read_bytes()
         with sqlite3.connect((roots[child] / "index.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
             input_key, = connection.execute(
                 "SELECT detail_ref FROM context_plan_details WHERE assembly_id=? AND detail_kind='compaction_input'",
@@ -224,13 +222,13 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     ranges = _history_ranges(roots[child])
     assert ranges and [row[1] for row in ranges] == [ref.ref_id for ref in frozen_input.frozen.refs]
     assert [json.loads(row[3]) for row in ranges] == [ref.to_dict() for ref in frozen_input.frozen.refs]
-    assert ranges[0][5] == 1
+    assert ranges[0][7] == 1
     assert all(right[5] == left[5] + left[6] for left, right in pairwise(ranges))
-    total_lines = ranges[-1][5] + ranges[-1][6] - 1
+    total_lines = ranges[-1][7] + ranges[-1][8] - 1
     assert len(archive_payload["content"].splitlines()) == total_lines
     with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as saver:
         assert saver._storage.compactions.read_history(session, child, limit=2000) == archive_payload["content"]
-    assert (roots[child] / "rollout.jsonl").read_bytes().startswith(child_before.canonical)
+    assert (roots[child] / "rollout.jsonl").read_bytes().startswith(child_canonical_before_adoption)
     child_history = await history(case, session, child)
     assert [turn.turn_id for turn in child_history.items] == [accepted.turn_id for accepted in (*initial, compacted)]
     # 默认 history 不包含活动正文；显式请求正式详情，验证唯一摘要及工具配对。
@@ -286,12 +284,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
         _tool("read_compaction_history", {"line_offset": 1, "limit": 2000}, "child-reread-archive"),
         {"content": "child-cold-successor-answer"},
     ], thread_id=child)
-    response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json=with_message_run_operation_id({
-        "message": {"content": "child-cold-successor-question"},
-        "run": {"mode": "single_agent", "agent_id": "default"},
-    }))
-    assert response.status_code == 200, response.text
-    successor = MessageRunAccepted.model_validate(response.json()["data"])
+    successor = await submit(case, session, child, "child-cold-successor-question")
     await _completed(case.client, successor.job_id)
     restored_archive = case.tool_result(session, reread_call + ":tool-call:child-reread-archive")
     assert restored_archive["content"] == archive_payload["content"]
@@ -323,12 +316,28 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
         summary, "child-only-compaction-question", "child-only-compacted-answer",
         "child-cold-successor-question", "child-cold-successor-answer",
     ))
+    descendant = (await fork_child(case, session, "child-compact-refork", thread_id=child)).thread_id
+    planned_before = set(case.planned_calls)
+    await complete(case, session, descendant, "descendant-question", "descendant-answer")
+    descendant_call, = case.planned_calls.keys() - planned_before
+    descendant_messages = case.request(descendant_call)["messages"]
+    direct_context = json.dumps([message for message in descendant_messages if message["role"] != "tool"], ensure_ascii=False)
+    assert direct_context.count(summary) == 1
+    assert all(question not in direct_context and answer not in direct_context for question, answer in removed)
+    assert all(text in direct_context for text in ("child-cold-successor-question", "child-cold-successor-answer"))
+    assert all(text not in direct_context for text in ("main-private-question", "main-private-answer"))
+    assert state(roots[child]) == child_finished
+    assert await history(case, session, child) == child_page
+    roots[descendant] = resolver.resolve_thread_node(session, descendant) / "rollout"
     captures = {call: json.loads((case.replay.artifacts / (call + ".json")).read_text()) for call in case.planned_calls}
     logs = list((resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"))
-    proofs = {thread: audit_sealed_requests(roots[thread] / "index.sqlite", logs, captures) for thread in (main, child)}
-    assert len(case.planned_calls) == 14
+    read_inherited_items = RolloutContextStore(case.workspace / ".boxteam/sessions").storage.read_shared_fork_items
+    proofs = {thread: audit_sealed_requests(roots[thread] / "index.sqlite", logs, captures,
+                                          read_inherited_items=read_inherited_items)
+              for thread in (main, child, descendant)}
+    assert len(case.planned_calls) == 15
     case.record("child-compaction-isolation", {
-        "session_id": session, "main_thread_id": main, "child_thread_id": child,
+        "session_id": session, "main_thread_id": main, "child_thread_id": child, "descendant_thread_id": descendant,
         "compacted": compacted.model_dump(mode="json"), "summary_item_ids": summaries,
         "main_private": main_private.model_dump(mode="json"), "child_successor": successor.model_dump(mode="json"),
         "main_successor": main_successor.model_dump(mode="json"), "removed_questions": [question for question, _ in removed],

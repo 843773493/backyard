@@ -1,4 +1,4 @@
-"""wait_for_session 合同测试：selector、timeout 边界与 deadline 裁决。"""
+"""wait_for_thread 合同测试：selector、timeout 边界与 deadline 裁决。"""
 
 from __future__ import annotations
 

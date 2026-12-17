@@ -58,7 +58,7 @@ def test_frozen_history_consumes_pending_dispatch_before_registering_model_call(
     registered = []
 
     def register_after_dispatch(*args, **kwargs):
-        assert saver._prepared_dispatches == {}
+        assert saver._pending_sealed_dispatches == {}
         result = register(*args, **kwargs)
         registered.append(result)
         return result

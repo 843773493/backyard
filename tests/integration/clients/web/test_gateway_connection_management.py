@@ -9,7 +9,6 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 from contextlib import closing
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +17,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -26,6 +26,7 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.api_helpers import create_session
 from tests.support.communication.federation import open_communication_triad
 from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.http_server import running_http_server
@@ -41,6 +42,42 @@ def connection_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 
+@pytest.mark.asyncio
+async def test_reverse_ssh_access_requires_workbench_confirmation(request: pytest.FixtureRequest) -> None:
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    ports = integration_ports_for_file(Path(request.node.path))
+    chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
+    assert chromium, "反向访问审批验收需要真实 Chromium"
+    cdp_port = ports.port(63)
+    async with open_communication_triad(
+        context, prepare_communication_workspace, ports=ports, grant_reverse_access=False,
+        gateway_environment={"BOXTEAM_WEB_ASSETS": os.environ["BOXTEAM_WEB_ASSETS"]},
+    ) as nodes:
+        entry, remote, third = (nodes[key] for key in ("a", "b", "c"))
+        source_id = await create_session(remote.client, "反向访问来源")
+        entry_session = await create_session(entry.client, "本机可发现会话")
+        third_session = await create_session(third.client, "不可经未获授权中继发现的会话")
+        source_thread = (await remote.client.get(f"/api/v1/sessions/{source_id}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+        command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120",
+                   "--", "bun", "tests/integration/clients/web/gateway_reverse_access.mjs"]
+        with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
+            completed = await asyncio.to_thread(
+                subprocess.run, command, cwd=context.project_root, capture_output=True, text=True, timeout=135, check=False,
+                env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+                     "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+                     "BOXTEAM_REVERSE_ACCESS_FIXTURE": json.dumps({
+                         "baseUrl": str(entry.client.base_url), "remoteUrl": str(remote.client.base_url),
+                         "remoteToken": remote.client.headers["X-Local-Token"], "cdpPort": cdp_port,
+                         "source": {"gateway_id": remote.gateway_id, "workspace_id": remote.workspace_id,
+                                    "session_id": source_id, "thread_id": source_thread},
+                         "localTarget": {"gateway_id": entry.gateway_id, "session_id": entry_session},
+                         "transitTarget": {"gateway_id": third.gateway_id, "session_id": third_session},
+                     })},
+            )
+        (context.artifacts_dir / "reverse-access-browser.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
 def test_connections_keep_original_source_and_remote_data(
     target_gateway_network: TargetGatewayNetwork,
 ) -> None:
@@ -53,7 +90,7 @@ def test_connections_keep_original_source_and_remote_data(
     source_path = "/api/gateway/config/sources/gateway_mutable_override"
     document = local.get(source_path).raise_for_status().json()["data"]
     configuration = commentjson.loads(document["jsonc"])
-    configuration["workspaces"] = [{
+    configuration.setdefault("settings", {}).setdefault("gateway", {})["workspaces"] = [{
         "kind": "remote_gateway", "connection_id": connection_id, "name": "配置连接 B",
         "host": "127.0.0.1", "port": 22, "username": "connection-config",
         "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
@@ -65,8 +102,10 @@ def test_connections_keep_original_source_and_remote_data(
         "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
         "expected_active_digest": document["active_digest"], "idempotency_key": "connection-config-management",
     }
-    preview = local.post(source_path + "/preflight", json=request).raise_for_status()
-    saved = local.put(source_path, json=request).raise_for_status()
+    preview = local.post(source_path + "/preflight", json=request)
+    assert preview.status_code == 200, preview.text
+    saved = local.put(source_path, json=request)
+    assert saved.status_code == 200, saved.text
     pending = saved.json()["data"]
     assert pending["edit"]["source_saved"] and pending["edit"]["state"] == "pending_restart", pending
     # 准备配置连接只走原来源 writer；原 handoff 消费权威 restart intent，不补写运行事实。
@@ -99,8 +138,7 @@ def test_connections_keep_original_source_and_remote_data(
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
         "--", "bun", "tests/integration/clients/web/gateway_connection_management.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         process = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,
@@ -120,7 +158,8 @@ def test_connections_keep_original_source_and_remote_data(
     observed = json.loads((context.artifacts_dir / "result.json").read_text())
     assert observed["phase"] == "completed"
     assert observed["pageErrors"] == observed["unexpectedCalls"] == []
-    assert observed["route_stubs"] == []
+    assert observed["route_stubs"] == observed["settingsSessionReads"] == []
+    assert observed["sidebarOpened"] is False
     assert marker.read_text() == "移除连接必须保留远端文件\n"
     assert remote.get(f"/api/v1/sessions/{created['session_id']}").raise_for_status().json()["data"]["session_id"] == created["session_id"]
     remaining = local.get("/api/gateway/management/gateways").raise_for_status().json()["data"]["items"]
@@ -152,7 +191,7 @@ async def test_ports_create_open_and_stop_real_ssh_forward(
         ) as nodes:
             source, target = nodes["a"], nodes["b"]
             assert source.gateway is not None
-            command = [sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+            command = [*bounded_command_args(context.project_root),
                        "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
                        "bun", "tests/integration/clients/web/port_management.mjs"]
             with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:

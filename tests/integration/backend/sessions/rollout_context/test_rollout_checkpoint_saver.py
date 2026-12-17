@@ -18,6 +18,8 @@ from typing import BinaryIO
 
 import portalocker
 import pytest
+
+from app.services.infrastructure.rollout_context.storage.catalog.projections import unpack_projection_text
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import CheckpointTuple, empty_checkpoint
@@ -65,6 +67,9 @@ from app.services.infrastructure.rollout_context.storage import (
 )
 from app.services.infrastructure.rollout_context.storage import (
     schema as storage_version,
+)
+from app.services.infrastructure.rollout_context.storage.fork_retention import (
+    pinned_fork_children,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     _RolloutFileLock,
@@ -1518,7 +1523,7 @@ async def test_delete_legacy_rollout_does_not_initialize_removed_layout(
     storage = _storage(sessions_dir)
     thread_id = storage.storage.main_thread_id(LEGACY_SESSION_ID)
 
-    assert storage.forks.pinned_fork_children(LEGACY_SESSION_ID) == ()
+    assert pinned_fork_children(storage.storage, LEGACY_SESSION_ID) == ()
     await storage.forks.delete_thread(LEGACY_SESSION_ID, thread_id=thread_id, attachment_store=None)
 
     assert not rollout_root.exists()
@@ -1987,7 +1992,7 @@ def test_hidden_system_reminder_does_not_create_empty_chat_turn(
                 "SELECT turn_id, status FROM turns ORDER BY turn_ordinal"
             ).fetchall()
             reminder = connection.execute(
-                "SELECT turn_id, turn_scope, wire_role, content FROM item_projections "
+                "SELECT turn_id, turn_scope, wire_role, content FROM item_projections JOIN item_catalog USING(item_sequence) "
                 "WHERE semantic_kind = 'runtime_notice'"
             ).fetchone()
             reminder_item = connection.execute(
@@ -2000,7 +2005,7 @@ def test_hidden_system_reminder_does_not_create_empty_chat_turn(
         assert reminder[0] is None
         assert reminder[1] == "pending_next_turn"
         assert reminder[2] == "user"
-        assert "任务已超时" in reminder[3]
+        assert "任务已超时" in unpack_projection_text(reminder[3])
         assert reminder_item is not None
         assert reminder_item[0:3] == ("runtime_notice", None, "pending_next_turn")
         assert reminder_item[3] == "completed"
@@ -2076,7 +2081,7 @@ def test_checkpoint_reminder_reuses_event_identity_and_separates_events(
         / "index.sqlite"
     ) as connection:
         rows = connection.execute(
-            "SELECT item_id, content FROM item_projections "
+            "SELECT item_id, content FROM item_projections JOIN item_catalog USING(item_sequence) "
             "WHERE semantic_kind = 'runtime_notice' ORDER BY item_sequence"
         ).fetchall()
 
@@ -2149,7 +2154,7 @@ def test_checkpoint_reminder_source_transaction_rolls_back_jsonl_on_sqlite_failu
             )
             assert (
                 connection.execute(
-                    "SELECT COUNT(*) FROM item_projections WHERE semantic_kind = 'runtime_notice'"
+                    "SELECT COUNT(*) FROM item_projections JOIN item_catalog USING(item_sequence) WHERE semantic_kind = 'runtime_notice'"
                 ).fetchone()[0]
                 == 0
             )
@@ -2625,11 +2630,11 @@ async def test_delta_channel_history_rejects_corrupt_requested_history_without_w
         "pending_length": "UPDATE pending_writes SET value_length=value_length+1 WHERE checkpoint_id='delta-middle' AND channel='files'",
         "channel_hash": "UPDATE checkpoint_state_values SET value_hash='damaged' WHERE value_id=(SELECT value_id FROM checkpoint_channels WHERE checkpoint_id='delta-root' AND channel_name='files')",
         "channel_length": "UPDATE checkpoint_state_values SET value_length=value_length+1 WHERE value_id=(SELECT value_id FROM checkpoint_channels WHERE checkpoint_id='delta-root' AND channel_name='files')",
-        "absent_storage_kind": "UPDATE checkpoint_channels SET storage_kind='rollout_view' WHERE checkpoint_id='delta-middle' AND channel_name='files'",
-        "absent_payload": "UPDATE checkpoint_channels SET value_id=1 WHERE checkpoint_id='delta-middle' AND channel_name='files'",
+        "absent_storage_kind": "UPDATE checkpoint_channel_bindings SET storage_kind='rollout_view' WHERE checkpoint_sequence=(SELECT control_sequence FROM checkpoints WHERE checkpoint_id='delta-middle') AND channel_name='files'",
+        "absent_payload": "UPDATE checkpoint_channel_bindings SET value_id=1 WHERE checkpoint_sequence=(SELECT control_sequence FROM checkpoints WHERE checkpoint_id='delta-middle') AND channel_name='files'",
         "missing_parent": "UPDATE checkpoints SET parent_checkpoint_id='missing-parent' WHERE checkpoint_id='delta-middle'",
         "cycle": "UPDATE checkpoints SET parent_checkpoint_id='delta-target' WHERE checkpoint_id='delta-middle'",
-        "messages_pointer": "UPDATE checkpoint_channels SET context_view_id=(SELECT view_id FROM checkpoints WHERE checkpoint_id='delta-root') WHERE checkpoint_id='delta-middle' AND channel_name='messages'",
+        "messages_pointer": "UPDATE checkpoint_channel_bindings SET view_sequence=(SELECT view.creation_sequence FROM checkpoints JOIN context_views view USING(view_id) WHERE checkpoint_id='delta-root') WHERE checkpoint_sequence=(SELECT control_sequence FROM checkpoints WHERE checkpoint_id='delta-middle') AND channel_name='messages'",
     }
     with sqlite3.connect(index_path) as connection:
         connection.execute(statements[corruption])
@@ -2890,8 +2895,8 @@ def test_application_container_exposes_one_checkpoint_entrypoint(
     assert initial_execution._saver is checkpointer
     assert container.terminal_completion_notification_service._saver is checkpointer
     assert (
-        container.terminal_completion_notification_service._session_orchestrator
-        is container.session_orchestrator
+        container.terminal_completion_notification_service._result_dispatcher
+        is container.runtime_source_dispatcher
     )
 
 
@@ -3097,7 +3102,7 @@ def test_read_rejects_broken_storage_commit_offset_chain(
         root = _main_thread_node(sessions_dir, SESSION_ID)
         with sqlite3.connect(root / "rollout" / "index.sqlite") as connection:
             connection.execute(
-                "UPDATE storage_commits SET jsonl_offset_after = jsonl_offset_after - 1 "
+                "UPDATE storage_commits SET jsonl_end_offset = jsonl_end_offset - 1 "
                 "WHERE commit_id = (SELECT MAX(commit_id) FROM storage_commits)"
             )
             connection.commit()
@@ -3199,7 +3204,7 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
             "status",
         },
         "storage_commits": {
-            "transaction_id",
+            "commit_id",
             "jsonl_start_offset",
             "jsonl_end_offset",
             "status",
@@ -3208,7 +3213,6 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
             "control_sequence",
             "control_kind",
             "payload_json",
-            "event_hash",
         },
         "branches": {"branch_id", "branch_kind", "head_view_id", "head_checkpoint_id"},
         "context_views": {
@@ -3216,18 +3220,8 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
             "parent_view_id",
             "view_kind",
             "head_message_sequence",
-        },
-        "context_view_ranges": {
-            "view_id",
-            "range_index",
-            "source_kind",
-            "start_message_sequence",
-        },
-        "context_view_jumps": {
-            "view_id",
-            "jump_level",
-            "ancestor_view_id",
-            "ancestor_depth",
+            "lineage_depth",
+            "lineage_skip_sequence",
         },
         "messages": {
             "message_sequence",
@@ -3236,14 +3230,15 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
             "jsonl_length",
             "content_hash",
         },
-        "message_projections": {"message_sequence", "visible_text", "has_tool_calls"},
+        "message_projections": {"message_sequence", "has_visible_text", "has_tool_calls"},
         "turns": {
             "turn_id",
             "turn_ordinal",
             "user_message_sequence",
             "final_message_sequence",
         },
-        "context_view_turns": {"view_id", "turn_id", "logical_turn_ordinal"},
+        "context_turn_set_pages": {"set_sequence", "page_ordinal", "page_id"},
+        "context_turn_page_coordinates": {"page_id", "turn_ordinal", "logical_turn_ordinal", "root_item_sequence"},
         "tool_calls": {
             "tool_call_id",
             "assistant_message_sequence",
@@ -3256,17 +3251,19 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
             "reasoning_text",
             "summary_text",
         },
-        "checkpoints": {
+        "checkpoints": {"checkpoint_id", "control_sequence"},
+        "checkpoint_runtime": {
             "checkpoint_id",
             "checkpoint_json",
             "versions_seen_blob",
             "pending_sends_blob",
         },
-        "checkpoint_channels": {
-            "checkpoint_id",
+        "checkpoint_channel_bindings": {
+            "checkpoint_sequence",
             "channel_name",
             "storage_kind",
             "value_state",
+            "view_sequence",
         },
         "pending_writes": {"checkpoint_id", "task_id", "task_path", "write_index"},
         "fork_origins": {"fork_id", "source_session_id", "fork_mode", "relationship"},
@@ -3293,6 +3290,9 @@ def test_rollout_schema_exposes_all_authoritative_tables_and_core_constraints(
             )
         }
         assert set(expected_columns) <= tables
+        assert connection.execute(
+            "SELECT type FROM sqlite_master WHERE name = 'checkpoint_channels'"
+        ).fetchone() == ("view",)
         for table, columns in expected_columns.items():
             actual = {
                 row[1] for row in connection.execute(f"PRAGMA table_info({table})")

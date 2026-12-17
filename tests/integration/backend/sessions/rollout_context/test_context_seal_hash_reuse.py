@@ -25,6 +25,8 @@ from app.services.infrastructure.rollout_context.assembly import (
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
+    pack_snapshot_manifest,
+    read_snapshot_manifest,
 )
 from app.services.infrastructure.rollout_context.assembly.plans import manifest
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -334,9 +336,9 @@ def test_prepare_restores_source_details_in_one_snapshot(
     disk_reads = [call for call in calls if call["manifests"]]
     assert len(disk_reads) == 3
     for call in disk_reads:
-        assert call["borrowed"] is None
-        assert len(call["owned"]) == 1
-        snapshot, = call["owned"]
+        assert call["owned"] == []
+        snapshot = call["borrowed"]
+        assert snapshot is not None
         assert snapshot.closed
         assert call["manifests"] == [snapshot] * source_count
         assert call["bodies"] == [snapshot] * source_count
@@ -380,12 +382,12 @@ def test_prepare_promotes_source_frontiers_with_linear_identity_lookup(
             active[-1]["identity_reads"] += 1
         return original_attribute(provenance, name)
 
-    def observe_frozen(snapshot):
+    def observe_frozen(snapshot, *, tracking_by_contribution):
         call = {"identity_reads": 0, "item_visits": 0}
         calls.append(call)
         active.append(call)
         try:
-            sources, roots = original_frozen(snapshot)
+            sources, roots = original_frozen(snapshot, tracking_by_contribution=tracking_by_contribution)
         finally:
             active.pop()
         call.update(sources=len(sources), roots=len(roots))
@@ -653,13 +655,15 @@ def test_cold_registry_hash_binds_actual_snapshot_text(production_context, damag
     original = connection.execute(
         "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (snapshot.assembly_id,),
     ).fetchone()[0]
-    altered = " " + original if damage == "whitespace" else original[:-1] + ',"unknown":null}'
+    altered = b" " + original if damage == "whitespace" else pack_snapshot_manifest(
+        {**read_snapshot_manifest(original), "unknown": None},
+    )
     with connection:
         connection.execute(
             "UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?",
             (altered, snapshot.assembly_id),
         )
-    expected_error = "source-mismatch: assembly content manifest 非canonical JSON" if damage == "whitespace" else "source-mismatch: sealed plan preimage 与 assembly 不一致"
+    expected_error = "source-mismatch: assembly content manifest 格式不受支持" if damage == "whitespace" else "source-mismatch: sealed plan preimage 与 assembly 不一致"
     with (
         RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold,
         pytest.raises(ValueError, match=expected_error),

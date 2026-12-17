@@ -1,9 +1,10 @@
+import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import { useId, useState, type FormEvent } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import ModalDialog from '../../../web/src/components/overlays/ModalDialog.js';
+import { SearchDropdownField } from '../../../web/src/components/overlays/SearchDropdownField.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import type { Draft, Field, PortModel } from './model.js';
-import type { Side } from './renderer.js';
 
 const endpoints = [
   ['listener', 'entryHeading', 'entryDescription', 'listener', 'listenAddress', 'listenPort'],
@@ -40,21 +41,14 @@ export function PortEditor({ model, initial, id, onClose }: {
     }
   }
 
-  function hostOptions(side: Side) {
-    const value = values[`${side}Host`];
-    return <>
-      {!model.hosts.some(host => host.host_id === value) && <option value={value} disabled>
-        {value} · {t('hostPorts.unavailable')}
-      </option>}
-      {model.hosts.map(host => <option key={host.host_id} value={host.host_id}>
-        {host.label}{host.kind === 'local' ? ` · ${t('hostPorts.gatewayMachine')}` : ''}
-      </option>)}
-    </>;
-  }
+  const hosts = model.hosts.map(host => ({
+    id: host.host_id, label: host.label,
+    description: host.kind === 'local' ? t('hostPorts.gatewayMachine') : host.description,
+  }));
 
-  return <ModalDialog className="workspace-dialog port-editor" labelledBy={title} initialFocus="[name=listenerHost]"
+  return <ModalDialog className="workspace-dialog port-editor" labelledBy={title} initialFocus=".port-editor-host button"
     aria-busy={busy} busy={busy} onClose={onClose}>
-    <div className="workspace-dialog-header"><h2 id={title}>{t(id ? 'hostPorts.edit' : 'hostPorts.add')}</h2></div>
+    <div className="workspace-dialog-header"><h2 id={title}>{t(id ? 'hostPorts.edit' : 'hostPorts.add')}</h2>{error && <PanelFeedback message={error} />}</div>
     <form onSubmit={submit}>
       <div className="port-editor-scroll">
         {endpoints.map(([side, heading, description, hostLabel, addressLabel, portLabel]) => (
@@ -62,10 +56,14 @@ export function PortEditor({ model, initial, id, onClose }: {
             <legend>{t(`hostPorts.${heading}`)}</legend>
             <div className="workspace-dialog-grid port-editor-fields">
               <p className="workspace-dialog-wide">{t(`hostPorts.${description}`)}</p>
-              <label className="port-editor-host">{t(`hostPorts.${hostLabel}`)}
-                <select name={`${side}Host`} value={values[`${side}Host`]}
-                  onChange={event => update(`${side}Host`, event.currentTarget.value)}>{hostOptions(side)}</select>
-              </label>
+              <div className="port-editor-host">
+                <label htmlFor={`${title}-${side}-host`}>{t(`hostPorts.${hostLabel}`)}</label>
+                <SearchDropdownField id={`${title}-${side}-host`} label={t(`hostPorts.${hostLabel}`)}
+                  items={hosts} selected={values[`${side}Host`]} disabled={busy}
+                  caption={hosts.some(host => host.id === values[`${side}Host`]) ? undefined
+                    : `${values[`${side}Host`]} · ${t('hostPorts.unavailable')}`}
+                  onSelect={({ id }) => update(`${side}Host`, id)} />
+              </div>
               <label>{t(`hostPorts.${addressLabel}`)}
                 <input required value={values[`${side}Address`]} spellCheck={false}
                   onChange={event => update(`${side}Address`, event.currentTarget.value)} />
@@ -90,7 +88,6 @@ export function PortEditor({ model, initial, id, onClose }: {
           <p className="workspace-dialog-wide" id={`${title}-protocol`}>{t('hostPorts.protocolHint')}</p>
         </fieldset>
       </div>
-      {error && <p className="workspace-dialog-error bt-error-notice" role="alert">{error}</p>}
       <div className="workspace-dialog-actions">
         <button type="button" disabled={busy} onClick={onClose}>{t('hostPorts.cancel')}</button>
         <button type="submit" disabled={busy} className={id ? 'workspace-dialog-primary' : undefined}>

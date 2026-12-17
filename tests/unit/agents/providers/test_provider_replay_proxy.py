@@ -113,7 +113,7 @@ async def test_failed_model_pool_close_keeps_retry_and_releases_the_other_pool(
         "network": {"proxy": {"mode": "direct"}},
         "proxy_environment": {},
         "proxy_routes": direct_proxy_routes,
-    }, runtime_config={}, invocation_purpose="tool_test")
+    }, request_overrides={}, invocation_purpose="tool_test")
     async_owner = model._provider_http_client(is_async=True)
     sync_owner = model._provider_http_client(is_async=False)
     assert model._provider_http_client(is_async=True) is async_owner
@@ -203,7 +203,7 @@ async def test_actual_adapters_replay_without_creating_live_transports(
                 "proxy_routes": ProxyRoutes.from_configuration(
                     proxy, environment=proxy_environment,
                 ),
-            }, runtime_config={}, invocation_purpose="tool_test",
+            }, request_overrides={}, invocation_purpose="tool_test",
         )
         if asynchronous:
             text = "".join([chunk.text async for chunk in model.astream("hi")])

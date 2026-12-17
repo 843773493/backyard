@@ -6,6 +6,7 @@
 
 - 新增“模型方案／Model Plan”（协议及代码统一 ModelPlan），以稳定 plan_id 标识，保存显示名、首选 ModelReference 和有序回退列表；允许只有首选模型。
 - `settings.workspace.llm.model_plans` 沿显式 extends 单父链按稳定 ID 合并，同 ID 按字段继承，首选完整引用和备用数组各自整体覆盖。
+- 主模型和每个备用模型可以声明请求参数覆盖，复用模型参数表单和现有继承与保存规则。成员参数随候选配方冻结。
 - 原生 Settings 增加模型方案列表与详情，按内容宽度在双栏和同页列表／详情之间切换。Provider／Model 的新增、发现和测试独立进行，已配置模型也可通过“用此模型创建方案”进入详情。
 - **BREAKING**：Agent 改为引用默认方案；移除 Agent primary／fallback。Composer 改为选择当前工作区的方案，不再把 Agent 回退集合当人工选择白名单。
 - **BREAKING**：会话当前选择、工作区按 Agent 默认值、相关 API／生成协议和持久化结构改为方案 ID；模型工具测试及实际调用仍使用完整 ModelReference。

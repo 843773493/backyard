@@ -7,9 +7,15 @@ import math
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path, PureWindowsPath
 
 import httpx
+from boxteam_process_runtime import (
+    OwnedProcess,
+    process_supervisor_path,
+    spawn_owned_process,
+)
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
@@ -19,6 +25,7 @@ from app.gateway.runtime.process_logs import ProcessLogStore
 
 GATEWAY_PROCESS_READY_TIMEOUT_SECONDS = 120
 WORKSPACE_BACKEND_CONNECTION_DRAIN_TIMEOUT_SECONDS = 2
+_WORKSPACE_IDENTITY_TIMEOUT = 30
 _GATEWAY_STARTUP_ENVIRONMENT_KEYS = (
     "BOXTEAM_CONFIG_CANDIDATE_REF",
     "BOXTEAM_CONFIG_GENERATION",
@@ -66,9 +73,21 @@ def resolve_backend_workspace_ids(
     workspace_roots: tuple[Path, ...],
     *,
     initialize: bool = True,
+    check_mount_access: bool = False,
 ) -> tuple[str, ...]:
     """通过一次 Workspace CLI 调用取得多份 UUID；恢复必须只读。"""
+    return _query_backend_workspace_ids(project_root, workspace_roots,
+        initialize=initialize, check_mount_access=check_mount_access)
 
+
+def _query_backend_workspace_ids(
+    project_root: Path,
+    workspace_roots: tuple[Path, ...],
+    *,
+    initialize: bool,
+    check_mount_access: bool = False,
+    allow_missing: bool = False,
+) -> tuple[str, ...]:
     if not workspace_roots:
         return ()
 
@@ -92,21 +111,25 @@ def resolve_backend_workspace_ids(
         command.extend(("--workspace-root", str(resolved_workspace_roots[0])))
     else:
         command.append("--workspace-roots-stdin")
-        cli_input = json.dumps([str(root) for root in resolved_workspace_roots])
+        cli_input = json.dumps([str(root) for root in resolved_workspace_roots]).encode()
     if not initialize:
         command.append("--read-only")
+    if allow_missing:
+        command.append("--allow-missing")
+    if check_mount_access:
+        command.append("--check-mount-access")
 
     try:
-        result = subprocess.run(
-            command,
+        deadline = time.monotonic() + _WORKSPACE_IDENTITY_TIMEOUT
+        process = spawn_owned_process(
+            process_supervisor_path(resolved_project_root), command,
             cwd=resolved_project_root,
             env=_local_child_environment(),
-            capture_output=True,
-            text=True,
-            input=cli_input,
-            timeout=30,
-            check=False,
+            stdin=subprocess.PIPE if cli_input is not None else None,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startup_timeout=_WORKSPACE_IDENTITY_TIMEOUT,
         )
+        code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()), stdin=cli_input)
     except OSError as error:
         logger.exception("Workspace backend UUID CLI 启动失败")
         raise type(error)(error.errno, "Workspace backend UUID CLI 启动失败") from error
@@ -115,20 +138,20 @@ def resolve_backend_workspace_ids(
             "Workspace backend UUID CLI 超时: stdout=%r, stderr=%r",
             error.stdout, error.stderr,
         )
-        raise subprocess.TimeoutExpired("Workspace backend UUID CLI", error.timeout) from error
+        raise subprocess.TimeoutExpired("Workspace backend UUID CLI", _WORKSPACE_IDENTITY_TIMEOUT) from error
+    output = stdout.decode(errors="replace")
+    diagnostics = stderr.decode(errors="replace")
     try:
-        if result.returncode != 0:
-            raise RuntimeError(
-                "Workspace backend UUID CLI 执行失败: "
-                f"exit={result.returncode}"
-            )
-        if result.stderr:
+        if code != 0:
+            operation = "Workspace 新挂载预检" if check_mount_access else "Workspace backend UUID CLI 执行"
+            raise RuntimeError(f"{operation}失败: exit={code}")
+        if diagnostics:
             raise RuntimeError(
                 "Workspace backend UUID CLI 成功时 stderr 必须为空: "
                 "收到非空诊断输出"
             )
-        workspace_ids = result.stdout.splitlines()
-        if not result.stdout.endswith("\n") or len(workspace_ids) != len(
+        workspace_ids = output.splitlines()
+        if not output.endswith("\n") or len(workspace_ids) != len(
             resolved_workspace_roots
         ):
             expected_output = (
@@ -142,6 +165,8 @@ def resolve_backend_workspace_ids(
             )
 
         for workspace_id in workspace_ids:
+            if not workspace_id and allow_missing:
+                continue
             try:
                 validate_workspace_id(workspace_id)
             except RuntimeError as error:
@@ -152,7 +177,7 @@ def resolve_backend_workspace_ids(
     except (RuntimeError, TypeError, ValueError):
         logger.error(
             "Workspace backend UUID CLI 输出无效: roots=%s, exit=%s, stdout=%r, stderr=%r",
-            resolved_workspace_roots, result.returncode, result.stdout, result.stderr,
+            resolved_workspace_roots, code, output, diagnostics,
         )
         raise
 
@@ -171,9 +196,16 @@ def resolve_backend_workspace_id(
     )[0]
 
 
+def find_backend_workspace_id(project_root: Path, workspace_root: Path) -> str | None:
+    """由原 Workspace 身份 owner 区分尚未初始化和读取失败。"""
+    workspace_id, = _query_backend_workspace_ids(project_root, (workspace_root,),
+        initialize=False, allow_missing=True)
+    return workspace_id or None
+
+
 async def wait_for_http_ok(
     url: str,
-    process: subprocess.Popen[str] | None = None,
+    process: subprocess.Popen[str] | OwnedProcess | None = None,
     *,
     request_timeout_seconds: float = 2,
     poll_interval_seconds: float = 0.5,
@@ -182,10 +214,10 @@ async def wait_for_http_ok(
     last_error: Exception | None = None
     async with httpx.AsyncClient(timeout=request_timeout_seconds, trust_env=False) as client:
         while asyncio.get_running_loop().time() < deadline:
-            if process is not None and process.poll() is not None:
+            if process is not None and (exit_code := process.poll()) is not None:
                 raise RuntimeError(
                     "进程提前退出: "
-                    f"pid={process.pid}, returncode={process.returncode}, url={url}"
+                    f"pid={process.pid}, returncode={exit_code}, url={url}"
                 )
             try:
                 response = await client.get(
@@ -222,15 +254,16 @@ def start_local_backend_process(
         WORKSPACE_BACKEND_CONNECTION_DRAIN_TIMEOUT_SECONDS
     ),
 ) -> ManagedProcess:
-    mounted = MountedWorkspaceRegistry(list(mounts))
+    if not mounts:
+        raise ValueError("启动 Backend 必须提供工作区挂载集合")
     if not backend_generation.strip():
         raise ValueError("启动 Backend 必须提供 generation")
     python_executable = resolve_python_executable()
     env = _local_child_environment()
     env["BOXTEAM_PROJECT_ROOT"] = str(project_root)
     env["BOXTEAM_BACKEND_GENERATION"] = backend_generation
-    env["BOXTEAM_MOUNTED_WORKSPACES"] = json.dumps(
-        [mount.to_payload() for mount in mounted.mounts], separators=(",", ":"),
+    env[MountedWorkspaceRegistry.ENVIRONMENT_VARIABLE] = json.dumps(
+        [mount.to_payload() for mount in mounts], separators=(",", ":"),
     )
     env["PYTHONUNBUFFERED"] = "1"
     if extra_env:
@@ -276,7 +309,7 @@ def start_local_backend_process(
         "启动工作区后端: pid=%s port=%s workspace=%s log=%s",
         process.pid,
         port,
-        ",".join(mounted.workspace_ids),
+        ",".join(mount.workspace_id for mount in mounts),
         log_path,
     )
     return ManagedProcess(process=process, log_file=log_file)

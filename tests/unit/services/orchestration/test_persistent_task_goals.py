@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from boxteam_plugin_sdk.request_context import (
@@ -15,13 +15,13 @@ from boxteam_plugin_sdk.request_context import (
 from langchain_core.messages import HumanMessage
 
 from app.core.exceptions import NotFoundError
-from app.core.identifier import create_prefixed_id
-from app.core.resource_uri import thread_resource_uri
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     get_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.identifier import create_prefixed_id
+from app.core.resource_uri import thread_resource_uri
 from app.domain.itemized.runtime_wakeup import (
     RuntimeExecutionProgress,
 )
@@ -53,7 +53,7 @@ class _Sessions:
         return session_id
 
     @asynccontextmanager
-    async def automation_admission(self, targets):
+    async def persistent_task_admission(self, targets):
         yield
 
     def assert_new_work(self, session_id, thread_id):
@@ -137,7 +137,7 @@ class _Store:
     def get(self, task_id):
         return SimpleNamespace(application_type="goal")
 
-    def list_automations(self):
+    def list_persistent_tasks(self):
         return []
 
     def schedule_due(self, now, *, excluded_task_ids=frozenset()):
@@ -148,6 +148,9 @@ class _Store:
 
 
 class _Jobs:
+    def pending_thread_settlements(self):
+        return {}
+
     def advancement_paused(self, session_id, thread_id):
         return (session_id, thread_id) in self.paused_threads
 
@@ -175,13 +178,16 @@ class _Orchestrator:
     def __init__(self):
         self.calls = []
         self.accepted = {}
+        self.context_published = Mock()
+        self.publish_context = AsyncMock()
+        self.submitted = Mock(side_effect=lambda _session, _thread, *, idempotency_key: self.accepted.get(idempotency_key))
 
-    async def submit_runtime_event(
+    async def submit(
         self,
         session_id,
+        thread_id,
         message,
         *,
-        thread_id,
         source_id,
         idempotency_key,
         queue_dispatch_policy="after_execution",
@@ -228,12 +234,11 @@ def session_orchestrator() -> _Orchestrator:
 async def goal_runtime(goal_service, job_service, session_orchestrator):
     store = goal_service._store
     runtime = PersistentTaskRuntime(
-        store=store, orchestrator=session_orchestrator, dispatcher=Mock(), sessions=_Sessions(),
+        store=store, dispatcher=session_orchestrator, sessions=_Sessions(),
         events=Mock(), clock=lambda: datetime.now(UTC), workspace_root=Path.cwd(), saver=Mock(),
-        job_events=_Bus(), goals=goal_service, jobs=job_service, generation=Mock(), messages=Mock(), trace=Mock(),
-        derived=Mock(),
+        job_events=_Bus(), goals=goal_service, jobs=job_service, messages=Mock(), trace=Mock(),
+        derived=Mock(), history_transport=Mock(), memory=Mock(),
     )
-    runtime._dispatcher.submitted.side_effect = lambda _session, _thread, *, idempotency_key: session_orchestrator.accepted.get(idempotency_key)
 
     def record(session, thread, job):
         observed = job_service.job
@@ -247,7 +252,9 @@ async def goal_runtime(goal_service, job_service, session_orchestrator):
     )
     runtime._saver.execution_progress.return_value = RuntimeExecutionProgress("completed", datetime.now(UTC).isoformat(), 17)
     runtime._sessions.session_read_admission = lambda _session: _read_admission()
-    runtime._sessions.path_resolver = SimpleNamespace(resolve_thread_node=lambda *_args: None)
+    runtime._sessions.path_resolver = SimpleNamespace(
+        resolve_thread_node=lambda *_args: None, resolve_readable_thread_node=lambda *_args: None,
+    )
     await runtime.start()
     yield runtime
     if runtime._worker is not None:
@@ -355,7 +362,7 @@ async def test_goal_request_accepts_pause_after_enqueue_and_processes_same_work_
 
 
 @pytest.fixture
-def edited_automation(goal_runtime, job_service, empty_workspace_scope):
+def edited_task(goal_runtime, job_service, empty_workspace_scope):
     workspace_id, root = empty_workspace_scope
     session_id, paused_thread, active_thread = (create_prefixed_id(prefix) for prefix in ("ses", "thr", "thr"))
     configuration = PersistentTaskConfigurationDTO.model_validate({
@@ -376,9 +383,9 @@ def edited_automation(goal_runtime, job_service, empty_workspace_scope):
 
 @pytest.mark.parametrize("phase", ["pending", "checking", "delivering"])
 async def test_worker_suppresses_stale_run_instead_of_requeueing_its_paused_target(
-    goal_runtime, edited_automation, phase,
+    goal_runtime, edited_task, phase,
 ):
-    store, task, active_thread = edited_automation
+    store, task, active_thread = edited_task
     run = store.trigger(task.task_id, PersistentTaskCheckRequest(
         expected_revision=task.revision, idempotency_key="old-run"), goal_runtime.clock(), request_id=None)
     if phase != "pending":
@@ -622,7 +629,7 @@ async def test_close_admission_waits_for_admitted_dispatch_without_consuming_nex
     session_orchestrator: _Orchestrator,
 ) -> None:
     entered, release = asyncio.Event(), asyncio.Event()
-    real_dispatch = session_orchestrator.submit_runtime_event
+    real_dispatch = session_orchestrator.submit
 
     async def blocked_dispatch(*args, **kwargs) -> None:
         entered.set()
@@ -631,7 +638,7 @@ async def test_close_admission_waits_for_admitted_dispatch_without_consuming_nex
 
     if window == "dispatch":
         monkeypatch.setattr(
-            session_orchestrator, "submit_runtime_event", blocked_dispatch
+            session_orchestrator, "submit", blocked_dispatch
         )
     else:
         @asynccontextmanager
@@ -715,13 +722,13 @@ async def test_started_owner_is_frozen_before_a_later_goal_replacement(goal_runt
 @pytest.mark.asyncio
 async def test_goal_work_freezes_request_identity_instead_of_using_worker_context(goal_runtime, goal_service, session_orchestrator, monkeypatch):
     identities = []
-    original = session_orchestrator.submit_runtime_event
+    original = session_orchestrator.submit
 
     async def submit(*args, **kwargs):
         identities.append((get_current_request_id(), get_current_gateway_id()))
         await original(*args, **kwargs)
 
-    monkeypatch.setattr(session_orchestrator, "submit_runtime_event", submit)
+    monkeypatch.setattr(session_orchestrator, "submit", submit)
     await goal_service.set("sess_1", objective="第一个请求")
     for request_id, gateway_id in [("req-first", "gateway_" + "a" * 32), ("req-second", "gateway_" + "b" * 32)]:
         request_token = set_current_request_id(request_id)
@@ -774,7 +781,7 @@ async def test_terminal_work_uses_the_observed_job_after_registry_removal(goal_r
 
     monkeypatch.setattr(job_service, "get", removed)
     async with asyncio.timeout(1):
-        while goal_runtime._application_work or goal_runtime._inflight:
+        while goal_runtime._job_observations or goal_runtime._application_work or goal_runtime._inflight:
             await asyncio.sleep(0)
     goal_runtime.assert_healthy()
     current = await goal_service.get("sess_1")

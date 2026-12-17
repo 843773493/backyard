@@ -26,7 +26,8 @@ function toolItem(toolName: string): AggregatedToolItem {
     },
     rawEnd: {
       result: {
-        chunk_id: "term_exec_command",
+        chunk_id: "08f1b4",
+        terminal_id: "term_exec_command",
         exit_code: 0,
         output: "/workspace",
         original_token_count: 2,
@@ -50,13 +51,14 @@ function newProtocolToolItem(
   };
 }
 
-test("exec_command 使用持久终端专用展示", () => {
+test("单次命令结束后区分终端 ID 与输出块 ID，不承诺可以重开终端", () => {
   const item = toolItem("exec_command");
   const display = deriveToolRowDisplay(item, true);
 
-  expect(display.previewText).toBe("命令已完成，终端仍可打开");
-  expect(display.detailsContent?.result).toContain("term_exec_command");
-  expect(display.detailsContent?.result).toContain("终端关闭");
+  expect(display.previewText).toBe("命令已结束");
+  expect(display.detailsContent?.result).toContain("终端 ID：`term_exec_command`");
+  expect(display.detailsContent?.result).toContain("输出块 ID：08f1b4");
+  expect(display.detailsContent?.result).not.toContain("重新打开终端");
   expect(display.detailsContent?.result).toContain("/workspace");
   expect(display.detailsContent?.input).toContain("10000");
 });
@@ -66,7 +68,7 @@ test("exec_command 优先使用新协议的参数和结果字段，并识别 exi
     "exec_command",
     { cmd: "ls -la", workdir: ".", yield_time_ms: 10000 },
     {
-      chunk_id: "term_live",
+      chunk_id: "b13a0c",
       output: "README.md",
       exit_code: 0,
       status: "success",
@@ -74,10 +76,11 @@ test("exec_command 优先使用新协议的参数和结果字段，并识别 exi
   );
   const display = deriveToolRowDisplay(item, true);
 
-  expect(display.previewText).toBe("命令已完成，终端仍可打开");
+  expect(display.previewText).toBe("命令已结束");
   expect(display.detailsContent?.input).toContain("ls -la");
   expect(display.detailsContent?.result).toContain("README.md");
-  expect(display.detailsContent?.result).toContain("命令已完成");
+  expect(display.detailsContent?.result).toContain("命令已结束");
+  expect(display.detailsContent?.result).not.toContain("终端 ID");
 });
 
 test("展开终端工具行时预览和详情共用一次参数与结果解析", () => {
@@ -101,7 +104,7 @@ test("展开终端工具行时预览和详情共用一次参数与结果解析",
   expect(observation.parsedPayloads).toHaveLength(2);
   expect(observation.parsedPayloads.filter((payload) => payload === item.inputText)).toHaveLength(1);
   expect(observation.parsedPayloads.filter((payload) => payload === item.resultText)).toHaveLength(1);
-  expect(observation.display.previewText).toBe("命令已完成，终端仍可打开");
+  expect(observation.display.previewText).toBe("命令已结束");
   expect(observation.display.detailsContent?.input).toContain("bun run dev");
   expect(observation.display.detailsContent?.result).toContain("x".repeat(100_000));
 });
@@ -117,7 +120,7 @@ test("后台 exec_command 只返回 session_id 时显示仍在运行", () => {
   );
   const display = deriveToolRowDisplay(item, true);
 
-  expect(display.previewText).toBe("命令仍在运行，终端可 attach");
+  expect(display.previewText).toBe("命令运行中");
   expect(display.detailsContent?.result).toContain("命令运行中");
   expect(display.detailsContent?.result).toContain("term_background");
 });
@@ -150,27 +153,46 @@ test("结构化工具失败优先显示错误原因", () => {
   }
 });
 
+test("直接投影的调试配置调用失败时不把旧状态快照当成本次结果", () => {
+  const item = newProtocolToolItem("list_debug_configurations", {}, {
+    ok: false,
+    error: { code: "debug_not_available", message: "调试服务不可用" },
+    state: { status: "exited", active_configuration_name: "demo", configurations: [{ name: "demo" }] },
+  });
+  item.failed = true;
+  expect(deriveToolRowDisplay(item, true)).toMatchObject({
+    toolLabel: "查看调试配置", previewText: "调试服务不可用",
+    detailsContent: { rawResult: true, result: item.resultText },
+  });
+});
+
 test("已移除的 filesystem execute 不再属于常规内部工具", () => {
   expect(isRoutineInternalToolItem(toolItem("execute"))).toBe(false);
 });
 
-test("write_stdin 使用模型熟悉的 session_id 展示持续终端", () => {
+test("write_stdin 的调用参数与回执引用同一终端时只展示一次终端 ID", () => {
   const item = toolItem("write_stdin");
   item.rawStart.args = {
     session_id: "term_running",
     chars: "yes\r",
   };
   item.rawEnd.result = {
-    chunk_id: "term_running",
+    chunk_id: "8f3e9d",
+    terminal_id: "term_running",
     session_id: "term_running",
     output: "yes",
     wall_time_seconds: 0.25,
   };
   const display = deriveToolRowDisplay(item, true);
 
-  expect(display.previewText).toBe("已写入，命令仍在运行");
-  expect(display.detailsContent?.result).toContain("term_running");
+  expect(display.previewText).toBe("命令运行中");
+  expect(display.detailsContent?.input).not.toContain("term_running");
+  expect(display.detailsContent?.result).toContain("终端 ID：`term_running`");
   expect(display.detailsContent?.result).toContain("yes");
+  const interactive = newProtocolToolItem("write_stdin", { session_id: "term_running", chars: "" }, {
+    terminal_id: "term_running", session_id: "term_running", status: "interactive",
+  });
+  expect(deriveToolRowDisplay(interactive, false).previewText).toBe("交互终端仍在运行");
 });
 
 test("未知工具结果不使用会误导为成功的折叠文案", () => {
@@ -196,4 +218,35 @@ test("Skill 加载工具由明确工具名分类，错误回执保留原结果",
   item.rawEnd.result = item.resultText;
   expect(isSkillInternalToolItem(item)).toBe(true);
   expect(deriveToolRowDisplay(item, false).previewText).toContain('"status":"error"');
+});
+
+test("悬停参数来自完整调用输入并保留 JSON 结构", () => {
+  const item = newProtocolToolItem(
+    "invoke_extension_tool",
+    { tool_name: "read_context", arguments: { scope: "workspace", view: "overview" } },
+    {},
+  );
+  const display = deriveToolRowDisplay(item, false);
+
+  expect(display.parametersText).toContain('"tool_name": "read_context"');
+  expect(display.parametersText).toContain('\n  "arguments": {');
+});
+
+test("既无调用正文也无原始参数的工具行不提供悬停参数", () => {
+  const display = deriveToolRowDisplay(
+    { ...toolItem("exec_command"), inputText: "", rawStart: {} },
+    false,
+  );
+
+  expect(display.parametersText).toBeUndefined();
+});
+
+test("超长调用参数按上限截断并保留省略标记", () => {
+  const display = deriveToolRowDisplay(
+    newProtocolToolItem("write_file", { path: "a.txt", content: "x".repeat(4000) }, {}),
+    false,
+  );
+
+  expect(display.parametersText?.endsWith("…")).toBe(true);
+  expect(display.parametersText?.length).toBeLessThanOrEqual(1201);
 });

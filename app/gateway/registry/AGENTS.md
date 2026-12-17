@@ -5,7 +5,7 @@
 
 - `core.py`：顶层常量/数据类（`WorkspaceTarget`/`WorkspaceRouteLease`/
   `GatewayRegistryBatchHandle` 等）与 `RegistryCoreMixin`（`__init__` 与核心属性）。
-- `persistence.py`：registry 快照持久化（`_load`/`_save`）与 commit observer。
+- `persistence.py`：registry 快照读取、提交与 commit observer。受管 Gateway 使用 [状态库](../control/gateway_state/AGENTS.md)的 registry 事务，`workspaces.json` 可作为既有导入来源。
 - `crud.py`：目标增删改、排序、激活、重命名与父子关系。
 - `routes.py`：路由租约、引用计数与代理目标解析。
 - `owners.py`：资源导航、控制面发现与联邦搜索共用的稳定 Gateway／workspace 归属；不把 route 别名当 owner。
@@ -34,7 +34,7 @@
 - 注册表保有控制面身份、成员关系与路由；受管 Backend 进程 handle 和 generation 只归唯一 runtime owner，成员不复制 handle，不能按 URL 猜共享关系。
 - 声称纯搬迁时仍须逐行核验语义；实际合同变更要迁齐调用方，不能以搬迁名义夹带行为变化。
 - 新增模块必须保持每文件 ≤800 行。
-- 注册表写入必须原子替换并限制为当前用户可读写。
+- 注册表提交沿用原持久化事务和本机文件访问权限。
 - 远端管理引用沿用请求／流两类计数。停用保护正在进行的普通请求，但必须使已有工作区及管理观察失效；观察结清前保留 retired 隧道。原 registry 不向远端发送停止业务任务的命令。
 - 失败直接抛出明确错误，不得静默切换到其它工作区。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。

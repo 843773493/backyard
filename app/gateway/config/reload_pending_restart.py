@@ -385,7 +385,7 @@ class ReloadPendingRestartMixin:
                     ),
                 )
 
-            promoted = settlement.commit(promote_pending)
+            promoted = settlement.commit_promotion(promote_pending)
             self._status = replace(
                 self._status,
                 healthy=True,

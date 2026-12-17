@@ -2,20 +2,46 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from errno import EACCES, ENOENT, ENOTDIR
 from pathlib import Path
 from stat import S_ISREG
 from typing import Never
 from uuid import UUID, uuid4
 
-from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.failures import report_failure
+from app.core.filesystem import fsync_directory, native_io_path
 from app.core.identifier import create_uuid_hex
 
 WORKSPACE_IDENTITY_FILE_NAME = "workspace-identity.json"
+logger = logging.getLogger(__name__)
+
+
+def check_workspace_mount_access(workspace_root: Path) -> None:
+    """核对新挂载需要的目录条件，不写入工作区。"""
+    root = native_io_path(workspace_root)
+    if not root.is_dir():
+        if root.exists():
+            logger.error("工作区根不是目录: %s", workspace_root)
+            raise NotADirectoryError(ENOTDIR, "工作区根不是目录")
+        logger.error("工作区目录不存在: %s", workspace_root)
+        raise FileNotFoundError(ENOENT, "工作区目录不存在")
+    if not os.access(root, os.W_OK | os.X_OK):
+        logger.error("工作区目录不可写: %s", workspace_root)
+        raise PermissionError(EACCES, "工作区目录不可写，无法创建 .boxteam 运行时数据")
+    metadata = root / ".boxteam"
+    if metadata.is_dir():
+        if not os.access(metadata, os.W_OK | os.X_OK):
+            logger.error("工作区运行时目录不可写: %s", metadata)
+            raise PermissionError(EACCES, "工作区运行时目录不可写，无法保存会话和服务状态")
+    elif metadata.exists() or metadata.is_symlink():
+        logger.error("工作区运行时目录不是目录: %s", metadata)
+        raise NotADirectoryError(ENOTDIR, "工作区运行时目录不是目录")
+
 
 def _identity_failure(identity_path: Path, stage: str, reason: str, *, error: BaseException) -> str:
     message = f"{reason}: artifact=workspace_identity, stage={stage}"
@@ -229,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="只读取既有身份；缺失时直接失败，不初始化目录或 UUID",
     )
+    parser.add_argument("--allow-missing", action="store_true", help="只读查询时用空行表示身份尚未初始化")
+    parser.add_argument("--check-mount-access", action="store_true", help="先核对新挂载所需目录的访问条件")
     root_options = parser.add_mutually_exclusive_group(required=True)
     root_options.add_argument(
         "--workspace-root",
@@ -242,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
         help="从标准输入读取 Workspace 根目录 JSON 数组",
     )
     args = parser.parse_args(argv)
+    if args.allow_missing and not args.read_only:
+        parser.error("--allow-missing 只能用于 --read-only")
     workspace_roots = (
         tuple(args.workspace_root)
         if args.workspace_root is not None
@@ -250,7 +280,13 @@ def main(argv: list[str] | None = None) -> int:
     identity_reader = (
         read_workspace_id if args.read_only else load_or_create_workspace_id
     )
-    print("\n".join(identity_reader(root) for root in workspace_roots))
+    if args.check_mount_access:
+        for root in workspace_roots:
+            check_workspace_mount_access(root)
+    if args.allow_missing:
+        print("\n".join(_read_existing_workspace_id(workspace_identity_path(root)) or "" for root in workspace_roots))
+    else:
+        print("\n".join(identity_reader(root) for root in workspace_roots))
     return 0
 
 

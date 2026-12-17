@@ -7,12 +7,12 @@ import sqlite3
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
-    store_snapshot,
-)
 from app.services.infrastructure.rollout_context.assembly.plans.manifest import (
     persisted_runtime_seal_hash,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.assembly.content_dag_through_v56 import (
+    expand_snapshot_content,
+    freeze_snapshot_content,
 )
 
 
@@ -28,8 +28,9 @@ def migrate_assembly_content(connection: sqlite3.Connection) -> None:
         ContextAssemblySnapshot.from_dict(snapshot).validate_hashes()
         if persisted_runtime_seal_hash(raw, detail, input_hash) != seal_hash:
             raise ValueError(f"source-mismatch: assembly migration 历史seal不一致: {assembly_id}")
-        encoded = store_snapshot(connection, snapshot)
-        rebuilt = canonical_json_bytes(load_snapshot(connection, encoded)).decode("utf-8")
+        manifest = freeze_snapshot_content(connection, snapshot)
+        encoded = canonical_json_bytes({**manifest, "_storage_format": "assembly_content_v1"}).decode("utf-8")
+        rebuilt = canonical_json_bytes(expand_snapshot_content(connection, manifest)).decode("utf-8")
         if rebuilt != raw:
             raise ValueError(f"source-mismatch: assembly migration 历史JCS改变: {assembly_id}")
         connection.execute("UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?", (encoded, assembly_id))

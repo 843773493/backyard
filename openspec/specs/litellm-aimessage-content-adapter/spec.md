@@ -9,7 +9,7 @@
 
 ### Requirement: assistant 内容必须使用有序、可校验的 content blocks
 
-LiteLLM 适配器 SHALL 将文本、reasoning、thinking 和 redacted thinking 先转换为经过共享 Schema 校验的 normalized content parts/item drafts。v2 canonical 路径必须由 `assistant_output`/`reasoning` semantic item 和稳定 content-part identity 表达，`AIMessage` 只是 LangChain 执行或 checkpoint projection，不是 v2 rollout 的事实来源。旧 v1 message 的 `AIMessage.content` carrier 只允许由一次性 `legacy_import_v1_to_v2` migration staging 读取，不能作为正常 provider/history/checkpoint/runtime 的兼容路径。
+LiteLLM 适配器 SHALL 将文本、reasoning、thinking 和 redacted thinking 先转换为经过共享 Schema 校验的 normalized content parts/item drafts。格式4 canonical 路径必须由 `assistant_output`/`reasoning` semantic item 和稳定 content-part identity 表达，`AIMessage` 只是 LangChain 执行或 checkpoint projection。canonical rollout 保存独立语义 Item。
 
 `AIMessage.content` 在兼容投影中 SHALL 保留跨 provider 字段的原始顺序。LiteLLM 的独立字段必须使用以下 carrier block 保存，不能继续作为 `AIMessage` 顶层独立字段，也不能合并成统一的 `type: "reasoning"`：
 
@@ -35,21 +35,21 @@ LiteLLM 适配器 SHALL 将文本、reasoning、thinking 和 redacted thinking �
 }
 ```
 
-Responses reasoning item SHALL 作为 `reasoning_items` carrier 的数组元素保存，并整体保留 LiteLLM 返回的 item。适配器不得按 `id`、`status`、`content`、`summary`、`encrypted_content` 或项目当前已知字段建立白名单；provider 后续增加的字段也必须随 item 一起保存。v2 item finalizer 可以从同一 carrier 生成 canonical reasoning item/content part，但不得丢失 source provider/type/version 或未知字段。
+Responses reasoning item SHALL 作为 `reasoning_items` carrier 的数组元素保存，并整体保留 LiteLLM 返回的 item。适配器不得按 `id`、`status`、`content`、`summary`、`encrypted_content` 或项目当前已知字段建立白名单；provider 后续增加的字段也必须随 item 一起保存。Item finalizer 可以从同一 carrier 生成 canonical reasoning item/content part，但不得丢失 source provider/type/version 或未知字段。
 
 Chat Completions 的纯字符串 `reasoning_content` SHALL 转换为一个 `reasoning_content` carrier；LiteLLM 已返回的 `thinking_blocks` SHALL 整体追加其 `thinking` 或 `redacted_thinking` block，不得抽取 `thinking`/`text` 字段后重建；可见模型文本 SHALL 使用 `text` block。缺失、`null` 或空值不生成空 content block。
 
-适配器 SHALL NOT 将 reasoning、thinking 或 encrypted 数据的副本写入最终 `AIMessage.additional_kwargs` 或项目自定义 `extras`。流式阶段可以暂时使用 `additional_kwargs` 和 `part_id/index` 组装，但 finalizer 必须清理这些运行时字段。`invalid_tool_calls` SHALL 按 LangChain `AIMessage` 字段原样保留，空数组也必须随兼容 projection 持久化；v2 canonical item 通过明确的 payload/extension 字段表达同一事实。
+适配器 SHALL NOT 将 reasoning、thinking 或 encrypted 数据的副本写入最终 `AIMessage.additional_kwargs` 或项目自定义 `extras`。流式阶段可以暂时使用 `additional_kwargs` 和 `part_id/index` 组装，但 finalizer 必须清理这些运行时字段。`invalid_tool_calls` SHALL 按 LangChain `AIMessage` 字段原样保留，空数组也必须随兼容 projection 持久化；canonical Item 通过明确的 payload/extension 字段表达同一事实。
 
 #### Scenario: 纯文本 assistant 响应
 
 - **WHEN** LiteLLM 返回 `content="完成"`，且没有 reasoning 或 thinking 字段
-- **THEN** normalized output 生成一个带稳定 identity 的 text content part；一次性 migration staging 如需保留 v1 projection 才生成 `[{'type': 'text', 'text': '完成'}]`，v2 canonical semantic kind 为 `assistant_output`，additional kwargs 不包含 reasoning 备份
+- **THEN** normalized output 生成一个带稳定 identity 的 text content part；canonical semantic kind 为 `assistant_output`，additional kwargs 不包含 reasoning 备份
 
 #### Scenario: reasoning 与最终文本同时返回
 
 - **WHEN** LiteLLM 返回 `content="最终回答"` 和 `reasoning_content="先检查文件"`
-- **THEN** normalized parts 按来源顺序保留 reasoning carrier 和 text part；一次性 migration staging 可以生成 v1 AIMessage 投影，v2 形成 assistant output/reasoning item 或其 content parts，不存在 `litellm_payload` 或顶层 reasoning 备份字段
+- **THEN** normalized parts 按来源顺序保留 reasoning carrier 和 text part；格式4分别记录 assistant output 与 reasoning Item，不存在 `litellm_payload` 或顶层 reasoning 备份字段
 
 #### Scenario: Responses reasoning item 与最终文本同时返回
 
@@ -87,9 +87,9 @@ Chat Completions 的纯字符串 `reasoning_content` SHALL 转换为一个 `reas
 
 ### Requirement: 历史恢复必须执行目标 provider 投影
 
-系统 SHALL 将 v2 canonical `assistant_output`、reasoning、tool_call 和 tool_result item 视为不可变来源，在模型请求边界根据来源 provider、目标 provider 和能力配置生成临时 LangChain/provider 投影。若一次性 `legacy_import_v1_to_v2` migration staging 读取 v1 `AIMessage`，它只能作为迁移输入；正常 provider/history/checkpoint/runtime 不读取 v1。投影至少支持独立控制可见 content、`reasoning_content`、`thinking_blocks`、reasoning item、summary 和 encrypted reasoning。
+系统 SHALL 将格式4 canonical `assistant_output`、reasoning、tool_call 和 tool_result item 视为不可变来源，在模型请求边界根据来源 provider、目标 provider 和能力配置生成临时 LangChain/provider 投影。投影至少支持独立控制可见 content、`reasoning_content`、`thinking_blocks`、reasoning item、summary 和 encrypted reasoning。
 
-投影 SHALL 保留用户消息、可见 assistant 文本、标准工具调用和工具结果；目标 provider 不支持的 reasoning 必须过滤，不得改写 checkpoint、rollout JSONL 或源 canonical item。`assistant_text` 只属于 projection，不得作为 v2 canonical item kind。
+投影 SHALL 保留用户消息、可见 assistant 文本、标准工具调用和工具结果；目标 provider 不支持的 reasoning 必须过滤，不得改写 checkpoint、rollout JSONL 或源 canonical item。`assistant_text` 只属于 projection，不得作为 canonical Item kind。
 
 #### Scenario: 从 reasoning provider 切换到普通模型
 
@@ -161,13 +161,13 @@ Chat Completions 的纯字符串 `reasoning_content` SHALL 转换为一个 `reas
 
 ### Requirement: checkpoint、rollout 和 Web 投影必须识别有序 content 布局
 
-checkpoint saver、上下文恢复器、rollout item projection 和 Web 历史读取 SHALL 从经过 Schema 校验的有序 canonical content parts/items 提取可见文本、reasoning summary、reasoning 文本、encrypted 存在标记和工具阶段。只有一次性 `legacy_import_v1_to_v2` migration staging 可以读取有序 v1 `AIMessage.content` 并生成迁移报告；正常 history/provider/checkpoint/runtime 不读取 v1 carrier。不得依赖 `additional_kwargs` 的 reasoning 备份或额外 payload 文件。
+checkpoint saver、上下文恢复器、rollout item projection 和 Web 历史读取 SHALL 从经过 Schema 校验的有序 canonical content parts/items 提取可见文本、reasoning summary、reasoning 文本、encrypted 存在标记和工具阶段。不得依赖 `additional_kwargs` 的 reasoning 备份或额外 payload 文件。
 
 Web projection SHALL 不返回 encrypted 正文；full checkpoint 恢复 SHALL 根据 active view 和 ContextRequestPlan 生成完整可执行的 LangChain message projection，模型请求投影才按 provider 能力过滤。该 plan 的 selection 必须消费 Saver 冻结的 `ContextSelectionEntry.ref` tagged union：canonical/request-only source 使用 `ContextRef`，`selection_kind=tool_set` 使用独立 `ToolSetRef`；ToolSetRef 只能进入 Provider tools/tool-config，不能生成 LangChain message 或 canonical history。Provider adapter 必须使用与 ToolSetRef 绑定的 manifest（`tool_set_snapshot_id`、source revision、content length、hash token、schema/policy version 和 policy）生成 request_hash；不能用当前 registry 或笼统 logical tool contract hash 替换它。不同 provider 的 wire tool 编码可以造成不同 request_hash，但相同 manifest 必须保留相同 plan_hash，manifest/hash mismatch 必须拒绝 exact replay。
 
 #### Scenario: checkpoint roundtrip
 
-- **WHEN** saver 将含 reasoning、summary、encrypted 和 tool_calls 的 v2 item set 写入后再读取
+- **WHEN** saver 将含 reasoning、summary、encrypted 和 tool_calls 的格式4 Item 集合写入后再读取
 - **THEN** canonical item/content part 顺序、carrier 原始字段、工具调用和来源元数据可重建，LangChain projection 不需要额外 kwargs 备份
 
 #### Scenario: 默认 Web 历史

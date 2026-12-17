@@ -63,6 +63,6 @@ async def test_emit_system_time_messages_tool_emits_periodic_messages(
     assert handle.metadata["source_id"] == "clock-stream"
     assert isinstance(handle.metadata["result"], dict)
 
-    messages = await background_mailbox.list_messages("ses_019bca51019973818b63e9d44c0e94f5", thread_id, "default")
+    messages = await background_mailbox.list_messages("ses_019bca51019973818b63e9d44c0e94f5", thread_id)
     assert len(messages) == 3
     assert all(message.content for message in messages)

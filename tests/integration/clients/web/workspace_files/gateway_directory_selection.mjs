@@ -1,7 +1,9 @@
 // Integration：生产页面与真实 Gateway/Backend；仅模型 Provider 使用协议桩。
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 
@@ -16,7 +18,9 @@ const errors = [], exchanges = [], pending = [];
 const workspaceWrites = [];
 let browser, context, page;
 try {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+    args: [`--remote-debugging-port=${fixture.cdp_port}`] });
   context = await browser.newContext({ viewport: { width: 1920, height: 1100 } });
   await context.addCookies(fixture.cookies);
   page = await context.newPage();
@@ -52,7 +56,7 @@ try {
   await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
   const tree = page.getByTestId("workspace-navigation-root-drop-target");
   const dialog = page.getByRole("dialog", { name: "选择工作区文件夹" });
-  const address = dialog.getByRole("textbox", { name: "目录地址" });
+  const address = dialog.getByRole("textbox", { name: "目标主机目录路径" });
   const add = dialog.getByRole("button", { name: "添加工作区", exact: true });
   const close = dialog.getByRole("button", { name: "关闭", exact: true });
   const openFolderBrowser = async () => {
@@ -74,7 +78,7 @@ try {
   await sessionHeader.hover();
   const toolbar = page.getByRole("toolbar", { name: "会话操作", exact: true });
   await expect(toolbar.getByRole("button", { name: "新建会话", exact: true })).toHaveCount(0);
-  await expect(toolbar.getByRole("button", { name: "新建工作区文件夹", exact: true })).toHaveCount(0);
+  await expect(toolbar.getByRole("button", { name: "新建工作区分组", exact: true })).toHaveCount(0);
   await toolbar.getByRole("button", { name: "添加工作区", exact: true }).click();
   await openFolderBrowser();
   const rootRead = page.waitForResponse(response => new URL(response.url()).searchParams.has("filesystem_root"));
@@ -92,7 +96,9 @@ try {
   await expect(address).toHaveValue(fixture.directory);
   await address.fill("普通文件.txt");
   await address.press("Enter");
-  await expect(dialog.getByRole("alert")).toContainText("所选资源不是目录");
+  await dialog.locator(".workspace-add-path .panel-feedback-toggle").click();
+  await expect(page.locator(".panel-feedback-message")).toContainText("所选资源不是目录");
+  await page.keyboard.press("Escape");
   await expect(add).toBeDisabled();
   await enter(rootUri, fixture.directory_name);
   await close.click();
@@ -152,9 +158,44 @@ try {
   assert.equal(request.create_directory, false);
   await dialog.waitFor({ state: "hidden", timeout: 120_000 });
 
+  const filesSection = page.getByRole("button", { name: "文件部分", exact: true });
+  const files = page.locator(".browse-workspace-files");
+  const workspaceButton = files.locator(".files-workspace-select");
+  const workspaceMenu = page.locator(".boxteam-search-dropdown");
+  const chooseWorkspace = name => workspaceMenu.getByRole("option", { name, exact: true });
+  const searchWorkspaces = workspaceMenu.getByRole("combobox", { name: "搜索工作区", exact: true });
+  const scrollList = workspaceMenu.locator(".search-dropdown-scroll");
+  await expect(filesSection).toBeVisible();
+  if (await filesSection.getAttribute("aria-expanded") !== "true") await filesSection.click();
+  await workspaceButton.press("Enter");
+  await expect(scrollList.getByRole("option")).toHaveCount(8);
+  await expect(searchWorkspaces).toHaveCount(0);
+  await expect(workspaceMenu.getByRole("listbox")).toBeFocused();
+  await expect.poll(() => scrollList.evaluate(list => list.scrollHeight > list.clientHeight)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect(workspaceButton).toBeFocused();
+
   await page.setViewportSize({ width: 1920, height: 1100 });
   await sessionHeader.hover();
-  await toolbar.getByRole("button", { name: "添加工作区", exact: true }).click();
+  const folderRow = tree.getByTestId(`workspace-folder-node-${fixture.folder_id}`);
+  const createWorkspace = folderRow.getByRole("button", { name: "添加工作区", exact: true });
+  await expect(createWorkspace).toHaveCSS("opacity", "0");
+  await folderRow.hover();
+  await expect(createWorkspace).toHaveCSS("opacity", "1");
+  await expect(createWorkspace).toBeEnabled();
+  const folderTooltip = page.getByRole("tooltip").filter({ hasText: /^添加工作区$/ });
+  for (const theme of ["initial", "alternate"]) {
+    await createWorkspace.hover();
+    await expect(folderTooltip).toBeVisible();
+    const { stdout, stderr } = await promisify(execFile)("bun", [
+      "run", "check:theme-contrast", "--", page.url(), "--cdp", `http://127.0.0.1:${fixture.cdp_port}`,
+      "--selector", ".part.sidebar .boxteam-react-surface >> .product-tooltip",
+    ], { timeout: 20_000 });
+    await writeFile(join(dirname(output), `workspace-folder-contrast-${theme}.log`), stdout + stderr);
+    await page.screenshot({ path: join(dirname(output), `workspace-folder-action-${theme}.png`) });
+    await toggleTheme();
+  }
+  await createWorkspace.click();
   await openFolderBrowser();
   await enter(rootUri, fixture.directory_name);
   const missingPath = join(await address.inputValue(), "新建项目", "子 工程%");
@@ -180,11 +221,123 @@ try {
   const creationRequest = creation.request().postDataJSON();
   assert.equal(creationRequest.root_path, missing.path);
   assert.equal(creationRequest.create_directory, true);
+  assert.equal(creationRequest.navigation_parent_node_id, fixture.folder_id);
+  assert.ok(createdBody.data.created_workspace_id);
   await dialog.waitFor({ state: "hidden", timeout: 120_000 });
+  await expect(folderRow.locator("..").getByText("子 工程%", { exact: true })).toBeVisible({ timeout: 20_000 });
+
+  const workspaceRoot = name => files.locator(".files-tree-row.root").filter({ hasText: name });
+  const expectScrollable = async () => {
+    await expect(scrollList.getByRole("option")).toHaveCount(9);
+    await expect.poll(() => scrollList.evaluate(list => list.clientHeight / list.firstElementChild.getBoundingClientRect().height)).toBe(8);
+    await expect.poll(() => scrollList.evaluate(list => list.scrollHeight > list.clientHeight)).toBe(true);
+  };
+  const screenshot = name => page.screenshot({ path: join(dirname(output), name + ".png"), animations: "disabled" });
+  const command = id => page.evaluate(async id => { await globalThis.workbench.commands.executeCommand(id); }, id);
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await workspaceButton.click();
+  await expect(searchWorkspaces).toBeFocused();
+  await expect(workspaceMenu.locator(".search-dropdown-fixed")).toHaveCount(0);
+  await expectScrollable();
+  await screenshot("workspace-dropdown-files");
+  await expect(page.locator(".quick-input-widget")).toBeHidden();
+  await searchWorkspaces.fill("alpha");
+  await expect(workspaceMenu.getByRole("option")).toHaveCount(1);
+  await searchWorkspaces.press("Enter");
+  await expect(workspaceButton).toHaveText(fixture.target_name);
+  const targetRoot = workspaceRoot(fixture.target_name);
+  await expect(targetRoot).toBeEnabled();
+  if (await targetRoot.getAttribute("aria-expanded") !== "true") await targetRoot.click();
+  await expect(files.getByText("test.md", { exact: true })).toBeVisible();
+  await workspaceButton.press("Enter");
+  await expect(chooseWorkspace(fixture.target_name)).toHaveAttribute("aria-selected", "true");
+  await expect(workspaceButton).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(workspaceMenu).toHaveCount(0);
+  await expect(workspaceButton).toBeFocused();
+  await workspaceButton.click();
+  await chooseWorkspace("子 工程%").click();
+  await expect(workspaceButton).toHaveText("子 工程%");
+  await expect(workspaceRoot("子 工程%")).toBeEnabled();
+  await expect(files.getByText("test.md", { exact: true })).toHaveCount(0);
+  await page.setViewportSize({ width: 760, height: 600 });
+  await workspaceButton.click();
+  await expect(searchWorkspaces).toBeFocused();
+  await expectScrollable();
+  const narrowBounds = await workspaceMenu.boundingBox();
+  assert.ok(narrowBounds && narrowBounds.x >= 0 && narrowBounds.y >= 0
+    && narrowBounds.x + narrowBounds.width <= 760 && narrowBounds.y + narrowBounds.height <= 600);
+  await searchWorkspaces.press("Escape");
+  await page.setViewportSize({ width: 1500, height: 950 });
+
+  await command("boxteam.archivedSessions.focus");
+  const archive = page.getByRole("button", { name: "归档会话工作区", exact: true });
+  await archive.click();
+  await expect(searchWorkspaces).toBeFocused();
+  await expectScrollable();
+  await screenshot("workspace-dropdown-archive");
+  await searchWorkspaces.fill("草稿");
+  await chooseWorkspace("草稿实验").click();
+  await expect(archive).toHaveText("草稿实验");
+  await expect(workspaceButton).toHaveText("子 工程%");
+
+  await command("boxteam.gateway.runtime");
+  const panelWorkspace = page.locator('.part.panel [data-scope-command="boxteam.panel.selectWorkspace"]');
+  await panelWorkspace.click();
+  await expect(searchWorkspaces).toBeFocused();
+  await expectScrollable();
+  await screenshot("workspace-dropdown-panel");
+  await searchWorkspaces.fill("alpha");
+  await chooseWorkspace(fixture.target_name).click();
+  await expect(panelWorkspace).toHaveText(fixture.target_name);
+  await expect(archive).toHaveText("草稿实验");
+  await command("workbench.action.closePanel");
+
+  await command("workbench.action.openSettings");
+  const settings = page.locator(".settings-editor:visible");
+  await settings.locator(".settings-toc-container").getByText("Agent 管理", { exact: true }).click();
+  const scope = settings.getByRole("button", { name: "配置范围", exact: true });
+  await expect(scope).toHaveText("home");
+  for (const theme of ["initial", "alternate"]) {
+    await scope.click();
+    await expect(searchWorkspaces).toBeFocused();
+    await expect(workspaceMenu.locator(".search-dropdown-fixed").getByRole("option"))
+      .toHaveText(["Gateway 设置", "工作区共享默认设置"]);
+    await expect(chooseWorkspace("home")).toHaveAttribute("aria-selected", "true");
+    await expectScrollable();
+    const scheme = await page.locator(".monaco-workbench").evaluate(element => element.classList.contains("vs") ? "light" : "dark");
+    await screenshot("workspace-dropdown-settings-" + scheme);
+    const { stdout, stderr } = await promisify(execFile)("bun", [
+      "run", "check:theme-contrast", "--", page.url(), "--cdp", "http://127.0.0.1:" + fixture.cdp_port,
+      "--selector", ".boxteam-search-dropdown",
+    ], { timeout: 20_000 });
+    await writeFile(join(dirname(output), "workspace-menu-contrast-" + theme + ".log"), stdout + stderr);
+    const fixedTop = await workspaceMenu.locator(".search-dropdown-fixed").boundingBox();
+    const searchBounds = await searchWorkspaces.boundingBox();
+    await scrollList.hover();
+    await page.mouse.wheel(0, 120);
+    await expect.poll(() => scrollList.evaluate(list => list.scrollTop)).toBeGreaterThan(0);
+    assert.deepEqual(await workspaceMenu.locator(".search-dropdown-fixed").boundingBox(), fixedTop);
+    assert.deepEqual(await searchWorkspaces.boundingBox(), searchBounds);
+    await searchWorkspaces.fill("子 工程");
+    await expect(searchWorkspaces).toBeFocused();
+    await expect(workspaceMenu.locator(".search-dropdown-fixed").getByRole("option")).toHaveCount(2);
+    await expect(scrollList.getByRole("option")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(workspaceMenu).toBeHidden();
+    await expect(scope).toHaveAttribute("aria-expanded", "false");
+    await expect(scope).toBeFocused();
+    await toggleTheme();
+  }
+  await scope.click();
+  await chooseWorkspace(fixture.target_name).click();
+  await expect(scope).toHaveText(fixture.target_name);
+
   await Promise.all(pending);
   assert.deepEqual(errors, []);
   await writeFile(output, JSON.stringify({ root_uri: rootUri, target_uri: targetUri, request,
-    result: body, creation_request: creationRequest, workspace_write_count: workspaceWrites.length, exchanges, page_errors: errors }, null, 2) + "\n");
+    result: body, creation_request: creationRequest, created_workspace_id: createdBody.data.created_workspace_id,
+    workspace_write_count: workspaceWrites.length, exchanges, page_errors: errors }, null, 2) + "\n");
 } catch (error) {
   if (page) {
     await page.screenshot({ path: dirname(output) + "/failure.png", fullPage: true });

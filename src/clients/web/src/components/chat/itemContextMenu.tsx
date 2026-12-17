@@ -5,6 +5,7 @@ import type { QuickForkDestination } from "../../types/frontend";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import type { ContextContentReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { AttachmentRef } from "../../types/backend";
+import { terminalToolTarget } from "../../state/display/toolDisplay";
 
 export interface ChatItemMenuAction {
   id: string;
@@ -19,6 +20,7 @@ export interface ChatItemMenuAction {
 
 export interface ChatItemTarget {
   itemIds?: Array<{ id: string; kind: string }>;
+  terminal?: ReturnType<typeof terminalToolTarget>;
   contextSources?: Array<{ reference: ContextContentReferenceDTO; name: string; detail?: string }>;
   messageId?: string;
 }
@@ -27,11 +29,15 @@ export const ChatItemOwnerContext = React.createContext<ChatItemOwner | null>(nu
 export const OpenChatItemContentContext = React.createContext<((target: ChatItemTarget & ChatItemOwner, contentName?: string) => void) | null>(null);
 export const ContextNoticeContinuationContext = React.createContext<((cursor: string) => Promise<void>) | null>(null);
 
-/** 聚合卡片的最后一个真实 Item 是定位边界；来源未提交时不倒退到较早来源。 */
-export function responseItemTarget(item: TimelineItem): ChatItemTarget | undefined {
-  if (!item.responseSources?.at(-1)?.source.item_id) return undefined;
+type ToolItemPart = "tool_call" | "tool_result";
+
+/** 参数和结果分别使用自己的 Item；整卡沿原来源组定位。 */
+export function responseItemTarget(item: TimelineItem, part?: ToolItemPart): ChatItemTarget | undefined {
+  const sources = part ? item.responseSources?.filter(source => source.kind === part) : item.responseSources;
+  if (!sources?.at(-1)?.source.item_id) return undefined;
   const seen = new Set<string>();
-  return { itemIds: item.responseSources.flatMap(part => {
+  const terminal = terminalToolTarget(item);
+  return { ...(terminal ? { terminal } : {}), itemIds: sources.flatMap(part => {
     const id = part.source.item_id;
     if (!id || seen.has(id)) return [];
     seen.add(id);
@@ -51,19 +57,26 @@ export interface ChatItemMenuRequest {
 }
 
 export const ChatItemMenuContext = React.createContext<((request: ChatItemMenuRequest) => void) | null>(null);
+export const TranscriptCodeMenuContext = React.createContext<{
+  actions: () => ChatItemMenuAction[];
+  target: () => ChatItemTarget | undefined;
+} | null>(null);
 export const TranscriptEditorContext = React.createContext<{
   openAttachment: (attachment: AttachmentRef) => Promise<void>;
   openCode: (source: string, language?: string) => Promise<void>;
 } | null>(null);
 export type ChatHoverRow = { label: string; value: string };
-export const ChatHoverContext = React.createContext<((element: HTMLElement, rows: () => readonly ChatHoverRow[], position?: "side") => () => void) | null>(null);
+export type ChatHoverAction = { label: string; run: () => Promise<void> };
+export const OpenModelRequestContext = React.createContext<((target: import("../../state/tokenUsage").ModelRequestTarget) => Promise<void>) | null>(null);
+export const ChatHoverContext = React.createContext<((element: HTMLElement, rows: () => readonly ChatHoverRow[], position?: "side", action?: () => ChatHoverAction | undefined) => () => void) | null>(null);
 
 /** 使用宿主原生 Hover；数据在打开时读取，不为计时每一跳重建浮层。 */
-export function useChatHover(rows: readonly ChatHoverRow[], position?: "side") {
+export function useChatHover(rows: readonly ChatHoverRow[], position?: "side", action?: ChatHoverAction) {
   const bind = React.useContext(ChatHoverContext);
   const latest = React.useRef(rows); latest.current = rows;
+  const latestAction = React.useRef(action); latestAction.current = action;
   const [element, setElement] = React.useState<HTMLElement | null>(null);
-  React.useEffect(() => element && bind ? bind(element, () => latest.current, position) : undefined, [bind, element, position]);
+  React.useEffect(() => element && bind ? bind(element, () => latest.current, position, () => latestAction.current) : undefined, [bind, element, position]);
   return setElement;
 }
 export type ChatItemMenuHandlers = Pick<React.HTMLAttributes<HTMLElement>,
@@ -74,13 +87,19 @@ export function copyItemAction(text: string, tooltip = t("chat.itemMenu.copyHint
     run: () => copyTextToClipboard(text) };
 }
 
-export function forkItemActions(run?: (quickDestination?: QuickForkDestination) => void, pending = false): ChatItemMenuAction[] {
+export function quickForkItemActions(run?: (quickDestination: QuickForkDestination) => void, pending = false): ChatItemMenuAction[] {
   const unavailable = pending ? "chat.itemMenu.forkPendingHint" : "chat.itemMenu.forkUnavailableHint";
   return [
     { id: "forkItemChildThread", label: t("chat.itemMenu.forkChildThread"), enabled: Boolean(run),
       tooltip: t(run ? "chat.itemMenu.forkChildThreadHint" : unavailable), run: () => run?.("child_thread") },
     { id: "forkItemChildSession", label: t("chat.itemMenu.forkChildSession"), enabled: Boolean(run),
       tooltip: t(run ? "chat.itemMenu.forkChildSessionHint" : unavailable), run: () => run?.("child_session") },
+  ];
+}
+
+export function forkItemActions(run?: (quickDestination?: QuickForkDestination) => void, pending = false): ChatItemMenuAction[] {
+  const unavailable = pending ? "chat.itemMenu.forkPendingHint" : "chat.itemMenu.forkUnavailableHint";
+  return [...quickForkItemActions(run, pending),
     { id: "forkItem", label: t("chat.itemMenu.customFork"), enabled: Boolean(run),
       tooltip: t(run ? "chat.itemMenu.customForkHint" : unavailable), run: () => run?.() },
   ];
@@ -131,13 +150,16 @@ export function useChatItemMenu(
   };
 }
 
-export type ForkItem = (itemId: string, quickDestination?: QuickForkDestination) => void;
+export type ForkItem = (selection: string | readonly string[], quickDestination?: QuickForkDestination,
+  point?: NonNullable<TimelineItem["responseSources"]>[number]["source"]["fork_point"]) => void;
 
-export function responseItemMenuActions(item: TimelineItem, onForkItem?: ForkItem): ChatItemMenuAction[] {
+export function responseItemMenuActions(item: TimelineItem, onForkItem?: ForkItem, part?: ToolItemPart): ChatItemMenuAction[] {
   if (item.kind !== "aggregated_text" && item.kind !== "aggregated_tool") return [];
   const actions: ChatItemMenuAction[] = [];
   if (item.kind === "aggregated_text") {
     actions.push(copyItemAction(item.text));
+  } else if (part) {
+    actions.push(copyItemAction(part === "tool_call" ? item.inputText : item.resultText));
   } else {
     const text = [item.toolName,
       item.inputText ? t("chat.tool.inputBody", item.inputText) : "",
@@ -149,12 +171,15 @@ export function responseItemMenuActions(item: TimelineItem, onForkItem?: ForkIte
     if (item.resultText) actions.push({ id: "copyResult", label: t("chat.itemMenu.copyResult"),
       tooltip: t("chat.itemMenu.copyResultHint"), run: () => copyTextToClipboard(item.resultText) });
   }
-  // 卡片可以合并 call/result；只取最后一项，不退回更早的可用 ID。
-  const lastSource = item.responseSources?.at(-1);
+  return [...actions, ...responseItemForkActions(item, onForkItem, part)];
+}
+
+export function responseItemForkActions(item: Extract<TimelineItem, { kind: "aggregated_text" | "aggregated_tool" }>,
+  onForkItem?: ForkItem, part?: ToolItemPart): ChatItemMenuAction[] {
+  const lastSource = part ? item.responseSources?.find(source => source.kind === part) : item.responseSources?.at(-1);
   const anchor = lastSource?.source.item_id;
-  const pending = item.active || item.kind === "aggregated_tool"
-    && (item.incomplete || item.outcomeUnknown || lastSource?.kind !== "tool_result");
-  actions.push(...forkItemActions(anchor && onForkItem && !pending
-    ? quickDestination => onForkItem(anchor, quickDestination) : undefined, pending));
-  return actions;
+  const point = lastSource?.source.fork_point;
+  const pending = item.kind === "aggregated_tool" ? !point && lastSource?.status !== "completed" : item.active;
+  return forkItemActions(anchor && onForkItem && !pending
+    ? quickDestination => onForkItem(anchor, quickDestination, point) : undefined, pending);
 }

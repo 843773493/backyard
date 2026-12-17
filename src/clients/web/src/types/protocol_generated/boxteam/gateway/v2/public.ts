@@ -30,15 +30,6 @@ export interface GatewayThreadAddressRequest {
 }
 
 /** 会话变更文件的当前逻辑引用；不读取正文，也不新增快照或版本字段。 */
-export interface GatewayChangeAddressRequest {
-  local_gateway_id: string;
-  resource_gateway_id: string;
-  workspace_id: string;
-  session_id: string;
-  changeset_id: string;
-  file_uri: string;
-}
-
 export interface GatewayResourceAddressDTO {
   uri: string;
   gateway_id: string;
@@ -52,8 +43,6 @@ export interface GatewayResourceAddressDTO {
     | undefined;
   /** 用于复制与跨 Gateway 引用，始终包含所属 Gateway；不表示资源存在或访问授权。 */
   reference_uri: string;
-  changeset_id?: string | undefined;
-  change_file_uri?: string | undefined;
   item_id?: string | undefined;
 }
 
@@ -103,6 +92,7 @@ export interface CreateGatewayManagedWorkspaceRequest {
   name?: string | undefined;
   create_directory?: boolean | undefined;
   gateway_connection_id?: string | undefined;
+  navigation_parent_node_id?: string | undefined;
 }
 
 export interface PortForwardEndpoint {
@@ -666,6 +656,7 @@ export interface GatewayManagedWorkspaceListDTO {
   gateway_name: string;
   connection_kind: string;
   items: GatewayManagedWorkspaceDTO[];
+  created_workspace_id?: string | undefined;
 }
 
 export interface GatewayRemoteConnectionSummaryDTO {
@@ -690,8 +681,8 @@ export interface GatewayResourceDTO {
   workspace_id: string;
   workspace_name: string;
   connection_kind: string;
-  session_id: string;
-  session_title: string;
+  session_id?: string | undefined;
+  session_title?: string | undefined;
   resource: { [key: string]: any } | undefined;
   gateway_id: string;
 }
@@ -854,6 +845,8 @@ export interface GatewayManagementTargetDTO {
   configuration_revision?: string | undefined;
   status?: string | undefined;
   enabled?: boolean | undefined;
+  reverse_access_status?: string | undefined;
+  reverse_access_revision?: string | undefined;
 }
 
 export interface GatewayManagementDirectoryDTO {
@@ -873,7 +866,6 @@ export interface GatewayWorkspaceDTO {
   removable?: boolean | undefined;
   system_default?: boolean | undefined;
   runtime_action: string;
-  config_reload?: GatewayConfigReloadStatusDTO | undefined;
   services?: { [key: string]: any } | undefined;
   connection_error?: string | undefined;
   checked_at: string;
@@ -953,6 +945,11 @@ export interface UpdateRemoteGatewayRequest {
   name: string;
   connection: AddRemoteGatewayRequest | undefined;
   enabled?: boolean | undefined;
+}
+
+export interface UpdateReverseGatewayAccessRequest {
+  expected_revision: string;
+  allowed: boolean;
 }
 
 export interface RemoteGatewayTestRequest {
@@ -1192,67 +1189,6 @@ export const GatewayThreadAddressRequest: MessageFns<GatewayThreadAddressRequest
   },
 };
 
-function createBaseGatewayChangeAddressRequest(): GatewayChangeAddressRequest {
-  return {
-    local_gateway_id: "",
-    resource_gateway_id: "",
-    workspace_id: "",
-    session_id: "",
-    changeset_id: "",
-    file_uri: "",
-  };
-}
-
-export const GatewayChangeAddressRequest: MessageFns<GatewayChangeAddressRequest> = {
-  fromJSON(object: any): GatewayChangeAddressRequest {
-    return {
-      local_gateway_id: isSet(object.local_gateway_id) ? globalThis.String(object.local_gateway_id) : "",
-      resource_gateway_id: isSet(object.resource_gateway_id) ? globalThis.String(object.resource_gateway_id) : "",
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      changeset_id: isSet(object.changeset_id) ? globalThis.String(object.changeset_id) : "",
-      file_uri: isSet(object.file_uri) ? globalThis.String(object.file_uri) : "",
-    };
-  },
-
-  toJSON(message: GatewayChangeAddressRequest): unknown {
-    const obj: any = {};
-    if (message.local_gateway_id !== "") {
-      obj.local_gateway_id = message.local_gateway_id;
-    }
-    if (message.resource_gateway_id !== "") {
-      obj.resource_gateway_id = message.resource_gateway_id;
-    }
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.changeset_id !== "") {
-      obj.changeset_id = message.changeset_id;
-    }
-    if (message.file_uri !== "") {
-      obj.file_uri = message.file_uri;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<GatewayChangeAddressRequest>, I>>(base?: I): GatewayChangeAddressRequest {
-    return GatewayChangeAddressRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<GatewayChangeAddressRequest>, I>>(object: I): GatewayChangeAddressRequest {
-    const message = createBaseGatewayChangeAddressRequest();
-    message.local_gateway_id = object.local_gateway_id ?? "";
-    message.resource_gateway_id = object.resource_gateway_id ?? "";
-    message.workspace_id = object.workspace_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.changeset_id = object.changeset_id ?? "";
-    message.file_uri = object.file_uri ?? "";
-    return message;
-  },
-};
-
 function createBaseGatewayResourceAddressDTO(): GatewayResourceAddressDTO {
   return {
     uri: "",
@@ -1264,8 +1200,6 @@ function createBaseGatewayResourceAddressDTO(): GatewayResourceAddressDTO {
     session_id: undefined,
     thread_id: undefined,
     reference_uri: "",
-    changeset_id: undefined,
-    change_file_uri: undefined,
     item_id: undefined,
   };
 }
@@ -1282,8 +1216,6 @@ export const GatewayResourceAddressDTO: MessageFns<GatewayResourceAddressDTO> = 
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
       reference_uri: isSet(object.reference_uri) ? globalThis.String(object.reference_uri) : "",
-      changeset_id: isSet(object.changeset_id) ? globalThis.String(object.changeset_id) : undefined,
-      change_file_uri: isSet(object.change_file_uri) ? globalThis.String(object.change_file_uri) : undefined,
       item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : undefined,
     };
   },
@@ -1317,12 +1249,6 @@ export const GatewayResourceAddressDTO: MessageFns<GatewayResourceAddressDTO> = 
     if (message.reference_uri !== "") {
       obj.reference_uri = message.reference_uri;
     }
-    if (message.changeset_id !== undefined) {
-      obj.changeset_id = message.changeset_id;
-    }
-    if (message.change_file_uri !== undefined) {
-      obj.change_file_uri = message.change_file_uri;
-    }
     if (message.item_id !== undefined) {
       obj.item_id = message.item_id;
     }
@@ -1343,8 +1269,6 @@ export const GatewayResourceAddressDTO: MessageFns<GatewayResourceAddressDTO> = 
     message.session_id = object.session_id ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
     message.reference_uri = object.reference_uri ?? "";
-    message.changeset_id = object.changeset_id ?? undefined;
-    message.change_file_uri = object.change_file_uri ?? undefined;
     message.item_id = object.item_id ?? undefined;
     return message;
   },
@@ -1633,7 +1557,13 @@ export const CreateFederationManagedWorkspaceRequest: MessageFns<CreateFederatio
 };
 
 function createBaseCreateGatewayManagedWorkspaceRequest(): CreateGatewayManagedWorkspaceRequest {
-  return { root_path: "", name: undefined, create_directory: undefined, gateway_connection_id: undefined };
+  return {
+    root_path: "",
+    name: undefined,
+    create_directory: undefined,
+    gateway_connection_id: undefined,
+    navigation_parent_node_id: undefined,
+  };
 }
 
 export const CreateGatewayManagedWorkspaceRequest: MessageFns<CreateGatewayManagedWorkspaceRequest> = {
@@ -1644,6 +1574,9 @@ export const CreateGatewayManagedWorkspaceRequest: MessageFns<CreateGatewayManag
       create_directory: isSet(object.create_directory) ? globalThis.Boolean(object.create_directory) : undefined,
       gateway_connection_id: isSet(object.gateway_connection_id)
         ? globalThis.String(object.gateway_connection_id)
+        : undefined,
+      navigation_parent_node_id: isSet(object.navigation_parent_node_id)
+        ? globalThis.String(object.navigation_parent_node_id)
         : undefined,
     };
   },
@@ -1662,6 +1595,9 @@ export const CreateGatewayManagedWorkspaceRequest: MessageFns<CreateGatewayManag
     if (message.gateway_connection_id !== undefined) {
       obj.gateway_connection_id = message.gateway_connection_id;
     }
+    if (message.navigation_parent_node_id !== undefined) {
+      obj.navigation_parent_node_id = message.navigation_parent_node_id;
+    }
     return obj;
   },
 
@@ -1678,6 +1614,7 @@ export const CreateGatewayManagedWorkspaceRequest: MessageFns<CreateGatewayManag
     message.name = object.name ?? undefined;
     message.create_directory = object.create_directory ?? undefined;
     message.gateway_connection_id = object.gateway_connection_id ?? undefined;
+    message.navigation_parent_node_id = object.navigation_parent_node_id ?? undefined;
     return message;
   },
 };
@@ -5419,7 +5356,14 @@ export const GatewayManagedWorkspaceDTO: MessageFns<GatewayManagedWorkspaceDTO> 
 };
 
 function createBaseGatewayManagedWorkspaceListDTO(): GatewayManagedWorkspaceListDTO {
-  return { gateway_connection_id: undefined, gateway_id: "", gateway_name: "", connection_kind: "", items: [] };
+  return {
+    gateway_connection_id: undefined,
+    gateway_id: "",
+    gateway_name: "",
+    connection_kind: "",
+    items: [],
+    created_workspace_id: undefined,
+  };
 }
 
 export const GatewayManagedWorkspaceListDTO: MessageFns<GatewayManagedWorkspaceListDTO> = {
@@ -5434,6 +5378,9 @@ export const GatewayManagedWorkspaceListDTO: MessageFns<GatewayManagedWorkspaceL
       items: globalThis.Array.isArray(object?.items)
         ? object.items.map((e: any) => GatewayManagedWorkspaceDTO.fromJSON(e))
         : [],
+      created_workspace_id: isSet(object.created_workspace_id)
+        ? globalThis.String(object.created_workspace_id)
+        : undefined,
     };
   },
 
@@ -5454,6 +5401,9 @@ export const GatewayManagedWorkspaceListDTO: MessageFns<GatewayManagedWorkspaceL
     if (message.items?.length) {
       obj.items = message.items.map((e) => GatewayManagedWorkspaceDTO.toJSON(e));
     }
+    if (message.created_workspace_id !== undefined) {
+      obj.created_workspace_id = message.created_workspace_id;
+    }
     return obj;
   },
 
@@ -5469,6 +5419,7 @@ export const GatewayManagedWorkspaceListDTO: MessageFns<GatewayManagedWorkspaceL
     message.gateway_name = object.gateway_name ?? "";
     message.connection_kind = object.connection_kind ?? "";
     message.items = object.items?.map((e) => GatewayManagedWorkspaceDTO.fromPartial(e)) || [];
+    message.created_workspace_id = object.created_workspace_id ?? undefined;
     return message;
   },
 };
@@ -5585,8 +5536,8 @@ function createBaseGatewayResourceDTO(): GatewayResourceDTO {
     workspace_id: "",
     workspace_name: "",
     connection_kind: "",
-    session_id: "",
-    session_title: "",
+    session_id: undefined,
+    session_title: undefined,
     resource: undefined,
     gateway_id: "",
   };
@@ -5602,8 +5553,8 @@ export const GatewayResourceDTO: MessageFns<GatewayResourceDTO> = {
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
       workspace_name: isSet(object.workspace_name) ? globalThis.String(object.workspace_name) : "",
       connection_kind: isSet(object.connection_kind) ? globalThis.String(object.connection_kind) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      session_title: isSet(object.session_title) ? globalThis.String(object.session_title) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
+      session_title: isSet(object.session_title) ? globalThis.String(object.session_title) : undefined,
       resource: isObject(object.resource) ? object.resource : undefined,
       gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
     };
@@ -5626,10 +5577,10 @@ export const GatewayResourceDTO: MessageFns<GatewayResourceDTO> = {
     if (message.connection_kind !== "") {
       obj.connection_kind = message.connection_kind;
     }
-    if (message.session_id !== "") {
+    if (message.session_id !== undefined) {
       obj.session_id = message.session_id;
     }
-    if (message.session_title !== "") {
+    if (message.session_title !== undefined) {
       obj.session_title = message.session_title;
     }
     if (message.resource !== undefined) {
@@ -5651,8 +5602,8 @@ export const GatewayResourceDTO: MessageFns<GatewayResourceDTO> = {
     message.workspace_id = object.workspace_id ?? "";
     message.workspace_name = object.workspace_name ?? "";
     message.connection_kind = object.connection_kind ?? "";
-    message.session_id = object.session_id ?? "";
-    message.session_title = object.session_title ?? "";
+    message.session_id = object.session_id ?? undefined;
+    message.session_title = object.session_title ?? undefined;
     message.resource = object.resource ?? undefined;
     message.gateway_id = object.gateway_id ?? "";
     return message;
@@ -6617,6 +6568,8 @@ function createBaseGatewayManagementTargetDTO(): GatewayManagementTargetDTO {
     configuration_revision: undefined,
     status: undefined,
     enabled: undefined,
+    reverse_access_status: undefined,
+    reverse_access_revision: undefined,
   };
 }
 
@@ -6644,6 +6597,12 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
         : undefined,
       status: isSet(object.status) ? globalThis.String(object.status) : undefined,
       enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
+      reverse_access_status: isSet(object.reverse_access_status)
+        ? globalThis.String(object.reverse_access_status)
+        : undefined,
+      reverse_access_revision: isSet(object.reverse_access_revision)
+        ? globalThis.String(object.reverse_access_revision)
+        : undefined,
     };
   },
 
@@ -6694,6 +6653,12 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
     if (message.enabled !== undefined) {
       obj.enabled = message.enabled;
     }
+    if (message.reverse_access_status !== undefined) {
+      obj.reverse_access_status = message.reverse_access_status;
+    }
+    if (message.reverse_access_revision !== undefined) {
+      obj.reverse_access_revision = message.reverse_access_revision;
+    }
     return obj;
   },
 
@@ -6717,6 +6682,8 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
     message.configuration_revision = object.configuration_revision ?? undefined;
     message.status = object.status ?? undefined;
     message.enabled = object.enabled ?? undefined;
+    message.reverse_access_status = object.reverse_access_status ?? undefined;
+    message.reverse_access_revision = object.reverse_access_revision ?? undefined;
     return message;
   },
 };
@@ -6776,7 +6743,6 @@ function createBaseGatewayWorkspaceDTO(): GatewayWorkspaceDTO {
     removable: undefined,
     system_default: undefined,
     runtime_action: "",
-    config_reload: undefined,
     services: undefined,
     connection_error: undefined,
     checked_at: "",
@@ -6802,9 +6768,6 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
       removable: isSet(object.removable) ? globalThis.Boolean(object.removable) : undefined,
       system_default: isSet(object.system_default) ? globalThis.Boolean(object.system_default) : undefined,
       runtime_action: isSet(object.runtime_action) ? globalThis.String(object.runtime_action) : "",
-      config_reload: isSet(object.config_reload)
-        ? GatewayConfigReloadStatusDTO.fromJSON(object.config_reload)
-        : undefined,
       services: isObject(object.services) ? object.services : undefined,
       connection_error: isSet(object.connection_error) ? globalThis.String(object.connection_error) : undefined,
       checked_at: isSet(object.checked_at) ? globalThis.String(object.checked_at) : "",
@@ -6855,9 +6818,6 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
     if (message.runtime_action !== "") {
       obj.runtime_action = message.runtime_action;
     }
-    if (message.config_reload !== undefined) {
-      obj.config_reload = GatewayConfigReloadStatusDTO.toJSON(message.config_reload);
-    }
     if (message.services !== undefined) {
       obj.services = message.services;
     }
@@ -6903,9 +6863,6 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
     message.removable = object.removable ?? undefined;
     message.system_default = object.system_default ?? undefined;
     message.runtime_action = object.runtime_action ?? "";
-    message.config_reload = (object.config_reload !== undefined && object.config_reload !== null)
-      ? GatewayConfigReloadStatusDTO.fromPartial(object.config_reload)
-      : undefined;
     message.services = object.services ?? undefined;
     message.connection_error = object.connection_error ?? undefined;
     message.checked_at = object.checked_at ?? "";
@@ -7404,6 +7361,44 @@ export const UpdateRemoteGatewayRequest: MessageFns<UpdateRemoteGatewayRequest> 
       ? AddRemoteGatewayRequest.fromPartial(object.connection)
       : undefined;
     message.enabled = object.enabled ?? undefined;
+    return message;
+  },
+};
+
+function createBaseUpdateReverseGatewayAccessRequest(): UpdateReverseGatewayAccessRequest {
+  return { expected_revision: "", allowed: false };
+}
+
+export const UpdateReverseGatewayAccessRequest: MessageFns<UpdateReverseGatewayAccessRequest> = {
+  fromJSON(object: any): UpdateReverseGatewayAccessRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.String(object.expected_revision) : "",
+      allowed: isSet(object.allowed) ? globalThis.Boolean(object.allowed) : false,
+    };
+  },
+
+  toJSON(message: UpdateReverseGatewayAccessRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== "") {
+      obj.expected_revision = message.expected_revision;
+    }
+    if (message.allowed !== false) {
+      obj.allowed = message.allowed;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<UpdateReverseGatewayAccessRequest>, I>>(
+    base?: I,
+  ): UpdateReverseGatewayAccessRequest {
+    return UpdateReverseGatewayAccessRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<UpdateReverseGatewayAccessRequest>, I>>(
+    object: I,
+  ): UpdateReverseGatewayAccessRequest {
+    const message = createBaseUpdateReverseGatewayAccessRequest();
+    message.expected_revision = object.expected_revision ?? "";
+    message.allowed = object.allowed ?? false;
     return message;
   },
 };

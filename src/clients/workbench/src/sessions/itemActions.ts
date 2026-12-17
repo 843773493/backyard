@@ -1,13 +1,20 @@
+import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
+import type { ModelRequestTarget } from '../../../web/src/state/tokenUsage.js';
 import type { ChatItemMenuAction, ChatItemMenuRequest, ChatItemTarget } from '../../../web/src/components/chat/itemContextMenu.js';
-import type { ThreadItemInspectionDTO, ThreadItemInspectionRequest } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { LLMRequestLogMatchDTO, ThreadItemInspectionDTO, ThreadItemInspectionRequest } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
+import { withWorkspaceFileConnection } from "../workspace/workspaceFiles.js";
 import { contextContentUri, itemContentUri } from '../resources/itemDocuments.js';
 import { resourceReference } from '../resources/resourceActions.js';
 import { ThreadInput } from './threadInput.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
+import { getWorkspaceResource, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
+import { terminalResultResourceId } from '../../../web/src/state/display/toolDisplay.js';
+import { resourceActionCommand, resourceFocusCommand } from '../resources/runtimeActions.js';
+import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { ResourceOpenOptions } from '../resources/resourceOpener.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IClipboardService } from '../../upstream/src/vs/platform/clipboard/common/clipboardService.js';
@@ -18,7 +25,7 @@ import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 
 export function inspectItem(owner: ThreadOwner, request: ThreadItemInspectionRequest, signal?: AbortSignal): Promise<ThreadItemInspectionDTO> {
   return gateway.request(`/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/items/inspect`,
-    { method: 'POST', signal, body: JSON.stringify(request) }, owner.workspaceKey);
+    { method: 'POST', signal, body: JSON.stringify(request) }, workspaceRequestKey(owner));
 }
 
 /** 只在菜单接受后查询；请求／Trace 交回发起 Tab 原有定位链路。 */
@@ -29,6 +36,7 @@ export class ChatItemActions extends Disposable {
     @IEditorService private readonly editors: IEditorService,
     @IEditorGroupsService private readonly groups: IEditorGroupsService,
     @IOpenerService private readonly opener: IOpenerService,
+    @ICommandService private readonly commands: ICommandService,
   ) { super(); }
 
   private async run(groupId: number, action: (signal: AbortSignal, check: () => void) => Promise<void>): Promise<void> {
@@ -43,6 +51,21 @@ export class ChatItemActions extends Disposable {
     };
     try { check(); await action(controller.signal, check); }
     finally { releaseToken(); releaseGateway(); }
+  }
+
+  openModelRequest(origin: ThreadOwner, groupId: number, target: ModelRequestTarget): Promise<void> {
+    return this.run(groupId, async (signal, check) => {
+      const owner = { ...origin, sessionId: target.sessionId, threadId: target.threadId };
+      const path = `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/llm-request-logs/by-model-call/${encodeURIComponent(target.modelCallId)}`;
+      const match = await gateway.request<LLMRequestLogMatchDTO>(path, { signal }, workspaceRequestKey(owner));
+      check();
+      const uri = await resourceReference(ThreadInput.resourceForOwner(owner));
+      check();
+      const options: ResourceOpenOptions = { editorOptions: {
+        sourceGroup: groupId, boxteamRequestLog: match, boxteamLogRecord: true,
+      } };
+      await this.opener.open(uri, options);
+    });
   }
 
   openForkSource(uri: string, groupId: number, label?: string): Promise<void> {
@@ -64,7 +87,7 @@ export class ChatItemActions extends Disposable {
       if (target.contextSources) {
         const source = await this.selectContextSource(target.contextSources);
         check();
-        if (source) await this.editors.openEditor({ resource: contextContentUri(owner, source.reference), label: source.name,
+        if (source) await this.editors.openEditor({ resource: withWorkspaceFileConnection(contextContentUri(owner, source.reference), owner.gatewayConnectionId), label: source.name,
           options: { pinned: true, sourceGroup: groupId } });
         return;
       }
@@ -101,7 +124,7 @@ export class ChatItemActions extends Disposable {
         const options: ResourceOpenOptions = { openExternal: false, boxteamResourceOwner: owner, editorOptions: { sourceGroup: groupId } };
         await this.opener.open(content.uri, options); return;
       }
-      const resource = itemContentUri(owner, result.location!.item_id, pick.index, content);
+      const resource = withWorkspaceFileConnection(itemContentUri(owner, result.location!.item_id, pick.index, content), owner.gatewayConnectionId);
       const label = decodeURIComponent(resource.path.slice(resource.path.lastIndexOf('/') + 1));
       await this.editors.openEditor({ resource, label, options: { pinned: true, sourceGroup: groupId,
         override: content.language === 'markdown' ? pick.preview ? 'vscode.markdown.preview.editor' : 'default' : undefined } });
@@ -132,14 +155,34 @@ export class ChatItemActions extends Disposable {
     ];
     const inspect = (operation: ThreadItemInspectionRequest['operation'], signal: AbortSignal, itemId = boundary) => inspectItem(owner,
       { operation, item_id: itemId, message_id: itemId ? undefined : target?.messageId }, signal);
+    const terminal = target?.terminal;
     return [
+      ...(terminal ? [{
+        id: 'keepTerminal',
+        label: t(terminal.singleCommand ? 'resources.keepTerminalExecution' : 'resources.keep'),
+        tooltip: t(terminal.singleCommand ? 'resources.keepTerminalExecutionHint' : 'chat.itemMenu.keepTerminalHint'),
+        run: () => this.run(groupId, async (signal, check) => {
+          const id = terminal.resourceId ?? terminalResultResourceId(
+            (await inspect('raw_content', signal, terminal.itemId)).contents.find(content => content.name === 'result')?.content,
+          );
+          check();
+          if (!id) throw new Error(t('chat.itemMenu.terminalUnavailable'));
+          const resource = await getWorkspaceResource(0, workspaceRequestKey(owner), id, signal, false);
+          check();
+          if (resource.kind !== 'terminal' || resource.status === 'deleted') throw new Error(t('chat.itemMenu.terminalUnavailable'));
+          const retained = resource.retention_scope === 'workspace' ? resource
+            : await this.commands.executeCommand<WorkspaceResourceDTO | undefined>(resourceActionCommand('promote'), { owner, resource });
+          check();
+          if (retained) await this.commands.executeCommand(resourceFocusCommand, { owner, resource: retained });
+        }),
+      }] : []),
       { id: 'copyItemUri', label: t('chat.itemMenu.copyUri'), tooltip: t('chat.itemMenu.copyUriHint'), enabled,
         run: () => this.run(groupId, async (signal, check) => {
           const { location } = await inspect('location', signal);
           check();
           const input = new ThreadInput(owner);
           try {
-            const uri = await resourceReference(input.resource, undefined, 'copy', location!.item_id);
+            const uri = await resourceReference(input.resource, undefined, location!.item_id);
             check();
             await this.clipboard.writeText(uri);
           } finally { input.dispose(); }

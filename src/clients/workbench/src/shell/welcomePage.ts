@@ -14,7 +14,7 @@ import { ILifecycleService, LifecyclePhase } from '../../upstream/src/vs/workben
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
-import { ModelPlanDirectory } from '../../../web/src/state/modelPicker.js';
+import { ModelPlanDirectory } from '../../../web/src/state/modelPlanState.js';
 import { ThreadInput } from '../sessions/threadInput.js';
 import type { SearchInvocationOptions } from '../search/target.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
@@ -150,8 +150,8 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
   }));
   // 侧栏在恢复后仍隐藏时，由现有工作区镜像完成一次初始化。
   void lifecycle.when(LifecyclePhase.Restored).then(() => {
-    const { gatewayId, loading } = workspaceContext.getSnapshot();
-    if (!disposables.isDisposed && loading && !gatewayId && !views.isViewVisible('boxteam.sessions')) return workspaceContext.refresh();
+    const { loading } = workspaceContext.getSnapshot();
+    if (!disposables.isDisposed && loading && !views.isViewVisible('boxteam.sessions')) return workspaceContext.refresh();
   }).catch(error => notifications.error(error));
   return { footer, dispose: () => disposables.dispose() };
 }

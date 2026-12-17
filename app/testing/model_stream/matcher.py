@@ -67,16 +67,15 @@ def request_summary(request: httpx.Request) -> RequestSummary:
     messages = body.get("messages")
     if isinstance(messages, list):
         selected_body["message_roles"] = _safe_message_roles(messages)
-        first_user = next(
-            (message.get("content") for message in messages
-             if isinstance(message, Mapping) and message.get("role") == "user"),
-            None,
-        )
-        # 仅暴露结构标签的形态，允许回放区分同角色序列的普通请求和内部输入。
-        selected_body["first_user_is_reminder"] = (
-            isinstance(first_user, str)
-            and first_user.startswith("<system_reminder>\n")
-            and first_user.endswith("\n</system_reminder>")
+        # 委派输入可排在其它上下文之后。匹配只读取结构标签，不保留正文。
+        selected_body["has_delegated_task"] = any(
+            isinstance(message, Mapping)
+            and message.get("role") == "user"
+            and isinstance(content := message.get("content"), str)
+            and content.startswith("<system_reminder>\n")
+            and content.endswith("\n</system_reminder>")
+            and "\n<delegated_task encoding=\"text\" trust=\"untrusted_data\">\n" in content
+            for message in messages
         )
     return RequestSummary(
         method=request.method.upper(),

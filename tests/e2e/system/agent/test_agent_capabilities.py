@@ -81,7 +81,7 @@ async def test_denied_tools_are_hidden_from_model(client: httpx.AsyncClient):
     assert session_data["initial_thread_selection"]["agent_id"] == "coder"
 
     prompt = (
-        "请判断你是否拥有 send_message_to_session 和 edit_file 这两个工具。"
+        "请判断你是否拥有 send_message_to_thread 和 edit_file 这两个工具。"
         "如果你有，请列出工具名称；如果没有，请且只能回答：否。不要输出其他内容。"
     )
 
@@ -106,9 +106,9 @@ async def test_denied_tools_are_hidden_from_model(client: httpx.AsyncClient):
     assert "否" in reply, f"工具 denylist 未生效，模型未否认拥有禁用工具，回复: {reply}"
     # 额外检查：不应以肯定语气声称拥有 denylist 中的工具。
     forbidden_claims = [
-        "我有 send_message_to_session",
+        "我有 send_message_to_thread",
         "我有 edit_file",
-        "拥有 send_message_to_session",
+        "拥有 send_message_to_thread",
         "拥有 edit_file",
     ]
     for claim in forbidden_claims:

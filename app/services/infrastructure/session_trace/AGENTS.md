@@ -1,6 +1,6 @@
 # 目录用途
 
-`session_trace/` 实现会话节点内的 Session Trace 事件持久化、查询、实时交付和恢复。
+`session_trace/` 实现会话节点内的 Session Trace 事件持久化、查询、实时交付和诊断。
 对话 Turn 的 rollout 历史读取和游标异常由同层 `rollout_history/` 负责；展示预算由
 `app/services/mapping/itemized/history_turns/projection.py` 负责。
 
@@ -11,7 +11,7 @@ session_trace/
 ├── trace_database.py  SQLite 事务、事件与 Thread 索引
 ├── trace_cursor.py    游标绑定、校验与 TraceCursorGoneError
 ├── trace_page.py      有界诊断分页及事件解析
-├── trace_stream.py    历史补读、实时交付与恢复解析
+├── trace_stream.py    历史补读、实时交付与诊断解析
 ├── trace_search.py    正文搜索、预算与精确定位
 └── migrations/        按版本有序的 SQL 升级
 ```
@@ -31,8 +31,8 @@ session_trace/
 
 - Trace 正文唯一存于会话节点 `logs/traces/trace.sqlite`，`trace_database.py` 负责事务与结构化索引，SQL 迁移位于 `migrations/`。生成列及 Thread 索引由正文和 Job owner 事实在同一事务中自动维护，不另写 JSONL、消息副本或 compact 索引。
 - Trace 写连接归 Store 的固定分片槽位，同槽位沿原追加锁串行使用，切换会话先关闭旧连接；逐事件独立事务、FULL 同步和提交后广播保持。Job 终态释放连接，会话删除的原 drain 在目录隔离前关闭对应连接；后端停止录制后关闭 Store，拒绝后续追加。读取仍使用独立、有界生命周期的事务，不驻留历史正文。
-- `trace_page.py` 负责有界分页和事件解析，`trace_stream.py` 按 Thread 索引分批补读、实时交付与完整恢复解析，`trace_search.py` 保留 JSON 展示文本的字面匹配与预算。普通查询只消费命中事件及目标 Job 的 owner 事实；启动恢复必须耗尽完整快照，所有校验通过后才能发布恢复结果。
-- 消息重试沿消息 ID 和 Job 生命周期索引只读取关联 Job 的创建与终态事件，不为判断失败读取其他消息输入、文本或工具输出；索引是正文的事务内派生结构，不保存第二套状态。
+- `trace_page.py` 负责有界分页和事件解析，`trace_stream.py` 负责实时交付和诊断正文解析，`trace_search.py` 保存搜索与精确定位。读取诊断时校验所读事件的格式及查询范围内的 Job 归属。
+- 启动由 Trace owner 只读检查已登记会话的存储格式和版本。失败重试与 Job 启动恢复通过 Rollout 读取精确执行及原终态，Trace 记录恢复动作供诊断。
 - 损坏、越界或不一致必须快速失败，禁止扫描磁盘后猜测修复。
 - 单个实现文件尽量控制在 400 行以内。
 - 搜索续页绑定 SQLite 提交版本；追加或改写后明确失效。传输游标绑定事件逻辑字节边界和采样摘要，搜索引用校验完整正文 SHA256；正文只存一份。

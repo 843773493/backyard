@@ -169,11 +169,11 @@ export async function runFileCanonical({ run, launch }) {
     const toggle = thread.getByRole('button', { name: '切换会话资源', exact: true });
     if (await toggle.getAttribute('aria-expanded') !== 'true') await observe('tree.expandResources', () => toggle.click());
     await observe('tree.filesTab', () => thread.getByRole('tab', { name: '文件', exact: true }).click());
-    const workspaceRoot = thread.getByTitle(targets[0].rootUri, { exact: true }).and(thread.locator('button.root'));
+    const workspaceRoot = thread.locator("[data-file-uri=" + JSON.stringify(targets[0].rootUri) + "]").and(thread.locator('button.root'));
     if (await workspaceRoot.getAttribute('aria-expanded') !== 'true') await observe('tree.expandWorkspace', () => workspaceRoot.click());
-    const mixed = thread.getByTitle(targets[0].rootUri + '/Mixed', { exact: true }).and(thread.locator('button.files-tree-item'));
+    const mixed = thread.locator("[data-file-uri=" + JSON.stringify(targets[0].rootUri + '/Mixed') + "]").and(thread.locator('button.files-tree-item'));
     await observe('tree.expandMixed', () => mixed.click());
-    const fileRow = thread.getByTitle(targets[0].rootUri + '/Mixed/Doc.json', { exact: true }).and(thread.locator('button.files-tree-item'));
+    const fileRow = thread.locator("[data-file-uri=" + JSON.stringify(targets[0].rootUri + '/Mixed/Doc.json') + "]").and(thread.locator('button.files-tree-item'));
     const tabsBeforePreview = await groups().getByRole('tab').count();
     await observe('tree.file.singleClick', () => fileRow.click());
     await observe('tree.file.sessionPreview', async () => {
@@ -186,8 +186,16 @@ export async function runFileCanonical({ run, launch }) {
     const backToFiles = thread.getByRole('button', { name: '返回文件树', exact: true });
     if (await backToFiles.isVisible()) await observe('tree.file.returnFromPreview', () => backToFiles.click());
     await observe('tree.file.contextMenu', () => fileRow.click({ button: 'right' }));
-    await observe('tree.file.vscodeMenu', () => thread.getByRole('menuitem', { name: 'VS Code', exact: true }).click());
-    await observe('tree.file.openEditor', () => page.getByRole('menuitem', { name: '在编辑器中打开', exact: true }).click({ delay: 120 }));
+    const fileMenu = page.locator('.boxteam-file-tree-menu').getByRole('menu');
+    await expect(fileMenu.getByRole('menuitem', { name: '新建文件', exact: true })).toBeVisible();
+    await expect(fileMenu.getByRole('menuitem', { name: '打开方式…', exact: true })).toBeVisible();
+    await expect(fileMenu.getByRole('menuitem', { name: 'VS Code', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(fileMenu).toBeHidden();
+    await expect(fileRow).toBeFocused();
+    await fileRow.press('Shift+F10');
+    await expect(fileMenu.getByRole('menuitem', { name: '在编辑器中打开', exact: true })).toBeFocused();
+    await observe('tree.file.openEditor', () => page.keyboard.press('Enter'));
     await observe('tree.file.diskVisible', () => expect(editor().locator('.view-lines')).toContainText('diskOwner'));
     const canonical = await uri(targets[0], 'Mixed/Doc.json');
     await setText('{"savedBase":1}\n');

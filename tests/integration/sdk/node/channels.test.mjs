@@ -31,10 +31,15 @@ async function readLine(reader, pending = "") {
   }
 }
 
+const credentialFields = [
+  { key: "app_id", label: "App ID", required: true, secret: false },
+  { key: "app_secret", label: "App Secret", required: true, secret: true },
+];
+
 test("通道启动只消费运行描述，未知可选字段不影响注册", () => {
   const previous = process.env.BOXTEAM_PLUGIN_CHANNELS;
   const declaration = {id: "fixture.mock", service_id: "channels", contract_version: 1,
-    registration_methods: ["credentials"], capabilities: ["direct_text"]};
+    registration_methods: ["credentials"], credential_fields: credentialFields, capabilities: ["direct_text"]};
   const identity = {instance_scope: "gateway", workspace_id: null, instance_id: "instance-test",
     package_id: "proof.channel-sdk", package_version: "1.0.0", plugin_id: "fixture",
     services: [{service_id: "channels", service_type: "channel", protocol: "http"}]};
@@ -82,6 +87,7 @@ test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown
     service_id: "channels",
     contract_version: 1,
     registration_methods: ["credentials"],
+    credential_fields: credentialFields,
     capabilities: ["direct_text"],
     future_optional: {icon: "channel"},
   }]);

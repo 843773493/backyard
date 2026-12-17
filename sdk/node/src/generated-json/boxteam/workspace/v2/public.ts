@@ -459,6 +459,17 @@ export interface ConfigSourcePreflightDTO {
   active_provider_options?: ConfigProviderInspectionDTO | undefined;
 }
 
+export interface ConfigDefinitionCopyEditDTO {
+  path: string[];
+  value: { [key: string]: any } | undefined;
+}
+
+export interface ConfigDefinitionCopyDTO {
+  provider_id: string;
+  model_id?: string | undefined;
+  edits: ConfigDefinitionCopyEditDTO[];
+}
+
 export interface ConfigActiveOptionsInspectionDTO {
   gateway_id: string;
   workspace_id: string;
@@ -495,6 +506,18 @@ export interface ConfigModelInspectionDTO {
   inherited_settings: { [key: string]: any } | undefined;
   network: { [key: string]: any } | undefined;
   shared: boolean;
+}
+
+export interface ConfigPlanModelOptionsDTO {
+  model_ref: ModelReferenceDTO | undefined;
+  protocol: string;
+  parameters: { [key: string]: any } | undefined;
+  parameter_sources: { [key: string]: string };
+}
+
+export interface ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+  key: string;
+  value: string;
 }
 
 export interface ConfigProviderInspectionDTO {
@@ -580,13 +603,24 @@ export interface ChildThreadListDTO {
   parent_session_id: string;
   items: ChildThreadSummaryDTO[];
   total: number;
-  teams: TeamBoardSummaryDTO[];
+}
+
+export interface SessionTeamDirectoryDTO {
+  session_id: string;
+  items: TeamBoardSummaryDTO[];
+  threads: TeamThreadDTO[];
+}
+
+export interface TeamThreadDTO {
+  thread_id: string;
+  title?: string | undefined;
 }
 
 export interface TeamMemberSummaryDTO {
   thread_id: string;
   role: string;
   work_mode: string;
+  blocking_task_id?: string | undefined;
 }
 
 export interface TeamTaskSummaryDTO {
@@ -602,6 +636,7 @@ export interface TeamTaskSummaryDTO {
   assigned_turn_id?: string | undefined;
   execution_id?: string | undefined;
   execution_state?: string | undefined;
+  cancellable?: boolean | undefined;
 }
 
 export interface TeamBoardSummaryDTO {
@@ -690,6 +725,17 @@ export interface SessionCatalogVersionDTO {
   workspace_id: string;
   catalog_revision: number;
   projection_revision: string;
+}
+
+export interface HistorySourceDirectoryRequest {
+  cursor?: string | undefined;
+  limit?: number | undefined;
+}
+
+export interface HistorySourceDirectoryPage {
+  catalog_revision: number;
+  thread_uris: string[];
+  next_cursor?: string | undefined;
 }
 
 export interface NavigationSnapshotDTO {
@@ -808,10 +854,8 @@ export interface ChildThreadSummaryDTO {
   thread_id: string;
   created_at: string | undefined;
   delegation_id?: string | undefined;
-  role?: string | undefined;
   subagent_type?: string | undefined;
   title?: string | undefined;
-  collaboration_state?: string | undefined;
   admission_state?:
     | string
     | undefined;
@@ -906,6 +950,7 @@ export interface ThreadExecutionControlDTO {
   steer_revision?: number | undefined;
   pending_steers: ExecutionSteerReceiptDTO[];
   turn_id?: string | undefined;
+  composer_operation_id?: string | undefined;
 }
 
 export interface JobDTO {
@@ -1209,9 +1254,7 @@ export interface MessageDTO {
 
 export interface MessageReplayAccepted {
   message_id: string;
-  job_id: string;
-  status: string;
-  dispatch: JobDispatchSnapshotDTO | undefined;
+  job_id?: string | undefined;
   session_id: string;
   action: string;
   replaced_message_id: string;
@@ -1219,6 +1262,13 @@ export interface MessageReplayAccepted {
   notice: string;
   thread_id: string;
   turn_id?: string | undefined;
+  operation_id: string;
+  delivery: string;
+  disposition: string;
+  received_commit_id: number;
+  revision: number;
+  execution_id?: string | undefined;
+  assembly_id?: string | undefined;
 }
 
 export interface MessageReplayAttachmentSelection {
@@ -1238,6 +1288,7 @@ export interface MessageReplayRequest {
     | undefined;
   /** 省略时沿用已冻结的技能；显式空对象表示移除全部。 */
   skill_selection: MessageSkillSelection | undefined;
+  operation_id?: string | undefined;
 }
 
 export interface MessageRunAccepted {
@@ -1469,11 +1520,6 @@ export interface NodeDebugBindingSnapshotDTO {
   dap_version: number;
 }
 
-export interface NodeDebugConfigurationActivateRequest {
-  session_id: string;
-  thread_id: string;
-}
-
 export interface NodeDebugConfigurationBreakpointDTO {
   breakpoint_id: string;
   path: string;
@@ -1493,27 +1539,6 @@ export interface NodeDebugConfigurationBreakpointDTO {
   enabled?: boolean | undefined;
 }
 
-export interface NodeDebugConfigurationCopyRequest {
-  source_session_id: string;
-  target_session_id: string;
-  name?: string | undefined;
-  activate?: boolean | undefined;
-  source_thread_id: string;
-  target_thread_id: string;
-}
-
-export interface NodeDebugConfigurationCreateRequest {
-  session_id: string;
-  name: string;
-  script_path?: string | undefined;
-  working_directory?: string | undefined;
-  launch_profile_name?: string | undefined;
-  args: string[];
-  breakpoints: NodeDebugBreakpointRequest[];
-  activate?: boolean | undefined;
-  thread_id: string;
-}
-
 export interface NodeDebugConfigurationDTO {
   schema_version?: number | undefined;
   configuration_id: string;
@@ -1528,6 +1553,11 @@ export interface NodeDebugConfigurationDTO {
   updated_at: string | undefined;
 }
 
+export interface NodeDebugConfigurationsSnapshotDTO {
+  configurations: NodeDebugConfigurationDTO[];
+  runs: NodeDebugRunReferenceDTO[];
+}
+
 export interface NodeDebugConfigurationDraftRequest {
   name: string;
   script_path?: string | undefined;
@@ -1535,13 +1565,6 @@ export interface NodeDebugConfigurationDraftRequest {
   launch_profile_name?: string | undefined;
   args: string[];
   breakpoints: NodeDebugBreakpointRequest[];
-}
-
-export interface NodeDebugConfigurationImportRequest {
-  session_id: string;
-  configuration: NodeDebugConfigurationDTO | undefined;
-  activate?: boolean | undefined;
-  thread_id: string;
 }
 
 export interface NodeDebugConfigurationSummaryDTO {
@@ -1552,17 +1575,6 @@ export interface NodeDebugConfigurationSummaryDTO {
   breakpoint_count?: number | undefined;
   revision?: number | undefined;
   updated_at: string | undefined;
-}
-
-export interface NodeDebugConfigurationUpdateRequest {
-  session_id: string;
-  name: string;
-  script_path?: string | undefined;
-  working_directory?: string | undefined;
-  launch_profile_name?: string | undefined;
-  args: string[];
-  breakpoints: NodeDebugBreakpointRequest[];
-  thread_id: string;
 }
 
 export interface NodeDebugEvaluationDTO {
@@ -1587,11 +1599,9 @@ export interface NodeDebugLaunchProfileDTO {
 export interface NodeDebugSessionManifestDTO {
   schema_version?: number | undefined;
   session_id: string;
-  active_configuration_id?: string | undefined;
   actions: NodeDebugActionRecordDTO[];
   updated_at: string | undefined;
   thread_id: string;
-  configuration_ids: string[];
 }
 
 export interface NodeDebugStackFrameDTO {
@@ -1607,7 +1617,6 @@ export interface NodeDebugStackFrameDTO {
 
 export interface NodeDebugStartRequest {
   session_id: string;
-  configuration_id?: string | undefined;
   path: string;
   working_directory?: string | undefined;
   launch_profile_name?: string | undefined;
@@ -1627,11 +1636,12 @@ export interface NodeDebugThreadSummaryDTO {
   paused_line?: number | undefined;
   run_id?: string | undefined;
   error_message?: string | undefined;
+  configuration_id?: string | undefined;
 }
 
 export interface NodeDebugRunReferenceDTO {
   run_id: string;
-  configuration_id: string;
+  configuration_id?: string | undefined;
   session_id?: string | undefined;
   thread_id?: string | undefined;
   debugger_binding: NodeDebugBindingSnapshotDTO | undefined;
@@ -1646,7 +1656,6 @@ export interface NodeDebugStateDTO {
   status: string;
   active_configuration_id?: string | undefined;
   active_configuration_name?: string | undefined;
-  configurations: NodeDebugConfigurationSummaryDTO[];
   script_path?: string | undefined;
   working_directory?: string | undefined;
   launch_profile_name?: string | undefined;
@@ -1723,6 +1732,20 @@ export interface PendingRequestReorderRequest {
   expected_thread_revision: number;
 }
 
+export interface PendingRequestWithdrawalRequest {
+  message_ids: string[];
+}
+
+export interface PendingRequestWithdrawalDTO {
+  snapshot: PendingRequestListDTO | undefined;
+  outcomes: { [key: string]: string };
+}
+
+export interface PendingRequestWithdrawalDTO_OutcomesEntry {
+  key: string;
+  value: string;
+}
+
 export interface UserQuestionDTO {
   question_id: string;
   sequence: number;
@@ -1731,11 +1754,39 @@ export interface UserQuestionDTO {
   created_at: string;
 }
 
+export interface ThreadActivityNotice {
+  notice_id: string;
+  kind: string;
+  status: string;
+  message?: string | undefined;
+}
+
+export interface ThreadActivityNoticePage {
+  items: ThreadActivityNotice[];
+  next_after?: string | undefined;
+  previous_before?: string | undefined;
+}
+
+export interface ThreadNoticeScope {
+  notice_ids: string[];
+}
+
+export interface ThreadNoticeState {
+  session_id: string;
+  thread_id: string;
+  revision: number;
+  acknowledged_ids: string[];
+  covered_ids: string[];
+  rejected_ids: string[];
+}
+
 export interface UserQuestionSummaryDTO {
   session_id: string;
   thread_id: string;
   count: number;
   revision: number;
+  deleted_id?: string | undefined;
+  cleared_through?: number | undefined;
 }
 
 export interface UserQuestionPageDTO {
@@ -1745,6 +1796,8 @@ export interface UserQuestionPageDTO {
   revision: number;
   items: UserQuestionDTO[];
   next_before?: number | undefined;
+  deleted_id?: string | undefined;
+  cleared_through?: number | undefined;
 }
 
 export interface PendingRequestPolicyUpdateRequest {
@@ -1867,38 +1920,391 @@ export interface RuntimeStatusDTO {
   loaded_agents: string[];
 }
 
-export interface SessionChangesSummaryDTO {
-  files?: number | undefined;
-  additions?: number | undefined;
-  deletions?: number | undefined;
+export interface WorkspaceGitChangeDTO {
+  path: string;
+  staged: string;
+  unstaged: string;
+  untracked: boolean;
+  conflicted: boolean;
+  repository_path: string;
+  original_repository_path?: string | undefined;
+  workspace_path?: string | undefined;
 }
 
-export interface SessionChangesetDTO {
-  session_id: string;
-  changeset_id: string;
-  label: string;
-  description?: string | undefined;
-  change_kind: string;
-  turn_id?: string | undefined;
-  status?: string | undefined;
-  summary?: SessionChangesSummaryDTO | undefined;
-  files: SessionFileChangeDTO[];
-  generated_at: string | undefined;
+export interface WorkspaceGitParentDTO {
+  repository_id: string;
+  native_root: string;
+  can_open: boolean;
 }
 
-export interface SessionChangesetListDTO {
-  session_id: string;
-  items: SessionChangesetListItemDTO[];
+export interface WorkspaceGitRepositoryDTO {
+  repository_id: string;
+  root_uri: string;
+  name: string;
+  changes: WorkspaceGitChangeDTO[];
+  rebasing?: boolean | undefined;
+  refs_revision: number;
+  linked_worktree?: boolean | undefined;
+  merging?: boolean | undefined;
+  cherry_picking?: boolean | undefined;
+  branch?: string | undefined;
+  commit?: string | undefined;
+  upstream?: string | undefined;
+  ahead?: number | undefined;
+  behind?: number | undefined;
+  has_remotes?: boolean | undefined;
+  watch_native_root?: string | undefined;
+  watch_configuration_entries: string[];
+  watch_state?: string | undefined;
+  watch_error?: string | undefined;
 }
 
-export interface SessionChangesetListItemDTO {
-  changeset_id: string;
-  label: string;
-  description?: string | undefined;
-  change_kind: string;
-  is_default?: boolean | undefined;
-  turn_id?: string | undefined;
-  summary?: SessionChangesSummaryDTO | undefined;
+export interface WorkspaceGitUnsafeRepositoryDTO {
+  repository_id: string;
+  native_root: string;
+  root_uri: string;
+}
+
+export interface WorkspaceGitStatusDTO {
+  workspace_id: string;
+  parent?: WorkspaceGitParentDTO | undefined;
+  repositories: WorkspaceGitRepositoryDTO[];
+  unsafe_repositories: WorkspaceGitUnsafeRepositoryDTO[];
+}
+
+export interface WorkspaceGitMergeDTO {
+  base?: string | undefined;
+  current: string;
+  incoming: string;
+}
+
+export interface WorkspaceGitComparisonDTO {
+  workspace_id: string;
+  repository_id: string;
+  path: string;
+  comparison: string;
+  original?: string | undefined;
+  modified?: string | undefined;
+  original_repository_path?: string | undefined;
+  original_revision?: string | undefined;
+  merge?: WorkspaceGitMergeDTO | undefined;
+  commit?: string | undefined;
+  base_commit?: string | undefined;
+  modified_revision?: string | undefined;
+}
+
+export interface WorkspaceGitSelectionRequest {
+  base_revision: string;
+  modified_revision: string;
+  content?: string | undefined;
+}
+
+export interface WorkspaceGitSelectionDTO {
+  content: string;
+  revision: string;
+}
+
+export interface WorkspaceGitDiscardUntracked {
+  paths: string[];
+}
+
+export interface WorkspaceGitCreateWorktree {
+  destination: string;
+  reference: string;
+  expected_commit: string;
+  new_branch?: string | undefined;
+  include_files: string[];
+  symlink_folders: string[];
+}
+
+export interface WorkspaceGitSelectedRef {
+  id: string;
+  revision: string;
+}
+
+export interface WorkspaceGitCommitOptions {
+  amend?: boolean | undefined;
+  allow_empty?: boolean | undefined;
+  signoff?: boolean | undefined;
+  sign?: boolean | undefined;
+  no_verify?: boolean | undefined;
+  editor_message?: boolean | undefined;
+  require_user_config?: boolean | undefined;
+}
+
+export interface WorkspaceGitConflictOption {
+  path: string;
+  revision: string;
+  status: string;
+  needs_confirmation: boolean;
+}
+
+export interface WorkspaceGitConflictChoice {
+  path: string;
+  revision: string;
+  delete?: boolean | undefined;
+  confirm_unresolved?: boolean | undefined;
+}
+
+export interface WorkspaceGitConflictResolution {
+  choices: WorkspaceGitConflictChoice[];
+}
+
+export interface WorkspaceGitConflictOptions {
+  entries: WorkspaceGitConflictOption[];
+}
+
+export interface WorkspaceGitWorktree {
+  repository_id: string;
+  name: string;
+  native_root: string;
+  main: boolean;
+  branch?: string | undefined;
+  commit?: string | undefined;
+  subject?: string | undefined;
+  root_uri: string;
+}
+
+export interface WorkspaceGitWorktreesDTO {
+  workspace_id: string;
+  repository_id: string;
+  worktrees: WorkspaceGitWorktree[];
+}
+
+export interface WorkspaceGitLocalActionRequest {
+  action: string;
+  repository_id?: string | undefined;
+  repository_paths: string[];
+  branch?: string | undefined;
+  message?: string | undefined;
+  commit_mode?: string | undefined;
+  update?: boolean | undefined;
+  expected_branch?: string | undefined;
+  selection?: WorkspaceGitSelectionRequest | undefined;
+  expected_head?: string | undefined;
+  discard_untracked?: WorkspaceGitDiscardUntracked | undefined;
+  worktree?: WorkspaceGitCreateWorktree | undefined;
+  ref?: WorkspaceGitSelectedRef | undefined;
+  commit_id?: string | undefined;
+  commit_options?: WorkspaceGitCommitOptions | undefined;
+  detached?: boolean | undefined;
+  tag?: string | undefined;
+  stash?: WorkspaceGitStashRequest | undefined;
+  conflict_resolution?: WorkspaceGitConflictResolution | undefined;
+  worktree_repository_id?: string | undefined;
+  pull_before_checkout?: boolean | undefined;
+}
+
+export interface WorkspaceGitStashEntry {
+  index: number;
+  revision: string;
+  parents: string[];
+  description: string;
+  branch?: string | undefined;
+  timestamp: number;
+}
+
+export interface WorkspaceGitStashesDTO {
+  workspace_id: string;
+  repository_id: string;
+  stashes: WorkspaceGitStashEntry[];
+  branch?: string | undefined;
+}
+
+export interface WorkspaceGitStashRequest {
+  mode: string;
+  index?: number | undefined;
+  revision?: string | undefined;
+  confirmed_revisions: string[];
+}
+
+export interface WorkspaceGitLocalActionDTO {
+  workspace_id: string;
+  repository_id?: string | undefined;
+  action: string;
+  outcome: string;
+  detail?: string | undefined;
+  selection?: WorkspaceGitSelectionDTO | undefined;
+  created_root_uri?: string | undefined;
+  conflict_options?: WorkspaceGitConflictOptions | undefined;
+}
+
+export interface WorkspaceGitBranchesDTO {
+  workspace_id: string;
+  repository_id: string;
+  names: string[];
+  current?: string | undefined;
+}
+
+export interface WorkspaceGitHeadDTO {
+  workspace_id: string;
+  repository_id: string;
+  branch?: string | undefined;
+  commit?: string | undefined;
+  parents: string[];
+  message?: string | undefined;
+  commit_template?: string | undefined;
+}
+
+export interface WorkspaceGitHistoryRef {
+  id: string;
+  name: string;
+  revision?: string | undefined;
+  author?: string | undefined;
+  subject?: string | undefined;
+  timestamp?: number | undefined;
+  tag_object?: string | undefined;
+}
+
+export interface WorkspaceGitHistoryRefsDTO {
+  workspace_id: string;
+  repository_id: string;
+  head: WorkspaceGitHistoryRef | undefined;
+  upstream?: WorkspaceGitHistoryRef | undefined;
+  refs: WorkspaceGitHistoryRef[];
+  base?: WorkspaceGitHistoryRef | undefined;
+}
+
+export interface WorkspaceGitHistoryCommit {
+  id: string;
+  parents: string[];
+  subject: string;
+  message: string;
+  author: string;
+  email: string;
+  timestamp: number;
+}
+
+export interface WorkspaceGitHistoryPageDTO {
+  workspace_id: string;
+  repository_id: string;
+  commits: WorkspaceGitHistoryCommit[];
+}
+
+export interface WorkspaceGitTimelineEntry {
+  commit: WorkspaceGitHistoryCommit | undefined;
+  committed_at: number;
+  path?: string | undefined;
+  previous_path?: string | undefined;
+  previous_commit?: string | undefined;
+}
+
+export interface WorkspaceGitTimelineDTO {
+  workspace_id: string;
+  repository_id: string;
+  entries: WorkspaceGitTimelineEntry[];
+  next_commit?: string | undefined;
+  next_path?: string | undefined;
+}
+
+export interface WorkspaceGitBlameRange {
+  start: number;
+  end: number;
+  commit: string;
+  author: string;
+  email: string;
+  timestamp: number;
+  subject: string;
+}
+
+export interface WorkspaceGitBlameDTO {
+  workspace_id: string;
+  repository_id: string;
+  path: string;
+  committed?: string | undefined;
+  index?: string | undefined;
+  ranges: WorkspaceGitBlameRange[];
+}
+
+export interface WorkspaceGitHistoryChange {
+  path: string;
+  original_repository_path?: string | undefined;
+  kind: string;
+}
+
+export interface WorkspaceGitHistoryChangesDTO {
+  workspace_id: string;
+  repository_id: string;
+  commit: string;
+  base_commit?: string | undefined;
+  changes: WorkspaceGitHistoryChange[];
+}
+
+export interface WorkspaceGitHistoryAncestorDTO {
+  workspace_id: string;
+  repository_id: string;
+  commit?: string | undefined;
+}
+
+export interface WorkspaceGitNetworkOptionsDTO {
+  workspace_id: string;
+  repository_id: string;
+  branch?: string | undefined;
+  upstream_remote?: string | undefined;
+  upstream_ref?: string | undefined;
+  remote_revisions: { [key: string]: string };
+}
+
+export interface WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry {
+  key: string;
+  value: string;
+}
+
+export interface WorkspaceGitNetworkRequest {
+  action: string;
+  repository_id: string;
+  remote?: string | undefined;
+  expected_branch?: string | undefined;
+  expected_upstream_remote?: string | undefined;
+  expected_upstream_ref?: string | undefined;
+  force_mode?: string | undefined;
+  fetch_all: boolean;
+  prune: boolean;
+  rebase: boolean;
+  destination_ref?: string | undefined;
+  tags?: string | undefined;
+  remote_source?: string | undefined;
+  expected_remote_revision?: string | undefined;
+  expected_destination_commit?: string | undefined;
+  remote_tag?: WorkspaceGitSelectedRef | undefined;
+  fetch_before_pull?: boolean | undefined;
+  pull_tags?: boolean | undefined;
+  auto_stash?: boolean | undefined;
+  replace_conflicting_tags?: boolean | undefined;
+  confirmed_conflicting_tags: WorkspaceGitSelectedRef[];
+  skip_rebase_warning?: boolean | undefined;
+}
+
+export interface WorkspaceGitRemoteTagsDTO {
+  workspace_id: string;
+  repository_id: string;
+  remote: string;
+  tags: WorkspaceGitSelectedRef[];
+}
+
+export interface WorkspaceGitCloneRequest {
+  source: string;
+  parent: string;
+  folder: string;
+  recursive?: boolean | undefined;
+}
+
+export interface WorkspaceGitNetworkDTO {
+  workspace_id: string;
+  repository_id?: string | undefined;
+  action: string;
+  outcome: string;
+  completed: string[];
+  detail?: string | undefined;
+  root_uri?: string | undefined;
+  conflicting_tags: WorkspaceGitSelectedRef[];
+  rebase_warning?: boolean | undefined;
+}
+
+export interface WorkspaceGitNetworkStartedDTO {
+  workspace_id: string;
+  repository_id?: string | undefined;
+  operation_id: string;
 }
 
 export interface SessionCompactResultDTO {
@@ -1923,6 +2329,7 @@ export interface ThreadCompactionStatusDTO {
   status: string;
   task_id?: string | undefined;
   error?: string | undefined;
+  attempt?: number | undefined;
 }
 
 /** 仅标识封存来源，不是当前资源定位器或访问凭据。 */
@@ -2082,7 +2489,6 @@ export interface SessionDTO {
   /** 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。 */
   context_source_session_id?: string | undefined;
   kind?: string | undefined;
-  generation_origin?: SessionGenerationOriginDTO | undefined;
   resource_identity: string;
   uri: string;
   scope: string;
@@ -2111,7 +2517,6 @@ export interface SessionCreatedDTO {
   /** 创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。 */
   context_source_session_id?: string | undefined;
   kind?: string | undefined;
-  generation_origin?: SessionGenerationOriginDTO | undefined;
   resource_identity: string;
   uri: string;
   scope: string;
@@ -2133,38 +2538,19 @@ export interface SessionExecutionSnapshotDTO {
   last_event_id?: string | undefined;
 }
 
-export interface SessionFileChangeDTO {
-  file_path: string;
-  kind: string;
-  additions?: number | undefined;
-  deletions?: number | undefined;
-  reviewed?: boolean | undefined;
-  latest_edit_id: string;
-  tool_call_ids: string[];
-  execution_ids: string[];
-  turn_ids: string[];
-  diff_text: string;
-  before_preview?: string | undefined;
-  after_preview?: string | undefined;
-}
-
-export interface SessionFileReviewRequest {
-  file_path: string;
-  reviewed: boolean;
-}
-
-export interface SessionFileReviewResultDTO {
-  session_id: string;
-  file_path: string;
-  reviewed: boolean;
-}
-
 export interface SessionFileTreeSettingsDTO {
   session_id: string;
   session_shortcuts: FileTreeShortcutDTO[];
-  workspace_shortcuts: FileTreeShortcutDTO[];
-  default_shortcuts: FileTreeShortcutDTO[];
-  effective_shortcuts: FileTreeShortcutDTO[];
+}
+
+export interface SessionNameSuggestionRequest {
+  operation_id: string;
+  expected_revision: number;
+}
+
+export interface SessionNameSuggestionDTO {
+  title: string;
+  task_id: string;
 }
 
 export interface SessionForkRequest {
@@ -2202,6 +2588,7 @@ export interface SessionForkRequest {
   /** 空对象同样启用独立分支边界；省略表示保持调用方原有的 fork 用途。 */
   branch_context?: SessionForkBranchContext | undefined;
   reset_fork_number?: boolean | undefined;
+  naming_intent?: string | undefined;
 }
 
 export interface SessionForkBranchContext {
@@ -2318,14 +2705,6 @@ export interface SessionForkOriginDTO {
   mode: string;
   anchor_mode: string;
   pending_persistent_tasks: string[];
-}
-
-export interface SessionGenerationOriginDTO {
-  generator_id: string;
-  run_id: string;
-  idempotency_key: string;
-  generator_type_id: string;
-  generator_type_version: string;
 }
 
 export interface SessionGoalClearRequest {
@@ -2561,6 +2940,14 @@ export interface CommunicationAcceptanceRequest {
   target: GlobalThreadAddress | undefined;
   payload: CommunicationPayload | undefined;
   request_id: string;
+  directed?: DirectedCommunicationDelivery | undefined;
+  mailbox?: boolean | undefined;
+}
+
+export interface DirectedCommunicationDelivery {
+  mode: string;
+  execution_id?: string | undefined;
+  source_execution_id?: string | undefined;
 }
 
 export interface CommunicationReceipt {
@@ -2572,6 +2959,8 @@ export interface CommunicationReceipt {
   state: string;
   /** target 首次持久接受此通信的 UTC 时刻，与 inbox.created_at 同源；重放保留原值，不表示 execution 或 Job 开始。 */
   accepted_at: string;
+  delivery?: string | undefined;
+  targeted_execution_id?: string | undefined;
 }
 
 export interface CommunicationObservationRequest {
@@ -2669,7 +3058,6 @@ export interface SessionForkTransferRequest {
   cursor?: number | undefined;
   file_name?: string | undefined;
   offset?: number | undefined;
-  generation_origin?: SessionGenerationOriginDTO | undefined;
   release_state?: string | undefined;
 }
 
@@ -2909,13 +3297,23 @@ export interface WorkspaceResourceListDTO {
 }
 
 export interface TerminalResourceCreateRequest {
-  session_id: string;
+  /** 工作区级创建可省略来源；临时资源须提供 Session。 */
+  session_id?: string | undefined;
   thread_id?: string | undefined;
   retention_scope: string;
   title: string;
   cwd_relative?: string | undefined;
   cols?: number | undefined;
   rows?: number | undefined;
+}
+
+export interface TerminalAppearanceRequest {
+  expected_revision: number;
+  title?:
+    | string
+    | undefined;
+  /** 空字符串恢复终端的默认图标。 */
+  icon?: string | undefined;
 }
 
 export interface WorkspaceResourceCommandRequest {
@@ -2930,10 +3328,12 @@ export interface ResourceTransportGrantDTO {
   expires_at: string;
   resource: WorkspaceResourceDTO | undefined;
   service?: PluginServiceReference | undefined;
+  download_service?: PluginServiceReference | undefined;
 }
 
 export interface BrowserResourceCreateRequest {
-  session_id: string;
+  /** 工作区级创建可省略来源；临时资源须提供 Session。 */
+  session_id?: string | undefined;
   thread_id?: string | undefined;
   retention_scope: string;
   title: string;
@@ -2993,6 +3393,37 @@ export interface ThreadSelectionDTO {
   archived_at: string | undefined;
   session_archive_operation: ArchiveOperationDTO | undefined;
   thread_archive_operation: ArchiveOperationDTO | undefined;
+  display_title?: string | undefined;
+  reasoning_effort?: string | undefined;
+  thread_delete_operation: ThreadDeleteResultDTO | undefined;
+}
+
+export interface ThreadDeleteRequest {
+  operation_id: string;
+  expected_session_node_revision: number;
+  expected_thread_catalog_revision: number;
+  preview_operation_id?: string | undefined;
+}
+
+export interface ThreadDeleteTargetDTO {
+  thread_id: string;
+  parent_thread_id?: string | undefined;
+  title: string;
+}
+
+export interface ThreadDeleteResultDTO {
+  session_id: string;
+  thread_id: string;
+  operation_id: string;
+  state: string;
+  receipt_revision: number;
+  committed_revision?: number | undefined;
+  error_code?: string | undefined;
+  error_detail?: string | undefined;
+  parent_operation_id?: string | undefined;
+  parent_settlement?: string | undefined;
+  parent_receipt_revision?: number | undefined;
+  impact_tree: ThreadDeleteTargetDTO[];
 }
 
 export interface ThreadArchiveRequest {
@@ -3012,6 +3443,8 @@ export interface ThreadSelectionUpdateRequest {
   agent_id?: string | undefined;
   model_plan_id?: string | undefined;
   use_agent_default?: boolean | undefined;
+  reasoning_effort?: string | undefined;
+  clear_reasoning_effort?: boolean | undefined;
 }
 
 export interface StaleTurnCursorErrorDTO {
@@ -3279,7 +3712,7 @@ export interface TurnBaseDTO {
   session_id: string;
   ordinal: number;
   revision: number;
-  /** Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；不是 Job 状态事实。 */
+  /** Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。 */
   status: string;
   /** 带时区 ISO8601 展示时刻：非空 Turn projection 的 created_at 会先校验为有效且带时区，即使消息自身有时间也不能省略。随后取本次实际加载的首个非 internal HumanMessage 的 response_metadata.created_at，否则取首个已加载消息；候选消息或其时间缺失时，回退已校验的 turns.created_at，两者均无可用时间则报错。非空但非法的消息日期字符串直接报错，不触发回退。消息时间保留显式时区偏移，无时区按 UTC 解释；展示值受 include 加载范围影响。 */
   created_at:
@@ -3289,7 +3722,7 @@ export interface TurnBaseDTO {
   updated_at:
     | string
     | undefined;
-  /** 直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。 */
+  /** 截断历史为空，其余直接映射 updated_at 的同一时刻。 */
   completed_at?:
     | string
     | undefined;
@@ -3335,7 +3768,7 @@ export interface TurnDetailDTO {
   session_id: string;
   ordinal: number;
   revision: number;
-  /** Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；不是 Job 状态事实。 */
+  /** Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。 */
   status: string;
   /** 带时区 ISO8601 展示时刻：非空 Turn projection 的 created_at 会先校验为有效且带时区，即使消息自身有时间也不能省略。随后取本次实际加载的首个非 internal HumanMessage 的 response_metadata.created_at，否则取首个已加载消息；候选消息或其时间缺失时，回退已校验的 turns.created_at，两者均无可用时间则报错。非空但非法的消息日期字符串直接报错，不触发回退。消息时间保留显式时区偏移，无时区按 UTC 解释；展示值受 include 加载范围影响。 */
   created_at:
@@ -3345,7 +3778,7 @@ export interface TurnDetailDTO {
   updated_at:
     | string
     | undefined;
-  /** 直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。 */
+  /** 截断历史为空，其余直接映射 updated_at 的同一时刻。 */
   completed_at?: string | undefined;
   items_view?: string | undefined;
   source_message_ids: string[];
@@ -3373,6 +3806,11 @@ export interface TurnDetailDTO {
   started_at?: string | undefined;
   task_trigger?: string | undefined;
   last_model_request: TurnModelRequestDTO | undefined;
+  first_model_request:
+    | TurnModelRequestDTO
+    | undefined;
+  /** 开启这一轮的 Composer 操作，用于与发送端回显交接。 */
+  composer_operation_id?: string | undefined;
 }
 
 /** 原历史视图的工具结果元数据；发现不读 canonical 正文。 */
@@ -3393,6 +3831,21 @@ export interface ThreadToolResultListDTO {
   source_view_revision: number;
 }
 
+/** 精确正文起点；Item 与 Turn 二选一。码点位置仅适用于 Item。 */
+export interface TurnMessageSearchAnchor {
+  item_id?: string | undefined;
+  turn_id?: string | undefined;
+  codepoint?: number | undefined;
+}
+
+export interface TurnMessageSearchNavigation {
+  /** before 从起点向旧消息查找，after 向新消息查找。 */
+  direction: string;
+  /** user、final、assistant 分别表示用户、模型最终回复及模型过程正文。 */
+  scopes: string[];
+  anchor?: TurnMessageSearchAnchor | undefined;
+}
+
 /** 精确 SessionThread 的字面量正文搜索；cursor 仅由历史 owner 解释。 */
 export interface TurnMessageSearchRequest {
   query: string;
@@ -3402,6 +3855,7 @@ export interface TurnMessageSearchRequest {
     | undefined;
   /** 省略为用户／助手消息；tool_result 必须显式选择，不混合正文类别。 */
   category?: string | undefined;
+  navigation?: TurnMessageSearchNavigation | undefined;
 }
 
 /** 零基 Unicode 码点半开区间，独立于展示片段。 */
@@ -3529,7 +3983,6 @@ export interface InternalExecutionHistoryDTO {
   status: string;
   /** 对应 executions 持久记录不可变的 UTC 创建时刻，接口按 ISO8601 表达，复制保留源值。 */
   created_at: string | undefined;
-  display_items: InternalExecutionDisplayItemDTO[];
   response_items: TurnResponseItemDTO[];
   /** 持久 execution/admission 的历史 Session scope；fork 保留原值，可不同于请求目标，仅由目标本地冻结 namespace binding 校验，不用于重新寻址来源。 */
   session_id: string;
@@ -3542,25 +3995,6 @@ export interface InternalExecutionHistoryDTO {
     | undefined;
   /** 原 terminal convergence 的提交；未提交时不根据 Job 或 outcome 推断终态。 */
   terminal_commit_id?: number | undefined;
-}
-
-export interface InternalExecutionDisplayItemDTO {
-  kind: string;
-  text: string;
-  item_id: string;
-  item_sequence: number;
-  provenance: InternalDisplayProvenanceDTO | undefined;
-  created_at: string | undefined;
-  logical_item_ordinal: number;
-}
-
-export interface InternalDisplayProvenanceDTO {
-  source_session_id?: string | undefined;
-  source_thread_id?: string | undefined;
-  delegation_id?: string | undefined;
-  source_execution_id?: string | undefined;
-  source_item_id?: string | undefined;
-  source_turn_id?: string | undefined;
 }
 
 export interface TurnJobSummaryDTO {
@@ -3631,13 +4065,21 @@ export interface TurnResponseItemDTO {
   context_model_call_id?: string | undefined;
   context_before_item_id?: string | undefined;
   context_content_ref?: ContextContentReferenceDTO | undefined;
-  context_source_revision?: string | undefined;
+  context_source_revision?:
+    | string
+    | undefined;
+  /** 当次封存时的来源跟踪状态；缺失表示没有可投影的已封存事实。 */
+  context_source_tracking_at_seal?: string | undefined;
   context_content_length?: number | undefined;
   context_availability?: string | undefined;
   context_anchor?: string | undefined;
   context_anchor_ordinal?: number | undefined;
   context_plan_ordinal?: number | undefined;
-  context_cursor?: string | undefined;
+  context_cursor?:
+    | string
+    | undefined;
+  /** 同一历史视图中的真实派发次序，用于同一展示边界内的来源标记排序。 */
+  context_call_order?: number | undefined;
   tool_execution:
     | ToolExecutionSummaryDTO
     | undefined;
@@ -3732,12 +4174,18 @@ export interface TurnSummaryDTO {
   started_at?: string | undefined;
   task_trigger?: string | undefined;
   last_model_request: TurnModelRequestDTO | undefined;
+  first_model_request: TurnModelRequestDTO | undefined;
+  composer_operation_id?: string | undefined;
 }
 
 /** 从同一次请求的已提交消息组投影，缺少上游事实时保持未知。 */
 export interface TurnModelRequestDTO {
   model?: string | undefined;
   usage: TurnModelTokenUsageDTO | undefined;
+  model_call_id?: string | undefined;
+  outcome?: string | undefined;
+  session_id?: string | undefined;
+  thread_id?: string | undefined;
 }
 
 export interface TurnModelTokenUsageDTO {
@@ -3779,7 +4227,11 @@ export interface TurnUserMessageDTO {
     | number
     | undefined;
   /** 非根用户输入的 canonical Item 坐标；根输入不填。 */
-  supplement_item_id?: string | undefined;
+  supplement_item_id?:
+    | string
+    | undefined;
+  /** 首次封存采用该非根输入的 ModelCall；实时正文尚无 canonical 坐标时用它定位。 */
+  supplement_model_call_id?: string | undefined;
 }
 
 export interface TurnUserMessageSummaryDTO {
@@ -3794,6 +4246,7 @@ export interface TurnUserMessageSummaryDTO {
   steer?: ExecutionSteerReceiptDTO | undefined;
   logical_item_ordinal?: number | undefined;
   supplement_item_id?: string | undefined;
+  supplement_model_call_id?: string | undefined;
 }
 
 export interface UiSnapshotResultDTO {
@@ -3869,6 +4322,13 @@ export interface WorkspaceFileReferencesRequest {
 
 export interface WorkspaceFileReferencesDTO {
   uris: string[];
+}
+
+export interface WorkspaceFileRelocationRequest {
+  intent: WorkspaceFileMutationIntentDTO | undefined;
+  kind: string;
+  source_path: string;
+  name?: string | undefined;
 }
 
 export interface WorkspaceFileCopyRequest {
@@ -3971,10 +4431,20 @@ export interface WorkspaceFileUpdateRequest {
   expected_revision: string;
 }
 
+export interface WorkspaceGitAutoFetch {
+  repository_id: string;
+  mode: string;
+  period_seconds: number;
+  prune: boolean;
+}
+
 export interface WorkspaceFileWatchRequest {
   paths: string[];
   operation_ids: string[];
   expected_workspace_id: string;
+  git_status: boolean;
+  git_autofetch: WorkspaceGitAutoFetch[];
+  git_focused: boolean;
 }
 
 export interface WorkspaceIndexRebuildDTO {
@@ -4043,7 +4513,6 @@ export interface TextMutationReceiptDTO {
   status: string;
   effect: string;
   target?: string | undefined;
-  journal_id?: string | undefined;
   files: TextMutationFileDTO[];
   retryable: boolean;
   explanation: string;
@@ -4054,22 +4523,10 @@ export interface TextMutationReceiptDTO {
   error?: string | undefined;
   recovery?: string | undefined;
   lock_release_error?: string | undefined;
-  journal_error?: string | undefined;
-}
-
-/** 后件由目标 owner 在写入锁内观察；source 不读本机同名文件。 */
-export interface TextMutationSnapshotDTO {
-  uri: string;
-  before_exists: boolean;
-  before_content: string;
-  after_exists?: boolean | undefined;
-  after_content?: string | undefined;
-  after_error?: string | undefined;
 }
 
 export interface TextMutationTransferDTO {
   receipt: TextMutationReceiptDTO | undefined;
-  snapshots: TextMutationSnapshotDTO[];
 }
 
 export interface TaskTriggerDTO {
@@ -4099,6 +4556,22 @@ export interface TaskConditionDTO {
 export interface TaskModelCheckDTO {
   thread_uri: string;
   instruction: string;
+  history?: TaskHistoryScopeDTO | undefined;
+}
+
+export interface TaskHistoryScopeDTO {
+  targets: TaskHistoryTargetDTO[];
+  range: string;
+  start?: string | undefined;
+  end?: string | undefined;
+  timezone: string;
+  include_tool_results: boolean;
+}
+
+export interface TaskHistoryTargetDTO {
+  gateway_id: string;
+  workspace_id: string;
+  connection_id?: string | undefined;
 }
 
 export interface TaskRuleCheckDTO {
@@ -4119,7 +4592,7 @@ export interface TaskActionDTO {
   target_uri?: string | undefined;
   delivery_mode?: string | undefined;
   queue_dispatch_policy?: string | undefined;
-  generation?: SessionGenerationActionConfigDTO | undefined;
+  memory_audience?: string | undefined;
 }
 
 export interface TaskPoliciesDTO {
@@ -4156,7 +4629,7 @@ export interface PersistentTaskDTO {
   next_run_at?:
     | string
     | undefined;
-  /** 应用身份与版本；Goal 状态直接投影原 owner，configuration 仅属于 automation。 */
+  /** 应用身份与版本；Goal 状态直接投影原 owner，configuration 仅属于持久任务。 */
   application_type: string;
   application_version: string;
   goal?: SessionGoalDTO | undefined;
@@ -4206,7 +4679,6 @@ export interface PersistentTaskRunDTO {
   scheduled_for?: string | undefined;
   trigger_payload?: { [key: string]: any } | undefined;
   evaluation?: TaskEvaluationDTO | undefined;
-  generation?: SessionGenerationExecuteResultDTO | undefined;
 }
 
 export interface TaskThreadTargetDTO {
@@ -4302,7 +4774,6 @@ export interface PersistentTaskRunSummaryDTO {
   decision?: TaskDecisionSummaryDTO | undefined;
   delivery?: TaskDeliveryDTO | undefined;
   evaluation?: TaskEvaluationDTO | undefined;
-  generation?: SessionGenerationExecuteResultDTO | undefined;
   error?: string | undefined;
 }
 
@@ -4310,154 +4781,6 @@ export interface PersistentTaskChangedDTO {
   task_id: string;
   task?: PersistentTaskDTO | undefined;
   run?: PersistentTaskRunSummaryDTO | undefined;
-}
-
-/** 生成器预览由目标工作区计算，只返回 catalog 导航与分配状态。 */
-export interface SessionGenerationPreviewRequest {
-  name: string;
-  title_template: string;
-  path_template: string[];
-  session_title?: string | undefined;
-  generated_at?: string | undefined;
-  placement_kind?: string | undefined;
-  placement_node_id?: string | undefined;
-  session_strategy?: string | undefined;
-  target_session_id?: string | undefined;
-}
-
-export interface SessionGenerationPreviewDTO {
-  workspace_id: string;
-  title: string;
-  path_segments: string[];
-  navigation_path: string[];
-  physical_location: string;
-  target_session_id?: string | undefined;
-}
-
-/** 定义校验与执行使用同一工作区 Provider、catalog 和 Thread owner。 */
-export interface SessionGenerationGeneratorTypeDTO {
-  type_id: string;
-  version: string;
-}
-
-export interface SessionGenerationPlacementDTO {
-  kind: string;
-  workspace_id: string;
-  session_id?: string | undefined;
-  folder_id?: string | undefined;
-}
-
-export interface SessionGenerationContextSourceDTO {
-  kind?: string | undefined;
-  workspace_id?: string | undefined;
-  session_id?: string | undefined;
-  thread_id?: string | undefined;
-  snapshot_id?: string | undefined;
-}
-
-export interface SessionGenerationTargetDTO {
-  workspace_id: string;
-  session_id: string;
-  thread_id: string;
-}
-
-export interface SessionGenerationStrategyDTO {
-  mode: string;
-  target?: SessionGenerationTargetDTO | undefined;
-  concurrency?: string | undefined;
-  report_back?: string | undefined;
-}
-
-export interface SessionGenerationValidateRequest {
-  generator_type: SessionGenerationGeneratorTypeDTO | undefined;
-  name: string;
-  config: { [key: string]: any } | undefined;
-  placement: SessionGenerationPlacementDTO | undefined;
-  context_source: SessionGenerationContextSourceDTO | undefined;
-  session_strategy: SessionGenerationStrategyDTO | undefined;
-  execution_workspace_id: string;
-  title_template: string;
-  path_template: string[];
-}
-
-export interface SessionGenerationValidationDTO {
-  workspace_id: string;
-  provider_available: boolean;
-  reason?: string | undefined;
-}
-
-export interface SessionGenerationUIPolicyDTO {
-  on_run_started: string;
-  on_run_completed: string;
-}
-
-export interface SessionGenerationActionConfigDTO {
-  generator_type: SessionGenerationGeneratorTypeDTO | undefined;
-  config: { [key: string]: any } | undefined;
-  placement: SessionGenerationPlacementDTO | undefined;
-  context_source: SessionGenerationContextSourceDTO | undefined;
-  session_strategy: SessionGenerationStrategyDTO | undefined;
-  title_template: string;
-  path_template: string[];
-  created_from_uri?: string | undefined;
-  gateway_id?: string | undefined;
-  ui_policy: SessionGenerationUIPolicyDTO | undefined;
-  mount_missing: string;
-  delete_outputs: string;
-}
-
-export interface SessionGenerationOutputDTO {
-  kind: string;
-  workspace_id: string;
-  session_id: string;
-  title?: string | undefined;
-  navigation_path: string[];
-}
-
-export interface SessionGenerationExecuteResultDTO {
-  run_id: string;
-  status: string;
-  outputs: SessionGenerationOutputDTO[];
-  message_id?: string | undefined;
-  job_id?: string | undefined;
-  report_back_job_id?: string | undefined;
-  error?: string | undefined;
-}
-
-export interface LegacyGenerationRun {
-  run_id: string;
-  generator_id: string;
-  idempotency_key: string;
-  status: string;
-  trigger_type: string;
-  scheduled_for: string | undefined;
-  outputs: SessionGenerationOutputDTO[];
-  execution_workspace_id?: string | undefined;
-  message_id?: string | undefined;
-  job_id?: string | undefined;
-  report_back_job_id?: string | undefined;
-  error?: string | undefined;
-  started_at?: string | undefined;
-  ended_at?: string | undefined;
-}
-
-export interface SessionGeneratorImportRequest {
-  task_id: string;
-  source_hash: string;
-  configuration: PersistentTaskConfigurationDTO | undefined;
-  revision: number;
-  lifecycle: string;
-  reason?: string | undefined;
-  created_at: string | undefined;
-  updated_at: string | undefined;
-  next_run_at?: string | undefined;
-  workspace_ids: { [key: string]: string };
-  runs: LegacyGenerationRun[];
-}
-
-export interface SessionGeneratorImportRequest_WorkspaceIdsEntry {
-  key: string;
-  value: string;
 }
 
 /** 仅描述文件目录项；不读取或校验尚未展开的正文。 */
@@ -7704,6 +8027,83 @@ export const ConfigSourcePreflightDTO: MessageFns<ConfigSourcePreflightDTO> = {
   },
 };
 
+function createBaseConfigDefinitionCopyEditDTO(): ConfigDefinitionCopyEditDTO {
+  return { path: [], value: undefined };
+}
+
+export const ConfigDefinitionCopyEditDTO: MessageFns<ConfigDefinitionCopyEditDTO> = {
+  fromJSON(object: any): ConfigDefinitionCopyEditDTO {
+    return {
+      path: globalThis.Array.isArray(object?.path)
+        ? object.path.map((e: any) => globalThis.String(e))
+        : [],
+      value: isObject(object.value) ? object.value : undefined,
+    };
+  },
+
+  toJSON(message: ConfigDefinitionCopyEditDTO): unknown {
+    const obj: any = {};
+    if (message.path?.length) {
+      obj.path = message.path;
+    }
+    if (message.value !== undefined) {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionCopyEditDTO>, I>>(base?: I): ConfigDefinitionCopyEditDTO {
+    return ConfigDefinitionCopyEditDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionCopyEditDTO>, I>>(object: I): ConfigDefinitionCopyEditDTO {
+    const message = createBaseConfigDefinitionCopyEditDTO();
+    message.path = object.path?.map((e) => e) || [];
+    message.value = object.value ?? undefined;
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionCopyDTO(): ConfigDefinitionCopyDTO {
+  return { provider_id: "", model_id: undefined, edits: [] };
+}
+
+export const ConfigDefinitionCopyDTO: MessageFns<ConfigDefinitionCopyDTO> = {
+  fromJSON(object: any): ConfigDefinitionCopyDTO {
+    return {
+      provider_id: isSet(object.provider_id) ? globalThis.String(object.provider_id) : "",
+      model_id: isSet(object.model_id) ? globalThis.String(object.model_id) : undefined,
+      edits: globalThis.Array.isArray(object?.edits)
+        ? object.edits.map((e: any) => ConfigDefinitionCopyEditDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ConfigDefinitionCopyDTO): unknown {
+    const obj: any = {};
+    if (message.provider_id !== "") {
+      obj.provider_id = message.provider_id;
+    }
+    if (message.model_id !== undefined) {
+      obj.model_id = message.model_id;
+    }
+    if (message.edits?.length) {
+      obj.edits = message.edits.map((e) => ConfigDefinitionCopyEditDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionCopyDTO>, I>>(base?: I): ConfigDefinitionCopyDTO {
+    return ConfigDefinitionCopyDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionCopyDTO>, I>>(object: I): ConfigDefinitionCopyDTO {
+    const message = createBaseConfigDefinitionCopyDTO();
+    message.provider_id = object.provider_id ?? "";
+    message.model_id = object.model_id ?? undefined;
+    message.edits = object.edits?.map((e) => ConfigDefinitionCopyEditDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
 function createBaseConfigActiveOptionsInspectionDTO(): ConfigActiveOptionsInspectionDTO {
   return {
     gateway_id: "",
@@ -7999,6 +8399,117 @@ export const ConfigModelInspectionDTO: MessageFns<ConfigModelInspectionDTO> = {
     message.inherited_settings = object.inherited_settings ?? undefined;
     message.network = object.network ?? undefined;
     message.shared = object.shared ?? false;
+    return message;
+  },
+};
+
+function createBaseConfigPlanModelOptionsDTO(): ConfigPlanModelOptionsDTO {
+  return { model_ref: undefined, protocol: "", parameters: undefined, parameter_sources: {} };
+}
+
+export const ConfigPlanModelOptionsDTO: MessageFns<ConfigPlanModelOptionsDTO> = {
+  fromJSON(object: any): ConfigPlanModelOptionsDTO {
+    return {
+      model_ref: isSet(object.model_ref) ? ModelReferenceDTO.fromJSON(object.model_ref) : undefined,
+      protocol: isSet(object.protocol) ? globalThis.String(object.protocol) : "",
+      parameters: isObject(object.parameters) ? object.parameters : undefined,
+      parameter_sources: isObject(object.parameter_sources)
+        ? (globalThis.Object.entries(object.parameter_sources) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: ConfigPlanModelOptionsDTO): unknown {
+    const obj: any = {};
+    if (message.model_ref !== undefined) {
+      obj.model_ref = ModelReferenceDTO.toJSON(message.model_ref);
+    }
+    if (message.protocol !== "") {
+      obj.protocol = message.protocol;
+    }
+    if (message.parameters !== undefined) {
+      obj.parameters = message.parameters;
+    }
+    if (message.parameter_sources) {
+      const entries = globalThis.Object.entries(message.parameter_sources) as [string, string][];
+      if (entries.length > 0) {
+        obj.parameter_sources = {};
+        entries.forEach(([k, v]) => {
+          obj.parameter_sources[k] = v;
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigPlanModelOptionsDTO>, I>>(base?: I): ConfigPlanModelOptionsDTO {
+    return ConfigPlanModelOptionsDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigPlanModelOptionsDTO>, I>>(object: I): ConfigPlanModelOptionsDTO {
+    const message = createBaseConfigPlanModelOptionsDTO();
+    message.model_ref = (object.model_ref !== undefined && object.model_ref !== null)
+      ? ModelReferenceDTO.fromPartial(object.model_ref)
+      : undefined;
+    message.protocol = object.protocol ?? "";
+    message.parameters = object.parameters ?? undefined;
+    message.parameter_sources = (globalThis.Object.entries(object.parameter_sources ?? {}) as [string, string][])
+      .reduce((acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      }, {});
+    return message;
+  },
+};
+
+function createBaseConfigPlanModelOptionsDTO_ParameterSourcesEntry(): ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+  return { key: "", value: "" };
+}
+
+export const ConfigPlanModelOptionsDTO_ParameterSourcesEntry: MessageFns<
+  ConfigPlanModelOptionsDTO_ParameterSourcesEntry
+> = {
+  fromJSON(object: any): ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ConfigPlanModelOptionsDTO_ParameterSourcesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigPlanModelOptionsDTO_ParameterSourcesEntry>, I>>(
+    base?: I,
+  ): ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+    return ConfigPlanModelOptionsDTO_ParameterSourcesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigPlanModelOptionsDTO_ParameterSourcesEntry>, I>>(
+    object: I,
+  ): ConfigPlanModelOptionsDTO_ParameterSourcesEntry {
+    const message = createBaseConfigPlanModelOptionsDTO_ParameterSourcesEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };
@@ -8481,7 +8992,7 @@ export const ConfigUpdateRequest: MessageFns<ConfigUpdateRequest> = {
 };
 
 function createBaseChildThreadListDTO(): ChildThreadListDTO {
-  return { parent_session_id: "", items: [], total: 0, teams: [] };
+  return { parent_session_id: "", items: [], total: 0 };
 }
 
 export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
@@ -8492,9 +9003,6 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
         ? object.items.map((e: any) => ChildThreadSummaryDTO.fromJSON(e))
         : [],
       total: isSet(object.total) ? globalThis.Number(object.total) : 0,
-      teams: globalThis.Array.isArray(object?.teams)
-        ? object.teams.map((e: any) => TeamBoardSummaryDTO.fromJSON(e))
-        : [],
     };
   },
 
@@ -8509,9 +9017,6 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
     if (message.total !== 0) {
       obj.total = Math.round(message.total);
     }
-    if (message.teams?.length) {
-      obj.teams = message.teams.map((e) => TeamBoardSummaryDTO.toJSON(e));
-    }
     return obj;
   },
 
@@ -8523,13 +9028,89 @@ export const ChildThreadListDTO: MessageFns<ChildThreadListDTO> = {
     message.parent_session_id = object.parent_session_id ?? "";
     message.items = object.items?.map((e) => ChildThreadSummaryDTO.fromPartial(e)) || [];
     message.total = object.total ?? 0;
-    message.teams = object.teams?.map((e) => TeamBoardSummaryDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseSessionTeamDirectoryDTO(): SessionTeamDirectoryDTO {
+  return { session_id: "", items: [], threads: [] };
+}
+
+export const SessionTeamDirectoryDTO: MessageFns<SessionTeamDirectoryDTO> = {
+  fromJSON(object: any): SessionTeamDirectoryDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => TeamBoardSummaryDTO.fromJSON(e))
+        : [],
+      threads: globalThis.Array.isArray(object?.threads)
+        ? object.threads.map((e: any) => TeamThreadDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: SessionTeamDirectoryDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => TeamBoardSummaryDTO.toJSON(e));
+    }
+    if (message.threads?.length) {
+      obj.threads = message.threads.map((e) => TeamThreadDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionTeamDirectoryDTO>, I>>(base?: I): SessionTeamDirectoryDTO {
+    return SessionTeamDirectoryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionTeamDirectoryDTO>, I>>(object: I): SessionTeamDirectoryDTO {
+    const message = createBaseSessionTeamDirectoryDTO();
+    message.session_id = object.session_id ?? "";
+    message.items = object.items?.map((e) => TeamBoardSummaryDTO.fromPartial(e)) || [];
+    message.threads = object.threads?.map((e) => TeamThreadDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseTeamThreadDTO(): TeamThreadDTO {
+  return { thread_id: "", title: undefined };
+}
+
+export const TeamThreadDTO: MessageFns<TeamThreadDTO> = {
+  fromJSON(object: any): TeamThreadDTO {
+    return {
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      title: isSet(object.title) ? globalThis.String(object.title) : undefined,
+    };
+  },
+
+  toJSON(message: TeamThreadDTO): unknown {
+    const obj: any = {};
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.title !== undefined) {
+      obj.title = message.title;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TeamThreadDTO>, I>>(base?: I): TeamThreadDTO {
+    return TeamThreadDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TeamThreadDTO>, I>>(object: I): TeamThreadDTO {
+    const message = createBaseTeamThreadDTO();
+    message.thread_id = object.thread_id ?? "";
+    message.title = object.title ?? undefined;
     return message;
   },
 };
 
 function createBaseTeamMemberSummaryDTO(): TeamMemberSummaryDTO {
-  return { thread_id: "", role: "", work_mode: "" };
+  return { thread_id: "", role: "", work_mode: "", blocking_task_id: undefined };
 }
 
 export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
@@ -8538,6 +9119,7 @@ export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       role: isSet(object.role) ? globalThis.String(object.role) : "",
       work_mode: isSet(object.work_mode) ? globalThis.String(object.work_mode) : "",
+      blocking_task_id: isSet(object.blocking_task_id) ? globalThis.String(object.blocking_task_id) : undefined,
     };
   },
 
@@ -8552,6 +9134,9 @@ export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
     if (message.work_mode !== "") {
       obj.work_mode = message.work_mode;
     }
+    if (message.blocking_task_id !== undefined) {
+      obj.blocking_task_id = message.blocking_task_id;
+    }
     return obj;
   },
 
@@ -8563,6 +9148,7 @@ export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
     message.thread_id = object.thread_id ?? "";
     message.role = object.role ?? "";
     message.work_mode = object.work_mode ?? "";
+    message.blocking_task_id = object.blocking_task_id ?? undefined;
     return message;
   },
 };
@@ -8581,6 +9167,7 @@ function createBaseTeamTaskSummaryDTO(): TeamTaskSummaryDTO {
     assigned_turn_id: undefined,
     execution_id: undefined,
     execution_state: undefined,
+    cancellable: undefined,
   };
 }
 
@@ -8599,6 +9186,7 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
       assigned_turn_id: isSet(object.assigned_turn_id) ? globalThis.String(object.assigned_turn_id) : undefined,
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       execution_state: isSet(object.execution_state) ? globalThis.String(object.execution_state) : undefined,
+      cancellable: isSet(object.cancellable) ? globalThis.Boolean(object.cancellable) : undefined,
     };
   },
 
@@ -8640,6 +9228,9 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
     if (message.execution_state !== undefined) {
       obj.execution_state = message.execution_state;
     }
+    if (message.cancellable !== undefined) {
+      obj.cancellable = message.cancellable;
+    }
     return obj;
   },
 
@@ -8660,6 +9251,7 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
     message.assigned_turn_id = object.assigned_turn_id ?? undefined;
     message.execution_id = object.execution_id ?? undefined;
     message.execution_state = object.execution_state ?? undefined;
+    message.cancellable = object.cancellable ?? undefined;
     return message;
   },
 };
@@ -9254,6 +9846,83 @@ export const SessionCatalogVersionDTO: MessageFns<SessionCatalogVersionDTO> = {
     message.workspace_id = object.workspace_id ?? "";
     message.catalog_revision = object.catalog_revision ?? 0;
     message.projection_revision = object.projection_revision ?? "";
+    return message;
+  },
+};
+
+function createBaseHistorySourceDirectoryRequest(): HistorySourceDirectoryRequest {
+  return { cursor: undefined, limit: undefined };
+}
+
+export const HistorySourceDirectoryRequest: MessageFns<HistorySourceDirectoryRequest> = {
+  fromJSON(object: any): HistorySourceDirectoryRequest {
+    return {
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
+      limit: isSet(object.limit) ? globalThis.Number(object.limit) : undefined,
+    };
+  },
+
+  toJSON(message: HistorySourceDirectoryRequest): unknown {
+    const obj: any = {};
+    if (message.cursor !== undefined) {
+      obj.cursor = message.cursor;
+    }
+    if (message.limit !== undefined) {
+      obj.limit = Math.round(message.limit);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<HistorySourceDirectoryRequest>, I>>(base?: I): HistorySourceDirectoryRequest {
+    return HistorySourceDirectoryRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<HistorySourceDirectoryRequest>, I>>(
+    object: I,
+  ): HistorySourceDirectoryRequest {
+    const message = createBaseHistorySourceDirectoryRequest();
+    message.cursor = object.cursor ?? undefined;
+    message.limit = object.limit ?? undefined;
+    return message;
+  },
+};
+
+function createBaseHistorySourceDirectoryPage(): HistorySourceDirectoryPage {
+  return { catalog_revision: 0, thread_uris: [], next_cursor: undefined };
+}
+
+export const HistorySourceDirectoryPage: MessageFns<HistorySourceDirectoryPage> = {
+  fromJSON(object: any): HistorySourceDirectoryPage {
+    return {
+      catalog_revision: isSet(object.catalog_revision) ? globalThis.Number(object.catalog_revision) : 0,
+      thread_uris: globalThis.Array.isArray(object?.thread_uris)
+        ? object.thread_uris.map((e: any) => globalThis.String(e))
+        : [],
+      next_cursor: isSet(object.next_cursor) ? globalThis.String(object.next_cursor) : undefined,
+    };
+  },
+
+  toJSON(message: HistorySourceDirectoryPage): unknown {
+    const obj: any = {};
+    if (message.catalog_revision !== 0) {
+      obj.catalog_revision = Math.round(message.catalog_revision);
+    }
+    if (message.thread_uris?.length) {
+      obj.thread_uris = message.thread_uris;
+    }
+    if (message.next_cursor !== undefined) {
+      obj.next_cursor = message.next_cursor;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<HistorySourceDirectoryPage>, I>>(base?: I): HistorySourceDirectoryPage {
+    return HistorySourceDirectoryPage.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<HistorySourceDirectoryPage>, I>>(object: I): HistorySourceDirectoryPage {
+    const message = createBaseHistorySourceDirectoryPage();
+    message.catalog_revision = object.catalog_revision ?? 0;
+    message.thread_uris = object.thread_uris?.map((e) => e) || [];
+    message.next_cursor = object.next_cursor ?? undefined;
     return message;
   },
 };
@@ -10027,10 +10696,8 @@ function createBaseChildThreadSummaryDTO(): ChildThreadSummaryDTO {
     thread_id: "",
     created_at: undefined,
     delegation_id: undefined,
-    role: undefined,
     subagent_type: undefined,
     title: undefined,
-    collaboration_state: undefined,
     admission_state: undefined,
     status: "",
     runtime: undefined,
@@ -10047,12 +10714,8 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       delegation_id: isSet(object.delegation_id) ? globalThis.String(object.delegation_id) : undefined,
-      role: isSet(object.role) ? globalThis.String(object.role) : undefined,
       subagent_type: isSet(object.subagent_type) ? globalThis.String(object.subagent_type) : undefined,
       title: isSet(object.title) ? globalThis.String(object.title) : undefined,
-      collaboration_state: isSet(object.collaboration_state)
-        ? globalThis.String(object.collaboration_state)
-        : undefined,
       admission_state: isSet(object.admission_state) ? globalThis.String(object.admission_state) : undefined,
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       runtime: isSet(object.runtime) ? ChildThreadRuntimeDTO.fromJSON(object.runtime) : undefined,
@@ -10078,17 +10741,11 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
     if (message.delegation_id !== undefined) {
       obj.delegation_id = message.delegation_id;
     }
-    if (message.role !== undefined) {
-      obj.role = message.role;
-    }
     if (message.subagent_type !== undefined) {
       obj.subagent_type = message.subagent_type;
     }
     if (message.title !== undefined) {
       obj.title = message.title;
-    }
-    if (message.collaboration_state !== undefined) {
-      obj.collaboration_state = message.collaboration_state;
     }
     if (message.admission_state !== undefined) {
       obj.admission_state = message.admission_state;
@@ -10122,10 +10779,8 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
     message.thread_id = object.thread_id ?? "";
     message.created_at = object.created_at ?? undefined;
     message.delegation_id = object.delegation_id ?? undefined;
-    message.role = object.role ?? undefined;
     message.subagent_type = object.subagent_type ?? undefined;
     message.title = object.title ?? undefined;
-    message.collaboration_state = object.collaboration_state ?? undefined;
     message.admission_state = object.admission_state ?? undefined;
     message.status = object.status ?? "";
     message.runtime = (object.runtime !== undefined && object.runtime !== null)
@@ -10619,6 +11274,7 @@ function createBaseThreadExecutionControlDTO(): ThreadExecutionControlDTO {
     steer_revision: undefined,
     pending_steers: [],
     turn_id: undefined,
+    composer_operation_id: undefined,
   };
 }
 
@@ -10641,6 +11297,9 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
         ? object.pending_steers.map((e: any) => ExecutionSteerReceiptDTO.fromJSON(e))
         : [],
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      composer_operation_id: isSet(object.composer_operation_id)
+        ? globalThis.String(object.composer_operation_id)
+        : undefined,
     };
   },
 
@@ -10682,6 +11341,9 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     if (message.turn_id !== undefined) {
       obj.turn_id = message.turn_id;
     }
+    if (message.composer_operation_id !== undefined) {
+      obj.composer_operation_id = message.composer_operation_id;
+    }
     return obj;
   },
 
@@ -10702,6 +11364,7 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     message.steer_revision = object.steer_revision ?? undefined;
     message.pending_steers = object.pending_steers?.map((e) => ExecutionSteerReceiptDTO.fromPartial(e)) || [];
     message.turn_id = object.turn_id ?? undefined;
+    message.composer_operation_id = object.composer_operation_id ?? undefined;
     return message;
   },
 };
@@ -12579,9 +13242,7 @@ export const MessageDTO: MessageFns<MessageDTO> = {
 function createBaseMessageReplayAccepted(): MessageReplayAccepted {
   return {
     message_id: "",
-    job_id: "",
-    status: "",
-    dispatch: undefined,
+    job_id: undefined,
     session_id: "",
     action: "",
     replaced_message_id: "",
@@ -12589,6 +13250,13 @@ function createBaseMessageReplayAccepted(): MessageReplayAccepted {
     notice: "",
     thread_id: "",
     turn_id: undefined,
+    operation_id: "",
+    delivery: "",
+    disposition: "",
+    received_commit_id: 0,
+    revision: 0,
+    execution_id: undefined,
+    assembly_id: undefined,
   };
 }
 
@@ -12596,9 +13264,7 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
   fromJSON(object: any): MessageReplayAccepted {
     return {
       message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
-      status: isSet(object.status) ? globalThis.String(object.status) : "",
-      dispatch: isSet(object.dispatch) ? JobDispatchSnapshotDTO.fromJSON(object.dispatch) : undefined,
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       action: isSet(object.action) ? globalThis.String(object.action) : "",
       replaced_message_id: isSet(object.replaced_message_id) ? globalThis.String(object.replaced_message_id) : "",
@@ -12608,6 +13274,13 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
       notice: isSet(object.notice) ? globalThis.String(object.notice) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      delivery: isSet(object.delivery) ? globalThis.String(object.delivery) : "",
+      disposition: isSet(object.disposition) ? globalThis.String(object.disposition) : "",
+      received_commit_id: isSet(object.received_commit_id) ? globalThis.Number(object.received_commit_id) : 0,
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
     };
   },
 
@@ -12616,14 +13289,8 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     if (message.message_id !== "") {
       obj.message_id = message.message_id;
     }
-    if (message.job_id !== "") {
+    if (message.job_id !== undefined) {
       obj.job_id = message.job_id;
-    }
-    if (message.status !== "") {
-      obj.status = message.status;
-    }
-    if (message.dispatch !== undefined) {
-      obj.dispatch = JobDispatchSnapshotDTO.toJSON(message.dispatch);
     }
     if (message.session_id !== "") {
       obj.session_id = message.session_id;
@@ -12646,6 +13313,27 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     if (message.turn_id !== undefined) {
       obj.turn_id = message.turn_id;
     }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.delivery !== "") {
+      obj.delivery = message.delivery;
+    }
+    if (message.disposition !== "") {
+      obj.disposition = message.disposition;
+    }
+    if (message.received_commit_id !== 0) {
+      obj.received_commit_id = Math.round(message.received_commit_id);
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.assembly_id !== undefined) {
+      obj.assembly_id = message.assembly_id;
+    }
     return obj;
   },
 
@@ -12655,11 +13343,7 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
   fromPartial<I extends Exact<DeepPartial<MessageReplayAccepted>, I>>(object: I): MessageReplayAccepted {
     const message = createBaseMessageReplayAccepted();
     message.message_id = object.message_id ?? "";
-    message.job_id = object.job_id ?? "";
-    message.status = object.status ?? "";
-    message.dispatch = (object.dispatch !== undefined && object.dispatch !== null)
-      ? JobDispatchSnapshotDTO.fromPartial(object.dispatch)
-      : undefined;
+    message.job_id = object.job_id ?? undefined;
     message.session_id = object.session_id ?? "";
     message.action = object.action ?? "";
     message.replaced_message_id = object.replaced_message_id ?? "";
@@ -12667,6 +13351,13 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     message.notice = object.notice ?? "";
     message.thread_id = object.thread_id ?? "";
     message.turn_id = object.turn_id ?? undefined;
+    message.operation_id = object.operation_id ?? "";
+    message.delivery = object.delivery ?? "";
+    message.disposition = object.disposition ?? "";
+    message.received_commit_id = object.received_commit_id ?? 0;
+    message.revision = object.revision ?? 0;
+    message.execution_id = object.execution_id ?? undefined;
+    message.assembly_id = object.assembly_id ?? undefined;
     return message;
   },
 };
@@ -12714,6 +13405,7 @@ function createBaseMessageReplayRequest(): MessageReplayRequest {
     selection_revision: undefined,
     attachment_selection: undefined,
     skill_selection: undefined,
+    operation_id: undefined,
   };
 }
 
@@ -12732,6 +13424,7 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
       skill_selection: isSet(object.skill_selection)
         ? MessageSkillSelection.fromJSON(object.skill_selection)
         : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
@@ -12755,6 +13448,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     if (message.skill_selection !== undefined) {
       obj.skill_selection = MessageSkillSelection.toJSON(message.skill_selection);
     }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -12773,6 +13469,7 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     message.skill_selection = (object.skill_selection !== undefined && object.skill_selection !== null)
       ? MessageSkillSelection.fromPartial(object.skill_selection)
       : undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };
@@ -14327,44 +15024,6 @@ export const NodeDebugBindingSnapshotDTO: MessageFns<NodeDebugBindingSnapshotDTO
   },
 };
 
-function createBaseNodeDebugConfigurationActivateRequest(): NodeDebugConfigurationActivateRequest {
-  return { session_id: "", thread_id: "" };
-}
-
-export const NodeDebugConfigurationActivateRequest: MessageFns<NodeDebugConfigurationActivateRequest> = {
-  fromJSON(object: any): NodeDebugConfigurationActivateRequest {
-    return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
-    };
-  },
-
-  toJSON(message: NodeDebugConfigurationActivateRequest): unknown {
-    const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.thread_id !== "") {
-      obj.thread_id = message.thread_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<NodeDebugConfigurationActivateRequest>, I>>(
-    base?: I,
-  ): NodeDebugConfigurationActivateRequest {
-    return NodeDebugConfigurationActivateRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<NodeDebugConfigurationActivateRequest>, I>>(
-    object: I,
-  ): NodeDebugConfigurationActivateRequest {
-    const message = createBaseNodeDebugConfigurationActivateRequest();
-    message.session_id = object.session_id ?? "";
-    message.thread_id = object.thread_id ?? "";
-    return message;
-  },
-};
-
 function createBaseNodeDebugConfigurationBreakpointDTO(): NodeDebugConfigurationBreakpointDTO {
   return {
     breakpoint_id: "",
@@ -14490,158 +15149,6 @@ export const NodeDebugConfigurationBreakpointDTO: MessageFns<NodeDebugConfigurat
   },
 };
 
-function createBaseNodeDebugConfigurationCopyRequest(): NodeDebugConfigurationCopyRequest {
-  return {
-    source_session_id: "",
-    target_session_id: "",
-    name: undefined,
-    activate: undefined,
-    source_thread_id: "",
-    target_thread_id: "",
-  };
-}
-
-export const NodeDebugConfigurationCopyRequest: MessageFns<NodeDebugConfigurationCopyRequest> = {
-  fromJSON(object: any): NodeDebugConfigurationCopyRequest {
-    return {
-      source_session_id: isSet(object.source_session_id) ? globalThis.String(object.source_session_id) : "",
-      target_session_id: isSet(object.target_session_id) ? globalThis.String(object.target_session_id) : "",
-      name: isSet(object.name) ? globalThis.String(object.name) : undefined,
-      activate: isSet(object.activate) ? globalThis.Boolean(object.activate) : undefined,
-      source_thread_id: isSet(object.source_thread_id) ? globalThis.String(object.source_thread_id) : "",
-      target_thread_id: isSet(object.target_thread_id) ? globalThis.String(object.target_thread_id) : "",
-    };
-  },
-
-  toJSON(message: NodeDebugConfigurationCopyRequest): unknown {
-    const obj: any = {};
-    if (message.source_session_id !== "") {
-      obj.source_session_id = message.source_session_id;
-    }
-    if (message.target_session_id !== "") {
-      obj.target_session_id = message.target_session_id;
-    }
-    if (message.name !== undefined) {
-      obj.name = message.name;
-    }
-    if (message.activate !== undefined) {
-      obj.activate = message.activate;
-    }
-    if (message.source_thread_id !== "") {
-      obj.source_thread_id = message.source_thread_id;
-    }
-    if (message.target_thread_id !== "") {
-      obj.target_thread_id = message.target_thread_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<NodeDebugConfigurationCopyRequest>, I>>(
-    base?: I,
-  ): NodeDebugConfigurationCopyRequest {
-    return NodeDebugConfigurationCopyRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<NodeDebugConfigurationCopyRequest>, I>>(
-    object: I,
-  ): NodeDebugConfigurationCopyRequest {
-    const message = createBaseNodeDebugConfigurationCopyRequest();
-    message.source_session_id = object.source_session_id ?? "";
-    message.target_session_id = object.target_session_id ?? "";
-    message.name = object.name ?? undefined;
-    message.activate = object.activate ?? undefined;
-    message.source_thread_id = object.source_thread_id ?? "";
-    message.target_thread_id = object.target_thread_id ?? "";
-    return message;
-  },
-};
-
-function createBaseNodeDebugConfigurationCreateRequest(): NodeDebugConfigurationCreateRequest {
-  return {
-    session_id: "",
-    name: "",
-    script_path: undefined,
-    working_directory: undefined,
-    launch_profile_name: undefined,
-    args: [],
-    breakpoints: [],
-    activate: undefined,
-    thread_id: "",
-  };
-}
-
-export const NodeDebugConfigurationCreateRequest: MessageFns<NodeDebugConfigurationCreateRequest> = {
-  fromJSON(object: any): NodeDebugConfigurationCreateRequest {
-    return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      name: isSet(object.name) ? globalThis.String(object.name) : "",
-      script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : undefined,
-      working_directory: isSet(object.working_directory) ? globalThis.String(object.working_directory) : undefined,
-      launch_profile_name: isSet(object.launch_profile_name)
-        ? globalThis.String(object.launch_profile_name)
-        : undefined,
-      args: globalThis.Array.isArray(object?.args) ? object.args.map((e: any) => globalThis.String(e)) : [],
-      breakpoints: globalThis.Array.isArray(object?.breakpoints)
-        ? object.breakpoints.map((e: any) => NodeDebugBreakpointRequest.fromJSON(e))
-        : [],
-      activate: isSet(object.activate) ? globalThis.Boolean(object.activate) : undefined,
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
-    };
-  },
-
-  toJSON(message: NodeDebugConfigurationCreateRequest): unknown {
-    const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.name !== "") {
-      obj.name = message.name;
-    }
-    if (message.script_path !== undefined) {
-      obj.script_path = message.script_path;
-    }
-    if (message.working_directory !== undefined) {
-      obj.working_directory = message.working_directory;
-    }
-    if (message.launch_profile_name !== undefined) {
-      obj.launch_profile_name = message.launch_profile_name;
-    }
-    if (message.args?.length) {
-      obj.args = message.args;
-    }
-    if (message.breakpoints?.length) {
-      obj.breakpoints = message.breakpoints.map((e) => NodeDebugBreakpointRequest.toJSON(e));
-    }
-    if (message.activate !== undefined) {
-      obj.activate = message.activate;
-    }
-    if (message.thread_id !== "") {
-      obj.thread_id = message.thread_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<NodeDebugConfigurationCreateRequest>, I>>(
-    base?: I,
-  ): NodeDebugConfigurationCreateRequest {
-    return NodeDebugConfigurationCreateRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<NodeDebugConfigurationCreateRequest>, I>>(
-    object: I,
-  ): NodeDebugConfigurationCreateRequest {
-    const message = createBaseNodeDebugConfigurationCreateRequest();
-    message.session_id = object.session_id ?? "";
-    message.name = object.name ?? "";
-    message.script_path = object.script_path ?? undefined;
-    message.working_directory = object.working_directory ?? undefined;
-    message.launch_profile_name = object.launch_profile_name ?? undefined;
-    message.args = object.args?.map((e) => e) || [];
-    message.breakpoints = object.breakpoints?.map((e) => NodeDebugBreakpointRequest.fromPartial(e)) || [];
-    message.activate = object.activate ?? undefined;
-    message.thread_id = object.thread_id ?? "";
-    return message;
-  },
-};
-
 function createBaseNodeDebugConfigurationDTO(): NodeDebugConfigurationDTO {
   return {
     schema_version: undefined,
@@ -14737,6 +15244,48 @@ export const NodeDebugConfigurationDTO: MessageFns<NodeDebugConfigurationDTO> = 
   },
 };
 
+function createBaseNodeDebugConfigurationsSnapshotDTO(): NodeDebugConfigurationsSnapshotDTO {
+  return { configurations: [], runs: [] };
+}
+
+export const NodeDebugConfigurationsSnapshotDTO: MessageFns<NodeDebugConfigurationsSnapshotDTO> = {
+  fromJSON(object: any): NodeDebugConfigurationsSnapshotDTO {
+    return {
+      configurations: globalThis.Array.isArray(object?.configurations)
+        ? object.configurations.map((e: any) => NodeDebugConfigurationDTO.fromJSON(e))
+        : [],
+      runs: globalThis.Array.isArray(object?.runs)
+        ? object.runs.map((e: any) => NodeDebugRunReferenceDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: NodeDebugConfigurationsSnapshotDTO): unknown {
+    const obj: any = {};
+    if (message.configurations?.length) {
+      obj.configurations = message.configurations.map((e) => NodeDebugConfigurationDTO.toJSON(e));
+    }
+    if (message.runs?.length) {
+      obj.runs = message.runs.map((e) => NodeDebugRunReferenceDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NodeDebugConfigurationsSnapshotDTO>, I>>(
+    base?: I,
+  ): NodeDebugConfigurationsSnapshotDTO {
+    return NodeDebugConfigurationsSnapshotDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NodeDebugConfigurationsSnapshotDTO>, I>>(
+    object: I,
+  ): NodeDebugConfigurationsSnapshotDTO {
+    const message = createBaseNodeDebugConfigurationsSnapshotDTO();
+    message.configurations = object.configurations?.map((e) => NodeDebugConfigurationDTO.fromPartial(e)) || [];
+    message.runs = object.runs?.map((e) => NodeDebugRunReferenceDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
 function createBaseNodeDebugConfigurationDraftRequest(): NodeDebugConfigurationDraftRequest {
   return {
     name: "",
@@ -14802,56 +15351,6 @@ export const NodeDebugConfigurationDraftRequest: MessageFns<NodeDebugConfigurati
     message.launch_profile_name = object.launch_profile_name ?? undefined;
     message.args = object.args?.map((e) => e) || [];
     message.breakpoints = object.breakpoints?.map((e) => NodeDebugBreakpointRequest.fromPartial(e)) || [];
-    return message;
-  },
-};
-
-function createBaseNodeDebugConfigurationImportRequest(): NodeDebugConfigurationImportRequest {
-  return { session_id: "", configuration: undefined, activate: undefined, thread_id: "" };
-}
-
-export const NodeDebugConfigurationImportRequest: MessageFns<NodeDebugConfigurationImportRequest> = {
-  fromJSON(object: any): NodeDebugConfigurationImportRequest {
-    return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      configuration: isSet(object.configuration) ? NodeDebugConfigurationDTO.fromJSON(object.configuration) : undefined,
-      activate: isSet(object.activate) ? globalThis.Boolean(object.activate) : undefined,
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
-    };
-  },
-
-  toJSON(message: NodeDebugConfigurationImportRequest): unknown {
-    const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.configuration !== undefined) {
-      obj.configuration = NodeDebugConfigurationDTO.toJSON(message.configuration);
-    }
-    if (message.activate !== undefined) {
-      obj.activate = message.activate;
-    }
-    if (message.thread_id !== "") {
-      obj.thread_id = message.thread_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<NodeDebugConfigurationImportRequest>, I>>(
-    base?: I,
-  ): NodeDebugConfigurationImportRequest {
-    return NodeDebugConfigurationImportRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<NodeDebugConfigurationImportRequest>, I>>(
-    object: I,
-  ): NodeDebugConfigurationImportRequest {
-    const message = createBaseNodeDebugConfigurationImportRequest();
-    message.session_id = object.session_id ?? "";
-    message.configuration = (object.configuration !== undefined && object.configuration !== null)
-      ? NodeDebugConfigurationDTO.fromPartial(object.configuration)
-      : undefined;
-    message.activate = object.activate ?? undefined;
-    message.thread_id = object.thread_id ?? "";
     return message;
   },
 };
@@ -14925,87 +15424,6 @@ export const NodeDebugConfigurationSummaryDTO: MessageFns<NodeDebugConfiguration
     message.breakpoint_count = object.breakpoint_count ?? undefined;
     message.revision = object.revision ?? undefined;
     message.updated_at = object.updated_at ?? undefined;
-    return message;
-  },
-};
-
-function createBaseNodeDebugConfigurationUpdateRequest(): NodeDebugConfigurationUpdateRequest {
-  return {
-    session_id: "",
-    name: "",
-    script_path: undefined,
-    working_directory: undefined,
-    launch_profile_name: undefined,
-    args: [],
-    breakpoints: [],
-    thread_id: "",
-  };
-}
-
-export const NodeDebugConfigurationUpdateRequest: MessageFns<NodeDebugConfigurationUpdateRequest> = {
-  fromJSON(object: any): NodeDebugConfigurationUpdateRequest {
-    return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      name: isSet(object.name) ? globalThis.String(object.name) : "",
-      script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : undefined,
-      working_directory: isSet(object.working_directory) ? globalThis.String(object.working_directory) : undefined,
-      launch_profile_name: isSet(object.launch_profile_name)
-        ? globalThis.String(object.launch_profile_name)
-        : undefined,
-      args: globalThis.Array.isArray(object?.args) ? object.args.map((e: any) => globalThis.String(e)) : [],
-      breakpoints: globalThis.Array.isArray(object?.breakpoints)
-        ? object.breakpoints.map((e: any) => NodeDebugBreakpointRequest.fromJSON(e))
-        : [],
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
-    };
-  },
-
-  toJSON(message: NodeDebugConfigurationUpdateRequest): unknown {
-    const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.name !== "") {
-      obj.name = message.name;
-    }
-    if (message.script_path !== undefined) {
-      obj.script_path = message.script_path;
-    }
-    if (message.working_directory !== undefined) {
-      obj.working_directory = message.working_directory;
-    }
-    if (message.launch_profile_name !== undefined) {
-      obj.launch_profile_name = message.launch_profile_name;
-    }
-    if (message.args?.length) {
-      obj.args = message.args;
-    }
-    if (message.breakpoints?.length) {
-      obj.breakpoints = message.breakpoints.map((e) => NodeDebugBreakpointRequest.toJSON(e));
-    }
-    if (message.thread_id !== "") {
-      obj.thread_id = message.thread_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<NodeDebugConfigurationUpdateRequest>, I>>(
-    base?: I,
-  ): NodeDebugConfigurationUpdateRequest {
-    return NodeDebugConfigurationUpdateRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<NodeDebugConfigurationUpdateRequest>, I>>(
-    object: I,
-  ): NodeDebugConfigurationUpdateRequest {
-    const message = createBaseNodeDebugConfigurationUpdateRequest();
-    message.session_id = object.session_id ?? "";
-    message.name = object.name ?? "";
-    message.script_path = object.script_path ?? undefined;
-    message.working_directory = object.working_directory ?? undefined;
-    message.launch_profile_name = object.launch_profile_name ?? undefined;
-    message.args = object.args?.map((e) => e) || [];
-    message.breakpoints = object.breakpoints?.map((e) => NodeDebugBreakpointRequest.fromPartial(e)) || [];
-    message.thread_id = object.thread_id ?? "";
     return message;
   },
 };
@@ -15141,15 +15559,7 @@ export const NodeDebugLaunchProfileDTO: MessageFns<NodeDebugLaunchProfileDTO> = 
 };
 
 function createBaseNodeDebugSessionManifestDTO(): NodeDebugSessionManifestDTO {
-  return {
-    schema_version: undefined,
-    session_id: "",
-    active_configuration_id: undefined,
-    actions: [],
-    updated_at: undefined,
-    thread_id: "",
-    configuration_ids: [],
-  };
+  return { schema_version: undefined, session_id: "", actions: [], updated_at: undefined, thread_id: "" };
 }
 
 export const NodeDebugSessionManifestDTO: MessageFns<NodeDebugSessionManifestDTO> = {
@@ -15157,17 +15567,11 @@ export const NodeDebugSessionManifestDTO: MessageFns<NodeDebugSessionManifestDTO
     return {
       schema_version: isSet(object.schema_version) ? globalThis.Number(object.schema_version) : undefined,
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      active_configuration_id: isSet(object.active_configuration_id)
-        ? globalThis.String(object.active_configuration_id)
-        : undefined,
       actions: globalThis.Array.isArray(object?.actions)
         ? object.actions.map((e: any) => NodeDebugActionRecordDTO.fromJSON(e))
         : [],
       updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
-      configuration_ids: globalThis.Array.isArray(object?.configuration_ids)
-        ? object.configuration_ids.map((e: any) => globalThis.String(e))
-        : [],
     };
   },
 
@@ -15179,9 +15583,6 @@ export const NodeDebugSessionManifestDTO: MessageFns<NodeDebugSessionManifestDTO
     if (message.session_id !== "") {
       obj.session_id = message.session_id;
     }
-    if (message.active_configuration_id !== undefined) {
-      obj.active_configuration_id = message.active_configuration_id;
-    }
     if (message.actions?.length) {
       obj.actions = message.actions.map((e) => NodeDebugActionRecordDTO.toJSON(e));
     }
@@ -15190,9 +15591,6 @@ export const NodeDebugSessionManifestDTO: MessageFns<NodeDebugSessionManifestDTO
     }
     if (message.thread_id !== "") {
       obj.thread_id = message.thread_id;
-    }
-    if (message.configuration_ids?.length) {
-      obj.configuration_ids = message.configuration_ids;
     }
     return obj;
   },
@@ -15204,11 +15602,9 @@ export const NodeDebugSessionManifestDTO: MessageFns<NodeDebugSessionManifestDTO
     const message = createBaseNodeDebugSessionManifestDTO();
     message.schema_version = object.schema_version ?? undefined;
     message.session_id = object.session_id ?? "";
-    message.active_configuration_id = object.active_configuration_id ?? undefined;
     message.actions = object.actions?.map((e) => NodeDebugActionRecordDTO.fromPartial(e)) || [];
     message.updated_at = object.updated_at ?? undefined;
     message.thread_id = object.thread_id ?? "";
-    message.configuration_ids = object.configuration_ids?.map((e) => e) || [];
     return message;
   },
 };
@@ -15293,7 +15689,6 @@ export const NodeDebugStackFrameDTO: MessageFns<NodeDebugStackFrameDTO> = {
 function createBaseNodeDebugStartRequest(): NodeDebugStartRequest {
   return {
     session_id: "",
-    configuration_id: undefined,
     path: "",
     working_directory: undefined,
     launch_profile_name: undefined,
@@ -15308,7 +15703,6 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
   fromJSON(object: any): NodeDebugStartRequest {
     return {
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      configuration_id: isSet(object.configuration_id) ? globalThis.String(object.configuration_id) : undefined,
       path: isSet(object.path) ? globalThis.String(object.path) : "",
       working_directory: isSet(object.working_directory) ? globalThis.String(object.working_directory) : undefined,
       launch_profile_name: isSet(object.launch_profile_name)
@@ -15329,9 +15723,6 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
     const obj: any = {};
     if (message.session_id !== "") {
       obj.session_id = message.session_id;
-    }
-    if (message.configuration_id !== undefined) {
-      obj.configuration_id = message.configuration_id;
     }
     if (message.path !== "") {
       obj.path = message.path;
@@ -15363,7 +15754,6 @@ export const NodeDebugStartRequest: MessageFns<NodeDebugStartRequest> = {
   fromPartial<I extends Exact<DeepPartial<NodeDebugStartRequest>, I>>(object: I): NodeDebugStartRequest {
     const message = createBaseNodeDebugStartRequest();
     message.session_id = object.session_id ?? "";
-    message.configuration_id = object.configuration_id ?? undefined;
     message.path = object.path ?? "";
     message.working_directory = object.working_directory ?? undefined;
     message.launch_profile_name = object.launch_profile_name ?? undefined;
@@ -15386,6 +15776,7 @@ function createBaseNodeDebugThreadSummaryDTO(): NodeDebugThreadSummaryDTO {
     paused_line: undefined,
     run_id: undefined,
     error_message: undefined,
+    configuration_id: undefined,
   };
 }
 
@@ -15401,6 +15792,7 @@ export const NodeDebugThreadSummaryDTO: MessageFns<NodeDebugThreadSummaryDTO> = 
       paused_line: isSet(object.paused_line) ? globalThis.Number(object.paused_line) : undefined,
       run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : undefined,
       error_message: isSet(object.error_message) ? globalThis.String(object.error_message) : undefined,
+      configuration_id: isSet(object.configuration_id) ? globalThis.String(object.configuration_id) : undefined,
     };
   },
 
@@ -15433,6 +15825,9 @@ export const NodeDebugThreadSummaryDTO: MessageFns<NodeDebugThreadSummaryDTO> = 
     if (message.error_message !== undefined) {
       obj.error_message = message.error_message;
     }
+    if (message.configuration_id !== undefined) {
+      obj.configuration_id = message.configuration_id;
+    }
     return obj;
   },
 
@@ -15450,6 +15845,7 @@ export const NodeDebugThreadSummaryDTO: MessageFns<NodeDebugThreadSummaryDTO> = 
     message.paused_line = object.paused_line ?? undefined;
     message.run_id = object.run_id ?? undefined;
     message.error_message = object.error_message ?? undefined;
+    message.configuration_id = object.configuration_id ?? undefined;
     return message;
   },
 };
@@ -15457,7 +15853,7 @@ export const NodeDebugThreadSummaryDTO: MessageFns<NodeDebugThreadSummaryDTO> = 
 function createBaseNodeDebugRunReferenceDTO(): NodeDebugRunReferenceDTO {
   return {
     run_id: "",
-    configuration_id: "",
+    configuration_id: undefined,
     session_id: undefined,
     thread_id: undefined,
     debugger_binding: undefined,
@@ -15472,7 +15868,7 @@ export const NodeDebugRunReferenceDTO: MessageFns<NodeDebugRunReferenceDTO> = {
   fromJSON(object: any): NodeDebugRunReferenceDTO {
     return {
       run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
-      configuration_id: isSet(object.configuration_id) ? globalThis.String(object.configuration_id) : "",
+      configuration_id: isSet(object.configuration_id) ? globalThis.String(object.configuration_id) : undefined,
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
       debugger_binding: isSet(object.debugger_binding)
@@ -15490,7 +15886,7 @@ export const NodeDebugRunReferenceDTO: MessageFns<NodeDebugRunReferenceDTO> = {
     if (message.run_id !== "") {
       obj.run_id = message.run_id;
     }
-    if (message.configuration_id !== "") {
+    if (message.configuration_id !== undefined) {
       obj.configuration_id = message.configuration_id;
     }
     if (message.session_id !== undefined) {
@@ -15523,7 +15919,7 @@ export const NodeDebugRunReferenceDTO: MessageFns<NodeDebugRunReferenceDTO> = {
   fromPartial<I extends Exact<DeepPartial<NodeDebugRunReferenceDTO>, I>>(object: I): NodeDebugRunReferenceDTO {
     const message = createBaseNodeDebugRunReferenceDTO();
     message.run_id = object.run_id ?? "";
-    message.configuration_id = object.configuration_id ?? "";
+    message.configuration_id = object.configuration_id ?? undefined;
     message.session_id = object.session_id ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
     message.debugger_binding = (object.debugger_binding !== undefined && object.debugger_binding !== null)
@@ -15543,7 +15939,6 @@ function createBaseNodeDebugStateDTO(): NodeDebugStateDTO {
     status: "",
     active_configuration_id: undefined,
     active_configuration_name: undefined,
-    configurations: [],
     script_path: undefined,
     working_directory: undefined,
     launch_profile_name: undefined,
@@ -15578,15 +15973,14 @@ export const NodeDebugStateDTO: MessageFns<NodeDebugStateDTO> = {
       active_configuration_name: isSet(object.active_configuration_name)
         ? globalThis.String(object.active_configuration_name)
         : undefined,
-      configurations: globalThis.Array.isArray(object?.configurations)
-        ? object.configurations.map((e: any) => NodeDebugConfigurationSummaryDTO.fromJSON(e))
-        : [],
       script_path: isSet(object.script_path) ? globalThis.String(object.script_path) : undefined,
       working_directory: isSet(object.working_directory) ? globalThis.String(object.working_directory) : undefined,
       launch_profile_name: isSet(object.launch_profile_name)
         ? globalThis.String(object.launch_profile_name)
         : undefined,
-      args: globalThis.Array.isArray(object?.args) ? object.args.map((e: any) => globalThis.String(e)) : [],
+      args: globalThis.Array.isArray(object?.args)
+        ? object.args.map((e: any) => globalThis.String(e))
+        : [],
       pid: isSet(object.pid) ? globalThis.Number(object.pid) : undefined,
       paused_reason: isSet(object.paused_reason) ? globalThis.String(object.paused_reason) : undefined,
       error_message: isSet(object.error_message) ? globalThis.String(object.error_message) : undefined,
@@ -15599,7 +15993,9 @@ export const NodeDebugStateDTO: MessageFns<NodeDebugStateDTO> = {
       breakpoints: globalThis.Array.isArray(object?.breakpoints)
         ? object.breakpoints.map((e: any) => NodeDebugBreakpointDTO.fromJSON(e))
         : [],
-      output: globalThis.Array.isArray(object?.output) ? object.output.map((e: any) => globalThis.String(e)) : [],
+      output: globalThis.Array.isArray(object?.output)
+        ? object.output.map((e: any) => globalThis.String(e))
+        : [],
       last_evaluation: isSet(object.last_evaluation)
         ? NodeDebugEvaluationDTO.fromJSON(object.last_evaluation)
         : undefined,
@@ -15637,9 +16033,6 @@ export const NodeDebugStateDTO: MessageFns<NodeDebugStateDTO> = {
     }
     if (message.active_configuration_name !== undefined) {
       obj.active_configuration_name = message.active_configuration_name;
-    }
-    if (message.configurations?.length) {
-      obj.configurations = message.configurations.map((e) => NodeDebugConfigurationSummaryDTO.toJSON(e));
     }
     if (message.script_path !== undefined) {
       obj.script_path = message.script_path;
@@ -15713,7 +16106,6 @@ export const NodeDebugStateDTO: MessageFns<NodeDebugStateDTO> = {
     message.status = object.status ?? "";
     message.active_configuration_id = object.active_configuration_id ?? undefined;
     message.active_configuration_name = object.active_configuration_name ?? undefined;
-    message.configurations = object.configurations?.map((e) => NodeDebugConfigurationSummaryDTO.fromPartial(e)) || [];
     message.script_path = object.script_path ?? undefined;
     message.working_directory = object.working_directory ?? undefined;
     message.launch_profile_name = object.launch_profile_name ?? undefined;
@@ -16079,6 +16471,140 @@ export const PendingRequestReorderRequest: MessageFns<PendingRequestReorderReque
   },
 };
 
+function createBasePendingRequestWithdrawalRequest(): PendingRequestWithdrawalRequest {
+  return { message_ids: [] };
+}
+
+export const PendingRequestWithdrawalRequest: MessageFns<PendingRequestWithdrawalRequest> = {
+  fromJSON(object: any): PendingRequestWithdrawalRequest {
+    return {
+      message_ids: globalThis.Array.isArray(object?.message_ids)
+        ? object.message_ids.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: PendingRequestWithdrawalRequest): unknown {
+    const obj: any = {};
+    if (message.message_ids?.length) {
+      obj.message_ids = message.message_ids;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PendingRequestWithdrawalRequest>, I>>(base?: I): PendingRequestWithdrawalRequest {
+    return PendingRequestWithdrawalRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PendingRequestWithdrawalRequest>, I>>(
+    object: I,
+  ): PendingRequestWithdrawalRequest {
+    const message = createBasePendingRequestWithdrawalRequest();
+    message.message_ids = object.message_ids?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBasePendingRequestWithdrawalDTO(): PendingRequestWithdrawalDTO {
+  return { snapshot: undefined, outcomes: {} };
+}
+
+export const PendingRequestWithdrawalDTO: MessageFns<PendingRequestWithdrawalDTO> = {
+  fromJSON(object: any): PendingRequestWithdrawalDTO {
+    return {
+      snapshot: isSet(object.snapshot) ? PendingRequestListDTO.fromJSON(object.snapshot) : undefined,
+      outcomes: isObject(object.outcomes)
+        ? (globalThis.Object.entries(object.outcomes) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: PendingRequestWithdrawalDTO): unknown {
+    const obj: any = {};
+    if (message.snapshot !== undefined) {
+      obj.snapshot = PendingRequestListDTO.toJSON(message.snapshot);
+    }
+    if (message.outcomes) {
+      const entries = globalThis.Object.entries(message.outcomes) as [string, string][];
+      if (entries.length > 0) {
+        obj.outcomes = {};
+        entries.forEach(([k, v]) => {
+          obj.outcomes[k] = v;
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PendingRequestWithdrawalDTO>, I>>(base?: I): PendingRequestWithdrawalDTO {
+    return PendingRequestWithdrawalDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PendingRequestWithdrawalDTO>, I>>(object: I): PendingRequestWithdrawalDTO {
+    const message = createBasePendingRequestWithdrawalDTO();
+    message.snapshot = (object.snapshot !== undefined && object.snapshot !== null)
+      ? PendingRequestListDTO.fromPartial(object.snapshot)
+      : undefined;
+    message.outcomes = (globalThis.Object.entries(object.outcomes ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePendingRequestWithdrawalDTO_OutcomesEntry(): PendingRequestWithdrawalDTO_OutcomesEntry {
+  return { key: "", value: "" };
+}
+
+export const PendingRequestWithdrawalDTO_OutcomesEntry: MessageFns<PendingRequestWithdrawalDTO_OutcomesEntry> = {
+  fromJSON(object: any): PendingRequestWithdrawalDTO_OutcomesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: PendingRequestWithdrawalDTO_OutcomesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PendingRequestWithdrawalDTO_OutcomesEntry>, I>>(
+    base?: I,
+  ): PendingRequestWithdrawalDTO_OutcomesEntry {
+    return PendingRequestWithdrawalDTO_OutcomesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PendingRequestWithdrawalDTO_OutcomesEntry>, I>>(
+    object: I,
+  ): PendingRequestWithdrawalDTO_OutcomesEntry {
+    const message = createBasePendingRequestWithdrawalDTO_OutcomesEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
 function createBaseUserQuestionDTO(): UserQuestionDTO {
   return { question_id: "", sequence: 0, markdown: "", turn_id: undefined, created_at: "" };
 }
@@ -16128,8 +16654,184 @@ export const UserQuestionDTO: MessageFns<UserQuestionDTO> = {
   },
 };
 
+function createBaseThreadActivityNotice(): ThreadActivityNotice {
+  return { notice_id: "", kind: "", status: "", message: undefined };
+}
+
+export const ThreadActivityNotice: MessageFns<ThreadActivityNotice> = {
+  fromJSON(object: any): ThreadActivityNotice {
+    return {
+      notice_id: isSet(object.notice_id) ? globalThis.String(object.notice_id) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      message: isSet(object.message) ? globalThis.String(object.message) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadActivityNotice): unknown {
+    const obj: any = {};
+    if (message.notice_id !== "") {
+      obj.notice_id = message.notice_id;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.message !== undefined) {
+      obj.message = message.message;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadActivityNotice>, I>>(base?: I): ThreadActivityNotice {
+    return ThreadActivityNotice.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadActivityNotice>, I>>(object: I): ThreadActivityNotice {
+    const message = createBaseThreadActivityNotice();
+    message.notice_id = object.notice_id ?? "";
+    message.kind = object.kind ?? "";
+    message.status = object.status ?? "";
+    message.message = object.message ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadActivityNoticePage(): ThreadActivityNoticePage {
+  return { items: [], next_after: undefined, previous_before: undefined };
+}
+
+export const ThreadActivityNoticePage: MessageFns<ThreadActivityNoticePage> = {
+  fromJSON(object: any): ThreadActivityNoticePage {
+    return {
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => ThreadActivityNotice.fromJSON(e))
+        : [],
+      next_after: isSet(object.next_after) ? globalThis.String(object.next_after) : undefined,
+      previous_before: isSet(object.previous_before) ? globalThis.String(object.previous_before) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadActivityNoticePage): unknown {
+    const obj: any = {};
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => ThreadActivityNotice.toJSON(e));
+    }
+    if (message.next_after !== undefined) {
+      obj.next_after = message.next_after;
+    }
+    if (message.previous_before !== undefined) {
+      obj.previous_before = message.previous_before;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadActivityNoticePage>, I>>(base?: I): ThreadActivityNoticePage {
+    return ThreadActivityNoticePage.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadActivityNoticePage>, I>>(object: I): ThreadActivityNoticePage {
+    const message = createBaseThreadActivityNoticePage();
+    message.items = object.items?.map((e) => ThreadActivityNotice.fromPartial(e)) || [];
+    message.next_after = object.next_after ?? undefined;
+    message.previous_before = object.previous_before ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadNoticeScope(): ThreadNoticeScope {
+  return { notice_ids: [] };
+}
+
+export const ThreadNoticeScope: MessageFns<ThreadNoticeScope> = {
+  fromJSON(object: any): ThreadNoticeScope {
+    return {
+      notice_ids: globalThis.Array.isArray(object?.notice_ids)
+        ? object.notice_ids.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ThreadNoticeScope): unknown {
+    const obj: any = {};
+    if (message.notice_ids?.length) {
+      obj.notice_ids = message.notice_ids;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadNoticeScope>, I>>(base?: I): ThreadNoticeScope {
+    return ThreadNoticeScope.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadNoticeScope>, I>>(object: I): ThreadNoticeScope {
+    const message = createBaseThreadNoticeScope();
+    message.notice_ids = object.notice_ids?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseThreadNoticeState(): ThreadNoticeState {
+  return { session_id: "", thread_id: "", revision: 0, acknowledged_ids: [], covered_ids: [], rejected_ids: [] };
+}
+
+export const ThreadNoticeState: MessageFns<ThreadNoticeState> = {
+  fromJSON(object: any): ThreadNoticeState {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      acknowledged_ids: globalThis.Array.isArray(object?.acknowledged_ids)
+        ? object.acknowledged_ids.map((e: any) => globalThis.String(e))
+        : [],
+      covered_ids: globalThis.Array.isArray(object?.covered_ids)
+        ? object.covered_ids.map((e: any) => globalThis.String(e))
+        : [],
+      rejected_ids: globalThis.Array.isArray(object?.rejected_ids)
+        ? object.rejected_ids.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ThreadNoticeState): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.acknowledged_ids?.length) {
+      obj.acknowledged_ids = message.acknowledged_ids;
+    }
+    if (message.covered_ids?.length) {
+      obj.covered_ids = message.covered_ids;
+    }
+    if (message.rejected_ids?.length) {
+      obj.rejected_ids = message.rejected_ids;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadNoticeState>, I>>(base?: I): ThreadNoticeState {
+    return ThreadNoticeState.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadNoticeState>, I>>(object: I): ThreadNoticeState {
+    const message = createBaseThreadNoticeState();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.revision = object.revision ?? 0;
+    message.acknowledged_ids = object.acknowledged_ids?.map((e) => e) || [];
+    message.covered_ids = object.covered_ids?.map((e) => e) || [];
+    message.rejected_ids = object.rejected_ids?.map((e) => e) || [];
+    return message;
+  },
+};
+
 function createBaseUserQuestionSummaryDTO(): UserQuestionSummaryDTO {
-  return { session_id: "", thread_id: "", count: 0, revision: 0 };
+  return { session_id: "", thread_id: "", count: 0, revision: 0, deleted_id: undefined, cleared_through: undefined };
 }
 
 export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
@@ -16139,6 +16841,8 @@ export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       count: isSet(object.count) ? globalThis.Number(object.count) : 0,
       revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      deleted_id: isSet(object.deleted_id) ? globalThis.String(object.deleted_id) : undefined,
+      cleared_through: isSet(object.cleared_through) ? globalThis.Number(object.cleared_through) : undefined,
     };
   },
 
@@ -16156,6 +16860,12 @@ export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
     if (message.revision !== 0) {
       obj.revision = Math.round(message.revision);
     }
+    if (message.deleted_id !== undefined) {
+      obj.deleted_id = message.deleted_id;
+    }
+    if (message.cleared_through !== undefined) {
+      obj.cleared_through = Math.round(message.cleared_through);
+    }
     return obj;
   },
 
@@ -16168,12 +16878,23 @@ export const UserQuestionSummaryDTO: MessageFns<UserQuestionSummaryDTO> = {
     message.thread_id = object.thread_id ?? "";
     message.count = object.count ?? 0;
     message.revision = object.revision ?? 0;
+    message.deleted_id = object.deleted_id ?? undefined;
+    message.cleared_through = object.cleared_through ?? undefined;
     return message;
   },
 };
 
 function createBaseUserQuestionPageDTO(): UserQuestionPageDTO {
-  return { session_id: "", thread_id: "", count: 0, revision: 0, items: [], next_before: undefined };
+  return {
+    session_id: "",
+    thread_id: "",
+    count: 0,
+    revision: 0,
+    items: [],
+    next_before: undefined,
+    deleted_id: undefined,
+    cleared_through: undefined,
+  };
 }
 
 export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
@@ -16185,6 +16906,8 @@ export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
       revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
       items: globalThis.Array.isArray(object?.items) ? object.items.map((e: any) => UserQuestionDTO.fromJSON(e)) : [],
       next_before: isSet(object.next_before) ? globalThis.Number(object.next_before) : undefined,
+      deleted_id: isSet(object.deleted_id) ? globalThis.String(object.deleted_id) : undefined,
+      cleared_through: isSet(object.cleared_through) ? globalThis.Number(object.cleared_through) : undefined,
     };
   },
 
@@ -16208,6 +16931,12 @@ export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
     if (message.next_before !== undefined) {
       obj.next_before = Math.round(message.next_before);
     }
+    if (message.deleted_id !== undefined) {
+      obj.deleted_id = message.deleted_id;
+    }
+    if (message.cleared_through !== undefined) {
+      obj.cleared_through = Math.round(message.cleared_through);
+    }
     return obj;
   },
 
@@ -16222,6 +16951,8 @@ export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
     message.revision = object.revision ?? 0;
     message.items = object.items?.map((e) => UserQuestionDTO.fromPartial(e)) || [];
     message.next_before = object.next_before ?? undefined;
+    message.deleted_id = object.deleted_id ?? undefined;
+    message.cleared_through = object.cleared_through ?? undefined;
     return message;
   },
 };
@@ -17029,235 +17760,2645 @@ export const RuntimeStatusDTO: MessageFns<RuntimeStatusDTO> = {
   },
 };
 
-function createBaseSessionChangesSummaryDTO(): SessionChangesSummaryDTO {
-  return { files: undefined, additions: undefined, deletions: undefined };
+function createBaseWorkspaceGitChangeDTO(): WorkspaceGitChangeDTO {
+  return {
+    path: "",
+    staged: "",
+    unstaged: "",
+    untracked: false,
+    conflicted: false,
+    repository_path: "",
+    original_repository_path: undefined,
+    workspace_path: undefined,
+  };
 }
 
-export const SessionChangesSummaryDTO: MessageFns<SessionChangesSummaryDTO> = {
-  fromJSON(object: any): SessionChangesSummaryDTO {
+export const WorkspaceGitChangeDTO: MessageFns<WorkspaceGitChangeDTO> = {
+  fromJSON(object: any): WorkspaceGitChangeDTO {
     return {
-      files: isSet(object.files) ? globalThis.Number(object.files) : undefined,
-      additions: isSet(object.additions) ? globalThis.Number(object.additions) : undefined,
-      deletions: isSet(object.deletions) ? globalThis.Number(object.deletions) : undefined,
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      staged: isSet(object.staged) ? globalThis.String(object.staged) : "",
+      unstaged: isSet(object.unstaged) ? globalThis.String(object.unstaged) : "",
+      untracked: isSet(object.untracked) ? globalThis.Boolean(object.untracked) : false,
+      conflicted: isSet(object.conflicted) ? globalThis.Boolean(object.conflicted) : false,
+      repository_path: isSet(object.repository_path) ? globalThis.String(object.repository_path) : "",
+      original_repository_path: isSet(object.original_repository_path)
+        ? globalThis.String(object.original_repository_path)
+        : undefined,
+      workspace_path: isSet(object.workspace_path) ? globalThis.String(object.workspace_path) : undefined,
     };
   },
 
-  toJSON(message: SessionChangesSummaryDTO): unknown {
+  toJSON(message: WorkspaceGitChangeDTO): unknown {
     const obj: any = {};
-    if (message.files !== undefined) {
-      obj.files = Math.round(message.files);
+    if (message.path !== "") {
+      obj.path = message.path;
     }
-    if (message.additions !== undefined) {
-      obj.additions = Math.round(message.additions);
+    if (message.staged !== "") {
+      obj.staged = message.staged;
     }
-    if (message.deletions !== undefined) {
-      obj.deletions = Math.round(message.deletions);
+    if (message.unstaged !== "") {
+      obj.unstaged = message.unstaged;
+    }
+    if (message.untracked !== false) {
+      obj.untracked = message.untracked;
+    }
+    if (message.conflicted !== false) {
+      obj.conflicted = message.conflicted;
+    }
+    if (message.repository_path !== "") {
+      obj.repository_path = message.repository_path;
+    }
+    if (message.original_repository_path !== undefined) {
+      obj.original_repository_path = message.original_repository_path;
+    }
+    if (message.workspace_path !== undefined) {
+      obj.workspace_path = message.workspace_path;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionChangesSummaryDTO>, I>>(base?: I): SessionChangesSummaryDTO {
-    return SessionChangesSummaryDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<WorkspaceGitChangeDTO>, I>>(base?: I): WorkspaceGitChangeDTO {
+    return WorkspaceGitChangeDTO.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionChangesSummaryDTO>, I>>(object: I): SessionChangesSummaryDTO {
-    const message = createBaseSessionChangesSummaryDTO();
-    message.files = object.files ?? undefined;
-    message.additions = object.additions ?? undefined;
-    message.deletions = object.deletions ?? undefined;
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitChangeDTO>, I>>(object: I): WorkspaceGitChangeDTO {
+    const message = createBaseWorkspaceGitChangeDTO();
+    message.path = object.path ?? "";
+    message.staged = object.staged ?? "";
+    message.unstaged = object.unstaged ?? "";
+    message.untracked = object.untracked ?? false;
+    message.conflicted = object.conflicted ?? false;
+    message.repository_path = object.repository_path ?? "";
+    message.original_repository_path = object.original_repository_path ?? undefined;
+    message.workspace_path = object.workspace_path ?? undefined;
     return message;
   },
 };
 
-function createBaseSessionChangesetDTO(): SessionChangesetDTO {
-  return {
-    session_id: "",
-    changeset_id: "",
-    label: "",
-    description: undefined,
-    change_kind: "",
-    turn_id: undefined,
-    status: undefined,
-    summary: undefined,
-    files: [],
-    generated_at: undefined,
-  };
+function createBaseWorkspaceGitParentDTO(): WorkspaceGitParentDTO {
+  return { repository_id: "", native_root: "", can_open: false };
 }
 
-export const SessionChangesetDTO: MessageFns<SessionChangesetDTO> = {
-  fromJSON(object: any): SessionChangesetDTO {
+export const WorkspaceGitParentDTO: MessageFns<WorkspaceGitParentDTO> = {
+  fromJSON(object: any): WorkspaceGitParentDTO {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      changeset_id: isSet(object.changeset_id) ? globalThis.String(object.changeset_id) : "",
-      label: isSet(object.label) ? globalThis.String(object.label) : "",
-      description: isSet(object.description) ? globalThis.String(object.description) : undefined,
-      change_kind: isSet(object.change_kind) ? globalThis.String(object.change_kind) : "",
-      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
-      status: isSet(object.status) ? globalThis.String(object.status) : undefined,
-      summary: isSet(object.summary) ? SessionChangesSummaryDTO.fromJSON(object.summary) : undefined,
-      files: globalThis.Array.isArray(object?.files)
-        ? object.files.map((e: any) => SessionFileChangeDTO.fromJSON(e))
-        : [],
-      generated_at: isSet(object.generated_at) ? globalThis.String(object.generated_at) : undefined,
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      native_root: isSet(object.native_root) ? globalThis.String(object.native_root) : "",
+      can_open: isSet(object.can_open) ? globalThis.Boolean(object.can_open) : false,
     };
   },
 
-  toJSON(message: SessionChangesetDTO): unknown {
+  toJSON(message: WorkspaceGitParentDTO): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
     }
-    if (message.changeset_id !== "") {
-      obj.changeset_id = message.changeset_id;
+    if (message.native_root !== "") {
+      obj.native_root = message.native_root;
     }
-    if (message.label !== "") {
-      obj.label = message.label;
+    if (message.can_open !== false) {
+      obj.can_open = message.can_open;
     }
-    if (message.description !== undefined) {
-      obj.description = message.description;
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitParentDTO>, I>>(base?: I): WorkspaceGitParentDTO {
+    return WorkspaceGitParentDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitParentDTO>, I>>(object: I): WorkspaceGitParentDTO {
+    const message = createBaseWorkspaceGitParentDTO();
+    message.repository_id = object.repository_id ?? "";
+    message.native_root = object.native_root ?? "";
+    message.can_open = object.can_open ?? false;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitRepositoryDTO(): WorkspaceGitRepositoryDTO {
+  return {
+    repository_id: "",
+    root_uri: "",
+    name: "",
+    changes: [],
+    rebasing: undefined,
+    refs_revision: 0,
+    linked_worktree: undefined,
+    merging: undefined,
+    cherry_picking: undefined,
+    branch: undefined,
+    commit: undefined,
+    upstream: undefined,
+    ahead: undefined,
+    behind: undefined,
+    has_remotes: undefined,
+    watch_native_root: undefined,
+    watch_configuration_entries: [],
+    watch_state: undefined,
+    watch_error: undefined,
+  };
+}
+
+export const WorkspaceGitRepositoryDTO: MessageFns<WorkspaceGitRepositoryDTO> = {
+  fromJSON(object: any): WorkspaceGitRepositoryDTO {
+    return {
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      root_uri: isSet(object.root_uri) ? globalThis.String(object.root_uri) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      changes: globalThis.Array.isArray(object?.changes)
+        ? object.changes.map((e: any) => WorkspaceGitChangeDTO.fromJSON(e))
+        : [],
+      rebasing: isSet(object.rebasing) ? globalThis.Boolean(object.rebasing) : undefined,
+      refs_revision: isSet(object.refs_revision) ? globalThis.Number(object.refs_revision) : 0,
+      linked_worktree: isSet(object.linked_worktree) ? globalThis.Boolean(object.linked_worktree) : undefined,
+      merging: isSet(object.merging) ? globalThis.Boolean(object.merging) : undefined,
+      cherry_picking: isSet(object.cherry_picking) ? globalThis.Boolean(object.cherry_picking) : undefined,
+      branch: isSet(object.branch) ? globalThis.String(object.branch) : undefined,
+      commit: isSet(object.commit) ? globalThis.String(object.commit) : undefined,
+      upstream: isSet(object.upstream) ? globalThis.String(object.upstream) : undefined,
+      ahead: isSet(object.ahead) ? globalThis.Number(object.ahead) : undefined,
+      behind: isSet(object.behind) ? globalThis.Number(object.behind) : undefined,
+      has_remotes: isSet(object.has_remotes) ? globalThis.Boolean(object.has_remotes) : undefined,
+      watch_native_root: isSet(object.watch_native_root) ? globalThis.String(object.watch_native_root) : undefined,
+      watch_configuration_entries: globalThis.Array.isArray(object?.watch_configuration_entries)
+        ? object.watch_configuration_entries.map((e: any) => globalThis.String(e))
+        : [],
+      watch_state: isSet(object.watch_state) ? globalThis.String(object.watch_state) : undefined,
+      watch_error: isSet(object.watch_error) ? globalThis.String(object.watch_error) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitRepositoryDTO): unknown {
+    const obj: any = {};
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
     }
-    if (message.change_kind !== "") {
-      obj.change_kind = message.change_kind;
+    if (message.root_uri !== "") {
+      obj.root_uri = message.root_uri;
     }
-    if (message.turn_id !== undefined) {
-      obj.turn_id = message.turn_id;
+    if (message.name !== "") {
+      obj.name = message.name;
     }
-    if (message.status !== undefined) {
+    if (message.changes?.length) {
+      obj.changes = message.changes.map((e) => WorkspaceGitChangeDTO.toJSON(e));
+    }
+    if (message.rebasing !== undefined) {
+      obj.rebasing = message.rebasing;
+    }
+    if (message.refs_revision !== 0) {
+      obj.refs_revision = Math.round(message.refs_revision);
+    }
+    if (message.linked_worktree !== undefined) {
+      obj.linked_worktree = message.linked_worktree;
+    }
+    if (message.merging !== undefined) {
+      obj.merging = message.merging;
+    }
+    if (message.cherry_picking !== undefined) {
+      obj.cherry_picking = message.cherry_picking;
+    }
+    if (message.branch !== undefined) {
+      obj.branch = message.branch;
+    }
+    if (message.commit !== undefined) {
+      obj.commit = message.commit;
+    }
+    if (message.upstream !== undefined) {
+      obj.upstream = message.upstream;
+    }
+    if (message.ahead !== undefined) {
+      obj.ahead = Math.round(message.ahead);
+    }
+    if (message.behind !== undefined) {
+      obj.behind = Math.round(message.behind);
+    }
+    if (message.has_remotes !== undefined) {
+      obj.has_remotes = message.has_remotes;
+    }
+    if (message.watch_native_root !== undefined) {
+      obj.watch_native_root = message.watch_native_root;
+    }
+    if (message.watch_configuration_entries?.length) {
+      obj.watch_configuration_entries = message.watch_configuration_entries;
+    }
+    if (message.watch_state !== undefined) {
+      obj.watch_state = message.watch_state;
+    }
+    if (message.watch_error !== undefined) {
+      obj.watch_error = message.watch_error;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitRepositoryDTO>, I>>(base?: I): WorkspaceGitRepositoryDTO {
+    return WorkspaceGitRepositoryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitRepositoryDTO>, I>>(object: I): WorkspaceGitRepositoryDTO {
+    const message = createBaseWorkspaceGitRepositoryDTO();
+    message.repository_id = object.repository_id ?? "";
+    message.root_uri = object.root_uri ?? "";
+    message.name = object.name ?? "";
+    message.changes = object.changes?.map((e) => WorkspaceGitChangeDTO.fromPartial(e)) || [];
+    message.rebasing = object.rebasing ?? undefined;
+    message.refs_revision = object.refs_revision ?? 0;
+    message.linked_worktree = object.linked_worktree ?? undefined;
+    message.merging = object.merging ?? undefined;
+    message.cherry_picking = object.cherry_picking ?? undefined;
+    message.branch = object.branch ?? undefined;
+    message.commit = object.commit ?? undefined;
+    message.upstream = object.upstream ?? undefined;
+    message.ahead = object.ahead ?? undefined;
+    message.behind = object.behind ?? undefined;
+    message.has_remotes = object.has_remotes ?? undefined;
+    message.watch_native_root = object.watch_native_root ?? undefined;
+    message.watch_configuration_entries = object.watch_configuration_entries?.map((e) => e) || [];
+    message.watch_state = object.watch_state ?? undefined;
+    message.watch_error = object.watch_error ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitUnsafeRepositoryDTO(): WorkspaceGitUnsafeRepositoryDTO {
+  return { repository_id: "", native_root: "", root_uri: "" };
+}
+
+export const WorkspaceGitUnsafeRepositoryDTO: MessageFns<WorkspaceGitUnsafeRepositoryDTO> = {
+  fromJSON(object: any): WorkspaceGitUnsafeRepositoryDTO {
+    return {
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      native_root: isSet(object.native_root) ? globalThis.String(object.native_root) : "",
+      root_uri: isSet(object.root_uri) ? globalThis.String(object.root_uri) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitUnsafeRepositoryDTO): unknown {
+    const obj: any = {};
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.native_root !== "") {
+      obj.native_root = message.native_root;
+    }
+    if (message.root_uri !== "") {
+      obj.root_uri = message.root_uri;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitUnsafeRepositoryDTO>, I>>(base?: I): WorkspaceGitUnsafeRepositoryDTO {
+    return WorkspaceGitUnsafeRepositoryDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitUnsafeRepositoryDTO>, I>>(
+    object: I,
+  ): WorkspaceGitUnsafeRepositoryDTO {
+    const message = createBaseWorkspaceGitUnsafeRepositoryDTO();
+    message.repository_id = object.repository_id ?? "";
+    message.native_root = object.native_root ?? "";
+    message.root_uri = object.root_uri ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitStatusDTO(): WorkspaceGitStatusDTO {
+  return { workspace_id: "", parent: undefined, repositories: [], unsafe_repositories: [] };
+}
+
+export const WorkspaceGitStatusDTO: MessageFns<WorkspaceGitStatusDTO> = {
+  fromJSON(object: any): WorkspaceGitStatusDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      parent: isSet(object.parent) ? WorkspaceGitParentDTO.fromJSON(object.parent) : undefined,
+      repositories: globalThis.Array.isArray(object?.repositories)
+        ? object.repositories.map((e: any) => WorkspaceGitRepositoryDTO.fromJSON(e))
+        : [],
+      unsafe_repositories: globalThis.Array.isArray(object?.unsafe_repositories)
+        ? object.unsafe_repositories.map((e: any) => WorkspaceGitUnsafeRepositoryDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceGitStatusDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.parent !== undefined) {
+      obj.parent = WorkspaceGitParentDTO.toJSON(message.parent);
+    }
+    if (message.repositories?.length) {
+      obj.repositories = message.repositories.map((e) => WorkspaceGitRepositoryDTO.toJSON(e));
+    }
+    if (message.unsafe_repositories?.length) {
+      obj.unsafe_repositories = message.unsafe_repositories.map((e) => WorkspaceGitUnsafeRepositoryDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitStatusDTO>, I>>(base?: I): WorkspaceGitStatusDTO {
+    return WorkspaceGitStatusDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitStatusDTO>, I>>(object: I): WorkspaceGitStatusDTO {
+    const message = createBaseWorkspaceGitStatusDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.parent = (object.parent !== undefined && object.parent !== null)
+      ? WorkspaceGitParentDTO.fromPartial(object.parent)
+      : undefined;
+    message.repositories = object.repositories?.map((e) => WorkspaceGitRepositoryDTO.fromPartial(e)) || [];
+    message.unsafe_repositories =
+      object.unsafe_repositories?.map((e) => WorkspaceGitUnsafeRepositoryDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitMergeDTO(): WorkspaceGitMergeDTO {
+  return { base: undefined, current: "", incoming: "" };
+}
+
+export const WorkspaceGitMergeDTO: MessageFns<WorkspaceGitMergeDTO> = {
+  fromJSON(object: any): WorkspaceGitMergeDTO {
+    return {
+      base: isSet(object.base) ? globalThis.String(object.base) : undefined,
+      current: isSet(object.current) ? globalThis.String(object.current) : "",
+      incoming: isSet(object.incoming) ? globalThis.String(object.incoming) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitMergeDTO): unknown {
+    const obj: any = {};
+    if (message.base !== undefined) {
+      obj.base = message.base;
+    }
+    if (message.current !== "") {
+      obj.current = message.current;
+    }
+    if (message.incoming !== "") {
+      obj.incoming = message.incoming;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitMergeDTO>, I>>(base?: I): WorkspaceGitMergeDTO {
+    return WorkspaceGitMergeDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitMergeDTO>, I>>(object: I): WorkspaceGitMergeDTO {
+    const message = createBaseWorkspaceGitMergeDTO();
+    message.base = object.base ?? undefined;
+    message.current = object.current ?? "";
+    message.incoming = object.incoming ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitComparisonDTO(): WorkspaceGitComparisonDTO {
+  return {
+    workspace_id: "",
+    repository_id: "",
+    path: "",
+    comparison: "",
+    original: undefined,
+    modified: undefined,
+    original_repository_path: undefined,
+    original_revision: undefined,
+    merge: undefined,
+    commit: undefined,
+    base_commit: undefined,
+    modified_revision: undefined,
+  };
+}
+
+export const WorkspaceGitComparisonDTO: MessageFns<WorkspaceGitComparisonDTO> = {
+  fromJSON(object: any): WorkspaceGitComparisonDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      comparison: isSet(object.comparison) ? globalThis.String(object.comparison) : "",
+      original: isSet(object.original) ? globalThis.String(object.original) : undefined,
+      modified: isSet(object.modified) ? globalThis.String(object.modified) : undefined,
+      original_repository_path: isSet(object.original_repository_path)
+        ? globalThis.String(object.original_repository_path)
+        : undefined,
+      original_revision: isSet(object.original_revision) ? globalThis.String(object.original_revision) : undefined,
+      merge: isSet(object.merge) ? WorkspaceGitMergeDTO.fromJSON(object.merge) : undefined,
+      commit: isSet(object.commit) ? globalThis.String(object.commit) : undefined,
+      base_commit: isSet(object.base_commit) ? globalThis.String(object.base_commit) : undefined,
+      modified_revision: isSet(object.modified_revision) ? globalThis.String(object.modified_revision) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitComparisonDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.comparison !== "") {
+      obj.comparison = message.comparison;
+    }
+    if (message.original !== undefined) {
+      obj.original = message.original;
+    }
+    if (message.modified !== undefined) {
+      obj.modified = message.modified;
+    }
+    if (message.original_repository_path !== undefined) {
+      obj.original_repository_path = message.original_repository_path;
+    }
+    if (message.original_revision !== undefined) {
+      obj.original_revision = message.original_revision;
+    }
+    if (message.merge !== undefined) {
+      obj.merge = WorkspaceGitMergeDTO.toJSON(message.merge);
+    }
+    if (message.commit !== undefined) {
+      obj.commit = message.commit;
+    }
+    if (message.base_commit !== undefined) {
+      obj.base_commit = message.base_commit;
+    }
+    if (message.modified_revision !== undefined) {
+      obj.modified_revision = message.modified_revision;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitComparisonDTO>, I>>(base?: I): WorkspaceGitComparisonDTO {
+    return WorkspaceGitComparisonDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitComparisonDTO>, I>>(object: I): WorkspaceGitComparisonDTO {
+    const message = createBaseWorkspaceGitComparisonDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.path = object.path ?? "";
+    message.comparison = object.comparison ?? "";
+    message.original = object.original ?? undefined;
+    message.modified = object.modified ?? undefined;
+    message.original_repository_path = object.original_repository_path ?? undefined;
+    message.original_revision = object.original_revision ?? undefined;
+    message.merge = (object.merge !== undefined && object.merge !== null)
+      ? WorkspaceGitMergeDTO.fromPartial(object.merge)
+      : undefined;
+    message.commit = object.commit ?? undefined;
+    message.base_commit = object.base_commit ?? undefined;
+    message.modified_revision = object.modified_revision ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitSelectionRequest(): WorkspaceGitSelectionRequest {
+  return { base_revision: "", modified_revision: "", content: undefined };
+}
+
+export const WorkspaceGitSelectionRequest: MessageFns<WorkspaceGitSelectionRequest> = {
+  fromJSON(object: any): WorkspaceGitSelectionRequest {
+    return {
+      base_revision: isSet(object.base_revision) ? globalThis.String(object.base_revision) : "",
+      modified_revision: isSet(object.modified_revision) ? globalThis.String(object.modified_revision) : "",
+      content: isSet(object.content) ? globalThis.String(object.content) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitSelectionRequest): unknown {
+    const obj: any = {};
+    if (message.base_revision !== "") {
+      obj.base_revision = message.base_revision;
+    }
+    if (message.modified_revision !== "") {
+      obj.modified_revision = message.modified_revision;
+    }
+    if (message.content !== undefined) {
+      obj.content = message.content;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitSelectionRequest>, I>>(base?: I): WorkspaceGitSelectionRequest {
+    return WorkspaceGitSelectionRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitSelectionRequest>, I>>(object: I): WorkspaceGitSelectionRequest {
+    const message = createBaseWorkspaceGitSelectionRequest();
+    message.base_revision = object.base_revision ?? "";
+    message.modified_revision = object.modified_revision ?? "";
+    message.content = object.content ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitSelectionDTO(): WorkspaceGitSelectionDTO {
+  return { content: "", revision: "" };
+}
+
+export const WorkspaceGitSelectionDTO: MessageFns<WorkspaceGitSelectionDTO> = {
+  fromJSON(object: any): WorkspaceGitSelectionDTO {
+    return {
+      content: isSet(object.content) ? globalThis.String(object.content) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitSelectionDTO): unknown {
+    const obj: any = {};
+    if (message.content !== "") {
+      obj.content = message.content;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitSelectionDTO>, I>>(base?: I): WorkspaceGitSelectionDTO {
+    return WorkspaceGitSelectionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitSelectionDTO>, I>>(object: I): WorkspaceGitSelectionDTO {
+    const message = createBaseWorkspaceGitSelectionDTO();
+    message.content = object.content ?? "";
+    message.revision = object.revision ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitDiscardUntracked(): WorkspaceGitDiscardUntracked {
+  return { paths: [] };
+}
+
+export const WorkspaceGitDiscardUntracked: MessageFns<WorkspaceGitDiscardUntracked> = {
+  fromJSON(object: any): WorkspaceGitDiscardUntracked {
+    return { paths: globalThis.Array.isArray(object?.paths) ? object.paths.map((e: any) => globalThis.String(e)) : [] };
+  },
+
+  toJSON(message: WorkspaceGitDiscardUntracked): unknown {
+    const obj: any = {};
+    if (message.paths?.length) {
+      obj.paths = message.paths;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitDiscardUntracked>, I>>(base?: I): WorkspaceGitDiscardUntracked {
+    return WorkspaceGitDiscardUntracked.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitDiscardUntracked>, I>>(object: I): WorkspaceGitDiscardUntracked {
+    const message = createBaseWorkspaceGitDiscardUntracked();
+    message.paths = object.paths?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitCreateWorktree(): WorkspaceGitCreateWorktree {
+  return {
+    destination: "",
+    reference: "",
+    expected_commit: "",
+    new_branch: undefined,
+    include_files: [],
+    symlink_folders: [],
+  };
+}
+
+export const WorkspaceGitCreateWorktree: MessageFns<WorkspaceGitCreateWorktree> = {
+  fromJSON(object: any): WorkspaceGitCreateWorktree {
+    return {
+      destination: isSet(object.destination) ? globalThis.String(object.destination) : "",
+      reference: isSet(object.reference) ? globalThis.String(object.reference) : "",
+      expected_commit: isSet(object.expected_commit) ? globalThis.String(object.expected_commit) : "",
+      new_branch: isSet(object.new_branch) ? globalThis.String(object.new_branch) : undefined,
+      include_files: globalThis.Array.isArray(object?.include_files)
+        ? object.include_files.map((e: any) => globalThis.String(e))
+        : [],
+      symlink_folders: globalThis.Array.isArray(object?.symlink_folders)
+        ? object.symlink_folders.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceGitCreateWorktree): unknown {
+    const obj: any = {};
+    if (message.destination !== "") {
+      obj.destination = message.destination;
+    }
+    if (message.reference !== "") {
+      obj.reference = message.reference;
+    }
+    if (message.expected_commit !== "") {
+      obj.expected_commit = message.expected_commit;
+    }
+    if (message.new_branch !== undefined) {
+      obj.new_branch = message.new_branch;
+    }
+    if (message.include_files?.length) {
+      obj.include_files = message.include_files;
+    }
+    if (message.symlink_folders?.length) {
+      obj.symlink_folders = message.symlink_folders;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitCreateWorktree>, I>>(base?: I): WorkspaceGitCreateWorktree {
+    return WorkspaceGitCreateWorktree.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitCreateWorktree>, I>>(object: I): WorkspaceGitCreateWorktree {
+    const message = createBaseWorkspaceGitCreateWorktree();
+    message.destination = object.destination ?? "";
+    message.reference = object.reference ?? "";
+    message.expected_commit = object.expected_commit ?? "";
+    message.new_branch = object.new_branch ?? undefined;
+    message.include_files = object.include_files?.map((e) => e) || [];
+    message.symlink_folders = object.symlink_folders?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitSelectedRef(): WorkspaceGitSelectedRef {
+  return { id: "", revision: "" };
+}
+
+export const WorkspaceGitSelectedRef: MessageFns<WorkspaceGitSelectedRef> = {
+  fromJSON(object: any): WorkspaceGitSelectedRef {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitSelectedRef): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitSelectedRef>, I>>(base?: I): WorkspaceGitSelectedRef {
+    return WorkspaceGitSelectedRef.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitSelectedRef>, I>>(object: I): WorkspaceGitSelectedRef {
+    const message = createBaseWorkspaceGitSelectedRef();
+    message.id = object.id ?? "";
+    message.revision = object.revision ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitCommitOptions(): WorkspaceGitCommitOptions {
+  return {
+    amend: undefined,
+    allow_empty: undefined,
+    signoff: undefined,
+    sign: undefined,
+    no_verify: undefined,
+    editor_message: undefined,
+    require_user_config: undefined,
+  };
+}
+
+export const WorkspaceGitCommitOptions: MessageFns<WorkspaceGitCommitOptions> = {
+  fromJSON(object: any): WorkspaceGitCommitOptions {
+    return {
+      amend: isSet(object.amend) ? globalThis.Boolean(object.amend) : undefined,
+      allow_empty: isSet(object.allow_empty) ? globalThis.Boolean(object.allow_empty) : undefined,
+      signoff: isSet(object.signoff) ? globalThis.Boolean(object.signoff) : undefined,
+      sign: isSet(object.sign) ? globalThis.Boolean(object.sign) : undefined,
+      no_verify: isSet(object.no_verify) ? globalThis.Boolean(object.no_verify) : undefined,
+      editor_message: isSet(object.editor_message) ? globalThis.Boolean(object.editor_message) : undefined,
+      require_user_config: isSet(object.require_user_config)
+        ? globalThis.Boolean(object.require_user_config)
+        : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitCommitOptions): unknown {
+    const obj: any = {};
+    if (message.amend !== undefined) {
+      obj.amend = message.amend;
+    }
+    if (message.allow_empty !== undefined) {
+      obj.allow_empty = message.allow_empty;
+    }
+    if (message.signoff !== undefined) {
+      obj.signoff = message.signoff;
+    }
+    if (message.sign !== undefined) {
+      obj.sign = message.sign;
+    }
+    if (message.no_verify !== undefined) {
+      obj.no_verify = message.no_verify;
+    }
+    if (message.editor_message !== undefined) {
+      obj.editor_message = message.editor_message;
+    }
+    if (message.require_user_config !== undefined) {
+      obj.require_user_config = message.require_user_config;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitCommitOptions>, I>>(base?: I): WorkspaceGitCommitOptions {
+    return WorkspaceGitCommitOptions.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitCommitOptions>, I>>(object: I): WorkspaceGitCommitOptions {
+    const message = createBaseWorkspaceGitCommitOptions();
+    message.amend = object.amend ?? undefined;
+    message.allow_empty = object.allow_empty ?? undefined;
+    message.signoff = object.signoff ?? undefined;
+    message.sign = object.sign ?? undefined;
+    message.no_verify = object.no_verify ?? undefined;
+    message.editor_message = object.editor_message ?? undefined;
+    message.require_user_config = object.require_user_config ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitConflictOption(): WorkspaceGitConflictOption {
+  return { path: "", revision: "", status: "", needs_confirmation: false };
+}
+
+export const WorkspaceGitConflictOption: MessageFns<WorkspaceGitConflictOption> = {
+  fromJSON(object: any): WorkspaceGitConflictOption {
+    return {
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      needs_confirmation: isSet(object.needs_confirmation) ? globalThis.Boolean(object.needs_confirmation) : false,
+    };
+  },
+
+  toJSON(message: WorkspaceGitConflictOption): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.status !== "") {
       obj.status = message.status;
     }
-    if (message.summary !== undefined) {
-      obj.summary = SessionChangesSummaryDTO.toJSON(message.summary);
-    }
-    if (message.files?.length) {
-      obj.files = message.files.map((e) => SessionFileChangeDTO.toJSON(e));
-    }
-    if (message.generated_at !== undefined) {
-      obj.generated_at = message.generated_at;
+    if (message.needs_confirmation !== false) {
+      obj.needs_confirmation = message.needs_confirmation;
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionChangesetDTO>, I>>(base?: I): SessionChangesetDTO {
-    return SessionChangesetDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<WorkspaceGitConflictOption>, I>>(base?: I): WorkspaceGitConflictOption {
+    return WorkspaceGitConflictOption.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionChangesetDTO>, I>>(object: I): SessionChangesetDTO {
-    const message = createBaseSessionChangesetDTO();
-    message.session_id = object.session_id ?? "";
-    message.changeset_id = object.changeset_id ?? "";
-    message.label = object.label ?? "";
-    message.description = object.description ?? undefined;
-    message.change_kind = object.change_kind ?? "";
-    message.turn_id = object.turn_id ?? undefined;
-    message.status = object.status ?? undefined;
-    message.summary = (object.summary !== undefined && object.summary !== null)
-      ? SessionChangesSummaryDTO.fromPartial(object.summary)
-      : undefined;
-    message.files = object.files?.map((e) => SessionFileChangeDTO.fromPartial(e)) || [];
-    message.generated_at = object.generated_at ?? undefined;
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitConflictOption>, I>>(object: I): WorkspaceGitConflictOption {
+    const message = createBaseWorkspaceGitConflictOption();
+    message.path = object.path ?? "";
+    message.revision = object.revision ?? "";
+    message.status = object.status ?? "";
+    message.needs_confirmation = object.needs_confirmation ?? false;
     return message;
   },
 };
 
-function createBaseSessionChangesetListDTO(): SessionChangesetListDTO {
-  return { session_id: "", items: [] };
+function createBaseWorkspaceGitConflictChoice(): WorkspaceGitConflictChoice {
+  return { path: "", revision: "", delete: undefined, confirm_unresolved: undefined };
 }
 
-export const SessionChangesetListDTO: MessageFns<SessionChangesetListDTO> = {
-  fromJSON(object: any): SessionChangesetListDTO {
+export const WorkspaceGitConflictChoice: MessageFns<WorkspaceGitConflictChoice> = {
+  fromJSON(object: any): WorkspaceGitConflictChoice {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      items: globalThis.Array.isArray(object?.items)
-        ? object.items.map((e: any) => SessionChangesetListItemDTO.fromJSON(e))
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      delete: isSet(object.delete) ? globalThis.Boolean(object.delete) : undefined,
+      confirm_unresolved: isSet(object.confirm_unresolved) ? globalThis.Boolean(object.confirm_unresolved) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitConflictChoice): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.delete !== undefined) {
+      obj.delete = message.delete;
+    }
+    if (message.confirm_unresolved !== undefined) {
+      obj.confirm_unresolved = message.confirm_unresolved;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitConflictChoice>, I>>(base?: I): WorkspaceGitConflictChoice {
+    return WorkspaceGitConflictChoice.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitConflictChoice>, I>>(object: I): WorkspaceGitConflictChoice {
+    const message = createBaseWorkspaceGitConflictChoice();
+    message.path = object.path ?? "";
+    message.revision = object.revision ?? "";
+    message.delete = object.delete ?? undefined;
+    message.confirm_unresolved = object.confirm_unresolved ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitConflictResolution(): WorkspaceGitConflictResolution {
+  return { choices: [] };
+}
+
+export const WorkspaceGitConflictResolution: MessageFns<WorkspaceGitConflictResolution> = {
+  fromJSON(object: any): WorkspaceGitConflictResolution {
+    return {
+      choices: globalThis.Array.isArray(object?.choices)
+        ? object.choices.map((e: any) => WorkspaceGitConflictChoice.fromJSON(e))
         : [],
     };
   },
 
-  toJSON(message: SessionChangesetListDTO): unknown {
+  toJSON(message: WorkspaceGitConflictResolution): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.items?.length) {
-      obj.items = message.items.map((e) => SessionChangesetListItemDTO.toJSON(e));
+    if (message.choices?.length) {
+      obj.choices = message.choices.map((e) => WorkspaceGitConflictChoice.toJSON(e));
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionChangesetListDTO>, I>>(base?: I): SessionChangesetListDTO {
-    return SessionChangesetListDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<WorkspaceGitConflictResolution>, I>>(base?: I): WorkspaceGitConflictResolution {
+    return WorkspaceGitConflictResolution.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionChangesetListDTO>, I>>(object: I): SessionChangesetListDTO {
-    const message = createBaseSessionChangesetListDTO();
-    message.session_id = object.session_id ?? "";
-    message.items = object.items?.map((e) => SessionChangesetListItemDTO.fromPartial(e)) || [];
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitConflictResolution>, I>>(
+    object: I,
+  ): WorkspaceGitConflictResolution {
+    const message = createBaseWorkspaceGitConflictResolution();
+    message.choices = object.choices?.map((e) => WorkspaceGitConflictChoice.fromPartial(e)) || [];
     return message;
   },
 };
 
-function createBaseSessionChangesetListItemDTO(): SessionChangesetListItemDTO {
-  return {
-    changeset_id: "",
-    label: "",
-    description: undefined,
-    change_kind: "",
-    is_default: undefined,
-    turn_id: undefined,
-    summary: undefined,
-  };
+function createBaseWorkspaceGitConflictOptions(): WorkspaceGitConflictOptions {
+  return { entries: [] };
 }
 
-export const SessionChangesetListItemDTO: MessageFns<SessionChangesetListItemDTO> = {
-  fromJSON(object: any): SessionChangesetListItemDTO {
+export const WorkspaceGitConflictOptions: MessageFns<WorkspaceGitConflictOptions> = {
+  fromJSON(object: any): WorkspaceGitConflictOptions {
     return {
-      changeset_id: isSet(object.changeset_id) ? globalThis.String(object.changeset_id) : "",
-      label: isSet(object.label) ? globalThis.String(object.label) : "",
-      description: isSet(object.description) ? globalThis.String(object.description) : undefined,
-      change_kind: isSet(object.change_kind) ? globalThis.String(object.change_kind) : "",
-      is_default: isSet(object.is_default) ? globalThis.Boolean(object.is_default) : undefined,
-      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
-      summary: isSet(object.summary) ? SessionChangesSummaryDTO.fromJSON(object.summary) : undefined,
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => WorkspaceGitConflictOption.fromJSON(e))
+        : [],
     };
   },
 
-  toJSON(message: SessionChangesetListItemDTO): unknown {
+  toJSON(message: WorkspaceGitConflictOptions): unknown {
     const obj: any = {};
-    if (message.changeset_id !== "") {
-      obj.changeset_id = message.changeset_id;
-    }
-    if (message.label !== "") {
-      obj.label = message.label;
-    }
-    if (message.description !== undefined) {
-      obj.description = message.description;
-    }
-    if (message.change_kind !== "") {
-      obj.change_kind = message.change_kind;
-    }
-    if (message.is_default !== undefined) {
-      obj.is_default = message.is_default;
-    }
-    if (message.turn_id !== undefined) {
-      obj.turn_id = message.turn_id;
-    }
-    if (message.summary !== undefined) {
-      obj.summary = SessionChangesSummaryDTO.toJSON(message.summary);
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => WorkspaceGitConflictOption.toJSON(e));
     }
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<SessionChangesetListItemDTO>, I>>(base?: I): SessionChangesetListItemDTO {
-    return SessionChangesetListItemDTO.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<WorkspaceGitConflictOptions>, I>>(base?: I): WorkspaceGitConflictOptions {
+    return WorkspaceGitConflictOptions.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<SessionChangesetListItemDTO>, I>>(object: I): SessionChangesetListItemDTO {
-    const message = createBaseSessionChangesetListItemDTO();
-    message.changeset_id = object.changeset_id ?? "";
-    message.label = object.label ?? "";
-    message.description = object.description ?? undefined;
-    message.change_kind = object.change_kind ?? "";
-    message.is_default = object.is_default ?? undefined;
-    message.turn_id = object.turn_id ?? undefined;
-    message.summary = (object.summary !== undefined && object.summary !== null)
-      ? SessionChangesSummaryDTO.fromPartial(object.summary)
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitConflictOptions>, I>>(object: I): WorkspaceGitConflictOptions {
+    const message = createBaseWorkspaceGitConflictOptions();
+    message.entries = object.entries?.map((e) => WorkspaceGitConflictOption.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitWorktree(): WorkspaceGitWorktree {
+  return {
+    repository_id: "",
+    name: "",
+    native_root: "",
+    main: false,
+    branch: undefined,
+    commit: undefined,
+    subject: undefined,
+    root_uri: "",
+  };
+}
+
+export const WorkspaceGitWorktree: MessageFns<WorkspaceGitWorktree> = {
+  fromJSON(object: any): WorkspaceGitWorktree {
+    return {
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      native_root: isSet(object.native_root) ? globalThis.String(object.native_root) : "",
+      main: isSet(object.main) ? globalThis.Boolean(object.main) : false,
+      branch: isSet(object.branch) ? globalThis.String(object.branch) : undefined,
+      commit: isSet(object.commit) ? globalThis.String(object.commit) : undefined,
+      subject: isSet(object.subject) ? globalThis.String(object.subject) : undefined,
+      root_uri: isSet(object.root_uri) ? globalThis.String(object.root_uri) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitWorktree): unknown {
+    const obj: any = {};
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.native_root !== "") {
+      obj.native_root = message.native_root;
+    }
+    if (message.main !== false) {
+      obj.main = message.main;
+    }
+    if (message.branch !== undefined) {
+      obj.branch = message.branch;
+    }
+    if (message.commit !== undefined) {
+      obj.commit = message.commit;
+    }
+    if (message.subject !== undefined) {
+      obj.subject = message.subject;
+    }
+    if (message.root_uri !== "") {
+      obj.root_uri = message.root_uri;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitWorktree>, I>>(base?: I): WorkspaceGitWorktree {
+    return WorkspaceGitWorktree.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitWorktree>, I>>(object: I): WorkspaceGitWorktree {
+    const message = createBaseWorkspaceGitWorktree();
+    message.repository_id = object.repository_id ?? "";
+    message.name = object.name ?? "";
+    message.native_root = object.native_root ?? "";
+    message.main = object.main ?? false;
+    message.branch = object.branch ?? undefined;
+    message.commit = object.commit ?? undefined;
+    message.subject = object.subject ?? undefined;
+    message.root_uri = object.root_uri ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitWorktreesDTO(): WorkspaceGitWorktreesDTO {
+  return { workspace_id: "", repository_id: "", worktrees: [] };
+}
+
+export const WorkspaceGitWorktreesDTO: MessageFns<WorkspaceGitWorktreesDTO> = {
+  fromJSON(object: any): WorkspaceGitWorktreesDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      worktrees: globalThis.Array.isArray(object?.worktrees)
+        ? object.worktrees.map((e: any) => WorkspaceGitWorktree.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceGitWorktreesDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.worktrees?.length) {
+      obj.worktrees = message.worktrees.map((e) => WorkspaceGitWorktree.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitWorktreesDTO>, I>>(base?: I): WorkspaceGitWorktreesDTO {
+    return WorkspaceGitWorktreesDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitWorktreesDTO>, I>>(object: I): WorkspaceGitWorktreesDTO {
+    const message = createBaseWorkspaceGitWorktreesDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.worktrees = object.worktrees?.map((e) => WorkspaceGitWorktree.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitLocalActionRequest(): WorkspaceGitLocalActionRequest {
+  return {
+    action: "",
+    repository_id: undefined,
+    repository_paths: [],
+    branch: undefined,
+    message: undefined,
+    commit_mode: undefined,
+    update: undefined,
+    expected_branch: undefined,
+    selection: undefined,
+    expected_head: undefined,
+    discard_untracked: undefined,
+    worktree: undefined,
+    ref: undefined,
+    commit_id: undefined,
+    commit_options: undefined,
+    detached: undefined,
+    tag: undefined,
+    stash: undefined,
+    conflict_resolution: undefined,
+    worktree_repository_id: undefined,
+    pull_before_checkout: undefined,
+  };
+}
+
+export const WorkspaceGitLocalActionRequest: MessageFns<WorkspaceGitLocalActionRequest> = {
+  fromJSON(object: any): WorkspaceGitLocalActionRequest {
+    return {
+      action: isSet(object.action) ? globalThis.String(object.action) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : undefined,
+      repository_paths: globalThis.Array.isArray(object?.repository_paths)
+        ? object.repository_paths.map((e: any) => globalThis.String(e))
+        : [],
+      branch: isSet(object.branch) ? globalThis.String(object.branch) : undefined,
+      message: isSet(object.message) ? globalThis.String(object.message) : undefined,
+      commit_mode: isSet(object.commit_mode) ? globalThis.String(object.commit_mode) : undefined,
+      update: isSet(object.update) ? globalThis.Boolean(object.update) : undefined,
+      expected_branch: isSet(object.expected_branch) ? globalThis.String(object.expected_branch) : undefined,
+      selection: isSet(object.selection) ? WorkspaceGitSelectionRequest.fromJSON(object.selection) : undefined,
+      expected_head: isSet(object.expected_head) ? globalThis.String(object.expected_head) : undefined,
+      discard_untracked: isSet(object.discard_untracked)
+        ? WorkspaceGitDiscardUntracked.fromJSON(object.discard_untracked)
+        : undefined,
+      worktree: isSet(object.worktree) ? WorkspaceGitCreateWorktree.fromJSON(object.worktree) : undefined,
+      ref: isSet(object.ref) ? WorkspaceGitSelectedRef.fromJSON(object.ref) : undefined,
+      commit_id: isSet(object.commit_id) ? globalThis.String(object.commit_id) : undefined,
+      commit_options: isSet(object.commit_options)
+        ? WorkspaceGitCommitOptions.fromJSON(object.commit_options)
+        : undefined,
+      detached: isSet(object.detached) ? globalThis.Boolean(object.detached) : undefined,
+      tag: isSet(object.tag) ? globalThis.String(object.tag) : undefined,
+      stash: isSet(object.stash) ? WorkspaceGitStashRequest.fromJSON(object.stash) : undefined,
+      conflict_resolution: isSet(object.conflict_resolution)
+        ? WorkspaceGitConflictResolution.fromJSON(object.conflict_resolution)
+        : undefined,
+      worktree_repository_id: isSet(object.worktree_repository_id)
+        ? globalThis.String(object.worktree_repository_id)
+        : undefined,
+      pull_before_checkout: isSet(object.pull_before_checkout)
+        ? globalThis.Boolean(object.pull_before_checkout)
+        : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitLocalActionRequest): unknown {
+    const obj: any = {};
+    if (message.action !== "") {
+      obj.action = message.action;
+    }
+    if (message.repository_id !== undefined) {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.repository_paths?.length) {
+      obj.repository_paths = message.repository_paths;
+    }
+    if (message.branch !== undefined) {
+      obj.branch = message.branch;
+    }
+    if (message.message !== undefined) {
+      obj.message = message.message;
+    }
+    if (message.commit_mode !== undefined) {
+      obj.commit_mode = message.commit_mode;
+    }
+    if (message.update !== undefined) {
+      obj.update = message.update;
+    }
+    if (message.expected_branch !== undefined) {
+      obj.expected_branch = message.expected_branch;
+    }
+    if (message.selection !== undefined) {
+      obj.selection = WorkspaceGitSelectionRequest.toJSON(message.selection);
+    }
+    if (message.expected_head !== undefined) {
+      obj.expected_head = message.expected_head;
+    }
+    if (message.discard_untracked !== undefined) {
+      obj.discard_untracked = WorkspaceGitDiscardUntracked.toJSON(message.discard_untracked);
+    }
+    if (message.worktree !== undefined) {
+      obj.worktree = WorkspaceGitCreateWorktree.toJSON(message.worktree);
+    }
+    if (message.ref !== undefined) {
+      obj.ref = WorkspaceGitSelectedRef.toJSON(message.ref);
+    }
+    if (message.commit_id !== undefined) {
+      obj.commit_id = message.commit_id;
+    }
+    if (message.commit_options !== undefined) {
+      obj.commit_options = WorkspaceGitCommitOptions.toJSON(message.commit_options);
+    }
+    if (message.detached !== undefined) {
+      obj.detached = message.detached;
+    }
+    if (message.tag !== undefined) {
+      obj.tag = message.tag;
+    }
+    if (message.stash !== undefined) {
+      obj.stash = WorkspaceGitStashRequest.toJSON(message.stash);
+    }
+    if (message.conflict_resolution !== undefined) {
+      obj.conflict_resolution = WorkspaceGitConflictResolution.toJSON(message.conflict_resolution);
+    }
+    if (message.worktree_repository_id !== undefined) {
+      obj.worktree_repository_id = message.worktree_repository_id;
+    }
+    if (message.pull_before_checkout !== undefined) {
+      obj.pull_before_checkout = message.pull_before_checkout;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitLocalActionRequest>, I>>(base?: I): WorkspaceGitLocalActionRequest {
+    return WorkspaceGitLocalActionRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitLocalActionRequest>, I>>(
+    object: I,
+  ): WorkspaceGitLocalActionRequest {
+    const message = createBaseWorkspaceGitLocalActionRequest();
+    message.action = object.action ?? "";
+    message.repository_id = object.repository_id ?? undefined;
+    message.repository_paths = object.repository_paths?.map((e) => e) || [];
+    message.branch = object.branch ?? undefined;
+    message.message = object.message ?? undefined;
+    message.commit_mode = object.commit_mode ?? undefined;
+    message.update = object.update ?? undefined;
+    message.expected_branch = object.expected_branch ?? undefined;
+    message.selection = (object.selection !== undefined && object.selection !== null)
+      ? WorkspaceGitSelectionRequest.fromPartial(object.selection)
       : undefined;
+    message.expected_head = object.expected_head ?? undefined;
+    message.discard_untracked = (object.discard_untracked !== undefined && object.discard_untracked !== null)
+      ? WorkspaceGitDiscardUntracked.fromPartial(object.discard_untracked)
+      : undefined;
+    message.worktree = (object.worktree !== undefined && object.worktree !== null)
+      ? WorkspaceGitCreateWorktree.fromPartial(object.worktree)
+      : undefined;
+    message.ref = (object.ref !== undefined && object.ref !== null)
+      ? WorkspaceGitSelectedRef.fromPartial(object.ref)
+      : undefined;
+    message.commit_id = object.commit_id ?? undefined;
+    message.commit_options = (object.commit_options !== undefined && object.commit_options !== null)
+      ? WorkspaceGitCommitOptions.fromPartial(object.commit_options)
+      : undefined;
+    message.detached = object.detached ?? undefined;
+    message.tag = object.tag ?? undefined;
+    message.stash = (object.stash !== undefined && object.stash !== null)
+      ? WorkspaceGitStashRequest.fromPartial(object.stash)
+      : undefined;
+    message.conflict_resolution = (object.conflict_resolution !== undefined && object.conflict_resolution !== null)
+      ? WorkspaceGitConflictResolution.fromPartial(object.conflict_resolution)
+      : undefined;
+    message.worktree_repository_id = object.worktree_repository_id ?? undefined;
+    message.pull_before_checkout = object.pull_before_checkout ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitStashEntry(): WorkspaceGitStashEntry {
+  return { index: 0, revision: "", parents: [], description: "", branch: undefined, timestamp: 0 };
+}
+
+export const WorkspaceGitStashEntry: MessageFns<WorkspaceGitStashEntry> = {
+  fromJSON(object: any): WorkspaceGitStashEntry {
+    return {
+      index: isSet(object.index) ? globalThis.Number(object.index) : 0,
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
+      parents: globalThis.Array.isArray(object?.parents)
+        ? object.parents.map((e: any) => globalThis.String(e))
+        : [],
+      description: isSet(object.description) ? globalThis.String(object.description) : "",
+      branch: isSet(object.branch) ? globalThis.String(object.branch) : undefined,
+      timestamp: isSet(object.timestamp) ? globalThis.Number(object.timestamp) : 0,
+    };
+  },
+
+  toJSON(message: WorkspaceGitStashEntry): unknown {
+    const obj: any = {};
+    if (message.index !== 0) {
+      obj.index = Math.round(message.index);
+    }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
+    if (message.parents?.length) {
+      obj.parents = message.parents;
+    }
+    if (message.description !== "") {
+      obj.description = message.description;
+    }
+    if (message.branch !== undefined) {
+      obj.branch = message.branch;
+    }
+    if (message.timestamp !== 0) {
+      obj.timestamp = Math.round(message.timestamp);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitStashEntry>, I>>(base?: I): WorkspaceGitStashEntry {
+    return WorkspaceGitStashEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitStashEntry>, I>>(object: I): WorkspaceGitStashEntry {
+    const message = createBaseWorkspaceGitStashEntry();
+    message.index = object.index ?? 0;
+    message.revision = object.revision ?? "";
+    message.parents = object.parents?.map((e) => e) || [];
+    message.description = object.description ?? "";
+    message.branch = object.branch ?? undefined;
+    message.timestamp = object.timestamp ?? 0;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitStashesDTO(): WorkspaceGitStashesDTO {
+  return { workspace_id: "", repository_id: "", stashes: [], branch: undefined };
+}
+
+export const WorkspaceGitStashesDTO: MessageFns<WorkspaceGitStashesDTO> = {
+  fromJSON(object: any): WorkspaceGitStashesDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      stashes: globalThis.Array.isArray(object?.stashes)
+        ? object.stashes.map((e: any) => WorkspaceGitStashEntry.fromJSON(e))
+        : [],
+      branch: isSet(object.branch) ? globalThis.String(object.branch) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitStashesDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.stashes?.length) {
+      obj.stashes = message.stashes.map((e) => WorkspaceGitStashEntry.toJSON(e));
+    }
+    if (message.branch !== undefined) {
+      obj.branch = message.branch;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitStashesDTO>, I>>(base?: I): WorkspaceGitStashesDTO {
+    return WorkspaceGitStashesDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitStashesDTO>, I>>(object: I): WorkspaceGitStashesDTO {
+    const message = createBaseWorkspaceGitStashesDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.stashes = object.stashes?.map((e) => WorkspaceGitStashEntry.fromPartial(e)) || [];
+    message.branch = object.branch ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitStashRequest(): WorkspaceGitStashRequest {
+  return { mode: "", index: undefined, revision: undefined, confirmed_revisions: [] };
+}
+
+export const WorkspaceGitStashRequest: MessageFns<WorkspaceGitStashRequest> = {
+  fromJSON(object: any): WorkspaceGitStashRequest {
+    return {
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      index: isSet(object.index) ? globalThis.Number(object.index) : undefined,
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : undefined,
+      confirmed_revisions: globalThis.Array.isArray(object?.confirmed_revisions)
+        ? object.confirmed_revisions.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceGitStashRequest): unknown {
+    const obj: any = {};
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.index !== undefined) {
+      obj.index = Math.round(message.index);
+    }
+    if (message.revision !== undefined) {
+      obj.revision = message.revision;
+    }
+    if (message.confirmed_revisions?.length) {
+      obj.confirmed_revisions = message.confirmed_revisions;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitStashRequest>, I>>(base?: I): WorkspaceGitStashRequest {
+    return WorkspaceGitStashRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitStashRequest>, I>>(object: I): WorkspaceGitStashRequest {
+    const message = createBaseWorkspaceGitStashRequest();
+    message.mode = object.mode ?? "";
+    message.index = object.index ?? undefined;
+    message.revision = object.revision ?? undefined;
+    message.confirmed_revisions = object.confirmed_revisions?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitLocalActionDTO(): WorkspaceGitLocalActionDTO {
+  return {
+    workspace_id: "",
+    repository_id: undefined,
+    action: "",
+    outcome: "",
+    detail: undefined,
+    selection: undefined,
+    created_root_uri: undefined,
+    conflict_options: undefined,
+  };
+}
+
+export const WorkspaceGitLocalActionDTO: MessageFns<WorkspaceGitLocalActionDTO> = {
+  fromJSON(object: any): WorkspaceGitLocalActionDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : undefined,
+      action: isSet(object.action) ? globalThis.String(object.action) : "",
+      outcome: isSet(object.outcome) ? globalThis.String(object.outcome) : "",
+      detail: isSet(object.detail) ? globalThis.String(object.detail) : undefined,
+      selection: isSet(object.selection) ? WorkspaceGitSelectionDTO.fromJSON(object.selection) : undefined,
+      created_root_uri: isSet(object.created_root_uri) ? globalThis.String(object.created_root_uri) : undefined,
+      conflict_options: isSet(object.conflict_options)
+        ? WorkspaceGitConflictOptions.fromJSON(object.conflict_options)
+        : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitLocalActionDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== undefined) {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.action !== "") {
+      obj.action = message.action;
+    }
+    if (message.outcome !== "") {
+      obj.outcome = message.outcome;
+    }
+    if (message.detail !== undefined) {
+      obj.detail = message.detail;
+    }
+    if (message.selection !== undefined) {
+      obj.selection = WorkspaceGitSelectionDTO.toJSON(message.selection);
+    }
+    if (message.created_root_uri !== undefined) {
+      obj.created_root_uri = message.created_root_uri;
+    }
+    if (message.conflict_options !== undefined) {
+      obj.conflict_options = WorkspaceGitConflictOptions.toJSON(message.conflict_options);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitLocalActionDTO>, I>>(base?: I): WorkspaceGitLocalActionDTO {
+    return WorkspaceGitLocalActionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitLocalActionDTO>, I>>(object: I): WorkspaceGitLocalActionDTO {
+    const message = createBaseWorkspaceGitLocalActionDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? undefined;
+    message.action = object.action ?? "";
+    message.outcome = object.outcome ?? "";
+    message.detail = object.detail ?? undefined;
+    message.selection = (object.selection !== undefined && object.selection !== null)
+      ? WorkspaceGitSelectionDTO.fromPartial(object.selection)
+      : undefined;
+    message.created_root_uri = object.created_root_uri ?? undefined;
+    message.conflict_options = (object.conflict_options !== undefined && object.conflict_options !== null)
+      ? WorkspaceGitConflictOptions.fromPartial(object.conflict_options)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitBranchesDTO(): WorkspaceGitBranchesDTO {
+  return { workspace_id: "", repository_id: "", names: [], current: undefined };
+}
+
+export const WorkspaceGitBranchesDTO: MessageFns<WorkspaceGitBranchesDTO> = {
+  fromJSON(object: any): WorkspaceGitBranchesDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      names: globalThis.Array.isArray(object?.names)
+        ? object.names.map((e: any) => globalThis.String(e))
+        : [],
+      current: isSet(object.current) ? globalThis.String(object.current) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitBranchesDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.names?.length) {
+      obj.names = message.names;
+    }
+    if (message.current !== undefined) {
+      obj.current = message.current;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitBranchesDTO>, I>>(base?: I): WorkspaceGitBranchesDTO {
+    return WorkspaceGitBranchesDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitBranchesDTO>, I>>(object: I): WorkspaceGitBranchesDTO {
+    const message = createBaseWorkspaceGitBranchesDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.names = object.names?.map((e) => e) || [];
+    message.current = object.current ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitHeadDTO(): WorkspaceGitHeadDTO {
+  return {
+    workspace_id: "",
+    repository_id: "",
+    branch: undefined,
+    commit: undefined,
+    parents: [],
+    message: undefined,
+    commit_template: undefined,
+  };
+}
+
+export const WorkspaceGitHeadDTO: MessageFns<WorkspaceGitHeadDTO> = {
+  fromJSON(object: any): WorkspaceGitHeadDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      branch: isSet(object.branch) ? globalThis.String(object.branch) : undefined,
+      commit: isSet(object.commit) ? globalThis.String(object.commit) : undefined,
+      parents: globalThis.Array.isArray(object?.parents) ? object.parents.map((e: any) => globalThis.String(e)) : [],
+      message: isSet(object.message) ? globalThis.String(object.message) : undefined,
+      commit_template: isSet(object.commit_template) ? globalThis.String(object.commit_template) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitHeadDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.branch !== undefined) {
+      obj.branch = message.branch;
+    }
+    if (message.commit !== undefined) {
+      obj.commit = message.commit;
+    }
+    if (message.parents?.length) {
+      obj.parents = message.parents;
+    }
+    if (message.message !== undefined) {
+      obj.message = message.message;
+    }
+    if (message.commit_template !== undefined) {
+      obj.commit_template = message.commit_template;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitHeadDTO>, I>>(base?: I): WorkspaceGitHeadDTO {
+    return WorkspaceGitHeadDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitHeadDTO>, I>>(object: I): WorkspaceGitHeadDTO {
+    const message = createBaseWorkspaceGitHeadDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.branch = object.branch ?? undefined;
+    message.commit = object.commit ?? undefined;
+    message.parents = object.parents?.map((e) => e) || [];
+    message.message = object.message ?? undefined;
+    message.commit_template = object.commit_template ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitHistoryRef(): WorkspaceGitHistoryRef {
+  return {
+    id: "",
+    name: "",
+    revision: undefined,
+    author: undefined,
+    subject: undefined,
+    timestamp: undefined,
+    tag_object: undefined,
+  };
+}
+
+export const WorkspaceGitHistoryRef: MessageFns<WorkspaceGitHistoryRef> = {
+  fromJSON(object: any): WorkspaceGitHistoryRef {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : undefined,
+      author: isSet(object.author) ? globalThis.String(object.author) : undefined,
+      subject: isSet(object.subject) ? globalThis.String(object.subject) : undefined,
+      timestamp: isSet(object.timestamp) ? globalThis.Number(object.timestamp) : undefined,
+      tag_object: isSet(object.tag_object) ? globalThis.String(object.tag_object) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitHistoryRef): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.revision !== undefined) {
+      obj.revision = message.revision;
+    }
+    if (message.author !== undefined) {
+      obj.author = message.author;
+    }
+    if (message.subject !== undefined) {
+      obj.subject = message.subject;
+    }
+    if (message.timestamp !== undefined) {
+      obj.timestamp = Math.round(message.timestamp);
+    }
+    if (message.tag_object !== undefined) {
+      obj.tag_object = message.tag_object;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitHistoryRef>, I>>(base?: I): WorkspaceGitHistoryRef {
+    return WorkspaceGitHistoryRef.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitHistoryRef>, I>>(object: I): WorkspaceGitHistoryRef {
+    const message = createBaseWorkspaceGitHistoryRef();
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.revision = object.revision ?? undefined;
+    message.author = object.author ?? undefined;
+    message.subject = object.subject ?? undefined;
+    message.timestamp = object.timestamp ?? undefined;
+    message.tag_object = object.tag_object ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitHistoryRefsDTO(): WorkspaceGitHistoryRefsDTO {
+  return { workspace_id: "", repository_id: "", head: undefined, upstream: undefined, refs: [], base: undefined };
+}
+
+export const WorkspaceGitHistoryRefsDTO: MessageFns<WorkspaceGitHistoryRefsDTO> = {
+  fromJSON(object: any): WorkspaceGitHistoryRefsDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      head: isSet(object.head) ? WorkspaceGitHistoryRef.fromJSON(object.head) : undefined,
+      upstream: isSet(object.upstream) ? WorkspaceGitHistoryRef.fromJSON(object.upstream) : undefined,
+      refs: globalThis.Array.isArray(object?.refs)
+        ? object.refs.map((e: any) => WorkspaceGitHistoryRef.fromJSON(e))
+        : [],
+      base: isSet(object.base) ? WorkspaceGitHistoryRef.fromJSON(object.base) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitHistoryRefsDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.head !== undefined) {
+      obj.head = WorkspaceGitHistoryRef.toJSON(message.head);
+    }
+    if (message.upstream !== undefined) {
+      obj.upstream = WorkspaceGitHistoryRef.toJSON(message.upstream);
+    }
+    if (message.refs?.length) {
+      obj.refs = message.refs.map((e) => WorkspaceGitHistoryRef.toJSON(e));
+    }
+    if (message.base !== undefined) {
+      obj.base = WorkspaceGitHistoryRef.toJSON(message.base);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitHistoryRefsDTO>, I>>(base?: I): WorkspaceGitHistoryRefsDTO {
+    return WorkspaceGitHistoryRefsDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitHistoryRefsDTO>, I>>(object: I): WorkspaceGitHistoryRefsDTO {
+    const message = createBaseWorkspaceGitHistoryRefsDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.head = (object.head !== undefined && object.head !== null)
+      ? WorkspaceGitHistoryRef.fromPartial(object.head)
+      : undefined;
+    message.upstream = (object.upstream !== undefined && object.upstream !== null)
+      ? WorkspaceGitHistoryRef.fromPartial(object.upstream)
+      : undefined;
+    message.refs = object.refs?.map((e) => WorkspaceGitHistoryRef.fromPartial(e)) || [];
+    message.base = (object.base !== undefined && object.base !== null)
+      ? WorkspaceGitHistoryRef.fromPartial(object.base)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitHistoryCommit(): WorkspaceGitHistoryCommit {
+  return { id: "", parents: [], subject: "", message: "", author: "", email: "", timestamp: 0 };
+}
+
+export const WorkspaceGitHistoryCommit: MessageFns<WorkspaceGitHistoryCommit> = {
+  fromJSON(object: any): WorkspaceGitHistoryCommit {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      parents: globalThis.Array.isArray(object?.parents)
+        ? object.parents.map((e: any) => globalThis.String(e))
+        : [],
+      subject: isSet(object.subject) ? globalThis.String(object.subject) : "",
+      message: isSet(object.message) ? globalThis.String(object.message) : "",
+      author: isSet(object.author) ? globalThis.String(object.author) : "",
+      email: isSet(object.email) ? globalThis.String(object.email) : "",
+      timestamp: isSet(object.timestamp) ? globalThis.Number(object.timestamp) : 0,
+    };
+  },
+
+  toJSON(message: WorkspaceGitHistoryCommit): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.parents?.length) {
+      obj.parents = message.parents;
+    }
+    if (message.subject !== "") {
+      obj.subject = message.subject;
+    }
+    if (message.message !== "") {
+      obj.message = message.message;
+    }
+    if (message.author !== "") {
+      obj.author = message.author;
+    }
+    if (message.email !== "") {
+      obj.email = message.email;
+    }
+    if (message.timestamp !== 0) {
+      obj.timestamp = Math.round(message.timestamp);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitHistoryCommit>, I>>(base?: I): WorkspaceGitHistoryCommit {
+    return WorkspaceGitHistoryCommit.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitHistoryCommit>, I>>(object: I): WorkspaceGitHistoryCommit {
+    const message = createBaseWorkspaceGitHistoryCommit();
+    message.id = object.id ?? "";
+    message.parents = object.parents?.map((e) => e) || [];
+    message.subject = object.subject ?? "";
+    message.message = object.message ?? "";
+    message.author = object.author ?? "";
+    message.email = object.email ?? "";
+    message.timestamp = object.timestamp ?? 0;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitHistoryPageDTO(): WorkspaceGitHistoryPageDTO {
+  return { workspace_id: "", repository_id: "", commits: [] };
+}
+
+export const WorkspaceGitHistoryPageDTO: MessageFns<WorkspaceGitHistoryPageDTO> = {
+  fromJSON(object: any): WorkspaceGitHistoryPageDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      commits: globalThis.Array.isArray(object?.commits)
+        ? object.commits.map((e: any) => WorkspaceGitHistoryCommit.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceGitHistoryPageDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.commits?.length) {
+      obj.commits = message.commits.map((e) => WorkspaceGitHistoryCommit.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitHistoryPageDTO>, I>>(base?: I): WorkspaceGitHistoryPageDTO {
+    return WorkspaceGitHistoryPageDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitHistoryPageDTO>, I>>(object: I): WorkspaceGitHistoryPageDTO {
+    const message = createBaseWorkspaceGitHistoryPageDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.commits = object.commits?.map((e) => WorkspaceGitHistoryCommit.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitTimelineEntry(): WorkspaceGitTimelineEntry {
+  return { commit: undefined, committed_at: 0, path: undefined, previous_path: undefined, previous_commit: undefined };
+}
+
+export const WorkspaceGitTimelineEntry: MessageFns<WorkspaceGitTimelineEntry> = {
+  fromJSON(object: any): WorkspaceGitTimelineEntry {
+    return {
+      commit: isSet(object.commit) ? WorkspaceGitHistoryCommit.fromJSON(object.commit) : undefined,
+      committed_at: isSet(object.committed_at) ? globalThis.Number(object.committed_at) : 0,
+      path: isSet(object.path) ? globalThis.String(object.path) : undefined,
+      previous_path: isSet(object.previous_path) ? globalThis.String(object.previous_path) : undefined,
+      previous_commit: isSet(object.previous_commit) ? globalThis.String(object.previous_commit) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitTimelineEntry): unknown {
+    const obj: any = {};
+    if (message.commit !== undefined) {
+      obj.commit = WorkspaceGitHistoryCommit.toJSON(message.commit);
+    }
+    if (message.committed_at !== 0) {
+      obj.committed_at = Math.round(message.committed_at);
+    }
+    if (message.path !== undefined) {
+      obj.path = message.path;
+    }
+    if (message.previous_path !== undefined) {
+      obj.previous_path = message.previous_path;
+    }
+    if (message.previous_commit !== undefined) {
+      obj.previous_commit = message.previous_commit;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitTimelineEntry>, I>>(base?: I): WorkspaceGitTimelineEntry {
+    return WorkspaceGitTimelineEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitTimelineEntry>, I>>(object: I): WorkspaceGitTimelineEntry {
+    const message = createBaseWorkspaceGitTimelineEntry();
+    message.commit = (object.commit !== undefined && object.commit !== null)
+      ? WorkspaceGitHistoryCommit.fromPartial(object.commit)
+      : undefined;
+    message.committed_at = object.committed_at ?? 0;
+    message.path = object.path ?? undefined;
+    message.previous_path = object.previous_path ?? undefined;
+    message.previous_commit = object.previous_commit ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitTimelineDTO(): WorkspaceGitTimelineDTO {
+  return { workspace_id: "", repository_id: "", entries: [], next_commit: undefined, next_path: undefined };
+}
+
+export const WorkspaceGitTimelineDTO: MessageFns<WorkspaceGitTimelineDTO> = {
+  fromJSON(object: any): WorkspaceGitTimelineDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      entries: globalThis.Array.isArray(object?.entries)
+        ? object.entries.map((e: any) => WorkspaceGitTimelineEntry.fromJSON(e))
+        : [],
+      next_commit: isSet(object.next_commit) ? globalThis.String(object.next_commit) : undefined,
+      next_path: isSet(object.next_path) ? globalThis.String(object.next_path) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitTimelineDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.entries?.length) {
+      obj.entries = message.entries.map((e) => WorkspaceGitTimelineEntry.toJSON(e));
+    }
+    if (message.next_commit !== undefined) {
+      obj.next_commit = message.next_commit;
+    }
+    if (message.next_path !== undefined) {
+      obj.next_path = message.next_path;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitTimelineDTO>, I>>(base?: I): WorkspaceGitTimelineDTO {
+    return WorkspaceGitTimelineDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitTimelineDTO>, I>>(object: I): WorkspaceGitTimelineDTO {
+    const message = createBaseWorkspaceGitTimelineDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.entries = object.entries?.map((e) => WorkspaceGitTimelineEntry.fromPartial(e)) || [];
+    message.next_commit = object.next_commit ?? undefined;
+    message.next_path = object.next_path ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitBlameRange(): WorkspaceGitBlameRange {
+  return { start: 0, end: 0, commit: "", author: "", email: "", timestamp: 0, subject: "" };
+}
+
+export const WorkspaceGitBlameRange: MessageFns<WorkspaceGitBlameRange> = {
+  fromJSON(object: any): WorkspaceGitBlameRange {
+    return {
+      start: isSet(object.start) ? globalThis.Number(object.start) : 0,
+      end: isSet(object.end) ? globalThis.Number(object.end) : 0,
+      commit: isSet(object.commit) ? globalThis.String(object.commit) : "",
+      author: isSet(object.author) ? globalThis.String(object.author) : "",
+      email: isSet(object.email) ? globalThis.String(object.email) : "",
+      timestamp: isSet(object.timestamp) ? globalThis.Number(object.timestamp) : 0,
+      subject: isSet(object.subject) ? globalThis.String(object.subject) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitBlameRange): unknown {
+    const obj: any = {};
+    if (message.start !== 0) {
+      obj.start = Math.round(message.start);
+    }
+    if (message.end !== 0) {
+      obj.end = Math.round(message.end);
+    }
+    if (message.commit !== "") {
+      obj.commit = message.commit;
+    }
+    if (message.author !== "") {
+      obj.author = message.author;
+    }
+    if (message.email !== "") {
+      obj.email = message.email;
+    }
+    if (message.timestamp !== 0) {
+      obj.timestamp = Math.round(message.timestamp);
+    }
+    if (message.subject !== "") {
+      obj.subject = message.subject;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitBlameRange>, I>>(base?: I): WorkspaceGitBlameRange {
+    return WorkspaceGitBlameRange.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitBlameRange>, I>>(object: I): WorkspaceGitBlameRange {
+    const message = createBaseWorkspaceGitBlameRange();
+    message.start = object.start ?? 0;
+    message.end = object.end ?? 0;
+    message.commit = object.commit ?? "";
+    message.author = object.author ?? "";
+    message.email = object.email ?? "";
+    message.timestamp = object.timestamp ?? 0;
+    message.subject = object.subject ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitBlameDTO(): WorkspaceGitBlameDTO {
+  return { workspace_id: "", repository_id: "", path: "", committed: undefined, index: undefined, ranges: [] };
+}
+
+export const WorkspaceGitBlameDTO: MessageFns<WorkspaceGitBlameDTO> = {
+  fromJSON(object: any): WorkspaceGitBlameDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      committed: isSet(object.committed) ? globalThis.String(object.committed) : undefined,
+      index: isSet(object.index) ? globalThis.String(object.index) : undefined,
+      ranges: globalThis.Array.isArray(object?.ranges)
+        ? object.ranges.map((e: any) => WorkspaceGitBlameRange.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceGitBlameDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.committed !== undefined) {
+      obj.committed = message.committed;
+    }
+    if (message.index !== undefined) {
+      obj.index = message.index;
+    }
+    if (message.ranges?.length) {
+      obj.ranges = message.ranges.map((e) => WorkspaceGitBlameRange.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitBlameDTO>, I>>(base?: I): WorkspaceGitBlameDTO {
+    return WorkspaceGitBlameDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitBlameDTO>, I>>(object: I): WorkspaceGitBlameDTO {
+    const message = createBaseWorkspaceGitBlameDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.path = object.path ?? "";
+    message.committed = object.committed ?? undefined;
+    message.index = object.index ?? undefined;
+    message.ranges = object.ranges?.map((e) => WorkspaceGitBlameRange.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitHistoryChange(): WorkspaceGitHistoryChange {
+  return { path: "", original_repository_path: undefined, kind: "" };
+}
+
+export const WorkspaceGitHistoryChange: MessageFns<WorkspaceGitHistoryChange> = {
+  fromJSON(object: any): WorkspaceGitHistoryChange {
+    return {
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      original_repository_path: isSet(object.original_repository_path)
+        ? globalThis.String(object.original_repository_path)
+        : undefined,
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitHistoryChange): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.original_repository_path !== undefined) {
+      obj.original_repository_path = message.original_repository_path;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitHistoryChange>, I>>(base?: I): WorkspaceGitHistoryChange {
+    return WorkspaceGitHistoryChange.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitHistoryChange>, I>>(object: I): WorkspaceGitHistoryChange {
+    const message = createBaseWorkspaceGitHistoryChange();
+    message.path = object.path ?? "";
+    message.original_repository_path = object.original_repository_path ?? undefined;
+    message.kind = object.kind ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitHistoryChangesDTO(): WorkspaceGitHistoryChangesDTO {
+  return { workspace_id: "", repository_id: "", commit: "", base_commit: undefined, changes: [] };
+}
+
+export const WorkspaceGitHistoryChangesDTO: MessageFns<WorkspaceGitHistoryChangesDTO> = {
+  fromJSON(object: any): WorkspaceGitHistoryChangesDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      commit: isSet(object.commit) ? globalThis.String(object.commit) : "",
+      base_commit: isSet(object.base_commit) ? globalThis.String(object.base_commit) : undefined,
+      changes: globalThis.Array.isArray(object?.changes)
+        ? object.changes.map((e: any) => WorkspaceGitHistoryChange.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceGitHistoryChangesDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.commit !== "") {
+      obj.commit = message.commit;
+    }
+    if (message.base_commit !== undefined) {
+      obj.base_commit = message.base_commit;
+    }
+    if (message.changes?.length) {
+      obj.changes = message.changes.map((e) => WorkspaceGitHistoryChange.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitHistoryChangesDTO>, I>>(base?: I): WorkspaceGitHistoryChangesDTO {
+    return WorkspaceGitHistoryChangesDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitHistoryChangesDTO>, I>>(
+    object: I,
+  ): WorkspaceGitHistoryChangesDTO {
+    const message = createBaseWorkspaceGitHistoryChangesDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.commit = object.commit ?? "";
+    message.base_commit = object.base_commit ?? undefined;
+    message.changes = object.changes?.map((e) => WorkspaceGitHistoryChange.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitHistoryAncestorDTO(): WorkspaceGitHistoryAncestorDTO {
+  return { workspace_id: "", repository_id: "", commit: undefined };
+}
+
+export const WorkspaceGitHistoryAncestorDTO: MessageFns<WorkspaceGitHistoryAncestorDTO> = {
+  fromJSON(object: any): WorkspaceGitHistoryAncestorDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      commit: isSet(object.commit) ? globalThis.String(object.commit) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitHistoryAncestorDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.commit !== undefined) {
+      obj.commit = message.commit;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitHistoryAncestorDTO>, I>>(base?: I): WorkspaceGitHistoryAncestorDTO {
+    return WorkspaceGitHistoryAncestorDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitHistoryAncestorDTO>, I>>(
+    object: I,
+  ): WorkspaceGitHistoryAncestorDTO {
+    const message = createBaseWorkspaceGitHistoryAncestorDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.commit = object.commit ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitNetworkOptionsDTO(): WorkspaceGitNetworkOptionsDTO {
+  return {
+    workspace_id: "",
+    repository_id: "",
+    branch: undefined,
+    upstream_remote: undefined,
+    upstream_ref: undefined,
+    remote_revisions: {},
+  };
+}
+
+export const WorkspaceGitNetworkOptionsDTO: MessageFns<WorkspaceGitNetworkOptionsDTO> = {
+  fromJSON(object: any): WorkspaceGitNetworkOptionsDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      branch: isSet(object.branch) ? globalThis.String(object.branch) : undefined,
+      upstream_remote: isSet(object.upstream_remote) ? globalThis.String(object.upstream_remote) : undefined,
+      upstream_ref: isSet(object.upstream_ref) ? globalThis.String(object.upstream_ref) : undefined,
+      remote_revisions: isObject(object.remote_revisions)
+        ? (globalThis.Object.entries(object.remote_revisions) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: WorkspaceGitNetworkOptionsDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.branch !== undefined) {
+      obj.branch = message.branch;
+    }
+    if (message.upstream_remote !== undefined) {
+      obj.upstream_remote = message.upstream_remote;
+    }
+    if (message.upstream_ref !== undefined) {
+      obj.upstream_ref = message.upstream_ref;
+    }
+    if (message.remote_revisions) {
+      const entries = globalThis.Object.entries(message.remote_revisions) as [string, string][];
+      if (entries.length > 0) {
+        obj.remote_revisions = {};
+        entries.forEach(([k, v]) => {
+          obj.remote_revisions[k] = v;
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitNetworkOptionsDTO>, I>>(base?: I): WorkspaceGitNetworkOptionsDTO {
+    return WorkspaceGitNetworkOptionsDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitNetworkOptionsDTO>, I>>(
+    object: I,
+  ): WorkspaceGitNetworkOptionsDTO {
+    const message = createBaseWorkspaceGitNetworkOptionsDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.branch = object.branch ?? undefined;
+    message.upstream_remote = object.upstream_remote ?? undefined;
+    message.upstream_ref = object.upstream_ref ?? undefined;
+    message.remote_revisions = (globalThis.Object.entries(object.remote_revisions ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry(): WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry {
+  return { key: "", value: "" };
+}
+
+export const WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry: MessageFns<
+  WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry
+> = {
+  fromJSON(object: any): WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry>, I>>(
+    base?: I,
+  ): WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry {
+    return WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry>, I>>(
+    object: I,
+  ): WorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry {
+    const message = createBaseWorkspaceGitNetworkOptionsDTO_RemoteRevisionsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitNetworkRequest(): WorkspaceGitNetworkRequest {
+  return {
+    action: "",
+    repository_id: "",
+    remote: undefined,
+    expected_branch: undefined,
+    expected_upstream_remote: undefined,
+    expected_upstream_ref: undefined,
+    force_mode: undefined,
+    fetch_all: false,
+    prune: false,
+    rebase: false,
+    destination_ref: undefined,
+    tags: undefined,
+    remote_source: undefined,
+    expected_remote_revision: undefined,
+    expected_destination_commit: undefined,
+    remote_tag: undefined,
+    fetch_before_pull: undefined,
+    pull_tags: undefined,
+    auto_stash: undefined,
+    replace_conflicting_tags: undefined,
+    confirmed_conflicting_tags: [],
+    skip_rebase_warning: undefined,
+  };
+}
+
+export const WorkspaceGitNetworkRequest: MessageFns<WorkspaceGitNetworkRequest> = {
+  fromJSON(object: any): WorkspaceGitNetworkRequest {
+    return {
+      action: isSet(object.action) ? globalThis.String(object.action) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      remote: isSet(object.remote) ? globalThis.String(object.remote) : undefined,
+      expected_branch: isSet(object.expected_branch) ? globalThis.String(object.expected_branch) : undefined,
+      expected_upstream_remote: isSet(object.expected_upstream_remote)
+        ? globalThis.String(object.expected_upstream_remote)
+        : undefined,
+      expected_upstream_ref: isSet(object.expected_upstream_ref)
+        ? globalThis.String(object.expected_upstream_ref)
+        : undefined,
+      force_mode: isSet(object.force_mode) ? globalThis.String(object.force_mode) : undefined,
+      fetch_all: isSet(object.fetch_all) ? globalThis.Boolean(object.fetch_all) : false,
+      prune: isSet(object.prune) ? globalThis.Boolean(object.prune) : false,
+      rebase: isSet(object.rebase) ? globalThis.Boolean(object.rebase) : false,
+      destination_ref: isSet(object.destination_ref) ? globalThis.String(object.destination_ref) : undefined,
+      tags: isSet(object.tags) ? globalThis.String(object.tags) : undefined,
+      remote_source: isSet(object.remote_source) ? globalThis.String(object.remote_source) : undefined,
+      expected_remote_revision: isSet(object.expected_remote_revision)
+        ? globalThis.String(object.expected_remote_revision)
+        : undefined,
+      expected_destination_commit: isSet(object.expected_destination_commit)
+        ? globalThis.String(object.expected_destination_commit)
+        : undefined,
+      remote_tag: isSet(object.remote_tag) ? WorkspaceGitSelectedRef.fromJSON(object.remote_tag) : undefined,
+      fetch_before_pull: isSet(object.fetch_before_pull) ? globalThis.Boolean(object.fetch_before_pull) : undefined,
+      pull_tags: isSet(object.pull_tags) ? globalThis.Boolean(object.pull_tags) : undefined,
+      auto_stash: isSet(object.auto_stash) ? globalThis.Boolean(object.auto_stash) : undefined,
+      replace_conflicting_tags: isSet(object.replace_conflicting_tags)
+        ? globalThis.Boolean(object.replace_conflicting_tags)
+        : undefined,
+      confirmed_conflicting_tags: globalThis.Array.isArray(object?.confirmed_conflicting_tags)
+        ? object.confirmed_conflicting_tags.map((e: any) => WorkspaceGitSelectedRef.fromJSON(e))
+        : [],
+      skip_rebase_warning: isSet(object.skip_rebase_warning)
+        ? globalThis.Boolean(object.skip_rebase_warning)
+        : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitNetworkRequest): unknown {
+    const obj: any = {};
+    if (message.action !== "") {
+      obj.action = message.action;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.remote !== undefined) {
+      obj.remote = message.remote;
+    }
+    if (message.expected_branch !== undefined) {
+      obj.expected_branch = message.expected_branch;
+    }
+    if (message.expected_upstream_remote !== undefined) {
+      obj.expected_upstream_remote = message.expected_upstream_remote;
+    }
+    if (message.expected_upstream_ref !== undefined) {
+      obj.expected_upstream_ref = message.expected_upstream_ref;
+    }
+    if (message.force_mode !== undefined) {
+      obj.force_mode = message.force_mode;
+    }
+    if (message.fetch_all !== false) {
+      obj.fetch_all = message.fetch_all;
+    }
+    if (message.prune !== false) {
+      obj.prune = message.prune;
+    }
+    if (message.rebase !== false) {
+      obj.rebase = message.rebase;
+    }
+    if (message.destination_ref !== undefined) {
+      obj.destination_ref = message.destination_ref;
+    }
+    if (message.tags !== undefined) {
+      obj.tags = message.tags;
+    }
+    if (message.remote_source !== undefined) {
+      obj.remote_source = message.remote_source;
+    }
+    if (message.expected_remote_revision !== undefined) {
+      obj.expected_remote_revision = message.expected_remote_revision;
+    }
+    if (message.expected_destination_commit !== undefined) {
+      obj.expected_destination_commit = message.expected_destination_commit;
+    }
+    if (message.remote_tag !== undefined) {
+      obj.remote_tag = WorkspaceGitSelectedRef.toJSON(message.remote_tag);
+    }
+    if (message.fetch_before_pull !== undefined) {
+      obj.fetch_before_pull = message.fetch_before_pull;
+    }
+    if (message.pull_tags !== undefined) {
+      obj.pull_tags = message.pull_tags;
+    }
+    if (message.auto_stash !== undefined) {
+      obj.auto_stash = message.auto_stash;
+    }
+    if (message.replace_conflicting_tags !== undefined) {
+      obj.replace_conflicting_tags = message.replace_conflicting_tags;
+    }
+    if (message.confirmed_conflicting_tags?.length) {
+      obj.confirmed_conflicting_tags = message.confirmed_conflicting_tags.map((e) => WorkspaceGitSelectedRef.toJSON(e));
+    }
+    if (message.skip_rebase_warning !== undefined) {
+      obj.skip_rebase_warning = message.skip_rebase_warning;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitNetworkRequest>, I>>(base?: I): WorkspaceGitNetworkRequest {
+    return WorkspaceGitNetworkRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitNetworkRequest>, I>>(object: I): WorkspaceGitNetworkRequest {
+    const message = createBaseWorkspaceGitNetworkRequest();
+    message.action = object.action ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.remote = object.remote ?? undefined;
+    message.expected_branch = object.expected_branch ?? undefined;
+    message.expected_upstream_remote = object.expected_upstream_remote ?? undefined;
+    message.expected_upstream_ref = object.expected_upstream_ref ?? undefined;
+    message.force_mode = object.force_mode ?? undefined;
+    message.fetch_all = object.fetch_all ?? false;
+    message.prune = object.prune ?? false;
+    message.rebase = object.rebase ?? false;
+    message.destination_ref = object.destination_ref ?? undefined;
+    message.tags = object.tags ?? undefined;
+    message.remote_source = object.remote_source ?? undefined;
+    message.expected_remote_revision = object.expected_remote_revision ?? undefined;
+    message.expected_destination_commit = object.expected_destination_commit ?? undefined;
+    message.remote_tag = (object.remote_tag !== undefined && object.remote_tag !== null)
+      ? WorkspaceGitSelectedRef.fromPartial(object.remote_tag)
+      : undefined;
+    message.fetch_before_pull = object.fetch_before_pull ?? undefined;
+    message.pull_tags = object.pull_tags ?? undefined;
+    message.auto_stash = object.auto_stash ?? undefined;
+    message.replace_conflicting_tags = object.replace_conflicting_tags ?? undefined;
+    message.confirmed_conflicting_tags =
+      object.confirmed_conflicting_tags?.map((e) => WorkspaceGitSelectedRef.fromPartial(e)) || [];
+    message.skip_rebase_warning = object.skip_rebase_warning ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitRemoteTagsDTO(): WorkspaceGitRemoteTagsDTO {
+  return { workspace_id: "", repository_id: "", remote: "", tags: [] };
+}
+
+export const WorkspaceGitRemoteTagsDTO: MessageFns<WorkspaceGitRemoteTagsDTO> = {
+  fromJSON(object: any): WorkspaceGitRemoteTagsDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      remote: isSet(object.remote) ? globalThis.String(object.remote) : "",
+      tags: globalThis.Array.isArray(object?.tags)
+        ? object.tags.map((e: any) => WorkspaceGitSelectedRef.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceGitRemoteTagsDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.remote !== "") {
+      obj.remote = message.remote;
+    }
+    if (message.tags?.length) {
+      obj.tags = message.tags.map((e) => WorkspaceGitSelectedRef.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitRemoteTagsDTO>, I>>(base?: I): WorkspaceGitRemoteTagsDTO {
+    return WorkspaceGitRemoteTagsDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitRemoteTagsDTO>, I>>(object: I): WorkspaceGitRemoteTagsDTO {
+    const message = createBaseWorkspaceGitRemoteTagsDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? "";
+    message.remote = object.remote ?? "";
+    message.tags = object.tags?.map((e) => WorkspaceGitSelectedRef.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitCloneRequest(): WorkspaceGitCloneRequest {
+  return { source: "", parent: "", folder: "", recursive: undefined };
+}
+
+export const WorkspaceGitCloneRequest: MessageFns<WorkspaceGitCloneRequest> = {
+  fromJSON(object: any): WorkspaceGitCloneRequest {
+    return {
+      source: isSet(object.source) ? globalThis.String(object.source) : "",
+      parent: isSet(object.parent) ? globalThis.String(object.parent) : "",
+      folder: isSet(object.folder) ? globalThis.String(object.folder) : "",
+      recursive: isSet(object.recursive) ? globalThis.Boolean(object.recursive) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitCloneRequest): unknown {
+    const obj: any = {};
+    if (message.source !== "") {
+      obj.source = message.source;
+    }
+    if (message.parent !== "") {
+      obj.parent = message.parent;
+    }
+    if (message.folder !== "") {
+      obj.folder = message.folder;
+    }
+    if (message.recursive !== undefined) {
+      obj.recursive = message.recursive;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitCloneRequest>, I>>(base?: I): WorkspaceGitCloneRequest {
+    return WorkspaceGitCloneRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitCloneRequest>, I>>(object: I): WorkspaceGitCloneRequest {
+    const message = createBaseWorkspaceGitCloneRequest();
+    message.source = object.source ?? "";
+    message.parent = object.parent ?? "";
+    message.folder = object.folder ?? "";
+    message.recursive = object.recursive ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitNetworkDTO(): WorkspaceGitNetworkDTO {
+  return {
+    workspace_id: "",
+    repository_id: undefined,
+    action: "",
+    outcome: "",
+    completed: [],
+    detail: undefined,
+    root_uri: undefined,
+    conflicting_tags: [],
+    rebase_warning: undefined,
+  };
+}
+
+export const WorkspaceGitNetworkDTO: MessageFns<WorkspaceGitNetworkDTO> = {
+  fromJSON(object: any): WorkspaceGitNetworkDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : undefined,
+      action: isSet(object.action) ? globalThis.String(object.action) : "",
+      outcome: isSet(object.outcome) ? globalThis.String(object.outcome) : "",
+      completed: globalThis.Array.isArray(object?.completed)
+        ? object.completed.map((e: any) => globalThis.String(e))
+        : [],
+      detail: isSet(object.detail) ? globalThis.String(object.detail) : undefined,
+      root_uri: isSet(object.root_uri) ? globalThis.String(object.root_uri) : undefined,
+      conflicting_tags: globalThis.Array.isArray(object?.conflicting_tags)
+        ? object.conflicting_tags.map((e: any) => WorkspaceGitSelectedRef.fromJSON(e))
+        : [],
+      rebase_warning: isSet(object.rebase_warning) ? globalThis.Boolean(object.rebase_warning) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceGitNetworkDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== undefined) {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.action !== "") {
+      obj.action = message.action;
+    }
+    if (message.outcome !== "") {
+      obj.outcome = message.outcome;
+    }
+    if (message.completed?.length) {
+      obj.completed = message.completed;
+    }
+    if (message.detail !== undefined) {
+      obj.detail = message.detail;
+    }
+    if (message.root_uri !== undefined) {
+      obj.root_uri = message.root_uri;
+    }
+    if (message.conflicting_tags?.length) {
+      obj.conflicting_tags = message.conflicting_tags.map((e) => WorkspaceGitSelectedRef.toJSON(e));
+    }
+    if (message.rebase_warning !== undefined) {
+      obj.rebase_warning = message.rebase_warning;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitNetworkDTO>, I>>(base?: I): WorkspaceGitNetworkDTO {
+    return WorkspaceGitNetworkDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitNetworkDTO>, I>>(object: I): WorkspaceGitNetworkDTO {
+    const message = createBaseWorkspaceGitNetworkDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? undefined;
+    message.action = object.action ?? "";
+    message.outcome = object.outcome ?? "";
+    message.completed = object.completed?.map((e) => e) || [];
+    message.detail = object.detail ?? undefined;
+    message.root_uri = object.root_uri ?? undefined;
+    message.conflicting_tags = object.conflicting_tags?.map((e) => WorkspaceGitSelectedRef.fromPartial(e)) || [];
+    message.rebase_warning = object.rebase_warning ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceGitNetworkStartedDTO(): WorkspaceGitNetworkStartedDTO {
+  return { workspace_id: "", repository_id: undefined, operation_id: "" };
+}
+
+export const WorkspaceGitNetworkStartedDTO: MessageFns<WorkspaceGitNetworkStartedDTO> = {
+  fromJSON(object: any): WorkspaceGitNetworkStartedDTO {
+    return {
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceGitNetworkStartedDTO): unknown {
+    const obj: any = {};
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.repository_id !== undefined) {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitNetworkStartedDTO>, I>>(base?: I): WorkspaceGitNetworkStartedDTO {
+    return WorkspaceGitNetworkStartedDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitNetworkStartedDTO>, I>>(
+    object: I,
+  ): WorkspaceGitNetworkStartedDTO {
+    const message = createBaseWorkspaceGitNetworkStartedDTO();
+    message.workspace_id = object.workspace_id ?? "";
+    message.repository_id = object.repository_id ?? undefined;
+    message.operation_id = object.operation_id ?? "";
     return message;
   },
 };
@@ -17374,7 +20515,7 @@ export const SessionCompactResultDTO: MessageFns<SessionCompactResultDTO> = {
 };
 
 function createBaseThreadCompactionStatusDTO(): ThreadCompactionStatusDTO {
-  return { session_id: "", thread_id: "", status: "", task_id: undefined, error: undefined };
+  return { session_id: "", thread_id: "", status: "", task_id: undefined, error: undefined, attempt: undefined };
 }
 
 export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = {
@@ -17385,6 +20526,7 @@ export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = 
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+      attempt: isSet(object.attempt) ? globalThis.Number(object.attempt) : undefined,
     };
   },
 
@@ -17405,6 +20547,9 @@ export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = 
     if (message.error !== undefined) {
       obj.error = message.error;
     }
+    if (message.attempt !== undefined) {
+      obj.attempt = Math.round(message.attempt);
+    }
     return obj;
   },
 
@@ -17418,6 +20563,7 @@ export const ThreadCompactionStatusDTO: MessageFns<ThreadCompactionStatusDTO> = 
     message.status = object.status ?? "";
     message.task_id = object.task_id ?? undefined;
     message.error = object.error ?? undefined;
+    message.attempt = object.attempt ?? undefined;
     return message;
   },
 };
@@ -18321,7 +21467,6 @@ function createBaseSessionDTO(): SessionDTO {
     parent_session_id: undefined,
     context_source_session_id: undefined,
     kind: undefined,
-    generation_origin: undefined,
     resource_identity: "",
     uri: "",
     scope: "",
@@ -18345,9 +21490,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
         ? globalThis.String(object.context_source_session_id)
         : undefined,
       kind: isSet(object.kind) ? globalThis.String(object.kind) : undefined,
-      generation_origin: isSet(object.generation_origin)
-        ? SessionGenerationOriginDTO.fromJSON(object.generation_origin)
-        : undefined,
       resource_identity: isSet(object.resource_identity) ? globalThis.String(object.resource_identity) : "",
       uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
       scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
@@ -18386,9 +21528,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     if (message.kind !== undefined) {
       obj.kind = message.kind;
     }
-    if (message.generation_origin !== undefined) {
-      obj.generation_origin = SessionGenerationOriginDTO.toJSON(message.generation_origin);
-    }
     if (message.resource_identity !== "") {
       obj.resource_identity = message.resource_identity;
     }
@@ -18424,9 +21563,6 @@ export const SessionDTO: MessageFns<SessionDTO> = {
     message.parent_session_id = object.parent_session_id ?? undefined;
     message.context_source_session_id = object.context_source_session_id ?? undefined;
     message.kind = object.kind ?? undefined;
-    message.generation_origin = (object.generation_origin !== undefined && object.generation_origin !== null)
-      ? SessionGenerationOriginDTO.fromPartial(object.generation_origin)
-      : undefined;
     message.resource_identity = object.resource_identity ?? "";
     message.uri = object.uri ?? "";
     message.scope = object.scope ?? "";
@@ -18448,7 +21584,6 @@ function createBaseSessionCreatedDTO(): SessionCreatedDTO {
     parent_session_id: undefined,
     context_source_session_id: undefined,
     kind: undefined,
-    generation_origin: undefined,
     resource_identity: "",
     uri: "",
     scope: "",
@@ -18473,9 +21608,6 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
         ? globalThis.String(object.context_source_session_id)
         : undefined,
       kind: isSet(object.kind) ? globalThis.String(object.kind) : undefined,
-      generation_origin: isSet(object.generation_origin)
-        ? SessionGenerationOriginDTO.fromJSON(object.generation_origin)
-        : undefined,
       resource_identity: isSet(object.resource_identity) ? globalThis.String(object.resource_identity) : "",
       uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
       scope: isSet(object.scope) ? globalThis.String(object.scope) : "",
@@ -18517,9 +21649,6 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
     if (message.kind !== undefined) {
       obj.kind = message.kind;
     }
-    if (message.generation_origin !== undefined) {
-      obj.generation_origin = SessionGenerationOriginDTO.toJSON(message.generation_origin);
-    }
     if (message.resource_identity !== "") {
       obj.resource_identity = message.resource_identity;
     }
@@ -18558,9 +21687,6 @@ export const SessionCreatedDTO: MessageFns<SessionCreatedDTO> = {
     message.parent_session_id = object.parent_session_id ?? undefined;
     message.context_source_session_id = object.context_source_session_id ?? undefined;
     message.kind = object.kind ?? undefined;
-    message.generation_origin = (object.generation_origin !== undefined && object.generation_origin !== null)
-      ? SessionGenerationOriginDTO.fromPartial(object.generation_origin)
-      : undefined;
     message.resource_identity = object.resource_identity ?? "";
     message.uri = object.uri ?? "";
     message.scope = object.scope ?? "";
@@ -18660,188 +21786,8 @@ export const SessionExecutionSnapshotDTO: MessageFns<SessionExecutionSnapshotDTO
   },
 };
 
-function createBaseSessionFileChangeDTO(): SessionFileChangeDTO {
-  return {
-    file_path: "",
-    kind: "",
-    additions: undefined,
-    deletions: undefined,
-    reviewed: undefined,
-    latest_edit_id: "",
-    tool_call_ids: [],
-    execution_ids: [],
-    turn_ids: [],
-    diff_text: "",
-    before_preview: undefined,
-    after_preview: undefined,
-  };
-}
-
-export const SessionFileChangeDTO: MessageFns<SessionFileChangeDTO> = {
-  fromJSON(object: any): SessionFileChangeDTO {
-    return {
-      file_path: isSet(object.file_path) ? globalThis.String(object.file_path) : "",
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      additions: isSet(object.additions) ? globalThis.Number(object.additions) : undefined,
-      deletions: isSet(object.deletions) ? globalThis.Number(object.deletions) : undefined,
-      reviewed: isSet(object.reviewed) ? globalThis.Boolean(object.reviewed) : undefined,
-      latest_edit_id: isSet(object.latest_edit_id) ? globalThis.String(object.latest_edit_id) : "",
-      tool_call_ids: globalThis.Array.isArray(object?.tool_call_ids)
-        ? object.tool_call_ids.map((e: any) => globalThis.String(e))
-        : [],
-      execution_ids: globalThis.Array.isArray(object?.execution_ids)
-        ? object.execution_ids.map((e: any) => globalThis.String(e))
-        : [],
-      turn_ids: globalThis.Array.isArray(object?.turn_ids) ? object.turn_ids.map((e: any) => globalThis.String(e)) : [],
-      diff_text: isSet(object.diff_text) ? globalThis.String(object.diff_text) : "",
-      before_preview: isSet(object.before_preview) ? globalThis.String(object.before_preview) : undefined,
-      after_preview: isSet(object.after_preview) ? globalThis.String(object.after_preview) : undefined,
-    };
-  },
-
-  toJSON(message: SessionFileChangeDTO): unknown {
-    const obj: any = {};
-    if (message.file_path !== "") {
-      obj.file_path = message.file_path;
-    }
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.additions !== undefined) {
-      obj.additions = Math.round(message.additions);
-    }
-    if (message.deletions !== undefined) {
-      obj.deletions = Math.round(message.deletions);
-    }
-    if (message.reviewed !== undefined) {
-      obj.reviewed = message.reviewed;
-    }
-    if (message.latest_edit_id !== "") {
-      obj.latest_edit_id = message.latest_edit_id;
-    }
-    if (message.tool_call_ids?.length) {
-      obj.tool_call_ids = message.tool_call_ids;
-    }
-    if (message.execution_ids?.length) {
-      obj.execution_ids = message.execution_ids;
-    }
-    if (message.turn_ids?.length) {
-      obj.turn_ids = message.turn_ids;
-    }
-    if (message.diff_text !== "") {
-      obj.diff_text = message.diff_text;
-    }
-    if (message.before_preview !== undefined) {
-      obj.before_preview = message.before_preview;
-    }
-    if (message.after_preview !== undefined) {
-      obj.after_preview = message.after_preview;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionFileChangeDTO>, I>>(base?: I): SessionFileChangeDTO {
-    return SessionFileChangeDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionFileChangeDTO>, I>>(object: I): SessionFileChangeDTO {
-    const message = createBaseSessionFileChangeDTO();
-    message.file_path = object.file_path ?? "";
-    message.kind = object.kind ?? "";
-    message.additions = object.additions ?? undefined;
-    message.deletions = object.deletions ?? undefined;
-    message.reviewed = object.reviewed ?? undefined;
-    message.latest_edit_id = object.latest_edit_id ?? "";
-    message.tool_call_ids = object.tool_call_ids?.map((e) => e) || [];
-    message.execution_ids = object.execution_ids?.map((e) => e) || [];
-    message.turn_ids = object.turn_ids?.map((e) => e) || [];
-    message.diff_text = object.diff_text ?? "";
-    message.before_preview = object.before_preview ?? undefined;
-    message.after_preview = object.after_preview ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionFileReviewRequest(): SessionFileReviewRequest {
-  return { file_path: "", reviewed: false };
-}
-
-export const SessionFileReviewRequest: MessageFns<SessionFileReviewRequest> = {
-  fromJSON(object: any): SessionFileReviewRequest {
-    return {
-      file_path: isSet(object.file_path) ? globalThis.String(object.file_path) : "",
-      reviewed: isSet(object.reviewed) ? globalThis.Boolean(object.reviewed) : false,
-    };
-  },
-
-  toJSON(message: SessionFileReviewRequest): unknown {
-    const obj: any = {};
-    if (message.file_path !== "") {
-      obj.file_path = message.file_path;
-    }
-    if (message.reviewed !== false) {
-      obj.reviewed = message.reviewed;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionFileReviewRequest>, I>>(base?: I): SessionFileReviewRequest {
-    return SessionFileReviewRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionFileReviewRequest>, I>>(object: I): SessionFileReviewRequest {
-    const message = createBaseSessionFileReviewRequest();
-    message.file_path = object.file_path ?? "";
-    message.reviewed = object.reviewed ?? false;
-    return message;
-  },
-};
-
-function createBaseSessionFileReviewResultDTO(): SessionFileReviewResultDTO {
-  return { session_id: "", file_path: "", reviewed: false };
-}
-
-export const SessionFileReviewResultDTO: MessageFns<SessionFileReviewResultDTO> = {
-  fromJSON(object: any): SessionFileReviewResultDTO {
-    return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      file_path: isSet(object.file_path) ? globalThis.String(object.file_path) : "",
-      reviewed: isSet(object.reviewed) ? globalThis.Boolean(object.reviewed) : false,
-    };
-  },
-
-  toJSON(message: SessionFileReviewResultDTO): unknown {
-    const obj: any = {};
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.file_path !== "") {
-      obj.file_path = message.file_path;
-    }
-    if (message.reviewed !== false) {
-      obj.reviewed = message.reviewed;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionFileReviewResultDTO>, I>>(base?: I): SessionFileReviewResultDTO {
-    return SessionFileReviewResultDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionFileReviewResultDTO>, I>>(object: I): SessionFileReviewResultDTO {
-    const message = createBaseSessionFileReviewResultDTO();
-    message.session_id = object.session_id ?? "";
-    message.file_path = object.file_path ?? "";
-    message.reviewed = object.reviewed ?? false;
-    return message;
-  },
-};
-
 function createBaseSessionFileTreeSettingsDTO(): SessionFileTreeSettingsDTO {
-  return {
-    session_id: "",
-    session_shortcuts: [],
-    workspace_shortcuts: [],
-    default_shortcuts: [],
-    effective_shortcuts: [],
-  };
+  return { session_id: "", session_shortcuts: [] };
 }
 
 export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> = {
@@ -18850,15 +21796,6 @@ export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> 
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       session_shortcuts: globalThis.Array.isArray(object?.session_shortcuts)
         ? object.session_shortcuts.map((e: any) => FileTreeShortcutDTO.fromJSON(e))
-        : [],
-      workspace_shortcuts: globalThis.Array.isArray(object?.workspace_shortcuts)
-        ? object.workspace_shortcuts.map((e: any) => FileTreeShortcutDTO.fromJSON(e))
-        : [],
-      default_shortcuts: globalThis.Array.isArray(object?.default_shortcuts)
-        ? object.default_shortcuts.map((e: any) => FileTreeShortcutDTO.fromJSON(e))
-        : [],
-      effective_shortcuts: globalThis.Array.isArray(object?.effective_shortcuts)
-        ? object.effective_shortcuts.map((e: any) => FileTreeShortcutDTO.fromJSON(e))
         : [],
     };
   },
@@ -18871,15 +21808,6 @@ export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> 
     if (message.session_shortcuts?.length) {
       obj.session_shortcuts = message.session_shortcuts.map((e) => FileTreeShortcutDTO.toJSON(e));
     }
-    if (message.workspace_shortcuts?.length) {
-      obj.workspace_shortcuts = message.workspace_shortcuts.map((e) => FileTreeShortcutDTO.toJSON(e));
-    }
-    if (message.default_shortcuts?.length) {
-      obj.default_shortcuts = message.default_shortcuts.map((e) => FileTreeShortcutDTO.toJSON(e));
-    }
-    if (message.effective_shortcuts?.length) {
-      obj.effective_shortcuts = message.effective_shortcuts.map((e) => FileTreeShortcutDTO.toJSON(e));
-    }
     return obj;
   },
 
@@ -18890,9 +21818,74 @@ export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> 
     const message = createBaseSessionFileTreeSettingsDTO();
     message.session_id = object.session_id ?? "";
     message.session_shortcuts = object.session_shortcuts?.map((e) => FileTreeShortcutDTO.fromPartial(e)) || [];
-    message.workspace_shortcuts = object.workspace_shortcuts?.map((e) => FileTreeShortcutDTO.fromPartial(e)) || [];
-    message.default_shortcuts = object.default_shortcuts?.map((e) => FileTreeShortcutDTO.fromPartial(e)) || [];
-    message.effective_shortcuts = object.effective_shortcuts?.map((e) => FileTreeShortcutDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseSessionNameSuggestionRequest(): SessionNameSuggestionRequest {
+  return { operation_id: "", expected_revision: 0 };
+}
+
+export const SessionNameSuggestionRequest: MessageFns<SessionNameSuggestionRequest> = {
+  fromJSON(object: any): SessionNameSuggestionRequest {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
+    };
+  },
+
+  toJSON(message: SessionNameSuggestionRequest): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.expected_revision !== 0) {
+      obj.expected_revision = Math.round(message.expected_revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionNameSuggestionRequest>, I>>(base?: I): SessionNameSuggestionRequest {
+    return SessionNameSuggestionRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionNameSuggestionRequest>, I>>(object: I): SessionNameSuggestionRequest {
+    const message = createBaseSessionNameSuggestionRequest();
+    message.operation_id = object.operation_id ?? "";
+    message.expected_revision = object.expected_revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseSessionNameSuggestionDTO(): SessionNameSuggestionDTO {
+  return { title: "", task_id: "" };
+}
+
+export const SessionNameSuggestionDTO: MessageFns<SessionNameSuggestionDTO> = {
+  fromJSON(object: any): SessionNameSuggestionDTO {
+    return {
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
+      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : "",
+    };
+  },
+
+  toJSON(message: SessionNameSuggestionDTO): unknown {
+    const obj: any = {};
+    if (message.title !== "") {
+      obj.title = message.title;
+    }
+    if (message.task_id !== "") {
+      obj.task_id = message.task_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<SessionNameSuggestionDTO>, I>>(base?: I): SessionNameSuggestionDTO {
+    return SessionNameSuggestionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<SessionNameSuggestionDTO>, I>>(object: I): SessionNameSuggestionDTO {
+    const message = createBaseSessionNameSuggestionDTO();
+    message.title = object.title ?? "";
+    message.task_id = object.task_id ?? "";
     return message;
   },
 };
@@ -18916,6 +21909,7 @@ function createBaseSessionForkRequest(): SessionForkRequest {
     persistent_task_ids: [],
     branch_context: undefined,
     reset_fork_number: undefined,
+    naming_intent: undefined,
   };
 }
 
@@ -18947,6 +21941,7 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
         ? SessionForkBranchContext.fromJSON(object.branch_context)
         : undefined,
       reset_fork_number: isSet(object.reset_fork_number) ? globalThis.Boolean(object.reset_fork_number) : undefined,
+      naming_intent: isSet(object.naming_intent) ? globalThis.String(object.naming_intent) : undefined,
     };
   },
 
@@ -19003,6 +21998,9 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
     if (message.reset_fork_number !== undefined) {
       obj.reset_fork_number = message.reset_fork_number;
     }
+    if (message.naming_intent !== undefined) {
+      obj.naming_intent = message.naming_intent;
+    }
     return obj;
   },
 
@@ -19032,6 +22030,7 @@ export const SessionForkRequest: MessageFns<SessionForkRequest> = {
       ? SessionForkBranchContext.fromPartial(object.branch_context)
       : undefined;
     message.reset_fork_number = object.reset_fork_number ?? undefined;
+    message.naming_intent = object.naming_intent ?? undefined;
     return message;
   },
 };
@@ -19722,57 +22721,6 @@ export const SessionForkOriginDTO: MessageFns<SessionForkOriginDTO> = {
     message.mode = object.mode ?? "";
     message.anchor_mode = object.anchor_mode ?? "";
     message.pending_persistent_tasks = object.pending_persistent_tasks?.map((e) => e) || [];
-    return message;
-  },
-};
-
-function createBaseSessionGenerationOriginDTO(): SessionGenerationOriginDTO {
-  return { generator_id: "", run_id: "", idempotency_key: "", generator_type_id: "", generator_type_version: "" };
-}
-
-export const SessionGenerationOriginDTO: MessageFns<SessionGenerationOriginDTO> = {
-  fromJSON(object: any): SessionGenerationOriginDTO {
-    return {
-      generator_id: isSet(object.generator_id) ? globalThis.String(object.generator_id) : "",
-      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
-      idempotency_key: isSet(object.idempotency_key) ? globalThis.String(object.idempotency_key) : "",
-      generator_type_id: isSet(object.generator_type_id) ? globalThis.String(object.generator_type_id) : "",
-      generator_type_version: isSet(object.generator_type_version)
-        ? globalThis.String(object.generator_type_version)
-        : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationOriginDTO): unknown {
-    const obj: any = {};
-    if (message.generator_id !== "") {
-      obj.generator_id = message.generator_id;
-    }
-    if (message.run_id !== "") {
-      obj.run_id = message.run_id;
-    }
-    if (message.idempotency_key !== "") {
-      obj.idempotency_key = message.idempotency_key;
-    }
-    if (message.generator_type_id !== "") {
-      obj.generator_type_id = message.generator_type_id;
-    }
-    if (message.generator_type_version !== "") {
-      obj.generator_type_version = message.generator_type_version;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationOriginDTO>, I>>(base?: I): SessionGenerationOriginDTO {
-    return SessionGenerationOriginDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationOriginDTO>, I>>(object: I): SessionGenerationOriginDTO {
-    const message = createBaseSessionGenerationOriginDTO();
-    message.generator_id = object.generator_id ?? "";
-    message.run_id = object.run_id ?? "";
-    message.idempotency_key = object.idempotency_key ?? "";
-    message.generator_type_id = object.generator_type_id ?? "";
-    message.generator_type_version = object.generator_type_version ?? "";
     return message;
   },
 };
@@ -21099,7 +24047,15 @@ export const CommunicationDiscoveryRequest: MessageFns<CommunicationDiscoveryReq
 };
 
 function createBaseCommunicationAcceptanceRequest(): CommunicationAcceptanceRequest {
-  return { communication_id: "", source: undefined, target: undefined, payload: undefined, request_id: "" };
+  return {
+    communication_id: "",
+    source: undefined,
+    target: undefined,
+    payload: undefined,
+    request_id: "",
+    directed: undefined,
+    mailbox: undefined,
+  };
 }
 
 export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceRequest> = {
@@ -21110,6 +24066,8 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
       target: isSet(object.target) ? GlobalThreadAddress.fromJSON(object.target) : undefined,
       payload: isSet(object.payload) ? CommunicationPayload.fromJSON(object.payload) : undefined,
       request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : "",
+      directed: isSet(object.directed) ? DirectedCommunicationDelivery.fromJSON(object.directed) : undefined,
+      mailbox: isSet(object.mailbox) ? globalThis.Boolean(object.mailbox) : undefined,
     };
   },
 
@@ -21129,6 +24087,12 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
     }
     if (message.request_id !== "") {
       obj.request_id = message.request_id;
+    }
+    if (message.directed !== undefined) {
+      obj.directed = DirectedCommunicationDelivery.toJSON(message.directed);
+    }
+    if (message.mailbox !== undefined) {
+      obj.mailbox = message.mailbox;
     }
     return obj;
   },
@@ -21151,6 +24115,53 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
       ? CommunicationPayload.fromPartial(object.payload)
       : undefined;
     message.request_id = object.request_id ?? "";
+    message.directed = (object.directed !== undefined && object.directed !== null)
+      ? DirectedCommunicationDelivery.fromPartial(object.directed)
+      : undefined;
+    message.mailbox = object.mailbox ?? undefined;
+    return message;
+  },
+};
+
+function createBaseDirectedCommunicationDelivery(): DirectedCommunicationDelivery {
+  return { mode: "", execution_id: undefined, source_execution_id: undefined };
+}
+
+export const DirectedCommunicationDelivery: MessageFns<DirectedCommunicationDelivery> = {
+  fromJSON(object: any): DirectedCommunicationDelivery {
+    return {
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      source_execution_id: isSet(object.source_execution_id)
+        ? globalThis.String(object.source_execution_id)
+        : undefined,
+    };
+  },
+
+  toJSON(message: DirectedCommunicationDelivery): unknown {
+    const obj: any = {};
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.source_execution_id !== undefined) {
+      obj.source_execution_id = message.source_execution_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DirectedCommunicationDelivery>, I>>(base?: I): DirectedCommunicationDelivery {
+    return DirectedCommunicationDelivery.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DirectedCommunicationDelivery>, I>>(
+    object: I,
+  ): DirectedCommunicationDelivery {
+    const message = createBaseDirectedCommunicationDelivery();
+    message.mode = object.mode ?? "";
+    message.execution_id = object.execution_id ?? undefined;
+    message.source_execution_id = object.source_execution_id ?? undefined;
     return message;
   },
 };
@@ -21164,6 +24175,8 @@ function createBaseCommunicationReceipt(): CommunicationReceipt {
     admission_id: "",
     state: "",
     accepted_at: "",
+    delivery: undefined,
+    targeted_execution_id: undefined,
   };
 }
 
@@ -21177,6 +24190,10 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
       admission_id: isSet(object.admission_id) ? globalThis.String(object.admission_id) : "",
       state: isSet(object.state) ? globalThis.String(object.state) : "",
       accepted_at: isSet(object.accepted_at) ? globalThis.String(object.accepted_at) : "",
+      delivery: isSet(object.delivery) ? globalThis.String(object.delivery) : undefined,
+      targeted_execution_id: isSet(object.targeted_execution_id)
+        ? globalThis.String(object.targeted_execution_id)
+        : undefined,
     };
   },
 
@@ -21203,6 +24220,12 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
     if (message.accepted_at !== "") {
       obj.accepted_at = message.accepted_at;
     }
+    if (message.delivery !== undefined) {
+      obj.delivery = message.delivery;
+    }
+    if (message.targeted_execution_id !== undefined) {
+      obj.targeted_execution_id = message.targeted_execution_id;
+    }
     return obj;
   },
 
@@ -21222,6 +24245,8 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
     message.admission_id = object.admission_id ?? "";
     message.state = object.state ?? "";
     message.accepted_at = object.accepted_at ?? "";
+    message.delivery = object.delivery ?? undefined;
+    message.targeted_execution_id = object.targeted_execution_id ?? undefined;
     return message;
   },
 };
@@ -21818,7 +24843,6 @@ function createBaseSessionForkTransferRequest(): SessionForkTransferRequest {
     cursor: undefined,
     file_name: undefined,
     offset: undefined,
-    generation_origin: undefined,
     release_state: undefined,
   };
 }
@@ -21834,9 +24858,6 @@ export const SessionForkTransferRequest: MessageFns<SessionForkTransferRequest> 
       cursor: isSet(object.cursor) ? globalThis.Number(object.cursor) : undefined,
       file_name: isSet(object.file_name) ? globalThis.String(object.file_name) : undefined,
       offset: isSet(object.offset) ? globalThis.Number(object.offset) : undefined,
-      generation_origin: isSet(object.generation_origin)
-        ? SessionGenerationOriginDTO.fromJSON(object.generation_origin)
-        : undefined,
       release_state: isSet(object.release_state) ? globalThis.String(object.release_state) : undefined,
     };
   },
@@ -21867,9 +24888,6 @@ export const SessionForkTransferRequest: MessageFns<SessionForkTransferRequest> 
     if (message.offset !== undefined) {
       obj.offset = Math.round(message.offset);
     }
-    if (message.generation_origin !== undefined) {
-      obj.generation_origin = SessionGenerationOriginDTO.toJSON(message.generation_origin);
-    }
     if (message.release_state !== undefined) {
       obj.release_state = message.release_state;
     }
@@ -21895,9 +24913,6 @@ export const SessionForkTransferRequest: MessageFns<SessionForkTransferRequest> 
     message.cursor = object.cursor ?? undefined;
     message.file_name = object.file_name ?? undefined;
     message.offset = object.offset ?? undefined;
-    message.generation_origin = (object.generation_origin !== undefined && object.generation_origin !== null)
-      ? SessionGenerationOriginDTO.fromPartial(object.generation_origin)
-      : undefined;
     message.release_state = object.release_state ?? undefined;
     return message;
   },
@@ -23286,7 +26301,7 @@ export const WorkspaceResourceListDTO: MessageFns<WorkspaceResourceListDTO> = {
 
 function createBaseTerminalResourceCreateRequest(): TerminalResourceCreateRequest {
   return {
-    session_id: "",
+    session_id: undefined,
     thread_id: undefined,
     retention_scope: "",
     title: "",
@@ -23299,7 +26314,7 @@ function createBaseTerminalResourceCreateRequest(): TerminalResourceCreateReques
 export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateRequest> = {
   fromJSON(object: any): TerminalResourceCreateRequest {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
       retention_scope: isSet(object.retention_scope) ? globalThis.String(object.retention_scope) : "",
       title: isSet(object.title) ? globalThis.String(object.title) : "",
@@ -23311,7 +26326,7 @@ export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateReq
 
   toJSON(message: TerminalResourceCreateRequest): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
+    if (message.session_id !== undefined) {
       obj.session_id = message.session_id;
     }
     if (message.thread_id !== undefined) {
@@ -23342,13 +26357,52 @@ export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateReq
     object: I,
   ): TerminalResourceCreateRequest {
     const message = createBaseTerminalResourceCreateRequest();
-    message.session_id = object.session_id ?? "";
+    message.session_id = object.session_id ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
     message.retention_scope = object.retention_scope ?? "";
     message.title = object.title ?? "";
     message.cwd_relative = object.cwd_relative ?? undefined;
     message.cols = object.cols ?? undefined;
     message.rows = object.rows ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTerminalAppearanceRequest(): TerminalAppearanceRequest {
+  return { expected_revision: 0, title: undefined, icon: undefined };
+}
+
+export const TerminalAppearanceRequest: MessageFns<TerminalAppearanceRequest> = {
+  fromJSON(object: any): TerminalAppearanceRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
+      title: isSet(object.title) ? globalThis.String(object.title) : undefined,
+      icon: isSet(object.icon) ? globalThis.String(object.icon) : undefined,
+    };
+  },
+
+  toJSON(message: TerminalAppearanceRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== 0) {
+      obj.expected_revision = Math.round(message.expected_revision);
+    }
+    if (message.title !== undefined) {
+      obj.title = message.title;
+    }
+    if (message.icon !== undefined) {
+      obj.icon = message.icon;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TerminalAppearanceRequest>, I>>(base?: I): TerminalAppearanceRequest {
+    return TerminalAppearanceRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TerminalAppearanceRequest>, I>>(object: I): TerminalAppearanceRequest {
+    const message = createBaseTerminalAppearanceRequest();
+    message.expected_revision = object.expected_revision ?? 0;
+    message.title = object.title ?? undefined;
+    message.icon = object.icon ?? undefined;
     return message;
   },
 };
@@ -23399,6 +26453,7 @@ function createBaseResourceTransportGrantDTO(): ResourceTransportGrantDTO {
     expires_at: "",
     resource: undefined,
     service: undefined,
+    download_service: undefined,
   };
 }
 
@@ -23411,6 +26466,9 @@ export const ResourceTransportGrantDTO: MessageFns<ResourceTransportGrantDTO> = 
       expires_at: isSet(object.expires_at) ? globalThis.String(object.expires_at) : "",
       resource: isSet(object.resource) ? WorkspaceResourceDTO.fromJSON(object.resource) : undefined,
       service: isSet(object.service) ? PluginServiceReference.fromJSON(object.service) : undefined,
+      download_service: isSet(object.download_service)
+        ? PluginServiceReference.fromJSON(object.download_service)
+        : undefined,
     };
   },
 
@@ -23434,6 +26492,9 @@ export const ResourceTransportGrantDTO: MessageFns<ResourceTransportGrantDTO> = 
     if (message.service !== undefined) {
       obj.service = PluginServiceReference.toJSON(message.service);
     }
+    if (message.download_service !== undefined) {
+      obj.download_service = PluginServiceReference.toJSON(message.download_service);
+    }
     return obj;
   },
 
@@ -23452,13 +26513,16 @@ export const ResourceTransportGrantDTO: MessageFns<ResourceTransportGrantDTO> = 
     message.service = (object.service !== undefined && object.service !== null)
       ? PluginServiceReference.fromPartial(object.service)
       : undefined;
+    message.download_service = (object.download_service !== undefined && object.download_service !== null)
+      ? PluginServiceReference.fromPartial(object.download_service)
+      : undefined;
     return message;
   },
 };
 
 function createBaseBrowserResourceCreateRequest(): BrowserResourceCreateRequest {
   return {
-    session_id: "",
+    session_id: undefined,
     thread_id: undefined,
     retention_scope: "",
     title: "",
@@ -23472,7 +26536,7 @@ function createBaseBrowserResourceCreateRequest(): BrowserResourceCreateRequest 
 export const BrowserResourceCreateRequest: MessageFns<BrowserResourceCreateRequest> = {
   fromJSON(object: any): BrowserResourceCreateRequest {
     return {
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
       retention_scope: isSet(object.retention_scope) ? globalThis.String(object.retention_scope) : "",
       title: isSet(object.title) ? globalThis.String(object.title) : "",
@@ -23485,7 +26549,7 @@ export const BrowserResourceCreateRequest: MessageFns<BrowserResourceCreateReque
 
   toJSON(message: BrowserResourceCreateRequest): unknown {
     const obj: any = {};
-    if (message.session_id !== "") {
+    if (message.session_id !== undefined) {
       obj.session_id = message.session_id;
     }
     if (message.thread_id !== undefined) {
@@ -23517,7 +26581,7 @@ export const BrowserResourceCreateRequest: MessageFns<BrowserResourceCreateReque
   },
   fromPartial<I extends Exact<DeepPartial<BrowserResourceCreateRequest>, I>>(object: I): BrowserResourceCreateRequest {
     const message = createBaseBrowserResourceCreateRequest();
-    message.session_id = object.session_id ?? "";
+    message.session_id = object.session_id ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
     message.retention_scope = object.retention_scope ?? "";
     message.title = object.title ?? "";
@@ -23799,6 +26863,9 @@ function createBaseThreadSelectionDTO(): ThreadSelectionDTO {
     archived_at: undefined,
     session_archive_operation: undefined,
     thread_archive_operation: undefined,
+    display_title: undefined,
+    reasoning_effort: undefined,
+    thread_delete_operation: undefined,
   };
 }
 
@@ -23825,6 +26892,11 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
         : undefined,
       thread_archive_operation: isSet(object.thread_archive_operation)
         ? ArchiveOperationDTO.fromJSON(object.thread_archive_operation)
+        : undefined,
+      display_title: isSet(object.display_title) ? globalThis.String(object.display_title) : undefined,
+      reasoning_effort: isSet(object.reasoning_effort) ? globalThis.String(object.reasoning_effort) : undefined,
+      thread_delete_operation: isSet(object.thread_delete_operation)
+        ? ThreadDeleteResultDTO.fromJSON(object.thread_delete_operation)
         : undefined,
     };
   },
@@ -23864,6 +26936,15 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
     if (message.thread_archive_operation !== undefined) {
       obj.thread_archive_operation = ArchiveOperationDTO.toJSON(message.thread_archive_operation);
     }
+    if (message.display_title !== undefined) {
+      obj.display_title = message.display_title;
+    }
+    if (message.reasoning_effort !== undefined) {
+      obj.reasoning_effort = message.reasoning_effort;
+    }
+    if (message.thread_delete_operation !== undefined) {
+      obj.thread_delete_operation = ThreadDeleteResultDTO.toJSON(message.thread_delete_operation);
+    }
     return obj;
   },
 
@@ -23889,6 +26970,209 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
       (object.thread_archive_operation !== undefined && object.thread_archive_operation !== null)
         ? ArchiveOperationDTO.fromPartial(object.thread_archive_operation)
         : undefined;
+    message.display_title = object.display_title ?? undefined;
+    message.reasoning_effort = object.reasoning_effort ?? undefined;
+    message.thread_delete_operation =
+      (object.thread_delete_operation !== undefined && object.thread_delete_operation !== null)
+        ? ThreadDeleteResultDTO.fromPartial(object.thread_delete_operation)
+        : undefined;
+    return message;
+  },
+};
+
+function createBaseThreadDeleteRequest(): ThreadDeleteRequest {
+  return {
+    operation_id: "",
+    expected_session_node_revision: 0,
+    expected_thread_catalog_revision: 0,
+    preview_operation_id: undefined,
+  };
+}
+
+export const ThreadDeleteRequest: MessageFns<ThreadDeleteRequest> = {
+  fromJSON(object: any): ThreadDeleteRequest {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      expected_session_node_revision: isSet(object.expected_session_node_revision)
+        ? globalThis.Number(object.expected_session_node_revision)
+        : 0,
+      expected_thread_catalog_revision: isSet(object.expected_thread_catalog_revision)
+        ? globalThis.Number(object.expected_thread_catalog_revision)
+        : 0,
+      preview_operation_id: isSet(object.preview_operation_id)
+        ? globalThis.String(object.preview_operation_id)
+        : undefined,
+    };
+  },
+
+  toJSON(message: ThreadDeleteRequest): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.expected_session_node_revision !== 0) {
+      obj.expected_session_node_revision = Math.round(message.expected_session_node_revision);
+    }
+    if (message.expected_thread_catalog_revision !== 0) {
+      obj.expected_thread_catalog_revision = Math.round(message.expected_thread_catalog_revision);
+    }
+    if (message.preview_operation_id !== undefined) {
+      obj.preview_operation_id = message.preview_operation_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadDeleteRequest>, I>>(base?: I): ThreadDeleteRequest {
+    return ThreadDeleteRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadDeleteRequest>, I>>(object: I): ThreadDeleteRequest {
+    const message = createBaseThreadDeleteRequest();
+    message.operation_id = object.operation_id ?? "";
+    message.expected_session_node_revision = object.expected_session_node_revision ?? 0;
+    message.expected_thread_catalog_revision = object.expected_thread_catalog_revision ?? 0;
+    message.preview_operation_id = object.preview_operation_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadDeleteTargetDTO(): ThreadDeleteTargetDTO {
+  return { thread_id: "", parent_thread_id: undefined, title: "" };
+}
+
+export const ThreadDeleteTargetDTO: MessageFns<ThreadDeleteTargetDTO> = {
+  fromJSON(object: any): ThreadDeleteTargetDTO {
+    return {
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      parent_thread_id: isSet(object.parent_thread_id) ? globalThis.String(object.parent_thread_id) : undefined,
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
+    };
+  },
+
+  toJSON(message: ThreadDeleteTargetDTO): unknown {
+    const obj: any = {};
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.parent_thread_id !== undefined) {
+      obj.parent_thread_id = message.parent_thread_id;
+    }
+    if (message.title !== "") {
+      obj.title = message.title;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadDeleteTargetDTO>, I>>(base?: I): ThreadDeleteTargetDTO {
+    return ThreadDeleteTargetDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadDeleteTargetDTO>, I>>(object: I): ThreadDeleteTargetDTO {
+    const message = createBaseThreadDeleteTargetDTO();
+    message.thread_id = object.thread_id ?? "";
+    message.parent_thread_id = object.parent_thread_id ?? undefined;
+    message.title = object.title ?? "";
+    return message;
+  },
+};
+
+function createBaseThreadDeleteResultDTO(): ThreadDeleteResultDTO {
+  return {
+    session_id: "",
+    thread_id: "",
+    operation_id: "",
+    state: "",
+    receipt_revision: 0,
+    committed_revision: undefined,
+    error_code: undefined,
+    error_detail: undefined,
+    parent_operation_id: undefined,
+    parent_settlement: undefined,
+    parent_receipt_revision: undefined,
+    impact_tree: [],
+  };
+}
+
+export const ThreadDeleteResultDTO: MessageFns<ThreadDeleteResultDTO> = {
+  fromJSON(object: any): ThreadDeleteResultDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      state: isSet(object.state) ? globalThis.String(object.state) : "",
+      receipt_revision: isSet(object.receipt_revision) ? globalThis.Number(object.receipt_revision) : 0,
+      committed_revision: isSet(object.committed_revision) ? globalThis.Number(object.committed_revision) : undefined,
+      error_code: isSet(object.error_code) ? globalThis.String(object.error_code) : undefined,
+      error_detail: isSet(object.error_detail) ? globalThis.String(object.error_detail) : undefined,
+      parent_operation_id: isSet(object.parent_operation_id)
+        ? globalThis.String(object.parent_operation_id)
+        : undefined,
+      parent_settlement: isSet(object.parent_settlement) ? globalThis.String(object.parent_settlement) : undefined,
+      parent_receipt_revision: isSet(object.parent_receipt_revision)
+        ? globalThis.Number(object.parent_receipt_revision)
+        : undefined,
+      impact_tree: globalThis.Array.isArray(object?.impact_tree)
+        ? object.impact_tree.map((e: any) => ThreadDeleteTargetDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ThreadDeleteResultDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.state !== "") {
+      obj.state = message.state;
+    }
+    if (message.receipt_revision !== 0) {
+      obj.receipt_revision = Math.round(message.receipt_revision);
+    }
+    if (message.committed_revision !== undefined) {
+      obj.committed_revision = Math.round(message.committed_revision);
+    }
+    if (message.error_code !== undefined) {
+      obj.error_code = message.error_code;
+    }
+    if (message.error_detail !== undefined) {
+      obj.error_detail = message.error_detail;
+    }
+    if (message.parent_operation_id !== undefined) {
+      obj.parent_operation_id = message.parent_operation_id;
+    }
+    if (message.parent_settlement !== undefined) {
+      obj.parent_settlement = message.parent_settlement;
+    }
+    if (message.parent_receipt_revision !== undefined) {
+      obj.parent_receipt_revision = Math.round(message.parent_receipt_revision);
+    }
+    if (message.impact_tree?.length) {
+      obj.impact_tree = message.impact_tree.map((e) => ThreadDeleteTargetDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadDeleteResultDTO>, I>>(base?: I): ThreadDeleteResultDTO {
+    return ThreadDeleteResultDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadDeleteResultDTO>, I>>(object: I): ThreadDeleteResultDTO {
+    const message = createBaseThreadDeleteResultDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.state = object.state ?? "";
+    message.receipt_revision = object.receipt_revision ?? 0;
+    message.committed_revision = object.committed_revision ?? undefined;
+    message.error_code = object.error_code ?? undefined;
+    message.error_detail = object.error_detail ?? undefined;
+    message.parent_operation_id = object.parent_operation_id ?? undefined;
+    message.parent_settlement = object.parent_settlement ?? undefined;
+    message.parent_receipt_revision = object.parent_receipt_revision ?? undefined;
+    message.impact_tree = object.impact_tree?.map((e) => ThreadDeleteTargetDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -23980,7 +27264,14 @@ export const ThreadArchiveResultDTO: MessageFns<ThreadArchiveResultDTO> = {
 };
 
 function createBaseThreadSelectionUpdateRequest(): ThreadSelectionUpdateRequest {
-  return { expected_revision: 0, agent_id: undefined, model_plan_id: undefined, use_agent_default: undefined };
+  return {
+    expected_revision: 0,
+    agent_id: undefined,
+    model_plan_id: undefined,
+    use_agent_default: undefined,
+    reasoning_effort: undefined,
+    clear_reasoning_effort: undefined,
+  };
 }
 
 export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateRequest> = {
@@ -23990,6 +27281,10 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
       agent_id: isSet(object.agent_id) ? globalThis.String(object.agent_id) : undefined,
       model_plan_id: isSet(object.model_plan_id) ? globalThis.String(object.model_plan_id) : undefined,
       use_agent_default: isSet(object.use_agent_default) ? globalThis.Boolean(object.use_agent_default) : undefined,
+      reasoning_effort: isSet(object.reasoning_effort) ? globalThis.String(object.reasoning_effort) : undefined,
+      clear_reasoning_effort: isSet(object.clear_reasoning_effort)
+        ? globalThis.Boolean(object.clear_reasoning_effort)
+        : undefined,
     };
   },
 
@@ -24007,6 +27302,12 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
     if (message.use_agent_default !== undefined) {
       obj.use_agent_default = message.use_agent_default;
     }
+    if (message.reasoning_effort !== undefined) {
+      obj.reasoning_effort = message.reasoning_effort;
+    }
+    if (message.clear_reasoning_effort !== undefined) {
+      obj.clear_reasoning_effort = message.clear_reasoning_effort;
+    }
     return obj;
   },
 
@@ -24019,6 +27320,8 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
     message.agent_id = object.agent_id ?? undefined;
     message.model_plan_id = object.model_plan_id ?? undefined;
     message.use_agent_default = object.use_agent_default ?? undefined;
+    message.reasoning_effort = object.reasoning_effort ?? undefined;
+    message.clear_reasoning_effort = object.clear_reasoning_effort ?? undefined;
     return message;
   },
 };
@@ -25906,6 +29209,8 @@ function createBaseTurnDetailDTO(): TurnDetailDTO {
     started_at: undefined,
     task_trigger: undefined,
     last_model_request: undefined,
+    first_model_request: undefined,
+    composer_operation_id: undefined,
   };
 }
 
@@ -25967,6 +29272,12 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
       last_model_request: isSet(object.last_model_request)
         ? TurnModelRequestDTO.fromJSON(object.last_model_request)
+        : undefined,
+      first_model_request: isSet(object.first_model_request)
+        ? TurnModelRequestDTO.fromJSON(object.first_model_request)
+        : undefined,
+      composer_operation_id: isSet(object.composer_operation_id)
+        ? globalThis.String(object.composer_operation_id)
         : undefined,
     };
   },
@@ -26075,6 +29386,12 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     if (message.last_model_request !== undefined) {
       obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
     }
+    if (message.first_model_request !== undefined) {
+      obj.first_model_request = TurnModelRequestDTO.toJSON(message.first_model_request);
+    }
+    if (message.composer_operation_id !== undefined) {
+      obj.composer_operation_id = message.composer_operation_id;
+    }
     return obj;
   },
 
@@ -26123,6 +29440,10 @@ export const TurnDetailDTO: MessageFns<TurnDetailDTO> = {
     message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
       ? TurnModelRequestDTO.fromPartial(object.last_model_request)
       : undefined;
+    message.first_model_request = (object.first_model_request !== undefined && object.first_model_request !== null)
+      ? TurnModelRequestDTO.fromPartial(object.first_model_request)
+      : undefined;
+    message.composer_operation_id = object.composer_operation_id ?? undefined;
     return message;
   },
 };
@@ -26239,8 +29560,90 @@ export const ThreadToolResultListDTO: MessageFns<ThreadToolResultListDTO> = {
   },
 };
 
+function createBaseTurnMessageSearchAnchor(): TurnMessageSearchAnchor {
+  return { item_id: undefined, turn_id: undefined, codepoint: undefined };
+}
+
+export const TurnMessageSearchAnchor: MessageFns<TurnMessageSearchAnchor> = {
+  fromJSON(object: any): TurnMessageSearchAnchor {
+    return {
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : undefined,
+      turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      codepoint: isSet(object.codepoint) ? globalThis.Number(object.codepoint) : undefined,
+    };
+  },
+
+  toJSON(message: TurnMessageSearchAnchor): unknown {
+    const obj: any = {};
+    if (message.item_id !== undefined) {
+      obj.item_id = message.item_id;
+    }
+    if (message.turn_id !== undefined) {
+      obj.turn_id = message.turn_id;
+    }
+    if (message.codepoint !== undefined) {
+      obj.codepoint = Math.round(message.codepoint);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnMessageSearchAnchor>, I>>(base?: I): TurnMessageSearchAnchor {
+    return TurnMessageSearchAnchor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnMessageSearchAnchor>, I>>(object: I): TurnMessageSearchAnchor {
+    const message = createBaseTurnMessageSearchAnchor();
+    message.item_id = object.item_id ?? undefined;
+    message.turn_id = object.turn_id ?? undefined;
+    message.codepoint = object.codepoint ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTurnMessageSearchNavigation(): TurnMessageSearchNavigation {
+  return { direction: "", scopes: [], anchor: undefined };
+}
+
+export const TurnMessageSearchNavigation: MessageFns<TurnMessageSearchNavigation> = {
+  fromJSON(object: any): TurnMessageSearchNavigation {
+    return {
+      direction: isSet(object.direction) ? globalThis.String(object.direction) : "",
+      scopes: globalThis.Array.isArray(object?.scopes)
+        ? object.scopes.map((e: any) => globalThis.String(e))
+        : [],
+      anchor: isSet(object.anchor) ? TurnMessageSearchAnchor.fromJSON(object.anchor) : undefined,
+    };
+  },
+
+  toJSON(message: TurnMessageSearchNavigation): unknown {
+    const obj: any = {};
+    if (message.direction !== "") {
+      obj.direction = message.direction;
+    }
+    if (message.scopes?.length) {
+      obj.scopes = message.scopes;
+    }
+    if (message.anchor !== undefined) {
+      obj.anchor = TurnMessageSearchAnchor.toJSON(message.anchor);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnMessageSearchNavigation>, I>>(base?: I): TurnMessageSearchNavigation {
+    return TurnMessageSearchNavigation.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnMessageSearchNavigation>, I>>(object: I): TurnMessageSearchNavigation {
+    const message = createBaseTurnMessageSearchNavigation();
+    message.direction = object.direction ?? "";
+    message.scopes = object.scopes?.map((e) => e) || [];
+    message.anchor = (object.anchor !== undefined && object.anchor !== null)
+      ? TurnMessageSearchAnchor.fromPartial(object.anchor)
+      : undefined;
+    return message;
+  },
+};
+
 function createBaseTurnMessageSearchRequest(): TurnMessageSearchRequest {
-  return { query: "", limit: 0, cursor: undefined, category: undefined };
+  return { query: "", limit: 0, cursor: undefined, category: undefined, navigation: undefined };
 }
 
 export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
@@ -26250,6 +29653,7 @@ export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
       limit: isSet(object.limit) ? globalThis.Number(object.limit) : 0,
       cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
       category: isSet(object.category) ? globalThis.String(object.category) : undefined,
+      navigation: isSet(object.navigation) ? TurnMessageSearchNavigation.fromJSON(object.navigation) : undefined,
     };
   },
 
@@ -26267,6 +29671,9 @@ export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
     if (message.category !== undefined) {
       obj.category = message.category;
     }
+    if (message.navigation !== undefined) {
+      obj.navigation = TurnMessageSearchNavigation.toJSON(message.navigation);
+    }
     return obj;
   },
 
@@ -26279,6 +29686,9 @@ export const TurnMessageSearchRequest: MessageFns<TurnMessageSearchRequest> = {
     message.limit = object.limit ?? 0;
     message.cursor = object.cursor ?? undefined;
     message.category = object.category ?? undefined;
+    message.navigation = (object.navigation !== undefined && object.navigation !== null)
+      ? TurnMessageSearchNavigation.fromPartial(object.navigation)
+      : undefined;
     return message;
   },
 };
@@ -27048,7 +30458,6 @@ function createBaseInternalExecutionHistoryDTO(): InternalExecutionHistoryDTO {
     job_id: "",
     status: "",
     created_at: undefined,
-    display_items: [],
     response_items: [],
     session_id: "",
     thread_id: "",
@@ -27065,9 +30474,6 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
       job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
-      display_items: globalThis.Array.isArray(object?.display_items)
-        ? object.display_items.map((e: any) => InternalExecutionDisplayItemDTO.fromJSON(e))
-        : [],
       response_items: globalThis.Array.isArray(object?.response_items)
         ? object.response_items.map((e: any) => TurnResponseItemDTO.fromJSON(e))
         : [],
@@ -27092,9 +30498,6 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
     }
     if (message.created_at !== undefined) {
       obj.created_at = message.created_at;
-    }
-    if (message.display_items?.length) {
-      obj.display_items = message.display_items.map((e) => InternalExecutionDisplayItemDTO.toJSON(e));
     }
     if (message.response_items?.length) {
       obj.response_items = message.response_items.map((e) => TurnResponseItemDTO.toJSON(e));
@@ -27126,7 +30529,6 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
     message.job_id = object.job_id ?? "";
     message.status = object.status ?? "";
     message.created_at = object.created_at ?? undefined;
-    message.display_items = object.display_items?.map((e) => InternalExecutionDisplayItemDTO.fromPartial(e)) || [];
     message.response_items = object.response_items?.map((e) => TurnResponseItemDTO.fromPartial(e)) || [];
     message.session_id = object.session_id ?? "";
     message.thread_id = object.thread_id ?? "";
@@ -27135,140 +30537,6 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
       ? Error.fromPartial(object.failure)
       : undefined;
     message.terminal_commit_id = object.terminal_commit_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseInternalExecutionDisplayItemDTO(): InternalExecutionDisplayItemDTO {
-  return {
-    kind: "",
-    text: "",
-    item_id: "",
-    item_sequence: 0,
-    provenance: undefined,
-    created_at: undefined,
-    logical_item_ordinal: 0,
-  };
-}
-
-export const InternalExecutionDisplayItemDTO: MessageFns<InternalExecutionDisplayItemDTO> = {
-  fromJSON(object: any): InternalExecutionDisplayItemDTO {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      text: isSet(object.text) ? globalThis.String(object.text) : "",
-      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
-      item_sequence: isSet(object.item_sequence) ? globalThis.Number(object.item_sequence) : 0,
-      provenance: isSet(object.provenance) ? InternalDisplayProvenanceDTO.fromJSON(object.provenance) : undefined,
-      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
-      logical_item_ordinal: isSet(object.logical_item_ordinal) ? globalThis.Number(object.logical_item_ordinal) : 0,
-    };
-  },
-
-  toJSON(message: InternalExecutionDisplayItemDTO): unknown {
-    const obj: any = {};
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.text !== "") {
-      obj.text = message.text;
-    }
-    if (message.item_id !== "") {
-      obj.item_id = message.item_id;
-    }
-    if (message.item_sequence !== 0) {
-      obj.item_sequence = Math.round(message.item_sequence);
-    }
-    if (message.provenance !== undefined) {
-      obj.provenance = InternalDisplayProvenanceDTO.toJSON(message.provenance);
-    }
-    if (message.created_at !== undefined) {
-      obj.created_at = message.created_at;
-    }
-    if (message.logical_item_ordinal !== 0) {
-      obj.logical_item_ordinal = Math.round(message.logical_item_ordinal);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<InternalExecutionDisplayItemDTO>, I>>(base?: I): InternalExecutionDisplayItemDTO {
-    return InternalExecutionDisplayItemDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<InternalExecutionDisplayItemDTO>, I>>(
-    object: I,
-  ): InternalExecutionDisplayItemDTO {
-    const message = createBaseInternalExecutionDisplayItemDTO();
-    message.kind = object.kind ?? "";
-    message.text = object.text ?? "";
-    message.item_id = object.item_id ?? "";
-    message.item_sequence = object.item_sequence ?? 0;
-    message.provenance = (object.provenance !== undefined && object.provenance !== null)
-      ? InternalDisplayProvenanceDTO.fromPartial(object.provenance)
-      : undefined;
-    message.created_at = object.created_at ?? undefined;
-    message.logical_item_ordinal = object.logical_item_ordinal ?? 0;
-    return message;
-  },
-};
-
-function createBaseInternalDisplayProvenanceDTO(): InternalDisplayProvenanceDTO {
-  return {
-    source_session_id: undefined,
-    source_thread_id: undefined,
-    delegation_id: undefined,
-    source_execution_id: undefined,
-    source_item_id: undefined,
-    source_turn_id: undefined,
-  };
-}
-
-export const InternalDisplayProvenanceDTO: MessageFns<InternalDisplayProvenanceDTO> = {
-  fromJSON(object: any): InternalDisplayProvenanceDTO {
-    return {
-      source_session_id: isSet(object.source_session_id) ? globalThis.String(object.source_session_id) : undefined,
-      source_thread_id: isSet(object.source_thread_id) ? globalThis.String(object.source_thread_id) : undefined,
-      delegation_id: isSet(object.delegation_id) ? globalThis.String(object.delegation_id) : undefined,
-      source_execution_id: isSet(object.source_execution_id)
-        ? globalThis.String(object.source_execution_id)
-        : undefined,
-      source_item_id: isSet(object.source_item_id) ? globalThis.String(object.source_item_id) : undefined,
-      source_turn_id: isSet(object.source_turn_id) ? globalThis.String(object.source_turn_id) : undefined,
-    };
-  },
-
-  toJSON(message: InternalDisplayProvenanceDTO): unknown {
-    const obj: any = {};
-    if (message.source_session_id !== undefined) {
-      obj.source_session_id = message.source_session_id;
-    }
-    if (message.source_thread_id !== undefined) {
-      obj.source_thread_id = message.source_thread_id;
-    }
-    if (message.delegation_id !== undefined) {
-      obj.delegation_id = message.delegation_id;
-    }
-    if (message.source_execution_id !== undefined) {
-      obj.source_execution_id = message.source_execution_id;
-    }
-    if (message.source_item_id !== undefined) {
-      obj.source_item_id = message.source_item_id;
-    }
-    if (message.source_turn_id !== undefined) {
-      obj.source_turn_id = message.source_turn_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<InternalDisplayProvenanceDTO>, I>>(base?: I): InternalDisplayProvenanceDTO {
-    return InternalDisplayProvenanceDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<InternalDisplayProvenanceDTO>, I>>(object: I): InternalDisplayProvenanceDTO {
-    const message = createBaseInternalDisplayProvenanceDTO();
-    message.source_session_id = object.source_session_id ?? undefined;
-    message.source_thread_id = object.source_thread_id ?? undefined;
-    message.delegation_id = object.delegation_id ?? undefined;
-    message.source_execution_id = object.source_execution_id ?? undefined;
-    message.source_item_id = object.source_item_id ?? undefined;
-    message.source_turn_id = object.source_turn_id ?? undefined;
     return message;
   },
 };
@@ -27519,12 +30787,14 @@ function createBaseTurnResponseItemDTO(): TurnResponseItemDTO {
     context_before_item_id: undefined,
     context_content_ref: undefined,
     context_source_revision: undefined,
+    context_source_tracking_at_seal: undefined,
     context_content_length: undefined,
     context_availability: undefined,
     context_anchor: undefined,
     context_anchor_ordinal: undefined,
     context_plan_ordinal: undefined,
     context_cursor: undefined,
+    context_call_order: undefined,
     tool_execution: undefined,
     tool_outcome: undefined,
     content: undefined,
@@ -27567,6 +30837,9 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
       context_source_revision: isSet(object.context_source_revision)
         ? globalThis.String(object.context_source_revision)
         : undefined,
+      context_source_tracking_at_seal: isSet(object.context_source_tracking_at_seal)
+        ? globalThis.String(object.context_source_tracking_at_seal)
+        : undefined,
       context_content_length: isSet(object.context_content_length)
         ? globalThis.Number(object.context_content_length)
         : undefined,
@@ -27581,6 +30854,7 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
         ? globalThis.Number(object.context_plan_ordinal)
         : undefined,
       context_cursor: isSet(object.context_cursor) ? globalThis.String(object.context_cursor) : undefined,
+      context_call_order: isSet(object.context_call_order) ? globalThis.Number(object.context_call_order) : undefined,
       tool_execution: isSet(object.tool_execution)
         ? ToolExecutionSummaryDTO.fromJSON(object.tool_execution)
         : undefined,
@@ -27660,6 +30934,9 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
     if (message.context_source_revision !== undefined) {
       obj.context_source_revision = message.context_source_revision;
     }
+    if (message.context_source_tracking_at_seal !== undefined) {
+      obj.context_source_tracking_at_seal = message.context_source_tracking_at_seal;
+    }
     if (message.context_content_length !== undefined) {
       obj.context_content_length = Math.round(message.context_content_length);
     }
@@ -27677,6 +30954,9 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
     }
     if (message.context_cursor !== undefined) {
       obj.context_cursor = message.context_cursor;
+    }
+    if (message.context_call_order !== undefined) {
+      obj.context_call_order = Math.round(message.context_call_order);
     }
     if (message.tool_execution !== undefined) {
       obj.tool_execution = ToolExecutionSummaryDTO.toJSON(message.tool_execution);
@@ -27730,12 +31010,14 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
       ? ContextContentReferenceDTO.fromPartial(object.context_content_ref)
       : undefined;
     message.context_source_revision = object.context_source_revision ?? undefined;
+    message.context_source_tracking_at_seal = object.context_source_tracking_at_seal ?? undefined;
     message.context_content_length = object.context_content_length ?? undefined;
     message.context_availability = object.context_availability ?? undefined;
     message.context_anchor = object.context_anchor ?? undefined;
     message.context_anchor_ordinal = object.context_anchor_ordinal ?? undefined;
     message.context_plan_ordinal = object.context_plan_ordinal ?? undefined;
     message.context_cursor = object.context_cursor ?? undefined;
+    message.context_call_order = object.context_call_order ?? undefined;
     message.tool_execution = (object.tool_execution !== undefined && object.tool_execution !== null)
       ? ToolExecutionSummaryDTO.fromPartial(object.tool_execution)
       : undefined;
@@ -27967,6 +31249,8 @@ function createBaseTurnSummaryDTO(): TurnSummaryDTO {
     started_at: undefined,
     task_trigger: undefined,
     last_model_request: undefined,
+    first_model_request: undefined,
+    composer_operation_id: undefined,
   };
 }
 
@@ -28029,6 +31313,12 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
       last_model_request: isSet(object.last_model_request)
         ? TurnModelRequestDTO.fromJSON(object.last_model_request)
+        : undefined,
+      first_model_request: isSet(object.first_model_request)
+        ? TurnModelRequestDTO.fromJSON(object.first_model_request)
+        : undefined,
+      composer_operation_id: isSet(object.composer_operation_id)
+        ? globalThis.String(object.composer_operation_id)
         : undefined,
     };
   },
@@ -28140,6 +31430,12 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     if (message.last_model_request !== undefined) {
       obj.last_model_request = TurnModelRequestDTO.toJSON(message.last_model_request);
     }
+    if (message.first_model_request !== undefined) {
+      obj.first_model_request = TurnModelRequestDTO.toJSON(message.first_model_request);
+    }
+    if (message.composer_operation_id !== undefined) {
+      obj.composer_operation_id = message.composer_operation_id;
+    }
     return obj;
   },
 
@@ -28189,12 +31485,23 @@ export const TurnSummaryDTO: MessageFns<TurnSummaryDTO> = {
     message.last_model_request = (object.last_model_request !== undefined && object.last_model_request !== null)
       ? TurnModelRequestDTO.fromPartial(object.last_model_request)
       : undefined;
+    message.first_model_request = (object.first_model_request !== undefined && object.first_model_request !== null)
+      ? TurnModelRequestDTO.fromPartial(object.first_model_request)
+      : undefined;
+    message.composer_operation_id = object.composer_operation_id ?? undefined;
     return message;
   },
 };
 
 function createBaseTurnModelRequestDTO(): TurnModelRequestDTO {
-  return { model: undefined, usage: undefined };
+  return {
+    model: undefined,
+    usage: undefined,
+    model_call_id: undefined,
+    outcome: undefined,
+    session_id: undefined,
+    thread_id: undefined,
+  };
 }
 
 export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
@@ -28202,6 +31509,10 @@ export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
     return {
       model: isSet(object.model) ? globalThis.String(object.model) : undefined,
       usage: isSet(object.usage) ? TurnModelTokenUsageDTO.fromJSON(object.usage) : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      outcome: isSet(object.outcome) ? globalThis.String(object.outcome) : undefined,
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
     };
   },
 
@@ -28212,6 +31523,18 @@ export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
     }
     if (message.usage !== undefined) {
       obj.usage = TurnModelTokenUsageDTO.toJSON(message.usage);
+    }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.outcome !== undefined) {
+      obj.outcome = message.outcome;
+    }
+    if (message.session_id !== undefined) {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== undefined) {
+      obj.thread_id = message.thread_id;
     }
     return obj;
   },
@@ -28225,6 +31548,10 @@ export const TurnModelRequestDTO: MessageFns<TurnModelRequestDTO> = {
     message.usage = (object.usage !== undefined && object.usage !== null)
       ? TurnModelTokenUsageDTO.fromPartial(object.usage)
       : undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
+    message.outcome = object.outcome ?? undefined;
+    message.session_id = object.session_id ?? undefined;
+    message.thread_id = object.thread_id ?? undefined;
     return message;
   },
 };
@@ -28376,6 +31703,7 @@ function createBaseTurnUserMessageDTO(): TurnUserMessageDTO {
     steer: undefined,
     logical_item_ordinal: undefined,
     supplement_item_id: undefined,
+    supplement_model_call_id: undefined,
   };
 }
 
@@ -28395,6 +31723,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
         ? globalThis.Number(object.logical_item_ordinal)
         : undefined,
       supplement_item_id: isSet(object.supplement_item_id) ? globalThis.String(object.supplement_item_id) : undefined,
+      supplement_model_call_id: isSet(object.supplement_model_call_id)
+        ? globalThis.String(object.supplement_model_call_id)
+        : undefined,
     };
   },
 
@@ -28427,6 +31758,9 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
     if (message.supplement_item_id !== undefined) {
       obj.supplement_item_id = message.supplement_item_id;
     }
+    if (message.supplement_model_call_id !== undefined) {
+      obj.supplement_model_call_id = message.supplement_model_call_id;
+    }
     return obj;
   },
 
@@ -28446,6 +31780,7 @@ export const TurnUserMessageDTO: MessageFns<TurnUserMessageDTO> = {
       : undefined;
     message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
     message.supplement_item_id = object.supplement_item_id ?? undefined;
+    message.supplement_model_call_id = object.supplement_model_call_id ?? undefined;
     return message;
   },
 };
@@ -28460,6 +31795,7 @@ function createBaseTurnUserMessageSummaryDTO(): TurnUserMessageSummaryDTO {
     steer: undefined,
     logical_item_ordinal: undefined,
     supplement_item_id: undefined,
+    supplement_model_call_id: undefined,
   };
 }
 
@@ -28476,6 +31812,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
         ? globalThis.Number(object.logical_item_ordinal)
         : undefined,
       supplement_item_id: isSet(object.supplement_item_id) ? globalThis.String(object.supplement_item_id) : undefined,
+      supplement_model_call_id: isSet(object.supplement_model_call_id)
+        ? globalThis.String(object.supplement_model_call_id)
+        : undefined,
     };
   },
 
@@ -28505,6 +31844,9 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
     if (message.supplement_item_id !== undefined) {
       obj.supplement_item_id = message.supplement_item_id;
     }
+    if (message.supplement_model_call_id !== undefined) {
+      obj.supplement_model_call_id = message.supplement_model_call_id;
+    }
     return obj;
   },
 
@@ -28523,6 +31865,7 @@ export const TurnUserMessageSummaryDTO: MessageFns<TurnUserMessageSummaryDTO> = 
       : undefined;
     message.logical_item_ordinal = object.logical_item_ordinal ?? undefined;
     message.supplement_item_id = object.supplement_item_id ?? undefined;
+    message.supplement_model_call_id = object.supplement_model_call_id ?? undefined;
     return message;
   },
 };
@@ -29012,6 +32355,54 @@ export const WorkspaceFileReferencesDTO: MessageFns<WorkspaceFileReferencesDTO> 
   fromPartial<I extends Exact<DeepPartial<WorkspaceFileReferencesDTO>, I>>(object: I): WorkspaceFileReferencesDTO {
     const message = createBaseWorkspaceFileReferencesDTO();
     message.uris = object.uris?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceFileRelocationRequest(): WorkspaceFileRelocationRequest {
+  return { intent: undefined, kind: "", source_path: "", name: undefined };
+}
+
+export const WorkspaceFileRelocationRequest: MessageFns<WorkspaceFileRelocationRequest> = {
+  fromJSON(object: any): WorkspaceFileRelocationRequest {
+    return {
+      intent: isSet(object.intent) ? WorkspaceFileMutationIntentDTO.fromJSON(object.intent) : undefined,
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      source_path: isSet(object.source_path) ? globalThis.String(object.source_path) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceFileRelocationRequest): unknown {
+    const obj: any = {};
+    if (message.intent !== undefined) {
+      obj.intent = WorkspaceFileMutationIntentDTO.toJSON(message.intent);
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.source_path !== "") {
+      obj.source_path = message.source_path;
+    }
+    if (message.name !== undefined) {
+      obj.name = message.name;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceFileRelocationRequest>, I>>(base?: I): WorkspaceFileRelocationRequest {
+    return WorkspaceFileRelocationRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceFileRelocationRequest>, I>>(
+    object: I,
+  ): WorkspaceFileRelocationRequest {
+    const message = createBaseWorkspaceFileRelocationRequest();
+    message.intent = (object.intent !== undefined && object.intent !== null)
+      ? WorkspaceFileMutationIntentDTO.fromPartial(object.intent)
+      : undefined;
+    message.kind = object.kind ?? "";
+    message.source_path = object.source_path ?? "";
+    message.name = object.name ?? undefined;
     return message;
   },
 };
@@ -29708,8 +33099,59 @@ export const WorkspaceFileUpdateRequest: MessageFns<WorkspaceFileUpdateRequest> 
   },
 };
 
+function createBaseWorkspaceGitAutoFetch(): WorkspaceGitAutoFetch {
+  return { repository_id: "", mode: "", period_seconds: 0, prune: false };
+}
+
+export const WorkspaceGitAutoFetch: MessageFns<WorkspaceGitAutoFetch> = {
+  fromJSON(object: any): WorkspaceGitAutoFetch {
+    return {
+      repository_id: isSet(object.repository_id) ? globalThis.String(object.repository_id) : "",
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      period_seconds: isSet(object.period_seconds) ? globalThis.Number(object.period_seconds) : 0,
+      prune: isSet(object.prune) ? globalThis.Boolean(object.prune) : false,
+    };
+  },
+
+  toJSON(message: WorkspaceGitAutoFetch): unknown {
+    const obj: any = {};
+    if (message.repository_id !== "") {
+      obj.repository_id = message.repository_id;
+    }
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.period_seconds !== 0) {
+      obj.period_seconds = message.period_seconds;
+    }
+    if (message.prune !== false) {
+      obj.prune = message.prune;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceGitAutoFetch>, I>>(base?: I): WorkspaceGitAutoFetch {
+    return WorkspaceGitAutoFetch.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceGitAutoFetch>, I>>(object: I): WorkspaceGitAutoFetch {
+    const message = createBaseWorkspaceGitAutoFetch();
+    message.repository_id = object.repository_id ?? "";
+    message.mode = object.mode ?? "";
+    message.period_seconds = object.period_seconds ?? 0;
+    message.prune = object.prune ?? false;
+    return message;
+  },
+};
+
 function createBaseWorkspaceFileWatchRequest(): WorkspaceFileWatchRequest {
-  return { paths: [], operation_ids: [], expected_workspace_id: "" };
+  return {
+    paths: [],
+    operation_ids: [],
+    expected_workspace_id: "",
+    git_status: false,
+    git_autofetch: [],
+    git_focused: false,
+  };
 }
 
 export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = {
@@ -29722,6 +33164,11 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
         ? object.operation_ids.map((e: any) => globalThis.String(e))
         : [],
       expected_workspace_id: isSet(object.expected_workspace_id) ? globalThis.String(object.expected_workspace_id) : "",
+      git_status: isSet(object.git_status) ? globalThis.Boolean(object.git_status) : false,
+      git_autofetch: globalThis.Array.isArray(object?.git_autofetch)
+        ? object.git_autofetch.map((e: any) => WorkspaceGitAutoFetch.fromJSON(e))
+        : [],
+      git_focused: isSet(object.git_focused) ? globalThis.Boolean(object.git_focused) : false,
     };
   },
 
@@ -29736,6 +33183,15 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
     if (message.expected_workspace_id !== "") {
       obj.expected_workspace_id = message.expected_workspace_id;
     }
+    if (message.git_status !== false) {
+      obj.git_status = message.git_status;
+    }
+    if (message.git_autofetch?.length) {
+      obj.git_autofetch = message.git_autofetch.map((e) => WorkspaceGitAutoFetch.toJSON(e));
+    }
+    if (message.git_focused !== false) {
+      obj.git_focused = message.git_focused;
+    }
     return obj;
   },
 
@@ -29747,6 +33203,9 @@ export const WorkspaceFileWatchRequest: MessageFns<WorkspaceFileWatchRequest> = 
     message.paths = object.paths?.map((e) => e) || [];
     message.operation_ids = object.operation_ids?.map((e) => e) || [];
     message.expected_workspace_id = object.expected_workspace_id ?? "";
+    message.git_status = object.git_status ?? false;
+    message.git_autofetch = object.git_autofetch?.map((e) => WorkspaceGitAutoFetch.fromPartial(e)) || [];
+    message.git_focused = object.git_focused ?? false;
     return message;
   },
 };
@@ -30172,7 +33631,6 @@ function createBaseTextMutationReceiptDTO(): TextMutationReceiptDTO {
     status: "",
     effect: "",
     target: undefined,
-    journal_id: undefined,
     files: [],
     retryable: false,
     explanation: "",
@@ -30183,7 +33641,6 @@ function createBaseTextMutationReceiptDTO(): TextMutationReceiptDTO {
     error: undefined,
     recovery: undefined,
     lock_release_error: undefined,
-    journal_error: undefined,
   };
 }
 
@@ -30193,7 +33650,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       effect: isSet(object.effect) ? globalThis.String(object.effect) : "",
       target: isSet(object.target) ? globalThis.String(object.target) : undefined,
-      journal_id: isSet(object.journal_id) ? globalThis.String(object.journal_id) : undefined,
       files: globalThis.Array.isArray(object?.files)
         ? object.files.map((e: any) => TextMutationFileDTO.fromJSON(e))
         : [],
@@ -30206,7 +33662,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
       recovery: isSet(object.recovery) ? globalThis.String(object.recovery) : undefined,
       lock_release_error: isSet(object.lock_release_error) ? globalThis.String(object.lock_release_error) : undefined,
-      journal_error: isSet(object.journal_error) ? globalThis.String(object.journal_error) : undefined,
     };
   },
 
@@ -30220,9 +33675,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
     }
     if (message.target !== undefined) {
       obj.target = message.target;
-    }
-    if (message.journal_id !== undefined) {
-      obj.journal_id = message.journal_id;
     }
     if (message.files?.length) {
       obj.files = message.files.map((e) => TextMutationFileDTO.toJSON(e));
@@ -30254,9 +33706,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
     if (message.lock_release_error !== undefined) {
       obj.lock_release_error = message.lock_release_error;
     }
-    if (message.journal_error !== undefined) {
-      obj.journal_error = message.journal_error;
-    }
     return obj;
   },
 
@@ -30268,7 +33717,6 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
     message.status = object.status ?? "";
     message.effect = object.effect ?? "";
     message.target = object.target ?? undefined;
-    message.journal_id = object.journal_id ?? undefined;
     message.files = object.files?.map((e) => TextMutationFileDTO.fromPartial(e)) || [];
     message.retryable = object.retryable ?? false;
     message.explanation = object.explanation ?? "";
@@ -30279,93 +33727,23 @@ export const TextMutationReceiptDTO: MessageFns<TextMutationReceiptDTO> = {
     message.error = object.error ?? undefined;
     message.recovery = object.recovery ?? undefined;
     message.lock_release_error = object.lock_release_error ?? undefined;
-    message.journal_error = object.journal_error ?? undefined;
-    return message;
-  },
-};
-
-function createBaseTextMutationSnapshotDTO(): TextMutationSnapshotDTO {
-  return {
-    uri: "",
-    before_exists: false,
-    before_content: "",
-    after_exists: undefined,
-    after_content: undefined,
-    after_error: undefined,
-  };
-}
-
-export const TextMutationSnapshotDTO: MessageFns<TextMutationSnapshotDTO> = {
-  fromJSON(object: any): TextMutationSnapshotDTO {
-    return {
-      uri: isSet(object.uri) ? globalThis.String(object.uri) : "",
-      before_exists: isSet(object.before_exists) ? globalThis.Boolean(object.before_exists) : false,
-      before_content: isSet(object.before_content) ? globalThis.String(object.before_content) : "",
-      after_exists: isSet(object.after_exists) ? globalThis.Boolean(object.after_exists) : undefined,
-      after_content: isSet(object.after_content) ? globalThis.String(object.after_content) : undefined,
-      after_error: isSet(object.after_error) ? globalThis.String(object.after_error) : undefined,
-    };
-  },
-
-  toJSON(message: TextMutationSnapshotDTO): unknown {
-    const obj: any = {};
-    if (message.uri !== "") {
-      obj.uri = message.uri;
-    }
-    if (message.before_exists !== false) {
-      obj.before_exists = message.before_exists;
-    }
-    if (message.before_content !== "") {
-      obj.before_content = message.before_content;
-    }
-    if (message.after_exists !== undefined) {
-      obj.after_exists = message.after_exists;
-    }
-    if (message.after_content !== undefined) {
-      obj.after_content = message.after_content;
-    }
-    if (message.after_error !== undefined) {
-      obj.after_error = message.after_error;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<TextMutationSnapshotDTO>, I>>(base?: I): TextMutationSnapshotDTO {
-    return TextMutationSnapshotDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<TextMutationSnapshotDTO>, I>>(object: I): TextMutationSnapshotDTO {
-    const message = createBaseTextMutationSnapshotDTO();
-    message.uri = object.uri ?? "";
-    message.before_exists = object.before_exists ?? false;
-    message.before_content = object.before_content ?? "";
-    message.after_exists = object.after_exists ?? undefined;
-    message.after_content = object.after_content ?? undefined;
-    message.after_error = object.after_error ?? undefined;
     return message;
   },
 };
 
 function createBaseTextMutationTransferDTO(): TextMutationTransferDTO {
-  return { receipt: undefined, snapshots: [] };
+  return { receipt: undefined };
 }
 
 export const TextMutationTransferDTO: MessageFns<TextMutationTransferDTO> = {
   fromJSON(object: any): TextMutationTransferDTO {
-    return {
-      receipt: isSet(object.receipt) ? TextMutationReceiptDTO.fromJSON(object.receipt) : undefined,
-      snapshots: globalThis.Array.isArray(object?.snapshots)
-        ? object.snapshots.map((e: any) => TextMutationSnapshotDTO.fromJSON(e))
-        : [],
-    };
+    return { receipt: isSet(object.receipt) ? TextMutationReceiptDTO.fromJSON(object.receipt) : undefined };
   },
 
   toJSON(message: TextMutationTransferDTO): unknown {
     const obj: any = {};
     if (message.receipt !== undefined) {
       obj.receipt = TextMutationReceiptDTO.toJSON(message.receipt);
-    }
-    if (message.snapshots?.length) {
-      obj.snapshots = message.snapshots.map((e) => TextMutationSnapshotDTO.toJSON(e));
     }
     return obj;
   },
@@ -30378,7 +33756,6 @@ export const TextMutationTransferDTO: MessageFns<TextMutationTransferDTO> = {
     message.receipt = (object.receipt !== undefined && object.receipt !== null)
       ? TextMutationReceiptDTO.fromPartial(object.receipt)
       : undefined;
-    message.snapshots = object.snapshots?.map((e) => TextMutationSnapshotDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -30544,7 +33921,7 @@ export const TaskConditionDTO: MessageFns<TaskConditionDTO> = {
 };
 
 function createBaseTaskModelCheckDTO(): TaskModelCheckDTO {
-  return { thread_uri: "", instruction: "" };
+  return { thread_uri: "", instruction: "", history: undefined };
 }
 
 export const TaskModelCheckDTO: MessageFns<TaskModelCheckDTO> = {
@@ -30552,6 +33929,7 @@ export const TaskModelCheckDTO: MessageFns<TaskModelCheckDTO> = {
     return {
       thread_uri: isSet(object.thread_uri) ? globalThis.String(object.thread_uri) : "",
       instruction: isSet(object.instruction) ? globalThis.String(object.instruction) : "",
+      history: isSet(object.history) ? TaskHistoryScopeDTO.fromJSON(object.history) : undefined,
     };
   },
 
@@ -30563,6 +33941,9 @@ export const TaskModelCheckDTO: MessageFns<TaskModelCheckDTO> = {
     if (message.instruction !== "") {
       obj.instruction = message.instruction;
     }
+    if (message.history !== undefined) {
+      obj.history = TaskHistoryScopeDTO.toJSON(message.history);
+    }
     return obj;
   },
 
@@ -30573,6 +33954,106 @@ export const TaskModelCheckDTO: MessageFns<TaskModelCheckDTO> = {
     const message = createBaseTaskModelCheckDTO();
     message.thread_uri = object.thread_uri ?? "";
     message.instruction = object.instruction ?? "";
+    message.history = (object.history !== undefined && object.history !== null)
+      ? TaskHistoryScopeDTO.fromPartial(object.history)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseTaskHistoryScopeDTO(): TaskHistoryScopeDTO {
+  return { targets: [], range: "", start: undefined, end: undefined, timezone: "", include_tool_results: false };
+}
+
+export const TaskHistoryScopeDTO: MessageFns<TaskHistoryScopeDTO> = {
+  fromJSON(object: any): TaskHistoryScopeDTO {
+    return {
+      targets: globalThis.Array.isArray(object?.targets)
+        ? object.targets.map((e: any) => TaskHistoryTargetDTO.fromJSON(e))
+        : [],
+      range: isSet(object.range) ? globalThis.String(object.range) : "",
+      start: isSet(object.start) ? globalThis.String(object.start) : undefined,
+      end: isSet(object.end) ? globalThis.String(object.end) : undefined,
+      timezone: isSet(object.timezone) ? globalThis.String(object.timezone) : "",
+      include_tool_results: isSet(object.include_tool_results)
+        ? globalThis.Boolean(object.include_tool_results)
+        : false,
+    };
+  },
+
+  toJSON(message: TaskHistoryScopeDTO): unknown {
+    const obj: any = {};
+    if (message.targets?.length) {
+      obj.targets = message.targets.map((e) => TaskHistoryTargetDTO.toJSON(e));
+    }
+    if (message.range !== "") {
+      obj.range = message.range;
+    }
+    if (message.start !== undefined) {
+      obj.start = message.start;
+    }
+    if (message.end !== undefined) {
+      obj.end = message.end;
+    }
+    if (message.timezone !== "") {
+      obj.timezone = message.timezone;
+    }
+    if (message.include_tool_results !== false) {
+      obj.include_tool_results = message.include_tool_results;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TaskHistoryScopeDTO>, I>>(base?: I): TaskHistoryScopeDTO {
+    return TaskHistoryScopeDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TaskHistoryScopeDTO>, I>>(object: I): TaskHistoryScopeDTO {
+    const message = createBaseTaskHistoryScopeDTO();
+    message.targets = object.targets?.map((e) => TaskHistoryTargetDTO.fromPartial(e)) || [];
+    message.range = object.range ?? "";
+    message.start = object.start ?? undefined;
+    message.end = object.end ?? undefined;
+    message.timezone = object.timezone ?? "";
+    message.include_tool_results = object.include_tool_results ?? false;
+    return message;
+  },
+};
+
+function createBaseTaskHistoryTargetDTO(): TaskHistoryTargetDTO {
+  return { gateway_id: "", workspace_id: "", connection_id: undefined };
+}
+
+export const TaskHistoryTargetDTO: MessageFns<TaskHistoryTargetDTO> = {
+  fromJSON(object: any): TaskHistoryTargetDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      connection_id: isSet(object.connection_id) ? globalThis.String(object.connection_id) : undefined,
+    };
+  },
+
+  toJSON(message: TaskHistoryTargetDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.connection_id !== undefined) {
+      obj.connection_id = message.connection_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TaskHistoryTargetDTO>, I>>(base?: I): TaskHistoryTargetDTO {
+    return TaskHistoryTargetDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TaskHistoryTargetDTO>, I>>(object: I): TaskHistoryTargetDTO {
+    const message = createBaseTaskHistoryTargetDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.connection_id = object.connection_id ?? undefined;
     return message;
   },
 };
@@ -30662,7 +34143,7 @@ function createBaseTaskActionDTO(): TaskActionDTO {
     target_uri: undefined,
     delivery_mode: undefined,
     queue_dispatch_policy: undefined,
-    generation: undefined,
+    memory_audience: undefined,
   };
 }
 
@@ -30676,7 +34157,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
       queue_dispatch_policy: isSet(object.queue_dispatch_policy)
         ? globalThis.String(object.queue_dispatch_policy)
         : undefined,
-      generation: isSet(object.generation) ? SessionGenerationActionConfigDTO.fromJSON(object.generation) : undefined,
+      memory_audience: isSet(object.memory_audience) ? globalThis.String(object.memory_audience) : undefined,
     };
   },
 
@@ -30697,8 +34178,8 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     if (message.queue_dispatch_policy !== undefined) {
       obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
-    if (message.generation !== undefined) {
-      obj.generation = SessionGenerationActionConfigDTO.toJSON(message.generation);
+    if (message.memory_audience !== undefined) {
+      obj.memory_audience = message.memory_audience;
     }
     return obj;
   },
@@ -30713,9 +34194,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     message.target_uri = object.target_uri ?? undefined;
     message.delivery_mode = object.delivery_mode ?? undefined;
     message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
-    message.generation = (object.generation !== undefined && object.generation !== null)
-      ? SessionGenerationActionConfigDTO.fromPartial(object.generation)
-      : undefined;
+    message.memory_audience = object.memory_audience ?? undefined;
     return message;
   },
 };
@@ -31151,7 +34630,6 @@ function createBasePersistentTaskRunDTO(): PersistentTaskRunDTO {
     scheduled_for: undefined,
     trigger_payload: undefined,
     evaluation: undefined,
-    generation: undefined,
   };
 }
 
@@ -31175,7 +34653,6 @@ export const PersistentTaskRunDTO: MessageFns<PersistentTaskRunDTO> = {
       scheduled_for: isSet(object.scheduled_for) ? globalThis.String(object.scheduled_for) : undefined,
       trigger_payload: isObject(object.trigger_payload) ? object.trigger_payload : undefined,
       evaluation: isSet(object.evaluation) ? TaskEvaluationDTO.fromJSON(object.evaluation) : undefined,
-      generation: isSet(object.generation) ? SessionGenerationExecuteResultDTO.fromJSON(object.generation) : undefined,
     };
   },
 
@@ -31232,9 +34709,6 @@ export const PersistentTaskRunDTO: MessageFns<PersistentTaskRunDTO> = {
     if (message.evaluation !== undefined) {
       obj.evaluation = TaskEvaluationDTO.toJSON(message.evaluation);
     }
-    if (message.generation !== undefined) {
-      obj.generation = SessionGenerationExecuteResultDTO.toJSON(message.generation);
-    }
     return obj;
   },
 
@@ -31265,9 +34739,6 @@ export const PersistentTaskRunDTO: MessageFns<PersistentTaskRunDTO> = {
     message.trigger_payload = object.trigger_payload ?? undefined;
     message.evaluation = (object.evaluation !== undefined && object.evaluation !== null)
       ? TaskEvaluationDTO.fromPartial(object.evaluation)
-      : undefined;
-    message.generation = (object.generation !== undefined && object.generation !== null)
-      ? SessionGenerationExecuteResultDTO.fromPartial(object.generation)
       : undefined;
     return message;
   },
@@ -31816,7 +35287,6 @@ function createBasePersistentTaskRunSummaryDTO(): PersistentTaskRunSummaryDTO {
     decision: undefined,
     delivery: undefined,
     evaluation: undefined,
-    generation: undefined,
     error: undefined,
   };
 }
@@ -31837,7 +35307,6 @@ export const PersistentTaskRunSummaryDTO: MessageFns<PersistentTaskRunSummaryDTO
       decision: isSet(object.decision) ? TaskDecisionSummaryDTO.fromJSON(object.decision) : undefined,
       delivery: isSet(object.delivery) ? TaskDeliveryDTO.fromJSON(object.delivery) : undefined,
       evaluation: isSet(object.evaluation) ? TaskEvaluationDTO.fromJSON(object.evaluation) : undefined,
-      generation: isSet(object.generation) ? SessionGenerationExecuteResultDTO.fromJSON(object.generation) : undefined,
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
     };
   },
@@ -31883,9 +35352,6 @@ export const PersistentTaskRunSummaryDTO: MessageFns<PersistentTaskRunSummaryDTO
     if (message.evaluation !== undefined) {
       obj.evaluation = TaskEvaluationDTO.toJSON(message.evaluation);
     }
-    if (message.generation !== undefined) {
-      obj.generation = SessionGenerationExecuteResultDTO.toJSON(message.generation);
-    }
     if (message.error !== undefined) {
       obj.error = message.error;
     }
@@ -31915,9 +35381,6 @@ export const PersistentTaskRunSummaryDTO: MessageFns<PersistentTaskRunSummaryDTO
       : undefined;
     message.evaluation = (object.evaluation !== undefined && object.evaluation !== null)
       ? TaskEvaluationDTO.fromPartial(object.evaluation)
-      : undefined;
-    message.generation = (object.generation !== undefined && object.generation !== null)
-      ? SessionGenerationExecuteResultDTO.fromPartial(object.generation)
       : undefined;
     message.error = object.error ?? undefined;
     return message;
@@ -31963,1080 +35426,6 @@ export const PersistentTaskChangedDTO: MessageFns<PersistentTaskChangedDTO> = {
     message.run = (object.run !== undefined && object.run !== null)
       ? PersistentTaskRunSummaryDTO.fromPartial(object.run)
       : undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationPreviewRequest(): SessionGenerationPreviewRequest {
-  return {
-    name: "",
-    title_template: "",
-    path_template: [],
-    session_title: undefined,
-    generated_at: undefined,
-    placement_kind: undefined,
-    placement_node_id: undefined,
-    session_strategy: undefined,
-    target_session_id: undefined,
-  };
-}
-
-export const SessionGenerationPreviewRequest: MessageFns<SessionGenerationPreviewRequest> = {
-  fromJSON(object: any): SessionGenerationPreviewRequest {
-    return {
-      name: isSet(object.name) ? globalThis.String(object.name) : "",
-      title_template: isSet(object.title_template) ? globalThis.String(object.title_template) : "",
-      path_template: globalThis.Array.isArray(object?.path_template)
-        ? object.path_template.map((e: any) => globalThis.String(e))
-        : [],
-      session_title: isSet(object.session_title) ? globalThis.String(object.session_title) : undefined,
-      generated_at: isSet(object.generated_at) ? globalThis.String(object.generated_at) : undefined,
-      placement_kind: isSet(object.placement_kind) ? globalThis.String(object.placement_kind) : undefined,
-      placement_node_id: isSet(object.placement_node_id) ? globalThis.String(object.placement_node_id) : undefined,
-      session_strategy: isSet(object.session_strategy) ? globalThis.String(object.session_strategy) : undefined,
-      target_session_id: isSet(object.target_session_id) ? globalThis.String(object.target_session_id) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationPreviewRequest): unknown {
-    const obj: any = {};
-    if (message.name !== "") {
-      obj.name = message.name;
-    }
-    if (message.title_template !== "") {
-      obj.title_template = message.title_template;
-    }
-    if (message.path_template?.length) {
-      obj.path_template = message.path_template;
-    }
-    if (message.session_title !== undefined) {
-      obj.session_title = message.session_title;
-    }
-    if (message.generated_at !== undefined) {
-      obj.generated_at = message.generated_at;
-    }
-    if (message.placement_kind !== undefined) {
-      obj.placement_kind = message.placement_kind;
-    }
-    if (message.placement_node_id !== undefined) {
-      obj.placement_node_id = message.placement_node_id;
-    }
-    if (message.session_strategy !== undefined) {
-      obj.session_strategy = message.session_strategy;
-    }
-    if (message.target_session_id !== undefined) {
-      obj.target_session_id = message.target_session_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationPreviewRequest>, I>>(base?: I): SessionGenerationPreviewRequest {
-    return SessionGenerationPreviewRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationPreviewRequest>, I>>(
-    object: I,
-  ): SessionGenerationPreviewRequest {
-    const message = createBaseSessionGenerationPreviewRequest();
-    message.name = object.name ?? "";
-    message.title_template = object.title_template ?? "";
-    message.path_template = object.path_template?.map((e) => e) || [];
-    message.session_title = object.session_title ?? undefined;
-    message.generated_at = object.generated_at ?? undefined;
-    message.placement_kind = object.placement_kind ?? undefined;
-    message.placement_node_id = object.placement_node_id ?? undefined;
-    message.session_strategy = object.session_strategy ?? undefined;
-    message.target_session_id = object.target_session_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationPreviewDTO(): SessionGenerationPreviewDTO {
-  return {
-    workspace_id: "",
-    title: "",
-    path_segments: [],
-    navigation_path: [],
-    physical_location: "",
-    target_session_id: undefined,
-  };
-}
-
-export const SessionGenerationPreviewDTO: MessageFns<SessionGenerationPreviewDTO> = {
-  fromJSON(object: any): SessionGenerationPreviewDTO {
-    return {
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      title: isSet(object.title) ? globalThis.String(object.title) : "",
-      path_segments: globalThis.Array.isArray(object?.path_segments)
-        ? object.path_segments.map((e: any) => globalThis.String(e))
-        : [],
-      navigation_path: globalThis.Array.isArray(object?.navigation_path)
-        ? object.navigation_path.map((e: any) => globalThis.String(e))
-        : [],
-      physical_location: isSet(object.physical_location) ? globalThis.String(object.physical_location) : "",
-      target_session_id: isSet(object.target_session_id) ? globalThis.String(object.target_session_id) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationPreviewDTO): unknown {
-    const obj: any = {};
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.title !== "") {
-      obj.title = message.title;
-    }
-    if (message.path_segments?.length) {
-      obj.path_segments = message.path_segments;
-    }
-    if (message.navigation_path?.length) {
-      obj.navigation_path = message.navigation_path;
-    }
-    if (message.physical_location !== "") {
-      obj.physical_location = message.physical_location;
-    }
-    if (message.target_session_id !== undefined) {
-      obj.target_session_id = message.target_session_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationPreviewDTO>, I>>(base?: I): SessionGenerationPreviewDTO {
-    return SessionGenerationPreviewDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationPreviewDTO>, I>>(object: I): SessionGenerationPreviewDTO {
-    const message = createBaseSessionGenerationPreviewDTO();
-    message.workspace_id = object.workspace_id ?? "";
-    message.title = object.title ?? "";
-    message.path_segments = object.path_segments?.map((e) => e) || [];
-    message.navigation_path = object.navigation_path?.map((e) => e) || [];
-    message.physical_location = object.physical_location ?? "";
-    message.target_session_id = object.target_session_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationGeneratorTypeDTO(): SessionGenerationGeneratorTypeDTO {
-  return { type_id: "", version: "" };
-}
-
-export const SessionGenerationGeneratorTypeDTO: MessageFns<SessionGenerationGeneratorTypeDTO> = {
-  fromJSON(object: any): SessionGenerationGeneratorTypeDTO {
-    return {
-      type_id: isSet(object.type_id) ? globalThis.String(object.type_id) : "",
-      version: isSet(object.version) ? globalThis.String(object.version) : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationGeneratorTypeDTO): unknown {
-    const obj: any = {};
-    if (message.type_id !== "") {
-      obj.type_id = message.type_id;
-    }
-    if (message.version !== "") {
-      obj.version = message.version;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationGeneratorTypeDTO>, I>>(
-    base?: I,
-  ): SessionGenerationGeneratorTypeDTO {
-    return SessionGenerationGeneratorTypeDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationGeneratorTypeDTO>, I>>(
-    object: I,
-  ): SessionGenerationGeneratorTypeDTO {
-    const message = createBaseSessionGenerationGeneratorTypeDTO();
-    message.type_id = object.type_id ?? "";
-    message.version = object.version ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionGenerationPlacementDTO(): SessionGenerationPlacementDTO {
-  return { kind: "", workspace_id: "", session_id: undefined, folder_id: undefined };
-}
-
-export const SessionGenerationPlacementDTO: MessageFns<SessionGenerationPlacementDTO> = {
-  fromJSON(object: any): SessionGenerationPlacementDTO {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
-      folder_id: isSet(object.folder_id) ? globalThis.String(object.folder_id) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationPlacementDTO): unknown {
-    const obj: any = {};
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== undefined) {
-      obj.session_id = message.session_id;
-    }
-    if (message.folder_id !== undefined) {
-      obj.folder_id = message.folder_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationPlacementDTO>, I>>(base?: I): SessionGenerationPlacementDTO {
-    return SessionGenerationPlacementDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationPlacementDTO>, I>>(
-    object: I,
-  ): SessionGenerationPlacementDTO {
-    const message = createBaseSessionGenerationPlacementDTO();
-    message.kind = object.kind ?? "";
-    message.workspace_id = object.workspace_id ?? "";
-    message.session_id = object.session_id ?? undefined;
-    message.folder_id = object.folder_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationContextSourceDTO(): SessionGenerationContextSourceDTO {
-  return {
-    kind: undefined,
-    workspace_id: undefined,
-    session_id: undefined,
-    thread_id: undefined,
-    snapshot_id: undefined,
-  };
-}
-
-export const SessionGenerationContextSourceDTO: MessageFns<SessionGenerationContextSourceDTO> = {
-  fromJSON(object: any): SessionGenerationContextSourceDTO {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : undefined,
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
-      snapshot_id: isSet(object.snapshot_id) ? globalThis.String(object.snapshot_id) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationContextSourceDTO): unknown {
-    const obj: any = {};
-    if (message.kind !== undefined) {
-      obj.kind = message.kind;
-    }
-    if (message.workspace_id !== undefined) {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== undefined) {
-      obj.session_id = message.session_id;
-    }
-    if (message.thread_id !== undefined) {
-      obj.thread_id = message.thread_id;
-    }
-    if (message.snapshot_id !== undefined) {
-      obj.snapshot_id = message.snapshot_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationContextSourceDTO>, I>>(
-    base?: I,
-  ): SessionGenerationContextSourceDTO {
-    return SessionGenerationContextSourceDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationContextSourceDTO>, I>>(
-    object: I,
-  ): SessionGenerationContextSourceDTO {
-    const message = createBaseSessionGenerationContextSourceDTO();
-    message.kind = object.kind ?? undefined;
-    message.workspace_id = object.workspace_id ?? undefined;
-    message.session_id = object.session_id ?? undefined;
-    message.thread_id = object.thread_id ?? undefined;
-    message.snapshot_id = object.snapshot_id ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationTargetDTO(): SessionGenerationTargetDTO {
-  return { workspace_id: "", session_id: "", thread_id: "" };
-}
-
-export const SessionGenerationTargetDTO: MessageFns<SessionGenerationTargetDTO> = {
-  fromJSON(object: any): SessionGenerationTargetDTO {
-    return {
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationTargetDTO): unknown {
-    const obj: any = {};
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.thread_id !== "") {
-      obj.thread_id = message.thread_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationTargetDTO>, I>>(base?: I): SessionGenerationTargetDTO {
-    return SessionGenerationTargetDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationTargetDTO>, I>>(object: I): SessionGenerationTargetDTO {
-    const message = createBaseSessionGenerationTargetDTO();
-    message.workspace_id = object.workspace_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.thread_id = object.thread_id ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionGenerationStrategyDTO(): SessionGenerationStrategyDTO {
-  return { mode: "", target: undefined, concurrency: undefined, report_back: undefined };
-}
-
-export const SessionGenerationStrategyDTO: MessageFns<SessionGenerationStrategyDTO> = {
-  fromJSON(object: any): SessionGenerationStrategyDTO {
-    return {
-      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
-      target: isSet(object.target) ? SessionGenerationTargetDTO.fromJSON(object.target) : undefined,
-      concurrency: isSet(object.concurrency) ? globalThis.String(object.concurrency) : undefined,
-      report_back: isSet(object.report_back) ? globalThis.String(object.report_back) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationStrategyDTO): unknown {
-    const obj: any = {};
-    if (message.mode !== "") {
-      obj.mode = message.mode;
-    }
-    if (message.target !== undefined) {
-      obj.target = SessionGenerationTargetDTO.toJSON(message.target);
-    }
-    if (message.concurrency !== undefined) {
-      obj.concurrency = message.concurrency;
-    }
-    if (message.report_back !== undefined) {
-      obj.report_back = message.report_back;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationStrategyDTO>, I>>(base?: I): SessionGenerationStrategyDTO {
-    return SessionGenerationStrategyDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationStrategyDTO>, I>>(object: I): SessionGenerationStrategyDTO {
-    const message = createBaseSessionGenerationStrategyDTO();
-    message.mode = object.mode ?? "";
-    message.target = (object.target !== undefined && object.target !== null)
-      ? SessionGenerationTargetDTO.fromPartial(object.target)
-      : undefined;
-    message.concurrency = object.concurrency ?? undefined;
-    message.report_back = object.report_back ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationValidateRequest(): SessionGenerationValidateRequest {
-  return {
-    generator_type: undefined,
-    name: "",
-    config: undefined,
-    placement: undefined,
-    context_source: undefined,
-    session_strategy: undefined,
-    execution_workspace_id: "",
-    title_template: "",
-    path_template: [],
-  };
-}
-
-export const SessionGenerationValidateRequest: MessageFns<SessionGenerationValidateRequest> = {
-  fromJSON(object: any): SessionGenerationValidateRequest {
-    return {
-      generator_type: isSet(object.generator_type)
-        ? SessionGenerationGeneratorTypeDTO.fromJSON(object.generator_type)
-        : undefined,
-      name: isSet(object.name) ? globalThis.String(object.name) : "",
-      config: isObject(object.config) ? object.config : undefined,
-      placement: isSet(object.placement) ? SessionGenerationPlacementDTO.fromJSON(object.placement) : undefined,
-      context_source: isSet(object.context_source)
-        ? SessionGenerationContextSourceDTO.fromJSON(object.context_source)
-        : undefined,
-      session_strategy: isSet(object.session_strategy)
-        ? SessionGenerationStrategyDTO.fromJSON(object.session_strategy)
-        : undefined,
-      execution_workspace_id: isSet(object.execution_workspace_id)
-        ? globalThis.String(object.execution_workspace_id)
-        : "",
-      title_template: isSet(object.title_template) ? globalThis.String(object.title_template) : "",
-      path_template: globalThis.Array.isArray(object?.path_template)
-        ? object.path_template.map((e: any) => globalThis.String(e))
-        : [],
-    };
-  },
-
-  toJSON(message: SessionGenerationValidateRequest): unknown {
-    const obj: any = {};
-    if (message.generator_type !== undefined) {
-      obj.generator_type = SessionGenerationGeneratorTypeDTO.toJSON(message.generator_type);
-    }
-    if (message.name !== "") {
-      obj.name = message.name;
-    }
-    if (message.config !== undefined) {
-      obj.config = message.config;
-    }
-    if (message.placement !== undefined) {
-      obj.placement = SessionGenerationPlacementDTO.toJSON(message.placement);
-    }
-    if (message.context_source !== undefined) {
-      obj.context_source = SessionGenerationContextSourceDTO.toJSON(message.context_source);
-    }
-    if (message.session_strategy !== undefined) {
-      obj.session_strategy = SessionGenerationStrategyDTO.toJSON(message.session_strategy);
-    }
-    if (message.execution_workspace_id !== "") {
-      obj.execution_workspace_id = message.execution_workspace_id;
-    }
-    if (message.title_template !== "") {
-      obj.title_template = message.title_template;
-    }
-    if (message.path_template?.length) {
-      obj.path_template = message.path_template;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationValidateRequest>, I>>(
-    base?: I,
-  ): SessionGenerationValidateRequest {
-    return SessionGenerationValidateRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationValidateRequest>, I>>(
-    object: I,
-  ): SessionGenerationValidateRequest {
-    const message = createBaseSessionGenerationValidateRequest();
-    message.generator_type = (object.generator_type !== undefined && object.generator_type !== null)
-      ? SessionGenerationGeneratorTypeDTO.fromPartial(object.generator_type)
-      : undefined;
-    message.name = object.name ?? "";
-    message.config = object.config ?? undefined;
-    message.placement = (object.placement !== undefined && object.placement !== null)
-      ? SessionGenerationPlacementDTO.fromPartial(object.placement)
-      : undefined;
-    message.context_source = (object.context_source !== undefined && object.context_source !== null)
-      ? SessionGenerationContextSourceDTO.fromPartial(object.context_source)
-      : undefined;
-    message.session_strategy = (object.session_strategy !== undefined && object.session_strategy !== null)
-      ? SessionGenerationStrategyDTO.fromPartial(object.session_strategy)
-      : undefined;
-    message.execution_workspace_id = object.execution_workspace_id ?? "";
-    message.title_template = object.title_template ?? "";
-    message.path_template = object.path_template?.map((e) => e) || [];
-    return message;
-  },
-};
-
-function createBaseSessionGenerationValidationDTO(): SessionGenerationValidationDTO {
-  return { workspace_id: "", provider_available: false, reason: undefined };
-}
-
-export const SessionGenerationValidationDTO: MessageFns<SessionGenerationValidationDTO> = {
-  fromJSON(object: any): SessionGenerationValidationDTO {
-    return {
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      provider_available: isSet(object.provider_available) ? globalThis.Boolean(object.provider_available) : false,
-      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationValidationDTO): unknown {
-    const obj: any = {};
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.provider_available !== false) {
-      obj.provider_available = message.provider_available;
-    }
-    if (message.reason !== undefined) {
-      obj.reason = message.reason;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationValidationDTO>, I>>(base?: I): SessionGenerationValidationDTO {
-    return SessionGenerationValidationDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationValidationDTO>, I>>(
-    object: I,
-  ): SessionGenerationValidationDTO {
-    const message = createBaseSessionGenerationValidationDTO();
-    message.workspace_id = object.workspace_id ?? "";
-    message.provider_available = object.provider_available ?? false;
-    message.reason = object.reason ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGenerationUIPolicyDTO(): SessionGenerationUIPolicyDTO {
-  return { on_run_started: "", on_run_completed: "" };
-}
-
-export const SessionGenerationUIPolicyDTO: MessageFns<SessionGenerationUIPolicyDTO> = {
-  fromJSON(object: any): SessionGenerationUIPolicyDTO {
-    return {
-      on_run_started: isSet(object.on_run_started) ? globalThis.String(object.on_run_started) : "",
-      on_run_completed: isSet(object.on_run_completed) ? globalThis.String(object.on_run_completed) : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationUIPolicyDTO): unknown {
-    const obj: any = {};
-    if (message.on_run_started !== "") {
-      obj.on_run_started = message.on_run_started;
-    }
-    if (message.on_run_completed !== "") {
-      obj.on_run_completed = message.on_run_completed;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationUIPolicyDTO>, I>>(base?: I): SessionGenerationUIPolicyDTO {
-    return SessionGenerationUIPolicyDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationUIPolicyDTO>, I>>(object: I): SessionGenerationUIPolicyDTO {
-    const message = createBaseSessionGenerationUIPolicyDTO();
-    message.on_run_started = object.on_run_started ?? "";
-    message.on_run_completed = object.on_run_completed ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionGenerationActionConfigDTO(): SessionGenerationActionConfigDTO {
-  return {
-    generator_type: undefined,
-    config: undefined,
-    placement: undefined,
-    context_source: undefined,
-    session_strategy: undefined,
-    title_template: "",
-    path_template: [],
-    created_from_uri: undefined,
-    gateway_id: undefined,
-    ui_policy: undefined,
-    mount_missing: "",
-    delete_outputs: "",
-  };
-}
-
-export const SessionGenerationActionConfigDTO: MessageFns<SessionGenerationActionConfigDTO> = {
-  fromJSON(object: any): SessionGenerationActionConfigDTO {
-    return {
-      generator_type: isSet(object.generator_type)
-        ? SessionGenerationGeneratorTypeDTO.fromJSON(object.generator_type)
-        : undefined,
-      config: isObject(object.config) ? object.config : undefined,
-      placement: isSet(object.placement) ? SessionGenerationPlacementDTO.fromJSON(object.placement) : undefined,
-      context_source: isSet(object.context_source)
-        ? SessionGenerationContextSourceDTO.fromJSON(object.context_source)
-        : undefined,
-      session_strategy: isSet(object.session_strategy)
-        ? SessionGenerationStrategyDTO.fromJSON(object.session_strategy)
-        : undefined,
-      title_template: isSet(object.title_template) ? globalThis.String(object.title_template) : "",
-      path_template: globalThis.Array.isArray(object?.path_template)
-        ? object.path_template.map((e: any) => globalThis.String(e))
-        : [],
-      created_from_uri: isSet(object.created_from_uri) ? globalThis.String(object.created_from_uri) : undefined,
-      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : undefined,
-      ui_policy: isSet(object.ui_policy) ? SessionGenerationUIPolicyDTO.fromJSON(object.ui_policy) : undefined,
-      mount_missing: isSet(object.mount_missing) ? globalThis.String(object.mount_missing) : "",
-      delete_outputs: isSet(object.delete_outputs) ? globalThis.String(object.delete_outputs) : "",
-    };
-  },
-
-  toJSON(message: SessionGenerationActionConfigDTO): unknown {
-    const obj: any = {};
-    if (message.generator_type !== undefined) {
-      obj.generator_type = SessionGenerationGeneratorTypeDTO.toJSON(message.generator_type);
-    }
-    if (message.config !== undefined) {
-      obj.config = message.config;
-    }
-    if (message.placement !== undefined) {
-      obj.placement = SessionGenerationPlacementDTO.toJSON(message.placement);
-    }
-    if (message.context_source !== undefined) {
-      obj.context_source = SessionGenerationContextSourceDTO.toJSON(message.context_source);
-    }
-    if (message.session_strategy !== undefined) {
-      obj.session_strategy = SessionGenerationStrategyDTO.toJSON(message.session_strategy);
-    }
-    if (message.title_template !== "") {
-      obj.title_template = message.title_template;
-    }
-    if (message.path_template?.length) {
-      obj.path_template = message.path_template;
-    }
-    if (message.created_from_uri !== undefined) {
-      obj.created_from_uri = message.created_from_uri;
-    }
-    if (message.gateway_id !== undefined) {
-      obj.gateway_id = message.gateway_id;
-    }
-    if (message.ui_policy !== undefined) {
-      obj.ui_policy = SessionGenerationUIPolicyDTO.toJSON(message.ui_policy);
-    }
-    if (message.mount_missing !== "") {
-      obj.mount_missing = message.mount_missing;
-    }
-    if (message.delete_outputs !== "") {
-      obj.delete_outputs = message.delete_outputs;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationActionConfigDTO>, I>>(
-    base?: I,
-  ): SessionGenerationActionConfigDTO {
-    return SessionGenerationActionConfigDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationActionConfigDTO>, I>>(
-    object: I,
-  ): SessionGenerationActionConfigDTO {
-    const message = createBaseSessionGenerationActionConfigDTO();
-    message.generator_type = (object.generator_type !== undefined && object.generator_type !== null)
-      ? SessionGenerationGeneratorTypeDTO.fromPartial(object.generator_type)
-      : undefined;
-    message.config = object.config ?? undefined;
-    message.placement = (object.placement !== undefined && object.placement !== null)
-      ? SessionGenerationPlacementDTO.fromPartial(object.placement)
-      : undefined;
-    message.context_source = (object.context_source !== undefined && object.context_source !== null)
-      ? SessionGenerationContextSourceDTO.fromPartial(object.context_source)
-      : undefined;
-    message.session_strategy = (object.session_strategy !== undefined && object.session_strategy !== null)
-      ? SessionGenerationStrategyDTO.fromPartial(object.session_strategy)
-      : undefined;
-    message.title_template = object.title_template ?? "";
-    message.path_template = object.path_template?.map((e) => e) || [];
-    message.created_from_uri = object.created_from_uri ?? undefined;
-    message.gateway_id = object.gateway_id ?? undefined;
-    message.ui_policy = (object.ui_policy !== undefined && object.ui_policy !== null)
-      ? SessionGenerationUIPolicyDTO.fromPartial(object.ui_policy)
-      : undefined;
-    message.mount_missing = object.mount_missing ?? "";
-    message.delete_outputs = object.delete_outputs ?? "";
-    return message;
-  },
-};
-
-function createBaseSessionGenerationOutputDTO(): SessionGenerationOutputDTO {
-  return { kind: "", workspace_id: "", session_id: "", title: undefined, navigation_path: [] };
-}
-
-export const SessionGenerationOutputDTO: MessageFns<SessionGenerationOutputDTO> = {
-  fromJSON(object: any): SessionGenerationOutputDTO {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
-      title: isSet(object.title) ? globalThis.String(object.title) : undefined,
-      navigation_path: globalThis.Array.isArray(object?.navigation_path)
-        ? object.navigation_path.map((e: any) => globalThis.String(e))
-        : [],
-    };
-  },
-
-  toJSON(message: SessionGenerationOutputDTO): unknown {
-    const obj: any = {};
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.session_id !== "") {
-      obj.session_id = message.session_id;
-    }
-    if (message.title !== undefined) {
-      obj.title = message.title;
-    }
-    if (message.navigation_path?.length) {
-      obj.navigation_path = message.navigation_path;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationOutputDTO>, I>>(base?: I): SessionGenerationOutputDTO {
-    return SessionGenerationOutputDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationOutputDTO>, I>>(object: I): SessionGenerationOutputDTO {
-    const message = createBaseSessionGenerationOutputDTO();
-    message.kind = object.kind ?? "";
-    message.workspace_id = object.workspace_id ?? "";
-    message.session_id = object.session_id ?? "";
-    message.title = object.title ?? undefined;
-    message.navigation_path = object.navigation_path?.map((e) => e) || [];
-    return message;
-  },
-};
-
-function createBaseSessionGenerationExecuteResultDTO(): SessionGenerationExecuteResultDTO {
-  return {
-    run_id: "",
-    status: "",
-    outputs: [],
-    message_id: undefined,
-    job_id: undefined,
-    report_back_job_id: undefined,
-    error: undefined,
-  };
-}
-
-export const SessionGenerationExecuteResultDTO: MessageFns<SessionGenerationExecuteResultDTO> = {
-  fromJSON(object: any): SessionGenerationExecuteResultDTO {
-    return {
-      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
-      status: isSet(object.status) ? globalThis.String(object.status) : "",
-      outputs: globalThis.Array.isArray(object?.outputs)
-        ? object.outputs.map((e: any) => SessionGenerationOutputDTO.fromJSON(e))
-        : [],
-      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : undefined,
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      report_back_job_id: isSet(object.report_back_job_id) ? globalThis.String(object.report_back_job_id) : undefined,
-      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
-    };
-  },
-
-  toJSON(message: SessionGenerationExecuteResultDTO): unknown {
-    const obj: any = {};
-    if (message.run_id !== "") {
-      obj.run_id = message.run_id;
-    }
-    if (message.status !== "") {
-      obj.status = message.status;
-    }
-    if (message.outputs?.length) {
-      obj.outputs = message.outputs.map((e) => SessionGenerationOutputDTO.toJSON(e));
-    }
-    if (message.message_id !== undefined) {
-      obj.message_id = message.message_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.report_back_job_id !== undefined) {
-      obj.report_back_job_id = message.report_back_job_id;
-    }
-    if (message.error !== undefined) {
-      obj.error = message.error;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGenerationExecuteResultDTO>, I>>(
-    base?: I,
-  ): SessionGenerationExecuteResultDTO {
-    return SessionGenerationExecuteResultDTO.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGenerationExecuteResultDTO>, I>>(
-    object: I,
-  ): SessionGenerationExecuteResultDTO {
-    const message = createBaseSessionGenerationExecuteResultDTO();
-    message.run_id = object.run_id ?? "";
-    message.status = object.status ?? "";
-    message.outputs = object.outputs?.map((e) => SessionGenerationOutputDTO.fromPartial(e)) || [];
-    message.message_id = object.message_id ?? undefined;
-    message.job_id = object.job_id ?? undefined;
-    message.report_back_job_id = object.report_back_job_id ?? undefined;
-    message.error = object.error ?? undefined;
-    return message;
-  },
-};
-
-function createBaseLegacyGenerationRun(): LegacyGenerationRun {
-  return {
-    run_id: "",
-    generator_id: "",
-    idempotency_key: "",
-    status: "",
-    trigger_type: "",
-    scheduled_for: undefined,
-    outputs: [],
-    execution_workspace_id: undefined,
-    message_id: undefined,
-    job_id: undefined,
-    report_back_job_id: undefined,
-    error: undefined,
-    started_at: undefined,
-    ended_at: undefined,
-  };
-}
-
-export const LegacyGenerationRun: MessageFns<LegacyGenerationRun> = {
-  fromJSON(object: any): LegacyGenerationRun {
-    return {
-      run_id: isSet(object.run_id) ? globalThis.String(object.run_id) : "",
-      generator_id: isSet(object.generator_id) ? globalThis.String(object.generator_id) : "",
-      idempotency_key: isSet(object.idempotency_key) ? globalThis.String(object.idempotency_key) : "",
-      status: isSet(object.status) ? globalThis.String(object.status) : "",
-      trigger_type: isSet(object.trigger_type) ? globalThis.String(object.trigger_type) : "",
-      scheduled_for: isSet(object.scheduled_for) ? globalThis.String(object.scheduled_for) : undefined,
-      outputs: globalThis.Array.isArray(object?.outputs)
-        ? object.outputs.map((e: any) => SessionGenerationOutputDTO.fromJSON(e))
-        : [],
-      execution_workspace_id: isSet(object.execution_workspace_id)
-        ? globalThis.String(object.execution_workspace_id)
-        : undefined,
-      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : undefined,
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
-      report_back_job_id: isSet(object.report_back_job_id) ? globalThis.String(object.report_back_job_id) : undefined,
-      error: isSet(object.error) ? globalThis.String(object.error) : undefined,
-      started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
-      ended_at: isSet(object.ended_at) ? globalThis.String(object.ended_at) : undefined,
-    };
-  },
-
-  toJSON(message: LegacyGenerationRun): unknown {
-    const obj: any = {};
-    if (message.run_id !== "") {
-      obj.run_id = message.run_id;
-    }
-    if (message.generator_id !== "") {
-      obj.generator_id = message.generator_id;
-    }
-    if (message.idempotency_key !== "") {
-      obj.idempotency_key = message.idempotency_key;
-    }
-    if (message.status !== "") {
-      obj.status = message.status;
-    }
-    if (message.trigger_type !== "") {
-      obj.trigger_type = message.trigger_type;
-    }
-    if (message.scheduled_for !== undefined) {
-      obj.scheduled_for = message.scheduled_for;
-    }
-    if (message.outputs?.length) {
-      obj.outputs = message.outputs.map((e) => SessionGenerationOutputDTO.toJSON(e));
-    }
-    if (message.execution_workspace_id !== undefined) {
-      obj.execution_workspace_id = message.execution_workspace_id;
-    }
-    if (message.message_id !== undefined) {
-      obj.message_id = message.message_id;
-    }
-    if (message.job_id !== undefined) {
-      obj.job_id = message.job_id;
-    }
-    if (message.report_back_job_id !== undefined) {
-      obj.report_back_job_id = message.report_back_job_id;
-    }
-    if (message.error !== undefined) {
-      obj.error = message.error;
-    }
-    if (message.started_at !== undefined) {
-      obj.started_at = message.started_at;
-    }
-    if (message.ended_at !== undefined) {
-      obj.ended_at = message.ended_at;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<LegacyGenerationRun>, I>>(base?: I): LegacyGenerationRun {
-    return LegacyGenerationRun.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<LegacyGenerationRun>, I>>(object: I): LegacyGenerationRun {
-    const message = createBaseLegacyGenerationRun();
-    message.run_id = object.run_id ?? "";
-    message.generator_id = object.generator_id ?? "";
-    message.idempotency_key = object.idempotency_key ?? "";
-    message.status = object.status ?? "";
-    message.trigger_type = object.trigger_type ?? "";
-    message.scheduled_for = object.scheduled_for ?? undefined;
-    message.outputs = object.outputs?.map((e) => SessionGenerationOutputDTO.fromPartial(e)) || [];
-    message.execution_workspace_id = object.execution_workspace_id ?? undefined;
-    message.message_id = object.message_id ?? undefined;
-    message.job_id = object.job_id ?? undefined;
-    message.report_back_job_id = object.report_back_job_id ?? undefined;
-    message.error = object.error ?? undefined;
-    message.started_at = object.started_at ?? undefined;
-    message.ended_at = object.ended_at ?? undefined;
-    return message;
-  },
-};
-
-function createBaseSessionGeneratorImportRequest(): SessionGeneratorImportRequest {
-  return {
-    task_id: "",
-    source_hash: "",
-    configuration: undefined,
-    revision: 0,
-    lifecycle: "",
-    reason: undefined,
-    created_at: undefined,
-    updated_at: undefined,
-    next_run_at: undefined,
-    workspace_ids: {},
-    runs: [],
-  };
-}
-
-export const SessionGeneratorImportRequest: MessageFns<SessionGeneratorImportRequest> = {
-  fromJSON(object: any): SessionGeneratorImportRequest {
-    return {
-      task_id: isSet(object.task_id) ? globalThis.String(object.task_id) : "",
-      source_hash: isSet(object.source_hash) ? globalThis.String(object.source_hash) : "",
-      configuration: isSet(object.configuration)
-        ? PersistentTaskConfigurationDTO.fromJSON(object.configuration)
-        : undefined,
-      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
-      lifecycle: isSet(object.lifecycle) ? globalThis.String(object.lifecycle) : "",
-      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
-      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
-      updated_at: isSet(object.updated_at) ? globalThis.String(object.updated_at) : undefined,
-      next_run_at: isSet(object.next_run_at) ? globalThis.String(object.next_run_at) : undefined,
-      workspace_ids: isObject(object.workspace_ids)
-        ? (globalThis.Object.entries(object.workspace_ids) as [string, any][]).reduce(
-          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
-            globalThis.Object.defineProperty(acc, key, {
-              value: globalThis.String(value),
-              enumerable: true,
-              configurable: true,
-              writable: true,
-            });
-            return acc;
-          },
-          {},
-        )
-        : {},
-      runs: globalThis.Array.isArray(object?.runs)
-        ? object.runs.map((e: any) => LegacyGenerationRun.fromJSON(e))
-        : [],
-    };
-  },
-
-  toJSON(message: SessionGeneratorImportRequest): unknown {
-    const obj: any = {};
-    if (message.task_id !== "") {
-      obj.task_id = message.task_id;
-    }
-    if (message.source_hash !== "") {
-      obj.source_hash = message.source_hash;
-    }
-    if (message.configuration !== undefined) {
-      obj.configuration = PersistentTaskConfigurationDTO.toJSON(message.configuration);
-    }
-    if (message.revision !== 0) {
-      obj.revision = Math.round(message.revision);
-    }
-    if (message.lifecycle !== "") {
-      obj.lifecycle = message.lifecycle;
-    }
-    if (message.reason !== undefined) {
-      obj.reason = message.reason;
-    }
-    if (message.created_at !== undefined) {
-      obj.created_at = message.created_at;
-    }
-    if (message.updated_at !== undefined) {
-      obj.updated_at = message.updated_at;
-    }
-    if (message.next_run_at !== undefined) {
-      obj.next_run_at = message.next_run_at;
-    }
-    if (message.workspace_ids) {
-      const entries = globalThis.Object.entries(message.workspace_ids) as [string, string][];
-      if (entries.length > 0) {
-        obj.workspace_ids = {};
-        entries.forEach(([k, v]) => {
-          obj.workspace_ids[k] = v;
-        });
-      }
-    }
-    if (message.runs?.length) {
-      obj.runs = message.runs.map((e) => LegacyGenerationRun.toJSON(e));
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGeneratorImportRequest>, I>>(base?: I): SessionGeneratorImportRequest {
-    return SessionGeneratorImportRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGeneratorImportRequest>, I>>(
-    object: I,
-  ): SessionGeneratorImportRequest {
-    const message = createBaseSessionGeneratorImportRequest();
-    message.task_id = object.task_id ?? "";
-    message.source_hash = object.source_hash ?? "";
-    message.configuration = (object.configuration !== undefined && object.configuration !== null)
-      ? PersistentTaskConfigurationDTO.fromPartial(object.configuration)
-      : undefined;
-    message.revision = object.revision ?? 0;
-    message.lifecycle = object.lifecycle ?? "";
-    message.reason = object.reason ?? undefined;
-    message.created_at = object.created_at ?? undefined;
-    message.updated_at = object.updated_at ?? undefined;
-    message.next_run_at = object.next_run_at ?? undefined;
-    message.workspace_ids = (globalThis.Object.entries(object.workspace_ids ?? {}) as [string, string][]).reduce(
-      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
-        if (value !== undefined) {
-          acc[key] = globalThis.String(value);
-        }
-        return acc;
-      },
-      {},
-    );
-    message.runs = object.runs?.map((e) => LegacyGenerationRun.fromPartial(e)) || [];
-    return message;
-  },
-};
-
-function createBaseSessionGeneratorImportRequest_WorkspaceIdsEntry(): SessionGeneratorImportRequest_WorkspaceIdsEntry {
-  return { key: "", value: "" };
-}
-
-export const SessionGeneratorImportRequest_WorkspaceIdsEntry: MessageFns<
-  SessionGeneratorImportRequest_WorkspaceIdsEntry
-> = {
-  fromJSON(object: any): SessionGeneratorImportRequest_WorkspaceIdsEntry {
-    return {
-      key: isSet(object.key) ? globalThis.String(object.key) : "",
-      value: isSet(object.value) ? globalThis.String(object.value) : "",
-    };
-  },
-
-  toJSON(message: SessionGeneratorImportRequest_WorkspaceIdsEntry): unknown {
-    const obj: any = {};
-    if (message.key !== "") {
-      obj.key = message.key;
-    }
-    if (message.value !== "") {
-      obj.value = message.value;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionGeneratorImportRequest_WorkspaceIdsEntry>, I>>(
-    base?: I,
-  ): SessionGeneratorImportRequest_WorkspaceIdsEntry {
-    return SessionGeneratorImportRequest_WorkspaceIdsEntry.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionGeneratorImportRequest_WorkspaceIdsEntry>, I>>(
-    object: I,
-  ): SessionGeneratorImportRequest_WorkspaceIdsEntry {
-    const message = createBaseSessionGeneratorImportRequest_WorkspaceIdsEntry();
-    message.key = object.key ?? "";
-    message.value = object.value ?? "";
     return message;
   },
 };

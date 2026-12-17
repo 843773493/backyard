@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,6 +25,7 @@ from app.gateway.routes._shared import (
     _directory_listing,
     _scan_local_directories,
     get_registry,
+    get_workspace_runtime_controller,
     resolve_management_directory,
 )
 from app.gateway.routes.workspaces_lifecycle import list_local_directories
@@ -46,6 +48,7 @@ def directory_registration_request(gateway_directory_request: Request) -> Reques
     # HTTP 测试只验证路径解析和注册交接，实际后端启动由对应浏览器用例验证。
     gateway_directory_request.app.state.gateway_config_reload = object()
     gateway_directory_request.app.state.service_plugins = object()
+    gateway_directory_request.app.dependency_overrides[get_workspace_runtime_controller] = object
     return gateway_directory_request
 
 
@@ -406,7 +409,7 @@ async def test_managed_registration_http_uses_target_directory_binding(
     app.dependency_overrides[get_request_id] = lambda: "req-managed-uri"
     app.dependency_overrides[get_registry] = lambda: AsyncMock()
     app.dependency_overrides[get_port_forward_manager] = lambda: AsyncMock()
-    create = AsyncMock()
+    create = AsyncMock(return_value=SimpleNamespace(workspace_id="00000000-0000-4000-8000-000000000001"))
     monkeypatch.setattr(module, "create_direct_managed_workspace", create)
     monkeypatch.setattr(module, "_managed_workspace_list", AsyncMock(return_value=GatewayManagedWorkspaceListDTO(
         gateway_id=app.state.gateway_id, gateway_name="target", connection_kind="local", items=[],
@@ -416,6 +419,7 @@ async def test_managed_registration_http_uses_target_directory_binding(
         for value in [listing.path, str(directory_root)]:
             response = await client.post(path, json={"root_path": value, "create_directory": False})
             assert response.status_code == 200, response.text
+            assert response.json()["data"]["created_workspace_id"] == create.return_value.workspace_id
             assert create.await_args is not None
             assert create.await_args.kwargs["root_path"] == str(directory_root)
             assert create.await_args.kwargs["request_id"] == "req-managed-uri"

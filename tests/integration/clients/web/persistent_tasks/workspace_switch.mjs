@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
-import { openWorkbench, sessionTasks, automation } from "./workbench.mjs";
+import { openWorkbench, sessionTasks, persistentTasksPanel } from "./workbench.mjs";
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
 const secondary = JSON.parse(process.env.BOXTEAM_SECONDARY_WORKSPACE);
@@ -51,11 +51,11 @@ try {
     await expect(row).toHaveAttribute("aria-current", "location");
     if (await row.locator("..").getAttribute("aria-expanded") === "false") await row.locator(".session-resource-expand-toggle").click();
     summary = await sessionTasks(page, owner, 0);
-    const panel = await automation(page);
-    const surface = page.locator('.native-workspace-panel[data-panel-kind="automation"]');
+    const panel = await persistentTasksPanel(page);
+    const surface = page.locator('.native-workspace-panel[data-panel-kind="persistentTasks"]');
     if (await surface.getAttribute("data-workspace-id") !== owner.workspaceId) {
       await page.locator('[data-scope-command="boxteam.panel.selectWorkspace"]').click();
-      await page.getByRole("menuitemcheckbox", { name: workspaceName, exact: true }).click();
+      await page.locator(".boxteam-search-dropdown").getByRole("option", { name: workspaceName, exact: true }).click();
     }
     await expect(surface).toHaveAttribute("data-workspace-id", owner.workspaceId);
     return panel;
@@ -64,20 +64,20 @@ try {
   await panel.getByRole("button", { name: /工作区 A 原任务/ }).click();
   await panel.getByText("暂无运行记录。", { exact: true }).waitFor();
   await summary.getByRole("button", { name: "工作区 A 原任务", exact: true }).waitFor();
-  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toHaveCount(1);
-  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toContainText("工作区 A 暂停目标");
+  await expect(summary.getByRole("region", { name: "当前会话目标", exact: true })).toHaveCount(1);
+  await expect(summary.getByRole("region", { name: "当前会话目标", exact: true })).toContainText("工作区 A 暂停目标");
 
   panel = await activate(fixture.otherOwner, "持久任务第二工作区");
   await panel.getByRole("button", { name: /工作区 B 原任务/ }).click();
   await panel.getByRole("heading", { name: "工作区 B 原任务", exact: true }).waitFor();
   await summary.getByRole("button", { name: "工作区 B 原任务", exact: true }).waitFor();
-  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toHaveCount(1);
+  await expect(summary.getByRole("region", { name: "当前会话目标", exact: true })).toHaveCount(1);
   assert.equal(await panel.getByRole("button", { name: /工作区 A 原任务/ }).count(), 0);
   assert.equal(await summary.getByRole("button", { name: "工作区 A 原任务", exact: true }).count(), 0);
-  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toContainText("工作区 B 暂停目标");
+  await expect(summary.getByRole("region", { name: "当前会话目标", exact: true })).toContainText("工作区 B 暂停目标");
   await panel.getByRole("button", { name: "编辑任务", exact: true }).click();
   const form = panel.getByRole("form", { name: "编辑任务" });
-  assert.equal(await form.getByLabel("工作 Thread URI", { exact: true }).inputValue(), secondary.targetUri);
+  assert.equal(await form.getByLabel("工作线程链接", { exact: true }).inputValue(), secondary.targetUri);
   await form.getByLabel("任务名称", { exact: true }).fill("工作区 B 编辑任务");
   await form.getByRole("button", { name: "保存任务", exact: true }).click();
   await panel.getByRole("heading", { name: "工作区 B 编辑任务", exact: true }).waitFor();
@@ -93,10 +93,10 @@ try {
   await panel.getByRole("button", { name: /工作区 A 原任务/ }).click();
   await panel.getByText("暂无运行记录。", { exact: true }).waitFor();
   await summary.getByRole("button", { name: "工作区 A 原任务", exact: true }).waitFor();
-  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toHaveCount(1);
+  await expect(summary.getByRole("region", { name: "当前会话目标", exact: true })).toHaveCount(1);
   assert.equal(await panel.getByRole("button", { name: /工作区 B 编辑任务/ }).count(), 0);
   assert.equal(await summary.getByRole("button", { name: "工作区 B 编辑任务", exact: true }).count(), 0);
-  await expect(summary.getByRole("region", { name: "当前 Goal", exact: true })).toContainText("工作区 A 暂停目标");
+  await expect(summary.getByRole("region", { name: "当前会话目标", exact: true })).toContainText("工作区 A 暂停目标");
   await panel.getByRole("button", { name: "暂停任务", exact: true }).click();
   await panel.getByRole("button", { name: "恢复任务", exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "workspace-a.png"), fullPage: true });

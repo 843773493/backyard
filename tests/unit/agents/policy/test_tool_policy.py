@@ -21,6 +21,7 @@ from app.agents.policy import (
     resolve_tool_policy,
     validate_tool_dependencies,
 )
+from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.policy.tool_capability import ToolMetadata, ToolPolicyResolver
 from app.agents.tool_invocation_context import (
     ToolInvocationContext,
@@ -75,7 +76,7 @@ def test_all_deny_with_single_allow_enables_only_restored_tool() -> None:
 
 
 def test_extensions_deny_with_single_extension_allow_restores_one_child() -> None:
-    extensions = {"web_search", "fetch_webpage"}
+    extensions = {"web_search", "fetch_webpage", *(spec.name for spec in TEAM_TOOL_SPECS)}
     universe = build_agent_tool_universe(extension_names=extensions)
 
     policy = resolve_tool_policy(
@@ -90,13 +91,13 @@ def test_extensions_deny_with_single_extension_allow_restores_one_child() -> Non
     assert "read_file" in policy.enabled_names
 
 
-def test_delegation_tools_require_session_communication() -> None:
+def test_task_requires_session_communication() -> None:
     with pytest.raises(
         ValueError,
-        match="create_team_member, task 依赖 send_message_to_session",
+        match="task 依赖 send_message_to_thread",
     ):
         validate_tool_dependencies(
-            DEFAULT_AGENT_TOOL_NAMES - {"send_message_to_session"},
+            build_agent_tool_universe() - {"send_message_to_thread"},
             context="测试策略",
         )
 
@@ -168,14 +169,12 @@ def test_policy_default_names_match_actual_agent_graph_tools(
         background_task_registry=MagicMock(),
         background_mailbox=MagicMock(),
         session_subagent_service=MagicMock(),
-        team_service=MagicMock(),
         terminal_resource_owner=MagicMock(),
         persistent_task_service=MagicMock(),
         user_question_service=MagicMock(),
         file_sender=MagicMock(),
         invocation_context=invocation_context,
         session_communication_service=communication_probe,
-        include_team_tools=True,
     )
     # 发现入口由 Agent factory 在基础工具之后注册；本测试只组合工具面，不读取目录。
     direct_tools.append(create_search_tools_tool(

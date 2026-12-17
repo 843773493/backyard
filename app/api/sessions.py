@@ -6,7 +6,7 @@ from contextlib import aclosing
 from typing import Annotated, Literal
 
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
@@ -21,16 +21,18 @@ from app.api.deps import (
     get_file_tree_shortcut_store,
     get_goal_service,
     get_llm_request_log_reader,
+    get_optional_team_service,
     get_persistent_task_runtime,
     get_rollout_checkpoint_saver,
-    get_session_changes_service,
     get_session_context_fork_service,
     get_session_information_service,
     get_session_resource_service,
     get_session_service,
     get_session_skill_untrack_service,
     get_session_stop_service,
+    get_session_title_service,
     get_team_service,
+    get_thread_deletion,
     get_thread_residency_tracker,
     get_trace_event_store,
     verify_local_token,
@@ -39,8 +41,13 @@ from app.api.errors import (
     not_found_http_error,
     state_conflict_error,
     state_conflict_http_error,
+    workspace_business_error,
 )
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import (
+    require_current_gateway_id,
+    require_current_navigation_actor,
+)
 from app.core.resource_uri import parse_session_thread_uri
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
@@ -48,7 +55,6 @@ from app.core.session_control_thread_catalog.search import (
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.codecs.workspace_events import trace_to_json, trace_to_proto
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
@@ -66,6 +72,7 @@ from app.schemas.internal_v2.goal import (
 )
 from app.schemas.internal_v2.llm_request_log import (
     LLMRequestLogLocationDTO,
+    LLMRequestLogMatchDTO,
     LLMRequestLogRecordDTO,
     LLMRequestLogReferenceDTO,
     LLMRequestLogSummaryDTO,
@@ -86,19 +93,17 @@ from app.schemas.internal_v2.session import (
     SessionInformationSnapshotDTO,
     SessionInterruptResultDTO,
     SessionMainThreadDTO,
+    SessionNameSuggestionDTO,
+    SessionNameSuggestionRequest,
     SessionSkillUntrackRequest,
     SessionSkillUntrackResultDTO,
     ThreadArchiveRequest,
     ThreadArchiveResultDTO,
     ThreadCompactionStatusDTO,
+    ThreadDeleteRequest,
+    ThreadDeleteResultDTO,
     ThreadSelectionDTO,
     ThreadSelectionUpdateRequest,
-)
-from app.schemas.internal_v2.session_changes import (
-    SessionChangesetDTO,
-    SessionChangesetListDTO,
-    SessionFileReviewRequest,
-    SessionFileReviewResultDTO,
 )
 from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
@@ -116,6 +121,7 @@ from app.schemas.internal_v2.session_resource import (
 )
 from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.team import (
+    SessionTeamDirectoryDTO,
     TeamBoardDTO,
     TeamCreateRequest,
     TeamEventDTO,
@@ -131,7 +137,10 @@ from app.schemas.internal_v2.workspace import (
 )
 from app.schemas.internal_v2.workspace_resource import WorkspaceResourceChangesDTO
 from app.services.business.context_compaction_service import ContextCompactionService
-from app.services.business.session_changes.service import SessionChangesService
+from app.services.business.derived_execution_service import (
+    DerivedExecutionBusyError,
+    DerivedExecutionConflictError,
+)
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_information_service import SessionInformationService
@@ -145,6 +154,7 @@ from app.services.business.session_skill_untrack import (
     SessionSkillUntrackService,
 )
 from app.services.business.team.service import TeamCoordinationService
+from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.file_tree_shortcut_store import (
@@ -156,6 +166,9 @@ from app.services.infrastructure.llm_request_log_reader import (
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
+)
+from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
+    ForkSourceBoundaryConflict,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -175,9 +188,29 @@ from app.services.orchestration.persistent_tasks.goal_control import (
 )
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 from app.services.orchestration.session_stop import SessionStopService
+from app.services.orchestration.session_title_service import SessionTitleService
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
+
+
+@router.post("/{session_id}/name-suggestion", response_model=APIResponse[SessionNameSuggestionDTO])
+async def suggest_session_name(
+    session_id: CanonicalSessionId,
+    payload: SessionNameSuggestionRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[SessionTitleService, Depends(get_session_title_service)],
+):
+    try:
+        result = await service.suggest(session_id, operation_id=payload.operation_id, expected_revision=payload.expected_revision)
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except DerivedExecutionBusyError as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
+    except (ClientStateConflictError, SessionDeletionPendingError, DerivedExecutionConflictError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
 
 
 def _not_found_or_invalid_input_http_error(error: Exception) -> HTTPException:
@@ -288,7 +321,7 @@ async def transfer_session_fork(
     try:
         result = await fork_service.transfer(payload)
     except IncompleteForkSourceCaptureError as error:
-        raise HTTPException(status_code=409, detail=error.to_detail(action=payload.action)) from error
+        raise workspace_business_error(409, error.to_detail(action=payload.action)) from error
     except ClientStateConflictError as error:
         raise state_conflict_error(error) from error
     except WorkspaceSessionContextAccessError as error:
@@ -365,29 +398,6 @@ async def get_session(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.get("/{session_id}/threads/{thread_id}/history/events", response_class=StreamingResponse, responses=event_responses(
-    "Thread 历史失效通知", {"history_changed": WorkspaceResourceChangesDTO},
-))
-async def thread_history_events(
-    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
-    _: Annotated[str, Depends(verify_local_token)],
-    service: Annotated[SessionService, Depends(get_session_service)],
-    traces: Annotated[TraceEventStore, Depends(get_trace_event_store)],
-):
-    await service.ensure_trace_cursor(session_id, None, thread_id=thread_id)
-    async def events():
-        async with aclosing(stream_events_with_heartbeat(
-            traces.changes(session_id, thread_id),
-            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
-        )) as source:
-            async for change in source:
-                if isinstance(change, str):
-                    yield change
-                else:
-                    yield encode_event("history_changed", {"resource_ids": None})
-    return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
-
-
 @router.get("/{session_id}/threads/{thread_id}/selection", response_model=APIResponse[ThreadSelectionDTO])
 async def get_thread_selection(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
@@ -403,6 +413,28 @@ async def get_thread_selection(
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.head(
+    "/{session_id}/threads/{thread_id}",
+    status_code=204,
+    include_in_schema=False,
+    summary="确认精确 Thread 归属及读取准入",
+)
+async def check_session_thread(
+    session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+) -> Response:
+    try:
+        async with service.session_read_admission(session_id):
+            await service.resolve_thread(session_id, thread_id)
+    except NotFoundError as error:
+        raise not_found_http_error(error) from error
+    except (RuntimeError, TimeoutError) as error:
+        raise state_conflict_http_error(error) from error
+    return Response(status_code=204)
 
 
 @router.get("/{session_id}/thread-directory", response_model=APIResponse[SessionThreadDirectoryDTO])
@@ -440,7 +472,11 @@ async def update_thread_archival(
     service: Annotated[SessionService, Depends(get_session_service)],
 ):
     try:
-        result = await service.set_thread_archived(session_id, thread_id, payload)
+        result = await service.set_thread_archived(
+            session_id, thread_id, payload,
+            gateway_id=require_current_gateway_id("Thread 归档"),
+            navigation_actor=require_current_navigation_actor("Thread 归档"),
+        )
     except ThreadCatalogRevisionChangedError as error:
         raise HTTPException(status_code=409, detail=error.detail()) from error
     except ClientStateConflictError as error:
@@ -451,6 +487,44 @@ async def update_thread_archival(
         raise not_found_http_error(error) from error
     except ValueError as error:
         raise _not_found_or_invalid_input_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/{session_id}/threads/{thread_id}/deletion", response_model=APIResponse[ThreadDeleteResultDTO | None])
+async def read_session_thread_deletion(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
+    operation_id: Annotated[str, Query(pattern=r"^op_[0-9a-f]{32}$")],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[ThreadDeletionService, Depends(get_thread_deletion)],
+):
+    try:
+        result = await service.read(session_id, thread_id, (
+            require_current_gateway_id("Thread 删除回执"), require_current_navigation_actor("Thread 删除回执"), operation_id,
+        ))
+    except ClientStateConflictError as error:
+        raise state_conflict_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.put("/{session_id}/threads/{thread_id}/deletion", response_model=APIResponse[ThreadDeleteResultDTO])
+async def delete_session_thread(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadDeleteRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[ThreadDeletionService, Depends(get_thread_deletion)],
+):
+    try:
+        result = await service.delete(
+            session_id, thread_id, payload, gateway_id=require_current_gateway_id("Thread 删除"),
+            actor=require_current_navigation_actor("Thread 删除"),
+        )
+    except ClientStateConflictError as error:
+        raise state_conflict_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -474,11 +548,11 @@ async def update_thread_selection(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.get("/{session_id}/child-threads/events", response_class=StreamingResponse, responses=event_responses(
-    "Thread 清单和精确选择事件",
-    {"children_changed": WorkspaceResourceChangesDTO, "thread_selection": ThreadSelectionDTO},
+@router.get("/{session_id}/control/events", response_class=StreamingResponse, responses=event_responses(
+    "会话控制库变更和精确线程选择事件",
+    {"session_changed": WorkspaceResourceChangesDTO, "thread_selection": ThreadSelectionDTO},
 ))
-async def child_thread_events(
+async def session_control_events(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[SessionService, Depends(get_session_service)],
@@ -487,11 +561,12 @@ async def child_thread_events(
     if thread_id is None:
         await service.get(session_id)
     else:
-        await service.resolve_thread(session_id, thread_id)
+        async with service.session_read_admission(session_id):
+            await service.thread_selection(session_id, thread_id)
 
     async def events():
         source_events = (
-            service.child_thread_changes(session_id) if thread_id is None
+            service.session_control_changes(session_id) if thread_id is None
             else service.thread_selection_changes(session_id, thread_id)
         )
         async with aclosing(stream_events_with_heartbeat(
@@ -504,7 +579,7 @@ async def child_thread_events(
                 elif change is not None:
                     yield encode_event("thread_selection", change.model_dump(mode="json"))
                 else:
-                    yield encode_event("children_changed", {"resource_ids": None})
+                    yield encode_event("session_changed", {"resource_ids": None})
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
@@ -520,23 +595,13 @@ async def list_session_child_threads(
     session_service: Annotated[SessionService, Depends(get_session_service)],
     residency_tracker: Annotated[ThreadResidencyTracker, Depends(get_thread_residency_tracker)],
     saver: Annotated[RolloutCheckpointSaver, Depends(get_rollout_checkpoint_saver)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
-    teams_only: bool = False,
+    report_thread_id: CanonicalThreadId | None = None,
 ):
     try:
         async with session_service.session_read_admission(session_id):
-            main_thread_id = await session_service.resolve_main_thread(session_id)
-            result = None if teams_only else await session_service.list_child_threads(session_id)
-            teams = await team_service.list_summaries(
-                requester_session_id=session_id, requester_thread_id=main_thread_id, include_details=not teams_only,
-                visible_threads=None if result is None else frozenset((main_thread_id, *(item.thread_id for item in result.items))),
-            )
-            if result is None:
-                return APIResponse(
-                    data=ChildThreadListDTO(parent_session_id=session_id, items=[], total=0, teams=teams),
-                    request_id=request_id,
-                )
-            result.teams = teams
+            result = await session_service.list_child_threads(session_id, report_thread_id=report_thread_id)
+            if not result.items:
+                return APIResponse(data=result, request_id=request_id)
             task_times, reports = await run_sync_shielded(
                 saver.child_thread_list_states, session_id,
                 {item.thread_id: item.report_execution_id if item.admission_state == "bound" else None
@@ -565,6 +630,28 @@ async def list_session_child_threads(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.get("/{session_id}/teams", response_model=APIResponse[SessionTeamDirectoryDTO])
+async def list_session_teams(
+    session_id: CanonicalSessionId,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_service: Annotated[SessionService, Depends(get_session_service)],
+    team_service: Annotated[TeamCoordinationService | None, Depends(get_optional_team_service)],
+    include_details: bool = False,
+):
+    try:
+        async with session_service.session_read_admission(session_id):
+            result = (
+                await team_service.list_directory(session_id, include_details=include_details)
+                if team_service is not None else SessionTeamDirectoryDTO(session_id=session_id, items=[])
+            )
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except (RuntimeError, TimeoutError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 @router.post("/{session_id}/teams", response_model=APIResponse[TeamBoardDTO], status_code=201)
 async def create_session_team(
     session_id: CanonicalSessionId,
@@ -583,7 +670,7 @@ async def create_session_team(
         raise not_found_http_error(error) from error
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
-    except SessionDeletionPendingError as error:
+    except (SessionDeletionPendingError, ClientStateConflictError) as error:
         raise state_conflict_http_error(error) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -650,7 +737,7 @@ async def change_session_team_membership(
         raise not_found_http_error(error) from error
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
-    except (SessionDeletionPendingError, ValueError) as error:
+    except (SessionDeletionPendingError, ClientStateConflictError, ValueError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
@@ -767,26 +854,32 @@ async def get_session_information(
 )
 async def get_fork_source_point(
     session_id: CanonicalSessionId,
-    thread_id: str | None = Query(default=None, min_length=1),
-    turn_id: str | None = Query(default=None, min_length=1),
-    item_id: str | None = Query(default=None, min_length=1),
-    source_view_id: str | None = Query(default=None, min_length=1),
-    source_view_revision: int | None = Query(default=None, ge=0),
-    mode: SessionForkMode = Query(default="view_prefix_fork"),
-    anchor_mode: Literal["inclusive", "before"] = Query(default="inclusive"),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    fork_service: Annotated[SessionContextForkService, Depends(get_session_context_fork_service)],
+    thread_id: Annotated[str | None, Query(min_length=1)] = None,
+    turn_id: Annotated[str | None, Query(min_length=1)] = None,
+    item_id: Annotated[str | None, Query(min_length=1)] = None,
+    group_item_id: Annotated[list[str] | None, Query(min_length=2)] = None,
+    upper_bound_item_id: Annotated[str | None, Query(min_length=1)] = None,
+    source_view_id: Annotated[str | None, Query(min_length=1)] = None,
+    source_view_revision: Annotated[int | None, Query(ge=0)] = None,
+    mode: Annotated[SessionForkMode, Query()] = "view_prefix_fork",
+    anchor_mode: Annotated[Literal["inclusive", "before"], Query()] = "inclusive",
     quick: Annotated[bool, Query()] = False,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    fork_service: SessionContextForkService = Depends(get_session_context_fork_service),
 ):
     try:
         result = await fork_service.source_point(
             session_id=session_id, thread_id=thread_id, turn_id=turn_id, item_id=item_id,
+            upper_bound_item_id=upper_bound_item_id, group_item_ids=group_item_id,
             source_view_id=source_view_id, source_view_revision=source_view_revision,
             mode=mode, anchor_mode=anchor_mode, quick=quick,
         )
     except ToolProtocolBoundaryConflict as error:
-        raise HTTPException(status_code=409, detail={"code": error.code, "message": str(error)}) from error
+        detail: dict[str, object] = {"code": error.code, "message": str(error)}
+        if isinstance(error, ForkSourceBoundaryConflict):
+            detail["safe_anchor"] = error.safe_anchor
+        raise HTTPException(status_code=409, detail=detail) from error
     except SessionDeletionPendingError as error:
         raise state_conflict_http_error(error) from error
     except (KeyError, NotFoundError) as error:
@@ -849,6 +942,8 @@ async def fork_session_context(
         if source_session_id != session_id:
             raise ValueError("fork_source_mismatch: source_uri 与路径 Session 不一致")
         result = await fork_service.fork(payload)
+    except ToolProtocolBoundaryConflict as error:
+        raise HTTPException(status_code=409, detail={"code": error.code, "message": str(error)}) from error
     except ClientStateConflictError as error:
         raise state_conflict_error(error) from error
     except WorkspaceSessionContextAccessError as error:
@@ -958,6 +1053,33 @@ async def read_session_llm_request_log(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.get(
+    "/{session_id}/threads/{thread_id}/llm-request-logs/by-model-call/{model_call_id}",
+    response_model=APIResponse[LLMRequestLogMatchDTO],
+)
+async def find_thread_model_request_log(
+    session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    model_call_id: Annotated[str, Path(min_length=1, max_length=128)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    logs: Annotated[LLMRequestLogReader, Depends(get_llm_request_log_reader)],
+    sessions: Annotated[SessionService, Depends(get_session_service)],
+):
+    try:
+        async with sessions.session_read_admission(session_id):
+            thread_id = await sessions.resolve_thread(session_id, thread_id)
+            result = await run_sync_shielded(
+                logs.find_item_request, session_id, model_call_id=model_call_id, message_id=None, job_id=None,
+                thread_id=thread_id,
+            )
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    except SessionDeletionPendingError as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 @router.post("/{session_id}/llm-request-logs/locate", response_model=APIResponse[LLMRequestLogLocationDTO])
 async def locate_session_llm_request_log(
     session_id: CanonicalSessionId,
@@ -1043,84 +1165,6 @@ async def get_session_resource(
         raise state_conflict_http_error(error) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.get(
-    "/{session_id}/changesets",
-    response_model=APIResponse[SessionChangesetListDTO],
-    summary="获取会话文件变更视图列表",
-)
-async def list_session_changesets(
-    session_id: CanonicalSessionId,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_changes_service: SessionChangesService = Depends(
-        get_session_changes_service
-    ),
-):
-    try:
-        result = await session_changes_service.list_changesets(session_id)
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.get(
-    "/{session_id}/changesets/{changeset_id}",
-    response_model=APIResponse[SessionChangesetDTO],
-    summary="获取会话文件变更详情",
-)
-async def get_session_changeset(
-    session_id: CanonicalSessionId,
-    changeset_id: str,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_changes_service: SessionChangesService = Depends(
-        get_session_changes_service
-    ),
-):
-    try:
-        result = await session_changes_service.get_changeset(
-            session_id=session_id,
-            changeset_id=changeset_id,
-        )
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (KeyError, NotFoundError, ValueError) as error:
-        raise _not_found_or_invalid_input_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/{session_id}/changesets/{changeset_id}/review",
-    response_model=APIResponse[SessionFileReviewResultDTO],
-    summary="标记或取消标记会话文件变更已审查",
-)
-async def review_session_changeset_file(
-    session_id: CanonicalSessionId,
-    changeset_id: str,
-    payload: SessionFileReviewRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    session_changes_service: SessionChangesService = Depends(
-        get_session_changes_service
-    ),
-):
-    del changeset_id
-    try:
-        result = await session_changes_service.set_file_reviewed(
-            session_id=session_id,
-            file_path=payload.file_path,
-            reviewed=payload.reviewed,
-        )
-    except SessionDeletionPendingError as error:
-        raise state_conflict_http_error(error) from error
-    except (KeyError, NotFoundError, ValueError) as error:
-        # 服务入口先用 SessionService.get 校验会话，缺失时抛 NotFoundError。
-        raise _not_found_or_invalid_input_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -1309,52 +1353,6 @@ async def remove_session_file_tree_shortcut(
 ):
     try:
         result = await asyncio.to_thread(shortcut_store.remove_session_shortcut,session_id, path=path)
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/{session_id}/file-tree-shortcuts/apply-to-workspace",
-    response_model=APIResponse[SessionFileTreeSettingsDTO],
-    summary="将会话快捷路径设为新会话默认值",
-)
-async def apply_file_tree_shortcut_to_workspace(
-    session_id: CanonicalSessionId,
-    payload: FileTreeShortcutRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    shortcut_store: FileTreeShortcutStore = Depends(get_file_tree_shortcut_store),
-):
-    try:
-        result = await asyncio.to_thread(shortcut_store.set_workspace_default,
-            session_id,
-            path=payload.path,
-            label=payload.label,
-        )
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    except (FileNotFoundError, NotADirectoryError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.delete(
-    "/{session_id}/workspace-file-tree-shortcuts",
-    response_model=APIResponse[SessionFileTreeSettingsDTO],
-    summary="删除新会话默认文件树快捷路径",
-)
-async def remove_workspace_file_tree_shortcut(
-    session_id: CanonicalSessionId,
-    path: str = Query(min_length=1, max_length=4096),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    shortcut_store: FileTreeShortcutStore = Depends(get_file_tree_shortcut_store),
-):
-    try:
-        result = await asyncio.to_thread(shortcut_store.remove_workspace_default,session_id, path=path)
     except KeyError as error:
         raise not_found_http_error(error) from error
     except ValueError as error:

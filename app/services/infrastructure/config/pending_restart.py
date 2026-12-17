@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 from collections.abc import Callable
 
 from app.core.failures import failure_detail
+from app.schemas.internal_v2.config import (
+    ConfigPendingHealthProofRequest,
+    ConfigRestartCandidateDTO,
+    ConfigStartupContractDTO,
+)
 from app.services.infrastructure.config.apply_settlement import (
     ConfigApplyOutcomeUnknown,
     ConfigApplySettlement,
@@ -19,7 +23,6 @@ from app.services.infrastructure.config.state import (
     ConfigPendingCandidateRecord,
     ConfigResult,
     build_snapshot_secret_binding_summary,
-    changed_json_paths,
     dump_json,
     new_config_id,
     prepare_config_for_persistence,
@@ -42,45 +45,59 @@ class PendingRestartCoordinator:
         self._config_domain = config_domain
         self._reload_status_provider = reload_status_provider
 
-    def get_pending_startup_contract(
-        self,
-        *,
-        candidate_ref: str,
-    ) -> dict[str, object]:
-        """只返回新 Workspace generation 所需的 pending 绑定元数据。"""
+    def prepare_managed_restart(self) -> ConfigRestartCandidateDTO | None:
+        pending = self._store.get_pending_config_candidate(config_domain=self._config_domain) if self._store else None
+        return self._restart_candidate(pending)
 
+    @staticmethod
+    def _restart_candidate(pending: ConfigPendingCandidateRecord | None) -> ConfigRestartCandidateDTO | None:
+        if pending is None or pending.state not in {"pending_restart", "recovery_required"}:
+            return None
+        if not pending.candidate_ref or not pending.target_generation:
+            raise ConfigConflictError("Workspace 待重启候选缺少引用或目标代次")
+        return ConfigRestartCandidateDTO(
+            candidate_ref=pending.candidate_ref, pending_revision=pending.pending_revision,
+            target_generation=pending.target_generation, state=pending.state,
+        )
+
+    def start_managed_restart(
+        self, candidate: ConfigRestartCandidateDTO, *, revalidate: Callable[[ConfigPendingCandidateRecord], None],
+    ) -> ConfigStartupContractDTO:
         if self._store is None:
             raise ConfigConflictError("当前 Workspace 没有 Workspace-owned 状态库")
-        pending = self._store.load_pending_config_candidate(
-            candidate_ref=candidate_ref
-        )
-        if not pending.target_generation or not pending.fencing_token:
-            raise ConfigConflictError(
-                "Workspace pending candidate 缺少 target generation 或 fencing token"
+        pending = self._store.get_pending_config_candidate(config_domain=self._config_domain)
+        if pending is None or self._restart_candidate(pending) != candidate:
+            raise ConfigConflictError("Workspace 重启候选在排空期间已变化")
+        if candidate.state == "recovery_required":
+            revalidate(pending)
+            pending = self._store.retry_pending_config_restart(
+                candidate_ref=candidate.candidate_ref,
+                target_generation=new_config_id("workspace_generation"),
+                expected_generation=candidate.target_generation,
             )
-        secret_bindings = build_snapshot_secret_binding_summary(
-            pending.payload, pending.source_baseline,
-            resolve_environment=True,
+        if not pending.target_generation or not pending.fencing_token:
+            raise ConfigConflictError("Workspace pending candidate 缺少 target generation 或 fencing token")
+        return ConfigStartupContractDTO(
+            candidate_ref=candidate.candidate_ref, target_generation=pending.target_generation,
+            fencing_token=pending.fencing_token, expected_proof=ConfigPendingHealthProofRequest.model_validate(
+                self.build_pending_restart_health_proof(pending),
+            ),
         )
-        secret_binding_digest = hashlib.sha256(
-            json.dumps(
-                secret_bindings,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
-        return {
-            "config_domain": self._config_domain,
-            "candidate_ref": candidate_ref,
-            "candidate_id": pending.candidate_id,
-            "pending_revision": pending.pending_revision,
-            "candidate_digest": pending.candidate_digest,
-            "effective_digest": pending.effective_digest,
-            "target_generation": pending.target_generation,
-            "fencing_token": pending.fencing_token,
-            "secret_binding_digest": secret_binding_digest,
-        }
+
+    def managed_restart_committed(self, *, candidate_ref: str, proof: ConfigPendingHealthProofRequest) -> bool:
+        if self._store is None:
+            raise ConfigConflictError("当前 Workspace 没有 Workspace-owned 状态库")
+        active = self._store.get_active_config_snapshot(self._config_domain)
+        if (active is None or active.candidate_id != proof.candidate_id or active.promoted_generation != proof.generation_id
+                or active.effective_digest != proof.effective_digest or active.promoted_apply_id is None):
+            return False
+        candidate = self._store.get_pending_config_candidate(config_domain=self._config_domain, candidate_id=proof.candidate_id)
+        if (candidate is None or candidate.candidate_ref != candidate_ref or candidate.state != "active"
+                or candidate.pending_revision != proof.loaded_commit_revision
+                or candidate.candidate_digest != proof.candidate_digest):
+            return False
+        journal = self._store.get_config_apply_journal(apply_id=active.promoted_apply_id)
+        return journal is not None and journal.state == "committed" and journal.candidate_id == candidate.candidate_id
 
     def record_pending_restart_failure(
         self,
@@ -186,10 +203,7 @@ class PendingRestartCoordinator:
                 "recovery_required candidate: "
                 f"state={pending.state}"
             )
-        expected_proof = self.build_pending_restart_health_proof(
-            candidate_ref=candidate_ref,
-            pending=pending,
-        )
+        expected_proof = self.build_pending_restart_health_proof(pending)
         if health_proof != expected_proof:
             raise ConfigConflictError(
                 "Workspace pending resolve 的 health proof 与 candidate 不匹配"
@@ -253,7 +267,7 @@ class PendingRestartCoordinator:
                     source_generation = max(
                         source_generation, int(raw_generation)
                     )
-            changed_paths = changed_json_paths(active.payload, pending.payload)
+            changed_paths = workspace_config_policy().changed_paths(active.payload, pending.payload)
 
             def promote_pending():
                 return self._store.promote_active_config_snapshot(
@@ -311,12 +325,12 @@ class PendingRestartCoordinator:
                 )
 
             try:
-                settlement.commit(promote_pending)
+                settlement.commit_promotion(promote_pending)
             except ConfigApplyOutcomeUnknown:
                 raise
             except Exception as error:
                 # claim 已换代时由新 owner 沿原 journal 结算，旧 attempt 不改写 pending。
-                settlement.assert_identity()
+                settlement.assert_claim_identity()
                 error_detail = failure_detail(
                     error,
                     stage="pending_resolve",
@@ -385,7 +399,7 @@ class PendingRestartCoordinator:
         )
         if active is None:
             raise ConfigConflictError("Workspace pending discard 缺少 active snapshot")
-        changed_paths = changed_json_paths(active.payload, pending.payload)
+        changed_paths = workspace_config_policy().changed_paths(active.payload, pending.payload)
         self._store.discard_pending_config_candidate(
             candidate_ref=candidate_ref,
             expected_active_revision=expected_active_revision,
@@ -413,11 +427,7 @@ class PendingRestartCoordinator:
         return self._reload_status_provider()
 
     @staticmethod
-    def build_pending_restart_health_proof(
-        *,
-        candidate_ref: str,
-        pending: ConfigPendingCandidateRecord,
-    ) -> dict[str, object]:
+    def build_pending_restart_health_proof(pending: ConfigPendingCandidateRecord) -> dict[str, object]:
         if not pending.target_generation or not pending.fencing_token:
             raise ConfigConflictError(
                 "Workspace pending candidate 缺少 target generation 或 fencing token"
@@ -429,7 +439,6 @@ class PendingRestartCoordinator:
         secret_binding_digest = hashlib.sha256(
             dump_json(secret_bindings).encode("utf-8")
         ).hexdigest()
-        del candidate_ref
         return {
             "config_domain": "workspace",
             "loaded_source": "pending",

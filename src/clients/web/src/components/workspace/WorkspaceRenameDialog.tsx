@@ -1,7 +1,9 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import ModalDialog from "../overlays/ModalDialog";
+import { DialogActions } from "../overlays/WarmActionDialog";
 import type { GatewayWorkspace } from "../../types/backend";
 import { errorSummary } from "../../utils/errorMessage";
 
@@ -69,6 +71,7 @@ export default function WorkspaceRenameDialog({
             <h2 id="workspace-rename-dialog-title">{t("gateway.workspaceRename.title")}</h2>
             <p title={workspace.workspace_id}>{workspace.workspace_id}</p>
           </div>
+          {error ? <PanelFeedback message={errorSummary(error)} /> : null}
           <button
             type="button"
             className="workspace-dialog-icon-button"
@@ -84,28 +87,12 @@ export default function WorkspaceRenameDialog({
             <span>{t("gateway.workspaceRename.workspaceName")}</span>
             <input
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => { setName(event.target.value); setError(null); }}
               disabled={submitting}
             />
           </label>
         </div>
-        {error ? (
-          <div className="workspace-dialog-error failure-summary bt-error-notice" role="alert">
-            {errorSummary(error)}
-          </div>
-        ) : null}
-        <footer className="workspace-dialog-actions">
-          <button type="button" onClick={onClose} disabled={submitting}>
-            {t("gateway.workspaceRename.cancel")}
-          </button>
-          <button
-            type="submit"
-            className="workspace-dialog-primary"
-            disabled={submitting || !name.trim()}
-          >
-            {submitting ? t("gateway.workspaceRename.saving") : t("gateway.workspaceRename.save")}
-          </button>
-        </footer>
+        <DialogActions pending={submitting} disabled={!name.trim()} onClose={onClose} label={t("gateway.workspaceRename.save")} />
       </form>
     </ModalDialog>
   );

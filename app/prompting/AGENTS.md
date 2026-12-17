@@ -56,15 +56,16 @@ prepared = internal_message_factory.build(
         ),
         PromptSection("session_message", user_supplied_message),
     ),
-    metadata={"source": "send_message_to_session"},
+    metadata={"source": "send_message_to_thread"},
 )
 
-await session_orchestrator.submit_runtime_event(
+await runtime_source_dispatcher.submit(
     target_session_id,
+    target_thread_id,
     prepared,
-    thread_id=await session_orchestrator.resolve_main_thread(target_session_id),
     source_id=communication_id,
     idempotency_key=communication_id,
+    task_trigger="communication",
 )
 ```
 

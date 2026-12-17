@@ -109,7 +109,8 @@ async function selectWorkspace(target: ManagementTarget, label: string, quickInp
   check();
   const snapshot = workspaceContext.getSnapshot();
   if (snapshot.error) throw new Error(snapshot.error);
-  const choices = snapshot.workspaces.filter(workspace => workspace.gateway_id === target.gateway_id && workspace.status === 'ready');
+  const choices = snapshot.workspaces.filter(workspace => workspace.gateway_id === target.gateway_id
+    && (target.gateway_connection_id || workspace.status === 'ready'));
   if (!choices.length) throw new Error(t('workbench.mcp.noReadyWorkspace'));
   const workspace = workspaceId === undefined ? (await quickInput.pick(choices.map(item => ({
     label: item.name, description: item.status, detail: item.workspace_id, item,
@@ -126,7 +127,7 @@ async function selectWorkspace(target: ManagementTarget, label: string, quickInp
     check();
     const current = workspaceContext.getSnapshot().workspaces.find(item => item.gateway_id === route.gateway_id
       && item.workspace_id === route.workspace_id && item.backend_id === workspace.backend_id);
-    if (current?.status !== 'ready') throw new Error(t('workbench.mcp.targetChanged'));
+    if (!current || (!route.gateway_connection_id && current.status !== 'ready')) throw new Error(t('workbench.mcp.targetChanged'));
   };
   assertWorkspace();
   return { ...workspace, gateway_connection_id: route.gateway_connection_id };
@@ -225,7 +226,7 @@ export async function addMcpConfiguration(target: ManagementTarget, label: strin
       check();
       const current = workspaceContext.getSnapshot().workspaces.find(item => item.gateway_id === route.gateway_id
         && item.workspace_id === route.workspace_id && item.backend_id === workspace.backend_id);
-      if (current?.status !== 'ready') throw new Error(t('workbench.mcp.workspaceChanged'));
+      if (!current || (!route.gateway_connection_id && current.status !== 'ready')) throw new Error(t('workbench.mcp.workspaceChanged'));
     };
     if (folder) {
       const roots = unwrapApiData(await requestJson<APIResponse<WorkspaceFileRootsDTO>>(0, '/api/v1/workspace/files/roots', {

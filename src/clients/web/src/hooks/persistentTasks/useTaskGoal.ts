@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createSerialOperationQueue, createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import { clearSessionGoal, getSessionGoalOperation, updateSessionGoal } from "../../api/session/sessionGoals";
 import { listPersistentTasks, watchPersistentTasks, type PersistentTaskSnapshot, type PersistentTaskDTO } from "../../api/persistentTasks";
-import { workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { workspaceRequestTargetFromKey, type WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { assertGoalOwner, parseSessionGoal, parseSessionGoalSnapshot } from "../../protocol/sessionGoal";
 import type { SessionGoalOperationResultDTO, SessionGoalSnapshotDTO, SessionGoalUpdateRequest } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
@@ -15,9 +15,15 @@ interface GoalOptions {
 }
 
 /** Goal 是持续任务的一种应用；所有入口共用读取、版本比较和控制回执处理。 */
-export function useTaskGoal(port: number, workspaceId: string | null, sessionId: string | null,
+export function useTaskGoal(port: number, workspaceId: WorkspaceRequestSelection | null, sessionId: string | null,
   { active = true, mainThreadId, seed }: GoalOptions = {}) {
-  const key = JSON.stringify([port, workspaceId, sessionId, mainThreadId]);
+  const request = typeof workspaceId === "string" ? workspaceRequestTargetFromKey(workspaceId) : workspaceId;
+  const gatewayId = request?.gateway_id, nativeWorkspaceId = request?.workspace_id;
+  const connectionId = request?.gateway_connection_id;
+  const target = useMemo(() => gatewayId && nativeWorkspaceId
+    ? { gateway_id: gatewayId, workspace_id: nativeWorkspaceId, gateway_connection_id: connectionId } : null,
+  [gatewayId, nativeWorkspaceId, connectionId]);
+  const key = JSON.stringify([port, target, sessionId, mainThreadId]);
   const scope = useMemo(() => ({ released: false, snapshot: null as SessionGoalSnapshotDTO | null, streamFailed: false, readVersion: 0,
     reads: createSnapshotReadCoordinator(), writes: createSerialOperationQueue() }), [key]);
   const current = useRef(scope); current.current = scope;
@@ -40,11 +46,6 @@ export function useTaskGoal(port: number, workspaceId: string | null, sessionId:
     apply(snapshot.session_goal);
     setView(previous => ({ ...previous, items: snapshot.items, tasksLoaded: true, streamError: null }));
   }, [apply, valid]);
-  const target = useMemo(() => {
-    if (!workspaceId) return null;
-    const owner = workspaceOwnerFromKey(workspaceId);
-    return { gateway_id: owner.gatewayId, workspace_id: owner.workspaceId };
-  }, [workspaceId]);
 
   const refresh = useCallback(async () => {
     if (!valid() || !target || !sessionId) return null;
@@ -119,7 +120,7 @@ export function useTaskGoal(port: number, workspaceId: string | null, sessionId:
 
   const mutate = useCallback((write: (expected: number, operationId: string) => Promise<SessionGoalOperationResultDTO>,
     expected?: number): Promise<SessionGoalOperationResultDTO> => scope.writes.run(key, async () => {
-    if (!valid() || !workspaceId || !sessionId) throw new SnapshotReadSupersededError();
+    if (!valid() || !target || !sessionId) throw new SnapshotReadSupersededError();
     // 尚未拿到初始化槽位时先确认版本，不能把“仍在加载”当成版本零。
     if (!scope.snapshot) await refresh();
     if (!valid() || !scope.snapshot) throw new SnapshotReadSupersededError();
@@ -131,7 +132,7 @@ export function useTaskGoal(port: number, workspaceId: string | null, sessionId:
       try { result = await write(expected ?? scope.snapshot.control_revision, operationId); }
       catch (operationError) {
         let receipt: SessionGoalOperationResultDTO;
-        try { receipt = await getSessionGoalOperation(port, sessionId, operationId, workspaceId); }
+        try { receipt = await getSessionGoalOperation(port, sessionId, operationId, target); }
         catch (queryError) {
           throw new Error(`${errorMessage(operationError)}；查询 Goal 原操作回执失败：${errorMessage(queryError)}`);
         }
@@ -153,20 +154,20 @@ export function useTaskGoal(port: number, workspaceId: string | null, sessionId:
       // 请求已发出后仍归原会话收尾，不受编辑器是否可见影响。
       if (!scope.released) setView(previous => previous.scope === scope ? { ...previous, writing: false } : previous);
     }
-  }), [apply, key, port, refresh, scope, sessionId, valid, workspaceId]);
+  }), [apply, key, port, refresh, scope, sessionId, target, valid]);
   const update = useCallback(async (payload: SessionGoalUpdateRequest) => {
     const frozen = { ...payload };
     const result = await mutate((expected, operationId) => updateSessionGoal(port, sessionId!, {
       ...frozen, operation_id: operationId, expected_control_revision: expected,
-    }, workspaceId), frozen.expected_control_revision);
+    }, target), frozen.expected_control_revision);
     if (!result.goal) throw new Error(`Goal 设置未返回已应用目标: ${result.status}`);
     return result.goal;
-  }, [mutate, port, sessionId, workspaceId]);
+  }, [mutate, port, sessionId, target]);
   const clear = useCallback(async (expected?: number) => {
     await mutate((revision, operationId) => clearSessionGoal(port, sessionId!, {
       operation_id: operationId, expected_control_revision: revision,
-    }, workspaceId), expected);
-  }, [mutate, port, sessionId, workspaceId]);
+    }, target), expected);
+  }, [mutate, port, sessionId, target]);
   const snapshot = view.scope === scope ? view.snapshot : null;
   return { snapshot, goal: snapshot?.goal ?? null, controlRevision: snapshot?.control_revision ?? 0,
     tasks: view.scope === scope ? view.items : [], tasksLoaded: view.scope === scope && view.tasksLoaded,

@@ -20,11 +20,11 @@ import {
 } from "./versions.mjs";
 import {
   sha256File,
-  runtimeAssetUrl,
-  stageRuntimeDownloaderPackage,
-  stageRuntimeAndLauncherPackages,
+  stageLauncherPackage,
   writeRuntimeSizeReport,
 } from "./runtime-release-assets.mjs";
+import { buildComponentRelease } from "./component-release.mjs";
+import { packLocalRuntimeNpmPackages } from "./component-npm.mjs";
 import { installWindowsPythonDependencies } from "./windows-python-dependencies.mjs";
 import { finalizePythonStaging } from "./python-staging.mjs";
 import {
@@ -32,6 +32,7 @@ import {
   downloadPinnedWindowsNode,
 } from "./pinned-archive-download.mjs";
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
+import { buildProcessRuntime } from "../../scripts/build-process-runtime.mjs";
 import { stageBundledPlugins } from "./bundled-plugins.mjs";
 import {
   beginRuntimeBuild,
@@ -41,7 +42,9 @@ import {
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
-const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" }, cross: { type: "boolean" } } });
+const { values } = parseArgs({ args: process.argv.slice(2), options: {
+  "output-root": { type: "string" }, "standalone-stage": { type: "string" }, cross: { type: "boolean" },
+} });
 const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const downloadRoot = path.join(outputRoot, "downloads");
 const pythonDownloadRoot = path.resolve(
@@ -58,7 +61,7 @@ const runtimePackageRoot = path.join(
 );
 const launcherPackageRoot = path.join(stageRoot, "launcher", "package");
 const tarballRoot = path.join(outputRoot, "tarballs");
-const releaseAssetRoot = path.join(outputRoot, "release-assets");
+const releaseAssetRoot = path.join(outputRoot, "component-release");
 const standaloneRoot = path.join(outputRoot, "standalone");
 const installerRoot = path.join(outputRoot, "installer");
 const crossBuild = process.argv.includes("--cross");
@@ -309,6 +312,7 @@ async function main() {
   const applicationRoot = path.join(runtimePackageRoot, "application");
   mkdirSync(applicationRoot, { recursive: true });
   copyApplicationSources(projectRoot, applicationRoot);
+  buildProcessRuntime({ projectRoot, outputRoot: applicationRoot });
   installWindowsPythonDependencies({
     pythonExecutable, outputRoot, runtimePackageRoot, crossBuild, run,
   });
@@ -333,7 +337,6 @@ async function main() {
   installNodeDependencies(applicationRoot, nodeExecutable);
   const pluginBuild = {
     projectRoot, nodeExecutable, bunExecutable, uvExecutable, pythonExecutable,
-    nodeGypEntrypoint: path.join(projectRoot, "node_modules/node-gyp/bin/node-gyp.js"),
     target: {
       os: "windows", architecture: "x64", system_baseline: "windows-10.0.19041",
       node: { version: NODE_RUNTIME_WINDOWS_X64.version, abi: NODE_RUNTIME_WINDOWS_X64.abi },
@@ -357,38 +360,23 @@ async function main() {
   );
   writeRuntimeMetadata({ chromiumExecutable, bundledPlugins });
   finalizePythonStaging(path.join(runtimePackageRoot, "python"), "windows-x64");
-  stageRuntimeAndLauncherPackages({
-    projectRoot, platform: "windows-x64", runtimePackageRoot, launcherPackageRoot,
+  stageLauncherPackage(projectRoot, launcherPackageRoot);
+  const launcherTarball = npmPack(launcherPackageRoot, tarballRoot);
+  const release = await buildComponentRelease({
+    root: runtimePackageRoot, output: releaseAssetRoot, target: "windows-npm-x64",
+    version: BOXTEAM_VERSION, commit: process.env.BOXTEAM_RELEASE_COMMIT,
   });
-
-  const fullRuntimeTarball = npmPack(runtimePackageRoot, releaseAssetRoot);
-  const downloader = await stageRuntimeDownloaderPackage({
-    projectRoot,
-    sourcePackagePath: path.join(
-      projectRoot,
-      "packages",
-      "runtime-windows-x64",
-      "package.json",
-    ),
-    stageRoot: path.join(stageRoot, "runtime-downloader-windows-x64"),
-    platform: "windows-x64",
-    releaseAssetPath: fullRuntimeTarball,
+  const { platformTarball, componentTarballs } = await packLocalRuntimeNpmPackages({
+    projectRoot, source: releaseAssetRoot, stage: path.join(stageRoot, "npm"), destination: tarballRoot,
   });
-  const npmTarballs = [
-    npmPack(downloader.packageRoot, tarballRoot),
-    npmPack(launcherPackageRoot, tarballRoot),
-  ];
+  const npmTarballs = [launcherTarball, platformTarball, ...componentTarballs];
   const { standaloneArchive, installerArchive } = await buildWindowsDistribution({
     projectRoot, runtimePackageRoot, launcherPackageRoot, stageRoot, standaloneRoot, installerRoot, run,
+    standaloneStage: values["standalone-stage"],
   });
-  const releaseAssets = [
-    {
-      filename: path.basename(fullRuntimeTarball),
-      path: fullRuntimeTarball,
-      url: runtimeAssetUrl("windows-x64"),
-      sha256: downloader.releaseAsset.sha256,
-    },
-  ];
+  const releaseAssets = release.components.map(entry => ({
+    filename: path.basename(entry.archive), path: path.join(releaseAssetRoot, entry.archive), sha256: entry.archive_sha256,
+  }));
   const standaloneAssets = [
     {
       filename: path.basename(standaloneArchive),
@@ -409,16 +397,6 @@ async function main() {
       installer_assets: installerAssets,
     },
   });
-  const launcherTarball = npmTarballs.find(
-    (tarball) => path.basename(tarball) === `boxteam-${BOXTEAM_VERSION}.tgz`,
-  );
-  const runtimeAsset = releaseAssets.find(
-    (asset) =>
-      asset.filename === `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}.tgz`,
-  );
-  if (!launcherTarball || !runtimeAsset) {
-    throw new Error("本地安装 tarball 清单缺少 Launcher 或 Windows runtime");
-  }
   publishRuntimeBuildResult({
     projectRoot,
     targetPlatform: "windows-x64",
@@ -433,11 +411,15 @@ async function main() {
           sha256: await sha256File(launcherTarball),
         },
         runtime: {
-          filename: runtimeAsset.filename,
-          sha256: runtimeAsset.sha256,
+          filename: path.basename(platformTarball),
+          sha256: await sha256File(platformTarball),
         },
       },
+      npm_components: await Promise.all(componentTarballs.map(async file => ({
+        filename: path.basename(file), sha256: await sha256File(file),
+      }))),
       npm_tarballs: npmTarballs,
+      component_manifest: path.join(releaseAssetRoot, "manifest.unsigned.json"),
       release_assets: releaseAssets,
       standalone_assets: standaloneAssets,
       installer_assets: installerAssets,

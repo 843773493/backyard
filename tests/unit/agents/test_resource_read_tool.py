@@ -261,7 +261,7 @@ async def test_read_directory_guides_to_file_without_changing_error_code(read_ca
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("synchronous", [False, True])
-async def test_read_private_and_escaping_symlink_targets_are_rejected(read_case, tmp_path, synchronous):
+async def test_read_includes_dot_directory_and_alias_but_rejects_escaping_symlink(read_case, tmp_path, synchronous):
     workspace, owner, tools = read_case
     private = workspace / ".boxteam/private.txt"
     private.write_text("PRIVATE CONTENT")
@@ -270,7 +270,10 @@ async def test_read_private_and_escaping_symlink_targets_are_rejected(read_case,
     (workspace / "alias.txt").symlink_to(private)
     (workspace / "escape.txt").symlink_to(outside)
     uri = owner.input_uri(".")
-    for path in (".boxteam/private.txt", "alias.txt", "escape.txt", uri + "/escape.txt"):
+    for path in (".boxteam/private.txt", "alias.txt", uri + "/.boxteam/private.txt"):
+        result = await _read(tools, path, synchronous)
+        assert result.status == "success" and "PRIVATE CONTENT" in result.content
+    for path in ("escape.txt", uri + "/escape.txt"):
         result = await _read(tools, path, synchronous)
         assert result.status == "error" and json.loads(result.content)["code"] == "capability_denied"
         assert "PRIVATE CONTENT" not in result.content and "OUTSIDE CONTENT" not in result.content

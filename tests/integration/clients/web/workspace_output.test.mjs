@@ -64,10 +64,10 @@ function fixture(overrides = {}) {
   const pane = { outputCodeEditor: editor, scrollLock: false };
   const context = { set() {}, reset() {} };
   const { tail = log(), ...services } = overrides;
-  const environment = { ...base, workspaceContext: { getSnapshot: () => snapshot, ensureReady: async () => {} },
+  const environment = { ...base, workspaceContext: { getSnapshot: () => snapshot, ensureGatewayReady: async () => {}, ensureReady: async () => {} },
     MenuRegistry: { appendMenuItem: () => ({ dispose() {} }) },
     managementGateway: () => target, managementWorkspace: () => { throw new Error('已选工作区不存在'); },
-    selectManagementTarget: (_scope, value) => { target = value; }, listManagementTargets: async () => [target],
+    selectManagementTarget: (_scope, value) => { target = value; },
     createManagementTargetLifecycle: () => { const abort = new AbortController(); return { signal: abort.signal, check() { abort.signal.throwIfAborted(); }, dispose() { abort.abort(); } }; },
     watchPluginRuntimeStatus: async (_target, _signal, callback) => { runtime = callback; },
     watchGatewayDiagnosticLog: async (_port, owner, next, signal) => {
@@ -102,13 +102,13 @@ scenario('原 Output 打开等待真实尾读，正文不混入空日志或截�
   const requests = [], started = Promise.withResolvers();
   installGatewayFetch(({ path, url }) => { expect(path).toBe('/api/gateway/diagnostics/logs'); requests.push(new URL(url, 'http://local'));
     return success([log()]); });
-  const f = fixture({ watchGatewayDiagnosticLog: async (_port, _owner, update, signal) => {
-    started.resolve({ update, signal });
+  const f = fixture({ watchGatewayDiagnosticLog: async (_port, owner, update, signal) => {
+    started.resolve({ owner, update, signal });
     await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
   } });
   try {
     let settled = false;
-    const opening = f.view.openLog({ gateway_id: 'gateway-original', gateway_connection_id: 'connection-A', log_id: 'opaque-log' })
+    const opening = f.view.openLog({ gateway_id: 'gateway-original', gateway_connection_id: 'connection-B', log_id: 'opaque-log' })
       .then(() => { settled = true; });
     const stream = await started.promise;
     expect(settled).toBe(false);
@@ -117,6 +117,8 @@ scenario('原 Output 打开等待真实尾读，正文不混入空日志或截�
     expect(f.text).toBe('原尾部\r\n'); expect(f.text).not.toContain('尾部日志');
     expect(requests).toHaveLength(1);
     expect(requests[0].searchParams.get('log_id')).toBe('opaque-log');
+    expect(requests[0].searchParams.get('gateway_connection_id')).toBe('connection-B');
+    expect(stream.owner.gateway_connection_id).toBe('connection-B');
     stream.update(log({ status: 'empty', tail: '' }), false, true);
     await [...f.view.sources.values()][0].render;
     expect(f.text).toBe(''); expect(f.errors).toEqual([]);
@@ -259,7 +261,7 @@ scenario('换通道时取消正在尾读的旧命令，迟到旧正文不能写�
 
 scenario('工作区插件日志仍核对 Gateway descriptor，实例替换废弃原通道与迟到尾读', async () => {
   installGatewayFetch(() => success([log()]));
-  const workspace = { gateway_id: 'gateway-original', workspace_id: 'workspace-A' };
+  const workspace = { gateway_id: 'gateway-original', workspace_id: 'workspace-A', remote_gateways: [] };
   const f = fixture({ managementWorkspace: () => workspace });
   f.setSnapshot({ gatewayId: 'entry', workspaces: [workspace] });
   try {

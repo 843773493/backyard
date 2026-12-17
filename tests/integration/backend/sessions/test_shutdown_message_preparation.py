@@ -14,16 +14,13 @@ import pytest
 
 from app import backend_lifecycle, main
 from app.core.sqlite_state import sqlite_file_uri
-from app.domain.itemized.execution_admission import TurnExecutionIdentity
-from app.schemas.internal_v2.common import JobStatus
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.schemas.internal_v2.message import MessageDTO
 from app.services.business.job.service import JobService
-from app.testing.model_stream import transport as model_transport
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.resource_owners.workspace_lifespan import (
     MountedCase,
-    _plan_model_call,
     assert_closed,
 )
 from tests.support.resource_owners.workspace_lifespan import (
@@ -31,7 +28,7 @@ from tests.support.resource_owners.workspace_lifespan import (
 )
 
 
-@pytest.mark.parametrize("stage", ["message", "acceptance", "job"])
+@pytest.mark.parametrize("stage", ["message", "enqueue"])
 @pytest.mark.parametrize("observation", ["timeout", "cancel"])
 async def test_shutdown_preserves_preparation_until_original_message_commit_finishes(
     mounted_case: MountedCase, monkeypatch: pytest.MonkeyPatch, stage: str, observation: str,
@@ -40,8 +37,9 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
     entered, release_async = asyncio.Event(), asyncio.Event()
     release_sync = threading.Event()
     loop = asyncio.get_running_loop()
-    committed: list[tuple[MessageDTO, TurnExecutionIdentity]] = []
+    committed: list[tuple[MessageDTO, ComposerQueueReceipt]] = []
     body = b"shutdown must retain the original attachment and accepted input\n"
+    replay, _ = inprocess_model_replay
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
         owner, peer = mounted_case.containers
@@ -62,19 +60,8 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
             thread_id = thread.json()["data"]["thread_id"]
             storage = owner.checkpointer._storage.storage
             index_path = storage.index_path(session_id, thread_id=thread_id)
-            jsonl_path = storage.jsonl_path(session_id, thread_id=thread_id)
             create_message = owner.message_service.create
-            accept = owner.message_service.accept_user_message
-            accept_job = owner.message_service.accept_job_input
-            if stage == "job":
-                replay, _ = inprocess_model_replay
-                _plan_model_call(replay, owner, session_id, thread_id)
-
-                async def hold_response(_operation_id, _phase, **_kwargs):
-                    # 若迟到Job已进入模型，停在同一回放端口，仍由产品关闭取消。
-                    await asyncio.Event().wait()
-
-                monkeypatch.setattr(model_transport, "observe_phase", hold_response)
+            enqueue = owner.message_service.enqueue_composer_input
 
             async def prepare(*args, **kwargs):
                 if stage == "message":
@@ -82,24 +69,17 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
                     await release_async.wait()
                 return await create_message(*args, **kwargs)
 
-            def commit(message, *, execution_identity, queue_input):
-                if stage == "acceptance":
+            def commit(message, **kwargs):
+                if stage == "enqueue":
                     loop.call_soon_threadsafe(entered.set)
                     if not release_sync.wait(10):
                         raise TimeoutError("原消息提交屏障未释放")
-                accept(message, execution_identity=execution_identity, queue_input=queue_input)
-                committed.append((message, execution_identity))
-
-            def commit_job(job, *, queue_input):
-                if stage == "job":
-                    loop.call_soon_threadsafe(entered.set)
-                    if not release_sync.wait(10):
-                        raise TimeoutError("原Job登记屏障未释放")
-                return accept_job(job, queue_input=queue_input)
+                receipt = enqueue(message, **kwargs)
+                committed.append((message, receipt))
+                return receipt
 
             monkeypatch.setattr(owner.message_service, "create", prepare)
-            monkeypatch.setattr(owner.message_service, "accept_user_message", commit)
-            monkeypatch.setattr(owner.message_service, "accept_job_input", commit_job)
+            monkeypatch.setattr(owner.message_service, "enqueue_composer_input", commit)
             request = asyncio.create_task(client.post(base + f"/sessions/{session_id}/messages", json=with_message_run_operation_id({
                 "message": {"content": "关闭不能抢先关闭本次提交的存储", "attachments": [{
                     "file_id": "inline:shutdown", "name": "shutdown.txt", "content_type": "text/plain",
@@ -108,10 +88,11 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
             })))
             try:
                 await asyncio.wait_for(entered.wait(), 5)
-                assert sum(jobs._preparations.values()) == (2 if stage == "job" else 1)
+                assert jobs.has_session_preparation(session_id)
                 assert jobs._jobs == {}
-                # 只缩短本次观察预算，不推进全局时钟或取消原关闭执行。
-                monkeypatch.setattr(backend_lifecycle, "timeout", lambda seconds: asyncio.timeout(0.1))
+                if observation == "timeout":
+                    # 只缩短超时场景的观察预算，取消场景需要先等另一工作区关闭。
+                    monkeypatch.setattr(backend_lifecycle, "timeout", lambda seconds: asyncio.timeout(0.1))
                 closing_waiter = asyncio.create_task(backend.close())
                 if observation == "timeout":
                     with pytest.raises(TimeoutError, match="Backend关闭等待超过30秒"):
@@ -131,7 +112,7 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
                 assert owner.session_catalog.resolver.catalog_store.connection is not None
                 assert owner.attachment_blob_store._catalog.connection is not None
                 assert not request.done()
-                assert sum(jobs._preparations.values()) == (2 if stage == "job" else 1)
+                assert jobs.has_session_preparation(session_id)
                 rejected = await client.post(base + f"/sessions/{session_id}/messages", json=with_message_run_operation_id({
                     "message": {"content": "关闭后拒绝的新输入"}, "run": {},
                 }))
@@ -144,27 +125,33 @@ async def test_shutdown_preserves_preparation_until_original_message_commit_fini
                 result, = await asyncio.wait_for(asyncio.gather(request, return_exceptions=True), 5)
                 await asyncio.wait_for(backend.close(), 5)
             assert isinstance(result, httpx.Response)
-            assert result.status_code == (200 if stage == "job" else 503), result.text
+            assert result.status_code == 200, result.text
             assert result.headers["X-Request-ID"] == result.json()["request_id"]
             assert backend._close_owner is close_owner and close_owner.done()
-            assert jobs._preparations == {}
-            if stage == "job":
-                job, = jobs._jobs.values()
-                assert job.status == JobStatus.cancelled
-                assert job.job_id == result.json()["data"]["job_id"]
-                assert not jobs._finalization_tasks
-            else:
-                assert jobs._jobs == {}
+            assert not jobs.has_session_preparation(session_id)
+            assert jobs._jobs == {} and not jobs._finalization_tasks
     assert_closed(mounted_case)
-    message, identity = committed.pop()
+    message, receipt = committed.pop()
     assert committed == [] and message.thread_id == thread_id
+    accepted = result.json()["data"]
+    assert (accepted["session_id"], accepted["thread_id"]) == (session_id, thread_id)
+    assert (accepted["operation_id"], accepted["message_id"], accepted["received_commit_id"]) == (
+        receipt.operation_id, message.message_id, receipt.received_commit_id,
+    )
+    assert (accepted["disposition"], accepted["job_id"], accepted["execution_id"], accepted["turn_id"]) == (
+        "queued", None, None, None,
+    )
     attachment, = message.attachments
     assert attachment.directory_uri is not None and attachment.file_id.startswith("boxteam://")
     with closing(sqlite3.connect(sqlite_file_uri(index_path) + "?mode=ro", uri=True)) as connection:
-        job_id, phase, input_json = connection.execute("SELECT job_id,phase,input_json FROM execution_queue").fetchone()
-    assert job_id == identity.job_id and phase == ("terminal" if stage == "job" else "queued")
-    frozen = json.loads(input_json)
-    assert frozen["message_id"] == message.message_id
-    history = jsonl_path.read_text(encoding="utf-8")
-    assert message.message_id in history and message.content in history and attachment.file_id in history
+        row, = connection.execute(
+            "SELECT composer_operation_id,composer_message_id,composer_received_commit_id,phase,job_id,claim_owner,payload_json "
+            "FROM execution_queue JOIN composer_input_payloads ON received_commit_id=composer_received_commit_id"
+        ).fetchall()
+        assert connection.execute("SELECT COUNT(*) FROM turn_acceptances").fetchone() == (0,)
+    assert row[:6] == (receipt.operation_id, message.message_id, receipt.received_commit_id, "queued", None, None)
+    frozen = json.loads(row[6])["payload"]
+    assert message.content in json.dumps(frozen["content"], ensure_ascii=False)
+    assert [entry["file_id"] for entry in frozen["attachments"]] == [attachment.file_id]
+    assert not any(event["phase"] == "model.response_ready" for event in replay.control.events)
     assert [path.read_bytes() for path in owner.workspace_root.glob(".boxteam/attachments/*/*/*/*/original/*")] == [body]

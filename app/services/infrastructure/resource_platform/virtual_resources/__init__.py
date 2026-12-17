@@ -19,7 +19,6 @@ from app.services.infrastructure.resource_platform.virtual_resources.resolver im
     resource_navigation_node,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
-    CONTEXT_ASSEMBLY_IDENTITY_NAMESPACE,
     OPERATION_ACTIVATE,
     OPERATION_OBSERVE,
     OPERATION_READ_CONTENT,
@@ -37,7 +36,6 @@ from app.services.infrastructure.resource_platform.virtual_resources.values impo
 )
 
 __all__ = [
-    "CONTEXT_ASSEMBLY_IDENTITY_NAMESPACE",
     "OPERATION_ACTIVATE",
     "OPERATION_OBSERVE",
     "OPERATION_READ_CONTENT",

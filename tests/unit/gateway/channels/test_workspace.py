@@ -11,6 +11,7 @@ import pytest
 
 from app.gateway.channels.workspace import ChannelWorkspaceBridge
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
+from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
 from app.schemas.gateway.channels import (
     ChannelBindingTarget,
     ChannelChatIdentity,
@@ -60,18 +61,25 @@ def accepted_payload(binding_target: ChannelBindingTarget) -> dict[str, object]:
         "session_id": binding_target.session_id, "thread_id": binding_target.thread_id,
         "operation_id": "operation", "status": "accepted", "accepted": {
             "operation_id": "operation", "message_id": "message", "job_id": "job", "turn_id": "turn",
-            "thread_id": binding_target.thread_id, "status": "running", "dispatch": {
-                "session_id": SESSION_ID, "thread_id": THREAD_ID, "job_id": "job", "job_status": "running",
-                "queued_jobs_ahead": 0, "queued_job_count": 0, "pending_job_count": 0,
-            },
+            "session_id": binding_target.session_id, "thread_id": binding_target.thread_id,
+            "delivery": "after_execution", "disposition": "opened",
+            "received_commit_id": 1, "revision": 1, "execution_id": "execution", "assembly_id": None,
         },
     }
 
 
 @pytest.mark.asyncio
-async def test_lost_submission_response_queries_once_without_reposting(
+@pytest.mark.parametrize(("response_kind", "outcome", "methods"), [
+    ("accepted", "accepted", ["POST"]),
+    ("rejected", "not_received", ["POST"]),
+    ("response_lost", "accepted", ["POST", "GET"]),
+    ("error_after_commit", "accepted", ["POST", "GET"]),
+    ("unconfirmed_error", "unknown", ["POST", "GET"]),
+])
+async def test_submission_uses_workspace_receipt_and_never_reposts(
     channel_registry: GatewayWorkspaceRegistry, binding_target: ChannelBindingTarget,
     channel_input: tuple[ChannelChatIdentity, ChannelInboundMessage], accepted_payload: dict[str, object],
+    response_kind: str, outcome: str, methods: list[str],
 ) -> None:
     requests: list[httpx.Request] = []
 
@@ -85,15 +93,28 @@ async def test_lost_submission_response_queries_once_without_reposting(
             assert payload["run"] == {}
             assert payload["message"]["content"] == "用户原文"
             assert payload["message"]["metadata"]["channel_source"]["sender_name"] == channel_input[1].sender.display_name
-            raise httpx.ReadError("response lost", request=request)
+            if response_kind == "accepted":
+                return httpx.Response(200, json={"data": accepted_payload["accepted"], "request_id": "request"})
+            if response_kind == "rejected":
+                return httpx.Response(503, headers={MESSAGE_SUBMISSION_OUTCOME_HEADER: "not_received"})
+            if response_kind == "response_lost":
+                raise httpx.ReadError("response lost", request=request)
+            return httpx.Response(409)
+        assert request.url.path.endswith(f"/threads/{THREAD_ID}/message-submissions/operation")
+        if response_kind == "unconfirmed_error":
+            return httpx.Response(200, json={"data": {
+                "session_id": SESSION_ID, "thread_id": THREAD_ID,
+                "operation_id": "operation", "status": "unknown",
+            }})
         return httpx.Response(200, json={"data": accepted_payload, "request_id": "request"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         result = await ChannelWorkspaceBridge(registry=channel_registry, client=client).submit_message(
             binding_target, "operation", *channel_input, "request",
         )
-    assert result.status == "accepted" and result.turn_id == "turn"
-    assert [request.method for request in requests] == ["POST", "GET"]
+    assert result.status == outcome
+    assert result.turn_id == ("turn" if outcome == "accepted" else None)
+    assert [request.method for request in requests] == methods
     assert not channel_registry._route_reference_counts
 
 

@@ -55,7 +55,6 @@ ANNOTATION_FIELDS = (
     "structured_prompt_kind", "structured_prompt_schema_version",
     "boxteam_model_plan_id",
     "goal_id", "goal_continuation", "goal_objective", "goal_budget_limited", "goal_objective_updated", "goal_control_revision",
-    "team_id", "team_task_id", "coordinator_thread_id", "member_thread_id",
     "boxteam_generation_run_id", "boxteam_generator_id", "boxteam_generation_phase",
     "attempt", "missing_tools", "source_address", "target", "communication_id", "kind", "reply_required", "reply_to_communication_id",
     "source", "channel_source",
@@ -63,7 +62,8 @@ ANNOTATION_FIELDS = (
     "task_id", "task_revision", "task_check_only",
     "interrupted_at",
     "replay_action", "replaced_message_id",
-    "parent_session_id",
+    "parent_session_id", "parent_thread_id",
+    "source_execution_id", "terminal_id", "terminal_completion_event_id", "command_start_sequence",
     "token_usage",
     "model_token_usage",
 )
@@ -157,7 +157,7 @@ def project_annotations(item: CanonicalItemRecord) -> dict[str, object]:
     }}
     provenance = {
         key: result[key]
-        for key in ("source", "channel_source", "parent_session_id", "source_address", "target", "communication_id", "kind", "reply_required", "reply_to_communication_id")
+        for key in ("source", "channel_source", "parent_session_id", "parent_thread_id", "source_address", "target", "communication_id", "kind", "reply_required", "reply_to_communication_id")
         if key in result
     }
     if provenance:

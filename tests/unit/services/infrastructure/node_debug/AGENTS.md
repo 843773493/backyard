@@ -14,8 +14,7 @@ node_debug/
 ├── test_node_debug_source_reconciliation.py  源码映射重建
 ├── test_node_debug_exception_message.py      异常消息归一
 ├── test_node_debug_session_store.py          调试会话持久状态
-├── test_node_debug_thread_ownership.py        Thread 所有权与隔离
-└── test_node_debug_fork.py                    fork 状态继承
+└── test_node_debug_thread_ownership.py       Thread 运行所有权与隔离
 ```
 
 # 可修改内容

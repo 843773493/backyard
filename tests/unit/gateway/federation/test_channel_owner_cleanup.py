@@ -10,9 +10,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.core.sqlite_state import SQLiteStateDatabase
 from app.gateway.credentials import FederationCredentialStore
+from app.gateway.federation import RemoteGatewayConnection
 from app.gateway.federation import channel_owner as channel_owner_module
 from app.gateway.federation.channel import (
     ChannelHandshake,
@@ -20,7 +22,7 @@ from app.gateway.federation.channel import (
 )
 from app.gateway.federation.channel_owner import FederationChannelOwner
 from app.gateway.federation.dialer import HubDialRequest
-from app.gateway.federation.identity import FederationPeerIdentity
+from app.gateway.federation.identity import FederationPeerIdentity, public_key_pem
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.protocol import build_request_frame
 from app.gateway.federation.rpc import FederationRpcService
@@ -29,9 +31,9 @@ from app.gateway.federation.store import (
     federation_control_database,
 )
 from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
+from app.gateway.registry import GatewayWorkspaceRegistry
 
 
 class _IdleTransport:
@@ -125,12 +127,17 @@ async def federation_case(tmp_path: Path) -> AsyncIterator[_FederationCase]:
         policy_store=FederationPolicyStore(),
         control_store=control_store,
         signing_key=object(),
-        catalog=WorkspaceCatalogPort(http_client=http_client),
         session_main=WorkspaceSessionMainPort(http_client=http_client),
         credential_store=credential_store,
     )
+    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json")
+    registry.upsert_remote_gateway(RemoteGatewayConnection(
+        connection_id="connection_test", name="远端", host="localhost", port=22, username="test",
+        private_key_path=None, ssh_config_host=None, remote_gateway_port=8014,
+        remote_gateway_id="gateway_peer", protocol_version=1, source_owner="manual",
+    ))
     owner = FederationChannelOwner(
-        registry=object(),
+        registry=registry,
         credentials=credential_store,
         gateway_root=gateway_root,
         service=service,
@@ -152,6 +159,7 @@ async def federation_case(tmp_path: Path) -> AsyncIterator[_FederationCase]:
     finally:
         await http_client.aclose()
         control_store.close()
+        registry.close()
 
 
 def _session(
@@ -167,7 +175,7 @@ def _session(
             peer=FederationPeerIdentity(
                 gateway_id="gateway_peer",
                 connection_id="connection_test",
-                public_key_pem="unused-test-key",
+                public_key_pem=public_key_pem(Ed25519PrivateKey.generate()),
             ),
             credential_digest="0" * 64,
             local_role="hub",

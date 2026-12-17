@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { threadStatusSyncError, queuedThreadMessages, type ThreadStatusInput } from "./threadStatus";
+import { threadExecutionNotice, threadStatusSyncError, queuedThreadMessages, type ThreadStatusInput } from "./threadStatus";
 import { createSessionTurnTimeline } from "./session/turnTimeline";
 import { conversation } from "../components/chat/turn/chatTurnTestFixtures";
 import type { ConversationView } from "../types/frontend";
@@ -13,6 +13,22 @@ function running(): ConversationView {
     streamStatus: "open", lastEventSeq: 8, failure: null, resumable: true,
     activeState: { kind: "model_output", phase: "reasoning", entity_id: "model", status: "running" } } };
 }
+
+test("实时和历史失败都保留原 Job 与公开原因", () => {
+  const failure = { code: "execution_error", message: "模型连接中断",
+    details: { cause: { message: "上游关闭了连接" } } };
+  const history = { ...conversation("error"), turnFailure: failure };
+  const live: ConversationView = { ...history, displayMode: "live", turnFailure: undefined,
+    messageStream: { connectionStatus: "connected", streamStatus: "failed", lastEventSeq: 9, resumable: false,
+      failure: { ...failure, afterInterruptRequested: false, resumable: false } } };
+  const notice = threadExecutionNotice(history);
+  expect(notice).toMatchObject({ jobId: "job_1", message: failure.message, details: failure.details });
+  expect(threadExecutionNotice(live)).toEqual(notice);
+  const first = threadExecutionNotice({ ...live, executionId: "first" });
+  const retry = threadExecutionNotice({ ...live, executionId: "retry" });
+  expect(first?.id).toBe("execution:first");
+  expect(retry?.id).toBe("execution:retry");
+});
 
 test("只统计后端已接受的队列，保留后端排队顺序", () => {
   const queued: ConversationView = { ...conversation("queued"), pending: true, queueDispatchPolicy: "after_execution", enqueueSequence: 1, pendingPosition: 1 };

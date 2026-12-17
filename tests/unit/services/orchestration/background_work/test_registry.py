@@ -183,9 +183,9 @@ def session_stop_factory(background_case):
                 session_id=session_id, thread_id=thread_id, job_id="main-job", status="cancelled",
                 interrupt_request_id="interrupt-main", phase="completed"))),
             resources=SessionResourceProviderRegistry((BackgroundTaskResourceProvider(task_registry=registry),)),
-            debug=SimpleNamespace(drain_session=AsyncMock()), policy=policies.__getitem__,
+            policy=policies.__getitem__,
             drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(),
-            advancement_changed=lambda: None, pause_automations=AsyncMock(), resume_execution=AsyncMock())
+            advancement_changed=lambda: None, pause_persistent_tasks=AsyncMock(), resume_execution=AsyncMock())
 
     return build
 
@@ -326,6 +326,28 @@ async def test_derived_freeze_factory_runs_once_inside_admission_and_skips_busy(
     assert busy is None and calls == ["freeze", "freeze"] and released == []
     with store.control(session_id, read_only=True) as control:
         assert len(control.list_background_tasks()) == 2
+
+
+@pytest.mark.asyncio
+async def test_busy_automatic_offer_is_not_queued_or_replayed(background_case):
+    _store, _session_id, _thread_id, _handler, registry_factory = background_case
+    registry = registry_factory(())
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def first():
+        entered.set()
+        await release.wait()
+        finished.set()
+
+    async def unaccepted():
+        pytest.fail("未受理的辅助任务不得补跑")
+
+    assert registry.offer_derived(first)
+    await asyncio.wait_for(entered.wait(), 5)
+    assert not registry.offer_derived(unaccepted)
+    release.set()
+    await asyncio.wait_for(finished.wait(), 5)
+    await registry.stop()
 
 
 @pytest.mark.asyncio

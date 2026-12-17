@@ -8,11 +8,11 @@ import json
 from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.domain.itemized.serialization import normalize_wire_request
 from app.domain.session_catalog import ForkCapturedPoint
-from app.services.business.session_context_query.resources import (
-    workspace_session_inventory_uri,
-)
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_TOOL_CATALOG_RESOURCE_ID,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    workspace_session_inventory_uri,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -30,6 +30,7 @@ from tests.integration.backend.sessions.test_rollout_fork_transfer import (
 )
 from tests.support.api_helpers import create_session
 from tests.support.communication.federation import CommunicationNode
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 
@@ -41,7 +42,7 @@ def _sealed_aggregates(
     aggregates = {"skill-entry:workspace:catalog:catalog", MCP_TOOL_CATALOG_RESOURCE_ID}
     result = {}
     with RolloutCheckpointSaver(node.workspace / ".boxteam/sessions") as saver:
-        assemblies = saver.list_context_assemblies(session, thread) if assembly_ids is None else tuple(
+        assemblies = read_retained_request_snapshots(saver._storage, session, thread) if assembly_ids is None else tuple(
             saver.get_context_assembly(session, thread, assembly_id=identity) for identity in assembly_ids
         )
         assert assemblies
@@ -167,6 +168,12 @@ async def _capture_receipt(transfer_triad, *, prefix: bool):
     assert repeated.status_code == 200, repeated.text
     assert repeated.json()["data"] == published
     assert _capture_record(target, key) == target_capture
+    explicit_copy = {**request, "relationship": "detached"}
+    changed = await _post_fork(
+        target, source_session, explicit_copy, _fork_deadline(target, explicit_copy, deadlines),
+        stage="offline receipt with changed relationship",
+    )
+    assert changed.status_code == 409, changed.text
     assert _provider_call_count(model) == calls_before
 
     await _send(target, target_session, "capture-receipt-successor", model=model, reply="capture-receipt-new-answer")

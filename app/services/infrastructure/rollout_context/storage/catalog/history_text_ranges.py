@@ -9,9 +9,11 @@ import sqlite3
 from collections.abc import Iterable
 from typing import BinaryIO
 
-from app.domain.itemized.identity.refs import ContextRef
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
+    read_catalog_body,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.item_reader import (
     CATALOG_READ_COLUMNS,
@@ -21,14 +23,40 @@ from app.services.infrastructure.rollout_context.storage.catalog.item_reader imp
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
 )
+from app.services.mapping.itemized.history import compaction_history_fields
 
 _STRING_TOKEN = re.compile(rb'"(?:[^"\\]|\\.)*"')
 _GENERATED_FIELDS = frozenset({"role", "kind", "carrier_type", "encrypted_hash", "type"})
+# 小记录已有 canonical 位置和正文 hash，保留行数即可；大记录仍按原字节切片。
+INLINE_HISTORY_ITEM_BYTES = 32 * 1024
+
+
+def summary_history_items(
+    connection: sqlite3.Connection, summary_item_id: str, *, checkpoint_ns: str, limit: int = -1,
+) -> tuple[str, ...]:
+    """沿摘要的直接来源查已登记原文，派生输出没有原文范围。"""
+    return tuple(item_id for (item_id,) in connection.execute(
+        "WITH RECURSIVE origins(item_id,session_id,thread_id) AS (VALUES (?,NULL,NULL) UNION "
+        "SELECT relation.target_id,relation.target_session_id,relation.target_thread_id "
+        "FROM origins JOIN item_catalog summary USING(item_id) "
+        "JOIN canonical_item_relation_targets relation USING(item_sequence) "
+        "WHERE summary.semantic_kind='compaction_summary' AND relation.relation='derived_from' "
+        "AND relation.target_kind='canonical_item') "
+        "SELECT origins.item_id FROM origins CROSS JOIN item_catalog item USING(item_id) "
+        "CROSS JOIN compaction_history_range_index history USING(item_sequence) "
+        "WHERE history.checkpoint_ns=? AND history.source_session_id=origins.session_id "
+        "AND history.source_thread_id=origins.thread_id UNION ALL "
+        "SELECT origins.item_id FROM origins CROSS JOIN compaction_history_range_index history "
+        "ON history.detached_item_id=origins.item_id WHERE history.checkpoint_ns=? "
+        "AND history.item_sequence IS NULL AND history.source_session_id=origins.session_id "
+        "AND history.source_thread_id=origins.thread_id LIMIT ?",
+        (summary_item_id, checkpoint_ns, checkpoint_ns, limit),
+    ))
 
 
 def history_line_locators(
     raw: bytes, fields: Iterable[tuple[str, object]], *, header: str,
-) -> list[tuple[str, int | None, int | None, str | None, int, str | None]]:
+) -> list[tuple[str, int | None, int | None, bytes | None, int, str | None]]:
     """采用时由已完整校验的原件建立 locator；长文本每行至多1024字符。"""
     tokens: dict[str, int] = {}
     for match in _STRING_TOKEN.finditer(raw):
@@ -40,7 +68,7 @@ def history_line_locators(
             encoded = canonical_json_text(value).encode("utf-8")
             start = raw.find(encoded)
             if start >= 0:
-                result.append((prefix, start, len(encoded), hashlib.sha256(encoded).hexdigest(), 0, None))
+                result.append((prefix, start, len(encoded), hashlib.sha256(encoded).digest(), 0, None))
             else:
                 result.append((prefix, None, None, None, 0, encoded.decode("utf-8")))
             continue
@@ -56,37 +84,55 @@ def history_line_locators(
             encoded = canonical_json_text(value[start:start + 1024]).encode("utf-8")[1:-1]
             if raw[offset:offset + len(encoded)] != encoded:
                 raise ValueError("compaction-history-source-mismatch: 原件字符串编码与安全片段不一致")
-            result.append((prefix, offset, len(encoded), hashlib.sha256(encoded).hexdigest(), 1, None))
+            result.append((prefix, offset, len(encoded), hashlib.sha256(encoded).digest(), 1, None))
             offset += len(encoded)
     return result
 
 
 def read_history_page(
     connection: sqlite3.Connection, stream: BinaryIO, *, checkpoint_ns: str,
-    ref: ContextRef, line_start: int, first: int, end: int, max_bytes: int,
+    item_id: str, revision: str, content_hash: str, source_session_id: str, source_thread_id: str,
+    line_start: int, line_count: int, first: int, end: int, max_bytes: int,
+    source_catalog: sqlite3.Connection | None = None,
 ) -> list[str]:
     """页读只读取本页 locator 命中的字节；原件完整性在采用时已验证。"""
-    row = connection.execute(
-        "SELECT item.content_hash,item.source_revision,item.jsonl_offset,item.jsonl_length,"
-        + CATALOG_READ_COLUMNS + CATALOG_READ_JOINS + "WHERE item.item_id=?", (ref.ref_id,),
+    catalog = source_catalog if source_catalog is not None else connection
+    row = catalog.execute(
+        "SELECT item.content_hash,item.source_revision,item.jsonl_offset,item.jsonl_length,item.item_sequence,item.payload_length,"
+        + CATALOG_READ_COLUMNS + CATALOG_READ_JOINS + "WHERE item.item_id=?", (item_id,),
     ).fetchone()
     if row is None:
         raise ValueError(f"detail-unavailable: 压缩原文范围已不可读，line_start={line_start}")
-    if row[:2] != (ref.content_hash, ref.source_revision):
+    if row[:2] != (content_hash, revision):
         raise ValueError("source-mismatch: 原文 locator 与冻结版本不一致")
     offset, length = row[2:4]
-    validate_catalog_read_boundary(connection, row[4:], item_id=ref.ref_id, offset=offset, length=length,
+    validate_catalog_read_boundary(catalog, row[6:], item_id=item_id, offset=offset, length=length,
                                    validated_commits=set(), validated_scopes=set())
-    require_historical_scope(connection, ref.session_id, ref.thread_id,
+    require_historical_scope(catalog, source_session_id, source_thread_id,
                              current_owner=(row[-3], row[-2]))
+    if length <= INLINE_HISTORY_ITEM_BYTES:
+        stream.seek(offset)
+        raw = stream.read(length)
+        item = read_catalog_body(
+            raw, sequence=row[4], item_id=item_id, catalog_hash=content_hash, payload_length=row[5],
+            source_revision=revision,
+        )
+        locators = history_line_locators(raw, compaction_history_fields(item),
+                                        header=f"[{item.semantic_kind} {item.item_id}]")
+        if len(locators) != line_count:
+            raise ValueError("compaction-history-source-mismatch: 原文行数与采用时不一致")
+        rows = ((ordinal, *locators[ordinal]) for ordinal in range(first, end))
+    else:
+        raw = None
+        rows = connection.execute(
+            "SELECT line_ordinal,prefix,source_offset,source_length,source_hash,quoted,literal FROM compaction_history_lines "
+            "WHERE checkpoint_ns=? AND line_start=? AND line_ordinal>=? AND line_ordinal<? ORDER BY line_ordinal",
+            (checkpoint_ns, line_start, first, end),
+        )
     lines: list[str] = []
     used = 0
     expected = first
-    for ordinal, prefix, start, count, digest, quoted, literal in connection.execute(
-        "SELECT line_ordinal,prefix,source_offset,source_length,source_hash,quoted,literal FROM compaction_history_lines "
-        "WHERE checkpoint_ns=? AND item_id=? AND source_revision=? AND line_ordinal>=? AND line_ordinal<? ORDER BY line_ordinal",
-        (checkpoint_ns, ref.ref_id, ref.source_revision, first, end),
-    ):
+    for ordinal, prefix, start, count, digest, quoted, literal in rows:
         if ordinal != expected:
             raise ValueError("compaction-history-source-mismatch: 原文行位置索引不连续")
         expected += 1
@@ -97,10 +143,13 @@ def read_history_page(
         if literal is None:
             if type(start) is not int or type(count) is not int or not 0 <= start < start + count < length:
                 raise ValueError("compaction-history-source-mismatch: 原文片段超出已提交 Item")
-            stream.seek(offset + start)
-            chunk = stream.read(count)
-            if len(chunk) != count or hashlib.sha256(chunk).hexdigest() != digest:
-                raise ValueError("source-mismatch: 原文片段与采用时冻结字节不一致")
+            if raw is not None:
+                chunk = raw[start:start + count]
+            else:
+                stream.seek(offset + start)
+                chunk = stream.read(count)
+                if len(chunk) != count or hashlib.sha256(chunk).digest() != digest:
+                    raise ValueError("source-mismatch: 原文片段与采用时冻结字节不一致")
             quote = '"' if quoted else ""
             body = quote + chunk.decode("utf-8") + quote
         else:

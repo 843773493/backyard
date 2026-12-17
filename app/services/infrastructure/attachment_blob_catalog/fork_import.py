@@ -9,11 +9,11 @@ from pathlib import Path
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.core.atomic_fs import fsync_directory
+from app.core.execution_identity import get_current_gateway_id
+from app.core.filesystem import fsync_directory
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.services.infrastructure.attachment_blob_catalog.directories import (
     copy_directory_files,

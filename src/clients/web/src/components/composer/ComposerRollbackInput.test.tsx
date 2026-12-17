@@ -1,5 +1,5 @@
 import React, { useMemo, useRef } from "react";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { ComposerContext, type ComposerContextType } from "../../hooks/app/appContext";
 import {
@@ -12,27 +12,21 @@ import type { AppState } from "../../types/frontend";
 import type { Agent } from "../../types/backend";
 import Composer from "./Composer";
 import { installComposerTestGlobals } from "./composerTestFixtures";
+import * as executionApi from "../../api/jobs";
+import * as transfers from "../../api/workspaceFileTransfers";
 
-const WORKSPACE_ID = "workspace";
+const WORKSPACE_UUID = "00000000-0000-0000-0000-000000000001";
+const WORKSPACE_ID = JSON.stringify(["gateway-test", WORKSPACE_UUID]);
 const SESSION_ID = "session";
-const SCOPE_KEY = "workspace::session";
+const THREAD_ID = "thr_00000000700070008000000000000001";
+const SCOPE_KEY = `["gateway-test","${WORKSPACE_UUID}"]::${SESSION_ID}`;
 
 const agent = (): Agent => ({
   agent_id: "default",
   name: "default",
-  model: "primary",
+  default_model_plan_id: "default",
   tools: [],
   capabilities: [],
-  models: [
-    {
-      model_ref: { provider_id: "provider_a", model_id: "default" },
-      model: "model-a",
-      custom_llm_provider: "openai",
-      available: true,
-      workspace_default: false,
-      configuration_error: null,
-    },
-  ],
   workspace_default: false,
 }) as unknown as Agent;
 
@@ -42,12 +36,15 @@ function appState(sessionId: string = SESSION_ID): AppState {
     activeGatewayWorkspaceId: WORKSPACE_ID,
     currentSession: {
       session_id: sessionId,
-      workspace_id: WORKSPACE_ID,
+      thread_id: THREAD_ID,
+      workspace_id: WORKSPACE_UUID,
       title: "回填不覆盖",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     },
     currentSessionWorkspaceId: WORKSPACE_ID,
+    threadSelection: { session_id: sessionId, thread_id: THREAD_ID, revision: 1,
+      agent_id: "default", model_plan_id: "default" },
     contentView: "default",
     uiSettings: {
       layout: {},
@@ -57,8 +54,8 @@ function appState(sessionId: string = SESSION_ID): AppState {
     },
     agents: [agent()],
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
     currentGoal: null,
     currentGoalSessionId: null,
     goalLoading: false,
@@ -98,7 +95,7 @@ function mountComposer(actions: Actions, sessionId: string = SESSION_ID): ReactT
     const ref = useRef<ComposerStateSnapshot | null>(null);
     const snapshot = reuseComposerStateSnapshot(
       ref.current,
-      selectComposerState(state, `workspace::${sessionId}`),
+      selectComposerState(state, `["gateway-test","${WORKSPACE_UUID}"]::${sessionId}`),
     );
     ref.current = snapshot;
     const value = useMemo<ComposerContextType>(
@@ -128,7 +125,12 @@ function mountComposer(actions: Actions, sessionId: string = SESSION_ID): ReactT
 let restoreComposerGlobals = () => {};
 
 function installComposerEnvironment(): void {
-  restoreComposerGlobals = installComposerTestGlobals();
+  const restoreGlobals = installComposerTestGlobals();
+  const observe = spyOn(executionApi, "observeThreadExecution").mockResolvedValue(undefined);
+  restoreComposerGlobals = () => {
+    observe.mockRestore();
+    restoreGlobals();
+  };
 }
 
 afterEach(() => {
@@ -199,21 +201,37 @@ describe("Composer 发送失败回填：不得覆盖在途期间新输入的草�
 
   test("在途失败回填只补空白附件，不覆盖用户新添加的附件", async () => {
     installComposerEnvironment();
-    class FakeFileReader {
-      result: string = "data:text/plain;base64,QQ==";
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      readAsDataURL(): void {
-        this.onload?.();
-      }
-    }
-    Object.defineProperty(globalThis, "FileReader", {
-      configurable: true,
-      value: FakeFileReader,
+    const committed = new Map<string, transfers.AttachmentTransferReceipt>();
+    const upload = spyOn(transfers, "sendAttachmentTransfer").mockImplementation(async (
+      _port, _workspaceId, operationId, file, _target, _signal, beforeWrite,
+    ) => {
+      beforeWrite?.();
+      const receipt: transfers.AttachmentTransferReceipt = {
+        operation_id: operationId, kind: "attachment", state: "committed",
+        receipt_revision: 1, queue_seq: 1,
+        result: { file_id: operationId, name: file.name, content_type: file.type },
+      };
+      committed.set(operationId, receipt);
+      return receipt;
     });
+    const read = spyOn(transfers, "getAttachmentTransfer").mockImplementation(async (_port, _workspaceId, operationId) => {
+      const receipt = committed.get(operationId);
+      if (!receipt) throw new Error("测试附件尚未提交");
+      return receipt;
+    });
+    const observe = spyOn(transfers, "observeWorkspaceFileTransfers").mockReturnValue(() => {});
+    const restoreEnvironment = restoreComposerGlobals;
+    restoreComposerGlobals = () => {
+      upload.mockRestore();
+      read.mockRestore();
+      observe.mockRestore();
+      restoreEnvironment();
+    };
     let rejectSend: (error: unknown) => void = () => undefined;
+    const sentAttachmentNames: (string | null | undefined)[] = [];
     const renderer = mountComposer(baseActions({
-      sendMessage: () => new Promise<void>((_resolve, reject) => {
+      sendMessage: (_content, attachments) => new Promise<void>((_resolve, reject) => {
+        sentAttachmentNames.push(...(attachments ?? []).map(attachment => attachment.name));
         rejectSend = reject;
       }),
     }), "session_rollback_attachments");
@@ -221,7 +239,7 @@ describe("Composer 发送失败回填：不得覆盖在途期间新输入的草�
       await act(async () => {
         renderer.root.findByProps({ id: "input" }).props.onPaste({
           clipboardData: {
-            files: [{ name, type: "text/plain" }],
+            files: [new File(["test"], name, { type: "text/plain" })],
             items: [],
           },
           preventDefault: () => undefined,
@@ -233,9 +251,11 @@ describe("Composer 发送失败回填：不得覆盖在途期间新输入的草�
 
     await pasteFile("a.txt");
     expect(JSON.stringify(renderer.toJSON())).toContain("a.txt");
+    expect(renderer.root.findByProps({ id: "sendButton" }).props["aria-disabled"]).toBe(false);
     act(() => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
     });
+    expect(sentAttachmentNames).toEqual(["a.txt"]);
     // 发送后附件托盘已清空。
     expect(JSON.stringify(renderer.toJSON())).not.toContain("a.txt");
 

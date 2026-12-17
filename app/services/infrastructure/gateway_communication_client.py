@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from copy import copy
 from dataclasses import asdict
 
@@ -27,6 +28,8 @@ from app.protocol.federation import (
     FEDERATION_ERROR_CODES,
     FEDERATION_HARDENING_ACTIVE,
     FEDERATION_TARGET_OWNER_REJECTED,
+    WAIT_RELAY_DEADLINE_HEADER,
+    WAIT_RELAY_MARGIN_SECONDS,
 )
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
@@ -111,12 +114,20 @@ class GatewayCommunicationClient:
                         raise RuntimeError(detail)
                     break
 
-    async def _request(self, path: str, body: dict[str, object], *, timeout: float | None = None) -> dict[str, object]:
+    async def _request(
+        self, path: str, body: dict[str, object], *, wait_budget_seconds: float | None = None,
+    ) -> dict[str, object]:
         request_id = require_current_request_id("GatewayCommunicationClient")
+        headers = {"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id}
+        timeout = self._connection.resolve_timeout_seconds()
+        if wait_budget_seconds is not None:
+            relay_seconds = wait_budget_seconds + WAIT_RELAY_MARGIN_SECONDS
+            headers[WAIT_RELAY_DEADLINE_HEADER] = str(time.time() + relay_seconds)
+            # 来源 HTTP 还需等待入口 Gateway 交付已经结清的联邦回执。
+            timeout = relay_seconds + 5
         async with httpx.AsyncClient(
             base_url=self._connection.resolve_gateway_url(), trust_env=False,
-            timeout=timeout if timeout is not None else self._connection.resolve_timeout_seconds(),
-            headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id},
+            timeout=timeout, headers=headers,
         ) as client:
             try:
                 response = await client.post(path, json=body)
@@ -206,12 +217,12 @@ class GatewayCommunicationClient:
 
     async def operation(
         self, *, operation: str, target: GlobalThreadAddress,
-        body: dict[str, object], timeout: float | None = None,
+        body: dict[str, object], wait_budget_seconds: float | None = None,
     ) -> dict[str, object]:
         try:
             return await self._request("/api/gateway/federation/relay", {
                 "operation": operation, "target": asdict(target), "body": body,
-            }, timeout=timeout)
+            }, wait_budget_seconds=wait_budget_seconds)
         except httpx.RequestError as error:
             if operation not in {"send", "reply", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"}:
                 raise

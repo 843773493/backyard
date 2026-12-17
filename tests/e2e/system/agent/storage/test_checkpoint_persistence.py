@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.domain.itemized.records import CANONICAL_ITEM_FORMAT_VERSION
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.processes.workspace import (
@@ -107,7 +108,7 @@ async def test_checkpoint_save_reload_and_survive_restart(
 
     first_records = _read_rollout_messages(rollout_jsonl)
     assert first_records, "第一次运行后 rollout JSONL 文件为空"
-    assert all(record["format_version"] == 3 for record in first_records)
+    assert all(record["format_version"] == CANONICAL_ITEM_FORMAT_VERSION for record in first_records)
     assert all(record["record_type"] == "item" for record in first_records)
     assert {
         record["wire_role"]

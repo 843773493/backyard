@@ -11,7 +11,7 @@ function subscribe(port: number, sessionId: string, threadId: string,
   options: Partial<Parameters<typeof streamThreadTranscript>[2]> = {}) {
   const controller = new AbortController();
   subscriptions.push(controller);
-  return streamThreadTranscript(port, { sessionId, threadId, workspaceId: null }, {
+  return streamThreadTranscript(port, { sessionId, threadId, workspaceRequestKey: null }, {
     signal: controller.signal, cursor: () => null, onHistoryVersion: () => {}, onEvent: () => {},
     onDisconnected: () => {}, onSettled: () => {}, ...options,
   });

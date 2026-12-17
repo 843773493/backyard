@@ -1,10 +1,11 @@
-"""正式 schema4 初始化的 registry/真实 SQLite 合同。"""
+"""当前 rollout 初始化的 registry/真实 SQLite 合同。"""
 
 from __future__ import annotations
 
 import json
 import sqlite3
 from dataclasses import replace
+from zlib import compress, decompress
 
 import pytest
 
@@ -117,12 +118,12 @@ def test_registry_roundtrip_has_no_early_binding_or_body(registry_db, draft, mon
     assert registered.draft.contributions[0].body is None
     assert registered.draft.contributions[0].contribution_ordinal is None
     assert registered.draft.tool_set_refs[0].assembly_id is None
-    assert registered.draft_json == connection.execute(
-        "SELECT draft_json FROM context_plans"
-    ).fetchone()[0]
+    assert connection.execute("SELECT creation_manifest, draft_manifest FROM context_plans").fetchone() == (
+        b"", registered.draft_manifest,
+    )
     assert connection.execute(
-        "SELECT assembly_id FROM tool_set_snapshots"
-    ).fetchall() == [(None,)]
+        "SELECT 1 FROM sqlite_schema WHERE name='context_plan_refs'"
+    ).fetchone() is None
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (
         0,
     )
@@ -214,19 +215,6 @@ def test_registry_requires_owner_and_explicit_transaction(registry_db, draft):
     assert connection.execute("SELECT count(*) FROM context_plans").fetchone() == (0,)
 
 
-@pytest.mark.parametrize(
-    "table", ["context_plan_refs", "context_plan_contributions", "tool_set_snapshots"]
-)
-def test_recovery_rejects_missing_registry_without_repair(registry_db, draft, table):
-    _saver, session, connection, _accepted = registry_db
-    _create(connection, draft)
-    with connection:
-        connection.execute(f"DELETE FROM {table}")
-    with pytest.raises(ValueError, match="source-mismatch"):
-        read_registration(connection, session, draft.thread_id, draft.plan_id)
-    assert connection.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
-
-
 def test_draft_revision_is_cas_and_keeps_initial_creation_identity(registry_db, draft):
     _saver, session, connection, _accepted = registry_db
     first = _create(connection, draft)
@@ -237,19 +225,30 @@ def test_draft_revision_is_cas_and_keeps_initial_creation_identity(registry_db, 
     assert revised.revision == 1
     assert revised.creation_hash == first.creation_hash
     assert revised.draft.tool_set_refs == ()
-    assert connection.execute("SELECT count(*) FROM tool_set_snapshots").fetchone() == (
-        0,
-    )
     assert _create(connection, draft) == revised
     with pytest.raises(ValueError, match="plan-revision-conflict"), connection:
         connection.execute("BEGIN IMMEDIATE")
         revise_registration(connection, draft, expected_revision=0)
     assert read_registration(connection, session, draft.thread_id, draft.plan_id) == revised
     raw, digest = connection.execute(
-        "SELECT draft_json, draft_hash FROM context_plans"
+        "SELECT draft_manifest, draft_hash FROM context_plans"
     ).fetchone()
-    assert raw == canonical_json_bytes(revised.draft.to_dict()).decode("utf-8")
-    assert digest == sha256_jcs(json.loads(raw))
+    assert decompress(raw) == canonical_json_bytes(revised.draft.to_dict())
+    assert digest == sha256_jcs(json.loads(decompress(raw)))
+    second_input = replace(changed, history_view_revision=2)
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        second = revise_registration(connection, second_input, expected_revision=1)
+    assert connection.execute("SELECT creation_manifest FROM context_plans").fetchone() == (first.draft_manifest,)
+    assert _create(connection, draft) == second
+    with pytest.raises(ValueError, match="plan-idempotency-conflict"):
+        _create(connection, changed)
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        restored = revise_registration(connection, draft, expected_revision=2)
+    assert connection.execute("SELECT creation_manifest FROM context_plans").fetchone() == (b"",)
+    assert restored.revision == 3
+    assert _create(connection, draft) == restored
 
 
 @pytest.mark.parametrize("failure", ["noncanonical", "digest", "typed"])
@@ -258,15 +257,15 @@ def test_registry_cold_read_keeps_manifest_error_before_typed_parser(
 ):
     _saver, session, connection, _accepted = registry_db
     _create(connection, draft)
-    original = connection.execute("SELECT draft_json FROM context_plans").fetchone()[0]
-    value = json.loads(original)
+    original = connection.execute("SELECT draft_manifest FROM context_plans").fetchone()[0]
+    value = json.loads(decompress(original))
     value["selection_policy"] = None
     encoded = canonical_json_bytes(value).decode("utf-8")
     raw = " " + encoded if failure == "noncanonical" else encoded
     digest = sha256_jcs(value) if failure == "typed" else sha256_jcs("wrong")
     with connection:
         connection.execute(
-            "UPDATE context_plans SET draft_json = ?, draft_hash = ?", (raw, digest)
+            "UPDATE context_plans SET draft_manifest = ?, draft_hash = ?", (compress(raw.encode()), digest)
         )
     before = connection.execute("SELECT * FROM context_plans").fetchall()
     if failure == "typed":
@@ -279,21 +278,19 @@ def test_registry_cold_read_keeps_manifest_error_before_typed_parser(
     assert connection.execute("SELECT * FROM context_plans").fetchall() == before
 
 
-@pytest.mark.parametrize("tamper", ["creation_hash", "creation_json"])
+@pytest.mark.parametrize("tamper", ["creation_hash", "creation_manifest"])
 def test_revised_plan_still_authenticates_initial_creation_preimage(
     registry_db, draft, tamper
 ):
     saver, session, connection, _accepted = registry_db
     initial = saver.create_context_plan(session, draft)
-    initial_json = connection.execute(
-        "SELECT creation_json FROM context_plans"
-    ).fetchone()[0]
+    initial_json = initial.draft_manifest
     revised_input = replace(draft, history_view_revision=7)
     revised = saver.revise_context_plan(session, revised_input, expected_revision=0)
     assert revised.revision == 1
     assert revised.creation_hash == initial.creation_hash
     assert (
-        connection.execute("SELECT creation_json FROM context_plans").fetchone()[0]
+        connection.execute("SELECT creation_manifest FROM context_plans").fetchone()[0]
         == initial_json
     )
     with connection:
@@ -302,29 +299,13 @@ def test_revised_plan_still_authenticates_initial_creation_preimage(
                 "UPDATE context_plans SET creation_hash='forged-after-revision'"
             )
         else:
-            connection.execute("UPDATE context_plans SET creation_json=draft_json")
+            connection.execute("UPDATE context_plans SET creation_manifest=draft_manifest")
     with pytest.raises(ValueError, match="source-mismatch"):
         saver.get_context_plan_registration(
             session, thread_id=draft.thread_id, plan_id=draft.plan_id
         )
     with pytest.raises(ValueError, match="source-mismatch"):
         saver.create_context_plan(session, revised_input)
-
-
-def test_failed_registry_write_rolls_back_header_and_all_indices(registry_db, draft):
-    _saver, _session, connection, _accepted = registry_db
-    connection.execute(
-        "CREATE TRIGGER refuse_tools BEFORE INSERT ON tool_set_snapshots BEGIN SELECT RAISE(ABORT, 'injected'); END"
-    )
-    with pytest.raises(sqlite3.IntegrityError, match="injected"):
-        _create(connection, draft)
-    for table in (
-        "context_plans",
-        "context_plan_refs",
-        "context_plan_contributions",
-        "tool_set_snapshots",
-    ):
-        assert connection.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
 
 
 def test_failure_control_keeps_draft_correctable_without_selection(registry_db, draft):
@@ -422,7 +403,7 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
         snapshot_json = store_snapshot(connection, snapshot.to_dict())
-        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
+        bind_sealed_registration(connection, registered, snapshot_blob=snapshot_json)
     assert (
         read_registration(connection, session, draft.thread_id, draft.plan_id).plan_state
         == "unsealed"
@@ -433,13 +414,13 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
         registered = preflight()
         snapshot_json = _insert_snapshot(connection, snapshot)
         connection.execute("UPDATE context_assemblies SET snapshot_json = ' {}'")
-        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
+        bind_sealed_registration(connection, registered, snapshot_blob=snapshot_json)
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (0,)
     with pytest.raises(RuntimeError, match="injected crash"), connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
         snapshot_json = _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
+        bind_sealed_registration(connection, registered, snapshot_blob=snapshot_json)
         assert (
             read_registration(connection, session, draft.thread_id, draft.plan_id).plan_state
             == "sealed"
@@ -456,11 +437,11 @@ def test_seal_requires_current_draft_and_atomic_snapshot(registry_db, monkeypatc
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
         snapshot_json = _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
+        bind_sealed_registration(connection, registered, snapshot_blob=snapshot_json)
     with connection:
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight()
-        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
+        bind_sealed_registration(connection, registered, snapshot_blob=snapshot_json)
     with pytest.raises(ValueError, match="同一 plan 已封存为不同请求") as error:
         preflight(
             damaged,
@@ -502,8 +483,8 @@ def _insert_snapshot(connection, snapshot):
     # 本用例验证 registry 的事务 port，不冒充完整 storage commit/selection 写入。
     connection.execute(
         "INSERT INTO context_assemblies(assembly_id, session_id, thread_id, turn_id, execution_id, plan_id, "
-        "plan_hash, request_hash, history_view_revision, source_overlay_epoch, snapshot_json, status, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sealed', 'fixture')",
+        "plan_hash, request_hash, history_view_revision, source_overlay_epoch, snapshot_json, snapshot_selection_policy, snapshot_view_id, status, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sealed', 'fixture')",
         (
             snapshot.assembly_id,
             snapshot.session_id,
@@ -516,6 +497,8 @@ def _insert_snapshot(connection, snapshot):
             snapshot.history_view_revision,
             snapshot.source_overlay_epoch,
             snapshot_json,
+            snapshot.selection_policy,
+            snapshot.active_view_id,
         ),
     )
 
@@ -523,29 +506,25 @@ def _insert_snapshot(connection, snapshot):
 
 
 @pytest.mark.parametrize(
-    "mutation", ["draft_json", "draft_hash", "header_key", "early_tool_binding"]
+    "mutation", ["draft_manifest", "draft_hash", "header_key"]
 )
 def test_recovery_rejects_tampered_manifest(registry_db, draft, mutation):
     _saver, session, connection, _accepted = registry_db
     _create(connection, draft)
     with connection:
-        if mutation == "draft_json":
+        if mutation == "draft_manifest":
             raw = json.loads(
-                connection.execute("SELECT draft_json FROM context_plans").fetchone()[0]
+                decompress(connection.execute("SELECT draft_manifest FROM context_plans").fetchone()[0])
             )
             raw["selection_policy"] = "tampered"
             connection.execute(
-                "UPDATE context_plans SET draft_json = ?", (json.dumps(raw),)
+                "UPDATE context_plans SET draft_manifest = ?", (compress(json.dumps(raw).encode()),)
             )
         elif mutation == "draft_hash":
             connection.execute("UPDATE context_plans SET draft_hash = 'bad'")
-        elif mutation == "header_key":
-            connection.execute(
-                "UPDATE context_plans SET plan_creation_idempotency_key = 'bad'"
-            )
         else:
             connection.execute(
-                "UPDATE tool_set_snapshots SET assembly_id = 'premature'"
+                "UPDATE context_plans SET plan_creation_idempotency_key = 'bad'"
             )
     with pytest.raises(ValueError, match="source-mismatch"):
         read_registration(connection, session, draft.thread_id, draft.plan_id)
@@ -785,7 +764,7 @@ def test_nested_body_mutation_is_isolated_before_manifest_redaction(registry_db,
     assert "调用方篡改了原始正文" not in "\n".join(connection.iterdump())
 
 
-@pytest.mark.parametrize("field", ["draft_json", "creation_json"])
+@pytest.mark.parametrize("field", ["draft_manifest", "creation_manifest"])
 def test_registry_restore_rejects_inline_body_with_matching_hash(
     registry_db, draft, field
 ):
@@ -795,9 +774,9 @@ def test_registry_restore_rejects_inline_body_with_matching_hash(
     with connection:
         connection.execute(
             f"UPDATE context_plans SET {field}=?",
-            (canonical_json_bytes(inline).decode(),),
+            (compress(canonical_json_bytes(inline)),),
         )
-        if field == "draft_json":
+        if field == "draft_manifest":
             connection.execute(
                 "UPDATE context_plans SET draft_hash=?", (sha256_jcs(inline),)
             )
@@ -805,26 +784,17 @@ def test_registry_restore_rejects_inline_body_with_matching_hash(
         read_registration(connection, session, draft.thread_id, draft.plan_id)
 
 
-def test_toolset_sql_owner_must_exist_even_outside_registry_api(registry_db, draft):
-    _saver, session, connection, _accepted = registry_db
-    original = _create(connection, draft)
-    assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
-    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"), connection:
-        connection.execute("UPDATE tool_set_snapshots SET plan_id='missing-parent'")
-    assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
-    assert read_registration(connection, session, draft.thread_id, draft.plan_id) == original
-
-
 def test_registry_rejects_duplicate_json_key_even_when_effective_hash_matches(
     registry_db, draft
 ):
     _saver, session, connection, _accepted = registry_db
     _create(connection, draft)
-    original = connection.execute("SELECT draft_json FROM context_plans").fetchone()[0]
+    original = connection.execute("SELECT draft_manifest FROM context_plans").fetchone()[0]
+    original = decompress(original).decode()
     duplicate = '{"plan_id":"forged",' + original[1:]
     assert json.loads(duplicate) == json.loads(original)
     with connection:
-        connection.execute("UPDATE context_plans SET draft_json=?", (duplicate,))
+        connection.execute("UPDATE context_plans SET draft_manifest=?", (compress(duplicate.encode()),))
     with pytest.raises(ValueError, match="source-mismatch"):
         read_registration(connection, session, draft.thread_id, draft.plan_id)
 
@@ -846,12 +816,11 @@ def test_sealed_header_without_snapshot_is_not_a_dispatch_authority(registry_db,
             "seal_idempotency_key = 'forged', seal_hash = 'forged', seal_input_hash = ?",
             (sha256_jcs("forged-input"),),
         )
-        connection.execute("UPDATE tool_set_snapshots SET assembly_id = 'forged'")
     with pytest.raises(ValueError, match="缺少同一 assembly"):
         read_registration(connection, session, draft.thread_id, draft.plan_id)
 
 
-def test_tool_registry_binding_is_atomic_and_plan_cannot_get_second_assembly(
+def test_tool_manifest_binding_is_atomic_and_plan_cannot_get_second_assembly(
     registry_db, draft
 ):
     _saver, session, connection, accepted = registry_db
@@ -875,10 +844,9 @@ def test_tool_registry_binding_is_atomic_and_plan_cannot_get_second_assembly(
         connection.execute("BEGIN IMMEDIATE")
         registered = preflight_seal(connection, snapshot, **seal_options)
         snapshot_json = _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, registered, snapshot_json=snapshot_json)
-    assert connection.execute(
-        "SELECT assembly_id FROM tool_set_snapshots"
-    ).fetchall() == [("tools-assembly",)]
+        bind_sealed_registration(connection, registered, snapshot_blob=snapshot_json)
+    sealed = read_registration(connection, session, tools_only.thread_id, tools_only.plan_id)
+    assert sealed.sealed_snapshot == snapshot
     other = ContextPlanComposer().assembly(
         plan=tools_only,
         assembly_id="other-assembly",

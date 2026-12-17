@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { parse } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-import { localModelOptions } from '../../../support/workbench/settings.mjs';
+import { chooseConfigurationScope, localModelOptions } from '../../../support/workbench/settings.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_ENTITIES_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
@@ -16,9 +19,13 @@ let browser, page;
 const secret = 'integration-secret-' + randomUUID();
 const safe = value => typeof value === 'string' ? value.replaceAll(secret, '[test-secret-redacted]') : JSON.parse(JSON.stringify(value).replaceAll(secret, '[test-secret-redacted]'));
 try {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
-    ignoreDefaultArgs: ['--hide-scrollbars'] });
-  page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
+  const profile = await mkdtemp(path.join(tmpdir(), 'configuration-entities-'));
+  browser = await chromium.launchPersistentContext(profile, {
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    viewport: { width: 1400, height: 950 }, ignoreDefaultArgs: ['--hide-scrollbars'],
+    args: ['--remote-debugging-port=0'],
+  });
+  page = browser.pages()[0];
   page.setDefaultTimeout(15000);
   page.on('pageerror', error => result.pageErrors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') result.consoleErrors.push(message.text()); });
@@ -142,14 +149,12 @@ try {
   const toc = settings.locator('.settings-toc-container');
   const selectedCategory = toc.locator('.monaco-list-row.selected .settings-toc-entry');
   const row = label => toc.locator('.monaco-list-row').filter({ has: page.getByText(label, { exact: true }) });
-  const selectors = settings.locator('.settings-category-context select');
-  const scope = selectors.nth(1); // 原生 SelectBox 的自定义下拉部分不暴露为 combobox。
-  const scopeText = () => scope.evaluate(element => element.selectedOptions[0]?.textContent);
-  const chooseScope = async label => {
-    await scope.click();
-    await page.locator('.select-box-dropdown-list-container:visible').getByText(label, { exact: true }).click();
-  };
-  const contextBefore = await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent));
+  const target = settings.locator('.settings-category-context .management-target-control button');
+  const scope = settings.getByRole('button', { name: '配置范围', exact: true });
+  const scopeText = () => scope.textContent();
+  const chooseScope = label => chooseConfigurationScope(page, scope, label);
+  const selectedContext = async () => [await target.textContent(), await scopeText()];
+  const contextBefore = await selectedContext();
   const previousScope = await scopeText();
   const agentRow = row('Agent 管理');
   await agentRow.locator('.monaco-tl-twistie').click();
@@ -165,7 +170,7 @@ try {
   await expect(appearance.getByRole('heading', { name: '背景', exact: true })).toBeVisible();
   await expect(settings.locator('.settings-target-container')).toBeHidden();
   await expect(settings.locator('.settings-management-actions:visible').getByRole('button')).toHaveCount(0);
-  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  assert.deepEqual(await selectedContext(), contextBefore);
   await page.screenshot({ path: path.join(artifacts, 'appearance-integrated.png') });
   const editorRow = toc.getByText('编辑器与文件', { exact: true });
   const clientToggle = row('界面与编辑器').locator('.monaco-tl-twistie');
@@ -202,13 +207,13 @@ try {
   await page.keyboard.press('Backspace');
   await toc.getByText('模型与 Provider', { exact: true }).click();
   await expect(form('providers')).toBeVisible();
-  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  assert.deepEqual(await selectedContext(), contextBefore);
 
   const directoryState = () => toc.locator('.monaco-list-row').evaluateAll(items => items.map(item =>
     [item.textContent, item.getAttribute('aria-expanded'), item.getAttribute('aria-selected')]));
   const beforeScopeChange = await directoryState();
   await chooseScope('Gateway 设置');
-  await expect(settings.getByText('当前配置范围不包含此分类。请在顶部选择对应的配置范围。')).toBeVisible();
+  await expect(settings.getByText('此分类不适用于当前范围。请选择要编辑的配置。')).toBeVisible();
   await expect(selectedCategory).toHaveText('模型与 Provider');
   assert.deepEqual(await directoryState(), beforeScopeChange);
   await chooseScope(previousScope);
@@ -224,12 +229,13 @@ try {
   await expect(form('providers')).toBeVisible();
   await expect(searchInput).toContainText('@id:boxteam.appearance');
   await expect(form('providers').locator('.settings-group-title-label')).toHaveText('模型与 Provider');
-  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
-  const providerList = form('providers').locator('.configuration-definition-selector nav');
-  await providerList.getByRole('button', { name: 'backup_3', exact: true }).click();
-  await expect(form('providers').locator('article > .configuration-definition-heading h2')).toHaveText('backup_3');
+  assert.deepEqual(await selectedContext(), contextBefore);
+  const providers = form('providers');
+  await providers.getByRole('searchbox', { name: '搜索已配置的服务' }).fill('backup_3');
+  await providers.locator('.configuration-definition-selector nav').getByRole('button').click();
+  await expect(providers.locator('article[data-definition-id]')).toHaveAttribute('data-definition-id', 'backup_3');
   await expect(selectedCategory).toHaveText('模型与 Provider');
-  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  assert.deepEqual(await selectedContext(), contextBefore);
   await page.screenshot({ path: path.join(artifacts, 'settings-hierarchy.png') });
   await page.setViewportSize({ width: 560, height: 840 });
   await expect(settings.locator('.settings-compact-navigation select')).toBeVisible();
@@ -319,11 +325,35 @@ try {
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
   result.phase = 'model-capability-defaults';
   await form('providers').getByRole('button', { name: '添加模型…', exact: true }).click();
-  await form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true }).fill('gpt-6-luna');
-  await page.getByRole('option', { name: /^gpt-6-luna\s/ }).first().click();
+  const modelCatalog = form('providers').getByRole('combobox', { name: '输入模型名称，或从目录选择', exact: true });
+  await modelCatalog.fill('gpt-6-lun');
+  await expect(page.getByRole('option', { name: /^gpt-6-luna\s/ }).first()).toBeVisible();
+  await modelCatalog.press('ArrowDown');
+  await expect(page.getByRole('option', { name: /^gpt-6-luna\s/ }).first()).toHaveAttribute('aria-selected', 'true');
+  await modelCatalog.press('Tab');
+  await expect(modelCatalog).toBeFocused();
+  await expect(modelCatalog).toHaveValue('gpt-6-luna');
   await form('providers').getByRole('button', { name: '添加模型', exact: true }).click();
   const luna = form('providers').locator('[data-model-id="gpt-6-luna"]');
   await openDetails(luna.locator('.configuration-model-overrides'));
+  const modelAddress = luna.getByRole('textbox', { name: 'API 地址', exact: true });
+  await expect(modelAddress).toHaveAttribute('placeholder', 'https://entities.example/v1');
+  await expect(modelAddress).toHaveValue('');
+  await expect(luna.getByText('按 Tab 补全', { exact: true }).first()).toBeVisible();
+  const writesBeforeAccept = result.writes.length;
+  await modelAddress.press('Shift+Tab');
+  await expect(modelAddress).not.toBeFocused();
+  await expect(modelAddress).toHaveValue('');
+  await modelAddress.focus();
+  await page.screenshot({ path: path.join(artifacts, 'model-address-tab-completion.png') });
+  await modelAddress.press('Tab');
+  await expect(modelAddress).toBeFocused();
+  await expect(modelAddress).toHaveValue('https://entities.example/v1');
+  await modelAddress.press('Tab');
+  await expect(modelAddress).not.toBeFocused();
+  await expect(luna.locator(':focus')).toBeVisible();
+  await modelAddress.fill('https://entities.example/v2');
+  assert.equal(result.writes.length, writesBeforeAccept, '补全与编辑地址只改草稿');
   await openDetails(capabilitySection(luna));
   const capacity = luna.getByRole('textbox', { name: '最大输入容量（tokens）', exact: true });
   await expect(capacity).toHaveAttribute('placeholder', '922,000');
@@ -333,13 +363,18 @@ try {
   await expect(vision.locator('option:checked')).toHaveText('默认 · 支持（LiteLLM）');
   await expect(vision).toHaveCSS('max-width', '100%');
   await expect(luna.getByRole('combobox', { name: '音频输入', exact: true }).locator('option:checked')).toHaveText('默认 · 不支持（服务默认）');
+  const reasoningStatus = luna.locator('[data-search-key="api_mode.model_info.supports_reasoning"] output');
+  await expect(reasoningStatus).toHaveText('不支持');
+  await expect(luna.getByRole('combobox', { name: '思考能力', exact: true })).toHaveCount(0);
+  const reasoningSection = luna.locator('.configuration-option-section')
+    .filter({ has: page.getByText('推理格式', { exact: true }) });
+  await openDetails(reasoningSection);
+  await reasoningSection.getByRole('textbox', { name: '推理格式', exact: true }).fill('{"reasoning_content": true}');
+  await reasoningSection.getByRole('button', { name: '应用', exact: true }).click();
+  await expect(reasoningStatus).toHaveText('支持');
   await page.screenshot({ path: path.join(artifacts, 'model-capability-defaults.png') });
-  const writesBeforeAccept = result.writes.length;
   await capacity.press('Tab');
-  await expect(capacity).toHaveValue('');
-  await capacity.press('ArrowDown');
-  await expect(luna.getByRole('button', { name: '采用 922,000（LiteLLM）' })).toBeFocused();
-  await page.keyboard.press('Tab');
+  await expect(capacity).toBeFocused();
   await expect(capacity).toHaveValue('922,000');
   assert.equal(result.writes.length, writesBeforeAccept, '采用建议只改草稿');
   await form('providers').getByRole('navigation', { name: '模型列表', exact: true }).getByText('entities-model', { exact: true }).click();
@@ -362,7 +397,8 @@ try {
   assert.equal(savedProvider.models['entities-model'].model, 'entities-model-edited');
   assert.equal(savedProvider.models['entities-backup'].model, 'entities-backup');
   assert.deepEqual(localModelOptions(parse(providerSaved.jsonc), providerId, 'gpt-6-luna'),
-    { api_mode: { model_info: { max_input_tokens: 922000 } } });
+    { endpoint: 'https://entities.example/v2', api_mode: { model_info: { max_input_tokens: 922000 }, supports_reasoning: { reasoning_content: true } } });
+  assert.equal(localModelOptions(parse(providerSaved.jsonc), providerId).endpoint, 'https://entities.example/v1');
   result.multipleModelsShareConnection = true;
   await page.screenshot({ path: path.join(artifacts, 'provider-simple-form.png') });
   assert.equal(localModelOptions(parse(result.writes.at(-1).jsonc), providerId).api_key, '${ENTITIES_MISSING_KEY}');
@@ -378,19 +414,17 @@ try {
   const primary = plansForm.getByRole('button', { name: '主模型', exact: true });
   await expect(primary).toHaveText('选择主模型');
   await plansForm.screenshot({ path: path.join(artifacts, 'model-plan-name-only.png') });
-  await primary.click();
-  await options.getByText('big-pickle', { exact: true }).first().click();
-  const pickModel = async (label, modelId) => {
+  const pickModel = async (label, search, modelName) => {
     await plansForm.getByRole('button', { name: label, exact: true }).click();
-    const reference = `${providerId} / ${modelId}`;
-    const filter = options.getByPlaceholder('筛选', { exact: true });
-    if (await filter.isVisible()) await filter.fill(reference);
-    await options.getByText(reference, { exact: true }).click();
+    const picker = plansForm.getByRole('dialog', { name: label, exact: true });
+    await picker.getByRole('searchbox', { name: '搜索模型或服务' }).fill(search);
+    await picker.getByRole('button').filter({ hasText: modelName }).click();
   };
-  await pickModel('添加备用模型', 'entities-model');
-  await pickModel('添加备用模型', 'entities-backup');
-  await pickModel('entities-backup', 'gpt-6-luna');
-  await expect(plansForm.locator('ol li').getByRole('button', { name: 'entities-model-edited', exact: true })).toBeVisible();
+  await pickModel('主模型', 'big-pickle', 'big-pickle');
+  await pickModel('添加备用模型', 'entities-provider entities-model-edited', 'entities-model-edited');
+  await pickModel('添加备用模型', 'entities-provider entities-backup', 'entities-backup');
+  await pickModel(/^entities-backup(?: · |$)/, 'entities-provider gpt-6-luna', 'gpt-6-luna');
+  await expect(plansForm.locator('ol li').getByRole('button', { name: /^entities-model-edited(?: · |$)/ })).toBeVisible();
   await expect(plansForm.locator('ol li').getByRole('button', { name: /^gpt-6-luna(?: · |$)/ })).toBeVisible();
   await save('modelPlans');
   const savedPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
@@ -744,7 +778,23 @@ try {
   await quick.locator('.monaco-list-row').filter({ hasText: '定义管理返回会话' }).click();
   await expect(thread.locator('.composer-agent-button')).toBeFocused();
   result.sessionSelection = { sessionId: session.session_id, threadId: mainThread.thread_id };
+  if (process.env.BOXTEAM_ENTITIES_CONTRAST === '1') {
+    const [port] = (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+    await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
+    for (const [name, cssClass] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+      const selecting = command('workbench.action.selectTheme');
+      await quick.locator('input').fill(name);
+      await quick.locator('.monaco-list-row').filter({ hasText: name }).first().click();
+      await selecting;
+      await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${cssClass}(?: |$)`));
+      const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+        '--cdp', `http://127.0.0.1:${port}`, '--selector', '.boxteam-react-surface >> .composer-agent-button'], { timeout: 25_000 });
+      await writeFile(path.join(artifacts, `contrast-composer-agent-${cssClass}.log`), stdout + stderr);
+      expect(stdout + stderr).not.toContain('[低对比度]');
+    }
+  }
   result.phase = 'workspace-session-defaults';
+  const settingsOptions = page.locator('.boxteam-search-dropdown').getByRole('listbox');
   await command('boxteam.settings.agents', location, 'coder');
   await expect(form('agents')).toBeVisible();
   const beforeDefaults = (await api(sourceUrl, fixture)).data;
@@ -755,8 +805,8 @@ try {
   assert(coder && !coder.workspace_default, 'fixture必须提供与原默认值不同的 coder');
   const planId = coder.default_model_plan_id;
   // 来源 default_agent 保留为未保存草稿；会话默认值仍使用当前 active 定义和独立 owner。
-  await agent.getByRole('button', { name: '配置来源默认 Agent', exact: true }).click();
-  await options.getByText(coder.name, { exact: true }).click();
+  await agent.getByRole('button', { name: '配置中的默认 Agent', exact: true }).click();
+  await settingsOptions.getByText(coder.name, { exact: true }).click();
   await expect(page.locator('.tabs-container .tab.active')).toHaveClass(/\bdirty\b/);
   const sourceWritesBeforeDefaults = result.writes.length;
   const defaultsWrites = [];
@@ -769,16 +819,16 @@ try {
       } });
     }
   });
-  const openDefaults = () => agent.getByRole('button', { name: '工作区当前默认 Agent', exact: true }).click();
+  const openDefaults = () => agent.getByRole('button', { name: '此工作区实际使用的默认 Agent', exact: true }).click();
   await openDefaults();
-  await expect(options).toBeVisible();
+  await expect(settingsOptions).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(options).toBeHidden();
+  await expect(settingsOptions).toBeHidden();
   assert.equal(defaultsWrites.length, 0, '取消默认值选择必须零 PUT');
   await openDefaults();
   const agentDefaultResponse = page.waitForResponse(response => response.request().method() === 'PUT'
     && new URL(response.url()).pathname === '/api/v1/agents/workspace-default');
-  await options.getByText(coder.name, { exact: true }).click();
+  await settingsOptions.getByText(coder.name, { exact: true }).click();
   const changedAgent = await agentDefaultResponse, changedAgentEnvelope = await changedAgent.json();
   assert.equal(changedAgent.status(), 200);
   assert.equal(changedAgentEnvelope.request_id, changedAgent.headers()['x-request-id']);
@@ -790,7 +840,7 @@ try {
   const plan = plans.find(item => item.model_plan_id === planId);
   assert(plan);
   await agent.getByRole('button', { name: '工作区有效默认方案', exact: true }).click();
-  await options.getByText(plan.name, { exact: true }).click();
+  await settingsOptions.getByText(plan.name, { exact: true }).click();
   const changedPlan = await planDefaultResponse, changedPlanEnvelope = await changedPlan.json();
   assert.equal(changedPlan.status(), 200);
   assert.equal(changedPlanEnvelope.request_id, changedPlan.headers()['x-request-id']);

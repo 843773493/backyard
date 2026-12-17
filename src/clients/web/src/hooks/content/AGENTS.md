@@ -1,6 +1,6 @@
 # 目录用途
 
-存放会话内容视图的装载与副作用编排 hook：useContentViewLoader 负责按当前内容视图装载会话变更、会话资源、Agent 状态快照与请求日志；useContentViewEffects 负责根据视图状态统一发起这些请求。
+存放会话内容视图的装载与副作用编排 hook：useContentViewLoader 负责按当前内容视图装载会话资源、Agent 状态快照与请求日志；useContentViewEffects 负责根据视图状态统一发起这些请求。
 
 ## 边界：contentViewLoaderTypes.ts 必须留在 hooks/ 顶层
 

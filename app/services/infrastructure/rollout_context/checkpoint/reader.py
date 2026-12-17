@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import Literal
 
 from langchain_core.messages import BaseMessage
 
 from app.domain.itemized.records import CanonicalItemRecord
+from app.domain.session_catalog import SharedForkSegment
+from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
+    frozen_missing_tool_item_ids,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
     ContextNoticeMetadata,
     context_notice_metadata,
+    first_frozen_execution_call,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.item_reader import (
     ItemInspectionMetadata,
     inspect_item_metadata,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.message_search import (
+    message_search_anchor_ordinal,
     message_search_candidates,
     tool_result_metadata,
 )
@@ -40,6 +46,7 @@ class ContextChain:
 
     message_sequence: int
     ranges: tuple[tuple[str, int, int], ...]
+    frozen_segment: SharedForkSegment | None = None
 
 
 class RolloutContextReader:
@@ -53,14 +60,20 @@ class RolloutContextReader:
     def __init__(self, storage: RolloutContextStore) -> None:
         self._storage = storage
 
+    @property
+    def workspace_id(self) -> str:
+        return self._storage.storage.workspace_id
+
     def read_context_notices(self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
                              turn_ids: list[str], execution_ids: list[str],
                              after: tuple[int, int] = (0, -1),
                              call_upper_bound: int | None = None,
-                             model_call_id: str | None = None, anchor: str | None = None) -> list[ContextNoticeMetadata]:
+                             model_call_id: str | None = None, anchor: str | None = None,
+                             through_model_call_id: str | None = None) -> list[ContextNoticeMetadata]:
         return context_notice_metadata(self._storage.storage._snapshot_connection(snapshot),
             self.context_view_id(chain), turn_ids=turn_ids, execution_ids=execution_ids,
-            after=after, call_upper_bound=call_upper_bound, model_call_id=model_call_id, anchor=anchor)
+            after=after, call_upper_bound=call_upper_bound, model_call_id=model_call_id, anchor=anchor,
+            through_model_call_id=through_model_call_id, frozen_segment=chain.frozen_segment)
 
     @asynccontextmanager
     async def read_lease(
@@ -175,27 +188,83 @@ class RolloutContextReader:
         return self._storage.checkpoints.read_items_for_view(snapshot, self.context_view_id(chain))
 
     def read_message_search_candidates(
-        self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
+        self, snapshot: RolloutReadSnapshot, view_id: str, *,
         lower_ordinal: int, limit: int, deadline: float, item_id: str | None = None,
         category: Literal["message", "tool_result"] = "message",
+        upper_ordinal: int | None = None, reverse: bool = False, scopes: Sequence[str] = (),
+        frozen_segment: SharedForkSegment | None = None,
     ) -> list[tuple[int, str, str, int]]:
         return message_search_candidates(
-            self._storage.storage._snapshot_connection(snapshot), self.context_view_id(chain),
+            self._storage.storage._snapshot_connection(snapshot), view_id,
             lower_ordinal=lower_ordinal, limit=limit, deadline=deadline, item_id=item_id,
-            category=category,
+            category=category, upper_ordinal=upper_ordinal, reverse=reverse, scopes=scopes,
+            context_cutoff=frozen_segment.context_cutoff if frozen_segment else None,
+            commit_cutoff=frozen_segment.commit_cutoff if frozen_segment else None,
+        )
+
+    def read_message_search_anchor(
+        self, snapshot: RolloutReadSnapshot, view_id: str, *,
+        item_id: str | None, turn_id: str | None, frozen_segment: SharedForkSegment | None = None,
+    ) -> int | None:
+        return message_search_anchor_ordinal(
+            self._storage.storage._snapshot_connection(snapshot), view_id,
+            item_id=item_id, turn_id=turn_id,
+            context_cutoff=frozen_segment.context_cutoff if frozen_segment else None,
+            commit_cutoff=frozen_segment.commit_cutoff if frozen_segment else None,
         )
 
     def inspect_item_metadata(self, snapshot: RolloutReadSnapshot, chain: ContextChain, *,
                               item_id: str | None, message_id: str | None) -> ItemInspectionMetadata | None:
         return inspect_item_metadata(self._storage.storage._snapshot_connection(snapshot),
-            self.context_view_id(chain), item_id=item_id, message_id=message_id)
+            self.context_view_id(chain), item_id=item_id, message_id=message_id,
+            frozen_segment=chain.frozen_segment)
+
+    def shared_fork_segments(self, session_id: str, thread_id: str) -> tuple[SharedForkSegment, ...]:
+        return self._storage.storage.fork_history_segments(session_id, thread_id)
+
+    def frozen_missing_tool_calls(
+        self, snapshot: RolloutReadSnapshot, item_ids: Sequence[str],
+    ) -> frozenset[str]:
+        if not item_ids:
+            return frozenset()
+        inherited = self.shared_fork_segments(snapshot.session_id, snapshot.thread_id)
+        return frozen_missing_tool_item_ids(snapshot.connection, item_ids) | frozenset(item_ids).intersection(
+            item_id for segment in inherited for item_id in segment.missing_tool_item_ids
+        )
+
+    @contextmanager
+    def open_frozen_segment(
+        self, session_id: str, segment: SharedForkSegment,
+    ) -> Iterator[tuple[RolloutReadSnapshot, ContextChain]]:
+        with self._storage.storage.open_frozen_fork_snapshot(session_id, segment) as (source, head):
+            yield source, ContextChain(head, ((segment.view_id, 0, head),), frozen_segment=segment)
+
+    @contextmanager
+    def open_inherited_history_item(
+        self, session_id: str, thread_id: str, *, item_id: str | None, message_id: str | None,
+        resolve_request: bool = False,
+    ) -> Iterator[tuple[RolloutReadSnapshot, ItemInspectionMetadata] | None]:
+        """只按发布的冻结段定位，命中后把同一物理快照借给正文读取。"""
+        for segment in reversed(self.shared_fork_segments(session_id, thread_id)):
+            with self.open_frozen_segment(session_id, segment) as (source, chain):
+                row = self.inspect_item_metadata(source, chain, item_id=item_id, message_id=message_id)
+                if row is not None:
+                    if (resolve_request and row.model_call_id is None and row.execution_id is not None
+                            and row.semantic_kind in {"user_input", "task_input"}):
+                        call_id = first_frozen_execution_call(source.connection, segment, row.execution_id)
+                        row = row._replace(model_call_id=call_id)
+                    yield source, row
+                    return
+        yield None
 
     def read_tool_result_metadata(
         self, snapshot: RolloutReadSnapshot, chain: ContextChain, *, after: int,
         limit: int, deadline: float, item_id: str | None = None,
     ) -> list[tuple[int, str, str, str, str | None, str, str]]:
+        segment = chain.frozen_segment
         return tool_result_metadata(self._storage.storage._snapshot_connection(snapshot),
-            self.context_view_id(chain), after=after, limit=limit, deadline=deadline, item_id=item_id)
+            self.context_view_id(chain), after=after, limit=limit, deadline=deadline, item_id=item_id,
+            context_cutoff=segment.context_cutoff if segment else None, commit_cutoff=segment.commit_cutoff if segment else None)
 
     def resolve_turn_anchor(
         self,
@@ -281,7 +350,7 @@ class RolloutContextReader:
         return self._storage.storage.read_turn_projections(
             snapshot, self.context_view_id(chain), turn_ids, activity_before=activity_before,
             activity_limit=activity_limit, item_ids=item_ids, outline=outline, include=include,
-            queued_turn_ids=queued_turn_ids,
+            queued_turn_ids=queued_turn_ids, frozen_segment=chain.frozen_segment,
         )
 
     def read_projection_records_batch(
@@ -307,6 +376,8 @@ class RolloutContextReader:
             tool_call_ids=tool_call_ids,
             required_sequences=required_sequences,
             queued_roots=queued_roots,
+            context_cutoff=chain.frozen_segment.context_cutoff if chain.frozen_segment else None,
+            commit_cutoff=chain.frozen_segment.commit_cutoff if chain.frozen_segment else None,
         )
 
     def read_turn_spans(
@@ -322,7 +393,12 @@ class RolloutContextReader:
         return chain.ranges[-1][0]
 
     def read_item_position(self, snapshot: RolloutReadSnapshot, chain: ContextChain, item_id: str) -> tuple[int, str | None]:
-        return self._storage.storage.read_item_position(snapshot, self.context_view_id(chain), item_id)
+        segment = chain.frozen_segment
+        return self._storage.storage.read_item_position(
+            snapshot, self.context_view_id(chain), item_id,
+            context_cutoff=segment.context_cutoff if segment else None,
+            commit_cutoff=segment.commit_cutoff if segment else None,
+        )
 
     def read_history_snapshot_bounds(
         self,
@@ -333,6 +409,8 @@ class RolloutContextReader:
         return self._storage.storage.read_history_snapshot_bounds(
             snapshot,
             self.context_view_id(chain),
+            context_cutoff=chain.frozen_segment.context_cutoff if chain.frozen_segment else None,
+            commit_cutoff=chain.frozen_segment.commit_cutoff if chain.frozen_segment else None,
         )
 
     def read_context_turn_page(
@@ -351,24 +429,8 @@ class RolloutContextReader:
             direction=direction,
             anchor_ordinal=anchor_ordinal,
             upper_ordinal=upper_ordinal,
-            limit=limit,
-        )
-
-    def read_context_turn_window(
-        self,
-        snapshot: RolloutReadSnapshot,
-        chain: ContextChain,
-        *,
-        anchor_ordinal: int,
-        before: int,
-        after: int,
-    ) -> list[tuple[str, int, int, int, int]]:
-        return self._storage.storage.read_context_turn_window(
-            snapshot,
-            self.context_view_id(chain),
-            anchor_ordinal=anchor_ordinal,
-            before=before,
-            after=after,
+            limit=limit, context_cutoff=chain.frozen_segment.context_cutoff if chain.frozen_segment else None,
+            commit_cutoff=chain.frozen_segment.commit_cutoff if chain.frozen_segment else None,
         )
 
     def read_context_turn_ids(
@@ -380,7 +442,8 @@ class RolloutContextReader:
         return self._storage.storage.read_context_turn_ids(
             snapshot,
             self.context_view_id(chain),
-            turn_ids,
+            turn_ids, context_cutoff=chain.frozen_segment.context_cutoff if chain.frozen_segment else None,
+            commit_cutoff=chain.frozen_segment.commit_cutoff if chain.frozen_segment else None,
         )
 
     def read_queued_turn_roots(

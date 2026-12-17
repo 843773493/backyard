@@ -9,9 +9,9 @@ import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import type { NodeDebugBindingSnapshotDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { scopedBreakpointSessionData } from './breakpoints.js';
-import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { withWorkspaceFileConnection, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
 
-export type DebugTarget = Readonly<Pick<ThreadOwner, 'gatewayId' | 'workspaceId' | 'workspaceKey' | 'title'>>;
+export type DebugTarget = Readonly<Pick<ThreadOwner, 'gatewayId' | 'workspaceId' | 'workspaceKey' | 'title' | 'gatewayConnectionId'>>;
 export type DebugSelection = DebugTarget & (
   { source: 'thread'; sessionId: string; threadId: string }
   | { source: 'workspace'; configurationId: string }
@@ -23,7 +23,6 @@ export type PluginDebugLaunch = {
   debugger: Readonly<NodeDebugBindingSnapshotDTO>;
   rootUris: readonly string[];
   runId: string;
-  configurationId: string;
 };
 
 export type PluginDebugConfiguration = IConfig & { pluginDebug: PluginDebugLaunch };
@@ -59,7 +58,9 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
   }
 
   private projectBreakpoints(): void {
-    const data = scopedBreakpointSessionData(this.context.owner, this.context.configurationId, this.breakpointProjection);
+    const { owner } = this.context;
+    if (owner.source !== 'workspace') return;
+    const data = scopedBreakpointSessionData(owner, owner.configurationId, this.breakpointProjection);
     if (data) this.model.setBreakpointSessionData(this.session.getId(), this.session.capabilities, data);
   }
 
@@ -79,6 +80,7 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
     const scope: Record<string, string> = owner.source === 'thread' ? { session_id: owner.sessionId, thread_id: owner.threadId }
       : { configuration_id: owner.configurationId };
     url.search = new URLSearchParams({ token, gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, ...scope }).toString();
+    if (owner.gatewayConnectionId) url.searchParams.set('gateway_connection_id', owner.gatewayConnectionId);
     const socket = this.socket = new WebSocket(url);
     this.releaseToken = onGatewayTokenInvalidated(0, () => socket.close(1000, 'Gateway 凭据已失效'));
     socket.addEventListener('message', event => {
@@ -159,7 +161,9 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
           if (!item.startsWith('boxteam://')) throw new Error(t('workbench.debug.sourceUriRequired'));
           const root = this.context.rootUris.find(root => item === root || item.startsWith(root + '/'));
           if (!root) throw new Error(t('workbench.debug.sourceRootMismatch'));
-          return [key, workspaceFileUri(this.context.owner, item, root).toString()];
+          const owner = this.context.owner;
+          const resource = withWorkspaceFileConnection(workspaceFileUri(owner, item, root), owner.gatewayConnectionId);
+          return [key, resource.toString()];
         }
         const file = workspaceFileSource(URI.parse(item));
         if (file.gatewayId !== this.context.owner.gatewayId || file.workspaceId !== this.context.owner.workspaceId) throw new Error(t('workbench.debug.breakpointOwnerMismatch'));

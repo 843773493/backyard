@@ -5,7 +5,6 @@
 - `workspace.py`：`SessionContextQueryService`，工作区内读取与搜索，按请求固定来源和修订。
 - `gateway.py`：`GatewayContextQueryService`，Gateway inventory 的查询投影及工作区查询传输。
 - `assembly.py`：`SessionContextAssemblyQueryService`，已封存 Assembly 的目录和内容投影。
-- `resources.py`：资源身份、URI 解析和读取视图准入。
 - `projection.py`：消息记录、会话目录及冻结读取快照的内容投影。
 - `pagination.py`：游标编码解码、修订与位置校验、响应字符预算和读取分片。
 
@@ -22,6 +21,6 @@
 
 # 规范
 
-- 资源定位归 `resources.py`；分页、字符预算与游标绑定归 `pagination.py`，不能在查询入口各自实现。
+- URI 与上下文资源身份规则见[统一资源寻址](../../infrastructure/resource_platform/virtual_resources/AGENTS.md)。分页、字符预算与游标绑定归 `pagination.py`。
 - `projection.py` 生成可见内容，分页器只消费 DTO，不反向读取消息或依赖查询 service。
 - 保持现有游标信封、错误归因、码点位置、预算及序列化结果；全仓迁齐动态引用和测试后删除旧入口。

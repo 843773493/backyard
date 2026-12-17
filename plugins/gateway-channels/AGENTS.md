@@ -21,10 +21,12 @@
 
 ```sh
 bun assemble.mjs --out "$output_dir" --target-json "$target_json" \
-  --sdk "$sdk_tarball" --cache "$cache_dir" --bun "$bun_bin" --node "$node_bin"
+  --sdk "$sdk_tarball" --bun-preparer "$bun_preparer" --cache "$cache_dir" --bun "$bun_bin" --node "$node_bin"
 ```
 
 传入与宿主匹配的 Node、发行工具版本及已发布的 Node SDK tarball。
 独立测试将 `tests/` 复制到新装配的测试目录，再用目标 Node 运行
 `node --test tests/channel_plugin.test.mjs`，使测试采用该目录内的正式依赖。
 仓库内选择 `unit-gateway-channel-plugin` 矩阵套件。
+
+独立装配所需的 `--bun-preparer` 是 `scripts/plugins/prepare-bun-dependencies.mjs` 的导出文件，随构建输入提供。

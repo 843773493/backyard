@@ -7,12 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import ModelStreamReplay
@@ -106,8 +106,7 @@ async def test_local_and_http_skills_discover_open_and_fail_without_runtime_or_r
     result_path, fault_ready = context.artifacts_dir / "skill-sources.json", context.artifacts_dir / "fault-ready.json"
     local_fault_ready = context.artifacts_dir / "local-delete-ready.json"
     initial_count = len(source.requests)
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
                "node", "tests/integration/clients/web/quick_access/resources/skill_sources.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         task = asyncio.create_task(asyncio.to_thread(subprocess.run, command, cwd=context.project_root,

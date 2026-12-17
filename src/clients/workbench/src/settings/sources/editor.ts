@@ -21,6 +21,7 @@ import { ITextFileService, type ITextFileEditorModel, type ITextFileEditorModelM
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { managementGateway, type ManagementTarget } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { configSourceFiles, configSourceEditorUri } from './sourceEditor.js';
@@ -39,6 +40,9 @@ function at(value: unknown, path: readonly (string | number)[]): unknown {
 
 export function settingsEditorIdentity(location: TargetSettingsLocation): string {
   return JSON.stringify([location.gateway_id, location.workspace_id, location.source_key]);
+}
+export interface SettingsSourceSelection {
+  settingsSource?: { location: TargetSettingsLocation; document: SourceDocument };
 }
 export function settingsHistoryLocation(location: TargetSettingsLocation): Omit<TargetSettingsLocation, 'gateway_connection_id'> {
   const { gateway_connection_id: _route, ...stable } = location;
@@ -83,7 +87,7 @@ Promise<{ location: TargetSettingsLocation; document: SourceDocument } | undefin
     if (!scope) return;
     if (scope.workspaceId) {
       const workspace = requireGatewayWorkspaceRequestTarget(workspaces, { gatewayId: frozen.gateway_id, workspaceId: scope.workspaceId });
-      if (workspace.status !== 'ready') throw new Error(t('settings.editor.workspaceUnavailable', workspace.name, workspace.status));
+      if (!frozen.gateway_connection_id && workspace.status !== 'ready') throw new Error(t('settings.editor.workspaceUnavailable', workspace.name, workspace.status));
     }
     const owner = new ConfigurationSourceOwner({ gateway_id: frozen.gateway_id, gateway_connection_id: frozen.gateway_connection_id, workspace_id: scope.workspaceId });
     let sourceKey = explicit?.source_key;
@@ -126,6 +130,7 @@ class SourceDefaults extends DefaultSettings {
 }
 
 export class SourceSettings extends Disposable {
+  saveFailed = false;
   private schemaObservation?: { subscription: MutableDisposable<IDisposable>; observe: () => IDisposable };
   private readonly changed = this._register(new Emitter<boolean>());
   readonly onDidChange = this.changed.event;
@@ -139,11 +144,16 @@ export class SourceSettings extends Disposable {
     this.buildFields();
     this._register(configSourceFiles(files).onDidChangeSource(resource => { if (resource.toString() === this.resource.toString()) this.changed.fire(false); }));
     this._register(model.onDidChangeContent(() => this.changed.fire(false)));
-    const reload = () => { this.buildFields(); this.changed.fire(true); };
+    const reload = () => { this.saveFailed = false; this.buildFields(); this.changed.fire(true); };
     // 声明由安装事件更新；正式保存／还原只重建当前绑定的字段，不再补读库存。
     this._register(model.onDidSave(reload));
+    this._register(model.onDidSaveError(() => {
+      // 未确认的提交单独查询，不能在查到成功回执后仍沿用文本模型的写入错误。
+      this.saveFailed = !this.pendingSubmission;
+      this.changed.fire(false);
+    }));
     this._register(textFiles.onDidRevert(reverted => { if (reverted === model) reload(); }));
-    this._register(model.onDidChangeDirty(() => this.changed.fire(false)));
+    this._register(model.onDidChangeDirty(() => { this.saveFailed = false; this.changed.fire(false); }));
   }
   replaceSchemas(schemas: PluginConfigurationSchemasDTO | undefined): void {
     this.schemas = schemas;
@@ -165,13 +175,34 @@ export class SourceSettings extends Disposable {
     this.replaceSchemas(undefined);
   }
   get document(): SourceDocument { return configSourceFiles(this.files).currentDocument(this.resource); }
+  get saving(): boolean { return configSourceFiles(this.files).isSaving(this.resource); }
+  get unconfirmedSubmission(): string | undefined { return this.saving ? undefined : this.pendingSubmission; }
   get pendingSubmission(): string | undefined { return configSourceFiles(this.files).pendingSubmission(this.resource); }
+  workspaceDraftKey(document: ConfigSourceDocumentDTO): string {
+    const baseline = Object.keys(document.source_baseline).sort().map(key => [key, document.source_baseline[key]]);
+    return JSON.stringify([this.model.textEditorModel!.getVersionId(), document.writable, document.file_digest, baseline]);
+  }
+  inspectSourcePlanModels(planId: string, signal?: AbortSignal) {
+    const jsonc = this.model.isDirty() && this.document.writable ? this.model.textEditorModel!.getValue() : undefined;
+    return configSourceFiles(this.files).inspectPlanModels(this.resource, planId, jsonc, signal);
+  }
+  prepareDefinitionCopy(providerId: string, modelId: string | undefined, name: string, signal: AbortSignal) {
+    return configSourceFiles(this.files).prepareDefinitionCopy(this.resource, this.model.textEditorModel!.getValue(), providerId, modelId, name, signal);
+  }
   preflightDraft(signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     return configSourceFiles(this.files).preflight(this.resource, this.model.textEditorModel!.getValue(), signal, modelRef);
   }
   async inspectOptions(signal: AbortSignal, selector: { provider_id: string; model_id?: string }) {
     if (!this.location.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
-    if (this.model.isDirty()) return this.preflightDraft(signal, selector);
+    const source = this.document;
+    if (!('source_baseline' in source)) throw new Error(t('configuration.entities.workspaceRequired'));
+    const providers = object(at(source.effective, ['llm', 'providers']));
+    const models = object(at(providers, [selector.provider_id, 'models']));
+    // 已保存但尚未发布的定义不能通过 active 入口检查；直接预检原来源。
+    if (this.model.isDirty() || !Object.hasOwn(providers, selector.provider_id)
+      || selector.model_id !== undefined && !Object.hasOwn(models, selector.model_id)) {
+      return this.preflightDraft(signal, selector);
+    }
     const version = this.model.textEditorModel!.getVersionId();
     const result = await inspectActiveConfigOptions({ ...this.location, workspace_id: this.location.workspace_id }, selector, signal);
     signal.throwIfAborted();
@@ -199,12 +230,25 @@ export class SourceSettings extends Disposable {
     const start = text.getPositionAt(node.offset), end = text.getPositionAt(node.offset + node.length);
     return { startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: end.lineNumber, endColumn: end.column };
   }
-  async querySubmission(): Promise<void> {
-    const version = this.model.textEditorModel!.getVersionId();
-    await configSourceFiles(this.files).query(this.resource, { acknowledge: true });
-    if (this.pendingSubmission) throw new Error(t('settings.editor.originalSaveUnknown', this.pendingSubmission));
-    if (!this.model.isDirty() && this.model.textEditorModel!.getVersionId() === version) await this.model.revert();
-    this.changed.fire(false);
+  querying = false;
+  async saveOrQuery(): Promise<void> {
+    if (this.saving || this.querying) return;
+    if (!this.pendingSubmission) {
+      await this.model.save();
+      return;
+    }
+    this.querying = true;
+    try {
+      this.changed.fire(false);
+      const version = this.model.textEditorModel!.getVersionId();
+      const document = await configSourceFiles(this.files).query(this.resource, { acknowledge: true });
+      if (this.pendingSubmission) throw new Error(t('settings.editor.originalSaveUnknown', this.pendingSubmission));
+      this.saveFailed = !document.edit?.source_saved;
+      if (!this.model.isDirty() && this.model.textEditorModel!.getVersionId() === version) await this.model.revert();
+    } finally {
+      this.querying = false;
+      this.changed.fire(false);
+    }
   }
   unboundPluginParameters(): { packageId: string; pluginId: string; installation: 'declared' | 'unavailable' | 'unknown' }[] | undefined {
     const errors: ParseError[] = [];

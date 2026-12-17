@@ -42,7 +42,7 @@ async def ledger_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     ))
     for rid in ("a", "b"):
         ledger.register_external(resource_id=rid, kind="terminal", lifetime_scope="workspace")
-        ledger.acquire_operation(resource_id=rid, turn_stream_id=f"holder-{rid}", operation_id=f"op-{rid}", lease_id=rid)
+        ledger.acquire_operation(resource_id=rid, holder_id=f"holder-{rid}", operation_id=f"op-{rid}", lease_id=rid)
     case = LedgerCase(ledger, path, events)
     loop = asyncio.get_running_loop()
     channel = events.channel("resource.state/external_resource_leases")

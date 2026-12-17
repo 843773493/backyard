@@ -7,11 +7,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -45,11 +45,16 @@ async def test_gateway_runtime_settings_and_diagnostic_summary(
     assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
     product = json.loads((assets / "version.json").read_text())["product"]
     home = context.boxteam_home_for_node(request.node.nodeid)
+    log_contract = load_runtime_log_contract()
+    log_root = log_contract.root_for(home)
+    # 此装具直启 Gateway，没有 Launcher；在原受管日志位置提供可读样本。
+    launcher_log = log_contract.path_for(log_root, "launcher")
+    launcher_log.parent.mkdir(parents=True, exist_ok=True)
+    launcher_log.write_text("scope-probe: gateway launcher log\n", encoding="utf-8")
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
         "node", "tests/integration/clients/web/gateway_runtime_observation.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
@@ -58,7 +63,7 @@ async def test_gateway_runtime_settings_and_diagnostic_summary(
                 "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir), "BOXTEAM_GATEWAY_OBSERVATION_FIXTURE": json.dumps({
                     "baseUrl": str(client.base_url).rstrip("/"), "gatewayId": gateway_id, "workspaceId": workspace_id,
                     "workspaceData": str(workspace / ".boxteam"), "gatewayControl": str(home / "state/gateway"),
-                    "gatewayLogs": str(load_runtime_log_contract().root_for(home)),
+                    "gatewayLogs": str(log_root),
                     "product": product})})
     (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": command, "exit_code": completed.returncode}) + "\n")
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
@@ -68,4 +73,6 @@ async def test_gateway_runtime_settings_and_diagnostic_summary(
     assert result["phase"] == "completed" and result["pageErrors"] == []
     assert result["unexpectedCalls"] == []
     assert result["summarySafe"] and result["appliedSettings"]
+    assert result["navigationFailureKeptManagement"] is True
+    assert result["gatewayDiagnosticsWithoutWorkspaceDirectory"] is True
     assert result["storageLocations"] and result["retentionOwner"] == gateway_id

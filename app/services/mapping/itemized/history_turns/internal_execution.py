@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from app.domain.itemized.enums import ControlOutcome, PayloadKind, SemanticKind
-from app.domain.itemized.records import RuntimeNoticePayload
+from app.domain.itemized.enums import ControlOutcome
 from app.schemas.internal_v2.turn import (
-    InternalDisplayProvenanceDTO,
-    InternalExecutionDisplayItemDTO,
     InternalExecutionHistoryDTO,
     ToolExecutionSummaryDTO,
     TurnResponseItemDTO,
@@ -35,7 +31,6 @@ if TYPE_CHECKING:
 class _InternalExecutionHistoryProjection:
     source: InternalExecutionHistoryEntry
     outcome: str
-    display_items: list[InternalExecutionDisplayItemDTO] = field(default_factory=list)
     response_items: list[TurnResponseItemDTO] = field(default_factory=list)
 
 
@@ -82,35 +77,6 @@ def build_internal_execution_history(
             continue
         if item is None:
             raise RuntimeError("internal history 缺少请求的正文或轮廓")
-        if (
-            "internal" in fields
-            and item.semantic_kind == SemanticKind.RUNTIME_NOTICE
-        ):
-            if (
-                item.payload_kind != PayloadKind.STRUCTURED_CONTENT
-                or not isinstance(item.payload, Mapping)
-                or not set(item.payload) & {"prompt", "display_part"}
-            ):
-                continue
-            notice = RuntimeNoticePayload.from_dict(item.payload)
-            display_part = notice.display_part
-            if (
-                display_part is not None
-                and display_part.kind == "generated_session_result"
-            ):
-                projection.display_items.append(
-                    InternalExecutionDisplayItemDTO(
-                        kind=display_part.kind,
-                        text=display_part.text,
-                        item_id=item.item_id,
-                        item_sequence=item.item_sequence,
-                        logical_item_ordinal=entry.logical_item_ordinal,
-                        created_at=item.created_at,
-                        provenance=InternalDisplayProvenanceDTO(
-                            **display_part.provenance.to_dict()
-                        ),
-                    )
-                )
         parts = response_items_from_internal_item(
                 item,
                 include=fields,
@@ -135,10 +101,6 @@ def build_internal_execution_history(
             terminal_commit_id=projection.source.terminal_commit_id,
             created_at=projection.source.created_at,
             updated_at=projection.source.updated_at,
-            display_items=sorted(
-                projection.display_items,
-                key=lambda part: part.logical_item_ordinal,
-            ),
             response_items=sorted(
                 projection.response_items,
                 key=response_item_order,

@@ -4,7 +4,11 @@ import asyncio
 from contextlib import aclosing, suppress
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from boxteam_plugin_sdk.http import (
+    get_request_id,
+    verify_local_control_request,
+    verify_runtime_control_token,
+)
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
@@ -15,7 +19,7 @@ from app.api.deps import (
 )
 from app.api.errors import state_conflict_http_error
 from app.container import AppContainer
-from app.core.trace_middleware import require_current_gateway_id
+from app.core.execution_identity import require_current_gateway_id
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
@@ -35,13 +39,18 @@ from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.config import (
     ConfigActiveOptionsInspectionDTO,
+    ConfigDefinitionCopyDTO,
     ConfigDTO,
     ConfigEventDTO,
     ConfigEventsDTO,
     ConfigPendingDiscardRequest,
     ConfigPendingHealthProofRequest,
+    ConfigPlanModelOptionsDTO,
     ConfigReloadStatusDTO,
+    ConfigRestartCandidateDTO,
     ConfigRestartFailureRequest,
+    ConfigRestartPreparationDTO,
+    ConfigRestartReceiptDTO,
     ConfigSourceDocumentDTO,
     ConfigSourceDTO,
     ConfigSourceEditRequest,
@@ -82,6 +91,10 @@ from app.services.infrastructure.config_service import ConfigService
 from configs.plugin_parameters import plugin_parameters
 
 router = APIRouter(prefix="/config", tags=["config"])
+managed_restart_router = APIRouter(
+    prefix="/config/managed-restart", include_in_schema=False,
+    dependencies=[Depends(verify_local_control_request), Depends(verify_runtime_control_token)],
+)
 
 
 @router.get("/llm/inspection", response_model=APIResponse[ConfigActiveOptionsInspectionDTO], summary="读取已发布模型选项及冻结来源")
@@ -359,6 +372,65 @@ async def preflight_config_source(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.post("/sources/{source_key}/definition-copy", response_model=APIResponse[ConfigDefinitionCopyDTO], summary="准备配置定义副本")
+def prepare_config_definition_copy(
+    source_key: str,
+    payload: ConfigSourceEditRequest,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    provider_id: str = Query(min_length=1),
+    model_id: str | None = Query(default=None, min_length=1),
+    name: str = Query(min_length=1),
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    try:
+        result = config_service.prepare_definition_copy(
+            source_key=source_key, gateway_id=require_current_gateway_id("配置定义复制"),
+            request=payload, provider_id=provider_id, model_id=model_id, name=name,
+        )
+    except ConfigConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/sources/{source_key}/model-options", response_model=APIResponse[list[ConfigPlanModelOptionsDTO]], summary="读取已保存方案的成员模型参数")
+async def get_source_plan_model_options(
+    source_key: str,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    plan_id: str = Query(min_length=1),
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    return _inspect_source_plan_models(config_service, source_key, plan_id, request_id, None)
+
+
+@router.post("/sources/{source_key}/model-options", response_model=APIResponse[list[ConfigPlanModelOptionsDTO]], summary="预览草稿方案的成员模型参数")
+async def preview_source_plan_model_options(
+    source_key: str,
+    payload: ConfigSourceEditRequest,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    plan_id: str = Query(min_length=1),
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    return _inspect_source_plan_models(config_service, source_key, plan_id, request_id, payload)
+
+
+def _inspect_source_plan_models(
+    config_service: ConfigService, source_key: str, plan_id: str, request_id: str, payload: ConfigSourceEditRequest | None,
+):
+    try:
+        result = config_service.inspect_source_plan_models(source_key=source_key, plan_id=plan_id,
+            gateway_id=require_current_gateway_id("方案成员参数检查"), request=payload)
+    except ConfigConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 @router.put("/sources/{source_key}", response_model=APIResponse[ConfigSourceDocumentDTO], summary="保存指定配置来源文件")
 async def save_config_source(
     source_key: str,
@@ -381,27 +453,43 @@ async def save_config_source(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.get(
-    "/pending/startup-contract",
-    response_model=APIResponse[ConfigStartupContractDTO],
-    summary="获取 Workspace pending 启动契约",
-)
-async def get_pending_startup_contract(
-    candidate_ref: str = Query(..., min_length=1),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    config_service: ConfigService = Depends(get_config_service),
-):
+@managed_restart_router.get("", response_model=APIResponse[ConfigRestartPreparationDTO])
+async def prepare_managed_restart(
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[ConfigRestartPreparationDTO]:
     try:
-        contract = config_service.get_pending_startup_contract(
-            candidate_ref=candidate_ref
-        )
+        candidate = config_service.prepare_managed_restart()
     except (ConfigConflictError, ValueError) as error:
         raise state_conflict_http_error(error) from error
-    return APIResponse(
-        data=ConfigStartupContractDTO.model_validate(contract),
-        request_id=request_id,
-    )
+    return APIResponse(data=ConfigRestartPreparationDTO(candidate=candidate), request_id=request_id)
+
+
+@managed_restart_router.post("", response_model=APIResponse[ConfigStartupContractDTO])
+async def start_managed_restart(
+    candidate: ConfigRestartCandidateDTO,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[ConfigStartupContractDTO]:
+    try:
+        contract = config_service.start_managed_restart(candidate)
+    except (ConfigConflictError, ValueError) as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=contract, request_id=request_id)
+
+
+@managed_restart_router.post("/receipt", response_model=APIResponse[ConfigRestartReceiptDTO])
+async def read_managed_restart_receipt(
+    proof: ConfigPendingHealthProofRequest,
+    candidate_ref: Annotated[str, Query(min_length=1)],
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[ConfigRestartReceiptDTO]:
+    try:
+        committed = config_service.managed_restart_committed(candidate_ref=candidate_ref, proof=proof)
+    except ConfigConflictError as error:
+        raise state_conflict_http_error(error) from error
+    return APIResponse(data=ConfigRestartReceiptDTO(committed=committed), request_id=request_id)
 
 
 @router.post(

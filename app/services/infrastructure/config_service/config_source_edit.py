@@ -3,21 +3,28 @@
 from __future__ import annotations
 
 import json
+import re
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
+from uuid import uuid4
 
 import portalocker
 
-from app.core.atomic_fs import atomic_write_bytes
+from app.agents.providers.request_parameters import REQUEST_PARAMETER_PROTOCOL_ALIASES
+from app.core.config_migration_guard import require_settled_config_migration
 from app.core.config_sources import (
     StableConfigFile,
     config_revision,
     read_stable_config_file,
     verify_stable_config_file,
 )
+from app.core.filesystem import atomic_write
 from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.config import (
+    ConfigDefinitionCopyDTO,
+    ConfigDefinitionCopyEditDTO,
+    ConfigPlanModelOptionsDTO,
     ConfigSourceDocumentDTO,
     ConfigSourceEditDTO,
     ConfigSourceEditRequest,
@@ -32,7 +39,9 @@ from app.services.infrastructure.config import (
     ConfigRestartRequiredError,
     ConfigSnapshot,
 )
+from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.source_document import (
+    copy_model_profile,
     inspect_config_nodes,
     parse_source_text,
     redact_source_payload,
@@ -42,13 +51,12 @@ from app.services.infrastructure.config.source_document import (
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigPendingCandidateRecord,
-    changed_json_paths,
     prepare_config_for_persistence,
 )
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_entries,
 )
-from configs.inheritance.values import json_pointer, thaw
+from configs.inheritance.values import ResolvedNode, json_pointer, thaw
 from configs.plugin_parameters import plugin_parameters
 from configs.plugin_versions import project_plugin_versions
 
@@ -136,11 +144,9 @@ class ConfigSourceEditMixin:
                 continue
             if (selected.get("layer_revision"), selected.get("layer_digest")) != (target_revision, intent["file_digest"]):
                 continue
-            if candidate.payload == payload and all(
-                key == source_key or baseline.get(key) == value for key, value in candidate.source_baseline.items()
-            ):
+            if candidate.payload == payload and candidate.matches_source_edit_import(baseline, source_key=source_key):
                 verify_stable_config_file(file)
-                service._validate_agent_definition_references(snapshot)
+                service._validate_workspace_session_defaults(snapshot)
                 return candidate
         return None
 
@@ -203,7 +209,8 @@ class ConfigSourceEditMixin:
                         fanout_generation = generation
         graph = service._candidate_source_graph
         paths = {graph.source_keys[uri]: path for uri, path in graph.source_locations.items()}
-        details = {key: (service._source_identity(path)[1], index)
+        locations = service._source_locations()
+        details = {key: (service._source_identity(path, locations=locations)[1], index)
                    for index, key in enumerate(source_payloads) if key in paths
                    for path in [paths[key]]}
         details[service._RUNTIME_OVERRIDE_CONFIG_KEY] = ("runtime_override", len(details))
@@ -226,10 +233,18 @@ class ConfigSourceEditMixin:
             ):
                 for identity in definitions:
                     path = (*prefix, identity)
-                    origin = selected.parent.origins.locate(("workspace", *path))
-                    inherited_origins.append(ConfigSourceOriginDTO(
-                        path=json_pointer(path), source_key=graph.source_keys[origin.source_uri], shadowed_sources=[],
-                    ))
+                    fields = [path]
+                    if prefix == ("llm", "model_plans"):
+                        fields.extend((*path, field) for field in ("primary", "fallbacks") if field in definitions[identity])
+                    for field_path in fields:
+                        origin = selected.parent.origins.locate(("workspace", *field_path))
+                        inherited_origins.append(ConfigSourceOriginDTO(
+                            path=json_pointer(field_path), source_key=graph.source_keys[origin.source_uri], shadowed_sources=[],
+                        ))
+        schema = service._load_schema()
+        definitions = schema["$defs"]
+        parameter_schema = {**definitions["modelRequestParameters"],
+                            "x-protocol-key-aliases": REQUEST_PARAMETER_PROTOCOL_ALIASES}
         return ConfigSourceDocumentDTO(
             gateway_id=gateway_id, workspace_id=workspace_id, source_key=source_key,
             layer=layer, writable=self._source_writable(source_key),
@@ -241,7 +256,7 @@ class ConfigSourceEditMixin:
             source_generation=record.source_generation if record is not None else None,
             active_revision=active.active_revision if active is not None else None,
             active_digest=active.effective_digest if active is not None else None,
-            json_schema=service._load_schema(),
+            json_schema={**schema, "$defs": {**definitions, "modelRequestParameters": parameter_schema}},
             effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(
                 service._require_snapshot().to_dict(), "runtime"))),
             source_effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(source_effective, "runtime"))),
@@ -265,8 +280,8 @@ class ConfigSourceEditMixin:
     ) -> StableConfigFile:
         service = cast("ConfigService", self)
         path, root, store = self._source_target(source_key)
-        if not self._source_writable(source_key) or path is None:
-            raise ValueError("此来源未提供文件 writer，只允许读取")
+        if path is None:
+            raise ValueError("配置来源没有文件正文")
         if (request.gateway_id != gateway_id or request.workspace_id != read_workspace_id(root)
                 or request.source_key != source_key):
             raise ConfigConflictError("编辑目标与请求的 Gateway／工作区／来源不一致")
@@ -283,13 +298,15 @@ class ConfigSourceEditMixin:
                     request.expected_active_revision, request.expected_active_digest)
         if accepted is not None and accepted.source_edit is not None:
             intent = accepted.source_edit
-            target_revision = (request.base_layer_revision or 0) + (request.base_layer_digest != intent["file_digest"])
-            allowed_layers = {(request.base_layer_revision, request.base_layer_digest), (target_revision, intent["file_digest"])}
-            allowed_files = {request.base_file_digest, intent["file_digest"]}
+            base_revision, base_digest = intent["base_layer_revision"], intent["base_layer_digest"]
+            target_revision = (int(base_revision) if isinstance(base_revision, int) else 0) + (base_digest != intent["file_digest"])
+            allowed_layers = {(base_revision, base_digest), (target_revision, intent["file_digest"])}
+            allowed_files = {intent["base_file_digest"], intent["file_digest"]}
             if intent.get("stage") == "imported":
                 allowed_layers = {(target_revision, intent["file_digest"])}
                 allowed_files = {intent["file_digest"]}
-            if baseline[0] in allowed_files and baseline[1:3] in allowed_layers and baseline[3:] == expected[3:]:
+            if (baseline[0] in allowed_files and baseline[1:3] in allowed_layers
+                    and baseline[3:] == (intent["expected_active_revision"], intent["expected_active_digest"])):
                 return file
         elif baseline == expected:
             return file
@@ -300,6 +317,8 @@ class ConfigSourceEditMixin:
         accepted: ConfigPendingCandidateRecord | None = None,
     ) -> tuple[str, ConfigSnapshot]:
         service = cast("ConfigService", self)
+        if not self._source_writable(source_key):
+            raise ValueError("此来源未提供文件 writer，只允许读取")
         file = self._check_source_edit(source_key, gateway_id, request, accepted)
         original = file.raw_bytes.decode("utf-8") if file.raw_bytes is not None else "{}\n"
         # 已接受的同一请求在 replace 后恢复时，原文件就是已保存正文；不再用旧下标重放草稿。
@@ -311,9 +330,43 @@ class ConfigSourceEditMixin:
             import_sources=False)
         if not any(source.source_key == source_key for source in candidate.source_details):
             raise ConfigConflictError("编辑后来源已不在实际父链中，拒绝写入退役来源")
-        service._validate_agent_definition_references(candidate)
         verify_stable_config_file(file)
         return text, candidate
+
+    def inspect_source_plan_models(
+        self, *, source_key: str, plan_id: str, gateway_id: str, request: ConfigSourceEditRequest | None,
+    ) -> list[ConfigPlanModelOptionsDTO]:
+        """读取所选方案的成员模型参数；继承范围止于该来源。"""
+        service = cast("ConfigService", self)
+        overrides = {}
+        if request is None:
+            path, _, _ = self._source_target(source_key)
+            if path is None:
+                raise ValueError("配置来源没有文件正文")
+            require_settled_config_migration(path)
+            file = read_stable_config_file(path)
+            if file.raw_bytes is None:
+                raise ValueError("配置来源尚未保存")
+        else:
+            if not self._source_writable(source_key):
+                raise ValueError("此来源只允许读取已保存的方案")
+            file = self._check_source_edit(source_key, gateway_id, request)
+            original = file.raw_bytes.decode("utf-8") if file.raw_bytes is not None else "{}\n"
+            overrides[service._source_uri_for_path(file.path)] = parse_source_text(restore_source_text(request.jsonc, original))
+
+        def read_source(path: Path) -> StableConfigFile:
+            require_settled_config_migration(path)
+            return file if path == file.path else read_stable_config_file(path)
+
+        graph = service._build_source_graph(
+            entry=file.path, runtime_override={},
+            document_overrides=overrides,
+            read_source=read_source,
+        )
+        result = service._llm_resolution.inspect_plan_models(graph, plan_id)
+        for dependency in graph.dependencies.values():
+            verify_stable_config_file(dependency)
+        return result
 
     def _build_probe_draft_snapshot(self, *, source_key: str, jsonc: str, expected_source_baseline) -> ConfigSnapshot:
         service = cast("ConfigService", self)
@@ -353,7 +406,9 @@ class ConfigSourceEditMixin:
             document=self.get_source_document(source_key=source_key, gateway_id=gateway_id),
             candidate=cast(dict[str, object], redact_source_payload(candidate.to_dict())),
             candidate_digest=candidate.revision,
-            changed_paths=list(changed_json_paths(thaw(service._require_snapshot().effective_values), thaw(candidate.effective_values))),
+            changed_paths=list(workspace_config_policy().changed_paths(
+                thaw(active.effective_values), thaw(candidate.effective_values)
+            )),
             model_options=service._llm_resolution.inspect_model_reference(candidate.graph, model_ref)
                 if model_ref is not None else None,
             active_model_options=service._llm_resolution.inspect_model_reference(active.graph, model_ref)
@@ -363,6 +418,57 @@ class ConfigSourceEditMixin:
             active_provider_options=service._llm_resolution.inspect_provider(active.graph, provider_id)
                 if provider_id is not None and provider_id in active_config["llm"]["providers"] else None,
         )
+
+    def prepare_definition_copy(
+        self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
+        provider_id: str, model_id: str | None, name: str,
+    ) -> ConfigDefinitionCopyDTO:
+        """从同一候选图生成一次可撤销的草稿编辑。"""
+        name = name.strip()
+        if not name:
+            raise ValueError("复制名称不能为空")
+        _, candidate = self._preflight_source_edit(source_key, gateway_id, request)
+        graph = candidate.graph
+        providers = graph.resolve_scope().settings["workspace"]["llm"]["providers"]
+        if provider_id not in providers:
+            raise ValueError(f"Provider 不存在: {provider_id}")
+        provider = providers[provider_id]
+        provider_path = ["settings", "workspace", "llm", "providers"]
+        edits: list[ConfigDefinitionCopyEditDTO] = []
+        copied_provider = provider_id if model_id is not None else f"provider-{uuid4()}"
+
+        def profile_ref(node: ResolvedNode, config_ref: str, prefix: str) -> str:
+            settings = copy_model_profile(graph, node, config_ref, source_key)
+            if model_id is None and settings.get("extends") == f"context:provider/{provider_id}":
+                settings["extends"] = f"context:provider/{copied_provider}"
+            profile = f"{prefix}-{uuid4()}"
+            edits.append(ConfigDefinitionCopyEditDTO(path=["profiles", profile], value=settings))
+            return f"#/profiles/{profile}"
+
+        def copy_model(key: str) -> dict[str, object]:
+            model = cast(dict[str, object], thaw(provider["models"][key]))
+            model["config_ref"] = profile_ref(graph.resolve_model(provider_id, key), model["config_ref"], "model")
+            return model
+
+        copied_model = None
+        if model_id is not None:
+            if model_id not in provider["models"]:
+                raise ValueError(f"模型不存在: {provider_id}/{model_id}")
+            copied_model = (name if re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", name) and name not in provider["models"]
+                            else f"model-{uuid4()}")
+            path = [*provider_path, provider_id, "models", copied_model]
+            value = {**copy_model(model_id), "name": name}
+        else:
+            path = [*provider_path, copied_provider]
+            value = {
+                "name": name,
+                "config_ref": profile_ref(graph.resolve_provider(provider_id), provider["config_ref"], "provider"),
+                "models": {key: copy_model(key) for key in provider["models"]},
+            }
+        edits.append(ConfigDefinitionCopyEditDTO(path=path, value=value))
+        for dependency in graph.dependencies.values():
+            verify_stable_config_file(dependency)
+        return ConfigDefinitionCopyDTO(provider_id=copied_provider, model_id=copied_model, edits=edits)
 
     async def save_source_edit(
         self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
@@ -404,11 +510,13 @@ class ConfigSourceEditMixin:
             previous=previous, candidate=candidate, candidate_id=request.idempotency_key,
             gateway_id=gateway_id,
         )
-        intent: dict[str, object] = {"gateway_id": gateway_id, "workspace_id": request.workspace_id,
+        intent: dict[str, object] = pending.source_edit if pending is not None else {
+                  "gateway_id": gateway_id, "workspace_id": request.workspace_id,
                   "source_key": source_key, "request_digest": request_digest, "file_digest": sha256(text.encode("utf-8")).hexdigest(),
                   "stage": "accepted", "base_file_digest": request.base_file_digest,
                   "base_layer_revision": request.base_layer_revision, "base_layer_digest": request.base_layer_digest,
                   "expected_active_revision": request.expected_active_revision, "expected_active_digest": request.expected_active_digest}
+        assert intent is not None
 
         def save() -> bool:
             # 锁只协调同一来源 writer；原生编辑仍通过紧邻 replace 的文件快照 CAS 拒绝。
@@ -423,13 +531,14 @@ class ConfigSourceEditMixin:
                 elif claim is not None:
                     raise ConfigConflictError("已有配置 apply claim，禁止接受另一来源 intent")
                 require_plugin_permission()
-                service._validate_agent_definition_references(candidate)
+                # 配置图已冻结并预检；提交前只重查期间可能变化的本地默认值。
+                service._validate_workspace_session_defaults(candidate)
                 file = self._check_source_edit(source_key, gateway_id, request, accepted)
                 if accepted is None:
                     service._prepare_candidate(service._require_snapshot(), candidate, idempotency_key=request.idempotency_key, source_edit=intent)
                 verify_stable_config_file(file)
                 if file.digest != intent["file_digest"]:
-                    atomic_write_bytes(file.path, text.encode("utf-8"))
+                    atomic_write(file.path, text.encode("utf-8"))
                 shared_key = service._shared_source_key(source_key)
                 if shared_key is not None and service._source_owner is not None:
                     service._source_owner.observe(uri=service._source_uri_for_path(file.path), presence="present",

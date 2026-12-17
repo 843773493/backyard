@@ -49,7 +49,7 @@ export function selectComposerState(
     sessionExecutionSyncError: state.sessionExecutionSyncError,
     compactLoading: state.compactLoading,
     currentActiveJobId: sessionCacheKey
-      ? state.activeJobIdsBySession.get(sessionCacheKey) ?? null
+      ? state.activeJobIdsByThreadScope.get(sessionCacheKey) ?? null
       : null,
     queuedPendingCount: pendingConversations.filter(
       (conversation) => conversation.pending && conversation.status === "queued",

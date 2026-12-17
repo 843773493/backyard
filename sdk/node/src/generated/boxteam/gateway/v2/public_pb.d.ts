@@ -91,47 +91,6 @@ export declare const GatewayThreadAddressRequestSchema: GenMessage<GatewayThread
 /**
  * 会话变更文件的当前逻辑引用；不读取正文，也不新增快照或版本字段。
  *
- * @generated from message boxteam.gateway.v2.GatewayChangeAddressRequest
- */
-export declare type GatewayChangeAddressRequest = Message<"boxteam.gateway.v2.GatewayChangeAddressRequest"> & {
-  /**
-   * @generated from field: string local_gateway_id = 1;
-   */
-  localGatewayId: string;
-
-  /**
-   * @generated from field: string resource_gateway_id = 2;
-   */
-  resourceGatewayId: string;
-
-  /**
-   * @generated from field: string workspace_id = 3;
-   */
-  workspaceId: string;
-
-  /**
-   * @generated from field: string session_id = 4;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string changeset_id = 5;
-   */
-  changesetId: string;
-
-  /**
-   * @generated from field: string file_uri = 6;
-   */
-  fileUri: string;
-};
-
-/**
- * Describes the message boxteam.gateway.v2.GatewayChangeAddressRequest.
- * Use `create(GatewayChangeAddressRequestSchema)` to create a new message.
- */
-export declare const GatewayChangeAddressRequestSchema: GenMessage<GatewayChangeAddressRequest>;
-
-/**
  * @generated from message boxteam.gateway.v2.GatewayResourceAddressDTO
  */
 export declare type GatewayResourceAddressDTO = Message<"boxteam.gateway.v2.GatewayResourceAddressDTO"> & {
@@ -181,16 +140,6 @@ export declare type GatewayResourceAddressDTO = Message<"boxteam.gateway.v2.Gate
    * @generated from field: string reference_uri = 9;
    */
   referenceUri: string;
-
-  /**
-   * @generated from field: optional string changeset_id = 10;
-   */
-  changesetId?: string | undefined;
-
-  /**
-   * @generated from field: optional string change_file_uri = 11;
-   */
-  changeFileUri?: string | undefined;
 
   /**
    * @generated from field: optional string item_id = 12;
@@ -401,6 +350,11 @@ export declare type CreateGatewayManagedWorkspaceRequest = Message<"boxteam.gate
    * @generated from field: optional string gateway_connection_id = 4;
    */
   gatewayConnectionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string navigation_parent_node_id = 5;
+   */
+  navigationParentNodeId?: string | undefined;
 };
 
 /**
@@ -2866,6 +2820,11 @@ export declare type GatewayManagedWorkspaceListDTO = Message<"boxteam.gateway.v2
    * @generated from field: repeated boxteam.gateway.v2.GatewayManagedWorkspaceDTO items = 5;
    */
   items: GatewayManagedWorkspaceDTO[];
+
+  /**
+   * @generated from field: optional string created_workspace_id = 6;
+   */
+  createdWorkspaceId?: string | undefined;
 };
 
 /**
@@ -2977,14 +2936,14 @@ export declare type GatewayResourceDTO = Message<"boxteam.gateway.v2.GatewayReso
   connectionKind: string;
 
   /**
-   * @generated from field: string session_id = 6;
+   * @generated from field: optional string session_id = 6;
    */
-  sessionId: string;
+  sessionId?: string | undefined;
 
   /**
-   * @generated from field: string session_title = 7;
+   * @generated from field: optional string session_title = 7;
    */
-  sessionTitle: string;
+  sessionTitle?: string | undefined;
 
   /**
    * @generated from field: google.protobuf.Struct resource = 8;
@@ -3689,6 +3648,16 @@ export declare type GatewayManagementTargetDTO = Message<"boxteam.gateway.v2.Gat
    * @generated from field: optional bool enabled = 15;
    */
   enabled?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string reverse_access_status = 16;
+   */
+  reverseAccessStatus?: string | undefined;
+
+  /**
+   * @generated from field: optional string reverse_access_revision = 17;
+   */
+  reverseAccessRevision?: string | undefined;
 };
 
 /**
@@ -3776,11 +3745,6 @@ export declare type GatewayWorkspaceDTO = Message<"boxteam.gateway.v2.GatewayWor
    * @generated from field: string runtime_action = 12;
    */
   runtimeAction: string;
-
-  /**
-   * @generated from field: optional boxteam.gateway.v2.GatewayConfigReloadStatusDTO config_reload = 13;
-   */
-  configReload?: GatewayConfigReloadStatusDTO | undefined;
 
   /**
    * @generated from field: optional google.protobuf.Struct services = 15;
@@ -4143,6 +4107,27 @@ export declare type UpdateRemoteGatewayRequest = Message<"boxteam.gateway.v2.Upd
  * Use `create(UpdateRemoteGatewayRequestSchema)` to create a new message.
  */
 export declare const UpdateRemoteGatewayRequestSchema: GenMessage<UpdateRemoteGatewayRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.UpdateReverseGatewayAccessRequest
+ */
+export declare type UpdateReverseGatewayAccessRequest = Message<"boxteam.gateway.v2.UpdateReverseGatewayAccessRequest"> & {
+  /**
+   * @generated from field: string expected_revision = 1;
+   */
+  expectedRevision: string;
+
+  /**
+   * @generated from field: bool allowed = 2;
+   */
+  allowed: boolean;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.UpdateReverseGatewayAccessRequest.
+ * Use `create(UpdateReverseGatewayAccessRequestSchema)` to create a new message.
+ */
+export declare const UpdateReverseGatewayAccessRequestSchema: GenMessage<UpdateReverseGatewayAccessRequest>;
 
 /**
  * @generated from message boxteam.gateway.v2.RemoteGatewayTestRequest

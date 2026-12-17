@@ -1,13 +1,11 @@
 """经原登记路由读取领域页；请求取消与路由失效都须结算后释放引用。"""
 
-import asyncio
 import json
 import logging
 from time import time
 from typing import NoReturn
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from pydantic import ValidationError
 
 from app.core.failures import report_failure
@@ -15,6 +13,10 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.control.diagnostic_log_transport import read_diagnostic_log_target
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry.routes import (
+    WorkspaceQueryRoute,
+    WorkspaceQueryRouteInvalidated,
+)
 from app.gateway.runtime.log_query import RuntimeLogQueryError
 from app.gateway.search.scheduler import SearchBranchError, SearchJob, SearchPage
 from app.schemas.gateway.diagnostics import GatewayDiagnosticLogQueryRequest
@@ -34,12 +36,13 @@ logger = logging.getLogger(__name__)
 
 class SearchTransport:
     def __init__(self, registry: GatewayWorkspaceRegistry, client: httpx.AsyncClient, *, gateway_id: str, request_id: str,
-                 catalog_mirror: GatewaySessionCatalogSearchService | None = None) -> None:
+                 catalog_mirror: GatewaySessionCatalogSearchService | None = None, gateway_connection_id: str | None = None) -> None:
         self.registry = registry
         self.client = client
         self.gateway_id = gateway_id
         self.request_id = request_id
         self.catalog_mirror = catalog_mirror
+        self.gateway_connection_id = gateway_connection_id
 
     async def query(self, job: SearchJob) -> SearchPage:
         if job.key.diagnostics is not None:
@@ -49,7 +52,7 @@ class SearchTransport:
                     gateway_id=job.key.diagnostics.gateway_id, request_id=self.request_id,
                     gateway_connection_id=job.key.diagnostics.gateway_connection_id, max_bytes=job.max_bytes))
             except RuntimeLogQueryError as error:
-                raise SearchBranchError(error.code, str(error), retryable=True, error_owner="runtime_log",
+                raise SearchBranchError(error.code, str(error), retryable=error.retryable, requery=error.requery, error_owner="runtime_log",
                                         reason=error.reason, http_status=error.http_status) from error
             except LookupError as error:
                 raise SearchBranchError("owner_unavailable", str(error), retryable=True) from error
@@ -66,7 +69,7 @@ class SearchTransport:
         try:
             return SearchPage(await self._query_owner(job))
         except SearchBranchError as error:
-            if error.code != "target_unavailable" or not job.allow_catalog_mirror:
+            if error.code != "target_unavailable" or not job.allow_catalog_mirror or self.gateway_connection_id is not None:
                 raise
             return await run_sync_shielded(self._query_mirror, job, error)
 
@@ -82,7 +85,7 @@ class SearchTransport:
         except LookupError as error:
             raise SearchBranchError("target_unavailable", f"{unavailable}；{error}", retryable=True) from error
         except CatalogCursorError as error:
-            raise SearchBranchError(error.code, str(error), retryable=True,
+            raise SearchBranchError(error.code, str(error), requery=True,
                                     error_owner="session_catalog", reason=error.reason) from error
         except (ValueError, TypeError) as error:
             raise SearchBranchError("owner_rejected", str(error)) from error
@@ -108,39 +111,22 @@ class SearchTransport:
         target_id = (job.key.owner.gateway_id, job.key.owner.workspace_id)
         target = self.registry.resolve(target_id)
         try:
-            url = self.registry.resolve_service_url(target_id, "workspace_api")
+            with self.registry.workspace_query_route(
+                target, request_id=self.request_id, gateway_connection_id=self.gateway_connection_id,
+            ) as route:
+                return await route.read(lambda: self._read(job, route))
+        except WorkspaceQueryRouteInvalidated as error:
+            raise SearchBranchError("route_invalidated", str(error), retryable=True) from error
         except LookupError as error:
             raise SearchBranchError("target_unavailable", str(error), retryable=True) from error
-        headers = self.registry.target_request_headers(target)
-        lease = self.registry.acquire_route_reference(target_id, streaming=False)
-        operation = asyncio.create_task(self._read(job, url, headers))
-        invalidated = asyncio.create_task(lease.invalidated.wait())
 
-        async def settle() -> None:
-            for task in (operation, invalidated):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(operation, invalidated, return_exceptions=True)
-
-        try:
-            await asyncio.wait((operation, invalidated), return_when=asyncio.FIRST_COMPLETED)
-            if lease.invalidated.is_set():
-                raise SearchBranchError("route_invalidated", "搜索期间目标路由失效，请重试原分支", retryable=True)
-            return operation.result()
-        finally:
-            try:
-                await run_cleanup_shielded(settle)
-            finally:
-                self.registry.release_route_reference(lease, streaming=False)
-
-    async def _read(self, job: SearchJob, url: str, headers: dict[str, str]) -> WorkspaceSearchResultDTO:
+    async def _read(self, job: SearchJob, route: WorkspaceQueryRoute) -> WorkspaceSearchResultDTO:
         assert job.key.owner is not None
-        headers = {**headers, "X-Request-ID": self.request_id, "X-BoxTeam-Gateway-Id": self.gateway_id}
         deadline = job.request.deadline_at
         assert deadline is not None
         try:
             async with self.client.stream(
-                "POST", f"{url.rstrip('/')}/api/v1/search", headers=headers,
+                "POST", f"{route.base_url}/api/v1/search", headers=route.headers,
                 json=job.request.model_dump(mode="json"), timeout=max(0.001, deadline - time()),
             ) as response:
                 body = bytearray()
@@ -191,13 +177,9 @@ class SearchTransport:
         provider_id = detail.get("provider_id") if isinstance(detail, dict) and detail.get("owner") == "search_provider" else None
         owner = detail.get("owner") if isinstance(detail, dict) else None
         reason = detail.get("reason") if isinstance(detail, dict) else None
-        raise SearchBranchError(code, message, retryable=status >= 500 or code in {
-                                    "deadline", "owner_rejected", "invalid_catalog_cursor", "stale_catalog_cursor",
-                                    "invalid_thread_cursor", "stale_thread_cursor", "stale_thread_catalog",
-                                    "invalid_turn_cursor", "stale_turn_cursor", "stale_message_search_cursor",
-                                    "invalid_request_log_cursor", "stale_request_log_cursor",
-                                    "invalid_trace_search_cursor", "stale_trace_search_cursor",
-                                } or (owner == "resource_file_operations" and reason in {"invalid_cursor", "stale_cursor"}),
+        requery = isinstance(detail, dict) and detail.get("requery") is True
+        retryable = isinstance(detail, dict) and detail.get("retryable") is True
+        raise SearchBranchError(code, message, retryable=retryable and not requery, requery=True if requery else None,
                                 provider_id=provider_id if isinstance(provider_id, str) else None,
                                 error_owner=owner if isinstance(owner, str) else None,
                                 reason=reason if isinstance(reason, str) else None, http_status=status)

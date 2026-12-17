@@ -8,15 +8,15 @@ import { errorMessage } from "../../utils/errorMessage";
 export function useSessionTurnTimeline(
   state: AppState,
   latestStateRef: MutableRefObject<AppState>,
-  currentSessionCacheKey: string | null,
+  currentThreadScopeKey: string | null,
 ) {
   const getCurrentTurnTimeline = useCallback(() => {
     const latest = latestStateRef.current;
-    if (!currentSessionCacheKey) return null;
-    return latest.turnTimelinesBySession.get(currentSessionCacheKey) ?? null;
-  }, [currentSessionCacheKey]);
-  const currentTurnTimeline = currentSessionCacheKey
-    ? state.turnTimelinesBySession.get(currentSessionCacheKey) ?? null
+    if (!currentThreadScopeKey) return null;
+    return latest.turnTimelinesByThreadScope.get(currentThreadScopeKey) ?? null;
+  }, [currentThreadScopeKey]);
+  const currentTurnTimeline = currentThreadScopeKey
+    ? state.turnTimelinesByThreadScope.get(currentThreadScopeKey) ?? null
     : null;
   return { getCurrentTurnTimeline, currentTurnTimeline };
 }
@@ -36,27 +36,23 @@ export function useSessionJobTurnLoader({
   setState: SetAppState;
 }) {
   const activeJobId = sessionCacheKey
-    ? state.activeJobIdsBySession.get(sessionCacheKey) : undefined;
+    ? state.activeJobIdsByThreadScope.get(sessionCacheKey) : undefined;
   const activePending = sessionCacheKey && activeJobId
     ? state.pendingConversations.get(sessionCacheKey)?.find((conversation) =>
       conversation.jobId === activeJobId,
     ) : undefined;
   const activeTurnId = activePending?.turnId;
   const timeline = sessionCacheKey
-    ? state.turnTimelinesBySession.get(sessionCacheKey) : undefined;
+    ? state.turnTimelinesByThreadScope.get(sessionCacheKey) : undefined;
   const needsActiveTurn = Boolean(activeTurnId && timeline?.phase === "ready"
     && timeline.scopeKey === sessionCacheKey && !timeline.turnsById[activeTurnId]);
-  // model.started 在派发登记提交后发布；快照也携带当前调用，不等待首个输出。
-  const activeModelCallId = [...(state.messageStreamsByTurnStream?.values() ?? [])]
-    .find(stream => stream.sessionCacheKey === sessionCacheKey && stream.turnId === activeTurnId
-      && stream.threadId === timeline?.threadId)?.currentModelCallId;
-  const activeReadIdentity = activeTurnId && (needsActiveTurn || activeModelCallId)
-    ? `active-turn:${activeTurnId}:${activeModelCallId ?? "root"}` : null;
+  // 模型调用的标记由原正文订阅交付；这里只补读尚未出现的根消息与附件身份。
+  const readTurnId = needsActiveTurn ? activeTurnId : undefined;
   useEffect(() => {
-    if (!activeReadIdentity || !activeTurnId) return;
+    if (!readTurnId) return;
     let cancelled = false;
     // 读取根消息的正式附件引用，不让上传前的临时 ID 留在活动回合；不刷新整段历史。
-    void loadTurnDetails([activeTurnId], activeReadIdentity, false, ["metadata", "user"])
+    void loadTurnDetails([readTurnId], `active-turn:${readTurnId}:root`, false, ["metadata", "user"])
       .catch((error: unknown) => {
         if (cancelled) return;
         setState((previous) => ({
@@ -65,13 +61,13 @@ export function useSessionJobTurnLoader({
         }));
       });
     return () => { cancelled = true; };
-  }, [activeTurnId, activeReadIdentity, loadTurnDetails, sessionCacheKey, setState]);
+  }, [readTurnId, loadTurnDetails, sessionCacheKey, setState]);
   return useCallback(
     async (jobId: string) => {
       if (!sessionCacheKey) return;
       const state = latestStateRef.current;
       const pending = state.pendingConversations.get(sessionCacheKey)?.find((conversation) => conversation.jobId === jobId);
-      const timeline = state.turnTimelinesBySession.get(sessionCacheKey);
+      const timeline = state.turnTimelinesByThreadScope.get(sessionCacheKey);
       let turnId = pending?.turnId;
       if (!turnId && timeline) {
         for (const candidateTurnId in timeline.turnsById) {

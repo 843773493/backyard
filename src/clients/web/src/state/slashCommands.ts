@@ -92,12 +92,6 @@ export const COMPOSER_SLASH_COMMANDS: SlashCommandOption[] = [
     description: t("slash.resources.description"),
   },
   {
-    id: "changes",
-    command: "/changes",
-    title: t("slash.changes.title"),
-    description: t("slash.changes.description"),
-  },
-  {
     id: "state",
     command: "/state",
     title: t("slash.state.title"),

@@ -1,6 +1,7 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
+import type { ChatTurnHandlers } from "../chat/turn/types";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
 import { useAttachmentUpload } from "../../hooks/composer/useAttachmentUpload";
 import { useComposerState } from "../../hooks/app/appContext";
@@ -44,7 +45,7 @@ import {
 import { errorMessage } from "../../utils/errorMessage";
 import ThreadStatusBar, { type ThreadStatusBarProps } from "./ThreadStatusBar";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
-import { latestThreadExecutionNotice, type ThreadSystemNotice } from "../../state/threadStatus";
+import { latestThreadExecution, threadExecutionNotice, type ThreadSystemNotice } from "../../state/threadStatus";
 
 const appleKeyboard = typeof navigator !== "undefined" && /^(Mac|iPad|iPhone)/.test(navigator.platform);
 
@@ -58,14 +59,18 @@ interface ComposerUserPreferences {
 
 export const ComposerUserPreferencesContext = React.createContext<ComposerUserPreferences | undefined>(undefined);
 
-function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { message: string; action?: { label: string; run: () => void } }; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
+function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, historyReadBlocked }: Pick<ChatTurnHandlers, "onReplayTurn"> & {
+  accessDenied?: boolean; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
+  historyReadBlocked?: boolean;
   status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId" | "queueEditAction"> }) {
+  const readOnly = status?.availability?.kind === "archived";
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const preferences = useContext(ComposerUserPreferencesContext);
   const {
     state,
     setStatus,
     sendMessage,
+    threadWrite,
     compactSession,
     refreshGoal,
     updateGoal,
@@ -78,7 +83,9 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     refreshTurnHistory,
   } =
     useComposerState();
-  const [attachmentError, setAttachmentError] = useState("");
+  const backendBlocked = threadWrite?.reason != null;
+  const submitBlocked = threadWrite?.submitReason != null;
+  const [composerFailure, setComposerFailure] = useState<{ scope: string | null; message: string }>();
   const [sendFailure, setSendFailure] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
   const sendFailureSequence = useRef(0);
   const [composerNotice, setComposerFeedback] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
@@ -106,14 +113,22 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   const sessionKey = currentSessionId && currentWorkspaceId
     ? sessionScopeKey(currentWorkspaceId, currentSessionId) : currentSessionId;
   const selectedThreadId = threadId ?? state.currentSession?.thread_id;
-  const currentSessionCacheKey = selectedThreadId === undefined ? sessionKey
+  const currentThreadScopeKey = selectedThreadId === undefined ? sessionKey
     : JSON.stringify([currentWorkspaceId, currentSessionId, selectedThreadId]);
+  // 迟到的操作结果和失败回填只归发起时的 Thread。
+  const currentScopeKeyRef = useRef(currentThreadScopeKey);
+  currentScopeKeyRef.current = currentThreadScopeKey;
+  const setComposerError = useCallback((message: string) => {
+    if (currentScopeKeyRef.current !== currentThreadScopeKey) return;
+    setComposerFailure(message ? { scope: currentThreadScopeKey, message } : undefined);
+  }, [currentThreadScopeKey]);
+  const currentComposerFailure = composerFailure?.scope === currentThreadScopeKey ? composerFailure : undefined;
   const [input, setInput, draftController] = useComposerDraft(
     currentWorkspaceId,
     currentSessionId,
     state.browserViewScope,
     threadId,
-    setAttachmentError,
+    setComposerError,
   );
   const draftScopeKey = composerDraftScopeKey(currentWorkspaceId, currentSessionId, state.browserViewScope, threadId);
   const [queuedEditScope, setQueuedEditScope] = useState<string | null>(null);
@@ -127,31 +142,27 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     onDraftReady?.(readOnly || editingQueuedDraft ? undefined : draftController);
     return () => onDraftReady?.(undefined);
   }, [onDraftReady, draftController, Boolean(readOnly), editingQueuedDraft]);
-  const [attachments, setAttachments, attachmentsReady] = useComposerAttachments(draftScopeKey, setAttachmentError);
-  const [skills, setSkills, skillsReady] = useComposerSkills(draftScopeKey, setAttachmentError);
-  // 最近一次渲染的会话作用域键。提交失败回填必须按「发起提交时的作用域」归属，
-  // 否则用户在发送在途期间切走会话后，失败回填会把上一个会话的输入写进新会话。
-  const currentScopeKeyRef = useRef(currentSessionCacheKey);
-  currentScopeKeyRef.current = currentSessionCacheKey;
+  const [attachments, setAttachments, attachmentsReady] = useComposerAttachments(draftScopeKey, setComposerError);
+  const [skills, setSkills, skillsReady] = useComposerSkills(draftScopeKey, setComposerError);
   const setComposerNotice = useCallback((message: string, kind: "feedback" | "compaction" = "feedback") => {
-    if (currentScopeKeyRef.current !== currentSessionCacheKey) return;
-    setComposerFeedback(message ? { scope: currentSessionCacheKey,
+    if (currentScopeKeyRef.current !== currentThreadScopeKey) return;
+    setComposerFeedback(message ? { scope: currentThreadScopeKey,
       notice: { id: `composer:${++feedbackSequence.current}`, kind, message } } : undefined);
-  }, [currentSessionCacheKey]);
+  }, [currentThreadScopeKey]);
   const attachmentUpload = useAttachmentUpload({
     apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT,
     sessionId: currentSessionId, workspaceId: currentWorkspaceId, threadId: selectedThreadId,
-    attachments, setAttachments, setError: setAttachmentError,
+    attachments, setAttachments, setError: setComposerError, requireWrite: threadWrite?.require,
   });
   const attachFiles = (files: File[]) => {
     setComposerNotice("");
     void attachmentUpload.addFiles(files);
   };
-  const previousSessionIdRef = useRef<string | null>(currentSessionCacheKey);
+  const previousSessionIdRef = useRef<string | null>(currentThreadScopeKey);
   const visibleGoal = state.currentGoalSessionId === currentSessionId
     ? state.currentGoal
     : null;
-  useEffect(() => { if (attachmentError) reportDiagnostic(attachmentError); }, [reportDiagnostic, attachmentError]);
+  useEffect(() => { if (currentComposerFailure) reportDiagnostic(currentComposerFailure.message); }, [reportDiagnostic, currentComposerFailure]);
 
   const hasContent = input.trim().length > 0
     || attachments.length > 0;
@@ -164,8 +175,15 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
         : undefined;
   const selection = useComposerSelection({
     workspaceId: currentWorkspaceId, sessionId: currentSessionId,
-    threadId: selectedThreadId, setError: setAttachmentError,
+    threadId: selectedThreadId, setError: setComposerError, backendBlocked,
   });
+  const { setAgentMenuOpen } = selection;
+  useEffect(() => {
+    if (!backendBlocked) return;
+    setViewMenuOpen(false);
+    setAgentMenuOpen(false);
+    setRenameDialogOpen(false);
+  }, [backendBlocked, setAgentMenuOpen]);
   const defaultStopAction = preferences?.defaultStopAction ?? "pause";
   const defaultEnterAction = preferences?.defaultEnterAction ?? "queue";
   const ordinaryDelivery = state.uiSettings.layout.queue_dispatch_policy_default ?? "after_execution";
@@ -175,18 +193,20 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   const executionControls = useExecutionControls({
     apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT, workspaceId: currentWorkspaceId,
     sessionId: currentSessionId, threadId: threadId ?? state.currentSession?.thread_id ?? null,
-    active: status?.active ?? true,
+    active: (status?.active ?? true) && !accessDenied && !historyReadBlocked, requireWrite: threadWrite?.require,
   });
   const hasActiveJob = Boolean(executionControls.snapshot?.job_id);
   useEffect(() => { if (executionControls.error) reportDiagnostic(executionControls.error); }, [executionControls.error, reportDiagnostic]);
-  const refreshExecutionControls = () => { void executionControls.refresh().catch(() => {}); };
+  const refreshExecutionControls = () => {
+    if (!backendBlocked) void executionControls.refresh().catch(() => {});
+  };
 
   useEffect(() => {
-    if (previousSessionIdRef.current === currentSessionCacheKey) {
+    if (previousSessionIdRef.current === currentThreadScopeKey) {
       return;
     }
-    previousSessionIdRef.current = currentSessionCacheKey;
-    setAttachmentError("");
+    previousSessionIdRef.current = currentThreadScopeKey;
+    setComposerError("");
     setComposerNotice("");
     setSendFailure(undefined);
     setViewMenuOpen(false);
@@ -195,12 +215,12 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     setRenameDialogOpen(false);
     setRenameDialogError(null);
     setRenameDialogSubmitting(false);
-  }, [currentSessionCacheKey]);
+  }, [currentThreadScopeKey, setComposerError, setComposerNotice]);
 
   const renameCurrentSession = (inlineTitle: string) => {
     const session = state.currentSession;
     if (!session) {
-      setAttachmentError(t("composer.noSessionToName"));
+      setComposerError(t("composer.noSessionToName"));
       return;
     }
 
@@ -216,13 +236,14 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
         setComposerNotice(t("composer.renamed", title));
       })
       .catch((error: unknown) => {
-        setAttachmentError(
+        setComposerError(
           t("composer.renameFailed", errorMessage(error)),
         );
       });
   };
 
   const submitRenameDialog = (title: string) => {
+    if (backendBlocked) return;
     const session = state.currentSession;
     if (!session) {
       setRenameDialogError(t("composer.noSessionToName"));
@@ -364,7 +385,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       }
     };
     void command().catch((error: unknown) => {
-      setAttachmentError(
+      setComposerError(
         t("composer.goalCommandFailed", errorMessage(error)),
       );
     });
@@ -374,9 +395,9 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     state,
     sessionId: currentSessionId,
     workspaceId: currentWorkspaceId,
-    scopeKey: currentSessionCacheKey,
+    scopeKey: currentThreadScopeKey,
     setNotice: setComposerNotice,
-    setError: setAttachmentError,
+    setError: setComposerError,
   });
 
   const {
@@ -395,9 +416,9 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       attachmentUpload.clear();
       if (skills.length) setSkills([]);
     },
-    setAttachmentError,
+    setComposerError,
     setComposerNotice,
-    setAgentMenuOpen: selection.setAgentMenuOpen,
+    setAgentMenuOpen,
     setViewMenuOpen,
     setStatus,
     createSession: async (title) => {
@@ -410,10 +431,10 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     runSkillUntrackCommand,
   });
 
-  const slashMenuQuery = readOnly || dismissedSlashDraft === input ? null : slashQuery;
+  const slashMenuQuery = backendBlocked || dismissedSlashDraft === input ? null : slashQuery;
   const references = useComposerReferences({ port: state.apiPort ?? DEFAULT_BACKEND_PORT, workspace: currentWorkspaceId,
     scope: draftScopeKey, text: input, setText: setInput, skills, setSkills, anchorRef: textareaRef,
-    disabled: Boolean(readOnly || slashInput) });
+    disabled: backendBlocked || Boolean(slashInput) });
   const highlightedSlashCommand = slashMenuQuery === null ? undefined : matchingSlashCommands[slashCommandIndex];
   const slashMenuSelection = highlightedSlashCommand?.disabled ? undefined : highlightedSlashCommand;
   const hintedSlashCommand = slashMenuSelection ?? slashInput?.command;
@@ -472,7 +493,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       setSkills(restoredSkills);
       references.reset();
       setDismissedSlashDraft(restoredText);
-      setAttachmentError("");
+      setComposerError("");
       textareaRef.current?.focus({ preventScroll: true });
     } finally {
       setQueuedEditScope(null);
@@ -480,11 +501,11 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   };
 
   const handleSend = (delivery: QueueDispatchPolicy | "supplement" = ordinaryDelivery) => {
-    if (readOnly || editingQueuedDraft) return;
+    if (backendBlocked || editingQueuedDraft) return;
     if (delivery === "supplement" ? Boolean(slashInput) : submitSlashInput()) return;
-    if (selection.blocksSubmit()) return;
+    if (submitBlocked || selection.blocksSubmit()) return;
     if (attachmentUpload.blocksSubmit()) {
-      setAttachmentError(t("composer.attachments.waitForUpload"));
+      setComposerError(t("composer.attachments.waitForUpload"));
       return;
     }
 
@@ -505,7 +526,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
       content,
       skillKey,
       delivery,
-      scopeKey: currentSessionCacheKey,
+      scopeKey: currentThreadScopeKey,
       draftScopeKey: composerDraftScopeKey(
         currentWorkspaceId,
         currentSessionId,
@@ -519,7 +540,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
     references.reset();
     setAttachments([]);
     if (skills.length) setSkills([]);
-    setAttachmentError("");
+    setComposerError("");
     setComposerNotice("");
     setSendFailure(undefined);
     void sendMessage(
@@ -570,7 +591,7 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
 
   const handleViewSelect = (view: ConversationContentView) => {
     setViewMenuOpen(false);
-    void switchContentView(view);
+    if (!backendBlocked) void switchContentView(view);
   };
 
   const handleViewMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -630,42 +651,67 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
   return (
     <>
       <footer className="composer">
-        <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT}
-          conversations={status?.conversations}
+        <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT} backendBlocked={submitBlocked} requireWrite={threadWrite?.requireSubmit}
+          conversations={accessDenied ? undefined : status?.conversations}
+          echoOperationId={status?.echoOperationId}
           owner={currentWorkspaceId && currentSessionId && (threadId ?? state.currentSession?.thread_id)
             ? { workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: (threadId ?? state.currentSession!.thread_id)! } : null}
           onAccepted={refreshTurnHistory} render={submission => {
             const conversations = status?.conversations ?? [];
-            const failure = (sendFailure?.scope === currentSessionCacheKey ? sendFailure.notice : undefined) ?? submission.rejection;
-            const selectedNotice = status?.systemNotices?.selected;
-            const latestNotice = latestThreadExecutionNotice(conversations, Boolean(status?.timeline?.hasAfter));
-            const feedback = composerNotice?.scope === currentSessionCacheKey ? composerNotice.notice : undefined;
+            const failure = (sendFailure?.scope === currentThreadScopeKey ? sendFailure.notice : undefined) ?? submission.rejection;
+            const historicalNotice = {
+              selected: status?.systemNotices?.selected, onLocate: status?.systemNotices?.onLocate,
+              onCloseHistoricalNotice: status?.systemNotices?.onCloseHistoricalNotice,
+            };
+            const latest = latestThreadExecution(conversations, status?.timeline);
+            const latestNotice = latest && threadExecutionNotice(latest);
+            const inputMessage = latest?.userMessage;
+            const turnId = latest?.turnId;
+            const retryExecution = turnId && latestNotice?.recovery && inputMessage && !inputMessage.metadata?.summary && onReplayTurn && !backendBlocked
+              && !hasActiveJob && !state.currentActiveJobId ? {
+                noticeId: latestNotice.id,
+                run: () => onReplayTurn(turnId, "retry_failed"),
+              } : undefined;
+            const feedback = composerNotice?.scope === currentThreadScopeKey ? composerNotice.notice : undefined;
             const controlFailure: ThreadSystemNotice | undefined = executionControls.error ? {
               id: `execution-control:${executionControls.error}`, kind: "execution-control", message: executionControls.error,
             } : undefined;
-            const notices = [failure, selectedNotice, latestNotice?.id === selectedNotice?.id ? null : latestNotice,
-              controlFailure, ...(status?.systemNotices?.notices ?? []), feedback]
+            const inputFailure: ThreadSystemNotice | undefined = currentComposerFailure ? {
+              id: "composer-operation", kind: "composer-operation", message: currentComposerFailure.message,
+              onDismiss: () => setComposerFailure(current => current === currentComposerFailure ? undefined : current),
+            } : undefined;
+            const notices = [failure, latestNotice,
+              controlFailure, inputFailure, ...(status?.systemNotices?.notices ?? []), feedback]
               .filter((notice): notice is ThreadSystemNotice => Boolean(notice));
-            return <ThreadStatusBar key={currentSessionCacheKey} {...(readOnly ? undefined : status)}
-              conversations={conversations} timeline={status?.timeline ?? null}
-              queueEditAction={!readOnly && withdrawQueuedMessage
+            const historyOnly = Boolean(status?.timeline?.restoredFromCache || status?.availability?.kind === "cached" || accessDenied);
+            const viewOnly = Boolean(readOnly) || historyOnly;
+            const statusBlocked = backendBlocked || viewOnly;
+            return <ThreadStatusBar key={currentThreadScopeKey} {...(viewOnly ? undefined : status)}
+              conversations={historyOnly ? [] : readOnly ? conversations.filter(item => !item.pending) : conversations}
+              timeline={historyOnly ? null : status?.timeline ?? null}
+              threadOwner={status?.threadOwner}
+              backendBlocked={statusBlocked}
+              noticeReadBlocked={historyOnly || (historyReadBlocked ?? backendBlocked)}
+              availability={status?.availability}
+              queueEditAction={!statusBlocked && withdrawQueuedMessage
                 ? { run: editQueuedMessage, unavailable: queueEditUnavailable } : undefined}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
-              syncError={state.sessionExecutionSyncError} submission={submission}
-              historySync={status?.historySync}
+              syncError={accessDenied ? null : state.sessionExecutionSyncError} submission={viewOnly ? undefined : submission}
               onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
               onRetrySync={refreshTurnHistory}
-              systemNotices={{ ...status?.systemNotices, notices,
-                onRefreshExecution: readOnly ? undefined : refreshExecutionControls,
-                onInspectContext: currentSessionId ? status?.systemNotices?.onInspectContext : undefined,
-                onPickModel: readOnly ? undefined : selection.pickModelForNotice }} />;
+              systemNotices={accessDenied ? undefined : historyOnly ? {
+                ...historicalNotice,
+                notices: inputFailure ? [inputFailure] : undefined,
+              } : readOnly ? {
+                ...historicalNotice,
+                notices: latestNotice ? [latestNotice] : undefined,
+              } : {
+                ...status?.systemNotices, notices, retryExecution,
+                onRefreshExecution: backendBlocked ? undefined : refreshExecutionControls,
+                onInspectContext: currentSessionId && !backendBlocked ? status?.systemNotices?.onInspectContext : undefined,
+                onPickModel: backendBlocked ? undefined : selection.pickModelForNotice }} />;
           }} />
-        {readOnly ? <div className="composer-read-only" role="status">
-          <span className="codicon codicon-lock" aria-hidden="true" />
-          <span>{readOnly.message}</span>
-          {readOnly.action ? <button type="button" className="button-with-icon" onClick={readOnly.action.run}>{readOnly.action.label}</button> : null}
-        </div> : null}
-        <ComposerInput hidden={Boolean(readOnly)} inputRef={textareaRef} attachButtonId="attachButton"
+        <ComposerInput hidden={Boolean(readOnly)} backendBlocked={backendBlocked} inputRef={textareaRef} attachButtonId="attachButton"
           agentButtonId="agentSelectButton" selection={currentSessionId ? selection : undefined}
           input={{
             id: "input", "data-testid": "composer-input", placeholder: t("composer.placeholder"), value: input,
@@ -675,13 +721,13 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
               references.capture(true);
               setDismissedSlashDraft(null);
               setComposerNotice("");
-              setAttachmentError("");
+              setComposerError("");
             },
             onKeyDown: handleKeyDown,
             onSelect: () => references.capture(),
           }}
           onAttachFiles={attachFiles}
-          attachments={{ attachments, error: attachmentError, progress: attachmentUpload.progress,
+          attachments={{ attachments, progress: attachmentUpload.progress,
             onRemove: fileId => { attachmentUpload.remove(fileId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
           beforeInput={slashMenuQuery !== null ? <ComposerSuggestionMenu
             label={t("composer.slash.label")}
@@ -700,13 +746,14 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
               controlRef={viewMenuRef}
               currentView={currentView}
               selectedView={state.contentView}
-              open={!readOnly && viewMenuOpen}
+              disabled={backendBlocked}
+              open={!backendBlocked && viewMenuOpen}
               onToggle={() => setViewMenuOpen(open => !open)}
               onClose={() => setViewMenuOpen(false)}
               onSelect={handleViewSelect}
               onKeyDown={handleViewMenuKeyDown}
             />
-            {!readOnly && slashInput
+            {backendBlocked ? null : slashInput
               ? <TooltipText className="composer-hint composer-slash-status" role="status"
                   tooltip={hintedSlashCommand?.disabled ? slashHint : hintedSlashCommand?.description}>{slashHint}</TooltipText>
               : <div className="composer-hint">{hasActiveJob
@@ -715,9 +762,10 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
                 : t("composer.sendHint")} · {t("composer.supplementShortcut", appleKeyboard ? "⌘+Enter" : "Ctrl+Enter")}</div>}
           </>}
           actions={<ComposerActionButtons
-            key={currentSessionCacheKey}
+            key={currentThreadScopeKey}
             hasContent={hasContent}
-            sendBlocked={editingQueuedDraft || (!slashInput && (selection.blocked || attachmentUpload.blocksSubmit()))}
+            backendBlocked={backendBlocked}
+            sendBlocked={editingQueuedDraft || (!slashInput && (submitBlocked || selection.blocked || attachmentUpload.blocksSubmit()))}
             slashSubmitLabel={slashInput ? t(slashInput.command && !slashInput.command.disabled
               ? "composer.slash.execute" : "composer.slash.submit") : undefined}
             hasActiveJob={hasActiveJob}
@@ -731,17 +779,18 @@ function Composer({ threadId, onDraftReady, status, readOnly }: { readOnly?: { m
             onSetDefaultEnterAction={preferences?.setDefaultEnterAction}
             ordinaryDelivery={ordinaryDelivery}
             onSetOrdinaryDelivery={policy => {
+              if (backendBlocked) return;
               void updateUiSettings({ layout: { queue_dispatch_policy_default: policy } })
-                .catch((error: unknown) => setAttachmentError(t("composer.saveDeliveryFailed", errorMessage(error))));
+                .catch((error: unknown) => setComposerError(t("composer.saveDeliveryFailed", errorMessage(error))));
             }}
-            onControl={action => { void executionControls.control(action); }}
+            onControl={action => { void executionControls.control(action).catch(cause => setComposerError(errorMessage(cause))); }}
             onRefreshControl={refreshExecutionControls}
             onSend={() => handleSend()}
             onSupplement={() => handleSend("supplement")}
           />} />
       </footer>
       <SessionNameDialog
-        open={!readOnly && renameDialogOpen}
+        open={!backendBlocked && renameDialogOpen}
         title={t("composer.nameSession")}
         label={t("composer.sessionName")}
         initialValue={state.currentSession?.title || t("composer.newSession")}

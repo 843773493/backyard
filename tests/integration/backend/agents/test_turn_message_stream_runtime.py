@@ -164,7 +164,7 @@ async def test_resource_cancel_stop_and_crash_reconcile_are_independent(
     )
     lease = manager.acquire_operation(
         resource_id="browser_1",
-        turn_stream_id="stream_resource",
+        holder_id="stream_resource",
         operation_id="navigate_1",
     )
 
@@ -179,7 +179,7 @@ async def test_resource_cancel_stop_and_crash_reconcile_are_independent(
     )
     manager.acquire_operation(
         resource_id="mcp_1",
-        turn_stream_id="stream_crashed",
+        holder_id="stream_crashed",
         operation_id="call_1",
     )
     restarted = ExternalResourceLeaseLedger(state_path=resource_state_path)

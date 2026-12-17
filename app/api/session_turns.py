@@ -1,33 +1,51 @@
 from __future__ import annotations
 
+from contextlib import aclosing
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import FiniteFloat, ValidationError
 
 from app.api.deps import (
     get_llm_request_log_reader,
+    get_session_service,
     get_session_turn_history_service,
+    get_trace_event_store,
     get_workspace_search_service,
     verify_local_token,
 )
 from app.api.errors import (
     client_error_message,
     not_found_http_error,
+    state_conflict_error,
     state_conflict_http_error,
 )
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import failure_detail
-from app.core.history_loading import parse_history_loading_header
 from app.core.session_control_thread_catalog.search import (
     ThreadCatalogRevisionChangedError,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import require_current_gateway_id
 from app.domain.itemized.errors import ItemSchemaError
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT_INTERVAL_SECONDS,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+    stream_events_with_heartbeat,
+)
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidenceBoundaryCheck,
+    HistoryEvidenceBoundaryStatus,
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+    HistorySourceDirectoryPage,
+    HistorySourceDirectoryRequest,
+)
 from app.schemas.internal_v2.search import WorkspaceSearchRequest
 from app.schemas.internal_v2.turn import (
     SessionTurnBootstrapDTO,
@@ -44,6 +62,11 @@ from app.schemas.internal_v2.turn_search import (
     WorkspaceMessageSearchResultsDTO,
 )
 from app.services.business.search.service import WorkspaceSearchService
+from app.services.business.session_navigation.history_sources import (
+    HistorySourceDirectoryChangedError,
+    read_history_source_page,
+)
+from app.services.business.session_service import SessionService
 from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.business.session_turn_history.workspace_search import (
     WorkspaceMessageSearchCursorError,
@@ -54,8 +77,52 @@ from app.services.infrastructure.rollout_history.errors import (
     StaleTurnCursorError,
     StaleTurnReferenceError,
 )
+from app.services.infrastructure.session_trace.store import TraceEventStore
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
+
+
+@router.get("/history/evidence/events", include_in_schema=False)
+async def observe_history_evidence_changes(
+    _: Annotated[str, Depends(verify_local_token)], traces: Annotated[TraceEventStore, Depends(get_trace_event_store)],
+) -> StreamingResponse:
+    async def events():
+        async with aclosing(traces.evidence_changes()) as changes:
+            async for session_id in changes:
+                yield encode_event("history_changed", {"session_id": session_id})
+
+    return StreamingResponse(
+        stream_events_with_heartbeat(
+            events(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
+        ),
+        media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS,
+    )
+
+
+@router.post(
+    "/history/evidence/sources",
+    response_model=APIResponse[HistorySourceDirectoryPage],
+    summary="从原会话目录有界枚举工作区的历史来源",
+)
+async def list_history_sources(
+    payload: HistorySourceDirectoryRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    sessions: Annotated[SessionService, Depends(get_session_service)],
+) -> APIResponse[HistorySourceDirectoryPage]:
+    try:
+        page = await read_history_source_page(
+            sessions, payload, gateway_id=require_current_gateway_id("历史来源目录"),
+        )
+    except ThreadCatalogRevisionChangedError as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
+    except HistorySourceDirectoryChangedError as error:
+        raise state_conflict_error(error) from error
+    except (SessionDeletionPendingError, NotFoundError) as error:
+        raise state_conflict_http_error(error) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=client_error_message(error)) from error
+    return APIResponse(data=page, request_id=request_id)
 
 
 @router.post(
@@ -154,6 +221,50 @@ async def search_thread_history_messages(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.post(
+    "/{session_id}/threads/{thread_id}/history/evidence",
+    response_model=APIResponse[HistoryEvidencePage],
+    summary="按原始业务时间有界读取精确 Thread 的对话证据",
+)
+async def read_thread_history_evidence(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: HistoryEvidenceRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    history: Annotated[SessionTurnHistoryService, Depends(get_session_turn_history_service)],
+):
+    try:
+        result = await history.read_evidence(session_id, thread_id, payload)
+    except NotFoundError as error:
+        raise not_found_http_error(error) from error
+    except TimeoutError as error:
+        raise HTTPException(408, detail=str(error)) from error
+    except Exception as error:
+        raise _turn_history_http_error(session_id, error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post(
+    "/{session_id}/threads/{thread_id}/history/evidence/validate",
+    response_model=APIResponse[HistoryEvidenceBoundaryStatus],
+    summary="核验精确 Thread 的冻结取材边界",
+)
+async def validate_thread_history_evidence(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: HistoryEvidenceBoundaryCheck,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    history: Annotated[SessionTurnHistoryService, Depends(get_session_turn_history_service)],
+):
+    try:
+        await history.check_evidence_boundary(session_id, thread_id, payload.boundary)
+    except NotFoundError as error:
+        raise not_found_http_error(error) from error
+    except TimeoutError as error:
+        raise HTTPException(408, detail=str(error)) from error
+    except Exception as error:
+        raise _turn_history_http_error(session_id, error) from error
+    return APIResponse(data=HistoryEvidenceBoundaryStatus(valid=True), request_id=request_id)
+
+
 def _turn_history_http_error(
     session_id: CanonicalSessionId,
     error: Exception,
@@ -192,7 +303,6 @@ def _turn_history_http_error(
 )
 async def get_session_turn_bootstrap(
     session_id: CanonicalSessionId,
-    request: Request,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     turn_history_service: Annotated[
@@ -202,13 +312,7 @@ async def get_session_turn_bootstrap(
     thread_id: CanonicalThreadId | None = None,
 ):
     try:
-        result = await turn_history_service.bootstrap(
-            session_id,
-            thread_id=thread_id,
-            history_loading=parse_history_loading_header(
-                request.headers.get("X-BoxTeam-History-Loading")
-            ),
-        )
+        result = await turn_history_service.bootstrap(session_id, thread_id=thread_id)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except Exception as error:
@@ -224,7 +328,6 @@ async def get_session_turn_bootstrap(
 async def load_session_history(
     session_id: CanonicalSessionId,
     payload: TurnHistoryLoadRequest,
-    request: Request,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     turn_history_service: Annotated[
@@ -233,13 +336,7 @@ async def load_session_history(
     ],
 ):
     try:
-        result = await turn_history_service.load_history(
-            session_id,
-            payload,
-            history_loading=parse_history_loading_header(
-                request.headers.get("X-BoxTeam-History-Loading")
-            ),
-        )
+        result = await turn_history_service.load_history(session_id, payload)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except Exception as error:
@@ -254,16 +351,13 @@ async def load_session_history(
 )
 async def load_thread_history(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
-    payload: TurnHistoryLoadRequest, request: Request,
+    payload: TurnHistoryLoadRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     turn_history_service: Annotated[SessionTurnHistoryService, Depends(get_session_turn_history_service)],
 ):
     try:
-        result = await turn_history_service.load_history(
-            session_id, payload, thread_id=thread_id,
-            history_loading=parse_history_loading_header(request.headers.get("X-BoxTeam-History-Loading")),
-        )
+        result = await turn_history_service.load_history(session_id, payload, thread_id=thread_id)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except Exception as error:

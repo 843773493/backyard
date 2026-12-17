@@ -29,8 +29,8 @@ export async function sessionTasks(page, owner, groupIndex) {
   return thread.getByRole("region", { name: "当前会话关联任务", exact: true });
 }
 
-export async function automation(page) {
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.automation.focus"));
+export async function persistentTasksPanel(page) {
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.persistentTasks.focus"));
   const panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区任务", exact: true });
   await expect(panel).toBeVisible();
   return panel;

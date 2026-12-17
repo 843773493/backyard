@@ -28,7 +28,7 @@ async def shortcut_error_target(
     assert added.status_code == 200, added.text
     uri = added.json()["data"]["session_shortcuts"][0]["path"]
     promoted = await integration_client.post(
-        f"/api/v1/sessions/{session}/file-tree-shortcuts/apply-to-workspace", json=shortcut,
+        "/api/v1/workspace/files/shortcuts", json=shortcut,
     )
     assert promoted.status_code == 200, promoted.text
     # 仅定位产品已经创建的控制文件，定点注入故障，不替产品创建快捷方式或快照。
@@ -81,14 +81,16 @@ async def test_file_tree_settings_errors_preserve_original_and_recover(
     request_id = f"req_shortcut_{scope}_{failure}"
     headers = {"X-Request-ID": request_id}
     base = f"/api/v1/sessions/{session}"
+    read_url = base + "/file-tree-settings" if scope == "session" else "/api/v1/workspace/files/shortcuts"
+    write_url = base + "/file-tree-shortcuts" if scope == "session" else read_url
     log_path = root / ".boxteam/logs/integration-backend.stderr.log"
     log_offset = log_path.stat().st_size
     response = (
         await integration_client.post(
-            base + "/file-tree-shortcuts" + ("/apply-to-workspace" if scope == "workspace" else ""),
+            write_url,
             json=shortcut, headers=headers,
         ) if failure == "write" else
-        await integration_client.get(base + "/file-tree-settings", headers=headers)
+        await integration_client.get(read_url, headers=headers)
     )
     assert response.status_code == 500, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
@@ -98,7 +100,8 @@ async def test_file_tree_settings_errors_preserve_original_and_recover(
     expected = f"请求处理失败: stage=http_request, error={error_type}"
     if failure in {"permission", "write"}:
         expected += ", errno=13"
-    assert response.json()["message"] == expected
+    assert response.json()["message"].startswith(expected + ", reason=")
+    assert "artifact=file_tree_shortcuts" in response.json()["message"]
     # 后端是独立进程，直接核本次请求的原始服务日志。
     with log_path.open("rb") as log:
         log.seek(log_offset)
@@ -116,12 +119,13 @@ async def test_file_tree_settings_errors_preserve_original_and_recover(
     assert path.read_bytes() == corrupted
     assert list(path.parent.glob(f".{path.name}.*.tmp")) == []
     path.write_bytes(original)
-    repaired = await integration_client.get(base + "/file-tree-settings")
+    repaired = await integration_client.get(read_url)
     assert repaired.status_code == 200, repaired.text
-    assert repaired.json()["data"]["session_shortcuts"][0]["path"] == uri
+    repaired_items = repaired.json()["data"]
+    assert (repaired_items["session_shortcuts"] if scope == "session" else repaired_items)[0]["path"] == uri
     if failure == "write":
         retried = await integration_client.post(
-            base + "/file-tree-shortcuts" + ("/apply-to-workspace" if scope == "workspace" else ""),
+            write_url,
             json=shortcut,
         )
         assert retried.status_code == 200, retried.text

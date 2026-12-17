@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.resource_uri import thread_resource_uri
+from app.core.search_deadline import SearchDeadline
 from app.schemas.internal_v2.session_navigation.thread_search import (
     SessionThreadSearchResultDTO,
 )
@@ -16,7 +17,6 @@ from app.schemas.internal_v2.turn_search import (
     WorkspaceMessageMatchDTO,
     WorkspaceMessageSearchResultsDTO,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 from app.services.business.session_navigation.read_service import (
     SessionCatalogReadService,
 )
@@ -38,8 +38,9 @@ class WorkspaceMessageSearchCursorError(ValueError):
         self.reason = reason
         self.code = "stale_message_search_cursor" if reason == "catalog_revision" else "invalid_turn_cursor"
 
-    def detail(self) -> dict[str, str]:
-        return {"owner": "workspace_message_search", "code": self.code, "reason": self.reason, "message": str(self)}
+    def detail(self) -> dict[str, str | bool]:
+        return {"owner": "workspace_message_search", "code": self.code, "reason": self.reason,
+                "message": str(self), "requery": True}
 
 
 class _WorkspaceMessageCursor(BaseModel):
@@ -62,7 +63,7 @@ async def search_workspace_messages(
     request: TurnMessageSearchRequest, *, gateway_id: str, deadline_at: float | None = None,
 ) -> WorkspaceMessageSearchResultsDTO:
     """各 Thread 各自读取时的快照；已完成分支新增的正文需重新查询。"""
-    admission = NameSearchBudget.create(deadline_at)
+    admission = SearchDeadline.create(deadline_at)
     budget = MessageSearchBudget.create()
     snapshot = await catalog.export_index(check=admission.check)
     state = _WorkspaceMessageCursor(

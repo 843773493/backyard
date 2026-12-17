@@ -14,8 +14,11 @@ from datetime import (
 from pathlib import Path
 from uuid import uuid4
 
-from app.core.atomic_fs import fsync_directory, fsync_file
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import (
+    fsync_directory,
+    fsync_file,
+    restrict_private_path_access,
+)
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import sqlite_file_uri
 from app.services.infrastructure.rollout_context.storage.primitives import (

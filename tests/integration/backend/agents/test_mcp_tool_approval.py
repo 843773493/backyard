@@ -70,6 +70,13 @@ async def test_direct_tool_edit_preserves_original_call_and_completes_product_ex
         paired, = [message for message in records[-1]["request"]["messages"] if message.get("role") == "tool"]
         assert paired["tool_call_id"] == calls[0]["id"]
         assert ("direct-edited-file-proof" if selected == "read_file" else "unknown_tool is not a valid tool") in str(paired["content"])
+        assert "用户已对以下工具调用作出审批决定" not in json.dumps(records[0]["request"]["messages"], ensure_ascii=False)
+        follow_up = records[-1]["request"]["messages"]
+        notice, = [message for message in follow_up if "用户已对以下工具调用作出审批决定" in str(message.get("content"))]
+        assert follow_up.index(notice) > follow_up.index(paired)
+        assert "<system_reminder>" in notice["content"]
+        assert selected in notice["content"] and calls[0]["id"] in notice["content"]
+        assert "approval-proof.txt" not in notice["content"]
         with RolloutCheckpointSaver(case.mount.workspace_root / ".boxteam/sessions") as saver:
             for record in records:
                 with saver._storage.storage.read_connection(session, thread) as connection:
@@ -155,6 +162,13 @@ async def test_approval_resumes_original_calls_across_http_replacement(
                    and message.get("tool_call_id") in {call["id"] for call in calls}]
         assert {message["tool_call_id"] for message in results} == {call["id"] for call in calls}
         assert any("第二个调用不要执行" in str(message["content"]) for message in results)
+        follow_up = records[-1]["request"]["messages"]
+        notice, = [message for message in follow_up if "用户已对以下工具调用作出审批决定" in str(message.get("content"))]
+        assert all(follow_up.index(notice) > follow_up.index(result) for result in results)
+        assert calls[1]["id"] in notice["content"] and "reject 表示用户拒绝，工具未执行" in notice["content"]
+        if first_decision == "respond":
+            assert calls[0]["id"] in notice["content"] and "结果正文由用户提供" in notice["content"]
+            assert decisions[0]["message"] not in notice["content"]
         with RolloutCheckpointSaver(case.mount.workspace_root / ".boxteam/sessions") as saver:
             for record in records:
                 with saver._storage.storage.read_connection(session, thread) as connection:

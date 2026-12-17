@@ -49,6 +49,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     production_fork_container as production_fork_container,  # noqa: PLC0414
 )
+from tests.support.rollout.context_registry import mutate_seal_projection
 from tests.support.rollout.itemized_projection import (
     _project,
     projection_draft,
@@ -57,6 +58,7 @@ from tests.support.rollout.itemized_projection import (
     projection_workspace_root,
     register_projection_draft,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = [
     "projection_draft",
@@ -141,8 +143,12 @@ def test_detail_path_native_failures_keep_original_cause_and_allow_retry(
     assert ref.detail_id in detail and "stage=path" in detail
     assert "PermissionError" in detail and f"errno={errno.EACCES}" in detail
     assert caught.value.__cause__ is original_error
-    assert any(record.exc_info and record.exc_info[1] is original_error for record in caplog.records)
-    assert private in caplog.text
+    assert any(
+        "stage=path" in record.getMessage()
+        and ref.detail_id in record.getMessage()
+        and str(original_error) in record.getMessage()
+        for record in caplog.records
+    )
     assert (session / "rollout/rollout.jsonl").read_bytes() == before
     if stage == "mkdir":
         assert not target.parent.exists()
@@ -158,7 +164,7 @@ async def test_product_detail_rejection_preserves_history_and_repaired_source_ca
         container, source.session_id, content="生成用于详情冷读的历史",
     )
     saver = container.checkpointer
-    assembly, = saver._storage.assemblies.list_context_assemblies(source.session_id, accepted.thread_id)
+    assembly, = read_retained_request_snapshots(saver._storage, source.session_id, accepted.thread_id)
     ref = next(entry.detail_ref for entry in assembly.selection if entry.detail_ref is not None)
     original = saver.read_context_plan_detail(
         source.session_id, accepted.thread_id, detail_ref=ref, include_sensitive=True,
@@ -367,7 +373,7 @@ def test_corrupt_typed_selection_binding_is_rejected_after_restart(
     original = projection_plan.selection[1].detail_ref
     changed = replace(original, **{owner_field: f"wrong-{owner_field}"})
     with sqlite3.connect(session / "rollout/index.sqlite") as connection:
-        connection.execute(
+        mutate_seal_projection(connection,
             "UPDATE context_assembly_selections SET detail_ref = ? "
             "WHERE assembly_id = ? AND plan_ordinal = 1",
             (detail_ref_key(changed), projection_plan.assembly_id),
@@ -419,9 +425,9 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
     selected = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
     tables = (
         "item_catalog", "item_projections", "context_source_control_states", "context_epoch_transitions",
-        "context_plan_details", "context_assemblies", "assembly_item_refs",
+        "context_plan_details", "context_assemblies",
         "context_assembly_contributions", "context_assembly_selections", "storage_commits",
-        "database_meta", "model_calls", "checkpoint_context_source_snapshots", "checkpoint_context_source_states",
+        "database_meta", "model_calls", "checkpoint_context_source_versions", "checkpoint_context_source_sets",
     )
     with sqlite3.connect(session / "rollout/index.sqlite") as connection:
         contribution_ids = tuple(row[0] for row in connection.execute(
@@ -437,6 +443,7 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
         with sqlite3.connect(session / "rollout/index.sqlite") as connection:
             return (
                 tuple(connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables),
+                connection.execute("SELECT * FROM checkpoint_context_source_uses ORDER BY checkpoint_id").fetchall(),
                 connection.execute(
                     f"SELECT * FROM context_contributions WHERE contribution_id IN ({contribution_placeholders}) "
                     "ORDER BY contribution_id", contribution_ids,
@@ -444,10 +451,10 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
                 tuple(connection.execute(
                     f"SELECT * FROM {table} WHERE plan_id IN ({plan_placeholders}) ORDER BY rowid", plan_ids,
                 ).fetchall() for table in (
-                    "context_plans", "context_plan_refs", "context_plan_contributions", "tool_set_snapshots",
+                    "context_plans",
                 )),
                 tuple((key, tuple(item["assembly_id"] for item in queue))
-                      for key, queue in sorted(saver._prepared_dispatches.items())),
+                      for key, queue in sorted(saver._pending_sealed_dispatches.items())),
                 tuple((path.relative_to(session).as_posix(), path.read_bytes())
                       for path in sorted(session.rglob("*")) if path.is_file() and (
                           "context-plan-details" in path.parts
@@ -491,7 +498,7 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
                     **activation,
                 )
     assert durable_facts() == before
-    assert saver.list_context_assemblies(session_id, saver._storage.storage.main_thread_id(session_id)) == ()
+    assert read_retained_request_snapshots(saver._storage, session_id, saver._storage.storage.main_thread_id(session_id)) == ()
     assert manager.prepare_pending() is not None
     with sqlite3.connect(session / "rollout/index.sqlite") as connection:
         plans = connection.execute(
@@ -500,9 +507,6 @@ def test_seal_failure_keeps_prepared_details_out_of_durable_storage(frozen_provi
         ).fetchall()
         assert len(plans) == 1
         assert plans[0][1:] == ("unsealed", None, None, None, None)
-        assert connection.execute(
-            "SELECT assembly_id FROM tool_set_snapshots WHERE plan_id=?", (plans[0][0],),
-        ).fetchall() == [(None,)]
         additions = connection.execute(
             f"SELECT request_only, assembly_id, contribution_ordinal, binding_manifest_json "
             f"FROM context_contributions WHERE contribution_id NOT IN ({contribution_placeholders})",

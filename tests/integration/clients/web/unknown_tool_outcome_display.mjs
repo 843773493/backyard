@@ -130,6 +130,29 @@ try {
   const collapsedText = await boundaryTurn.innerText();
   const turnFailureVisible = collapsedText.includes("本轮执行失败");
   const processHiddenWhenCollapsed = !collapsedText.includes(processText);
+  const notice = thread.locator('[data-status-panel="system"]');
+  const trigger = thread.locator('[data-status-section="system"]');
+  const historyLink = boundaryTurn.getByRole("button", { name: "在系统提示中查看原因" });
+  await expect(trigger).toHaveText("提示 1");
+  await trigger.click();
+  const acknowledged = page.waitForResponse(response => response.request().method() === "PUT"
+    && response.url().endsWith("/status-notices/acknowledged"));
+  await notice.getByRole("button", { name: "关闭提示" }).click();
+  const acknowledgement = await acknowledged;
+  const acknowledgementBody = await acknowledgement.json();
+  expect(acknowledgement.ok(), JSON.stringify(acknowledgementBody)).toBe(true);
+  expect(acknowledgementBody.data.acknowledged_ids).toHaveLength(1);
+  await expect(trigger).toHaveCount(0);
+  await historyLink.click();
+  await expect(notice.getByText("本轮执行失败", { exact: true })).toBeVisible();
+  await expect(notice.getByRole("button", { name: "关闭提示" })).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await trigger.press("Escape");
+  await expect(trigger).toHaveCount(0);
+  await historyLink.click();
+  await expect(notice).toBeVisible();
+  await trigger.click();
+  await expect(trigger).toHaveCount(0);
   await boundaryTurn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle").click();
   await expect(boundaryTurn.locator(".chat-activity-group").first()).toBeVisible();
   for (const group of await boundaryTurn.locator('.chat-activity-group > button').all()) {

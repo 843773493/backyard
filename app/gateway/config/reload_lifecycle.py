@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -10,12 +11,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from jsonschema.exceptions import ValidationError
+from packaging.version import InvalidVersion, Version
+
 from app.core.config_sources import (
     StableConfigFile,
     read_stable_config_file,
     verify_stable_config_file,
 )
 from app.core.failures import failure_detail
+from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.runtime.consumer_protocol import (
@@ -28,9 +33,11 @@ from app.services.infrastructure.config.apply_settlement import (
     ConfigApplySettlement,
 )
 from app.services.infrastructure.config.policy import gateway_config_policy
+from app.services.infrastructure.config.source_uri import inline_config_source_uri
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigEventInput,
+    GatewayRestartIntentRecord,
     build_secret_binding_summary,
     changed_json_paths,
     new_config_id,
@@ -47,6 +54,31 @@ if TYPE_CHECKING:
     from . import GatewayConfigReloadService
 
 logger = logging.getLogger(__name__)
+_INSTALLED_UPGRADE_SOURCE = "installed-upgrade"
+
+
+def installed_upgrade_inline_uri(config: GatewayConfig) -> str | None:
+    """比较已生效来源与当前安装包的身份，只接受同一发行类型的版本前进。"""
+    distribution = os.environ.get("BOXTEAM_DISTRIBUTION")
+    if distribution not in {"standalone", "npm", "source-installed"}:
+        return None
+    previous = next((source.uri for source in config.source_details if source.layer == "inline"), None)
+    if previous is None:
+        return None
+    current = inline_config_source_uri(logical_name="gateway_inline")
+    if previous == current:
+        return None
+    prefix = distribution + "-"
+    old_id, new_id = (parse_resource_uri(uri).scope_id for uri in (previous, current))
+    if not (old_id.startswith(prefix) and new_id.startswith(prefix)):
+        return None
+    try:
+        old_version, new_version = (
+            Version(identity.removeprefix(prefix).replace("_", ".")) for identity in (old_id, new_id)
+        )
+    except InvalidVersion:
+        return None
+    return current if new_version > old_version else None
 
 
 class ReloadLifecycleMixin:
@@ -355,9 +387,14 @@ class ReloadLifecycleMixin:
                 return
             await self._reload_candidate(idempotency_key=idempotency_key, source_edit=source_edit)
 
+    async def prepare_installed_upgrade_restart(self, *, inline_uri: str) -> GatewayRestartIntentRecord | None:
+        async with self._reload_lock:
+            return await self._reload_candidate(idempotency_key=None, source_edit=None, release_upgrade=inline_uri)
+
     async def _reload_candidate(
         self, *, idempotency_key: str | None, source_edit: dict[str, object] | None,
-    ) -> None:
+        release_upgrade: str | None = None,
+    ) -> GatewayRestartIntentRecord | None:
         service = cast("GatewayConfigReloadService", self)
         now = datetime.now(UTC)
         reported_error: Exception | None = None
@@ -372,6 +409,12 @@ class ReloadLifecycleMixin:
                     gateway_id=self._gateway_id, schema_path=self._schema_path,
                     state_store=self._state_store, dependencies=candidate_dependencies,
                 )
+            except (ConfigConflictError, OSError, ValidationError, ValueError) as error:
+                if release_upgrade is None:
+                    raise
+                # 启动后由原 watcher 报告无效来源，用户仍能打开 Gateway 修复。
+                failure_detail(error, stage="upgrade_candidate", label="发行版配置候选校验失败")
+                return None
             finally:
                 if self._watcher is not None:
                     paths = set(self._config.source_paths) | candidate_dependencies.keys()
@@ -386,7 +429,7 @@ class ReloadLifecycleMixin:
                     raise ConfigConflictError("Gateway 配置父依赖在候选构建后发生变化") from error
 
             assert_dependencies()
-            if source_edit is None:
+            if release_upgrade is None and source_edit is None:
                 saved = service._saved_source_edit_candidate(candidate)
                 if saved is not None:
                     # 已执行或需要恢复的原候选只查询，不重复进入 applier。
@@ -394,6 +437,8 @@ class ReloadLifecycleMixin:
                         return
                     idempotency_key, source_edit = saved.idempotency_key, saved.source_edit
             if candidate.revision == self._config.revision:
+                if release_upgrade is not None:
+                    return None
                 baseline, generation, revisions, digests = self._source_baseline(candidate)
                 active = self._state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
                 if active is None:
@@ -419,25 +464,62 @@ class ReloadLifecycleMixin:
                 if self._watcher is not None:
                     self._watcher.replace_candidates(directories={path.parent for path in candidate.source_paths}, candidate_paths=candidate.source_paths)
                 return
-            changed_paths = changed_json_paths(
-                self._config.payload,
-                candidate.payload,
-                array_identity_keys=gateway_config_policy().array_identity_keys(),
-            )
+            policy = gateway_config_policy()
+            changed_paths = changed_json_paths(self._config.payload, candidate.payload, array_identity_keys=policy.array_identity_keys())
+            restart_paths = policy.restart_paths(changed_paths)
+            if release_upgrade is not None:
+                if not restart_paths or not any(
+                    source.layer == "inline" and source.uri == release_upgrade for source in candidate.source_details
+                ):
+                    return None
+                origins = service._source_origins(self._config) + service._source_origins(candidate)
+                for path in restart_paths:
+                    owners = {
+                        origin.source_key for origin in origins
+                        if origin.path == path or origin.path.startswith(path + "/") or path.startswith(origin.path + "/")
+                    }
+                    if owners != {"inline:0"}:
+                        return None
             baseline, source_generation, revisions, digests = self._source_baseline(
                 candidate
             )
             payload = prepare_config_for_persistence(candidate.payload)
             if not isinstance(payload, dict):
                 raise TypeError("Gateway 脱敏 candidate payload 必须是对象")
+            active = self._state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
+            if restart_paths and source_edit is None and active is not None:
+                latest = self._state_store.get_pending_config_candidate(config_domain=self._CONFIG_DOMAIN)
+                if latest is not None and latest.base_active_revision == active.active_revision:
+                    if release_upgrade is not None and latest.state in {"applying", "recovery_required"}:
+                        return None
+                    if latest.state == "discarded" and (
+                        {key: value for key, value in latest.source_baseline.items() if key != "inline:0"}
+                        == {key: value for key, value in baseline.items() if key != "inline:0"}
+                    ):
+                        return None
+                    if (latest.state == "recovery_required" and latest.source_edit is None
+                            and latest.idempotency_key.startswith(_INSTALLED_UPGRADE_SOURCE + ":")
+                            and latest.source_baseline == baseline):
+                        return None
+            if release_upgrade is not None:
+                if active is None:
+                    raise ConfigConflictError("发行版配置升级缺少 Gateway active snapshot")
+                idempotency_key = f"{_INSTALLED_UPGRADE_SOURCE}:{release_upgrade}:{active.active_revision}:{source_generation}:{candidate.revision}"
             candidate_id, _ = service._candidate_identity(candidate, idempotency_key, source_edit)
             # 已发布的重启意图由 retry/discard/proof 处理，文件重复观察不能重新接纳、
             # 覆写失败正文或续发 token。来源真正变化后会得到新的 candidate_id。
-            if self._state_store.get_gateway_restart_intent(
-                candidate_id=candidate_id
-            ) is not None:
-                return
-            active = self._state_store.get_active_config_snapshot(self._CONFIG_DOMAIN)
+            intent = self._state_store.get_gateway_restart_intent(candidate_id=candidate_id)
+            if intent is not None:
+                if release_upgrade is None:
+                    return None
+                if intent.state != "pending":
+                    return None
+                if intent.expires_at is None or intent.expires_at <= now:
+                    intent = self._state_store.retry_gateway_restart(
+                        candidate_ref=intent.candidate_ref, target_generation=new_config_id("gateway_generation"),
+                        requested_by=_INSTALLED_UPGRADE_SOURCE,
+                    )
+                return intent
             pending = service._prepare_candidate(
                 candidate, idempotency_key=idempotency_key, source_edit=source_edit,
             )
@@ -466,12 +548,12 @@ class ReloadLifecycleMixin:
 
             def assert_apply_claim() -> None:
                 assert_dependencies()
-                settlement.assert_current()
+                settlement.assert_apply_authority()
 
             try:
-                restart_paths = gateway_config_policy().restart_paths(changed_paths)
                 if restart_paths:
-                    settlement.assert_current()
+                    restart_source = _INSTALLED_UPGRADE_SOURCE if release_upgrade is not None else "gateway-config-watcher"
+                    settlement.assert_apply_authority()
                     self._state_store.update_pending_config_candidate_state(
                         config_domain=self._CONFIG_DOMAIN,
                         candidate_id=pending.candidate_id,
@@ -488,7 +570,7 @@ class ReloadLifecycleMixin:
                             commit_revision=None,
                             active_revision=None,
                             pending_revision=pending.pending_revision,
-                            source="gateway-config-watcher",
+                            source=restart_source,
                             result="restart_required",
                             activation_scope="restart_gateway",
                             changed_paths=changed_paths,
@@ -499,23 +581,18 @@ class ReloadLifecycleMixin:
                     active_runtime_generation = (
                         self._state_store.active_gateway_runtime_generation()
                     )
+                    old_generation = active.promoted_generation if active is not None and release_upgrade is None else None
+                    if active_runtime_generation is not None:
+                        old_generation = active_runtime_generation.generation_id
                     intent = self._state_store.request_gateway_restart(
                         candidate_ref=new_config_id("candidate_ref"),
                         candidate_id=candidate_id,
                         base_active_revision=(
                             active.active_revision if active is not None else None
                         ),
-                        old_generation=(
-                            (
-                                active_runtime_generation.generation_id
-                                if active_runtime_generation is not None
-                                else active.promoted_generation
-                            )
-                            if active is not None
-                            else None
-                        ),
+                        old_generation=old_generation,
                         target_generation=new_config_id("gateway_generation"),
-                        requested_by="gateway-config-watcher",
+                        requested_by=restart_source,
                         fencing_token=claim.fencing_token,
                         gateway_id=self._gateway_id,
                     )
@@ -542,7 +619,7 @@ class ReloadLifecycleMixin:
                         state="failed",
                         last_error="Gateway 配置等待受控重启",
                     )
-                    return
+                    return intent
 
                 runtime_apply_started = False
                 runtime_result: GatewayRuntimeConsumerApplyResult | None = None
@@ -647,7 +724,7 @@ class ReloadLifecycleMixin:
                             ),
                         )
 
-                    settlement.commit(promote_active)
+                    settlement.commit_promotion(promote_active)
                     promoted = True
                 except ConfigApplyOutcomeUnknown as error:
                     error_detail = failure_detail(
@@ -665,7 +742,7 @@ class ReloadLifecycleMixin:
                     )
                     # 只允许仍绑定原身份的 owner 写旧 journal／candidate；
                     # rollback 自身仍会用未过期 claim 做外部 fencing。
-                    settlement.assert_identity()
+                    settlement.assert_claim_identity()
                     (
                         recovery_required,
                         recovery_error,
@@ -673,7 +750,7 @@ class ReloadLifecycleMixin:
                         apply_id=claim.apply_id,
                         runtime_apply_started=runtime_apply_started,
                         runtime_result=runtime_result,
-                        assert_rollback_allowed=settlement.assert_current,
+                        assert_rollback_allowed=settlement.assert_apply_authority,
                         error_detail=error_detail,
                         error=error,
                     )
@@ -787,6 +864,7 @@ class ReloadLifecycleMixin:
                         settlement.record_settlement_error(notification_error)
             finally:
                 await settlement.close(sys.exception())
+            return None
         except Exception as error:
             self._status = replace(
                 self._status,

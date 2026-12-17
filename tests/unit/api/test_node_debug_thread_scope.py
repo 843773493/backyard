@@ -20,12 +20,14 @@ from fastapi import HTTPException
 
 from app.api.node_debug import (
     apply_node_debug_action,
-    create_node_debug_configuration,
     get_node_debug_state,
-    list_node_debug_configurations,
     start_node_debug,
 )
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import (
@@ -33,9 +35,8 @@ from app.core.session_lifecycle_gate import (
     SessionDeletionPendingError,
     SessionLifecycleGate,
 )
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugConfigurationCreateRequest,
+    NodeDebugControlActionRequest,
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
     NodeDebugStartRequest,
@@ -138,19 +139,11 @@ def node_debug_service() -> MagicMock:
             status="idle",
         )
     )
-    service.list_configurations = MagicMock(return_value=[])
     service.start = AsyncMock(
         return_value=NodeDebugStateDTO(
             session_id=_SESSION_ID,
             thread_id=_CHILD_THREAD_ID,
             status="running",
-        )
-    )
-    service.create_configuration = AsyncMock(
-        return_value=NodeDebugStateDTO(
-            session_id=_SESSION_ID,
-            thread_id=_MAIN_THREAD_ID,
-            status="idle",
         )
     )
     return service
@@ -171,17 +164,6 @@ async def test_explicit_main_thread_reads_main_owner(
     assert response.request_id == "req_state_main"
     node_debug_service.get_state.assert_awaited_once_with(_SESSION_ID, _MAIN_THREAD_ID)
 
-    listed = await list_node_debug_configurations(
-        session_id=_SESSION_ID,
-        thread_id=_MAIN_THREAD_ID,
-        _="local-token",
-        request_id="req_configurations_main",
-        node_debug_service=node_debug_service,
-    )
-    assert listed.data == []
-    node_debug_service.list_configurations.assert_called_once_with(
-        _SESSION_ID, _MAIN_THREAD_ID
-    )
 
 
 @pytest.mark.asyncio
@@ -214,20 +196,6 @@ async def test_session_only_api_resolves_catalog_main_thread(
     assert state.data is not None
     assert state.data.thread_id == _MAIN_THREAD_ID
 
-    created = await create_node_debug_configuration(
-        payload=NodeDebugConfigurationCreateRequest(
-            session_id=_SESSION_ID,
-            name="Session-only 方案",
-            script_path="entry.mjs",
-        ),
-        _="local-token",
-        request_id="req_create_session_only",
-        node_debug_service=service,
-    )
-    assert created.data is not None
-    assert created.data.thread_id == _MAIN_THREAD_ID
-    assert created.data.active_configuration_name == "Session-only 方案"
-    assert resolver.resolve_thread_node(_SESSION_ID, _MAIN_THREAD_ID).is_dir()
 
 
 @pytest.mark.asyncio
@@ -288,51 +256,19 @@ async def test_mutation_requires_existing_session(
         external_resource_leases=ExternalResourceLeaseLedger(),
     )
 
-    admitted = await create_node_debug_configuration(
-        payload=NodeDebugConfigurationCreateRequest(
-            session_id=_SESSION_ID,
-            thread_id=_MAIN_THREAD_ID,
-            name="API 准入方案",
-            script_path="entry.mjs",
-        ),
-        _="local-token",
-        request_id="req_create_admitted",
-        node_debug_service=service,
-    )
-    assert admitted.data is not None
-    assert admitted.data.active_configuration_name == "API 准入方案"
-    main_thread_node = resolver.resolve_thread_node(
-        _SESSION_ID, resolver.main_thread_id(_SESSION_ID)
-    )
-    assert (main_thread_node / "debug" / "node").is_dir()
+    async def stop_at(session_id: str) -> None:
+        await apply_node_debug_action(
+            payload=NodeDebugControlActionRequest(session_id=session_id, action="stop"),
+            _="local-token", request_id="req_stop", node_debug_service=service,
+        )
 
     with pytest.raises(HTTPException) as missing:
-        await create_node_debug_configuration(
-            payload=NodeDebugConfigurationCreateRequest(
-                session_id=_MISSING_SESSION_ID,
-                thread_id=_MAIN_THREAD_ID,
-                name="缺失方案",
-                script_path="entry.mjs",
-            ),
-            _="local-token",
-            request_id="req_create_missing",
-            node_debug_service=service,
-        )
+        await stop_at(_MISSING_SESSION_ID)
     assert missing.value.status_code == 404
 
     await resolver.delete_subtree(idempotency_key="node-debug-scope-delete", root_node_id=_SESSION_ID)
     with pytest.raises(HTTPException) as deleted:
-        await create_node_debug_configuration(
-            payload=NodeDebugConfigurationCreateRequest(
-                session_id=_SESSION_ID,
-                thread_id=_MAIN_THREAD_ID,
-                name="已删除方案",
-                script_path="entry.mjs",
-            ),
-            _="local-token",
-            request_id="req_create_deleted",
-            node_debug_service=service,
-        )
+        await stop_at(_SESSION_ID)
     assert deleted.value.status_code == 404
 
     with pytest.raises(HTTPException) as deleted_state:
@@ -383,33 +319,7 @@ async def test_session_only_addresses_resolve_distinct_session_owners(
         external_resource_leases=ExternalResourceLeaseLedger(),
     )
 
-    parent_created = await create_node_debug_configuration(
-        payload=NodeDebugConfigurationCreateRequest(
-            session_id=_SESSION_ID,
-            name="父 Session 方案",
-            script_path="child.mjs",
-        ),
-        _="local-token",
-        request_id="req_create_parent_session",
-        node_debug_service=service,
-    )
     child_thread_id = resolver.main_thread_id(_CHILD_SESSION_ID)
-    child_created = await create_node_debug_configuration(
-        payload=NodeDebugConfigurationCreateRequest(
-            session_id=_CHILD_SESSION_ID,
-            name="子 Session 方案",
-            script_path="child.mjs",
-        ),
-        _="local-token",
-        request_id="req_create_child_session",
-        node_debug_service=service,
-    )
-    assert parent_created.data is not None
-    assert child_created.data is not None
-    assert parent_created.data.session_id == _SESSION_ID
-    assert parent_created.data.thread_id == _MAIN_THREAD_ID
-    assert child_created.data.session_id == _CHILD_SESSION_ID
-    assert child_created.data.thread_id == child_thread_id
     assert child_thread_id != _MAIN_THREAD_ID
 
     parent_state = await get_node_debug_state(
@@ -428,4 +338,3 @@ async def test_session_only_addresses_resolve_distinct_session_owners(
     assert child_state.data is not None
     assert parent_state.data.thread_id == _MAIN_THREAD_ID
     assert child_state.data.thread_id == child_thread_id
-    assert child_state.data.active_configuration_name == "子 Session 方案"

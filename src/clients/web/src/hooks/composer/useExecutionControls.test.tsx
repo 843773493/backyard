@@ -29,6 +29,7 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
   let stream!: ReadableStreamDefaultController<Uint8Array>;
   let cancelled = 0;
   let failControl = true;
+  let threadConfirmed = true;
   const requests: string[] = [];
   installGatewayFetch(({ path, method }) => {
     requests.push(`${method} ${path}`);
@@ -43,13 +44,19 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
   let controls!: ReturnType<typeof useExecutionControls>;
   function Probe({ active }: { active: boolean }) {
     controls = useExecutionControls({ apiPort: 49961, workspaceId: TEST_GATEWAY_WORKSPACE_KEY,
-      sessionId: snapshot.session_id, threadId: snapshot.thread_id, active });
+      sessionId: snapshot.session_id, threadId: snapshot.thread_id, active,
+      requireWrite: () => { if (!threadConfirmed) throw new Error("Thread 观察已断开"); } });
     return null;
   }
   await act(async () => { renderer = create(<Probe active />); });
   await until(() => controls.snapshot?.can_resume === true);
   expect(RealtimeTestSocket.sockets).toHaveLength(1);
   expect(requests).toEqual(["GET /api/v1/jobs/control/events"]);
+  threadConfirmed = false;
+  // 旧菜单可能仍握有可暂停的执行快照；快照不替代当前 Thread 准入。
+  await expect(controls.control("resume")).rejects.toThrow("Thread 观察已断开");
+  expect(requests).toEqual(["GET /api/v1/jobs/control/events"]);
+  threadConfirmed = true;
   await act(async () => { await controls.control("resume"); });
   expect(controls.snapshot).toEqual(snapshot);
   expect(controls.error).toContain("后端重启中");
@@ -64,16 +71,18 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
   await until(() => cancelled === 1);
 });
 
-test("订阅失败明确显示原因且不能发送控制，重新激活后取得新的后端快照", async () => {
-  let healthy = false;
+test("订阅被拒绝时明确显示原因且不能发送控制，重新激活后取得新的后端快照", async () => {
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let authorized = false;
   let controls!: ReturnType<typeof useExecutionControls>;
   let posts = 0;
   installGatewayFetch(({ path, method }) => {
     if (method === "POST") posts++;
     expect(path).toBe("/api/v1/jobs/control/events");
-    if (!healthy) return apiErrorResponse(503, "后端重启中");
+    // 503 由共享传输层重连；这里验证不重试的拒绝被交付给执行控制。
+    if (!authorized) return apiErrorResponse(403, "当前无权观察执行");
     return new Response(new ReadableStream<Uint8Array>({ start(controller) {
-      controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n"));
+      stream = controller;
     } }), { headers: { "Content-Type": "application/x-ndjson" } });
   });
   function Probe({ active }: { active: boolean }) {
@@ -82,13 +91,18 @@ test("订阅失败明确显示原因且不能发送控制，重新激活后取�
     return null;
   }
   await act(async () => { renderer = create(<Probe active />); });
-  await until(() => controls.error.includes("后端重启中"));
+  await until(() => controls.error.includes("当前无权观察执行"));
   expect(controls.snapshot).toBeNull();
   await act(async () => { await controls.control("resume"); });
   expect(posts).toBe(0);
   await act(async () => { renderer!.update(<Probe active={false} />); });
-  healthy = true;
+  expect(controls.error).toBe("");
+  authorized = true;
   await act(async () => { renderer!.update(<Probe active />); });
+  await until(() => stream !== undefined);
+  expect(controls.snapshot).toBeNull();
+  expect(controls.error).toBe("");
+  await act(async () => { stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n")); });
   await until(() => controls.snapshot?.can_resume === true);
   expect(controls.error).toBe("");
 });

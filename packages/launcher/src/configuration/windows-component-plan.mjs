@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  COMPONENT_PROTOCOL, compareReleaseVersions, componentOrigin, missingComponents,
-  readComponentManifest, readSignedObject, readWindowsChannel,
+  COMPONENT_PROTOCOL, compareReleaseVersions, componentChannelObject, componentOrigin, DEFAULT_COMPONENT_ORIGIN,
+  missingComponents, pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject,
 } from "./component-manifest.mjs";
 import { fetchComponent, fetchReleaseDocument, verifyComponentArchive } from "./component-files.mjs";
 
@@ -48,9 +48,13 @@ export async function readWindowsComponentInstallation(root) {
   return { root, installed, base, trust, accepted: accepted && JSON.parse(accepted) };
 }
 
+export async function readWindowsDefaultUpdateSource(root) {
+  return (await readWindowsComponentInstallation(root))?.base.href ?? DEFAULT_COMPONENT_ORIGIN;
+}
+
 export async function validateWindowsUpdate(installation, indexBytes, manifestBytes) {
   const { installed, trust, accepted, root } = installation;
-  const index = readWindowsChannel(indexBytes, { publicKey: trust.public_key, channel: trust.channel, accepted });
+  const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
   const comparison = compareReleaseVersions(index.version, installed.version);
   if (comparison < 0) throw new Error(`拒绝从 ${installed.version} 降级到 ${index.version}`);
   const { document } = readSignedObject(manifestBytes, trust.public_key, index.manifest_sha256);
@@ -81,12 +85,14 @@ export async function validateWindowsUpdate(installation, indexBytes, manifestBy
     bytes: transfers.reduce((total, component) => total + component.archive_bytes, 0) };
 }
 
-export async function checkWindowsUpdate(root, { signal } = {}) {
+export async function checkWindowsUpdate(root, { signal, source } = {}) {
   const installation = await readWindowsComponentInstallation(root);
   if (!installation) return { status: "offline-required" };
-  const { base, trust, accepted } = installation;
-  const indexBytes = await fetchReleaseDocument(base, `channels/${trust.channel}.json`, signal);
-  const index = readWindowsChannel(indexBytes, { publicKey: trust.public_key, channel: trust.channel, accepted });
+  const { installed, trust, accepted } = installation;
+  const origin = source ?? installation.base;
+  const indexBytes = await fetchReleaseDocument(origin, componentChannelObject(installed.target, trust.channel), signal);
+  const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
+  const base = pinnedComponentOrigin(origin, index.version);
   const manifestBytes = await fetchReleaseDocument(base, index.manifest, signal);
   const plan = await validateWindowsUpdate(installation, indexBytes, manifestBytes);
   return { ...plan, indexBytes, manifestBytes, base };
@@ -101,24 +107,30 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress } = {
       await rm(path.join(cache, entry.name), { recursive: true });
     }
   }
-  let received = 0;
   let reused = 0;
+  const missing = [];
   for (const component of plan.transfers) {
     signal?.throwIfAborted();
     const target = path.join(folder, component.archive_sha256 + ".tar.gz");
     try {
       await verifyComponentArchive(target, component);
       reused += component.archive_bytes;
-      onProgress?.({ component: component.id, received: received + reused, planned: plan.bytes });
-      continue;
     } catch (error) {
       if (error.code !== "ENOENT") await rm(target);
+      missing.push({ component, target });
     }
+  }
+  let received = 0;
+  const planned = plan.bytes - reused;
+  onProgress?.({ received, planned, reused });
+  for (const { component, target } of missing) {
+    signal?.throwIfAborted();
     await fetchComponent(plan.base, component, target, { signal, onBytes(bytes) {
       received += bytes;
-      onProgress?.({ component: component.id, received: received + reused, planned: plan.bytes });
+      onProgress?.({ received, planned, reused });
     } });
   }
+  signal?.throwIfAborted();
   const temporary = path.join(folder, `plan-${randomUUID()}.part`);
   await writeFile(temporary, JSON.stringify({
     generation: plan.installed.generation,

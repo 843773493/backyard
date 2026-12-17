@@ -10,6 +10,7 @@ from app.services.orchestration.resource_activation.contracts import (
 from app.services.orchestration.resource_activation.coordinator import (
     DEFAULT_ACTIVATION_POLL_SECONDS,
     DEFAULT_ACTIVATION_WAIT_SECONDS,
+    ResourceActivationContribution,
     ResourceActivationCoordinator,
     ResourceActivationError,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "DEFAULT_ACTIVATION_WAIT_SECONDS",
     "ResourceActivationBodyStore",
     "ResourceActivationBoundary",
+    "ResourceActivationContribution",
     "ResourceActivationCoordinator",
     "ResourceActivationError",
     "ResourceActivationPolicySnapshot",

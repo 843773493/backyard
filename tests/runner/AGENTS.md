@@ -4,7 +4,7 @@
 
 `integration-context-history-markers` 经真实消息执行、原 Fork 服务和 SQLite／冻结正文验证来源元数据、续页及三个 Fork 模式的独立冷读，固定180秒／4GiB，沿原 Fork watchdog。`integration-web-context-history-markers` 经正式 Workbench 和真实 Gateway／Backend 验证新建、打断续发、查看／复制、刷新重开及20个暖正文样本，固定300秒／4GiB。两者复用集成独占闸门与 model_stream，不替代真实 Provider、Windows 或128 Turn浏览器锚点预算。
 
-`unit-named-secrets` 核对目标侧密文存储、命名引用及受信批量解析，固定60秒／4GiB；`integration-web-configuration-entities` 经真实 Gateway 和完整 Workbench 验证原设置表单、密钥复用、轮换与 Gateway 重启恢复，固定300秒／4GiB。后者不调用真实模型，不替代远端服务或原生客户端验收。
+`unit-named-secrets` 核对目标侧密文存储、命名引用及受信批量解析，固定60秒／4GiB；`integration-web-configuration-entities` 经真实 Gateway 和完整 Workbench 验证原设置表单、密钥复用、轮换与 Gateway 重启恢复，矩阵限时540秒／4GiB，其中浏览器流程限时300秒。后者不调用真实模型，不替代远端服务或原生客户端验收。
 
 Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `unit-search-providers` 分别核公开结构、联邦调度及领域 owner；定向上限90秒／4GiB。`integration-search-headless-tools`、`integration-search-provider-lifecycle` 和 `integration-search-federation` 保留真实 Gateway／Backend、模型入口及原集成独占闸门，分别限600／240／480秒，不代替页面或真实 Provider 验收。
 
@@ -18,7 +18,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 `integration-web-language-models` 经真实 Gateway 与正式 Workbench，在 A/B 同名 JSON 上调用原 Web 扩展的符号服务，核真实编辑、放弃修改和重开后的模型更新及身份隔离。固定300秒／4GiB及原集成独占闸门；启动模型回放零调用，不代替远端语言宿主或全部缓存验收。
 
-`integration-web-configuration-cache` 顺序验证正式 Workbench 的原 Profile／A-B 资源配置，以及独占资产副本中的精确 IDB 写入屏障。固定480秒／4GiB并沿原集成独占闸门；不修改共享构建，不代替 Electron 或全部缓存验收。
+`integration-web-configuration-cache` 顺序验证正式 Workbench 的默认和具名 Profile、A/B 资源配置隔离及空窗口 IndexedDB 配置恢复。固定480秒／4GiB并沿原集成独占闸门；不修改共享构建，不代替 Electron 或全部缓存验收。
 
 `integration-identity-source-child-fork` 经真实 Gateway 与原 fork owner 验证新 Session main／原 Session child 的来源身份、附件冷读及续跑，固定480秒／4GiB并使用原 fork 看门狗。沿原集成独占门，不代表 Web、Windows 或全部身份迁移验收。
 
@@ -52,7 +52,6 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 `integration-debug-claim-publication` 经真实调试 ASGI、Node/Inspector 与原 claim writer 验证三种启动阶段的写盘、重复取消、迟到故障及进程退出顺序；固定120秒/4GiB，沿原集成独占闸门，不代替 Gateway/Web、独立进程重启、Windows 或整个 shutdown 期限。
 
-`integration-generation-source-publication` 经真实 Session/任务 ASGI 入口生成定义，停止隔离运行时的原 worker 后验证来源 URI 的冷读、普通错误、复制发布拒绝及原事务回滚；固定60秒/4GiB及集成独占闸门，不代替执行恢复、独立进程重启、Gateway/Web或Windows验收。
 
 `integration-mcp-connection-publication` 经真实 SDK/stdio 与原持久账本验证三种连接入口的登记、重复取消、写盘失败及关闭顺序，固定90秒/4GiB并复用集成独占闸门；不替代 Gateway/Web、独立Backend重启、Windows 或整个shutdown期限。
 
@@ -148,7 +147,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-skill-catalog-publication`经真实文件watcher、目录owner、catalog派生及SQLite封存装具验证来源失败/日志次错后的继续发布与同名覆盖历史绑定，固定60秒/4GiB；Gateway来源是显式替身，不代产品执行、HTTP、独立Backend重启或Web验收。
 - `integration-terminal-operation-receipts`显式选择原7场景，保留90秒/4GiB；`integration-terminal-lease-notifications`单独选择真实PTY完成后的通知／日志故障2场景，固定60秒/4GiB。两批复用同一正式工作区和场景实现，必须串行运行；不以扩大截止或减少断言处理总量增长，超时仍如实记为TIMEOUT。
 - `integration-workspace-file-navigation-errors`经真实文件owner、SQLite与ASGI路由验证原生访问及控制面回复错误、上传碰撞、文本预检和operation／日志双重故障；核原结算、未知效果、FIFO与worker重启，固定100秒/4GiB，不代表独立Backend、Gateway/Web或Windows实机。
-- `integration-test-gate` 经两个隔离Git worktree中的真实pytest进程验证集成/E2E在服务装具前排队、清理后交接、强杀释放和xdist串行；固定90秒/4GiB，不启动用户开发服务。普通pytest集成/E2E也自动加载相同闸门；排队占用原suite外部期限，不能把超时算通过。
+- `integration-test-gate` 经隔离 Git worktree 中的真实 pytest 进程验证三个并发名额、第四个进程在服务装具前排队、清理后交接、强杀释放及同 checkout 的文件隔离，固定 90 秒／4GiB。普通 pytest 集成/E2E 自动加载同一闸门，排队计入套件外部期限。
 - `integration-service-json-errors` 经真实辅助服务 HTTP 验证 JSON 解析失败的诊断边界及同入口正常请求，固定90秒；Linux按每进程4GiB数据段保护，不代表整树总内存预算，也不代表 Python owner、Gateway／Web 或 Backend 重启验收。
 
 - `integration-browser-governor-diagnostics`通过真实Node/HTTP及受控Linux内核读取验证治理健康状态与原始日志边界，固定60秒/4GiB；不代表Chromium、Gateway/Web或其他平台实机。
@@ -171,7 +170,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-task-item-lookup` 复用消息／回放与完整 fork 生成独立根，通过真实模型 task 验证非祖先候选、显式旧 view、相同历史 ID 的精确 caller、先提交调用再捕获及 child 首次请求；另核无候选和来源覆盖拒绝。固定360秒/4GiB及单次60秒fork期限。业务HTTP使用ASGI transport，复用真实Gateway管理来源、Terminal/Browser与model_stream，不替代Gateway业务代理、进程重启或Web验收。
 - `integration-fork-prefix-consistency` 用真实消息、回放和公开 API 测量无关历史及共享依赖增长下的来源 I/O，并核对冻结期间追加／分支切换、writer 等待、原回执重试和子 Thread 首次 Provider 请求。固定360秒/4GiB，每次 Fork 仍为60秒。业务 HTTP 使用 ASGI transport，复用真实 Gateway 管理来源、Terminal/Browser及model_stream；跨端、进程重启和 Web 分别由对应套件验证。
 - `integration-fork-prefix-restart` 经真实 Backend HTTP 和 OS 硬重启，在 marker 已落盘／captured CAS 前及 Session main 已发布／回执前核对来源推进后不重选、原创建及 capture、两次冷启动、有序前缀和目标首次 Provider 请求。复用原进程、Terminal/Browser与model_stream装具，固定300秒/4GiB和单次60秒fork预算；不代表 Gateway 业务代理、跨端或Web验收。
-- `integration-task-prefix-restart` 经真实模型task与Backend HTTP，在快照落盘、child发布及初始执行准入后绑定前硬杀，核排队输入推进后复用原capture/child/Job、有序前缀、首请求和二次启动幂等。复用原进程、Terminal/Browser与model_stream，固定480秒/4GiB及单次60秒fork预算；不代表Gateway业务代理、跨端或Web验收。
+- `integration-task-prefix-restart` 经真实模型 task 与 Backend HTTP，在快照落盘、子 Thread 发布及初始执行准入后绑定前硬杀。验证排队输入在冻结前缀之外且重启后执行，核对原捕获、子 Thread、Job、首个模型请求及二次启动的委派回执。复用 Gateway Skill 来源和 model_stream，固定480秒/4GiB及单次60秒 Fork 预算。Gateway 业务代理、跨端和 Web 由各自套件验证。
 - `integration-fork-compacted-prefix` 经消息、HTTP压缩调度及后继模型执行生成真实摘要，再核对item-only／显式view、inclusive／before、有效上下文与展示顺序以及child首次请求，固定240秒/4GiB及原60秒fork预算。
 - `integration-fork-frozen-prefix-integrity` 经真实消息与工具循环核对未闭合前缀拒绝；捕获后中断并损坏原revision／manifest／正文hash，公开重试不得回源或发布目标。固定240秒/4GiB及原60秒fork预算。两套件业务HTTP使用ASGI transport，复用真实Gateway管理来源、Terminal/Browser及model_stream，不替代真实Gateway代理、进程重启或Web验收。
 
@@ -200,7 +199,9 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-mcp-plugin-reconfiguration` 经真实 Gateway、Workspace Backend、插件管理入口及 stdio MCP 子进程验证参数候选的 stop/start、完整目录与 promotion 顺序、非合作子进程退出、失败 journal 及显式配置修复，并核公开 restart 使用 slot revision 防旧实例、以当前配置 snapshot 作为重启基线；固定240秒／4GiB。
 - `integration-mcp-config-recovery` 通过真实 Backend OS 退出验证 MCP promotion 前后、立即／lease 到期重启、原 claim fencing、连接重建和真实 HTTP SSE 重放，固定240秒／4GiB；不代替 stdio 停后再启、OAuth或Web验收。
 - `integration-mcp-config-replacement` 通过真实双挂载、配置 watcher、Runner、model_stream 和 HTTP MCP Server 核对旧 Turn／新 Turn 连接归属、部分失败、混合待重启及工作区隔离，固定180秒／4GiB；不替代进程崩溃恢复、OAuth或Gateway／主Web验收。
-- `integration-extension-discovery` 复用正式 fork watchdog，覆盖 Owner 发布、冻结完整定义、搜索／分页／策略、实际输出中间件、冷恢复、真实 stdio 信封调用及 stdio／HTTP 进度与原请求取消，固定 180 秒/4GiB；不替代完整 Agent、授权或主 Web 验收。
+- `unit-extension-discovery` 覆盖 MCP Owner、工具参数、实际输出中间件及冻结成员的持久化，复用正式 fork watchdog，固定 180 秒/4GiB。
+- `integration-extension-discovery` 覆盖 Owner 发布、冻结完整定义、搜索／分页／策略和冷恢复，固定 180 秒/4GiB。
+- `integration-mcp-invocation` 通过正式 stdio 插件桥与原生 HTTP 核对信封调用、进度和原请求取消，固定 180 秒/4GiB，沿集成闸门。
 
 - 所有 JavaScript 使用 ESM 并通过 Bun 执行。
 - `integration-resource-record-errors` 经正式 Session、ASGI 资源 API 与真实 PTY/Chromium 核对记录发布失败、原资源与租约不变和显式重试，固定90秒/4GiB；不调用模型，不代替 Gateway/Web 或 Backend 进程重启验收。
@@ -235,7 +236,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-resource-activation-rejection`经真实Session／消息ASGI与model_stream生成封存历史，核非法资源激活输入的冷读拒绝、完整诊断、已提交原件不变及原会话续跑，固定60秒/4GiB及集成闸门；与原聚合suite各选自身用例，不重复执行，不代表Gateway／真实HTTP、独立Backend重启、Windows或执行失败持久化出口验收。
 - `integration-resource-uri-read`只选择A04资源目录、搜索和模型read场景，经三个真实Gateway、Backend及localhost SSH核对冻结目标、冷目标零物化和无路径投影，固定180秒/4GiB；复用model_stream，不包含延期的send/wait协作场景，不代替真实Provider或Web验收。
 - `integration-context-source-wire`核来源封装经过同步/异步真实HTTP、跨协议fallback、ToolSet切换及冷fork/后继fork时的正文、引用与hash，固定240秒/4GiB并复用正式fork watchdog；外部模型使用现有协议资产，不代表真实Provider或Web验收。
-- POSIX套件在独立进程组中运行，根进程退出后仍回收组内后代；覆盖正常、失败、超时和中断路径。Windows suite 通过 `app/runtime/windows_job.py` 在独立 Job Object 中启动，挂起根进程直到完成绑定，覆盖整个进程树的内存上限，并在根进程退出或监督器关闭时回收后代；Windows开发目标测试也复用这套实现。
+- POSIX套件在独立进程组中运行，根进程退出后仍回收组内后代；覆盖正常、失败、超时和中断路径。Windows 套件和 Windows 开发目标共用 `packages/process-runtime/`，创建时原子加入 Job Object，限制整个进程树的内存并在退出时确认回收。
 - 首次SIGINT/SIGTERM请求终止套件，保留30秒升级宽限；再次中断立即强杀，原套件强杀期限不重置。POSIX按信号终止进程组；Windows用 `taskkill /T` 终止监督器进程树，并在升级阶段加 `/F`。等待监督器退出后才返回，中断仍为130，超时仍为3及原TIMEOUT回执。
 
 - `integration-extension-definition-recovery` 通过真实 Runner 发现、压缩和 fork，使用正式 fork watchdog；不代表外部 Provider 或 Web 验收。

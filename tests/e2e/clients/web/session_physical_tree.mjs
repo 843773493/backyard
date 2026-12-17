@@ -209,8 +209,8 @@ try {
 
   async function createWorkspaceFolder(name) {
     await navigationRootDropTarget.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "新建工作区文件夹", exact: true }).click();
-    const input = page.getByRole("textbox", { name: "新工作区文件夹名称", exact: true });
+    await page.getByRole("menuitem", { name: "新建工作区分组", exact: true }).click();
+    const input = page.getByRole("textbox", { name: "新工作区分组名称", exact: true });
     await input.fill(name);
     const responsePromise = page.waitForResponse(
       (response) => response.request().method() === "POST"
@@ -218,7 +218,7 @@ try {
     );
     await input.press("Enter");
     const response = await responsePromise;
-    if (!response.ok()) throw new Error(`创建工作区文件夹失败: ${await response.text()}`);
+    if (!response.ok()) throw new Error(`创建工作区分组失败: ${await response.text()}`);
     return (await response.json()).data.nodes.find(
       (node) => node.kind === "workspace_folder" && node.name === name,
     );
@@ -226,7 +226,7 @@ try {
 
   const workspaceFolderOne = await createWorkspaceFolder("虚拟一级");
   const workspaceFolderTwo = await createWorkspaceFolder("虚拟二级");
-  if (!workspaceFolderOne || !workspaceFolderTwo) throw new Error("创建响应缺少工作区文件夹节点");
+  if (!workspaceFolderOne || !workspaceFolderTwo) throw new Error("创建响应缺少工作区分组节点");
   const workspaceFolderOneRow = page.locator(
     `[data-testid="workspace-folder-node-${workspaceFolderOne.node_id}"]`,
   );
@@ -242,7 +242,7 @@ try {
   await workspaceFolderTwoRow.dragTo(workspaceFolderOneRow);
   const nestWorkspaceFolderResponse = await nestWorkspaceFolderResponsePromise;
   if (!nestWorkspaceFolderResponse.ok()) {
-    throw new Error(`嵌套工作区文件夹失败: ${await nestWorkspaceFolderResponse.text()}`);
+    throw new Error(`嵌套工作区分组失败: ${await nestWorkspaceFolderResponse.text()}`);
   }
   await expandRow(workspaceFolderOneRow);
   await workspaceFolderTwoRow.waitFor({ state: "visible" });
@@ -261,7 +261,7 @@ try {
   await workspaceFolderTwoRow.dragTo(navigationRootDropTarget);
   const returnWorkspaceFolderToRootResponse = await returnWorkspaceFolderToRootResponsePromise;
   if (!returnWorkspaceFolderToRootResponse.ok()) {
-    throw new Error(`工作区文件夹移回根级失败: ${await returnWorkspaceFolderToRootResponse.text()}`);
+    throw new Error(`工作区分组移回根级失败: ${await returnWorkspaceFolderToRootResponse.text()}`);
   }
   await workspaceFolderTwoRow.waitFor({ state: "visible" });
   const returnedWorkspaceFolderPadding = Number.parseFloat(
@@ -270,11 +270,11 @@ try {
   workspaceFolderReturnedToRoot = returnedWorkspaceFolderPadding === workspaceFolderOnePadding;
 
   await workspaceFolderOneRow.click({ button: "right" });
-  for (const label of ["新建工作区文件夹", "重命名", "复制文件夹 ID", "删除文件夹"]) {
+  for (const label of ["新建工作区分组", "重命名", "复制分组 ID", "删除工作区分组"]) {
     await page.getByRole("menuitem", { name: label, exact: true }).waitFor({ state: "visible" });
   }
   await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
-  const renameInput = page.getByRole("textbox", { name: "工作区文件夹新名称", exact: true });
+  const renameInput = page.getByRole("textbox", { name: "工作区分组新名称", exact: true });
   await renameInput.fill("虚拟一级已重命名");
   const renameResponsePromise = page.waitForResponse(
     (response) => response.request().method() === "PATCH"
@@ -293,12 +293,12 @@ try {
   await childRow.waitFor({ state: "visible" });
   await folderRow.waitFor({ state: "visible" });
   await parentWorkspaceRow.click({ button: "right" });
-  for (const label of ["新建会话", "新建会话文件夹"]) {
+  for (const label of ["新建会话", "新建会话分组"]) {
     await page.getByRole("menuitem", { name: label, exact: true }).waitFor({ state: "visible" });
   }
-  await page.getByRole("menuitem", { name: "新建会话文件夹", exact: true }).click();
-  const workspaceSessionFolderDialog = page.getByRole("dialog", { name: "新建会话文件夹" });
-  await workspaceSessionFolderDialog.getByRole("textbox", { name: "文件夹名称" }).fill("菜单工作区文件夹");
+  await page.getByRole("menuitem", { name: "新建会话分组", exact: true }).click();
+  const workspaceSessionFolderDialog = page.getByRole("dialog", { name: "新建会话分组" });
+  await workspaceSessionFolderDialog.getByRole("textbox", { name: "分组名称" }).fill("菜单工作区文件夹");
   // 根文件夹的创建请求省略 parent_node_id；提交后从权威 breadcrumb 确认根归属。
   const workspaceSessionFolderIntent = { kind: "create_folder", name: "菜单工作区文件夹" };
   const workspaceSessionFolderResponsePromise = waitForCatalogAcceptance(workspaceSessionFolderIntent);
@@ -346,8 +346,8 @@ try {
   childWorkspaceMoved = true;
 
   await workspaceFolderOneRow.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "删除文件夹", exact: true }).click();
-  const workspaceDeleteDialog = page.getByRole("dialog", { name: "删除工作区文件夹" });
+  await page.getByRole("menuitem", { name: "删除工作区分组", exact: true }).click();
+  const workspaceDeleteDialog = page.getByRole("dialog", { name: "删除工作区分组" });
   await workspaceDeleteDialog.waitFor({ state: "visible" });
   warmDialogBackground = await workspaceDeleteDialog.evaluate(
     (node) => getComputedStyle(node).backgroundColor,
@@ -359,7 +359,7 @@ try {
   await workspaceDeleteDialog.getByRole("button", { name: "删除", exact: true }).click();
   const recursiveWorkspaceDeleteResponse = await recursiveWorkspaceDeleteResponsePromise;
   if (!recursiveWorkspaceDeleteResponse.ok()) {
-    throw new Error(`递归删除工作区文件夹失败: ${await recursiveWorkspaceDeleteResponse.text()}`);
+    throw new Error(`递归删除工作区分组失败: ${await recursiveWorkspaceDeleteResponse.text()}`);
   }
   await workspaceFolderOneRow.waitFor({ state: "detached" });
   await childWorkspaceRow.waitFor({ state: "visible" });
@@ -367,7 +367,7 @@ try {
 
   await parentRow.click({ button: "right" });
   const bloodlineTextPresent = await page.getByText(/血缘/).count() > 0;
-  await page.getByRole("menuitem", { name: "新建会话文件夹", exact: true }).waitFor({ state: "visible" });
+  await page.getByRole("menuitem", { name: "新建会话分组", exact: true }).waitFor({ state: "visible" });
   await page.keyboard.press("Escape");
 
   const parentViewAction = parentRow.locator(`button[data-session-id="${fixture.parentSessionId}"]`);
@@ -423,18 +423,18 @@ try {
   await folderRow.click({ button: "right" });
   for (const label of [
     "新建会话",
-    "新建会话文件夹",
-    "复制文件夹 ID",
+    "新建会话分组",
+    "复制分组 ID",
     "将剪贴板会话移动到此处",
-    "移动到剪贴板文件夹",
+    "移至剪贴板指定的分组",
     "重命名",
-    "删除文件夹及内容",
+    "删除分组及内容",
   ]) {
     await page.getByRole("menuitem", { name: label, exact: true }).waitFor({ state: "visible" });
   }
   await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
-  const folderRenameDialog = page.getByRole("dialog", { name: "重命名会话文件夹" });
-  const folderRenameInput = folderRenameDialog.getByRole("textbox", { name: "文件夹名称" });
+  const folderRenameDialog = page.getByRole("dialog", { name: "重命名会话分组" });
+  const folderRenameInput = folderRenameDialog.getByRole("textbox", { name: "分组名称" });
   await folderRenameInput.fill("归档文件夹已重命名");
   const folderRenameIntent = { kind: "rename_node", target_node_id: fixture.folderId, name: "归档文件夹已重命名" };
   const folderRenameResponsePromise = waitForCatalogAcceptance(folderRenameIntent);

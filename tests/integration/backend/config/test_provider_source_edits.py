@@ -80,7 +80,7 @@ async def provider_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Asyn
     providers = {f"edit-{name}": {"config_ref": f"#/profiles/{name}",
         "models": {"main": {"model": f"{name}-model", "config_ref": f"context:provider/edit-{name}"}}}
         for name in options}
-    payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+    payload = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
         "llm": {"providers": providers, "model_plans": {
             "edit-main": {"name": "编辑测试", "primary": PRIMARY, "fallbacks": [FALLBACK]},
         }}, "default_agent": "default",
@@ -207,7 +207,7 @@ async def test_agent_source_crud_and_remove_override_reveal_lower_definition(
     assert [(model["provider_id"], model["model_id"]) for model in runtime["models"]] == [("edit-primary", "main"), ("edit-fallback", "main")]
 
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
-    override = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {"agents": {"deep_agent": {
+    override = {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {"agents": {"deep_agent": {
         "name": "本工作区显示名", "instructions": {"system_prompt": "本工作区提示词"},
     }}}}}
     saved = await case.save(override, "agent-override", url=workspace_url)
@@ -320,24 +320,60 @@ async def test_public_secret_reference_can_follow_endpoint_edit_and_source_copy(
 ) -> None:
     case = provider_case
     payload = parse_source_text((await case.document())["jsonc"])
-    provider = payload["settings"]["workspace"]["llm"]["providers"]["edit-primary"]
     options = payload["profiles"]["primary"]["settings"]["model_options"]
     reference = options["api_key"]
     options["endpoint"] = "https://changed.example/v1"
     await case.save(payload, "provider-endpoint-change")
     assert case.service.get_llm_model(PRIMARY)["api_key"] == reference
 
-    # 来源管理只保存公开引用；缺失的 vault 内容留给执行准备解析。
-    copied_provider = {**deepcopy(provider), "config_ref": "#/profiles/copied"}
-    copied_provider["models"]["main"]["config_ref"] = "context:provider/copied"
-    copied = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
-        "llm": {"providers": {"copied": copied_provider}}}},
-        "profiles": {"copied": deepcopy(payload["profiles"]["primary"])}}
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
-    override = await case.save(copied, "provider-copy-reference", url=workspace_url)
-    assert parse_source_text(override["jsonc"])["settings"]["workspace"]["llm"]["providers"]["copied"] == copied_provider
-    assert case.service.get_llm_model({"provider_id": "copied", "model_id": "main"})["api_key"] == reference
-    assert "copied" not in parse_source_text(case.source.read_text())["settings"]["workspace"]["llm"]["providers"]
+    document = await case.document(url=workspace_url)
+    draft = parse_source_text(document["jsonc"])
+    request = _request(document, draft, "provider-copy-draft")
+    params = {"provider_id": "edit-primary", "name": "副本"}
+    original_source = case.source.read_bytes()
+    preview = await case.client.post(workspace_url + "/definition-copy", params=params, json=request)
+    assert preview.status_code == 200, preview.text
+    copy = preview.json()["data"]
+    copy_id = copy["provider_id"]
+    assert copy_id != "edit-primary"
+    assert (await case.document(url=workspace_url))["jsonc"] == document["jsonc"]
+    for edit in copy["edits"]:
+        parent = draft
+        for part in edit["path"][:-1]:
+            parent = parent.setdefault(part, {})
+        parent[edit["path"][-1]] = edit["value"]
+    definition = draft["settings"]["workspace"]["llm"]["providers"][copy_id]
+    assert draft["profiles"][definition["models"]["main"]["config_ref"].split("/")[-1]]["extends"] == f"context:provider/{copy_id}"
+    assert draft["profiles"][definition["config_ref"].split("/")[-1]]["settings"]["model_options"]["api_key"] == reference
+    await case.save(draft, "provider-copy-reference", url=workspace_url)
+    assert case.service.get_llm_model({"provider_id": copy_id, "model_id": "main"})["api_key"] == reference
+    assert case.source.read_bytes() == original_source
+
+    document = await case.document(url=workspace_url)
+    draft = parse_source_text(document["jsonc"])
+    model_copy = await case.client.post(workspace_url + "/definition-copy",
+        params={"provider_id": copy_id, "model_id": "main", "name": "other-preset"},
+        json=_request(document, draft, "model-copy-draft"))
+    assert model_copy.status_code == 200, model_copy.text
+    model_preview = model_copy.json()["data"]
+    assert (model_preview["provider_id"], model_preview["model_id"]) == (copy_id, "other-preset")
+    profile_edit, model_edit = model_preview["edits"]
+    assert profile_edit["value"] == {"extends": f"context:provider/{copy_id}", "settings": {}}
+    assert model_edit["path"][-3:] == [copy_id, "models", "other-preset"]
+    assert model_edit["value"] == {"model": "primary-model", "name": "other-preset",
+                                     "config_ref": "#/profiles/" + profile_edit["path"][-1]}
+
+    provider_profile = definition["config_ref"].split("/")[-1]
+    draft["profiles"][provider_profile]["settings"]["model_options"]["request_options"] = {
+        "default_headers": {"X-Test": "private-copy-header"},
+    }
+    refused = await case.client.post(workspace_url + "/definition-copy",
+        params={"provider_id": copy_id, "name": "拒绝复制"},
+        json=_request(document, draft, "blocked-copy-draft"))
+    assert refused.status_code == 422, refused.text
+    assert "字面凭据" in refused.text
+    assert "private-copy-header" not in refused.text
 
 
 async def test_selected_model_preflight_reports_values_and_both_origins_without_saving(
@@ -356,7 +392,7 @@ async def test_selected_model_preflight_reports_values_and_both_origins_without_
     await case.save(payload, "inspection-lower-source")
     workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
     document = await case.document(url=workspace_url)
-    draft = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
+    draft = {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"edit-primary": {"config_ref": "#/profiles/draft-provider",
             "models": {"main": {"config_ref": "#/profiles/draft-model"}},
         }}}}}, "profiles": {
@@ -409,6 +445,118 @@ async def test_selected_model_preflight_reports_values_and_both_origins_without_
     assert (await case.document(url=workspace_url, key="inspect-model"))["edit"] is None
 
 
+async def test_source_model_preview_excludes_descendant_options_but_workspace_keeps_them(
+    provider_case: ProviderCase,
+) -> None:
+    case = provider_case
+    shared = parse_source_text((await case.document())["jsonc"])
+    options = shared["profiles"]["primary"]["settings"]["model_options"]
+    options["api_mode"] = {"protocol": "responses", "model_info": {}, "supports_reasoning": {}}
+    options["request_options"] = {"parameters": {"max_completion_tokens": 89, "temperature": 0.4}}
+    await case.save(shared, "source-responses-defaults")
+    workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
+    workspace = parse_source_text((await case.document(url=workspace_url))["jsonc"])
+    workspace.setdefault("settings", {}).setdefault("workspace", {}).setdefault("llm", {})["providers"] = {
+        "edit-primary": {"config_ref": "#/profiles/local-primary"},
+    }
+    workspace.setdefault("profiles", {})["local-primary"] = {
+        "extends": "user:workspace#/profiles/primary",
+        "settings": {"model_options": {"request_options": {"parameters": {
+            "max_output_tokens": 47, "temperature": 0.8,
+        }}}},
+    }
+    await case.save(workspace, "workspace-responses-defaults", url=workspace_url)
+
+    document = await case.document()
+    query = {"plan_id": "edit-main"}
+    saved = await case.client.get(URL + "/model-options", params=query)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["data"][0]["parameters"] == {"max_output_tokens": 89, "temperature": 0.4}
+    options["request_options"]["parameters"]["temperature"] = 0.5
+    response = await case.client.post(URL + "/model-options", params=query,
+        json=_request(document, shared, "inspect-exact-source"))
+    assert response.status_code == 200, response.text
+    inspected, fallback = response.json()["data"]
+    assert inspected == {
+        "model_ref": PRIMARY, "protocol": "responses",
+        "parameters": {"max_output_tokens": 89, "temperature": 0.5},
+        "parameter_sources": {"max_output_tokens": SOURCE, "temperature": SOURCE},
+    }
+    assert fallback["model_ref"] == FALLBACK
+    assert case.service.get_llm_model(ModelReferenceDTO.model_validate(PRIMARY))["request_options"]["parameters"] == {
+        "max_output_tokens": 47, "temperature": 0.8,
+    }
+    assert await case.document() == document
+
+
+async def test_model_inspection_uses_nearest_parent_output_alias(provider_case: ProviderCase) -> None:
+    case = provider_case
+    document = await case.document()
+    payload = parse_source_text(document["jsonc"])
+    primary = payload["profiles"]["primary"]["settings"]["model_options"]
+    primary["api_mode"] = {"protocol": "responses", "model_info": {}, "supports_reasoning": {}}
+    primary["request_options"] = {"parameters": {"max_output_tokens": 11}}
+    previous = "primary"
+    for profile, parameters in [
+        ("middle", {"max_completion_tokens": 22}),
+        ("nearest", {"max_output_tokens": 31}),
+        ("leaf", {"temperature": 0.5}),
+    ]:
+        payload["profiles"][profile] = {"extends": f"#/profiles/{previous}",
+            "settings": {"model_options": {"request_options": {"parameters": parameters}}}}
+        previous = profile
+    payload["settings"]["workspace"]["llm"]["providers"]["edit-primary"]["models"]["main"]["config_ref"] = "#/profiles/leaf"
+    response = await case.client.post(URL + "/preflight", params=PRIMARY, json=_request(document, payload, "inherited-alias"))
+    assert response.status_code == 200, response.text
+    inspected = response.json()["data"]["model_options"]
+    assert inspected["inherited_settings"]["model_options"]["request_options"]["parameters"] == {"max_output_tokens": 31}
+    assert inspected["local_settings"]["model_options"]["request_options"]["parameters"] == {"temperature": 0.5}
+
+
+async def test_descendant_cannot_hide_invalid_member_parameters_in_shared_source(provider_case: ProviderCase) -> None:
+    case = provider_case
+    workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
+    workspace = parse_source_text((await case.document(url=workspace_url))["jsonc"])
+    llm = workspace.setdefault("settings", {}).setdefault("workspace", {}).setdefault("llm", {})
+    llm["model_plans"] = {"edit-main": {"primary": PRIMARY}}
+    llm["providers"] = {"edit-primary": {"config_ref": "user:workspace#/profiles/primary"}}
+    await case.save(workspace, "replace-shared-primary", url=workspace_url)
+    document = await case.document()
+    payload = parse_source_text(document["jsonc"])
+    shared = payload["settings"]["workspace"]["llm"]
+    provider = shared["providers"]["edit-primary"]
+    provider["config_ref"] = "#/profiles/missing"
+    original = case.source.read_bytes()
+    request = _request(document, payload, "invalid-shared-model")
+    preview = await case.client.post(URL + "/preflight", json=request)
+    response = await case.client.put(URL, json=request)
+    for rejection in (preview, response):
+        assert rejection.status_code == 422, rejection.text
+        assert "/llm/model_plans/edit-main/primary" in rejection.text and "配置引用未指向节点" in rejection.text
+    assert case.source.read_bytes() == original
+
+    external = case.source.with_name("provider-options.jsonc")
+    external.write_text(json.dumps({
+        "config_version": 7, "extends": "builtin:workspace", "settings": {},
+        "profiles": {"shared-responses": {"extends": "user:workspace#/profiles/primary", "settings": {
+            "model_options": {"api_mode": {"protocol": "responses", "model_info": {}, "supports_reasoning": {}}},
+        }}},
+    }), encoding="utf-8")
+    provider["config_ref"] = "provider-options.jsonc#/profiles/shared-responses"
+    descriptors = shared["model_plans"]["edit-main"]
+    descriptors["primary"] = {
+        **PRIMARY, "request_options": {"parameters": {"extra_body": {"text_format": "custom"}}},
+    }
+    response = await case.client.put(URL, json=_request(document, payload, "invalid-shared-member"))
+    assert response.status_code == 422, response.text
+    assert "/llm/model_plans/edit-main/primary" in response.text and "text_format" in response.text
+    assert case.source.read_bytes() == original
+    descriptors["primary"]["request_options"]["parameters"] = {"max_output_tokens": 37}
+    saved = await case.save(payload, "valid-shared-member")
+    assert any("shared-responses" in layer["payload"].get("profiles", {}) for layer in saved["layers"])
+    assert case.service.get_llm_model(ModelReferenceDTO.model_validate(PRIMARY))["api_mode"]["protocol"] == "chat_completions"
+
+
 @pytest.mark.parametrize("pending", [False, True])
 async def test_active_model_origins_survive_source_changes_and_service_restart(
     provider_case: ProviderCase, monkeypatch: pytest.MonkeyPatch, pending: bool,
@@ -421,7 +569,7 @@ async def test_active_model_origins_survive_source_changes_and_service_restart(
     document = await case.document(url=workspace_url)
     original_revision = document["active_revision"]
     temperature = 0.75 if pending else 0.25
-    draft = {"config_version": 6, "extends": "user:workspace_local", "settings": {"workspace": {
+    draft = {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
         "llm": {"providers": {"edit-primary": {"config_ref": "#/profiles/workspace-primary"}}}}},
         "profiles": {"workspace-primary": {"extends": "user:workspace#/profiles/primary", "settings": {
             "model_options": {"request_options": {"parameters": {"temperature": temperature}}},
@@ -514,6 +662,28 @@ async def test_source_preflight_and_save_reject_invalid_current_references_and_s
     assert (await case.document(key="provider-rejected"))["edit"] is None
 
 
+async def test_plan_preflight_checks_inherited_output_limits_even_without_member_overrides(provider_case: ProviderCase) -> None:
+    case = provider_case
+    document = await case.document()
+    payload = parse_source_text(document["jsonc"])
+    options = payload["profiles"]["primary"]["settings"]["model_options"]
+    options["request_options"] = {"parameters": {"max_tokens": 64, "max_completion_tokens": 96}}
+    original = case.source.read_bytes()
+    snapshot = case.service.get_snapshot()
+    request = _request(document, payload, "conflicting-inherited-limits")
+    for method, suffix in (("POST", "/preflight"), ("PUT", "")):
+        rejected = await case.client.request(method, URL + suffix, json=request)
+        assert rejected.status_code == 422, rejected.text
+        assert "/llm/model_plans/edit-main/primary" in rejected.text and "多个非空长度参数" in rejected.text
+    assert case.source.read_bytes() == original and case.service.get_snapshot() is snapshot
+
+    primary = payload["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]["primary"]
+    primary["request_options"] = {"parameters": {"max_tokens": None}}
+    await case.save(payload, "select-one-inherited-limit")
+    bound = case.service.freeze_model_plan_binding("default", "edit-main")
+    assert bound["models"][0]["request_options"]["parameters"] == {"max_tokens": None, "max_completion_tokens": 96}
+
+
 async def test_source_retries_same_accepted_edit_after_replace_failure(
     provider_case: ProviderCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -540,6 +710,40 @@ async def test_source_retries_same_accepted_edit_after_replace_failure(
     assert edit["candidate_id"] == candidate_id and edit["state"] == "active"
     assert list(parse_source_text(case.source.read_text())["settings"]["workspace"]["llm"]["providers"]) == ["edit-fallback", "edit-primary", "edit-unused"]
     assert recovered.json()["data"]["effective"]["llm"]["providers"]["edit-primary"]["name"] == "已编辑的服务名称"
+
+
+async def test_source_watcher_settles_original_edit_when_new_dependency_is_first_imported(
+    provider_case: ProviderCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = provider_case
+    document = await case.document()
+    payload = parse_source_text(document["jsonc"])
+    dependency = case.source.with_name("new-provider-options.jsonc")
+    dependency.write_text(json.dumps({
+        "config_version": payload["config_version"], "extends": "builtin:workspace", "settings": {},
+        "profiles": {"added": {"extends": "user:workspace#/profiles/primary", "settings": {
+            "model_options": {"request_options": {"parameters": {"temperature": 0.35}}},
+        }}},
+    }), encoding="utf-8")
+    payload["settings"]["workspace"]["llm"]["providers"]["edit-primary"]["config_ref"] = dependency.name + "#/profiles/added"
+    request = _request(document, payload, "source-watcher-first-import")
+
+    def fail_after_replace():
+        raise RuntimeError("来源已替换，导入前故障")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(case.service._snapshot_store, "_candidate_builder", fail_after_replace)
+        response = await case.client.put(URL, json=request)
+    assert response.status_code == 500, response.text
+    saved = (await case.document(key=request["idempotency_key"]))["edit"]
+    assert saved["source_saved"] and saved["state"] == "candidate_validated"
+
+    await case.service.reload()
+
+    settled = (await case.document(key=request["idempotency_key"]))["edit"]
+    assert settled["candidate_id"] == saved["candidate_id"] and settled["state"] == "active"
+    live = case.service.get_llm_model(ModelReferenceDTO.model_validate(PRIMARY))
+    assert live["request_options"]["parameters"]["temperature"] == 0.35
 
 
 @pytest.mark.parametrize("resume", ["retry", "watcher"])
@@ -598,7 +802,7 @@ async def test_pending_restart_source_rechecks_current_defaults_before_effect(
     assert saved.json()["data"]["edit"]["state"] == "pending_restart"
     store = case.service._workspace_state_store
     pending = store.get_pending_config_candidate(config_domain="workspace", idempotency_key=request["idempotency_key"])
-    proof = case.service._pending_restart.build_pending_restart_health_proof(candidate_ref=pending.candidate_ref, pending=pending)
+    proof = case.service._pending_restart.build_pending_restart_health_proof(pending)
     case.service.set_workspace_default_model_plan("default", "edit-main")
     snapshot = case.service.get_snapshot()
     if resume == "startup":

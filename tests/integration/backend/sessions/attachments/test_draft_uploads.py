@@ -14,7 +14,6 @@ from fastapi import FastAPI
 
 from app.api.deps import (
     get_attachment_blob_store,
-    get_rollout_checkpoint_saver,
     verify_local_token,
 )
 from app.api.messages import router
@@ -36,11 +35,11 @@ from tests.support.message_service import accept_queued_message
 @pytest.fixture
 async def upload_case(ingest_case):
     case = ingest_case
+    case.store.bind_message_reader(case.saver)
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_attachment_blob_store] = lambda: case.store
-    app.dependency_overrides[get_rollout_checkpoint_saver] = lambda: case.saver
     app.dependency_overrides[verify_local_token] = lambda: "test"
     thread = case.store._path_resolver.main_thread_id(SESSION)
     path = f"/api/v1/sessions/{SESSION}/threads/{thread}/attachments"
@@ -69,7 +68,7 @@ async def test_upload_does_not_create_message_and_late_remove_cannot_delete_acce
     assert case.store.read(SESSION, ref.file_id).data == b"unsent file"
     assert await case.store.recover_pending_ingests(messages=case.saver) == 0
 
-    message = await case.messages.create(SESSION, MessageCreateRequest(content="读取附件", attachments=[ref]), thread_id=thread)
+    message = await case.messages.prepare_user_input(SESSION, MessageCreateRequest(content="读取附件", attachments=[ref]), thread_id=thread)
     accept_queued_message(case.messages, message)
     with closing(case.control()) as control:
         assert control.list_non_terminal_leases() == ()
@@ -111,7 +110,7 @@ async def test_expiring_identical_draft_keeps_accepted_original_version(upload_c
     case, client, path, thread, now = upload_case
     accepted, abandoned = await upload(client, path), await upload(client, path)
     assert accepted.file_id != abandoned.file_id
-    message = await case.messages.create(SESSION, MessageCreateRequest(content="保存", attachments=[accepted]), thread_id=thread)
+    message = await case.messages.prepare_user_input(SESSION, MessageCreateRequest(content="保存", attachments=[accepted]), thread_id=thread)
     accept_queued_message(case.messages, message)
     now[0] += timedelta(hours=25)
     assert await case.store.expire_draft_uploads(messages=case.saver) == 1
@@ -186,7 +185,7 @@ async def test_failed_message_handoff_does_not_leave_draft_reference_protection(
     case, client, path, thread, _now = upload_case
     ref = await upload(client, path)
     # 消息身份已生成且引用取得 pin，但尚未经过 canonical 接受。
-    await case.messages.create(SESSION, MessageCreateRequest(content="未能准入", attachments=[ref]), thread_id=thread)
+    await case.messages.prepare_user_input(SESSION, MessageCreateRequest(content="未能准入", attachments=[ref]), thread_id=thread)
     response = await client.delete(path, params={"file_id": ref.file_id})
     assert response.status_code == 200, response.text
     with closing(case.control()) as control:

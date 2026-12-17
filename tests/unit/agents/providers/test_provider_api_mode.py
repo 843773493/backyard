@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
+    AIMessage,
     HumanMessage,
     SystemMessage,
     message_chunk_to_message,
@@ -98,6 +102,21 @@ def _provider(api_mode: str, direct_proxy_routes: ProxyRoutes) -> dict[str, obje
 def test_chat_completions_mode_uses_litellm_chat_model(direct_proxy_routes):
     model = build_model_from_provider(_provider("chat_completions", direct_proxy_routes), {})
     assert isinstance(model, BoxteamLiteLLMChatModel)
+
+
+async def test_chat_wire_params_use_sdk_mapped_reasoning_effort(direct_proxy_routes):
+    """封存参数带 LiteLLM 映射后的 thinking，和真实 Chat 请求同源。"""
+    provider = _provider("chat_completions", direct_proxy_routes)
+    provider["custom_llm_provider"] = "deepseek"
+    provider["model"] = "deepseek-v4.1-flash"
+    provider["request_options"] = {"parameters": {"reasoning_effort": "high"}}
+    model = build_model_from_provider(provider, {})
+    try:
+        params = chat_wire_params(model)
+        assert params["thinking"] == {"type": "enabled"}
+        assert params["reasoning_effort"] == "high"
+    finally:
+        await model.aclose()
 
 
 @pytest.mark.parametrize("protocol", ["chat_completions", "responses", "anthropic_messages"])
@@ -445,11 +464,11 @@ def test_responses_mode_uses_encrypted_reasoning_and_stable_cache_key(direct_pro
 def test_chatgpt_oauth_responses_uses_stable_litellm_session_id(direct_proxy_routes, monkeypatch):
     monkeypatch.setattr(
         "app.runtime.chatgpt_auth.configure_litellm_chatgpt_auth_directory",
-        lambda: None,
+        lambda: Path("test-auth"),
     )
     monkeypatch.setattr(
         "app.runtime.chatgpt_auth.prepare_chatgpt_oauth",
-        lambda _token_dir, **_kwargs: ChatGPTCredential("test-oauth-token", None),
+        lambda _token_dir, **_kwargs: ChatGPTCredential("test-oauth-token", "test-account"),
     )
     monkeypatch.setattr(
         "app.runtime.chatgpt_auth.ensure_litellm_chatgpt_model_capabilities",
@@ -487,6 +506,76 @@ def test_chatgpt_oauth_responses_uses_stable_litellm_session_id(direct_proxy_rou
     assert payload["instructions"] == "项目系统指令"
     assert [item.get("role") for item in payload["input"]] == ["user"]
     assert payload["litellm_session_id"] == "ses_chatgpt_cache_affinity"
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_wire_uses_renewed_token_and_rejects_a_different_account(
+    tmp_path, provider_workspace_scope, direct_proxy_routes, monkeypatch, caplog,
+):
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(tmp_path))
+    monkeypatch.setenv("CHATGPT_AUTH_FILE", "auth.json")
+    monkeypatch.setattr("app.runtime.chatgpt_auth.ensure_litellm_chatgpt_model_capabilities", lambda _: False)
+    requests = []
+
+    def write_auth(account: str, revision: int) -> str:
+        claims = {"exp": 2_000_000_000, "https://api.openai.com/auth": {"chatgpt_account_id": account}, "revision": revision}
+        signed_token = "e30." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".signature"
+        (tmp_path / "auth.json").write_text(json.dumps({
+            "account_id": account, "access_token": signed_token, "expires_at": claims["exp"],
+        }), encoding="utf-8")
+        return signed_token
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        response = {
+            "id": "resp_oauth", "object": "response", "created_at": 1, "status": "completed",
+            "model": "gpt-5.6-luna", "output": [],
+        }
+        event = {"type": "response.completed", "sequence_number": 0, "response": response}
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                              content=f"data: {json.dumps(event)}\n\n".encode())
+
+    monkeypatch.setattr("app.agents.providers.provider_http_client.model_stream_async_transport",
+                       lambda _: httpx.MockTransport(capture))
+    old = write_auth("account-one", 1)
+    provider = {**_provider("responses", direct_proxy_routes),
+        "endpoint": "https://chatgpt.com/backend-api/codex", "model": "gpt-5.6-luna", "custom_llm_provider": "chatgpt",
+        "auth": {"type": "oauth", "method": "chatgpt"}, "auth_proxy_routes": direct_proxy_routes, "api_key": "",
+    }
+    model = build_model_from_provider(provider, {}, invocation_purpose="tool_test", gateway_id="gateway-test")
+    assert isinstance(model, BoxteamOpenAIResponsesModel)
+    assert model.model_source is not None
+    try:
+        payload = model._responses_payload([HumanMessage(content="OAuth 受控出站")], None, {})
+        renewed = write_auth("account-one", 2)
+        same = build_model_from_provider(provider, {}, invocation_purpose="tool_test", gateway_id="gateway-test")
+        assert same.cooldown_identity == model.cooldown_identity and same.model_source == model.model_source
+        stream = await model._asend_responses(payload, stream=True)
+        try:
+            terminal, = [event async for event in stream]
+            assert terminal.type == "response.completed" and terminal.response.status == "completed"
+        finally:
+            await stream.aclose()
+        request, = requests
+        assert request.url.path == "/backend-api/codex/responses"
+        assert request.headers["authorization"] == "Bearer " + renewed
+        assert request.headers["chatgpt-account-id"] == "account-one"
+        assert "OAuth 受控出站" in request.content.decode()
+
+        switched = write_auth("account-two", 3)
+        with pytest.raises(RuntimeError, match="账号已切换"):
+            await model._asend_responses(payload, stream=True)
+        assert len(requests) == 1
+        next_model = build_model_from_provider(provider, {}, invocation_purpose="tool_test", gateway_id="gateway-test")
+        assert next_model.cooldown_identity != model.cooldown_identity and next_model.model_source != model.model_source
+        history = AIMessage(content=[{"type": "reasoning", "encrypted_content": "sealed-account-one", "summary": []},
+            {"type": "text", "text": "可见正文"}], response_metadata={"model_source": model.model_source.to_dict()})
+        assert "sealed-account-one" in json.dumps(model._responses_payload([history], None, {})["input"])
+        projected = json.dumps(next_model._responses_payload([history], None, {})["input"], ensure_ascii=False)
+        assert "sealed-account-one" not in projected and "可见正文" in projected
+        assert all(token not in caplog.text for token in (old, renewed, switched))
+    finally:
+        await model.aclose()
 
 
 def test_runtime_skips_invalid_fallback_without_blocking_selected_model(
@@ -548,7 +637,7 @@ def test_plan_candidates_share_provider_cooldown_across_invocation_purposes(
             auth={"type": "oauth", "method": "chatgpt"}, auth_proxy_routes=direct_proxy_routes,
             api_key="", credential_source=None,
         )
-        monkeypatch.setattr("app.runtime.chatgpt_auth.configure_litellm_chatgpt_auth_directory", lambda: None)
+        monkeypatch.setattr("app.runtime.chatgpt_auth.configure_litellm_chatgpt_auth_directory", lambda: Path("test-auth"))
         monkeypatch.setattr("app.runtime.chatgpt_auth.ensure_litellm_chatgpt_model_capabilities", lambda _: False)
         monkeypatch.setattr("app.runtime.chatgpt_auth.prepare_chatgpt_oauth",
                             lambda _token_dir, **_kwargs: ChatGPTCredential("test-token", account_id))

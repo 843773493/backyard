@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from app.core.identifier import create_uuid_hex
-from app.core.session_control_store import CollaborationMemberInput, SessionControlStore
+from app.core.session_control_store import SessionControlStore
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBindingError,
     InitialExecutionBindingTarget,
@@ -76,11 +76,7 @@ def prepare_published_intent(store: SessionControlStore, *, delegated: bool = Fa
         ),
         task_reference=(json.dumps({"parent_session_id": owner_session_id,
             "parent_thread_id": parent_thread_id, "delegation_id": "del-1"}) if delegated else None),
-        delegation_id="del-1" if delegated else None, owner_session_id=owner_session_id,
-        collaboration_member=(CollaborationMemberInput(
-            coordinator_session_id=owner_session_id, coordinator_thread_id=parent_thread_id,
-            role="reviewer", subagent_type="general-purpose", title="冻结任务",
-        ) if delegated else None),
+        delegation_id="del-1" if delegated else None,
     )
     store.freeze_thread_creation_artifact_manifest(
         "key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64
@@ -252,7 +248,7 @@ def test_binder_exception_recorded_and_raised(
 def test_crash_between_binder_and_mark_recovers(
     store: SessionControlStore, monkeypatch: pytest.MonkeyPatch, delegated: bool,
 ) -> None:
-    """binder 返回后、bound 提交前中断，冷重开重用原成员与绑定身份。"""
+    """binder 返回后、bound 提交前中断，冷重开复用原绑定身份。"""
     class BindingInterrupted(BaseException):
         pass
 
@@ -290,16 +286,7 @@ def test_crash_between_binder_and_mark_recovers(
         assert (bound.execution_binding_id, bound.job_id) == seen[0]
         assert cold.list_pending_initial_execution_intents() == ()
         assert len(cold.list_child_thread_rows()) == 1
-        if delegated:
-            member = cold.get_collaboration_member("del-1")
-            assert member.state == "published"
-            assert member.child_thread_id == bound.thread_id
-            # bound 同事务冻结一次 ready，恢复不能重复 published 或 ready。
-            assert cold.get_collaboration_ledger_revision() == 3
-            fanouts = cold.list_collaboration_fanouts()
-            assert [json.loads(item.payload_json)["event"]["type"] for item in fanouts] == [
-                "member.registered", "member.published", "member.ready",
-            ]
+        assert cold.list_collaboration_fanouts() == ()
 
 
 def test_two_workers_produce_single_binding(
@@ -414,59 +401,6 @@ def test_lifecycle_requires_start_and_stop_is_idempotent(
     worker.stop()
     with pytest.raises(RuntimeError, match="未启动"):
         worker.bind_pending_once()
-
-
-@pytest.mark.parametrize(("table", "field", "value"), [
-    ("collaboration_members", "role", "other"),
-    ("collaboration_members", "subagent_type", "other"),
-    ("collaboration_members", "title", "任务漂移"),
-    ("collaboration_members", "task_seed", '{}'),
-    ("collaboration_members", "coordinator_session_id", "ses_" + "1" * 32),
-    ("collaboration_members", "coordinator_thread_id", "thr_" + "1" * 32),
-    ("collaboration_members", "child_thread_id", "thr_" + "1" * 32),
-    ("collaboration_members", "creation_idempotency_key", "other-creation"),
-    ("collaboration_members", "membership_preimage_hash", "f" * 64),
-    ("collaboration_members", "registered_revision", 99),
-    ("thread_creation_records", "task_seed", '{}'),
-    ("thread_creation_records", "task_reference", '{}'),
-    ("thread_creation_records", "preimage_hash", "f" * 64),
-])
-def test_readiness_and_claim_reject_membership_drift_before_binder(
-    store: SessionControlStore, table: str, field: str, value: object,
-) -> None:
-    intent = prepare_published_intent(store, delegated=True)
-    before_fanouts = store.list_collaboration_fanouts()
-    store.connection.execute(f"UPDATE {table} SET {field}=?", (value,))
-    calls = []
-    def binder(target: InitialExecutionBindingTarget) -> InitialExecutionBindOutcome:
-        calls.append(target)
-        return identity_binder(target)
-    worker = make_worker(store, binder=binder)
-    worker.start()
-    with pytest.raises(RuntimeError, match="collaboration"):
-        worker.bind_pending_once()
-    with pytest.raises(RuntimeError, match="collaboration"):
-        store.claim_initial_execution_intent("key-1", claim_owner="worker-a", claim_generation=1)
-    assert calls == []
-    assert store.get_initial_execution_intent("key-1") == intent
-    assert store.list_collaboration_fanouts() == before_fanouts
-
-
-def test_binder_to_bound_rechecks_membership_without_ready_event(store: SessionControlStore) -> None:
-    intent = prepare_published_intent(store, delegated=True)
-    before_fanouts = store.list_collaboration_fanouts()
-    def binder(target: InitialExecutionBindingTarget) -> InitialExecutionBindOutcome:
-        store.connection.execute("UPDATE collaboration_members SET title='binder后漂移'")
-        return identity_binder(target)
-    worker = make_worker(store, binder=binder)
-    worker.start()
-    with pytest.raises(RuntimeError, match="membership preimage"):
-        worker.bind_pending_once()
-    current = store.get_initial_execution_intent("key-1")
-    assert current.state == "pending"
-    assert (current.execution_binding_id, current.job_id) == (intent.execution_binding_id, intent.job_id)
-    assert current.claim_owner == "worker-a"
-    assert store.list_collaboration_fanouts() == before_fanouts
 
 
 def test_readiness_rejects_stale_intent_snapshot_before_binder(store: SessionControlStore) -> None:

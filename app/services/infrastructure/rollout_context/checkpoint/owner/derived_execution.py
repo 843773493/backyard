@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -9,7 +10,11 @@ from datetime import datetime
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.compaction import FrozenSummaryResult, summary_output_text
-from app.domain.itemized.derived_execution import DerivedUsage, FrozenDerivedInput
+from app.domain.itemized.derived_execution import (
+    BoundedDerivedText,
+    DerivedUsage,
+    FrozenDerivedInput,
+)
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import DerivedExecutionReference
@@ -23,6 +28,9 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
 )
 from app.services.infrastructure.rollout_context.assembly.manifest import (
     _frozen_source_refs,
+)
+from app.services.infrastructure.rollout_context.assembly.reader import (
+    read_committed_assembly_manifest,
 )
 from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
     closed_source_boundaries,
@@ -52,7 +60,7 @@ class DerivedExecutionOwnerMixin:
         positions = {
             item_id: (logical, context) for item_id, logical, context in read.connection.execute(
                 "SELECT member.item_id,member.logical_item_ordinal,member.context_ordinal "
-                "FROM json_each(?) target CROSS JOIN context_membership_items member ON member.item_id=target.value "
+                "FROM json_each(?) target CROSS JOIN context_membership_item_ids member ON member.item_id=target.value "
                 "CROSS JOIN context_view_item_blocks blocks ON blocks.block_id=member.block_id "
                 "WHERE blocks.view_id=? AND member.visible=1 AND member.source_kind='canonical'",
                 (canonical_json_text(list(lookup)), view_id),
@@ -87,16 +95,24 @@ class DerivedExecutionOwnerMixin:
         initial_sources: tuple[ContextContribution, ...] = (),
         gateway_id: str | None = None,
         initial_tool_set: ToolSetSnapshot | None = None,
+        bounded_text: BoundedDerivedText | None = None,
     ) -> DetailRef:
         """同键只冻结一次；后续父 append、默认值及当前时间不改写已受理输入。"""
         retention_id = f"derived-input:{plan_id}"
-        if item_ids is None:
+        if item_ids is None and (bounded_text is None or bounded_text.view_id is None):
             self._storage.storage.initialize_empty_source(session_id, thread_id, checkpoint_ns)
         with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as read:
             existing = read.connection.execute(
                 "SELECT reference_id FROM retention_refs WHERE retention_id=?", (retention_id,),
             ).fetchone()
-            if existing is None:
+            if existing is None and bounded_text is not None:
+                source_view_id = bounded_text.view_id or self._storage.checkpoints.active_view_id(read)
+                source_assembly_id, summary, refs = None, None, ()
+                if read.connection.execute(
+                    "SELECT 1 FROM context_views WHERE view_id=?", (source_view_id,),
+                ).fetchone() is None:
+                    raise ValueError("有界派生来源视图不可用")
+            elif existing is None:
                 source_view_id = self._storage.checkpoints.active_view_id(read)
                 source_assembly_id = self._storage.assemblies._latest_context_assembly_id_connection(
                     read.connection, session_id, thread_id, checkpoint_ns=checkpoint_ns,
@@ -143,9 +159,11 @@ class DerivedExecutionOwnerMixin:
             summary_result_ref=None if summary is None else summary.result_ref,
             gateway_id=gateway_id,
             initial_tool_set=initial_tool_set if source_assembly_id is None else None,
+            bounded_text=bounded_text,
         )
+        # 详情 store 会用 assembly_id 作目录名。带冒号的保留键只用于 SQLite。
         prepared = self._detail_store.prepare(
-            session_id=session_id, thread_id=thread_id, assembly_id=retention_id,
+            session_id=session_id, thread_id=thread_id, assembly_id=f"derived-input-{plan_id}",
             detail_kind="derived_input", retention_class="request_replay", visibility="internal",
             detail=frozen.to_dict(), required=True, sensitive=True, checkpoint_ns=checkpoint_ns,
         )
@@ -158,6 +176,11 @@ class DerivedExecutionOwnerMixin:
             if existing is not None:
                 ref = detail_ref_from_key(existing[0])
             else:
+                if frozen.source_assembly_id is not None and connection.execute(
+                    "SELECT 1 FROM context_assemblies WHERE assembly_id=? AND replay_retired_at IS NULL",
+                    (frozen.source_assembly_id,),
+                ).fetchone() is None:
+                    raise ValueError("derived-source-unavailable: 冻结派生输入的请求已退役")
                 published = self._detail_store.publish(prepared)
                 try:
                     self._storage.assemblies._register_context_plan_detail(
@@ -253,6 +276,34 @@ class DerivedExecutionOwnerMixin:
             raise RuntimeError("派生用量与原执行准入不一致")
         return DerivedUsage(execution_id, row[0], datetime.fromisoformat(row[1]), tokens)
 
+    def _derived_result_dispatch_for_retirement(
+        self, connection: sqlite3.Connection, session_id: str, thread_id: str, *,
+        assembly_id: str, execution_id: str,
+    ) -> SealedContextDispatchRef | None:
+        """只保留原派生任务最终输出所需的派发回执。"""
+        result = connection.execute(
+            "SELECT call.model_call_id, detail.checkpoint_ns "
+            "FROM executions owner JOIN model_calls call ON call.model_call_id=owner.last_model_call_id "
+            "JOIN storage_commits admission ON admission.subject_id=owner.execution_id "
+            "AND admission.commit_kind='execution_admission' AND admission.status='committed' "
+            "AND admission.idempotency_key='internal-admission:'||owner.admission_idempotency_key "
+            "JOIN retention_refs input ON input.retention_id='derived-input:'||"
+            "json_extract(admission.metadata_json,'$.request_input.reference.plan_id') "
+            "JOIN context_plan_details detail ON detail.detail_ref=input.reference_id "
+            "WHERE owner.execution_id=? AND owner.outcome='completed' "
+            "AND call.assembly_id=? AND call.outcome='completed'",
+            (execution_id, assembly_id),
+        ).fetchone()
+        if result is None:
+            return None
+        model_call_id, checkpoint_ns = result
+        snapshot, _ = self._storage.assemblies._read_context_assembly_connection(
+            connection, session_id, thread_id, assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
+        )
+        return self.issue_context_dispatch_ref(
+            snapshot, attempt_key=snapshot.plan_id, callback_model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
+        )
+
     def completed_derived_result(
         self, session_id: str, thread_id: str, execution_id: str, *, checkpoint_ns: str = "",
     ) -> dict[str, object] | None:
@@ -267,15 +318,31 @@ class DerivedExecutionOwnerMixin:
             if row[1] is None:
                 raise RuntimeError("已完成派生 execution 缺少最终模型调用")
             model_call_id = row[1]
-            assembly = connection.execute("SELECT assembly_id FROM model_calls WHERE model_call_id=? AND execution_id=? AND outcome='completed'",
-                                          (model_call_id, execution_id)).fetchone()
+            assembly = connection.execute(
+                "SELECT call.assembly_id,assembly.replay_retired_at FROM model_calls call "
+                "JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id "
+                "WHERE call.model_call_id=? AND call.execution_id=? AND call.outcome='completed'",
+                (model_call_id, execution_id),
+            ).fetchone()
             if assembly is None:
                 raise RuntimeError("派生完整输出缺少原模型调用")
-        self.derived_execution_reference(session_id, thread_id=thread_id, execution_id=execution_id)
-        snapshot = self._storage.assemblies.get_context_assembly(
-            session_id, thread_id, assembly_id=assembly[0], checkpoint_ns=checkpoint_ns,
-        )
-        with self._storage.storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
+            assembly_id, retired_at = assembly
+            if retired_at is None:
+                snapshot, _ = self._storage.assemblies._read_context_assembly_connection(
+                    connection, session_id, thread_id, assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
+                )
+                dispatch = self.issue_context_dispatch_ref(snapshot, attempt_key=snapshot.plan_id,
+                                                           callback_model_call_id=model_call_id, checkpoint_ns=checkpoint_ns)
+            else:
+                manifest = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=assembly_id)
+                dispatch = SealedContextDispatchRef.from_dict(manifest["retired_result_dispatch"])
+                if (dispatch.session_id, dispatch.thread_id, dispatch.execution_id, dispatch.checkpoint_ns,
+                        dispatch.assembly_id, dispatch.callback_model_call_id, dispatch.sealed_model_call_id,
+                        dispatch.attempt_key, dispatch.plan_hash, dispatch.request_hash) != (
+                    session_id, thread_id, execution_id, checkpoint_ns, assembly_id, model_call_id, manifest["model_call_id"],
+                    manifest["plan_id"], manifest["plan_hash"], manifest["request_hash"],
+                ):
+                    raise ValueError("source-mismatch: 退役派生结果的派发引用与原封存不一致")
             ids = tuple(row[0] for row in connection.execute(
                 "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output' "
                 "AND status='completed' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? "
@@ -285,7 +352,6 @@ class DerivedExecutionOwnerMixin:
                                                        checkpoint_ns=checkpoint_ns, connection=connection)
             if not outputs:
                 raise RuntimeError("已完成派生 execution 缺少最终 canonical 文本结果")
-        dispatch = self.issue_context_dispatch_ref(snapshot, attempt_key=snapshot.plan_id,
-                                                  callback_model_call_id=model_call_id, checkpoint_ns=checkpoint_ns)
+        self.derived_execution_reference(session_id, thread_id=thread_id, execution_id=execution_id)
         return {"execution_id": execution_id, "dispatch_ref": dispatch.to_dict(),
                 "output_refs": [ContextRef.canonical_item(output, session_id=session_id, thread_id=thread_id).to_dict() for output in outputs]}

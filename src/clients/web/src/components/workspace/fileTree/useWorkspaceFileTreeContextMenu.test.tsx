@@ -3,7 +3,6 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { useRef } from "react";
 
-import type { SessionFileTreeSettings } from "../../../types/backend";
 import {
   useWorkspaceFileTreeContextMenu,
   type WorkspaceFileTreeContextMenuApi,
@@ -43,6 +42,8 @@ function installWindow(overrides: Record<string, unknown> = {}): void {
   });
 }
 
+const source = { get ownerDocument() { return { defaultView: window }; } } as HTMLElement;
+
 function menuTarget(overrides: Partial<FileTreeContextMenuTarget> = {}): FileTreeContextMenuTarget {
   return {
     treePath: treePath("src/a.txt"),
@@ -50,19 +51,17 @@ function menuTarget(overrides: Partial<FileTreeContextMenuTarget> = {}): FileTre
     label: "a.txt",
     kind: "file",
     shortcutSource: null,
-    x: 10,
-    y: 20,
+    source,
+    anchor: { x: 10, y: 20 },
     ...overrides,
   };
 }
 
 interface HarnessOptions {
   workspaceId?: string;
-  sessionId?: string;
   referenceForTreePath?: (treePath: string) => string;
   reconcileDirectories?: () => Promise<void>;
   loadDirectory?: (path: string, force?: boolean, append?: boolean) => Promise<boolean>;
-  acceptFileTreeSettings?: (result: SessionFileTreeSettings) => void;
 }
 
 function mountMenu(options: HarnessOptions = {}): {
@@ -80,8 +79,7 @@ function mountMenu(options: HarnessOptions = {}): {
     void uploadTargetRef;
     apiRef.current = useWorkspaceFileTreeContextMenu({
       port: 8060,
-      workspaceId: options.workspaceId ?? "gw_test",
-      sessionId: options.sessionId ?? "ses_1",
+      workspaceId: options.workspaceId ?? WORKSPACE_KEY,
       referenceForTreePath: options.referenceForTreePath
         ?? ((treePath: string) => treePath),
       reconcileDirectories: options.reconcileDirectories ?? (async () => {}),
@@ -89,7 +87,6 @@ function mountMenu(options: HarnessOptions = {}): {
       directoryVersion: () => null,
       onCommitted: () => {},
       loadDirectory: options.loadDirectory ?? (async () => true),
-      acceptFileTreeSettings: options.acceptFileTreeSettings ?? (() => {}),
       onStatusChange: (text: string) => statuses.push(text),
     });
     return null;
@@ -113,8 +110,8 @@ function mountMenu(options: HarnessOptions = {}): {
   };
 }
 
-function clickEvent(): { preventDefault: () => void; clientX: number; clientY: number } {
-  return { preventDefault: () => {}, clientX: 33, clientY: 44 };
+function clickEvent() {
+  return { preventDefault: () => {}, stopPropagation: () => {}, button: 2, currentTarget: source, pageX: 33, pageY: 44 };
 }
 
 afterEach(() => {
@@ -125,16 +122,11 @@ afterEach(() => {
 });
 
 describe("文件树右键菜单", () => {
-  test("打开菜单写出目标路径、绝对路径与指针坐标", () => {
+  test("打开菜单写出资源 URI 与指针坐标", () => {
     installWindow();
     const harness = mountMenu();
     act(() => {
-      harness.api().openContextMenu(
-        clickEvent() as never,
-        treePath("src/a.txt"),
-        "a.txt",
-        "file",
-      );
+      harness.api().rowProps(treePath("src/a.txt"), "a.txt", "file").onContextMenu!(clickEvent() as never);
     });
     expect(harness.api().contextMenu).toEqual({
       treePath: treePath("src/a.txt"),
@@ -142,9 +134,67 @@ describe("文件树右键菜单", () => {
       label: "a.txt",
       kind: "file",
       shortcutSource: null,
-      x: 33,
-      y: 44,
+      source,
+      anchor: { x: 33, y: 44 },
     });
+  });
+
+  test("绝对和相对路径使用同一目标主机返回的字符串", async () => {
+    installWindow();
+    const harness = mountMenu();
+    const copied: string[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (text: string) => { copied.push(text); },
+    } });
+    const target = menuTarget();
+    const formats: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), "http://localhost");
+      if (url.pathname === "/api/gateway/auth/local-credential") return Response.json({ request_id: "auth", data: { token: "t" } });
+      assertOwner(init);
+      expect(url.pathname).toBe("/api/v1/workspace/files/display-path");
+      expect(url.searchParams.get("uri")).toBe(target.uri);
+      const relative = url.searchParams.get("relative");
+      formats.push(relative!);
+      return Response.json({ request_id: "path", data: relative === "true" ? "src\\a.txt" : "D:\\demo\\src\\a.txt" });
+    }) as typeof fetch;
+    try {
+      for (const format of ["absolute", "relative"] as const) await harness.api().copyPathToClipboard(target, format);
+      expect(copied).toEqual(["D:\\demo\\src\\a.txt", "src\\a.txt"]);
+      expect(formats).toEqual(["false", "true"]);
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  test("右键粘贴读取失败时不使用之前复制的文件，也不会发起写入", async () => {
+    installWindow();
+    const harness = mountMenu();
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const target = menuTarget();
+    const requests: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async () => {},
+      read: async () => { throw new Error("无法读取当前剪贴板"); },
+    } });
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      throw new Error("不得提交之前复制的文件");
+    }) as typeof fetch;
+    try {
+      await harness.api().copyEntryToClipboard(target);
+      await act(async () => {
+        harness.api().runContextAction("粘贴失败", () => harness.api().pasteEntries(target));
+        await flushReactEffects();
+      });
+      expect(harness.api().actionError).toContain("无法读取当前剪贴板");
+      expect(requests).toEqual([]);
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   test("目录目标取自身，文件目标取父目录", async () => {
@@ -178,82 +228,6 @@ describe("文件树右键菜单", () => {
       await Promise.resolve();
     });
     expect(harness.api().actionError).toBeNull();
-  });
-
-  test("状态栏动作失败不弹错误横幅只写状态栏", async () => {
-    installWindow();
-    const harness = mountMenu();
-    await act(async () => {
-      harness.api().runStatusAction("复制文件失败", async () => {
-        throw new Error("剪贴板不可用");
-      });
-      await Promise.resolve();
-    });
-    expect(harness.api().actionError).toBeNull();
-    expect(harness.statuses).toEqual(["复制文件失败: 剪贴板不可用"]);
-  });
-
-  test("无当前会话时快捷路径动作直接失败而不是静默跳过", async () => {
-    installWindow();
-    const harness = mountMenu({
-      sessionId: "",
-      acceptFileTreeSettings: () => { throw new Error("不应触达接受设置"); },
-    });
-    await expect(harness.api().addShortcut("src", "src")).rejects
-      .toThrow("添加快捷路径需要当前会话");
-    await expect(harness.api().removeShortcut("src")).rejects
-      .toThrow("删除快捷路径需要当前会话");
-    await expect(harness.api().addShortcutAndDefault("src", "src")).rejects
-      .toThrow("添加当前会话和新会话默认快捷路径需要当前会话");
-  });
-
-  test("默认快捷路径开关按当前状态选择添加或删除", async () => {
-    installWindow();
-    const calls: string[] = [];
-    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input), "http://127.0.0.1");
-      if (url.pathname === "/api/gateway/auth/local-credential") {
-        return Response.json({
-          code: 0, message: "ok", request_id: "req-menu-cred",
-          data: { token: "local-menu-test-token" },
-        });
-      }
-      expect(url.pathname.startsWith("/api/v1/sessions/ses_1/")).toBe(true);
-      assertOwner(init);
-      calls.push(url.pathname);
-      const settings: SessionFileTreeSettings = {
-        session_id: "ses_1",
-        session_shortcuts: [],
-        workspace_shortcuts: [],
-        default_shortcuts: [],
-        effective_shortcuts: [],
-      };
-      return Response.json({
-        code: 0, message: "ok", request_id: "req-menu-test", data: settings,
-      });
-    }, { preconnect: globalThis.fetch.preconnect });
-
-    const harness = mountMenu({ workspaceId: WORKSPACE_KEY, acceptFileTreeSettings: () => {} });
-    await act(async () => {
-      await harness.api().toggleDefaultShortcut(
-        { path: "/ws/src", label: "src", source: "session" },
-        false,
-      );
-    });
-    await act(async () => {
-      await harness.api().toggleDefaultShortcut(
-        { path: "/ws/src", label: "src", source: "session" },
-        true,
-      );
-    });
-    expect(calls.filter((path) => path === "/api/v1/sessions/ses_1/file-tree-shortcuts").length)
-      .toBe(2);
-    expect(calls.filter((path) => path === "/api/v1/sessions/ses_1/file-tree-shortcuts/apply-to-workspace").length)
-      .toBe(1);
-    expect(calls.filter((path) => path === "/api/v1/sessions/ses_1/workspace-file-tree-shortcuts").length)
-      .toBe(1);
-    expect(harness.statuses.some((text) => text.startsWith("已将 "))).toBe(true);
-    expect(harness.statuses.some((text) => text.startsWith("已从当前会话"))).toBe(true);
   });
 
   test("上传输入只在有目标且选中文件时派发", async () => {

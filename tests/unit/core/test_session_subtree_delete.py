@@ -18,7 +18,6 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -600,8 +599,7 @@ async def test_resource_cleanup_reads_deleting_session_before_physical_isolation
     resource_service = SessionStopService(
         sessions=ObservingSessionService(), jobs=ObservingJobService(),
         resources=ObservingProviderRegistry(), interrupt=None, policy=None,
-        debug=SimpleNamespace(drain_session=AsyncMock()),
-        drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(), advancement_changed=lambda: None, pause_automations=AsyncMock(), resume_execution=AsyncMock(),
+        drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(), advancement_changed=lambda: None, pause_persistent_tasks=AsyncMock(), resume_execution=AsyncMock(),
     )
 
     async def composite_drain(session_id: str) -> None:
@@ -831,6 +829,7 @@ async def test_failed_drain_keeps_whole_subtree_deleting(
         workspace_id=WORKSPACE_ID,
         root_node_id=tree.root,
     )
+    store.mark_subtree_deleting("del-key-1")
     first_session = min(record.frozen_session_locators)
     (
         date_bucket_dir(sessions_root, record.frozen_session_locators[first_session])

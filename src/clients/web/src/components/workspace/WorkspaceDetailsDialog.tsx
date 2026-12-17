@@ -76,7 +76,7 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
           <div><dt>{t("gateway.workspaceDetails.checkedAt")}</dt><dd>{workspace.checked_at}</dd></div>
           <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.connections")}</dt><dd>{workspace.connection_kind}{workspace.remote_gateways.map(connection => <p key={connection.gateway_connection_id}>
             {connection.name} <code>{connection.gateway_connection_id}</code> · {connection.username}@{connection.host}:{connection.port}
-            <button type="button" disabled={busy || workspace.status !== "ready"} onClick={() => void run(() => onOpenSettings(workspace, connection.gateway_connection_id))}>{t("gateway.workspaceDetails.settings")}</button>
+            <button type="button" disabled={busy} onClick={() => void run(() => onOpenSettings(workspace, connection.gateway_connection_id))}>{t("gateway.workspaceDetails.settings")}</button>
             <button type="button" disabled={busy} onClick={() => void run(() => onOpenLogs(workspace, connection.gateway_connection_id))}>{t("gateway.workspaceDetails.logs")}</button>
           </p>)}</dd></div>
         </> : null}

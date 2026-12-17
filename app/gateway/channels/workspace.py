@@ -1,4 +1,4 @@
-"""通道交接只使用 Workspace 原消息与操作查询入口。"""
+"""通道经 Workspace 核对绑定目标、提交消息和查询交接结果。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import httpx
 from app.core.failures import failure_detail
 from app.gateway.proxy_upstream import UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
 from app.schemas.gateway.channels import (
     ChannelBindingRequestTarget,
     ChannelBindingTarget,
@@ -26,7 +27,6 @@ from app.schemas.internal_v2.message import (
     MessageSubmissionResultDTO,
 )
 from app.schemas.internal_v2.session import SessionMainThreadDTO
-from app.schemas.internal_v2.turn import TurnHistoryPageDTO
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,15 +79,13 @@ class ChannelWorkspaceBridge:
                     raise ValueError("Workspace main Thread 回执归属错误")
                 return target.persisted(result.data.thread_id)
             resolved = target.persisted(target.thread_id)
-            # 精确历史入口负责真实 Thread 的访问和存在性；不复制 Backend 准入规则。
-            response = await self._client.post(
-                url + self._thread_path(resolved) + "/history", headers=headers,
-                json={"turns": 1, "include": []}, timeout=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
+            response = await self._client.head(
+                url + self._thread_path(resolved), headers=headers,
+                timeout=UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
-            result = APIResponse[TurnHistoryPageDTO].model_validate(response.json())
-            if result.data is None or result.data.thread_id != resolved.thread_id:
-                raise ValueError("Workspace Thread 回执归属错误")
+            if response.status_code != 204:
+                raise ValueError("Workspace 未确认精确 Thread 归属")
             return resolved
 
     @staticmethod
@@ -133,7 +131,10 @@ class ChannelWorkspaceBridge:
                     raise ValueError("Workspace 消息交接缺少接收回执")
                 return self._accepted(result.data, target, operation_id)
         except (LookupError, RuntimeError, httpx.HTTPError, ValueError) as error:
-            if not sent or isinstance(error, httpx.HTTPStatusError) and 400 <= error.response.status_code < 500:
+            if not sent or (
+                isinstance(error, httpx.HTTPStatusError)
+                and error.response.headers.get(MESSAGE_SUBMISSION_OUTCOME_HEADER) == "not_received"
+            ):
                 return WorkspaceSubmissionResult("not_received", failure=ChannelFailureDTO(
                     code="workspace_not_received", message=failure_detail(error, stage="channel-submit", label="Workspace 未接收消息"),
                 ))

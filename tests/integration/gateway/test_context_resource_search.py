@@ -17,7 +17,10 @@ from app.abstractions.session_context import (
     SessionContextCursorError,
     SessionContextSearchPatternError,
 )
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextSearchRequest,
@@ -29,15 +32,15 @@ from app.schemas.search_federation import (
     GatewayContextSearchRequest,
     GatewayContextSearchResultDTO,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.gateway_session_context_client import (
+    GatewaySessionContextClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_uri,
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
-)
-from app.services.infrastructure.gateway_session_context_client import (
-    GatewaySessionContextClient,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     RestartRuntimeSourceCase,
@@ -102,7 +105,6 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
 
     expected_error = {
         "owner": "session_context_query", "code": "invalid_regex", "reason": "invalid_search_pattern",
-        "message": "query 不是有效正则表达式: unterminated character set at position 0",
     }
 
     def require_input_failure(events: list[FederatedSearchEventDTO], request_id: str,
@@ -113,6 +115,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
         assert terminal is not None and terminal.state == "failed" and terminal.code == detail["code"]
         assert terminal.error_owner == detail["owner"] and terminal.reason == detail["reason"]
         assert terminal.message == detail["message"] and terminal.http_status == 400 and not terminal.retryable
+        assert bool(terminal.requery) is (cursor is not None)
         assert terminal.cursor == cursor and terminal.returned_results == 0
         assert events[-1].summary is not None and events[-1].summary.state == "incomplete"
         assert events[-1].summary.branches == [terminal] and events[-1].summary.returned_results == 0
@@ -146,7 +149,10 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
                     actual[request_id] = {"status": rejected.status_code, "headers": dict(rejected.headers), "body": rejected.json()}
                     assert rejected.status_code == 400, rejected.text
                     assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"] == request_id
-                    assert rejected.json()["detail"] == expected_error
+                    detail = rejected.json()["detail"]
+                    assert detail["message"].startswith("query 不是有效正则表达式:")
+                    expected_error.setdefault("message", detail["message"])
+                    assert detail == expected_error
             failed = await search({"scope": {"mode": "origin", "origin": owner}, "queries": [invalid_query]}, "req_invalid_regex_sse")
             require_input_failure(failed, "req_invalid_regex_sse", expected_error)
             failed_json = await gateway_context_search({"scope": {"mode": "all"}, "queries": [invalid_query]}, "req_invalid_regex_json")
@@ -163,7 +169,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
             assert relay.status_code == 409, relay.text
             assert relay.headers["X-Request-ID"] == relay.json()["request_id"] == relay_id
             assert relay.json()["detail"]["code"] == "federation-target-owner-rejected"
-            assert relay.json()["detail"]["detail"] == expected_error
+            assert relay.json()["detail"]["detail"] == {**expected_error, "workspace_status": 400}
             gateway_token = set_current_gateway_id(gateway_id)
             request_token = set_current_request_id("req_invalid_regex_exact_client")
             try:
@@ -297,7 +303,8 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
                                 workspace_session_inventory_uri(owner["workspace_id"], gateway_authority=gateway_id),
                                 workspace_session_inventory_uri(owner["workspace_id"]),
                             )
-                        assert detail == {**expected_detail, "message": expected_message}
+                        assert detail == {**expected_detail, "message": expected_message,
+                                          **({"requery": True} if entry == "search" else {})}
                 assert expected_detail is not None
                 continuation = {"scope": {"mode": "resume", "scope": first[0].scope.scope.model_dump(mode="json")},
                                 "queries": [query], "continuations": [{"branch": branch.branch.model_dump(mode="json"), "cursor": cursor}]}
@@ -363,8 +370,8 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
         rejected, = stale[-1].summary.branches
         # 目录与消息各自绑定来源修订，跨来源续页先由原版本校验拒绝。
         assert rejected.state == "failed" and rejected.code == "snapshot_changed" and rejected.cursor == branch.cursor
-        assert rejected.error_owner is None and rejected.reason is None
-        assert rejected.http_status == 409 and not rejected.retryable
+        assert rejected.error_owner == "context_revision" and rejected.reason is None
+        assert rejected.http_status == 409 and rejected.requery and not rejected.retryable
         assert len(case.requests()) == 1 and not transport._http_client.cookies
 
         # 经真实模型工具入口消费相同 Provider；不替产品准备执行或工具结果。

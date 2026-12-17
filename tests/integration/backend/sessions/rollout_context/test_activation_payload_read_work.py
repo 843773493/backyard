@@ -12,6 +12,7 @@ from tests.integration.backend.sessions.rollout_context.test_agent_production_co
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.parametrize("read_count", [1, 8])
@@ -20,7 +21,7 @@ def test_activation_payload_read_reuses_its_snapshot_and_verified_digest(
 ):
     saver, session, thread, _connection, _selection, _manager, _captured, _registered, dispatch, _files = factory_context
     dispatch("payload-read-initial")
-    sealed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=sealed.assembly_id,
         plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,

@@ -21,6 +21,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.session_catalog import NavigationDeleteSettlement
+
 __all__ = [
     "AutoSessionTitleCommand",
     "NavigationEventDTO",
@@ -166,8 +168,9 @@ class AutoSessionTitleCommand(BaseModel):
     base_catalog_revision: int = Field(ge=0)
     expected_revision: int = Field(ge=1)
     target_node_id: str
-    expected_title_source: Literal["default"] = "default"
+    expected_title_source: Literal["default", "auto"] = "default"
     expected_title: str = Field(min_length=1, max_length=200)
+    fork_creation_key: str | None = None
     name: str = Field(min_length=1, max_length=200)
     parent_node_id: None = None
     created_by_operation_id: None = None
@@ -179,6 +182,8 @@ class AutoSessionTitleCommand(BaseModel):
         validate_operation_id(self.client_operation_id)
         if self.depends_on:
             raise ValueError("auto_title_session 不接受依赖")
+        if (self.expected_title_source == "auto") != (self.fork_creation_key is not None):
+            raise ValueError("自动标题只有绑定原发布回执才能替换 Fork 占位")
         return self
 
 
@@ -220,7 +225,6 @@ class NavigationMutationEnqueueRequest(BaseModel):
         return self
 
 
-NavigationDeleteSettlement = Literal["pending", "repair_required", "settled"]
 
 
 class NavigationMutationReceiptDTO(BaseModel):

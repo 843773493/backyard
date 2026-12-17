@@ -32,9 +32,12 @@ from app.agents.tools.session_history import (
 )
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.identifier import create_uuid_hex
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id, read_workspace_id
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
@@ -52,12 +55,6 @@ from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
 )
-from app.services.business.session_context_query.resources import (
-    gateway_session_inventory_identity,
-    gateway_session_inventory_uri,
-    session_resource_identity,
-    session_resource_uri,
-)
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_communication_client import (
@@ -65,6 +62,12 @@ from app.services.infrastructure.gateway_communication_client import (
 )
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    gateway_session_inventory_identity,
+    gateway_session_inventory_uri,
+    session_resource_identity,
+    session_resource_uri,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,

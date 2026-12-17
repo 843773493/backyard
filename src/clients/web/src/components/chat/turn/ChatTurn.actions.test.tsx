@@ -24,9 +24,11 @@ describe("ChatTurn 用户动作", () => {
         created_at: "2026-12-05T10:00:00Z", updated_at: "2026-12-05T10:00:01Z",
         source_view_id: "view-usage", source_view_revision: 1, items_view: "summary",
         last_model_request: { usage: tokenUsage },
-      }, value.threadId!) : { ...value, displayMode, events: [{
-        ...value.events[0], type: "agent_end", payload: { token_usage: tokenUsage },
-      }] };
+      }, value.threadId!) : { ...value, displayMode, messageStream: {
+        connectionStatus: "connected" as const, streamStatus: "completed" as const, failure: null, lastEventSeq: 3,
+        resumable: false,
+        currentModelCallId: "call-1", modelCalls: { "call-1": { model_call_id: "call-1", usage: tokenUsage } },
+      } };
       let renderer!: ReactTestRenderer;
       act(() => { renderer = create(<ChatTurn {...chatTurnProps(view)} />); });
       try {
@@ -39,7 +41,7 @@ describe("ChatTurn 用户动作", () => {
         expect(usage.props["aria-label"]).toContain("输出：0");
         expect(renderer.root.findAllByProps({ className: "chat-response-actions" })).toHaveLength(0);
         if (displayMode === "live") expect(JSON.stringify(renderer.toJSON())).not.toContain("Item 计数同步中");
-        act(() => renderer.update(<ChatTurn {...chatTurnProps({ ...view, events: [], lastModelRequest: undefined })} />));
+        act(() => renderer.update(<ChatTurn {...chatTurnProps({ ...view, events: [], lastModelRequest: undefined, messageStream: undefined })} />));
         expect(renderer.root.findAllByProps({ className: "chat-response-token-usage" })).toHaveLength(0);
       } finally { act(() => renderer.unmount()); }
     });

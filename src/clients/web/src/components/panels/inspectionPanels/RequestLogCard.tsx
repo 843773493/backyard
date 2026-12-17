@@ -1,6 +1,7 @@
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import React, { useMemo, useState } from "react";
 import { formatDateTime } from "../../../utils/format";
+import { requestCacheDetails } from "../../chat/turn/ResponseUsage";
 import { isRecord, prettyJson } from "../../../utils/jsonDisplay";
 import {
   buildRequestLogDisplay,
@@ -287,6 +288,12 @@ const RequestLogCard = React.memo(function RequestLogCard({
   const display = useMemo(() => buildRequestLogDisplay(log), [log]);
   const replay = useMemo(() => buildRequestReplayDisplay(log), [log]);
   const timestamp = formatDateTime(new Date(log.timestamp).toISOString());
+  const responseMessages: unknown[] = Array.isArray(log.response?.result) ? log.response.result : [];
+  const usage = responseMessages.flatMap(message => isRecord(message) && isRecord(message.usage_metadata)
+    ? [message.usage_metadata] : []).at(-1);
+  const cached = usage && isRecord(usage.input_token_details) ? usage.input_token_details.cache_read : null;
+  const cache = requestCacheDetails(typeof usage?.input_tokens === "number" ? usage.input_tokens : 0,
+    typeof cached === "number" ? cached : null);
 
   return (
     <article
@@ -318,6 +325,7 @@ const RequestLogCard = React.memo(function RequestLogCard({
             {log.job_id ? <span>job: {log.job_id}</span> : null}
             <span>file: {log.file_name}</span>
             <span>{t("inspection.request.responseMessages", formatNumber(display.responseMessageCount))}</span>
+            <span className="request-log-cache">{cache}</span>
           </div>
 
           <div className="request-log-summary">

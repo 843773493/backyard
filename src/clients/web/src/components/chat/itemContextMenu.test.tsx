@@ -21,7 +21,7 @@ function menuEvent(selectedText = "") {
 }
 
 describe("Item 原生菜单接线", () => {
-  test("持久失败的短摘要仍通过原菜单复制完整安全原因，不依赖内存异常", async () => {
+  test("持久失败的原因默认折叠，展开后通过原菜单复制完整安全原因", async () => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
     const writeText = mock(async (_text: string) => {});
     Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText } } });
@@ -36,10 +36,13 @@ describe("Item 原生菜单接线", () => {
       <ChatTurn {...chatTurnProps(JSON.parse(JSON.stringify(value)))} />
     </ChatItemMenuContext.Provider>); });
     try {
-      const status = renderer.root.findByProps({ className: "chat-working-detail" });
-      const summary = status.children.join("");
-      expect(Array.from(summary).length).toBeLessThanOrEqual(160);
-      expect(summary).not.toContain("private-value");
+      const disclosure = renderer.root.findByType("details");
+      expect(disclosure.props.open).toBeUndefined();
+      expect(disclosure.findByType("summary").props["aria-label"]).not.toContain("配置失败");
+      const status = disclosure.findByProps({ className: "chat-process-failure-detail" });
+      const reason = status.children.join("");
+      expect(reason).toContain("末尾证据");
+      expect(reason).not.toContain("private-value");
       status.props.onKeyDown(menuEvent());
       await menu!.actions.find(action => action.id === "copyItem")!.run();
       expect(writeText.mock.calls[0][0]).toContain("末尾证据");
@@ -103,6 +106,38 @@ describe("Item 原生菜单接线", () => {
       ],
     }, () => {});
     expect(actions.find(action => action.id === "forkItem")!.enabled).toBe(false);
+  });
+
+  test("整组工具结果使用最近发布的视图，结果截点由来源解析", async () => {
+    const value = conversation("done");
+    Object.assign(value, { turnId: "turn-tools", threadId: "thread-tools", sourceViewId: "history", sourceViewRevision: 18 });
+    const replies = value.responseItems!;
+    const tools = (["a", "b"] as const).map(id => ({
+      id: `call-${id}`, kind: "tool_call" as const, projection: "detail" as const,
+      status: "completed" as const, tool_call_id: id, tool_name: "inspect", arguments: "{}",
+      source: { message_sequence: 1, item_id: `call-${id}`, model_call_id: "model-call" },
+    }));
+    const results = ["b", "a"].map((id, index) => ({
+      id: `result-${id}`, kind: "tool_result" as const, projection: "streaming" as const,
+      status: "completed" as const, tool_call_id: id, result: id,
+      source: { message_sequence: 0, item_id: `result-${id}`, model_call_id: "model-call",
+        fork_point: { view_id: `committed-${id}`, view_revision: 15 + index } },
+    }));
+    value.responseItems = [...tools, ...results, ...replies];
+    const fork = mock(() => {});
+    let menu: ChatItemMenuRequest | undefined;
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(<ChatItemMenuContext.Provider value={request => { menu = request; }}>
+      <ChatTurn {...chatTurnProps(value)} onForkConversation={fork} />
+    </ChatItemMenuContext.Provider>); });
+    try {
+      await act(async () => { renderer.root.findByProps({ className: "chat-thinking-toggle" }).props.onClick(); });
+      renderer.root.findByProps({ className: "chat-activity-group" }).findByType("button").props.onKeyDown(menuEvent());
+      await menu!.actions.find(action => action.id === "tool_result:forkItemChildThread")!.run();
+      expect(fork).toHaveBeenCalledWith({ workspaceId: "gw_test", sessionId: value.sessionId,
+        threadId: "thread-tools", sourceViewId: "committed-a", sourceViewRevision: 16,
+        groupItemIds: ["result-a", "result-b"], quickDestination: "child_thread" });
+    } finally { act(() => renderer.unmount()); }
   });
 
   test("右键只打开菜单，原始消息按显式操作加载；忙碌时编辑操作禁用", async () => {

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -158,8 +159,9 @@ def changed_json_paths(
     current: object,
     *,
     array_identity_keys: dict[str, str] | None = None,
+    expand_object: Callable[[str], bool] | None = None,
 ) -> tuple[str, ...]:
-    """返回两个 JSON 值之间的精确 JSON Pointer 路径。"""
+    """返回变更路径；对象增删默认保留对象路径，可按调用方规则展开非空对象。"""
 
     paths: list[str] = []
 
@@ -171,7 +173,16 @@ def changed_json_paths(
             for key in sorted(set(left) | set(right), key=str):
                 key_text = str(key)
                 if key not in left or key not in right:
-                    paths.append(pointer((*path, key_text)))
+                    member_path = (*path, key_text)
+                    member_pointer = pointer(member_path)
+                    member = left[key] if key in left else right[key]
+                    if (
+                        isinstance(member, dict) and member and expand_object is not None
+                        and expand_object(member_pointer)
+                    ):
+                        visit(left.get(key, {}), right.get(key, {}), member_path)
+                    else:
+                        paths.append(member_pointer)
                 else:
                     visit(left[key], right[key], (*path, key_text))
             return
@@ -548,6 +559,21 @@ class ConfigPendingCandidateRecord:
     candidate_ref: str | None = None
     secret_bindings: dict[str, object] = field(default_factory=dict)
     source_edit: dict[str, object] | None = None
+
+    def matches_source_edit_import(self, baseline: dict[str, object], *, source_key: str) -> bool:
+        """源文件首次导入仅补齐层版本和代次，其他依赖事实必须吻合。"""
+        if self.source_baseline.keys() != baseline.keys():
+            return False
+        for key, original in self.source_baseline.items():
+            imported = baseline[key]
+            if key == source_key or imported == original:
+                continue
+            if (isinstance(original, dict) and original["layer_revision"] is None
+                    and isinstance(imported, dict)
+                    and imported == {**original, "layer_revision": 1, "source_generation": imported["source_generation"]}):
+                continue
+            return False
+        return True
 
 
 @dataclass(frozen=True, slots=True)

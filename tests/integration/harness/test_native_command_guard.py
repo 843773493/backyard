@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import signal
 import subprocess
@@ -12,6 +13,11 @@ from pathlib import Path
 
 import psutil
 import pytest
+from boxteam_process_runtime import (
+    bounded_command_args,
+    process_supervisor_path,
+    spawn_owned_process,
+)
 
 from tests.harness.python.run_context import TestRunContext
 
@@ -20,9 +26,7 @@ from tests.harness.python.run_context import TestRunContext
 def guard_case(request: pytest.FixtureRequest) -> Iterator[tuple[list[str], Path]]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     directory = context.artifacts_dir
-    guard = "windows_job.py" if sys.platform == "win32" else "posix_job.py"
-    command = [sys.executable, str(Path.cwd() / "app/runtime" / guard),
-               "--memory-limit-kb", "262144"]
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "262144"]
     try:
         yield command, directory
     finally:
@@ -57,22 +61,45 @@ def test_guard_preserves_stdin_stdout_stderr_and_workspace(guard_case) -> None:
     assert result.stderr
 
 
-@pytest.mark.parametrize("mode", ["normal", "failure", "timeout", "interrupt"])
+def test_required_process_tree_never_falls_back_to_a_process_group(guard_case) -> None:
+    _, directory = guard_case
+    marker = directory / "command-ran"
+    supervisor = process_supervisor_path(Path.cwd())
+    command = [sys.executable, "-c", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(marker)]
+    if sys.platform == "win32":
+        child = spawn_owned_process(supervisor, command, require_process_tree=True)
+        try:
+            assert child.wait(timeout=10) == 0
+            assert marker.is_file()
+        finally:
+            child.close_owner()
+            child.wait(timeout=10)
+    else:
+        with pytest.raises(OSError, match="可脱离进程组") as rejected:
+            spawn_owned_process(supervisor, command, require_process_tree=True)
+        assert rejected.value.errno in {errno.ENOTSUP, errno.EOPNOTSUPP}
+        assert not marker.exists()
+
+
+@pytest.mark.parametrize("mode", ["normal", "failure", "timeout", "interrupt", "cancel", "owner-killed"])
 def test_guard_reaps_tree_after_all_exit_paths(guard_case, mode: str) -> None:
     if mode == "interrupt" and sys.platform == "win32":
         pytest.skip("Windows通过关闭Job回收；POSIX另验TERM信号")
     guard, directory = guard_case
     marker = directory / "processes.json"
+    cancellation = directory / "cancel"
+    timeout_marker = directory / "timed-out"
     program = (
         "import json,os,pathlib,subprocess,sys,time; "
         "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(45)']); "
         "pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(),child.pid])); "
-        "time.sleep(45) if sys.argv[2] in ('timeout','interrupt') else None; "
+        "time.sleep(45) if sys.argv[2] not in ('normal','failure') else None; "
         "sys.exit(7 if sys.argv[2]=='failure' else 0)"
     )
     with (directory / "output.raw").open("wb") as output:
         process = subprocess.Popen(
-            [*guard, "--timeout-seconds", "1" if mode == "timeout" else "5", "--",
+            [*guard, "--timeout-seconds", "1" if mode == "timeout" else "5",
+             "--cancel-file", str(cancellation), "--timeout-marker", str(timeout_marker), "--",
              sys.executable, "-c", program, str(marker), mode],
             stdin=subprocess.DEVNULL, stdout=output, stderr=output,
         )
@@ -84,6 +111,15 @@ def test_guard_reaps_tree_after_all_exit_paths(guard_case, mode: str) -> None:
                 time.sleep(0.01)
             if mode == "interrupt":
                 process.send_signal(signal.SIGTERM)
+            elif mode == "cancel":
+                cancellation.touch()
+            elif mode == "owner-killed":
+                root, _ = json.loads(marker.read_text())
+                actual_owner = next(p.parent() for p in psutil.Process(root).parents()
+                                    if Path(p.name()).stem == "supervise")
+                actual_owner.kill()
+                if actual_owner.pid != process.pid:
+                    actual_owner.wait(timeout=5)
             code = process.wait(timeout=10)
             pids = json.loads(marker.read_text())
             deadline = time.monotonic() + 2
@@ -91,7 +127,11 @@ def test_guard_reaps_tree_after_all_exit_paths(guard_case, mode: str) -> None:
                 time.sleep(0.01)
             observed = {"exit_code": code, "live_after_guard_exit": [pid for pid in pids if _running(pid)]}
             (directory / "result.json").write_text(json.dumps(observed))
-            assert code == {"normal": 0, "failure": 7, "timeout": 124, "interrupt": 130}[mode]
+            if mode == "owner-killed":
+                assert code != 0
+            else:
+                assert code == {"normal": 0, "failure": 7, "timeout": 124, "interrupt": 130, "cancel": 130}[mode]
+            assert timeout_marker.exists() == (mode == "timeout")
             assert not observed["live_after_guard_exit"], observed
         finally:
             if process.poll() is None:

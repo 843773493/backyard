@@ -6,15 +6,14 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock
 
 import pytest
 from boxteam_plugin_sdk.request_context import get_current_request_id
 from langchain_core.messages import HumanMessage
 
 from app.container import AppContainer, build_app_container
+from app.core.execution_identity import get_current_gateway_id
 from app.core.identifier import create_prefixed_id
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
@@ -28,7 +27,6 @@ from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.orchestration.session_title_service import SessionTitleService
 from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
@@ -61,14 +59,9 @@ def runner_case(
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
     monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
     container = build_app_container(project_root=Path.cwd(), workspace_root=workspace)
-    monkeypatch.setattr(
-        SessionTitleService,
-        "maybe_auto_title_before_first_message",
-        AsyncMock(),
-    )
     container.job_service._execution_cancel_timeout_seconds = 0.02
     container.job_service._job_startup_timeout_seconds = 10
-    container.job_service._job_timeout_seconds = 10
+    container.job_service._job_idle_timeout_seconds = 10
     return RunnerCase(container, workspace)
 
 

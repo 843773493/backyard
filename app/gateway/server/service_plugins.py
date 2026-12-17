@@ -20,15 +20,15 @@ from app.core.failures import HTTP_FAILURE_HEADER
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
+    federation_capability_allowed,
+    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
-from app.gateway.federation.policy import (
-    federation_capability_allowed,
-    require_federation_capability,
-)
 from app.gateway.plugins.dependencies import compatible_package_target
+from app.gateway.plugins.package_retention import BundledPackageRetention
 from app.gateway.plugins.sources import enabled_source, read_catalog, source_status
+from app.gateway.plugins.workspaces import WorkspacePluginPrepareUnknown
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
@@ -90,6 +90,8 @@ from app.schemas.gateway.service_plugin import (
     WorkspacePluginRefreshRequest,
 )
 from app.schemas.gateway.service_plugin_workspace import (
+    WorkspacePluginApplyIdentity,
+    WorkspacePluginApplyReceipt,
     WorkspacePluginCandidateApply,
     WorkspacePluginValidation,
 )
@@ -99,8 +101,6 @@ from app.services.infrastructure.config.plugin_private_inputs import (
     validate_private_input,
 )
 from configs.plugin_parameters import plugin_parameters
-
-from .plugin_package_retention import configuration_references, package_references
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -184,33 +184,40 @@ async def validate_workspace_bindings(workspace_id: CanonicalWorkspaceId, candid
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
 async def apply_workspace_candidate(workspace_id: CanonicalWorkspaceId, candidate: WorkspacePluginCandidateApply,
     request: Request,
-) -> APIResponse[PluginSlotStatusDTO]:
+) -> APIResponse[WorkspacePluginApplyReceipt]:
+    operation = candidate.operation
+    binding = operation.binding
     try:
-        if candidate.binding.workspace_id != workspace_id:
+        if binding.workspace_id != workspace_id:
             raise ValueError("插件参数候选必须属于认证交付的原生工作区")
-        bindings = candidate.bindings
-        if (len({(item.package_id, item.plugin_id) for item in bindings}) != len(bindings)
-                or any(item.workspace_id != workspace_id for item in bindings)):
-            raise ValueError("插件候选绑定必须唯一且属于认证工作区")
-        # 整层配置已在 validate 中检查。本次只交付待启动插件的参数。
-        request.app.state.service_plugins.validate_bindings(
-            [candidate.binding], workspace_id=workspace_id, parameters=candidate.parameters,
-            delivered=candidate.delivery.values.get_secret_value(),
-        )
-        parameters = candidate.parameters.get(candidate.binding.package_id, {}).get(candidate.binding.plugin_id, {})
-        delivered_parameters = candidate.delivery.values.get_secret_value().get(
-            candidate.binding.package_id, {}
-        ).get(candidate.binding.plugin_id, {})
-        result = await request.app.state.workspace_plugin_bindings.apply_candidate(
-            binding=candidate.binding, candidate_revision=candidate.candidate_revision,
-            expected_revision=candidate.expected_revision, expected_binding=candidate.expected_binding,
-            bindings=bindings, parameters=parameters, delivered_parameters=delivered_parameters,
-        )
-        if result["state"] != "ready":
-            raise RuntimeError("插件参数候选未启动就绪；原 apply journal 保留实际失败")
+        result = await request.app.state.workspace_plugin_bindings.apply_candidate(candidate)
+    except WorkspacePluginPrepareUnknown as error:
+        raise HTTPException(503, str(error)) from error
     except (ValueError, LookupError, RuntimeError, FileNotFoundError) as error:
         raise HTTPException(409, str(error)) from error
-    return APIResponse(data=PluginSlotStatusDTO.model_validate(result), request_id=get_request_id(request))
+    if result is None:
+        raise HTTPException(503, "同一插件候选的准备结果待核实")
+    return APIResponse(data=result, request_id=get_request_id(request))
+
+
+@router.post("/api/internal/service-plugins/workspaces/{workspace_id}/candidate-receipt", include_in_schema=False,
+    dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+async def read_workspace_candidate_receipt(
+    workspace_id: CanonicalWorkspaceId, operation: WorkspacePluginApplyIdentity, request: Request,
+) -> APIResponse[WorkspacePluginApplyReceipt]:
+    registry = request.app.state.registry
+    if operation.binding.workspace_id != workspace_id:
+        raise HTTPException(409, "候选回执工作区归属不一致")
+    try:
+        target = registry.resolve((registry.gateway_id, workspace_id))
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    if target.connection_kind != "local":
+        raise HTTPException(409, "候选回执必须属于原生工作区")
+    result = request.app.state.workspace_plugin_bindings.candidate_receipt(operation)
+    if result is None:
+        raise HTTPException(404, "原插件候选的准备结果待核实")
+    return APIResponse(data=result, request_id=get_request_id(request))
 
 
 def plugin_owner(request: Request) -> GatewayPluginRuntime:
@@ -218,16 +225,23 @@ def plugin_owner(request: Request) -> GatewayPluginRuntime:
 
 
 async def relay(request: Request, target: PluginTarget, auth: GatewayAuthContext) -> httpx.Response | None:
-    with management_gateway_route(request, gateway_id=target.gateway_id,
-        gateway_connection_id=target.gateway_connection_id, auth=auth) as route:
-        if route is None:
-            return None
-        body = await request.json()
-        body.pop("gateway_connection_id", None)
-        response = await request.app.state.http_client.post(route.base_url + request.url.path,
-            json=body, headers=route.headers)
-        check_management_route(request, route)
-        return response
+    try:
+        with management_gateway_route(request, gateway_id=target.gateway_id,
+            gateway_connection_id=target.gateway_connection_id, auth=auth) as route:
+            if route is None:
+                return None
+            body = await request.json()
+            body.pop("gateway_connection_id", None)
+            response = await request.app.state.http_client.post(route.base_url + request.url.path,
+                json=body, headers=route.headers)
+            check_management_route(request, route)
+            return response
+    except LookupError as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
 
 
 def relay_http_error(response: httpx.Response, *, gateway_id: str, request_id: str) -> HTTPException:
@@ -448,10 +462,7 @@ async def _inventory_snapshot(request: Request, auth: GatewayAuthContext,
     owner: GatewayPluginRuntime, *, compatible_only: bool = False,
 ) -> PluginInventoryResultDTO:
     require_federation_capability(request, auth, "service_plugin_installation_manage")
-    packages = await asyncio.to_thread(owner.packages.inventory)
-    if compatible_only:
-        packages = await asyncio.to_thread(lambda: [
-            package for package in packages if compatible_package_target(package.manifest.target)])
+    packages = await asyncio.to_thread(owner.packages.inventory, compatible_only=compatible_only)
     require_federation_capability(request, auth, "service_plugin_installation_manage")
     retention = request.app.state.plugin_package_retention
     data = PluginInventoryResultDTO(packages=[InstalledPluginPackageDTO.model_validate({
@@ -571,24 +582,19 @@ async def cleanup_bundled(payload: PluginCleanupRequest, request: Request,
 @router.post("/api/gateway/service-plugins/uninstall")
 async def uninstall(payload: PluginVersionRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
-    owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
 ) -> APIResponse[PluginUninstallResultDTO]:
     response = await relay(request, payload, auth)
     if response is not None:
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginUninstallResultDTO].model_validate(response.json())
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
+    def authorize() -> None:
+        require_federation_capability(request, auth, "service_plugin_installation_manage")
+
+    authorize()
+    retention: BundledPackageRetention = request.app.state.plugin_package_retention
     try:
-        async with request.app.state.gateway_config_reload.mutation_guard(), request.app.state.registry.backend_topology_lock:
-            require_federation_capability(request, auth, "service_plugin_installation_manage")
-            package = owner.packages.get(payload.package_id, payload.package_version)
-            references = await configuration_references(request.app.state, workspace=any(
-                plugin.instance_scope == "workspace" for plugin in package.manifest.plugins))
-            require_federation_capability(request, auth, "service_plugin_installation_manage")
-            await run_sync_shielded(owner.packages.uninstall, payload.package_id, payload.package_version,
-                references=package_references(request.app.state, package, references))
-            owner.release_uninstalled(payload.package_id, payload.package_version)
+        await retention.uninstall(payload.package_id, payload.package_version, authorize=authorize)
     except (ValueError, RuntimeError, LookupError, FileNotFoundError, httpx.HTTPError) as error:
         raise HTTPException(409, str(error)) from error
     data = PluginUninstallResultDTO(package_id=payload.package_id, package_version=payload.package_version,
@@ -707,45 +713,8 @@ async def debugger_contributions(
     if target.connection_kind != "local":
         raise HTTPException(409, "调试器发现只支持当前 Gateway 的原生 Workspace")
 
-    debuggers: list[dict[str, object]] = []
-    for slot in owner.slots.values():
-        binding, receipt = slot.binding, slot.receipt
-        if (
-            binding.workspace_id != workspace_id
-            or not binding.enabled
-            or slot.state != "ready"
-            or slot.declaration is None
-            or slot.process is None
-            or not slot.process.is_alive()
-            or receipt is None
-            or receipt.status != "ready"
-            or receipt.workspace_id != workspace_id
-            or receipt.gateway_id != gateway_id
-            or slot.stopped.is_set()
-        ):
-            continue
-        package = owner.packages.get(binding.package_id, binding.package_version)
-        for debugger in slot.declaration.contributes.debuggers:
-            service = next((item for item in receipt.services if item.service_id == debugger.service_id), None)
-            if service is None or service.service_type != "debug" or service.protocol != "dap":
-                continue
-            debuggers.append({
-                **debugger.model_dump(mode="json"),
-                "registration_id": f"node-debugger:{receipt.instance_id}:{slot.revision}:{debugger.type}",
-                "gateway_id": gateway_id,
-                "workspace_id": workspace_id,
-                "package_id": binding.package_id,
-                "plugin_id": binding.plugin_id,
-                "package_version": binding.package_version,
-                "package_digest": package.digest,
-                "instance_id": receipt.instance_id,
-                "contract_version": 1,
-                "declaration_revision": slot.revision,
-            })
-    debuggers.sort(key=lambda item: (
-        str(item["package_id"]), str(item["plugin_id"]), str(item["type"]),
-    ))
-    data = {"gateway_id": gateway_id, "workspace_id": workspace_id, "debuggers": debuggers}
+    data = {"gateway_id": gateway_id, "workspace_id": workspace_id,
+            "debuggers": owner.debugger_contributions(workspace_id)}
     return APIResponse[dict[str, object]](data=data, request_id=get_request_id(request))
 
 

@@ -149,7 +149,6 @@ function appState(): AppState {
     workspaceSwitching: false,
     gatewayError: null,
     gatewayWorkspacesStale: false,
-    sessionViewStates: new Map(),
     uiSettings: {
       layout: {},
       session_sidebar: {
@@ -172,28 +171,22 @@ function appState(): AppState {
     sessionAttachmentSummaries: new Map(),
     currentSession,
     currentSessionWorkspaceId: WORKSPACE_ID,
-    turnTimelinesBySession: new Map([[SESSION_CACHE_KEY, turnTimeline]]),
+    turnTimelinesByThreadScope: new Map([[SESSION_CACHE_KEY, turnTimeline]]),
     llmRequestLogs: [],
     llmRequestLogsLoadedAt: null,
     llmRequestLogsLoading: false,
     llmRequestLogsError: null,
-    sessionChangesets: [],
-    selectedChangesetId: null,
-    activeChangeset: null,
-    sessionChangesLoadedAt: null,
-    sessionChangesLoading: false,
-    sessionChangesError: null,
     sessionResources: [],
     sessionResourcesLoadedAt: null,
     sessionResourcesLoading: false,
     sessionResourcesError: null,
-    eventQueuesBySession: new Map(),
-    sessionTraceHistoryBySession: new Map(),
+    eventQueuesByThreadScope: new Map(),
+    sessionTraceHistoryByThreadScope: new Map(),
     pendingConversations: new Map([
       [SESSION_CACHE_KEY, [pendingConversation()]],
     ]),
     pendingQueueVersions: new Map(),
-    activeJobIdsBySession: new Map([
+    activeJobIdsByThreadScope: new Map([
       [SESSION_CACHE_KEY, ACTIVE_JOB_ID],
     ]),
     status: "正在处理",
@@ -393,7 +386,7 @@ test("同一 Thread 的两个 Editor 收尾分别更新镜像，不被全局请�
     port, SESSION_ID, WORKSPACE_ID, SESSION_CACHE_KEY, completedTrace(), harness.setState,
   )));
   for (const instance of [left, right]) {
-    expect(instance.current().activeJobIdsBySession.has(SESSION_CACHE_KEY)).toBe(false);
+    expect(instance.current().activeJobIdsByThreadScope.has(SESSION_CACHE_KEY)).toBe(false);
     expect(instance.current().status).toBe("回复已完成");
   }
 });

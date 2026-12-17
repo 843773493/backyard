@@ -56,16 +56,16 @@ from pathlib import Path
 from typing import Literal
 
 from app.abstractions.state_conflict import ClientStateConflictError
-from app.core.atomic_fs import (
-    atomic_write_bytes as _atomic_write_bytes,
+from app.core.filesystem import (
+    atomic_write as _atomic_write,
 )
-from app.core.atomic_fs import (
+from app.core.filesystem import (
     fsync_directory as _fsync_directory,
 )
-from app.core.atomic_fs import (
+from app.core.filesystem import (
     fsync_file as _fsync_file,
 )
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.key_lock_pool import KeyLockPool
 from app.core.session_catalog_store import (
     SessionCatalogNode,
@@ -729,7 +729,7 @@ class SessionCreationService:
             # 准备中断（任一步骤抛错）：不删除现场（无法与外部篡改区分），
             # 保留不完整 staging 供人工核账，重入 fail closed（见模块
             # docstring「准备中断窗口」）。
-            _atomic_write_bytes(staging / _SESSION_MANIFEST_NAME, manifest_bytes)
+            _atomic_write(staging / _SESSION_MANIFEST_NAME, manifest_bytes)
             self._initialize_control_database(staging, record)
             threads_root = staging / "threads"
             threads_root.mkdir()

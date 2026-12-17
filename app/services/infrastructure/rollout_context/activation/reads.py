@@ -59,20 +59,14 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 )
 
 
-def read_activation_refs_for_view(
+def validate_view_activation_owners(
     connection: sqlite3.Connection,
     *,
     session_id: str,
     thread_id: str,
     view_id: str,
-) -> tuple[dict[str, object], ...]:
-    """在同一事务内读取 view 两条历史 lane 的 sealed activation 引用摘要。
-
-    rewind/compaction 边界用它把「旧 assembly 的精确 activation identity」写进
-    control payload；用户 Turn 与内部 execution 都从明确 membership 取得，
-    按原 owner 校验目标本地冻结 scope，不重属化复制的行，不解析当前资源。
-    """
-
+) -> None:
+    """在分支和压缩提交时校验冻结来源的归属。assembly binding 持有引用的权威事实。"""
     require_resource_activation_schema(connection)
     storage_owner = (session_id, thread_id)
     if current_scope(connection) != storage_owner:
@@ -89,54 +83,37 @@ def read_activation_refs_for_view(
             (view_id,),
         )
     }
-    for owner in set(turn_owners.values()):
-        require_historical_scope(connection, *owner, current_owner=storage_owner)
-    rows = connection.execute(
-        "SELECT b.assembly_id, a.turn_id, b.activation_snapshot_id, "
-        "b.plan_hash, b.request_hash, b.bindings_hash, "
-        "b.activation_provenance_hash, a.session_id, a.thread_id, b.session_id, b.thread_id, "
-        "e.session_id, e.thread_id, e.turn_id "
-        "FROM resource_activation_assembly_bindings b "
-        "JOIN context_assemblies a ON a.assembly_id = b.assembly_id "
+    owners = set(turn_owners.values())
+    for turn_id, execution_turn, expected_execution, snapshot_execution, snapshot_turn, *scopes in connection.execute(
+        "SELECT DISTINCT a.turn_id, e.turn_id, a.execution_id, snapshot.execution_id, snapshot.turn_id, "
+        "e.session_id, e.thread_id, "
+        "a.session_id, a.thread_id, snapshot.session_id, snapshot.thread_id "
+        "FROM context_assemblies a "
         "LEFT JOIN executions e ON e.execution_id=a.execution_id "
+        "LEFT JOIN resource_activation_snapshots snapshot ON snapshot.session_id=a.session_id "
+        "AND snapshot.thread_id=a.thread_id AND snapshot.activation_snapshot_id=a.activation_snapshot_id "
         "WHERE (a.turn_id IN (SELECT turn_id FROM context_view_turns WHERE view_id=?) "
         "OR (a.turn_id IS NULL AND EXISTS ("
         "SELECT 1 FROM context_view_items membership JOIN item_catalog item ON item.item_id=membership.item_id "
         "WHERE membership.view_id=? AND membership.visible=1 AND item.turn_id IS NULL "
         "AND item.execution_id=a.execution_id))) "
-        "AND a.status IN ('sealed','terminal') "
-        "ORDER BY a.turn_id, b.assembly_id",
+        "AND a.activation_snapshot_id IS NOT NULL AND a.status IN ('sealed','terminal')",
         (view_id, view_id),
-    ).fetchall()
-    for row in rows:
-        execution_owner = tuple(row[11:13])
+    ):
+        execution_owner = tuple(scopes[:2])
         if (
             any(not isinstance(value, str) or not value for value in execution_owner)
-            or row[13] != row[1]
-            or (row[1] is not None and execution_owner != turn_owners[row[1]])
-            or tuple(row[7:9]) != execution_owner
-            or tuple(row[9:11]) != execution_owner
+            or execution_turn != turn_id
+            or snapshot_execution != expected_execution
+            or snapshot_turn != turn_id
+            or (turn_id is not None and execution_owner != turn_owners[turn_id])
+            or tuple(scopes[2:4]) != execution_owner
+            or tuple(scopes[4:]) != execution_owner
         ):
             raise ValueError("source-mismatch: activation ref 的 assembly/binding 与 execution owner 不一致")
-        require_historical_scope(connection, *execution_owner, current_owner=storage_owner)
-    return tuple(
-        {
-            "assembly_id": strict_text(row[0], field="activation_ref.assembly_id"),
-            "turn_id": strict_optional_text(row[1], field="activation_ref.turn_id"),
-            "activation_snapshot_id": strict_text(
-                row[2], field="activation_ref.activation_snapshot_id"
-            ),
-            "plan_hash": strict_text(row[3], field="activation_ref.plan_hash"),
-            "request_hash": strict_text(row[4], field="activation_ref.request_hash"),
-            "bindings_hash": strict_text(
-                row[5], field="activation_ref.bindings_hash"
-            ),
-            "activation_provenance_hash": strict_text(
-                row[6], field="activation_ref.activation_provenance_hash"
-            ),
-        }
-        for row in rows
-    )
+        owners.add(execution_owner)
+    for owner in owners:
+        require_historical_scope(connection, *owner, current_owner=storage_owner)
 
 
 def binding_assembly_id(
@@ -183,7 +160,7 @@ def binding_assembly_id(
         "b.revision, b.availability, b.content_length, b.content_hash, b.effective_boundary, "
         "b.captured_registry_generation, b.source_lineage_digest, b.detail_ref, "
         "s.lineage_detail_ref, s.lineage_manifest_digest "
-        "FROM resource_activation_snapshots s JOIN resource_activation_bindings b "
+        "FROM resource_activation_snapshot_headers s JOIN resource_activation_bindings b "
         "ON b.session_id=s.session_id AND b.thread_id=s.thread_id "
         "AND b.activation_snapshot_id=s.activation_snapshot_id "
         "WHERE s.session_id=? AND s.thread_id=? AND s.snapshot_kind='execution' "
@@ -203,7 +180,7 @@ def binding_assembly_id(
             HASH_MISMATCH_CODE, "retry binding 的原冻结正文关系不一致",
         )
     lineage_ref = _detail_ref_from_key(row[-2], field="lineage_detail_ref")
-    lineage_ref.require_owner(root.owner_session_id, root.owner_thread_id, ref.assembly_id)
+    lineage_ref.require_owner(root.owner_session_id, root.owner_thread_id)
     manifest, manifest_digest = read_lineage_manifest(lineage_ref)
     if manifest_digest != row[-1]:
         raise ResourceActivationStoreError(
@@ -322,13 +299,16 @@ class ResourceActivationReadMixin:
             ).fetchone()
             if row is None and admission.turn_id is not None:
                 row = connection.execute(
-                    "SELECT s.activation_snapshot_id FROM resource_activation_snapshots s "
+                    "SELECT s.activation_snapshot_id,s.payload_retired FROM resource_activation_snapshots s "
                     "JOIN executions e ON e.execution_id = s.execution_id "
                     "AND e.session_id = s.session_id AND e.thread_id = s.thread_id "
                     "WHERE s.session_id = ? AND s.thread_id = ? AND s.turn_id = ? "
-                    "AND s.snapshot_kind = 'execution' ORDER BY e.attempt LIMIT 1",
+                    "AND s.snapshot_kind = 'execution' ORDER BY s.payload_retired,e.attempt LIMIT 1",
                     (admission.session_id, admission.thread_id, admission.turn_id),
                 ).fetchone()
+                if row is not None and row[1]:
+                    # 历史 Turn 重放可冻结本次资源；同 execution 恢复仍读取原快照。
+                    return None
             if row is None:
                 if execution[4] > 1 or any(value is not None for value in execution[5:]):
                     raise ResourceActivationStoreError(
@@ -417,8 +397,8 @@ class ResourceActivationReadMixin:
                 ),
             )
             assembly_owner = connection.execute(
-                "SELECT session_id, thread_id, execution_id, turn_id FROM context_assemblies "
-                "WHERE assembly_id = ?",
+                "SELECT session_id, thread_id, execution_id, turn_id, plan_hash, request_hash "
+                "FROM context_assemblies WHERE assembly_id = ?",
                 (assembly_id,),
             ).fetchone()
             activation = self._build_snapshot(
@@ -427,21 +407,14 @@ class ResourceActivationReadMixin:
                     storage_owner=(session_id, thread_id), snapshot=read_snapshot,
                 ),
             )
-        if assembly_owner != (
+        if assembly_owner is None or assembly_owner[:4] != (
             activation.owner_session_id, activation.owner_thread_id,
             activation.execution_id, activation.turn_id,
         ):
             raise ResourceActivationStoreError(
                 SNAPSHOT_CONFLICT_CODE, f"assembly 与 activation 真实 owner 不一致: {assembly_id}"
             )
-        if record["bindings_hash"] != activation.bindings_hash or record[
-            "activation_provenance_hash"
-        ] != activation.activation_provenance_hash:
-            raise ResourceActivationStoreError(
-                HASH_MISMATCH_CODE,
-                f"assembly binding 与 snapshot hash 不一致: {assembly_id}",
-            )
-        return {**record, "snapshot": activation}
+        return {**record, "plan_hash": assembly_owner[4], "request_hash": assembly_owner[5], "snapshot": activation}
 
     def _read_raw_snapshot(
         self,
@@ -455,8 +428,8 @@ class ResourceActivationReadMixin:
 
         require_historical_scope(connection, session_id, thread_id)
         row = connection.execute(
-            f"SELECT {','.join(SNAPSHOT_COLUMNS)} "
-            "FROM resource_activation_snapshots WHERE session_id = ? "
+            f"SELECT {','.join(SNAPSHOT_COLUMNS)},payload_retired "
+            "FROM resource_activation_snapshot_headers WHERE session_id = ? "
             "AND thread_id = ? AND activation_snapshot_id = ?",
             (session_id, thread_id, activation_snapshot_id),
         ).fetchone()
@@ -465,7 +438,11 @@ class ResourceActivationReadMixin:
                 "resource-activation-unavailable: activation snapshot 不存在: "
                 f"{activation_snapshot_id}"
             )
-        record = dict(zip(SNAPSHOT_COLUMNS, tuple(row), strict=True))
+        if row[-1]:
+            raise ResourceActivationStoreError(
+                LINEAGE_BODY_UNAVAILABLE_CODE, f"旧 activation 正文已回收: {activation_snapshot_id}",
+            )
+        record = dict(zip(SNAPSHOT_COLUMNS, row[:-1], strict=True))
         execution = connection.execute(
             "SELECT turn_id FROM executions WHERE session_id = ? AND thread_id = ? "
             "AND execution_id = ?",
@@ -526,7 +503,7 @@ class ResourceActivationReadMixin:
             record["lineage_detail_ref"], field="lineage_detail_ref"
         )
         thread_id = strict_text(record["thread_id"], field="thread_id")
-        body_ref.require_owner(session_id, thread_id, activation_snapshot_id)
+        body_ref.require_owner(session_id, thread_id)
         try:
             manifest, manifest_digest = read_lineage_manifest(body_ref)
         except (KeyError, DetailUnavailableError) as error:
@@ -651,5 +628,5 @@ class ResourceActivationReadMixin:
 
 __all__ = [
     "ResourceActivationReadMixin",
-    "read_activation_refs_for_view",
+    "validate_view_activation_owners",
 ]

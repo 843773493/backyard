@@ -3,15 +3,14 @@ import { IInstantiationService } from '../../../upstream/src/vs/platform/instant
 import { IEditorService } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IEditorGroupsService } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
+import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IStorageService } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { NavigationSurface } from './navigationView.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { WorkspaceActionHandlers } from '../../search/workspaceActions.js';
-import type { SessionAction } from '../../search/sessionActions.js';
-import type { SessionForkSourceSelection } from '../../../../web/src/hooks/shell/useSessionForkDialog.js';
+import type { SessionActionInvocation } from '../../search/sessionActions.js';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { AddRemoteGatewayConnectionRequest, GatewayRuntimeGroupRequest } from '../../../../web/src/types/backend.js';
 import type { SessionNavigationActions } from '../../../../web/src/components/panels/sessionPanels/AgentSessionsPanel.js';
 import { Action2, MenuId, registerAction2 } from '../../../upstream/src/vs/platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../upstream/src/vs/platform/contextkey/common/contextkey.js';
@@ -29,7 +28,8 @@ function acquireNavigationSurface(instantiation: IInstantiationService) {
   const surface = navigationSurface ??= instantiation.invokeFunction(accessor => {
     const log = accessor.get(ILogService);
     return new NavigationSurface(document.createElement('div'), accessor.get(IEditorService), accessor.get(IEditorGroupsService),
-      accessor.get(INotificationService), accessor.get(IStorageService), accessor.get(ICommandService), message => log.error(message));
+      accessor.get(INotificationService), accessor.get(IStorageService), accessor.get(ICommandService),
+      accessor.get(ILayoutService), message => log.error(message));
   });
   navigationPanes++;
   return { surface, lease: toDisposable(() => {
@@ -47,25 +47,22 @@ export class SessionNavigation extends ViewPane {
     super.renderBody(container);
     const { surface, lease } = acquireNavigationSurface(this.instantiationService);
     this.surface = surface;
+    this._register(toDisposable(surface.attach(container, stale =>
+      this.updateTitleDescription(stale ? '⚠ ' + t('navigation.workspace.staleStructure') : undefined))));
     this._register(lease);
-    surface.attach(container);
   }
   override focus(): void { super.focus(); this.surface?.focus(); }
   runNavigationAction(action: keyof SessionNavigationActions): Promise<void> {
     if (!this.surface) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
     return this.surface.runNavigationAction(action);
   }
-  runWorkspaceAction(action: keyof WorkspaceActionHandlers, workspaceKey: string, assertAccess: () => void, request?: GatewayRuntimeGroupRequest): Promise<void> {
+  runWorkspaceAction(action: keyof WorkspaceActionHandlers, workspaceKey: string, assertAccess: () => void): Promise<void> {
     if (!this.surface) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
-    return this.surface.runWorkspaceAction(action, workspaceKey, assertAccess, request);
+    return this.surface.runWorkspaceAction(action, workspaceKey, assertAccess);
   }
-  runGatewayAction(action: 'refresh' | AddRemoteGatewayConnectionRequest, assertAccess: () => void): Promise<void> {
-    if (!this.surface) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
-    return this.surface.runGatewayAction(action, assertAccess);
-  }
-  runSessionAction(action: SessionAction, sessionId: string, title: string, workspaceKey: string, assertAccess: () => void, source?: SessionForkSourceSelection): Promise<void> {
+  runSessionAction(request: SessionActionInvocation): Promise<void> {
     if (!this.surface) throw new Error(t('workbench.sessionAction.navigationUnavailable'));
-    return this.surface.runSessionAction(action, sessionId, title, workspaceKey, assertAccess, source);
+    return this.surface.runSessionAction(request);
   }
   revealFolder(target: GatewayWorkspaceRequestTarget, nodeId: string, focus: boolean): Promise<void> {
     if (!this.surface) throw new Error(t('quickAccess.sessionNavigationUnavailable'));

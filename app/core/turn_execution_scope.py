@@ -20,6 +20,7 @@ from app.core.shielded_cleanup import run_sync_shielded
 
 if TYPE_CHECKING:
     from app.domain.itemized.execution_admission import ExecutionAdmission
+    from app.domain.itemized.records import CanonicalItemRecord
 
 
 class ScopeCancelledError(RuntimeError):
@@ -149,7 +150,9 @@ class ModelResponseBoundary:
 
     model_call_id: str
     started: bool = False
-    decision: asyncio.Future[bool] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+    decision: asyncio.Future[tuple[CanonicalItemRecord, ...] | None] = field(
+        default_factory=lambda: asyncio.get_running_loop().create_future(),
+    )
     settled: asyncio.Future[None] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
 

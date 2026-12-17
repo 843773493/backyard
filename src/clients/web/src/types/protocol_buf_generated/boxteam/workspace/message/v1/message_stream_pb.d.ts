@@ -4,6 +4,7 @@
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { JsonObject, Message } from "@bufbuild/protobuf";
+import type { TurnModelTokenUsageDTO } from "../../v2/public_pb.js";
 import type { ActivityTiming, ToolUi } from "../../../common/v1/tool_ui_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
@@ -94,6 +95,27 @@ export declare type ModelCompleted = Message<"boxteam.workspace.message.v1.Model
  * Use `create(ModelCompletedSchema)` to create a new message.
  */
 export declare const ModelCompletedSchema: GenMessage<ModelCompleted>;
+
+/**
+ * @generated from message boxteam.workspace.message.v1.ModelUsage
+ */
+export declare type ModelUsage = Message<"boxteam.workspace.message.v1.ModelUsage"> & {
+  /**
+   * @generated from field: string model_call_id = 1;
+   */
+  modelCallId: string;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelTokenUsageDTO usage = 2;
+   */
+  usage?: TurnModelTokenUsageDTO | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.message.v1.ModelUsage.
+ * Use `create(ModelUsageSchema)` to create a new message.
+ */
+export declare const ModelUsageSchema: GenMessage<ModelUsage>;
 
 /**
  * @generated from message boxteam.workspace.message.v1.ModelRetrying
@@ -301,6 +323,84 @@ export declare type BlockCompleted = Message<"boxteam.workspace.message.v1.Block
 export declare const BlockCompletedSchema: GenMessage<BlockCompleted>;
 
 /**
+ * @generated from message boxteam.workspace.message.v1.ToolItemAnchor
+ */
+export declare type ToolItemAnchor = Message<"boxteam.workspace.message.v1.ToolItemAnchor"> & {
+  /**
+   * @generated from field: string item_id = 1;
+   */
+  itemId: string;
+
+  /**
+   * @generated from field: string view_id = 2;
+   */
+  viewId: string;
+
+  /**
+   * @generated from field: int64 view_revision = 3;
+   */
+  viewRevision: bigint;
+};
+
+/**
+ * Describes the message boxteam.workspace.message.v1.ToolItemAnchor.
+ * Use `create(ToolItemAnchorSchema)` to create a new message.
+ */
+export declare const ToolItemAnchorSchema: GenMessage<ToolItemAnchor>;
+
+/**
+ * @generated from message boxteam.workspace.message.v1.CommittedToolItems
+ */
+export declare type CommittedToolItems = Message<"boxteam.workspace.message.v1.CommittedToolItems"> & {
+  /**
+   * @generated from field: string view_id = 1;
+   */
+  viewId: string;
+
+  /**
+   * @generated from field: int64 view_revision = 2;
+   */
+  viewRevision: bigint;
+
+  /**
+   * @generated from field: repeated boxteam.workspace.message.v1.CommittedToolItems.Item items = 3;
+   */
+  items: CommittedToolItems_Item[];
+};
+
+/**
+ * Describes the message boxteam.workspace.message.v1.CommittedToolItems.
+ * Use `create(CommittedToolItemsSchema)` to create a new message.
+ */
+export declare const CommittedToolItemsSchema: GenMessage<CommittedToolItems>;
+
+/**
+ * @generated from message boxteam.workspace.message.v1.CommittedToolItems.Item
+ */
+export declare type CommittedToolItems_Item = Message<"boxteam.workspace.message.v1.CommittedToolItems.Item"> & {
+  /**
+   * @generated from field: string tool_call_id = 1;
+   */
+  toolCallId: string;
+
+  /**
+   * @generated from field: string item_id = 2;
+   */
+  itemId: string;
+
+  /**
+   * @generated from field: optional bool is_result = 3;
+   */
+  isResult?: boolean | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.message.v1.CommittedToolItems.Item.
+ * Use `create(CommittedToolItems_ItemSchema)` to create a new message.
+ */
+export declare const CommittedToolItems_ItemSchema: GenMessage<CommittedToolItems_Item>;
+
+/**
  * @generated from message boxteam.workspace.message.v1.ToolCall
  */
 export declare type ToolCall = Message<"boxteam.workspace.message.v1.ToolCall"> & {
@@ -385,6 +485,16 @@ export declare type ToolCall = Message<"boxteam.workspace.message.v1.ToolCall"> 
    * @generated from field: optional string model_call_id = 16;
    */
   modelCallId?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.message.v1.ToolItemAnchor arguments_anchor = 17;
+   */
+  argumentsAnchor?: ToolItemAnchor | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.message.v1.ToolItemAnchor result_anchor = 18;
+   */
+  resultAnchor?: ToolItemAnchor | undefined;
 };
 
 /**
@@ -1046,6 +1156,11 @@ export declare type ModelCallSnapshot = Message<"boxteam.workspace.message.v1.Mo
    * @generated from field: google.protobuf.Timestamp completed_at = 13;
    */
   completedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.TurnModelTokenUsageDTO usage = 14;
+   */
+  usage?: TurnModelTokenUsageDTO | undefined;
 };
 
 /**
@@ -1162,6 +1277,11 @@ export declare type Activity = Message<"boxteam.workspace.message.v1.Activity"> 
    * @generated from field: google.protobuf.Timestamp completed_at = 21;
    */
   completedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional bool settled_by_stream_failure = 22;
+   */
+  settledByStreamFailure?: boolean | undefined;
 };
 
 /**
@@ -1692,6 +1812,18 @@ export declare type MessageStreamEvent = Message<"boxteam.workspace.message.v1.M
      */
     value: Activity;
     case: "activity";
+  } | {
+    /**
+     * @generated from field: boxteam.workspace.message.v1.ModelUsage model_usage = 40;
+     */
+    value: ModelUsage;
+    case: "modelUsage";
+  } | {
+    /**
+     * @generated from field: boxteam.workspace.message.v1.CommittedToolItems tool_items_committed = 41;
+     */
+    value: CommittedToolItems;
+    case: "toolItemsCommitted";
   } | { case: undefined; value?: undefined };
 };
 

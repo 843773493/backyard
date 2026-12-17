@@ -188,7 +188,7 @@ async def test_installed_catalog_starts_product_owner_preserves_history_and_acce
         assert canonical_path.read_bytes() == canonical_bytes
         with closing(sqlite3.connect(case.index_path)) as connection:
             assert tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
-        new = await container.message_service.create(case.session_id, MessageCreateRequest(
+        new = await container.message_service.prepare_user_input(case.session_id, MessageCreateRequest(
             content="迁移后继续上传", attachments=[AttachmentRef(
                 file_id="inline:new.txt", name="new.txt", content_type="text/plain",
                 data_url="data:text/plain;base64," + base64.b64encode(BODY).decode(),

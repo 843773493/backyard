@@ -471,7 +471,7 @@ boxteam://{gateway_authority?}/{scope}/{scope_id}/resources/{kind}/{...canonical
 
 ### Requirement: kind 闭集定稿且描述符闭集独立不可混用
 
-URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files` | `attachments` | `workspace` | `folder` | `changes`。`attachments` 只允许 workspace scope，目录根为 `boxteam://{gateway_authority?}/workspace/{workspace_id}/resources/attachments/{attachment_id}`，其后按同一文件路径段规则访问 child；原件与预览只读，派生区复用原文件 owner 的写入能力。`files` 用于 `workspace` scope 的文件树根 `boxteam://{gateway_authority?}/workspace/{workspace_id}/resources/files/root`，以及 requirement「原生目录根绑定必须由目标 Gateway 唯一持有」登记的 `gateway` scope 原生目录根；`workspace`/`folder` 沿用现行领域导航模板。config 定位配置逻辑来源，session 定位领域对象或由原 owner 公布的产物引用，二者不得被文件工具自行解释成私有目录。
+URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files` | `attachments` | `workspace` | `folder`。`attachments` 只允许 workspace scope，目录根为 `boxteam://{gateway_authority?}/workspace/{workspace_id}/resources/attachments/{attachment_id}`，其后按同一文件路径段规则访问 child；原件与预览只读，派生区复用原文件 owner 的写入能力。`files` 用于 `workspace` scope 的文件树根 `boxteam://{gateway_authority?}/workspace/{workspace_id}/resources/files/root`，以及 requirement「原生目录根绑定必须由目标 Gateway 唯一持有」登记的 `gateway` scope 原生目录根；`workspace`/`folder` 沿用现行领域导航模板。config 定位配置逻辑来源，session 定位领域对象或由原 owner 公布的产物引用，二者不得被文件工具自行解释成私有目录。
 
 语法 kind 与语义来源描述符 kind MUST 分开：描述符仍只有 `agent-spec`/`skills`，普通 files 导航不会创建来源描述符。后续扩展必须先在本 owner 更新模板和能力，不存在通用未知 kind fallback；旧 memory 两点式仍拒绝。
 
@@ -492,7 +492,7 @@ URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files
 
 ### Requirement: 导航形态与操作能力必须由资源 owner 公布
 
-资源根 MUST 公布 `resource_shape=directory|file|domain_object` 和允许的 operations。仅 directory 根或其真实目录子节点、且公布 child path 规则时可追加相对文件段；file 节点不可追加子路径，domain_object 按 owner 给出的引用、结构化 view 和领域操作访问。导航能力不等于写权限；固定修订文件和受 owner 管理的产物不可由通用写工具覆盖。根定位和读取必须校验实际 containment，越界 symlink 不得成为访问另一根的后门。 工作区 files 根也不得绕过业务 owner 导航或修改其私有存储（例如 .boxteam 下的会话、catalog、checkpoint 和运行状态）；这类路径按 owner 能力拒绝，不以禁止所有点号目录代替该边界。
+资源根 MUST 公布 `resource_shape=directory|file|domain_object` 和允许的 operations。仅 directory 根或其真实目录子节点、且公布 child path 规则时可追加相对文件段；file 节点不可追加子路径，domain_object 按 owner 给出的引用、结构化 view 和领域操作访问。导航能力不等于写权限；通过领域 URI 访问固定修订文件或受 owner 管理的产物时，通用写工具不得绕过该 URI 的能力。根定位和读取必须校验实际 containment，越界 symlink 不得成为访问另一根的后门。普通文件入口 MUST 以明确的目标、访问权限和实际文件系统边界判断能力，不因目录名为 `.boxteam` 增加过滤、只读或禁止操作的规则。
 
 技能包根为 `.../resources/skills/{name}`，name 仍是 catalog 的身份段；其后是文件路径段，可定位 SKILL.md、references、scripts 和其它真实多层文件。工作区文件树使用本 owner 登记的 files/root 根。附件目录使用本 owner 登记的 workspace attachments 根；原件为其 `original/content` child，预览和处理结果仍在同一根内。agent-spec 和 config 的现有逻辑地址是单文件引用；session/assembly 是领域对象，工具结果由原 owner 在 `session/{session_id}/tool-results/{result_id}` 模板下公布单文件引用。旧 `session/{session_id}/attachments/{attachment_id}` 模板仅保留封存历史解析，各身份段不是任意文件路径，不用于新上传；全部模板遵循统一 scope/authority 语法，不公开底层私有存储树。根名与 URI 模板由本 owner 固定登记，不运行动态插件注册。
 
@@ -506,12 +506,12 @@ URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files
 - **WHEN** 对 Session、assembly 或单文件节点追加猜测路径并尝试列目录/写入
 - **THEN** owner 按导航/操作能力明确拒绝，不推导 SQLite、checkpoint 或私有目录位置
 
-#### Scenario: 私有存储不能借原生根或别名绕过 owner
+#### Scenario: 点号目录沿用普通文件操作
 
-- **WHEN** 普通 files 入口通过相对路径、原生绝对路径、工作区 URI、Gateway 原生目录根或符号链接访问保留的 `.boxteam` 存储树
-- **THEN** 共用文件 owner 在内容读取或修改前明确拒绝，目录结果不公布私有树及其别名；其它点号目录不因名称以点号开头而被禁止
-- **AND** 递归复制、上传和目录下载同样不得携带或覆盖私有子树，目录下载在进入私有子树前拒绝；已受理操作的来源变成私有别名时，按原操作记录拒绝发布，不继续读取或复制该来源
-- **AND** skills、配置和 Session 产物等仍可通过各自 owner 公布的精确资源能力访问，files 边界不取代领域 owner 的访问合同
+- **WHEN** 用户或 Agent 通过普通文件入口访问名为 `.boxteam` 的目录及其文件
+- **THEN** 在同一目标机器使用相同的路径解析、列表、读取、编辑、搜索、观察及传输规则，不根据目录名调整能力；所有适用的权限与越界检查仍执行
+- **AND** 系统提示词的运行时信息标明 `.boxteam/` 是工作区数据目录；工具不附加专用提醒或路径规则
+- **AND** 通过 skills、配置、附件或 Session 等领域 URI 操作时，仍由相应 owner 公布和校验能力
 
 #### Scenario: 读取技能入口不激活
 
@@ -893,24 +893,6 @@ URI的位置、revision/view/anchor的并列字段及ResourceIdentity职责 MUST
 
 - **WHEN** thread范围资源或未知状态资源被请求复用到另一个thread
 - **THEN** 通用入口不能自动提升scope、伪造可用状态或绕过lease；实际owner拒绝或按已授权的操作完成后返回权威结果
-
-### Requirement: Session 文件更改使用原 owner 的当前 Diff 地址
-
-中央寻址 owner SHALL 登记 `boxteam://{gateway_authority?}/workspace/{workspace_id}/resources/changes/{session_id}/{selection}/{source_gateway?}/{source_scope}/{source_scope_id}/resources/{source_kind}/{root}/{child...}`。`changes` 只属于 workspace scope；Session ID 沿既有 profile，selection 只接受 `all`、`turn_[0-9a-f]{32}` 或 replay owner 的 `turn-replay-[0-9a-f]{32}`，分别映射原变更 API 的 `all` 或 `turn:{turn_id}`，身份段不得百分号编码。
-
-selection 后的层级 SHALL 是完整规范源文件 URI 去掉 `boxteam://` 的地址，由同一 grammar 解析为明确 `files` 或 `attachments` child；不能是目录根、其它 kind 或嵌套 changes。源文件名沿原文件段编码，只解码一次，不继续解释字面百分号。不得把完整源 URI 百分号编码进单段，避免通用 URI 对象将编码斜杠展开后改变结构。嵌入引用补齐明确 Gateway，交原 owner 读取时归一为目标 Gateway 的规范本地形式；复制的完整外层 URI 同样携带明确 Gateway，解析不在中继机器解释路径。
-
-地址仅表达 Session、变更范围及源文件，不带 edit_id、revision、query、fragment 或正文。认证 Gateway 地址构造／解析不读取业务存储或授予权限。实际打开 SHALL 由原 SessionChanges owner 读取当前聚合 Diff，并由原只读编辑器展示；已打开版本与恢复仍归原变更 owner，不增加普通文件快照、通用版本字段、第二份历史或持久账本。未接通通用正文读取 owner 时，只提供复制／打开和实际正文粘贴，不将其伪装成可供 Composer 读取的文件引用。
-
-#### Scenario: 中文文件及 replay Turn 通过同一 grammar 往返
-
-- **WHEN** 普通执行或 replay Turn 修改包含中文、空格、百分号等文件名的资源并复制 Diff 地址
-- **THEN** 构造和解析保留原 Session、Turn 及源文件归属，文件名只按原文件段规则解码一次；零正文读取，内部编辑器投影不被公开
-
-#### Scenario: 引用重开读取当前变更而不制造快照
-
-- **WHEN** 用户关闭 Diff 后用公开 URI 重新打开
-- **THEN** 原 owner 核验访问并返回当前聚合 Diff，前后文本共用一次响应；源文件不在变更集中时明确失败，不改投同名文件，不以历史版本或当前文件猜测内容
 
 ### Requirement: 自有插件配置与业务资源必须复用现行寻址 owner
 

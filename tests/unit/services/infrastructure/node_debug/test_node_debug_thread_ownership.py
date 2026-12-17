@@ -1,7 +1,7 @@
 """NodeDebugService 精确 (session_id, thread_id) 归属迁移的定向单元测试。
 
 覆盖：
-- main/child thread 的断点、活动方案与动作时间线严格隔离；
+- main/child thread 的临时运行断点与动作时间线严格隔离；
 - child thread 调试数据落在受检 thread 节点目录的 ``debug/node/`` 下；
 - thread 节点只按权威目录索引解析（不拼路径、不扫盘、不按 session 猜目标）；
 - NodeDebug 只接受 catalog 中 canonical ``thr_*`` thread ID；
@@ -12,9 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,8 +30,9 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
 )
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugConfigurationCreateRequest,
+    NodeDebugActionRecordDTO,
     NodeDebugControlActionRequest,
+    NodeDebugSessionManifestDTO,
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
 )
@@ -209,6 +209,49 @@ def test_explicit_owner_requires_canonical_thread_id() -> None:
             normalize_node_debug_owner(_PARENT_SESSION_ID, alias)
 
 
+async def test_model_feedback_reads_only_exact_thread_and_latest_human_control(
+    session_tree: tuple[object, Path, Path], workspace_root: Path,
+) -> None:
+    resolver, _, _ = session_tree
+    service = _service(workspace_root, resolver)
+    store = NodeDebugSessionStore(resolver)
+    owner = (_PARENT_SESSION_ID, _PARENT_MAIN_THREAD_ID)
+    moment = datetime.now(UTC)
+    initial = NodeDebugActionRecordDTO(
+        session_id=owner[0], thread_id=owner[1], action_id="first", action="step_into",
+        message="不应放进模型请求的原始调试内容", actor="human", created_at=moment,
+    )
+    actions = [initial, initial.model_copy(update={"action_id": "latest", "action": "step_over"}),
+               initial.model_copy(update={"action_id": "ignored", "action": "evaluate"})]
+    manifest = NodeDebugSessionManifestDTO(session_id=owner[0], thread_id=owner[1], actions=actions, updated_at=moment)
+    store.write_manifest(manifest)
+    assert await service.latest_human_run_action(*owner) == ("latest", "step_over", "success")
+    assert await service.latest_human_run_action(_CHILD_SESSION_ID, _CHILD_MAIN_THREAD_ID) is None
+
+    # AI 控制已改变执行状态，读取或求值则不应掩盖一次真正的人工控制。
+    ai_control = initial.model_copy(update={"action_id": "ai", "action": "continue", "actor": "ai"})
+    store.write_manifest(manifest.model_copy(update={"actions": [*actions, ai_control]}))
+    assert await service.latest_human_run_action(*owner) is None
+
+
+async def test_thread_summary_does_not_load_retired_configuration_manifest(
+    session_tree: tuple[object, Path, Path], workspace_root: Path,
+) -> None:
+    resolver, _, _ = session_tree
+    owner = (_PARENT_SESSION_ID, _PARENT_MAIN_THREAD_ID)
+    manifest_path = resolver.resolve_thread_node(*owner) / "debug/node/manifest.json"
+    manifest_path.parent.mkdir(parents=True)
+    legacy_manifest = '{"configuration_ids":["legacy"],"active_configuration_id":"legacy"}'
+    manifest_path.write_text(legacy_manifest, encoding="utf-8")
+
+    service = _service(workspace_root, resolver)
+    async with aclosing(service.stream_thread_summary(*owner)) as events:
+        summary = await anext(events)
+    assert (summary.session_id, summary.thread_id) == owner
+    assert summary.status == "idle" and summary.configuration_id is None
+    assert manifest_path.read_text(encoding="utf-8") == legacy_manifest
+
+
 def test_launch_profile_name_resolution_matches_start_semantics(
     workspace_root: Path,
     session_tree: tuple[object, Path, Path],
@@ -305,235 +348,28 @@ def test_independent_thread_node_keeps_thread_owner_form(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_main_and_child_thread_state_is_isolated(
-    session_tree: tuple[object, Path, Path],
-    workspace_root: Path,
+async def test_thread_audit_data_stays_with_each_catalog_owner(
+    session_tree: tuple[object, Path, Path], workspace_root: Path,
 ) -> None:
     resolver, _parent_dir, _child_dir = session_tree
-    parent_thread_id = resolver.main_thread_id(_PARENT_SESSION_ID)
-    child_thread_id = resolver.main_thread_id(_CHILD_SESSION_ID)
-    service = _service(workspace_root, resolver)
-
-    main_state = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id=_PARENT_SESSION_ID,
-            thread_id=parent_thread_id,
-            name="主线程方案",
-            script_path="main.mjs",
-        )
-    )
-    child_state = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id=_CHILD_SESSION_ID,
-            thread_id=child_thread_id,
-            name="子线程方案",
-            script_path="child.mjs",
-        )
-    )
-
-    assert main_state.thread_id == parent_thread_id
-    assert main_state.session_id == _PARENT_SESSION_ID
-    assert child_state.session_id == _CHILD_SESSION_ID
-    assert child_state.thread_id == child_thread_id
-    assert [item.name for item in main_state.configurations] == ["主线程方案"]
-    assert [item.name for item in child_state.configurations] == ["子线程方案"]
-    assert main_state.script_path == "main.mjs"
-    assert child_state.script_path == "child.mjs"
-    assert main_state.active_configuration_id != child_state.active_configuration_id
-
-    main_state = await service.apply_action(
-        command=NodeDebugSetBreakpointActionRequest(
-            session_id=_PARENT_SESSION_ID,
-            thread_id=parent_thread_id,
-            action="set_breakpoint",
-            params=NodeDebugSetBreakpointParams(
-                path="main.mjs",
-                line=1,
-                condition="true",
-            ),
-        ),
-    )
-    child_state = await service.apply_action(
-        command=NodeDebugSetBreakpointActionRequest(
-            session_id=_CHILD_SESSION_ID,
-            thread_id=child_thread_id,
-            action="set_breakpoint",
-            params=NodeDebugSetBreakpointParams(path="child.mjs", line=1),
-        ),
-    )
-
-    assert [(item.path, item.line) for item in main_state.breakpoints] == [
-        ("main.mjs", 1)
-    ]
-    assert [(item.path, item.line) for item in child_state.breakpoints] == [
-        ("child.mjs", 1)
-    ]
-
-    main_actions = " ".join(item.message for item in main_state.actions)
-    child_actions = " ".join(item.message for item in child_state.actions)
-    assert "主线程方案" in main_actions and "子线程方案" not in main_actions
-    assert "子线程方案" in child_actions and "主线程方案" not in child_actions
-    assert "child.mjs" not in main_actions
-    assert "main.mjs" not in child_actions
-    assert all(item.thread_id == parent_thread_id for item in main_state.actions)
-    assert all(item.thread_id == child_thread_id for item in child_state.actions)
-    assert {item.action_id for item in main_state.actions}.isdisjoint(
-        {item.action_id for item in child_state.actions}
-    )
-
-    stored_main = await service.get_state(_PARENT_SESSION_ID, parent_thread_id)
-    stored_child = await service.get_state(_CHILD_SESSION_ID, child_thread_id)
-    assert [item.path for item in stored_main.breakpoints] == ["main.mjs"]
-    assert [item.path for item in stored_child.breakpoints] == ["child.mjs"]
-    assert [item.name for item in stored_main.configurations] == ["主线程方案"]
-    assert [item.name for item in stored_child.configurations] == ["子线程方案"]
-
-    with pytest.raises(FileNotFoundError, match="调试方案不存在"):
-        service.get_configuration(
-            _PARENT_SESSION_ID,
-            child_state.active_configuration_id or "",
-            parent_thread_id,
-        )
-
-
-@pytest.mark.asyncio
-async def test_child_thread_debug_data_lands_in_thread_node_directory(
-    session_tree: tuple[object, Path, Path],
-    workspace_root: Path,
-) -> None:
-    resolver, _parent_dir, child_dir = session_tree
-    parent_thread_id = resolver.main_thread_id(_PARENT_SESSION_ID)
-    child_thread_id = resolver.main_thread_id(_CHILD_SESSION_ID)
     service = _service(workspace_root, resolver)
     store = NodeDebugSessionStore(resolver)
+    owners = [(session, resolver.main_thread_id(session)) for session in (_PARENT_SESSION_ID, _CHILD_SESSION_ID)]
 
-    main_state = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id=_PARENT_SESSION_ID,
-            thread_id=parent_thread_id,
-            name="主线程方案",
-            script_path="main.mjs",
+    for index, (session, thread) in enumerate(owners):
+        # Session-only 写入须经 catalog 定位各自的 main thread。
+        await service.record_tool_action(
+            session_id=session, tool_name="start_debugging", tool_call_id=f"call_{index}",
+            result="error", message=f"调试审计 {index}",
         )
-    )
-    child_state = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id=_CHILD_SESSION_ID,
-            thread_id=child_thread_id,
-            name="子线程方案",
-            script_path="child.mjs",
-        )
-    )
+        assert store.read_manifest(session, thread).actions[0].thread_id == thread
 
-    main_thread_node = resolver.resolve_thread_node(
-        _PARENT_SESSION_ID, resolver.main_thread_id(_PARENT_SESSION_ID)
-    )
-    child_thread_node = resolver.resolve_thread_node(
-        _CHILD_SESSION_ID, resolver.main_thread_id(_CHILD_SESSION_ID)
-    )
-    main_debug_dir = main_thread_node / "debug" / "node"
-    child_debug_dir = child_thread_node / "debug" / "node"
-    assert child_dir == resolver.resolve_session_node(_CHILD_SESSION_ID)
-    assert (main_debug_dir / "manifest.json").is_file()
-    assert (child_debug_dir / "manifest.json").is_file()
-
-    main_manifest = json.loads(
-        (main_debug_dir / "manifest.json").read_text(encoding="utf-8")
-    )
-    child_manifest = json.loads(
-        (child_debug_dir / "manifest.json").read_text(encoding="utf-8")
-    )
-    assert main_manifest["session_id"] == _PARENT_SESSION_ID
-    assert main_manifest["thread_id"] == parent_thread_id
-    assert main_manifest["active_configuration_id"] == (
-        main_state.active_configuration_id
-    )
-    assert child_manifest["session_id"] == _CHILD_SESSION_ID
-    assert child_manifest["thread_id"] == child_thread_id
-    assert child_manifest["active_configuration_id"] == (
-        child_state.active_configuration_id
-    )
-
-    main_ids = {
-        path.stem for path in (main_debug_dir / "configurations").glob("*.json")
-    }
-    child_ids = {
-        path.stem for path in (child_debug_dir / "configurations").glob("*.json")
-    }
-    assert main_ids == {main_state.active_configuration_id}
-    assert child_ids == {child_state.active_configuration_id}
-    assert main_ids.isdisjoint(child_ids)
-
-    assert store.read_manifest(_PARENT_SESSION_ID, parent_thread_id) is not None
-    assert (
-        store.read_manifest(
-            _PARENT_SESSION_ID, parent_thread_id
-        ).active_configuration_id
-        == main_state.active_configuration_id
-    )
-    assert (
-        store.read_manifest(_CHILD_SESSION_ID, child_thread_id).active_configuration_id
-        == child_state.active_configuration_id
-    )
-    # Session ID 是节点标识，不是 thread ID；NodeDebug 拒绝它作为别名。
-    with pytest.raises(ValueError, match="thread_id 形态非法"):
-        store.read_manifest(_PARENT_SESSION_ID, _CHILD_SESSION_ID)
-
-
-@pytest.mark.asyncio
-async def test_child_session_main_owner_is_catalog_canonical(
-    session_tree: tuple[object, Path, Path],
-    workspace_root: Path,
-) -> None:
-    """子会话的 canonical main thread 始终定位到自己的独立 NodeDebug owner。"""
-    resolver, _parent_dir, _child_dir = session_tree
-    child_thread_id = resolver.main_thread_id(_CHILD_SESSION_ID)
-    service = _service(workspace_root, resolver)
-    store = NodeDebugSessionStore(resolver)
-
-    created = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id=_CHILD_SESSION_ID,
-            thread_id=child_thread_id,
-            name="子线程方案",
-            script_path="child.mjs",
-        )
-    )
-    configuration_id = created.active_configuration_id
-    assert configuration_id is not None
-
-    from_child_session = await service.get_state(_CHILD_SESSION_ID, child_thread_id)
-    assert created == from_child_session
-    assert from_child_session.session_id == _CHILD_SESSION_ID
-    assert from_child_session.thread_id == child_thread_id
-    assert from_child_session.active_configuration_id == configuration_id
-    assert [
-        item.configuration_id
-        for item in service.list_configurations(_CHILD_SESSION_ID, child_thread_id)
-    ] == [configuration_id]
-
-    # 所有 NodeDebug 读写都用同一个 catalog owner。
-    await service.apply_action(
-        command=NodeDebugSetBreakpointActionRequest(
-            session_id=_CHILD_SESSION_ID,
-            thread_id=child_thread_id,
-            action="set_breakpoint",
-            params=NodeDebugSetBreakpointParams(path="child.mjs", line=1),
-        ),
-    )
-    after_first = await service.get_state(_CHILD_SESSION_ID, child_thread_id)
-    assert [(item.path, item.line) for item in after_first.breakpoints] == [
-        ("child.mjs", 1)
-    ]
-
-    child_main_node = resolver.resolve_thread_node(_CHILD_SESSION_ID, child_thread_id)
-    manifests = sorted(child_main_node.glob("debug/node/manifest.json"))
-    assert manifests == [child_main_node / "debug" / "node" / "manifest.json"]
-    manifest = store.read_manifest(_CHILD_SESSION_ID, child_thread_id)
-    assert manifest is not None
-    assert manifest.session_id == _CHILD_SESSION_ID
-    assert manifest.thread_id == child_thread_id
-    assert manifest.active_configuration_id == configuration_id
-    assert all(action.thread_id == child_thread_id for action in manifest.actions)
+    for index, (session, thread) in enumerate(owners):
+        state = await service.get_state(session, thread)
+        assert (state.session_id, state.thread_id) == (session, thread)
+        assert [(item.tool_call_id, item.message) for item in state.actions] == [(f"call_{index}", f"调试审计 {index}")]
+        debug_dir = resolver.resolve_thread_node(session, thread) / "debug/node"
+        assert [item.name for item in debug_dir.iterdir()] == ["manifest.json"]
     with pytest.raises(ValueError, match="thread_id 形态非法"):
         await service.get_state(_PARENT_SESSION_ID, _CHILD_SESSION_ID)
 
@@ -557,38 +393,13 @@ async def test_mutation_admission_rejects_missing_and_deleted_session(
         external_resource_leases=ExternalResourceLeaseLedger(),
     )
 
-    admitted = await service.create_configuration(
-        NodeDebugConfigurationCreateRequest(
-            session_id=_PARENT_SESSION_ID,
-            thread_id=parent_thread_id,
-            name="准入方案",
-            script_path="main.mjs",
-        )
-    )
-    assert admitted.active_configuration_name == "准入方案"
-
-    with pytest.raises(FileNotFoundError, match="不存在或已删除"):
-        await service.apply_action(command=NodeDebugControlActionRequest(
-            session_id=_MISSING_SESSION_ID, action="stop",
-        ))
-
-    with pytest.raises(FileNotFoundError, match="不存在或已删除"):
-        await service.create_configuration(
-            NodeDebugConfigurationCreateRequest(
-                session_id=_MISSING_SESSION_ID,
-                thread_id=parent_thread_id,
-                name="缺失方案",
-                script_path="main.mjs",
-            )
-        )
+    for thread in (None, parent_thread_id):
+        with pytest.raises(FileNotFoundError, match="不存在或已删除"):
+            await service.apply_action(command=NodeDebugControlActionRequest(
+                session_id=_MISSING_SESSION_ID, thread_id=thread, action="stop",
+            ))
 
     await resolver.delete_subtree(idempotency_key="node-debug-owner-delete", root_node_id=_PARENT_SESSION_ID)
-    with pytest.raises(FileNotFoundError, match="不存在或已删除"):
-        await service.activate_configuration(
-            _PARENT_SESSION_ID,
-            admitted.active_configuration_id or "",
-            thread_id=parent_thread_id,
-        )
     with pytest.raises(FileNotFoundError, match="不存在或已删除"):
         await service.apply_action(
             command=NodeDebugSetBreakpointActionRequest(
@@ -619,26 +430,11 @@ async def test_mutation_admission_rejects_foreign_thread(
         external_resource_leases=ExternalResourceLeaseLedger(),
     )
 
-    foreign_thread_id = resolver.main_thread_id(_OTHER_SESSION_ID)
-    with pytest.raises(FileNotFoundError, match="调试目标 thread 不存在"):
-        await service.create_configuration(
-            NodeDebugConfigurationCreateRequest(
-                session_id=_PARENT_SESSION_ID,
-                thread_id=foreign_thread_id,
-                name="越界方案",
-                script_path="main.mjs",
-            )
-        )
-    unknown_thread_id = fixture_main_thread_id(_UNKNOWN_SESSION_ID)
-    with pytest.raises(FileNotFoundError, match="调试目标 thread 不存在"):
-        await service.create_configuration(
-            NodeDebugConfigurationCreateRequest(
-                session_id=_PARENT_SESSION_ID,
-                thread_id=unknown_thread_id,
-                name="未知线程方案",
-                script_path="main.mjs",
-            )
-        )
+    for thread in (resolver.main_thread_id(_OTHER_SESSION_ID), fixture_main_thread_id(_UNKNOWN_SESSION_ID)):
+        with pytest.raises(FileNotFoundError, match="调试目标 thread 不存在"):
+            await service.apply_action(command=NodeDebugControlActionRequest(
+                session_id=_PARENT_SESSION_ID, thread_id=thread, action="stop",
+            ))
 
 
 def _publish_catalog_child_thread(session_node: Path) -> str:
@@ -723,7 +519,8 @@ async def test_drain_session_stops_all_catalog_thread_runtimes_before_delete(
         stopped.append(owner)
         return "stopped"
 
-    async def reconcile(candidate_owner: tuple[str, str]) -> None:
+    async def reconcile(candidate_owner: tuple[str, str], *, stop: bool) -> None:
+        assert stop
         reconciled.append(candidate_owner)
 
     monkeypatch.setattr(service._lifecycle, "stop_runtime", stop_runtime)
@@ -758,11 +555,12 @@ async def test_drain_session_blocks_when_child_claim_cannot_be_verified(
     service = _service(workspace_root, resolver)
     reconciled: list[tuple[str, str]] = []
 
-    async def reconcile(owner: tuple[str, str]) -> object | None:
+    async def reconcile(owner: tuple[str, str], *, stop: bool) -> object | None:
+        assert stop
         reconciled.append(owner)
         if owner[1] == child_thread_id:
             return SimpleNamespace(
-                outcome="reconcile_required",
+                outcome="execution_lost",
                 reason="claim identity is unknown",
             )
         return None
@@ -770,7 +568,7 @@ async def test_drain_session_blocks_when_child_claim_cannot_be_verified(
     monkeypatch.setattr(service._lifecycle, "reconcile_persisted_claim", reconcile)
     monkeypatch.setattr(service._claim_runtime, "active_claim", lambda *_args: None)
 
-    with pytest.raises(RuntimeError, match="保持 reconcile_required 并阻断删除"):
+    with pytest.raises(RuntimeError, match="阻断物理隔离:.*reason=claim identity is unknown"):
         await service.drain_session(_PARENT_SESSION_ID)
 
     assert reconciled == [

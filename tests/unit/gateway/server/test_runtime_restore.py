@@ -28,6 +28,7 @@ from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayCon
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes import workspaces
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyError
+from app.gateway.runtime.local_workspace import ManagedBackendStartup
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
     ManagedBackendMember,
@@ -73,7 +74,7 @@ class StartupCase:
             )
             runtimes[member.workspace_id] = runtime
             owner.unpublished_runtimes[member.workspace_id] = runtime
-        return replace(contract, backend_url=f"http://127.0.0.1:{port}"), runtimes
+        return ManagedBackendStartup(replace(contract, backend_url=f"http://127.0.0.1:{port}"), runtimes, {})
 
 
 @pytest.fixture

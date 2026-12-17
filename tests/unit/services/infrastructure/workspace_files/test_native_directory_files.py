@@ -5,16 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shutil
 import threading
+import zipfile
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import verify_runtime_control_token
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -22,9 +22,7 @@ from pydantic import ValidationError
 import app.services.infrastructure.workspace_service as workspace_service_module
 from app.api import workspace as workspace_api
 from app.api.deps import get_workspace_service, verify_local_token
-from app.api.workspace_file_transfers import router as file_transfer_router
 from app.core import failures
-from app.core.exceptions import ForbiddenError
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_session_path_resolver
@@ -472,7 +470,7 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
                                            file_paths=case.service.file_paths)
         shortcut = await asyncio.to_thread(shortcut_store.add_session_shortcut, session_id,
                                            path=str(case.external), label="未注册")
-        assert shortcut.effective_shortcuts[0].path == uri
+        assert shortcut.session_shortcuts[0].path == uri
         listing = (await client.get("/api/v1/workspace/files", params={"path": uri})).json()["data"]
         intent = WorkspaceFileMutationIntentDTO(client_operation_id=create_prefixed_id("op"),
             client_sequence=1, directory_key=listing["directory_key"],
@@ -496,7 +494,7 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
         assert case.registry.targets() == registered
         case.service = case.make_service()
         await case.service.start()
-        reopened = await client.get("/api/v1/workspace/files/content", params={"path": shortcut_store.read_session_shortcuts(session_id).effective_shortcuts[0].path + "/created.txt"})
+        reopened = await client.get("/api/v1/workspace/files/content", params={"path": shortcut_store.read_session_shortcuts(session_id).session_shortcuts[0].path + "/created.txt"})
         assert reopened.status_code == 200, reopened.text
         assert case.service.file_operations.status([operation_id], actor="local").operations[0] == receipt
         assert not (case.external / ".boxteam").exists()
@@ -591,115 +589,116 @@ async def test_native_directory_public_navigation_reuses_bound_file_paths(native
     assert not (case.external / ".boxteam").exists()
 
 
-async def test_private_storage_http_rejects_native_uri_and_symlink_aliases(native_case):
+async def test_dot_directory_uses_same_http_file_operations_and_pagination(native_case):
     case = native_case
-    private = case.workspace / ".boxteam/navigation/private-original.txt"
-    private.write_text("private original", encoding="utf-8")
-    link = case.external / "private-alias"
-    link.symlink_to(private.parent, target_is_directory=True)
-    (case.external / "loop").symlink_to("loop")
-    (case.external / "broken-link").symlink_to("missing-target")
+    note = case.workspace / ".boxteam/navigation/note.txt"
+    note.write_text("original", encoding="utf-8")
+    alias = case.workspace / "navigation-alias"
+    alias.symlink_to(note.parent, target_is_directory=True)
+    outside = case.external / "outside.txt"
+    outside.write_text("other root", encoding="utf-8")
+    (note.parent / "outbound.txt").symlink_to(outside)
     workspace_uri = case.service.file_paths.workspace_uri
     native_uri = await asyncio.to_thread(case.service.file_paths.bindings.bind, case.workspace)
-    private_uri = await asyncio.to_thread(case.service.file_paths.bindings.bind, private.parent)
-    targets = [".boxteam/navigation/private-original.txt", str(private),
-        file_uri_child(workspace_uri, ".boxteam", "navigation", private.name),
-        file_uri_child(native_uri, ".boxteam", "navigation", private.name),
-        file_uri_child(private_uri, private.name), str(link / private.name)]
+    targets = [
+        ".boxteam/navigation/note.txt", str(note),
+        file_uri_child(workspace_uri, ".boxteam", "navigation", note.name),
+        file_uri_child(native_uri, ".boxteam", "navigation", note.name),
+        "navigation-alias/note.txt",
+    ]
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.include_router(workspace_api.router, prefix="/api/v1")
     app.dependency_overrides[get_workspace_service] = lambda: case.service
     app.dependency_overrides[verify_local_token] = lambda: "authenticated"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://backend.test") as client:
+        prefix = "/api/v1/workspace/files"
         for target in targets:
             for suffix in ("content", "raw", "download"):
-                response = await client.get(f"/api/v1/workspace/files/{suffix}", params={"path": target})
-                assert response.status_code == 403, (target, suffix, response.text)
-                assert "private original" not in response.text
-                assert str(case.workspace) not in response.text
-            saved = await client.put("/api/v1/workspace/files/content", params={"path": target},
-                json={"content": "must not publish", "expected_revision": "0" * 64})
-            assert saved.status_code == 403, saved.text
-            revealed = await client.post("/api/v1/workspace/files/reveal", params={"path": target})
-            assert revealed.status_code == 403, revealed.text
-            referenced = await client.post("/api/v1/workspace/files/references", json={"paths": [target]})
-            assert referenced.status_code == 403, referenced.text
-        for directory in (".boxteam", str(link), private_uri):
-            response = await client.get("/api/v1/workspace/files", params={"path": directory})
+                response = await client.get(f"{prefix}/{suffix}", params={"path": target})
+                assert response.status_code == 200, (target, suffix, response.text)
+                assert (response.json()["data"]["content"] if suffix == "content" else response.text) == "original"
+            referenced = await client.post(f"{prefix}/references", json={"paths": [target]})
+            assert referenced.status_code == 200, referenced.text
+        for target in (".boxteam/navigation/outbound.txt",
+                       file_uri_child(native_uri, ".boxteam", "navigation", "outbound.txt")):
+            response = await client.get(f"{prefix}/content", params={"path": target})
             assert response.status_code == 403, response.text
-        workspace_listing = (await client.get("/api/v1/workspace/files")).json()["data"]
-        assert ".boxteam" not in {item["name"] for item in workspace_listing["items"]}
-        external_listing = (await client.get("/api/v1/workspace/files", params={"path": str(case.external)})).json()["data"]
-        assert "private-alias" not in {item["name"] for item in external_listing["items"]}
-        assert {item["name"] for item in external_listing["items"] if item["kind"] == "symlink"} == {"loop", "broken-link"}
-    assert private.read_text(encoding="utf-8") == "private original"
+            assert "other root" not in response.text
+        workspace_listing = (await client.get(prefix)).json()["data"]
+        assert {item["name"] for item in workspace_listing["items"]} >= {".boxteam", "navigation-alias"}
+
+        directory = ".boxteam/navigation"
+        response = await client.get(prefix, params={"path": directory, "limit": 1})
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["next_cursor"]
+        params = {"path": targets[2]}
+        opened = (await client.get(f"{prefix}/content", params=params)).json()["data"]
+        saved = await client.put(f"{prefix}/content", params=params,
+            json={"content": "edited content", "expected_revision": opened["revision"]})
+        assert saved.status_code == 200, saved.text
+        assert (await client.get(f"{prefix}/raw", params=params)).text == "edited content"
+        # 文件内容更新（包括目录观察账本本身）不能使成员分页游标失效。
+        page = {"path": directory, "limit": 1, "cursor": data["next_cursor"]}
+        response = await client.get(prefix, params=page)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["directory_revision"] == data["directory_revision"]
+        (note.parent / "new-member.txt").write_text("changed", encoding="utf-8")
+        response = await client.get(prefix, params=page)
+        assert response.status_code == 409, response.text
+    assert note.read_text(encoding="utf-8") == "edited content"
 
 
-async def test_private_tree_copy_upload_and_download_reject_before_publication(native_case, monkeypatch):
+async def test_dot_directory_copy_and_download(native_case):
     case = native_case
     source = case.external / "nested-project"
     (source / ".boxteam").mkdir(parents=True)
-    (source / ".boxteam/secret.txt").write_text("private source", encoding="utf-8")
-    (source / "public.txt").write_text("public source", encoding="utf-8")
+    (source / ".boxteam/note.txt").write_text("source", encoding="utf-8")
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.include_router(workspace_api.router, prefix="/api/v1")
-    app.include_router(file_transfer_router, prefix="/api/v1")
     app.dependency_overrides[get_workspace_service] = lambda: case.service
     app.dependency_overrides[verify_local_token] = lambda: "authenticated"
-    app.dependency_overrides[verify_runtime_control_token] = lambda: "authenticated"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://backend.test",
-                                 headers={"X-BoxTeam-Navigation-Actor": "local"}) as client:
-        listing = (await client.get("/api/v1/workspace/files")).json()["data"]
-        def intent():
-            return WorkspaceFileMutationIntentDTO(client_operation_id=create_prefixed_id("op"),
-                client_sequence=1, directory_key=listing["directory_key"],
-                expected_directory_revision=listing["directory_revision"]).model_dump()
-        requests = [
-            ("entries", {"name": ".boxteam", "kind": "directory", "intent": intent()}),
-            ("copy", {"source_path": str(source), "source_scope": "filesystem", "intent": intent()}),
-            ("paste", {"source_paths": [str(source / "public.txt"), str(source / ".boxteam/secret.txt")], "intent": intent()}),
-        ]
-        for endpoint, payload in requests:
-            response = await client.post(f"/api/v1/workspace/files/{endpoint}", json=payload)
-            assert response.status_code == 403, response.text
-        uploaded = await client.post("/api/v1/workspace/files/transfers", json={
-            "intent": intent(), "client_id": create_prefixed_id("op"),
-            "files": [{"path": "nested-project/.boxteam/injected.txt", "size": 0, "hashes": []}],
+                                 headers={"X-BoxTeam-Navigation-Actor": "local", "X-BoxTeam-Gateway-Id": GATEWAY_ID}) as client:
+        prefix = "/api/v1/workspace/files"
+
+        response = await client.get(prefix)
+        assert response.status_code == 200, response.text
+        listing = response.json()["data"]
+        intent = WorkspaceFileMutationIntentDTO(client_operation_id=create_prefixed_id("op"),
+            client_sequence=1, directory_key=listing["directory_key"],
+            expected_directory_revision=listing["directory_revision"]).model_dump()
+
+        async def committed(response):
+            assert response.status_code == 202, response.text
+            operation_id = response.json()["data"]["operation_id"]
+            async with asyncio.timeout(5):
+                while True:
+                    status = case.service.file_operations.status([operation_id], actor="local")
+                    assert status.worker_state != "failed", status
+                    receipt = status.operations[0]
+                    if receipt.state not in {"queued", "running"}:
+                        assert (receipt.state, receipt.effect) == ("committed", "complete"), receipt
+                        return
+                    await asyncio.sleep(0.01)
+
+        copied = await client.post(f"{prefix}/copy", json={
+            "source_path": str(source), "source_scope": "filesystem", "intent": intent,
         })
-        assert uploaded.status_code == 403, uploaded.text
-        for target in (case.workspace, source):
-            response = await client.get("/api/v1/workspace/files/download", params={"path": str(target)})
-            assert response.status_code == 403, response.text
-        # 普通点号目录及未注册目录的既有文本能力继续由同一 owner 执行。
-        ordinary = case.external / ".config"
-        ordinary.mkdir()
-        (ordinary / "public.txt").write_text("before", encoding="utf-8")
-        opened = (await client.get("/api/v1/workspace/files/content", params={"path": str(ordinary / "public.txt")})).json()["data"]
-        saved = await client.put("/api/v1/workspace/files/content", params={"path": opened["path"]},
-            json={"content": "after", "expected_revision": opened["revision"]})
-        assert saved.status_code == 200, saved.text
-        assert (ordinary / "public.txt").read_text(encoding="utf-8") == "after"
-        assert (await client.get("/api/v1/workspace/files/download", params={"path": str(ordinary)})).status_code == 200
-    assert not (case.workspace / source.name).exists()
-    assert not (case.workspace / "public.txt").exists()
-    assert not list((case.workspace / ".boxteam/navigation/workspace-up2k").iterdir())
-    assert (source / ".boxteam/secret.txt").read_text(encoding="utf-8") == "private source"
-    original_scandir = os.scandir
-    def public_scan(directory):
-        assert ".boxteam" not in Path(directory).parts, "下载已进入私有子树才拒绝"
-        return original_scandir(directory)
-    with monkeypatch.context() as guarded:
-        guarded.setattr(os, "scandir", public_scan)
-        with pytest.raises(ForbiddenError):
-            case.service.prepare_file_download(path=str(source), scope="filesystem")
+        await committed(copied)
+        download = await client.get(f"{prefix}/download", params={"path": "nested-project"})
+        assert download.status_code == 200, download.text
+        with zipfile.ZipFile(BytesIO(download.content)) as archive:
+            assert archive.read("nested-project/.boxteam/note.txt") == b"source"
+    assert (case.workspace / "nested-project/.boxteam/note.txt").read_text() == "source"
 
 
-async def test_accepted_copy_rejects_source_replaced_by_private_alias(native_case, monkeypatch):
+async def test_accepted_copy_rejects_source_replaced_by_symlink(native_case, monkeypatch):
     case = native_case
-    private = case.workspace / ".boxteam/private-original.txt"
-    private.write_text("private original", encoding="utf-8")
+    replacement = case.external / "replacement.txt"
+    replacement.write_text("different source", encoding="utf-8")
     source = case.external / "文件 %.txt"
     owner = case.service.file_operations
     original_execute = owner._execute
@@ -718,7 +717,7 @@ async def test_accepted_copy_rejects_source_replaced_by_private_alias(native_cas
                 directory_key=listing.directory_key, expected_directory_revision=listing.directory_revision))
         assert await asyncio.to_thread(started.wait, 5)
         source.unlink()
-        source.symlink_to(private)
+        source.symlink_to(replacement)
     finally:
         release.set()
     async with asyncio.timeout(5):
@@ -730,4 +729,4 @@ async def test_accepted_copy_rejects_source_replaced_by_private_alias(native_cas
     assert settled.state == "rejected" and settled.effect == "none"
     assert owner.worker_state == "running"
     assert not (case.workspace / source.name).exists()
-    assert private.read_text(encoding="utf-8") == "private original"
+    assert replacement.read_text(encoding="utf-8") == "different source"

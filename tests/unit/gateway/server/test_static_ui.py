@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.gateway.auxiliary_proxy import router as attach_router
+from app.gateway.server.attach_assets import router as attach_router
 from app.gateway.server.static_ui import install_static_web_ui
 
 
@@ -73,6 +73,7 @@ def test_attach_assets_follow_selected_frontend(
     for asset, file in files.items():
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(f"selected frontend {asset}", encoding="utf-8")
+    (sdk / "dist/private.js").write_text("outside the generated directory", encoding="utf-8")
     # 发行 SDK 只有 dist，不能依赖 workspace 链接中恰好存在的源码。
     assert not (sdk / "src").exists()
     app = FastAPI()
@@ -86,6 +87,11 @@ def test_attach_assets_follow_selected_frontend(
                 shared = client.get(f"/api/gateway/attach/{asset}")
                 assert shared.status_code == 200
                 assert shared.content == response.content
+        assert client.get(f"/api/gateway/attach/{kind}/missing.js").status_code == 404
+        assert client.get("/api/gateway/attach/protocol/generated/unknown/v1/index.js").status_code == 404
+        escaped = client.get(f"/api/gateway/attach/{kind}/protocol/generated/%2e%2e/private.js")
+        assert escaped.status_code == 404
+        assert "越界" in escaped.json()["detail"]
 
 
 def test_static_ui_normalizes_backslash_mount_paths(

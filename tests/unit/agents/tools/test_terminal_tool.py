@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -14,6 +15,7 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 from app.abstractions.terminal.resources import (
+    TERMINAL_EXECUTION_CAPACITY_CODE,
     TerminalPluginDisabled,
     TerminalRequestError,
 )
@@ -32,11 +34,15 @@ from app.agents.tools.terminal import (
     create_write_stdin_tool,
 )
 from app.agents.tools.terminal_command import _build_terminal_input
-from app.agents.tools.terminal_contract import tool_output
+from app.agents.tools.terminal_contract import tool_output, truncate_output
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
+from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.resource_uri import resource_display_uri
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.turn_execution_scope import (
     TurnExecutionScope,
     reset_current_turn_execution_scope,
@@ -49,7 +55,7 @@ from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.mapping.tool_catalog import tools_to_catalog_definitions
 from tests.support.resource_owners.sessions import (
@@ -87,8 +93,31 @@ def test_windows_cmd_wrapper_uses_cmd_syntax(
     assert "printf" not in terminal_input
     assert 'cd /d "C:\\workspace\\demo"' in terminal_input
     assert "echo __BOXTEAM_CMD_START_test__" in terminal_input
-    assert 'set "__BOXTEAM_RC=%ERRORLEVEL%"' in terminal_input
-    assert "echo __BOXTEAM_CMD_DONE_test__:%__BOXTEAM_RC%" in terminal_input
+    assert 'call echo __BOXTEAM_CMD_DONE_test__:%%ERRORLEVEL%%' in terminal_input
+    assert 'echo __BOXTEAM_CMD_DONE_test__:%__BOXTEAM_RC%' not in terminal_input
+    assert "echo BOXTEAM_CMD_OK & call echo" in terminal_input
+    assert "\r\ncall echo __BOXTEAM_CMD_DONE_test__" not in terminal_input
+
+
+def test_windows_cmd_interactive_command_has_no_queued_completion_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
+
+    terminal_input = _build_terminal_input(
+        command_text="date\r\n",
+        working_directory=None,
+        shell_executable=None,
+        login=True,
+        start_marker="__BOXTEAM_CMD_START_test__",
+        done_marker="__BOXTEAM_CMD_DONE_test__",
+    )
+
+    assert terminal_input == (
+        "echo __BOXTEAM_CMD_START_test__\r\n"
+        "date & call echo __BOXTEAM_CMD_DONE_test__:%%ERRORLEVEL%%\r"
+    )
 
 
 def test_windows_powershell_wrapper_preserves_command_and_markers(
@@ -133,17 +162,11 @@ def test_posix_wrapper_quotes_working_directory() -> None:
 def test_terminal_output_marks_port_conflict_as_retryable_environment_issue() -> None:
     result = tool_output(
         terminal_id="terminal_port_conflict",
+        terminal={"status": "completed"},
         wall_time_seconds=0.1,
         output="OSError: [Errno 98] Address already in use",
         max_output_tokens=None,
         exit_code=1,
-        running=False,
-        environment_issue={
-            "code": "port_in_use",
-            "retryable": True,
-            "message": "命令尝试绑定已占用端口；请先复用现有服务，或选择明确空闲端口。",
-            "recovery": "reuse_existing_service_or_choose_free_port",
-        },
     )
 
     assert result["exit_code"] == 1
@@ -152,7 +175,18 @@ def test_terminal_output_marks_port_conflict_as_retryable_environment_issue() ->
     assert result["environment_issue"]["retryable"] is True
 
 
+def test_explicit_terminal_output_budget_can_preserve_full_output() -> None:
+    output = "起始\n" + ("终端输出🙂\n" * 800) + "末尾"
+    preview, approximate_tokens = truncate_output(output, None)
+    assert len(preview.encode()) <= 8_000 < len(output.encode())
+    assert preview.startswith("起始") and preview.endswith("末尾")
+    assert "仅显示首尾" in preview
+    assert truncate_output(output, approximate_tokens) == (output, approximate_tokens)
+
+
 class _FakeTerminalClient:
+    request_timeout_seconds = 10.0
+
     def __init__(self, root: Path, *, complete_commands: bool = True) -> None:
         self.root = root
         self.created_cwds: dict[str, str] = {}
@@ -215,7 +249,7 @@ class _FakeTerminalClient:
             "omitted_before_sequence": None,
         }
 
-    async def mark_terminal_backgrounded(self, terminal_id: str) -> dict[str, Any]:
+    async def mark_terminal_backgrounded(self, terminal_id: str, *, source_execution_id: str | None) -> dict[str, Any]:
         terminal = self.terminals[terminal_id]
         terminal["model_backgrounded"] = True
         return dict(terminal)
@@ -315,7 +349,7 @@ def terminal_env(tmp_path: Path) -> Iterator[TerminalEnvironment]:
             reset_current_turn_execution_scope(scope_token)
 
 
-def test_exec_command_schema_matches_codex(terminal_env: TerminalEnvironment) -> None:
+def test_exec_command_schema_advertises_background_lifetime(terminal_env: TerminalEnvironment) -> None:
     tool = create_exec_command_tool(
         session_id=SESSION_A,
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
@@ -332,11 +366,14 @@ def test_exec_command_schema_matches_codex(terminal_env: TerminalEnvironment) ->
         "shell",
         "login",
         "retention_scope",
+        "lifetime",
     }
     assert schema["required"] == ["cmd"]
     assert schema["properties"]["yield_time_ms"]["default"] == 10_000
-    assert schema["properties"]["retention_scope"]["default"] == "thread"
-    assert schema["properties"]["retention_scope"]["enum"] == ["thread", "workspace"]
+    assert schema["properties"]["retention_scope"]["default"] is None
+    assert schema["properties"]["retention_scope"]["anyOf"][0]["enum"] == ["thread", "workspace"]
+    assert schema["properties"]["lifetime"]["default"] == "managed"
+    assert schema["properties"]["lifetime"]["enum"] == ["managed", "independent"]
 
 
 @pytest.mark.asyncio
@@ -369,7 +406,7 @@ async def test_exec_command_creates_independent_terminals_and_applies_options(te
     assert first["chunk_id"] != second["chunk_id"]
     assert first["chunk_id"] != first["terminal_id"]
     assert first["original_token_count"] > 2
-    assert len(first["output"]) < len("alpha beta gamma delta epsilon")
+    assert first["output"] == "alpha be"
     assert client.created_cwds[first["terminal_id"]] == str(
         workspace_root / "parry_arena"
     )
@@ -544,18 +581,35 @@ async def test_write_stdin_uses_model_session_id_as_terminal_id(terminal_env: Te
 
 
 @pytest.mark.asyncio
-async def test_write_stdin_returns_output_generated_between_tool_calls(terminal_env: TerminalEnvironment) -> None:
+async def test_write_stdin_returns_output_generated_between_tool_calls(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = terminal_env.client
     client.complete_commands = False
+    pause = ExecutionPause()
+    read_deadlines: list[float] = []
+    original_read = client.read_terminal
+
+    async def read_during_wait(terminal_id: str) -> dict[str, Any]:
+        deadline = pause.latest_operation_deadline
+        assert deadline is not None
+        read_deadlines.append(deadline)
+        return await original_read(terminal_id)
+
+    monkeypatch.setattr(client, "read_terminal", read_during_wait)
     exec_tool = create_exec_command_tool(
         session_id=SESSION_A,
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
-    first = await exec_tool.ainvoke({"cmd": "long task", "yield_time_ms": 1})
+    with bind_execution_pause(pause):
+        first = await exec_tool.ainvoke({"cmd": "long task", "yield_time_ms": 1})
+    assert first["status"] == "running"
+    assert read_deadlines
+    assert pause.latest_operation_deadline is None
     terminal_id = first["session_id"]
     terminal = client.terminals[terminal_id]
     done_marker = terminal["last_command_done_marker"]
-    client.pending_output[terminal_id] += f"between calls\n{done_marker}:0\n"
+    client.pending_output[terminal_id] += f"轮间输出😀\r\n{done_marker}:0\r\n"
     terminal["last_command_status"] = "completed"
     terminal["last_command_exit_code"] = 0
     write_tool = create_write_stdin_tool(
@@ -563,12 +617,132 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(terminal_
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
 
-    completed = await write_tool.ainvoke({"session_id": terminal_id})
+    read_deadlines.clear()
+    earliest_deadline = pause.clock() + 300
+    with bind_execution_pause(pause):
+        completed = await write_tool.ainvoke({"session_id": terminal_id, "yield_time_ms": 300_000})
 
-    assert completed["output"] == "between calls"
+    assert min(read_deadlines) >= earliest_deadline
+    assert pause.latest_operation_deadline is None
+    assert completed["output"] == "轮间输出😀"
     assert completed["exit_code"] == 0
+    assert completed["status"] == "success"
     assert "session_id" not in completed
     assert client.terminals[terminal_id]["status"] == "deleted"
+
+
+@pytest.mark.parametrize("continuation", [False, True], ids=["exec_command", "write_stdin"])
+async def test_terminal_wait_protects_output_read_past_poll_window(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, continuation: bool,
+) -> None:
+    client = terminal_env.client
+    client.complete_commands = False
+    execute = create_exec_command_tool(
+        SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    if continuation:
+        running = await execute.ainvoke({"cmd": "read value", "yield_time_ms": 1})
+        tool = create_write_stdin_tool(
+            SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+        )
+        arguments = {"session_id": running["session_id"], "chars": "answer\r", "yield_time_ms": 1}
+    else:
+        tool = execute
+        arguments = {"cmd": "long task", "yield_time_ms": 1}
+
+    pause = ExecutionPause()
+    final_read_started = asyncio.Event()
+    deliver_output = asyncio.Event()
+    original_read = client.read_terminal
+    reads = 0
+
+    async def read(terminal_id: str) -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            client.pending_output[terminal_id] = "最后一次读取的输出\n"
+            result = await original_read(terminal_id)
+            final_read_started.set()
+            await deliver_output.wait()
+            return result
+        return await original_read(terminal_id)
+
+    monkeypatch.setattr(client, "read_terminal", read)
+    started = pause.clock()
+    with bind_execution_pause(pause):
+        task = asyncio.create_task(tool.ainvoke(arguments))
+    try:
+        async with asyncio.timeout(5):
+            await final_read_started.wait()
+            assert pause.clock() >= started + 0.25
+            deadline = pause.latest_operation_deadline
+            assert deadline is not None and deadline > pause.clock() + 1
+            deliver_output.set()
+            result = await task
+        assert "最后一次读取的输出" in result["output"]
+        assert reads == 2
+        assert pause.latest_operation_deadline is None
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_exec_command_returns_failure_when_pty_exits_without_command_result(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = terminal_env.client
+    client.complete_commands = False
+    original_read = client.read_terminal
+
+    async def exit_then_read(terminal_id: str) -> dict[str, Any]:
+        client.terminals[terminal_id].update(status="exited", last_command_status="exited", release_reason="pty_exit")
+        client.pending_output[terminal_id] += "shell disconnected"
+        return await original_read(terminal_id)
+
+    monkeypatch.setattr(client, "read_terminal", exit_then_read)
+    execute = create_exec_command_tool(
+        SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    result = await execute.ainvoke({"cmd": "long task", "yield_time_ms": 1})
+
+    assert result["status"] == "error"
+    assert result["terminal_status"] == "exited"
+    assert result["release_reason"] == "pty_exit"
+    assert "未取得命令退出码" in result["error"]
+    assert "shell disconnected" in result["output"]
+    assert "session_id" not in result and "exit_code" not in result
+    assert not client.terminals[result["terminal_id"]].get("model_backgrounded")
+
+
+@pytest.mark.asyncio
+async def test_write_stdin_reads_interactive_output_then_preserves_unread_exit_diagnostics(
+    terminal_env: TerminalEnvironment,
+) -> None:
+    client = terminal_env.client
+    terminal = await terminal_env.owner.create_terminal(
+        session_id=SESSION_A, thread_id=SOURCE_THREAD_ID, retention_scope="thread",
+        title="interactive", holder_id="request:terminal-setup", operation_id="terminal-setup",
+    )
+    rid = str(terminal["terminal_id"])
+    write = create_write_stdin_tool(
+        SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    client.pending_output[rid] = "previous output\n"
+    interactive = await write.ainvoke({"session_id": rid, "chars": "hello\r", "yield_time_ms": 1})
+    assert interactive["output"] == "previous output\nhello"
+    assert interactive["status"] == "interactive"
+    assert interactive["session_id"] == rid
+    assert "exit_code" not in interactive
+
+    client.terminals[rid].update(status="exited", release_reason="pty_exit")
+    client.pending_output[rid] = "final shell diagnostics"
+    exited = await write.ainvoke({"session_id": rid})
+    assert exited["status"] == "error"
+    assert exited["terminal_status"] == "exited"
+    assert exited["output"] == "final shell diagnostics"
+    assert "session_id" not in exited and "exit_code" not in exited
+    assert len(client.writes) == 1
 
 
 def test_write_stdin_schema_uses_trained_session_id_parameter(terminal_env: TerminalEnvironment) -> None:
@@ -589,7 +763,9 @@ def test_write_stdin_schema_uses_trained_session_id_parameter(terminal_env: Term
 
 
 @pytest.mark.asyncio
-async def test_terminal_extension_tools_are_scoped_to_owner_session(terminal_env: TerminalEnvironment) -> None:
+async def test_terminal_extension_tools_are_scoped_to_owner_session(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     owned = await terminal_env.owner.create_terminal(
         session_id=SESSION_A,
         thread_id=SOURCE_THREAD_ID,
@@ -608,12 +784,15 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(terminal_env
         agent_id="default", sender_agent_id="default", workspace_root=terminal_env.root,
         background_task_registry=MagicMock(), background_message_bus=MagicMock(),
         job_event_bus=MagicMock(), job_service=None, session_context_query_service=MagicMock(),
-        workspace_session_context_client=MagicMock(), session_orchestrator=MagicMock(),
+        workspace_session_context_client=MagicMock(),
         config_service=MagicMock(), browser_resource_owner=MagicMock(),
         terminal_resource_owner=terminal_env.owner,
         invocation_context=terminal_env.context,
     )
-    specs = resolve_agent_custom_tool_specs([])
+    specs = tuple(
+        spec for spec in resolve_agent_custom_tool_specs([])
+        if spec.name in {"list_terminal_sessions", "kill_terminal"}
+    )
     tools = build_custom_tools(specs, context=factory_context)
     definitions = tools_to_catalog_definitions([
         create_exec_command_tool(
@@ -650,17 +829,50 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(terminal_env
         assert result.status == "success"
         return json.loads(result.content)
 
+    client = terminal_env.client
+    rid = str(owned["terminal_id"])
+    long_command = "printf " + "x" * 30_000
+    client.terminals[rid].update(last_command=long_command, last_command_status="running")
+    mark = "__BOXTEAM_CMD_DONE_abc__"
+    client.terminals[rid]["last_command_done_marker"] = mark
+    client.pending_output[rid] = f"last line\n{mark}:0\n"
     listed = await call("list_terminal_sessions", {})
-    killed = await call("kill_terminal", {"session_id": owned["terminal_id"]})
+    killed = await call("kill_terminal", {"session_id": rid})
     assert [item["session_id"] for item in listed["sessions"]] == [
         owned["terminal_id"]
     ]
     assert killed["status"] == "terminated"
     assert killed["release_reason"] == "model_requested"
+    assert killed["output"] == "last line"
+    assert listed["sessions"][0]["command"] == long_command[:319] + "…"
+    assert client.terminals[rid]["last_command"] == long_command
+    client.terminals[rid].update(status="exited", release_reason=None)
+    already_exited = await call("kill_terminal", {"session_id": rid})
+    assert already_exited["status"] == "exited"
+    assert already_exited["release_reason"] is None
+    assert already_exited["output"] == ""
+    client.terminals[rid]["status"] = "running"
+    stop = client.stop_resource
+
+    async def lose_receipt(terminal_id: str, *, reason: str | None = None) -> None:
+        await stop(terminal_id, reason=reason)
+        raise ConnectionError("丢弃原停止回执")
+
+    stop_once = AsyncMock(side_effect=lose_receipt)
+    monkeypatch.setattr(client, "stop_resource", stop_once)
+    kill = next(tool for tool in tools if tool.name == "kill_terminal")
+    failed = await kill.ainvoke({
+        "name": kill.name, "id": call_id, "type": "tool_call", "args": {"session_id": rid},
+    })
+    assert isinstance(failed, ToolMessage) and failed.status == "error"
+    receipt = json.loads(failed.content)
+    assert (receipt["stage"], receipt["outcome"], receipt["terminal_id"]) == ("stop", "unknown", rid)
+    assert client.terminals[rid]["status"] == "terminated"
+    stop_once.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["disabled", "create", "disabled_before_write", "write"])
+@pytest.mark.parametrize("stage", ["disabled", "create", "capacity", "disabled_before_write", "write"])
 async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, stage: str,
 ) -> None:
@@ -668,7 +880,7 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     write = AsyncMock(side_effect=write_error)
     monkeypatch.setattr(terminal_env.client, "write_terminal", write)
     if stage == "disabled":
-        transport = TerminalManagerClient(
+        transport = TerminalPluginClient(
             workspace_id=WORKSPACE_ID, gateway_url="http://terminal.test",
             binding=PluginBinding(
                 workspace_id=WORKSPACE_ID, package_id="boxteam.developer-tools",
@@ -680,6 +892,14 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
         monkeypatch.setattr(terminal_env.client, "create_terminal", AsyncMock(side_effect=TerminalRequestError(
             method="POST", path="/api/terminals", status=409, response_body="",
         )))
+    elif stage == "capacity":
+        async def reject(*, terminal_id: str, owner_revision: int, **_: object) -> None:
+            error = TerminalRequestError(method="POST", path="/api/terminals", status=409,
+                                         response_body="", capacity_limit=64)
+            error.creation_receipt = {"resource_id": terminal_id, "workspace_id": WORKSPACE_ID,
+                                      "owner_revision": owner_revision, "outcome": "not_created"}
+            raise error
+        monkeypatch.setattr(terminal_env.client, "create_terminal", reject)
     terminal_tool = create_exec_command_tool(
         session_id=SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
@@ -694,7 +914,7 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     assert result.status == "error"
     record, = terminal_env.owner._store.all()
     leases = terminal_env.owner._leases.leases_for_resource(record.resource_id)
-    if stage == "disabled":
+    if stage in {"disabled", "capacity"}:
         assert (record.status, record.reconciliation_status) == ("deleted", "verified")
         assert record.thread_associations == []
         assert not leases
@@ -704,18 +924,25 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     else:
         assert record.reconciliation_status == "unknown"
         assert [lease.status for lease in leases] == ["reconcile_required"]
+    receipt = json.loads(result.content)
     if stage == "write":
         write.assert_awaited_once()
-        assert "先核实原终端" in result.content
-        assert "命令尚未提交" not in result.content
+        assert (receipt["stage"], receipt["submission"], receipt["terminal_id"]) == ("write", "unknown", record.resource_id)
+        assert "勿重复发送" in receipt["error"]
     elif stage == "disabled_before_write":
         write.assert_awaited_once()
-        assert "命令尚未提交" in result.content
+        assert (receipt["stage"], receipt["submission"], receipt["terminal_id"]) == ("write", "not_dispatched", record.resource_id)
         assert "启用终端插件" in result.content
     else:
         write.assert_not_awaited()
-        assert "命令尚未提交" in result.content
-        assert ("启用终端插件" if stage == "disabled" else "检查当前工作区的终端插件运行状态") in result.content
+        assert (receipt["stage"], receipt["submission"]) == ("create", "not_dispatched")
+        if stage == "disabled":
+            assert "启用终端插件" in receipt["error"]
+        elif stage == "capacity":
+            assert receipt["code"] == TERMINAL_EXECUTION_CAPACITY_CODE
+            assert receipt["limit"] == 64 and receipt["creation_outcome"] == "not_created"
+        else:
+            assert receipt["creation_outcome"] == "unknown"
 
 
 @pytest.mark.asyncio
@@ -743,3 +970,66 @@ async def test_write_stdin_with_disabled_plugin_preserves_original_terminal(
     assert result.status == "error"
     assert terminal_env.owner._store.get(terminal_id) == original
     assert not terminal_env.owner._leases.leases_for_resource(terminal_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["exec_command", "write_stdin", "read_only"])
+async def test_read_failure_does_not_hide_confirmed_input(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, action: str,
+) -> None:
+    if action == "exec_command":
+        tool = create_exec_command_tool(
+            SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+        )
+        args = {"cmd": "printf test"}
+    else:
+        terminal = await terminal_env.owner.create_terminal(
+            session_id=SESSION_A, thread_id=SOURCE_THREAD_ID, retention_scope="thread",
+            title="original terminal", holder_id="request:terminal-setup", operation_id="terminal-setup",
+        )
+        tool = create_write_stdin_tool(
+            SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+        )
+        args = {"session_id": terminal["terminal_id"], "chars": "test" if action == "write_stdin" else ""}
+    monkeypatch.setattr(terminal_env.client, "read_terminal", AsyncMock(side_effect=ConnectionError("输出响应丢失")))
+    result = await tool.ainvoke({
+        "name": tool.name, "id": terminal_env.context.require_tool_call_id(), "type": "tool_call", "args": args,
+    })
+    assert isinstance(result, ToolMessage) and result.status == "error"
+    record, = terminal_env.owner._store.all()
+    receipt = json.loads(result.content)
+    assert receipt["stage"] == "read" and receipt["terminal_id"] == record.resource_id
+    assert receipt["submission"] == ("not_requested" if action == "read_only" else "accepted")
+    assert len(terminal_env.client.writes) == (0 if action == "read_only" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completed", [False, True])
+async def test_exec_retains_known_command_facts_when_terminal_settlement_fails(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch, completed: bool,
+) -> None:
+    terminal_env.client.complete_commands = completed
+    method = "delete_resource" if completed else "mark_terminal_backgrounded"
+    failed_settlement = AsyncMock(side_effect=ConnectionError("收尾响应丢失"))
+    monkeypatch.setattr(terminal_env.client, method, failed_settlement)
+    tool = create_exec_command_tool(
+        SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
+    )
+    result = await tool.ainvoke({
+        "name": tool.name, "id": terminal_env.context.require_tool_call_id(), "type": "tool_call",
+        "args": {"cmd": "printf test", "yield_time_ms": 0},
+    })
+    assert isinstance(result, ToolMessage) and result.status == "error"
+    receipt = json.loads(result.content)
+    record, = terminal_env.owner._store.all()
+    assert receipt["terminal_id"] == record.resource_id
+    assert receipt["submission"] == "accepted"
+    assert receipt["stage"] == ("complete" if completed else "background")
+    assert "alpha beta gamma delta epsilon" in receipt["output"]
+    if completed:
+        assert receipt["exit_code"] == 0 and "不要重发命令" in receipt["error"]
+    else:
+        assert receipt["session_id"] == record.resource_id
+        assert "exit_code" not in receipt
+    failed_settlement.assert_awaited_once()
+    assert len(terminal_env.client.writes) == 1

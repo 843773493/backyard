@@ -27,12 +27,12 @@ import asyncio
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Annotated
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import failure_detail
+from app.core.filesystem import native_io_path
 from app.core.session_catalog_store._schema import (
     _CATALOG_METADATA_SEED,
     _CATALOG_METADATA_TABLE_DDL,
@@ -93,6 +93,7 @@ from app.core.session_catalog_store.workspace_copy import WorkspaceCopyMixin
 from app.core.sqlite_state import (
     SQLITE_BUSY_TIMEOUT_MS,
     sqlite_file_uri,
+    sqlite_transaction,
     validate_sqlite_path_budget,
 )
 
@@ -111,10 +112,33 @@ __all__ = [
     "SubtreeDeleteMarkRejectedError",
     "SubtreeDeleteRecord",
     "SubtreeFrozenNode",
+    "catalog_database_path",
+    "preview_schema_version",
     "uuid7_embedded_utc_date",
     "validate_path_budget",
     "validate_storage_relative_locator",
 ]
+
+
+def catalog_database_path(sessions_root: Path) -> Path:
+    """catalog 数据库的唯一位置规则；只计算路径，不创建目录。"""
+    root = sessions_root.expanduser().resolve()
+    navigation_root = (
+        root.parent / "navigation"
+        if root.name == "sessions"
+        else root.parent / f".{root.name}-session-navigation"
+    )
+    return navigation_root / "session-catalog.sqlite"
+
+
+def preview_schema_version(database_path: Path) -> int | None:
+    """只读预检：库缺失返回 None；只读账本，不创建、不迁移、不建表。"""
+    path = database_path.expanduser()
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        return int(connection.execute("PRAGMA user_version").fetchone()[0])
 
 
 class SessionCatalogStore(
@@ -337,10 +361,7 @@ class SessionCatalogStore(
     def write_transaction(self) -> Iterator[sqlite3.Connection]:
         """单个写事务：BEGIN IMMEDIATE 内先验证后写入，异常回滚。
 
-        R18-3：事务全程（BEGIN → yield 出的语句执行窗口 → COMMIT/
-        ROLLBACK）持有连接串行锁——跨线程的后到事务阻塞至先到事务结束，
-        共享连接上不再出现事务交叠（OperationalError 两种变体的根源）。
-        SQL 语义与 BEGIN 模式不变；RLock 可重入，同线程嵌套安全。
+        事务全程持有连接串行锁。组合写入复用调用方已持有的连接。
 
         提交前无条件自增 ``catalog_metadata.generation``（8.1-F）：每个已提交的
         catalog 写事务恰好推进一次 generation，作为备份/一致性快照的版本锚点。
@@ -350,19 +371,20 @@ class SessionCatalogStore(
         """
         with self._connection_lock:
             self._ensure_open()
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                yield self._connection
-                self._bump_generation(self._connection)
-                self._connection.execute("COMMIT")
-            except BaseException as error:
-                # bump 和 COMMIT 也属于同一事务；清理失败不能覆盖首个业务异常。
-                self._rollback_transaction_or_close(error)
-                raise
+            with sqlite_transaction(
+                self._connection, begin=lambda: self._connection.execute("BEGIN IMMEDIATE"),
+                isolate_connection=self._isolate_failed_connection,
+            ) as connection:
+                yield connection
+                self._bump_generation(connection)
 
             # 只在 COMMIT 成功后通知；回滚与读取不产生通知，慢消费者合并为一次失效。
-            for loop, changed in self._commit_listeners:
-                loop.call_soon_threadsafe(changed.set)
+            try:
+                for loop, changed in self._commit_listeners:
+                    loop.call_soon_threadsafe(changed.set)
+            except BaseException as error:
+                error.add_note("Session catalog 已提交，提交后观察通知失败")
+                raise
 
     async def changes(self) -> AsyncIterator[None]:
         """订阅当前 catalog owner 的提交；先登记再首读，不丢订阅建立期间的写入。"""
@@ -395,20 +417,10 @@ class SessionCatalogStore(
                 "（库被外部改动，须进入维护模式核对）"
             )
 
-    def _rollback_transaction_or_close(self, error: BaseException) -> None:
-        """清理事务失败；回滚本身失败时隔离连接并保留首错。"""
-        try:
-            if not self._connection.in_transaction:
-                return
-            self._connection.execute("ROLLBACK")
-        except BaseException as rollback_error:  # noqa: BLE001 — 清理错误不得覆盖首错。
-            rollback_error.add_note(f"Session catalog 回滚位置: {self.database_path}")
-            self._rollback_failure = rollback_error
-            error.add_note(f"Session catalog 回滚失败: {rollback_error!r}")
-            try:
-                self.close()
-            except BaseException as close_error:  # noqa: BLE001 — 关闭错误也只作为诊断附加。
-                error.add_note(f"Session catalog 关闭失败: {close_error!r}")
+    def _isolate_failed_connection(self, rollback_error: BaseException) -> None:
+        self._rollback_failure = rollback_error
+        rollback_error.add_note(f"Session catalog 回滚位置: {self.database_path}")
+        self.close()
 
     def current_generation(self) -> int:
         """返回 catalog 当前单调 generation（备份/一致性快照的版本锚点）。"""
@@ -458,10 +470,8 @@ class SessionCatalogStore(
         """
         with self._connection_lock:
             self._ensure_open()
-            self._connection.execute("BEGIN DEFERRED")
-            try:
-                yield self._connection
-                self._connection.execute("COMMIT")
-            except BaseException as error:
-                self._rollback_transaction_or_close(error)
-                raise
+            with sqlite_transaction(
+                self._connection, begin=lambda: self._connection.execute("BEGIN DEFERRED"),
+                isolate_connection=self._isolate_failed_connection,
+            ) as connection:
+                yield connection

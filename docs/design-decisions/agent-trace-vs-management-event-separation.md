@@ -1,10 +1,6 @@
 # Agent 执行轨迹与管理事件分离设计决策
 
-> **决策状态**：拟定
-> 
-> **适用范围**：会话消息发送、DeepAgent 执行、前端进度展示、轨迹回放
-
-> **历史方案边界**：本文中的 JSONL、全局事件记录器和实施顺序是早期设计记录，不作为恢复旧实现的依据。当前持久化以各 owner 和 OpenSpec 为准；后端 Trace SSE 格式保留，页面经共享 `/api/gateway/realtime` 订阅，不为每个会话创建 HTTP SSE。见[页面实时订阅](../architecture/runtime-distribution.md#页面实时订阅)。
+> **历史提案。** 下文保留早期 Trace 与管理事件分离的设计。当前各领域 owner 管理持久化和游标，常驻业务 HTTP 事件源使用 NDJSON，页面通过共享 WebSocket 订阅。见[页面实时订阅](../architecture/runtime-distribution.md#页面实时订阅)和[运行日志合同](../../openspec/specs/product-runtime-logging/spec.md)。
 
 ---
 
@@ -33,10 +29,10 @@
 
 同时，仓库里已经存在轨迹持久化能力：
 
-- [`app/agents/agent_middleware.py`](c:\Users\kunlunmeta\code\20260430_copilot_workspace\vscode-graph-agent-opencode\app\agents\agent_middleware.py) 的 `ExecutionTraceMiddleware` 会写入 `trace_{session_id}.jsonl`
-- [`app/services/business/session_service.py`](c:\Users\kunlunmeta\code\20260430_copilot_workspace\vscode-graph-agent-opencode\app\services\business\session_service.py) 已经可以读取轨迹文件
-- [`app/api/sessions.py`](c:\Users\kunlunmeta\code\20260430_copilot_workspace\vscode-graph-agent-opencode\app\api\sessions.py) 已经暴露了 `GET /sessions/{session_id}/traces`
-- [`src/clients/web/src/types/frontend.ts`](c:\Users\kunlunmeta\code\20260430_copilot_workspace\vscode-graph-agent-opencode\src\clients\web\src\types\frontend.ts) 已经预留了 `traceEvents`
+- `app/agents/agent_middleware.py` 的 `ExecutionTraceMiddleware` 会写入 `trace_{session_id}.jsonl`
+- `app/services/business/session_service.py` 已经可以读取轨迹文件
+- `app/api/sessions.py` 已经暴露了 `GET /sessions/{session_id}/traces`
+- `src/clients/web/src/types/frontend.ts` 已经预留了 `traceEvents`
 
 因此，本次设计不是重做一套新系统，而是把已有能力整理成两条清晰的数据通道。
 
@@ -188,7 +184,7 @@ error
 
 对应实现位置：
 
-- [`app/agents/agent_middleware.py`](c:\Users\kunlunmeta\code\20260430_copilot_workspace\vscode-graph-agent-opencode\app\agents\agent_middleware.py)
+- `app/agents/agent_middleware.py`
 
 这里负责把 agent 执行过程中产生的轨迹写入 `trace_{session_id}.jsonl`。
 
@@ -221,8 +217,8 @@ error
 
 对应实现位置：
 
-- [`app/api/sessions.py`](c:\Users\kunlunmeta\code\20260430_copilot_workspace\vscode-graph-agent-opencode\app\api\sessions.py)
-- [`app/services/business/session_service.py`](c:\Users\kunlunmeta\code\20260430_copilot_workspace\vscode-graph-agent-opencode\app\services\business\session_service.py)
+- `app/api/sessions.py`
+- `app/services/business/session_service.py`
 
 ---
 
@@ -293,7 +289,7 @@ error
 
 当前协议已经有：
 
-- [`src/clients/web/src/types/frontend.ts`](c:\Users\kunlunmeta\code\20260430_copilot_workspace\vscode-graph-agent-opencode\src\clients\web\src\types\frontend.ts)
+- `src/clients/web/src/types/frontend.ts`
 
 其中的 `traceEvents` 可以直接承接新的轨迹 DTO，无需另起一套主协议。
 

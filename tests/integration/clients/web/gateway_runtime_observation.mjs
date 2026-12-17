@@ -18,7 +18,7 @@ try {
   page.on('pageerror', error => result.pageErrors.push(error.message));
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname;
-    if (/tool-approvals|\/messages(?:$|\?)|\/chat\/completions|\/responses(?:$|\?)/.test(pathname)) result.unexpectedCalls.push(pathname);
+    if (/tool-approvals|\/messages(?:$|\?)|\/chat\/completions|\/responses(?:$|\?)|\/restart-development$/.test(pathname)) result.unexpectedCalls.push(pathname);
     if (pathname === '/api/gateway/diagnostics') result.diagnosticsReads++;
   });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
@@ -34,8 +34,11 @@ try {
     return { data: body.data, elapsedMs, bytes: new TextEncoder().encode(text).length, requestId: body.request_id };
   }, url);
   const control = page.locator('.settings-editor:visible');
-  const panel = control.getByTestId('gateway-diagnostics-panel');
-  const close = () => command('workbench.action.closeActiveEditor');
+  const output = page.locator('.part.panel .output-view');
+  const panel = page.locator('.part.panel').getByTestId('gateway-diagnostics-panel');
+  const workspaceScope = page.locator('.part.panel [data-scope-command="boxteam.panel.selectWorkspace"]:visible');
+  const workspaceOnly = page.locator('.part.panel').getByRole('checkbox', { name: '仅查看所选工作区' });
+  const close = () => command('workbench.action.closePanel');
   const openDiagnostics = async workspaceId => {
     await command('boxteam.gateway.diagnostics', undefined, workspaceId);
     await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();
@@ -43,23 +46,101 @@ try {
   await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.monaco-workbench')).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
+
+  result.phase = 'open-log-from-diagnostics-on-startup';
+  // 不先打开 Output 或 Settings：诊断可以在 Output 的常规延迟初始化之前使用。
+  await command('boxteam.gateway.diagnostics', undefined, fixture.workspaceId);
+  const openLog = panel.getByRole('region', { name: '日志入口', exact: true })
+    .getByText(/ · Workspace API$/).locator('..').getByRole('button', { name: '在输出中查看日志', exact: true });
+  const discovery = '**/api/gateway/diagnostics/logs?**';
+  const failDiscovery = route => new URL(route.request().url()).searchParams.has('log_id') ? route.fulfill({
+    status: 503, json: { code: 'unavailable', message: '目标日志目录暂时不可用' },
+  }) : route.continue();
+  await page.route(discovery, failDiscovery);
+  await expect(workspaceScope).toBeVisible();
+  await openLog.click();
+  await expect(output).toBeVisible();
+  await expect(panel).toBeHidden();
+  await expect(page.locator('.notifications-toasts').getByText(/无法在输出中打开日志：.*目标日志目录暂时不可用/)).toBeVisible();
+  await page.unroute(discovery, failDiscovery);
+  await close();
+
+  result.phase = 'retry-log-after-discovery-failure';
+  await openDiagnostics(fixture.workspaceId);
+  const recovered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/diagnostics/logs'
+    && new URL(response.url()).searchParams.has('log_id') && response.ok());
+  await openLog.click();
+  await recovered;
+  await expect(output).toBeVisible();
+  await expect(panel).toBeHidden();
+  await expect(control).toHaveCount(0);
+
+  result.phase = 'navigation-failure-keeps-output-and-diagnostics';
+  const channels = page.locator('.part.panel select[aria-label="切换输出"]').first();
+  const selectedLog = channels.locator('option:checked');
+  const originalChannel = '工作区后端';
+  await channels.selectOption({ label: originalChannel });
+  await expect(selectedLog).toHaveText(originalChannel);
+  const waiting = Promise.withResolvers(), release = Promise.withResolvers();
+  const sessionPage = /\/api\/v1\/sessions\?limit=100(?:&|$)/;
+  await page.route(sessionPage, async route => {
+    waiting.resolve();
+    await release.promise;
+    await route.abort('failed');
+  }, { times: 1 });
+  const activation = command('boxteam.workspace.activate', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId })
+    .then(() => false, () => true);
+  try {
+    await Promise.race([waiting.promise, activation.then(() => { throw new Error('未观察到导航会话请求'); })]);
+    await expect(output).toBeVisible();
+    await expect(selectedLog).toHaveText(originalChannel);
+    await expect.poll(() => output.locator('.view-lines').innerText()).toMatch(/\S/);
+  } finally { release.resolve(); }
+  assert.equal(await activation, true, '会话读取失败未送达导航');
+  await expect(selectedLog).toHaveText(originalChannel);
+  await expect.poll(() => output.locator('.view-lines').innerText()).toMatch(/\S/);
+  await openDiagnostics(fixture.workspaceId);
+  await expect(workspaceOnly).toBeChecked();
+  result.navigationFailureKeptManagement = true;
+  await close();
+
+  result.phase = 'initialization';
   for (const url of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) result.initialization.push(await api(url));
   assert.equal(result.initialization[0].data.gateway_id, fixture.gatewayId);
   assert.equal(result.initialization[2].data.workspace_id, fixture.workspaceId);
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible();
+
+  result.phase = 'shell-gateway-commands';
+  const quick = page.locator('.quick-input-widget:visible');
+  await page.getByRole('button', { name: '连接：本地', exact: true }).click();
+  await quick.getByRole('option', { name: /工作区后端/ }).click();
+  await expect(page.locator('.part.panel').getByTestId('boxteam.gatewayServices.runtime')).toBeVisible();
+  await expect(control).toHaveCount(0);
+  await close();
+  await page.keyboard.press('F1');
+  const paletteInput = quick.locator('input').first();
+  await expect(paletteInput).toBeFocused();
+  await paletteInput.pressSequentially('重启本地开发环境');
+  await quick.getByRole('option', { name: '重启本地开发环境', exact: true }).click();
+  const confirmRestart = page.getByRole('dialog').filter({ hasText: '重启本机开发服务' });
+  await expect(confirmRestart).toContainText('工作区运行时');
+  await confirmRestart.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(confirmRestart).toBeHidden();
 
   result.phase = 'save-existing-gateway-settings';
   const sourceKey = 'gateway_mutable_override';
   const sourceUrl = '/api/gateway/config/sources/' + sourceKey;
   const target = { gateway_id: fixture.gatewayId, name: 'Gateway', connection_kind: 'local' };
   const settings = command('boxteam.settings.openTarget', target, {});
-  const quick = page.locator('.quick-input-widget');
   await expect(quick).toBeVisible();
   await quick.locator('.monaco-list-row').filter({ hasText: sourceKey }).click();
   await settings;
   const categories = page.locator('.editor-group-container.active .settings-toc-container');
   await categories.getByText('日志与遥测', { exact: true }).click();
   const editor = page.locator('.editor-group-container.active .settings-editor');
+  for (const name of ['工作区后端', '日志与诊断', '重启本地开发环境', '在输出中查看日志']) {
+    await expect(editor.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
   for (const title of ['产品日志与保留', 'Gateway 遥测', 'Gateway 运行统计']) await expect(editor.getByText(title, { exact: true })).toBeVisible();
   const source = (await api(sourceUrl)).data;
   let jsonc = source.jsonc;
@@ -82,9 +163,12 @@ try {
 
   result.phase = 'actual-runtime-and-safe-copy';
   const opened = performance.now();
-  await openDiagnostics();
-  const observation = panel.locator('details').filter({ has: page.locator('summary', { hasText: '遥测与运行统计' }) });
-  await observation.locator('summary').click();
+  await command('boxteam.gateway.diagnostics', target);
+  await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();
+  await expect(workspaceOnly).not.toBeChecked();
+  await expect(workspaceScope).toHaveCount(0);
+  const observation = panel.getByRole('region', { name: '遥测与运行统计' });
+  await panel.getByRole('button', { name: '遥测与运行统计' }).click();
   await expect(observation).toContainText('遥测：已启用');
   await expect(observation).toContainText('运行统计：已启用');
   await expect(observation).toContainText('HTTP 请求：');
@@ -104,8 +188,8 @@ try {
   assert(!('control_directory' in summary) && !('log_directory' in summary));
   result.summarySafe = true;
   result.summary = summary;
-  const storage = panel.locator('details').filter({ has: page.locator('summary', { hasText: '存储位置与保留' }) });
-  await storage.locator('summary').click();
+  const storage = panel.getByRole('region', { name: '存储位置与保留' });
+  await panel.getByRole('button', { name: '存储位置与保留' }).click();
   await expect(storage).toContainText(fixture.gatewayControl);
   await expect(storage).toContainText(fixture.gatewayLogs);
   await expect(storage).toContainText('目标机器');
@@ -124,7 +208,7 @@ try {
   result.warm = { p50: warm[9], p95: warm[18], max: warm[19] };
   assert(result.warm.p95 <= 500 && result.warm.max <= 1500);
   await page.screenshot({ path: path.join(artifacts, 'gateway-runtime-observation.png') });
-  await close(); await expect(control).toBeHidden();
+  await close(); await expect(panel).toBeHidden();
   const reads = result.diagnosticsReads;
   await page.waitForTimeout(600);
   assert.equal(result.diagnosticsReads, reads, '关闭后不得继续读诊断');
@@ -135,25 +219,32 @@ try {
   assert.equal(result.initialization[2].data.data_directory, fixture.workspaceData);
   await details.getByRole('button', { name: '关闭工作区详情', exact: true }).first().click();
   await openDiagnostics(fixture.workspaceId);
-  await expect(control.getByRole('combobox', { name: '配置范围', exact: true })).toHaveValue(result.initialization[1].data.items.find(item => item.workspace_id === fixture.workspaceId).name);
-  const settingsTabs = await page.locator('.tabs-container .tab').count();
-  await storage.locator('summary').click();
+  await expect(workspaceOnly).toBeChecked();
+  await expect(workspaceScope).toBeVisible();
+  await workspaceOnly.uncheck();
+  await expect(workspaceScope).toHaveCount(0);
+  await workspaceOnly.check();
+  await expect(workspaceScope).toBeVisible();
+  await panel.getByRole('button', { name: '复制诊断摘要', exact: true }).click();
+  assert.equal(JSON.parse(await page.evaluate(() => navigator.clipboard.readText())).selected_workspace_id, fixture.workspaceId);
+  await panel.getByRole('button', { name: '存储位置与保留' }).click();
   await panel.getByRole('button', { name: '打开 Gateway 日志保留设置', exact: true }).click();
   await expect(control.locator('.settings-management-view')).toBeHidden();
   const header = page.locator('.settings-context-label:visible');
   await expect(header).toContainText(fixture.gatewayId);
-  await expect(page.locator('.settings-category-context:visible select[aria-label="配置范围"] option:checked')).toHaveText('Gateway 设置');
+  await expect(page.locator('.settings-category-context:visible .settings-scope-button')).toHaveText('Gateway 设置');
   const sources = (await api('/api/gateway/config/sources')).data;
-  const selectedSource = sources.sources.find(item => item.source_key === sourceKey);
-  assert(selectedSource && sources.schema_uri);
+  // 保留设置按 Gateway 范围进入优先级最高的正式来源，不绑定本测试刚写过的那一层。
+  const selectedSource = sources.sources.filter(item => item.source_key && ['source', 'user', 'user_local'].includes(item.layer))
+    .sort((a, b) => b.precedence - a.precedence)[0];
+  assert(selectedSource?.uri && sources.schema_uri);
   await header.getByLabel('来源、保存与生效状态', { exact: true }).click();
   await header.getByRole('button', { name: '查看配置来源位置', exact: true }).click();
-  await expect(quick).toContainText(selectedSource.uri ?? '原 owner 未提供');
+  await expect(quick).toContainText(selectedSource.uri);
   await expect(quick).toContainText(sources.schema_uri);
   await page.keyboard.press('Escape');
   result.storageLocations = { workspace: fixture.workspaceData, control: fixture.gatewayControl, logs: fixture.gatewayLogs,
     source: selectedSource.uri, schema: sources.schema_uri };
-  assert.equal(await page.locator('.tabs-container .tab').count(), settingsTabs, '配置范围跳转不能另开设置 Tab');
   result.retentionOwner = fixture.gatewayId;
   result.retentionFromWorkspace = true;
   result.phase = 'product-about';
@@ -176,6 +267,32 @@ try {
   ].join('\n');
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(aboutText);
   result.product = fixture.product;
+  result.phase = 'gateway-diagnostics-without-workspace-directory';
+  await close();
+  await page.route(url => url.pathname === '/api/gateway/workspaces', route => route.fulfill({
+    status: 503, json: { code: 'unavailable', message: '工作区目录暂时不可用' },
+  }));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
+  await openDiagnostics();
+  await expect(workspaceOnly).not.toBeChecked();
+  await workspaceOnly.check();
+  const diagnosticsView = page.getByTestId('boxteam.gatewayServices.diagnostics');
+  await expect(diagnosticsView.getByRole('alert')).toContainText('工作区目录暂时不可用');
+  await close();
+  await command('boxteam.gateway.diagnostics');
+  await expect(workspaceOnly).toBeChecked();
+  await workspaceOnly.uncheck();
+  await expect(panel.getByRole('button', { name: '复制诊断摘要', exact: true })).toBeEnabled();
+  const globalLog = (await api('/api/gateway/diagnostics?include_tail=false')).data.logs
+    .find(log => log.log_id === 'gateway:launcher' && log.source === 'gateway' && log.status === 'available');
+  assert(globalLog, 'Gateway 必须有一条可打开的原始日志');
+  const openGlobalLog = panel.getByText(globalLog.label, { exact: true }).locator('..')
+    .getByRole('button', { name: '在输出中查看日志', exact: true });
+  await openGlobalLog.click();
+  await expect(output).toBeVisible();
+  await expect(output.locator('.view-lines')).toContainText('scope-probe: gateway launcher log');
+  result.gatewayDiagnosticsWithoutWorkspaceDirectory = true;
   assert.deepEqual(result.pageErrors, []); assert.deepEqual(result.unexpectedCalls, []);
   result.phase = 'completed';
 } catch (error) {

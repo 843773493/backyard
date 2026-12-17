@@ -1,7 +1,7 @@
 import { PanelToolbar, type PanelToolbarControl, type RenderPanelToolbar } from "./PanelToolbar";
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import React from "react";
-import { act, create as createRenderer, type ReactTestRenderer, type TestRendererOptions } from "react-test-renderer";
+import { act, create as createRenderer, type ReactTestRenderer } from "react-test-renderer";
 import type { WorkspaceResourceDTO } from "../../../api/workspaceResources";
 import { TerminalContent } from "./TerminalContent";
 import { TerminalOutput } from "./TerminalOutput";
@@ -12,26 +12,32 @@ import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
 let owner: Document;
 
-function attachFrame(src: string, postMessage = jest.fn()) {
-  return Object.assign(new EventTarget(), { src, ownerDocument: owner, contentWindow: { postMessage } });
+function create(element: React.ReactElement, postMessage = jest.fn()) {
+  const slot = {
+    ownerDocument: owner,
+    frame: null as HTMLIFrameElement | null,
+    append(frame: HTMLIFrameElement) { this.frame = frame; },
+  };
+  Object.assign(owner, { createElement: () => Object.assign(new EventTarget(), {
+    ownerDocument: owner, parentElement: slot, contentWindow: { postMessage }, remove() { slot.frame = null; },
+  }) });
+  return createRenderer(element, { createNodeMock: node => node.props.className === "terminal-panel-frame-slot"
+    ? slot : { replaceChildren() {} } });
 }
 
-// 内容测试不挂真实 DOM；快照渲染器的释放仍需要一个明确的宿主句柄。
-function create(element: React.ReactElement, options?: TestRendererOptions) {
-  const frame = attachFrame("");
-  return createRenderer(element, { createNodeMock: node => node.type === "iframe"
-    ? Object.assign(frame, { src: node.props.src }) : { replaceChildren() {} }, ...options });
+function renderedFrame(renderer: ReactTestRenderer) {
+  return renderer.root.findByProps({ className: "terminal-panel-frame-slot" }).instance.frame;
 }
 
 function publishFrameReady(renderer: ReactTestRenderer, overrides: Record<string, unknown> = {}): void {
-  const frame = renderer.root.findByType("iframe");
-  const request = (frame.instance.contentWindow.postMessage.mock.calls as [Record<string, string>, string][])
+  const frame = renderedFrame(renderer);
+  const request = (frame.contentWindow.postMessage.mock.calls as [Record<string, string>, string][])
     .findLast(([message]) => message.type === "boxteam.terminal.appearance.request")?.[0];
   const event = new Event("message");
   for (const [key, value] of Object.entries({
-    origin: window.location.origin, source: frame.instance.contentWindow,
-    data: { type: "boxteam.terminal.ready", resourceId: new URL(frame.props.src).searchParams.get("terminalId"),
-      url: frame.props.src, requestId: request?.requestId, documentId: "terminal-document" },
+    origin: window.location.origin, source: frame.contentWindow,
+    data: { type: "boxteam.terminal.ready", resourceId: new URL(frame.src).searchParams.get("terminalId"),
+      url: frame.src, requestId: request?.requestId, documentId: "terminal-document" },
     ...overrides,
   })) Object.defineProperty(event, key, { value });
   window.dispatchEvent(event);
@@ -69,17 +75,24 @@ function panelProps(entries: WorkspaceResourceDTO[], threadTargetUnavailable = f
   return {
     apiPort: 0,
     controller: {
-      items: entries, loading: false, mutating: false, error: null, refresh: async () => {},
-      control: async () => entries[0]!, create: async () => entries[0]!,
+      items: entries, loading: false, isResourceBusy: () => false, isCreatePending: false, error: null, refresh: async () => {},
+      runResourceAction: async () => entries[0]!, createResource: async () => entries[0]!,
+      changeTerminalAppearance: async () => entries[0]!,
     },
     currentThread: null,
     threadTargetUnavailable,
     workspaceId: entries[0]?.workspace_id ? gatewayWorkspaceKey({ gatewayId: "gateway_test", workspaceId: entries[0].workspace_id }) : "",
     workspaceName: "测试工作区",
-    selectedTerminalId: null,
-    onSelectTerminal: () => {},
+    selectedId: null,
+    onSelect: () => {},
+    onResourceOpened: (_resource: WorkspaceResourceDTO) => {},
+    onReplaceSelection: (_expectedId: string, _replacementId: string | null) => {},
+    showAll: entries.some(item => item.retention_scope === "thread"),
+    onShowAll: jest.fn(),
     renderToolbar: (controls => <PanelToolbar controls={controls} />) satisfies RenderPanelToolbar,
     showTerminalMenu: jest.fn(),
+    inputTerminalName: async () => undefined,
+    pickTerminalIcon: async () => undefined,
   };
 }
 
@@ -118,12 +131,12 @@ describe("TerminalContent 终端连接兜底", () => {
     const props = panelProps([terminal]);
     let renderer!: ReactTestRenderer;
     act(() => { renderer = create(<TerminalContent {...props} />); });
-    const url = renderer.root.findByType("iframe").props.src;
+    const url = renderedFrame(renderer).src;
     expect(new URL(url).searchParams.get("sessionId")).toBe(source.session_id);
     expect(new URL(url).searchParams.get("threadId")).toBe(source.thread_id);
     expect(new URL(url).searchParams.get("embedded")).toBe("1");
     act(() => renderer.update(<TerminalContent {...props} currentThread={{ session_id: "ses_other", thread_id: "thr_other" }} />));
-    expect(renderer.root.findByType("iframe").props.src).toBe(url);
+    expect(renderedFrame(renderer).src).toBe(url);
     expect(findFrameFallback(renderer)).toBeUndefined();
     act(() => renderer.unmount());
   });
@@ -131,7 +144,7 @@ describe("TerminalContent 终端连接兜底", () => {
   test("工作区终端没有焦点 Thread 或关联仍可连接，不附带 Thread 授权参数", () => {
     installWindow();
     const renderer = renderPanel([entry("workspace_test", "term_independent")]);
-    const url = new URL(renderer.root.findByType("iframe").props.src);
+    const url = new URL(renderedFrame(renderer).src);
     expect(url.searchParams.has("threadId")).toBe(false);
     expect(url.searchParams.has("sessionId")).toBe(false);
     expect(findFrameFallback(renderer)).toBeUndefined();
@@ -145,13 +158,8 @@ describe("TerminalContent 终端连接兜底", () => {
     const postMessage = jest.fn();
     const control = jest.fn(async () => ({ ...terminal, status: "terminated" }));
     let renderer!: ReactTestRenderer;
-    const frame = attachFrame("", postMessage);
-    act(() => { renderer = create(<TerminalContent {...props} controller={{ ...props.controller, control }} />,
-      { createNodeMock: node => {
-        if (node.type !== "iframe") return { replaceChildren() {} };
-        frame.src = node.props.src;
-        return frame;
-      } }); });
+    act(() => { renderer = create(<TerminalContent {...props} controller={{ ...props.controller, runResourceAction: control }} />, postMessage); });
+    const frame = renderedFrame(renderer);
     act(() => publishFrameReady(renderer));
     expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "boxteam.terminal.theme", resourceId: terminal.resource_id }), window.location.origin);
     const more = renderer.root.findByProps({ className: "terminal-panel-list-action terminal-panel-list-more" });
@@ -166,7 +174,10 @@ describe("TerminalContent 终端连接兜底", () => {
     expect(postMessage).toHaveBeenCalledWith({ type: "boxteam.terminal.action", terminalId: terminal.resource_id, action: "search" }, window.location.origin);
     await act(async () => { await actions.find(action => action.id === "stop")!.run(); });
     expect(control).toHaveBeenCalledWith(terminal, "stop", undefined);
-    frame.src = frame.src.replace("term_menu", "term_other");
+    // 同一终端曾换路由时，旧菜单也不能控制已改用其他连接的 iframe。
+    const changedRoute = new URL(frame.src);
+    changedRoute.searchParams.set("gateway_connection_id", "other-connection");
+    frame.src = changedRoute.href;
     postMessage.mockClear();
     expect(() => search.run()).toThrow();
     expect(postMessage).not.toHaveBeenCalled();
@@ -177,82 +188,97 @@ describe("TerminalContent 终端连接兜底", () => {
     const terminal = entry("workspace_test", "term_theme");
     const props = panelProps([terminal]);
     const postMessage = jest.fn();
-    const light = { background: "#ffffff", foreground: "#222222", green: "#008000" };
-    const dark = { background: "#181818", foreground: "#eeeeee", green: "#11ff11" };
+    const light = {
+      terminal: { background: "#ffffff", foreground: "#222222", green: "#008000" },
+      terminalSearch: { activeMatchColorOverviewRuler: "#445566", matchOverviewRuler: "#bb9988" },
+    };
+    const dark = {
+      terminal: { background: "#181818", foreground: "#eeeeee", green: "#11ff11" },
+      terminalSearch: { activeMatchColorOverviewRuler: "#ffcc88", matchOverviewRuler: "#eeddaa" },
+    };
     publishResourceAppearance(owner, light);
-    const frame = attachFrame("", postMessage);
     let renderer!: ReactTestRenderer;
-    act(() => { renderer = create(<TerminalContent {...props} />, { createNodeMock: node => node.type === "iframe"
-      ? Object.assign(frame, { src: node.props.src }) : { replaceChildren() {} } }); });
-    const url = renderer.root.findByType("iframe").props.src;
+    act(() => { renderer = create(<TerminalContent {...props} />, postMessage); });
+    const url = renderedFrame(renderer).src;
     act(() => publishFrameReady(renderer));
-    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "boxteam.terminal.theme", resourceId: terminal.resource_id, terminal: light }), window.location.origin);
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "boxteam.terminal.theme", resourceId: terminal.resource_id, ...light }), window.location.origin);
     act(() => publishResourceAppearance(owner, dark));
-    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "boxteam.terminal.theme", resourceId: terminal.resource_id, terminal: dark }), window.location.origin);
-    expect(renderer.root.findByType("iframe").props.src).toBe(url);
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "boxteam.terminal.theme", resourceId: terminal.resource_id, ...dark }), window.location.origin);
+    expect(renderedFrame(renderer).src).toBe(url);
     act(() => renderer.unmount());
   });
-  test("行内垃圾桶停止对应的非选中终端，不切换当前选择", async () => {
+  test("行内垃圾桶一次删除运行中的非选中终端，不切换当前选择", async () => {
     installWindow();
     const selected = entry("workspace_test", "terminal_selected");
-    const other = { ...entry("workspace_test", "terminal_other"), owner_revision: 7, available_actions: ["stop"] };
-    const control = jest.fn(async () => ({ ...other, status: "exited" }));
+    const other = { ...entry("workspace_test", "terminal_other"), owner_revision: 7, available_actions: ["stop", "delete"] };
+    const control = jest.fn(async () => ({ ...other, status: "deleted" }));
     const select = jest.fn();
     const props = panelProps([selected, other]);
     let renderer!: ReactTestRenderer;
-    act(() => { renderer = create(<TerminalContent {...props} selectedTerminalId={selected.resource_id}
-      onSelectTerminal={select} controller={{ ...props.controller, control }} />); });
+    act(() => { renderer = create(<TerminalContent {...props} selectedId={selected.resource_id}
+      onSelect={select} controller={{ ...props.controller, runResourceAction: control }} />); });
     const row = renderer.root.findByProps({ "data-resource-id": other.resource_id });
     const action = row.findByProps({ className: "terminal-panel-list-action" });
     expect(action.props.disabled).toBe(false);
     await act(async () => { await action.props.onClick(); });
-    expect(control).toHaveBeenCalledWith(other, "stop", undefined);
+    expect(control).toHaveBeenCalledTimes(1);
+    expect(control).toHaveBeenCalledWith(other, "delete", undefined);
     expect(select).not.toHaveBeenCalled();
-    expect(renderer.root.findByType("iframe").props.src).toContain(selected.resource_id);
+    expect(renderedFrame(renderer).src).toContain(selected.resource_id);
     act(() => renderer.unmount());
   });
 
   test("Delete 键删除当前终端成功后选相邻项，删除最后一项清空选择", async () => {
     installWindow();
     const deleted = { ...entry("workspace_test", "terminal_delete"), status: "exited", available_actions: ["delete"] };
-    const sibling = entry("workspace_test", "terminal_keep");
+    const sibling = { ...entry("workspace_test", "terminal_keep"), available_actions: ["delete"] };
     const select = jest.fn();
     for (const items of [[deleted, sibling], [deleted]]) {
       const props = panelProps(items);
       const control = jest.fn(async () => ({ ...deleted, status: "deleted" }));
       let renderer!: ReactTestRenderer;
-      act(() => { renderer = create(<TerminalContent {...props} selectedTerminalId={deleted.resource_id}
-        onSelectTerminal={select} controller={{ ...props.controller, control }} />); });
+      act(() => { renderer = create(<TerminalContent {...props} selectedId={deleted.resource_id}
+        onReplaceSelection={select} controller={{ ...props.controller, runResourceAction: control }} />); });
       const row = renderer.root.findByProps({ "data-resource-id": deleted.resource_id });
       const main = row.findAllByType("button")[0]!;
       await act(async () => { await main.props.onKeyDown({ key: "Delete", preventDefault() {} }); });
       expect(control).toHaveBeenLastCalledWith(deleted, "delete", undefined);
-      expect(select).toHaveBeenLastCalledWith(items.length === 2 ? sibling.resource_id : null);
+      expect(select).toHaveBeenLastCalledWith(deleted.resource_id, items.length === 2 ? sibling.resource_id : null);
       act(() => renderer.unmount());
     }
   });
 
-  test("删除等待期间换到其它终端，不覆盖新选择；失败不伪造删除", async () => {
+  test("删除等待期间其他控制独立，只有成功才请求替换原选择", async () => {
     installWindow();
     const target = { ...entry("workspace_test", "terminal_delete"), status: "exited", available_actions: ["delete"] };
-    const sibling = entry("workspace_test", "terminal_keep");
+    const sibling = { ...entry("workspace_test", "terminal_keep"), available_actions: ["delete"] };
     for (const failed of [false, true]) {
       const pending = Promise.withResolvers<WorkspaceResourceDTO>();
       const select = jest.fn();
       const props = panelProps([target, sibling]);
-      const controller = { ...props.controller, control: async () => pending.promise };
+      const controller = { ...props.controller, runResourceAction: async () => pending.promise };
       let renderer!: ReactTestRenderer;
-      act(() => { renderer = create(<TerminalContent {...props} selectedTerminalId={target.resource_id}
-        onSelectTerminal={select} controller={controller} />); });
+      act(() => { renderer = create(<TerminalContent {...props} selectedId={target.resource_id}
+        onReplaceSelection={select} controller={controller} />); });
       const action = renderer.root.findByProps({ "data-resource-id": target.resource_id }).findByProps({ className: "terminal-panel-list-action" });
       act(() => { action.props.onClick(); });
-      if (!failed) act(() => renderer.update(<TerminalContent {...props} selectedTerminalId={sibling.resource_id}
-        onSelectTerminal={select} controller={controller} />));
+      const busyController = { ...controller, isResourceBusy: (resource: WorkspaceResourceDTO) => resource.resource_id === target.resource_id };
+      act(() => renderer.update(<TerminalContent {...props} selectedId={target.resource_id}
+        onReplaceSelection={select} controller={busyController} />));
+      expect(action.props.disabled).toBe(true);
+      const siblingDelete = renderer.root.findByProps({ "data-resource-id": sibling.resource_id })
+        .findByProps({ className: "terminal-panel-list-action" });
+      expect(siblingDelete.props.disabled).toBe(false);
+      expect(renderer.root.findByProps({ "aria-label": "新建交互终端" }).props.disabled).toBe(false);
+      expect(renderer.root.findByProps({ "aria-label": "显示全部终端" }).props.disabled).toBeFalsy();
+      if (!failed) act(() => renderer.update(<TerminalContent {...props} selectedId={sibling.resource_id}
+        onReplaceSelection={select} controller={busyController} />));
       await act(async () => {
         if (failed) pending.reject(new Error("删除失败"));
         else pending.resolve({ ...target, status: "deleted" });
       });
-      expect(select).not.toHaveBeenCalled();
+      if (failed) expect(select).not.toHaveBeenCalled();
+      else expect(select).toHaveBeenCalledWith(target.resource_id, sibling.resource_id);
       act(() => renderer.unmount());
     }
   });
@@ -264,7 +290,7 @@ describe("TerminalContent 终端连接兜底", () => {
     const props = panelProps([target]);
     const control = jest.fn();
     let renderer!: ReactTestRenderer;
-    act(() => { renderer = create(<TerminalContent {...props} controller={{ ...props.controller, control }} />); });
+    act(() => { renderer = create(<TerminalContent {...props} controller={{ ...props.controller, runResourceAction: control }} />); });
     const row = renderer.root.findByProps({ "data-resource-id": target.resource_id });
     const action = row.findByProps({ className: "terminal-panel-list-action" });
     expect(action.props.disabled).toBe(true);
@@ -307,22 +333,34 @@ describe("TerminalContent 终端连接兜底", () => {
     const currentThread = { session_id: "ses_owner", thread_id: "thr_owner" };
     const createTerminal = jest.fn(async () => second);
     const select = jest.fn();
+    const opened = jest.fn();
     let controls: readonly PanelToolbarControl[] = [];
     let renderer!: ReactTestRenderer;
     act(() => { renderer = create(<TerminalContent {...props} currentThread={currentThread}
-      controller={{ ...props.controller, create: createTerminal }} onSelectTerminal={select}
+      controller={{ ...props.controller, createResource: createTerminal }} onSelect={select} onResourceOpened={opened}
       renderToolbar={items => { controls = items; return null; }} />); });
     const createControl = controls.find(control => control.id === "create");
     if (createControl?.kind !== "action") throw new Error("缺少新建终端操作");
-    await act(async () => { await createControl.alternatives![1]!.run(); });
+    expect(createControl.label).toBe("新建交互终端");
+    expect(createControl.alternatives?.[0]?.label).toBe("新建交互终端（随当前线程释放）");
+    await act(async () => { await createControl.run(); });
     expect(createTerminal).toHaveBeenLastCalledWith(currentThread, "workspace");
-    expect(select).toHaveBeenLastCalledWith("terminal_second");
+    expect(opened).toHaveBeenLastCalledWith(second);
     await act(async () => { await createControl.alternatives![0]!.run(); });
     expect(createTerminal).toHaveBeenLastCalledWith(currentThread, "thread");
     const selector = controls.find(control => control.id === "terminal");
     if (selector?.kind !== "select") throw new Error("缺少终端选择器");
     act(() => selector.onChange("terminal_first"));
     expect(select).toHaveBeenLastCalledWith("terminal_first");
+    act(() => renderer.update(<TerminalContent {...props} currentThread={null}
+      controller={{ ...props.controller, createResource: createTerminal }} onSelect={select}
+      renderToolbar={items => { controls = items; return null; }} />));
+    const workspaceCreate = controls.find(control => control.id === "create");
+    if (workspaceCreate?.kind !== "action") throw new Error("缺少工作区新建终端操作");
+    expect(workspaceCreate.disabled).toBe(false);
+    expect(workspaceCreate.alternatives).toBeUndefined();
+    await act(async () => { await workspaceCreate.run(); });
+    expect(createTerminal).toHaveBeenLastCalledWith(null, "workspace");
     act(() => renderer.unmount());
   });
 
@@ -330,9 +368,23 @@ describe("TerminalContent 终端连接兜底", () => {
     installWindow();
     const items = [entry("workspace_test", "terminal_first"), entry("workspace_test", "terminal_second")];
     let renderer!: ReactTestRenderer;
-    act(() => { renderer = create(<TerminalContent {...panelProps(items)} selectedTerminalId="terminal_second" />); });
-    expect(renderer.root.findByType("iframe").props.src).toContain("terminal_second");
-    expect(renderer.root.findByType("iframe").props.src).not.toContain("terminal_first");
+    act(() => { renderer = create(<TerminalContent {...panelProps(items)} selectedId="terminal_second" />); });
+    expect(renderedFrame(renderer).src).toContain("terminal_second");
+    expect(renderedFrame(renderer).src).not.toContain("terminal_first");
+    act(() => renderer.unmount());
+  });
+
+  test("工作区保留的单次命令已结束时直接回放输出，不打开交互终端", () => {
+    installWindow();
+    const renderer = renderPanel([{ ...entry("workspace_test", "term_completed"),
+      status: "completed", metadata: { title: "单次命令", last_command: "pwd", exit_code: 0 } }]);
+    expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
+    expect(findFrameFallback(renderer)).toBeUndefined();
+    expect(renderer.root.findByType(TerminalOutput).props.resourceId).toBe("term_completed");
+    const row = renderer.root.findByProps({ "data-resource-id": "term_completed" });
+    const button = row.findAllByType("button")[0]!;
+    expect(textOf(button.props.children)).toContain("命令已结束");
+    expect(button.props.title).toContain("工作区保留");
     act(() => renderer.unmount());
   });
 
@@ -343,8 +395,8 @@ describe("TerminalContent 终端连接兜底", () => {
       error: "Node 运行时 身份或连接尚待核实", metadata: { title: "主终端", exit_code: 0 },
     }];
     let renderer!: ReactTestRenderer;
-    act(() => { renderer = create(<TerminalContent {...panelProps(items)} selectedTerminalId="terminal_old" />); });
-    expect(renderer.root.findAllByType("iframe")).toHaveLength(0);
+    act(() => { renderer = create(<TerminalContent {...panelProps(items)} selectedId="terminal_old" />); });
+    expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     expect(findFrameFallback(renderer)).toBeUndefined();
     expect(renderer.root.findByType(TerminalOutput).props.resourceId).toBe("terminal_old");
     expect(renderer.root.findAllByProps({ className: "terminal-panel-history-status" })).toHaveLength(0);
@@ -354,10 +406,10 @@ describe("TerminalContent 终端连接兜底", () => {
     expect(textOf(rows[1]!.props.children)).toContain("已退出");
     expect(rows[1]!.props.title).toContain("退出码 0");
     // 仍显示后端真实错误；历史展示不修改或伪造 owner 的核实结果。
-    expect(textOf(renderer.root.findByProps({ className: "terminal-panel-error-slot" }).props.children)).toContain("身份或连接尚待核实");
-    expect(textOf(renderer.root.findByType("summary").props.children)).toBe("终端已退出，当前显示历史输出；资源恢复状态待确认");
-    act(() => renderer.update(<TerminalContent {...panelProps(items)} selectedTerminalId="terminal_live" />));
-    expect(renderer.root.findByType("iframe").props.src).toContain("terminal_live");
+    expect(renderer.root.findByProps({ className: "feedback-announcement" }).props.children).toContain("身份或连接尚待核实");
+    expect(renderer.root.findByProps({ className: "feedback-announcement" }).props.children).toContain("终端已退出，当前显示历史输出；资源恢复状态待确认");
+    act(() => renderer.update(<TerminalContent {...panelProps(items)} selectedId="terminal_live" />));
+    expect(renderedFrame(renderer).src).toContain("terminal_live");
     expect(renderer.root.findAllByType("details")).toHaveLength(0);
     expect(renderer.root.findAllByType(TerminalOutput)).toHaveLength(0);
     act(() => renderer.unmount());
@@ -366,7 +418,7 @@ describe("TerminalContent 终端连接兜底", () => {
   test("运行中但身份未核实的终端仍拒绝连接", () => {
     installWindow();
     const renderer = renderPanel([{ ...entry("workspace_test", "terminal_unknown"), reconciliation_status: "unknown" }]);
-    expect(renderer.root.findAllByType("iframe")).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     expect(textOf(findFrameFallback(renderer)!.props.children)).toContain("终端运行状态尚待核实");
     act(() => renderer.unmount());
   });
@@ -374,9 +426,9 @@ describe("TerminalContent 终端连接兜底", () => {
     installWindow();
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<TerminalContent {...panelProps([entry("workspace_test", "terminal_other")])} selectedTerminalId="terminal_deleted" />);
+      renderer = create(<TerminalContent {...panelProps([entry("workspace_test", "terminal_other")])} selectedId="terminal_deleted" />);
     });
-    expect(renderer.root.findAllByType("iframe")).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     expect(textOf(renderer.root.findByProps({ role: "alert" }).props.children)).toContain("terminal_deleted");
     act(() => renderer.unmount());
   });
@@ -405,7 +457,7 @@ describe("TerminalContent 终端连接兜底", () => {
     installWindow();
     jest.useFakeTimers();
     const renderer = renderPanel([entry("workspace_test", "terminal_ready")]);
-    act(() => renderer.root.findByType("iframe").props.onLoad?.());
+    act(() => renderedFrame(renderer).dispatchEvent(new Event("load")));
     act(() => { jest.advanceTimersByTime(16_000); });
     expect(findFrameFallback(renderer)).toBeDefined();
     act(() => renderer.unmount());
@@ -458,7 +510,7 @@ describe("TerminalContent 终端连接兜底", () => {
     );
 
     const toolbar = renderer.root.findByType(PanelToolbar);
-    const errorSlot = renderer.root.findByProps({ className: "terminal-panel-error-slot" });
+    const errorSlot = renderer.root.findByProps({ className: "panel-corner-feedback" });
     const alert = errorSlot.findByProps({ role: "alert" });
     expect(toolbar.findAll((node) => node.props.role === "alert")).toHaveLength(0);
     expect(errorSlot.parent?.props.className).toBe("terminal-panel-viewer");
@@ -471,7 +523,7 @@ describe("TerminalContent 终端连接兜底", () => {
     installWindow();
     const orphan: WorkspaceResourceDTO = { ...entry("workspace_test", "term_orphan"), retention_scope: "thread", available_actions: ["promote", "attach"], thread_associations: [] };
     const renderer = renderPanel([orphan]);
-    expect(renderer.root.findAllByType("iframe")).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     expect(textOf(findFrameFallback(renderer)!.props.children)).toContain("没有线程关联");
     const promote = renderer.root.findAllByType("button").find((button) => textOf(button.props.children) === "保留到工作区");
     expect(promote?.props.disabled).toBe(false);
@@ -483,10 +535,10 @@ describe("TerminalContent 终端连接兜底", () => {
     const renderer = renderPanel([entry("workspace_test", "term_pending_target")], true);
 
     const createButton = renderer.root.findAllByType("button").find(
-      (button) => textOf(button.props.children) === "新建终端",
+      (button) => textOf(button.props.children) === "新建交互终端",
     );
     expect(createButton?.props.disabled).toBe(true);
-    expect(renderer.root.findAllByType("iframe")).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     renderer.unmount();
   });
 });

@@ -14,6 +14,7 @@ from app.core.workspace_identity import validate_workspace_id
 from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.browser_resources.owner import BrowserResourceOwner
+from app.services.business.communication.thread_notices import ThreadNoticeService
 from app.services.business.communication.user_questions import UserQuestionService
 from app.services.business.compaction_policy_catalog_service import (
     CompactionPolicyCatalogService,
@@ -23,12 +24,10 @@ from app.services.business.derived_execution_service import DerivedExecutionServ
 from app.services.business.message_service import MessageService
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.business.search.service import WorkspaceSearchService
-from app.services.business.session_changes.service import SessionChangesService
 from app.services.business.session_context_fork_service import SessionContextForkService
 from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
 )
-from app.services.business.session_generation import SessionGenerationService
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_information_service import SessionInformationService
 from app.services.business.session_navigation.service import SessionCatalogService
@@ -40,6 +39,7 @@ from app.services.business.session_skill_untrack import (
 from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.business.team.service import TeamCoordinationService
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
+from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.business.workspace_resources.owner import WorkspaceResourceOwner
 from app.services.infrastructure.artifact_service import ArtifactService
 from app.services.infrastructure.attachment_blob_catalog.store import (
@@ -48,6 +48,9 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.file_tree_shortcut_store import (
     FileTreeShortcutStore,
+)
+from app.services.infrastructure.gateway_session_context_client import (
+    GatewaySessionContextClient,
 )
 from app.services.infrastructure.html_snapshot_store import HtmlSnapshotStore
 from app.services.infrastructure.llm_request_log_reader import LLMRequestLogReader
@@ -83,6 +86,7 @@ from app.services.orchestration.execution_step.approval import ToolApprovalServi
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from app.services.orchestration.session_stop import SessionStopService
+from app.services.orchestration.session_title_service import SessionTitleService
 from app.services.orchestration.session_turn_replay_service import (
     SessionTurnReplayService,
 )
@@ -105,12 +109,14 @@ class _AppContainerProtocol(Protocol):
     agent_execution_service: AgentExecutionService
     message_service: MessageService
     user_question_service: UserQuestionService
+    thread_notice_service: ThreadNoticeService
     attachment_blob_store: AttachmentBlobStore
     runtime_service: WorkspaceRuntimeLifecycleService
     goal_service: SessionGoalService
     persistent_task_runtime: PersistentTaskRuntime
     persistent_task_service: PersistentTaskService
     session_stop_service: SessionStopService
+    session_title_service: SessionTitleService
     session_skill_untrack_service: SessionSkillUntrackService
     session_context_fork_service: SessionContextForkService
     session_turn_replay_service: SessionTurnReplayService
@@ -118,13 +124,13 @@ class _AppContainerProtocol(Protocol):
     context_compaction_service: ContextCompactionService
     compaction_policy_catalog_service: CompactionPolicyCatalogService
     derived_execution_service: DerivedExecutionService
-    session_changes_service: SessionChangesService
     session_information_service: SessionInformationService
     session_context_query_service: SessionContextQueryService
     session_resource_service: SessionResourceService
     terminal_resource_owner: TerminalResourceOwner
     browser_resource_owner: BrowserResourceOwner
     session_service: SessionService
+    thread_deletion: ThreadDeletionService
     llm_request_log_reader: LLMRequestLogReader
     html_snapshot_store: HtmlSnapshotStore
     agent_tool_settings_service: AgentToolSettingsService
@@ -136,9 +142,8 @@ class _AppContainerProtocol(Protocol):
     node_debug_service: NodeDebugService
     session_orchestrator: SessionMessageOrchestrator
     session_catalog_service: SessionCatalogService
-    session_generation_service: SessionGenerationService
     session_communication_service: SessionCommunicationService
-    team_service: TeamCoordinationService
+    team_service: TeamCoordinationService | None
     mcp_catalog_owner: McpCatalogOwner
     mcp_connection_service: McpConnectionService
     workspace_activity_service: WorkspaceActivityService
@@ -313,6 +318,10 @@ def get_user_question_service(request: Request) -> UserQuestionService:
     return get_workspace_container(request).user_question_service
 
 
+def get_thread_notice_service(request: Request) -> ThreadNoticeService:
+    return get_workspace_container(request).thread_notice_service
+
+
 def get_message_service(request: Request) -> MessageService:
     return _require_service(request, "message_service", MessageService, "MessageService 尚未在应用启动阶段初始化")
 
@@ -343,10 +352,6 @@ def get_session_skill_untrack_service(request: Request) -> SessionSkillUntrackSe
 
 def get_message_stream_store(request: Request) -> MessageStreamStore:
     return _require_service(request, "message_stream_store", MessageStreamStore, "MessageStreamStore 尚未在应用启动阶段初始化")
-
-
-def get_session_changes_service(request: Request) -> SessionChangesService:
-    return _require_service(request, "session_changes_service", SessionChangesService, "SessionChangesService 尚未在应用启动阶段初始化")
 
 
 def get_session_information_service(request: Request) -> SessionInformationService:
@@ -382,6 +387,20 @@ def get_session_resource_service(request: Request) -> SessionResourceService:
 
 def get_session_service(request: Request) -> SessionService:
     return _require_service(request, "session_service", SessionService, "SessionService 尚未在应用启动阶段初始化")
+
+
+def get_thread_deletion(request: Request) -> ThreadDeletionService:
+    return _require_service(request, "thread_deletion", ThreadDeletionService, "ThreadDeletionService 尚未在应用启动阶段初始化")
+
+
+def get_session_title_service(request: Request) -> SessionTitleService:
+    return _require_service(request, "session_title_service", SessionTitleService, "SessionTitleService 尚未在应用启动阶段初始化")
+
+
+def get_workspace_copy_source(request: Request) -> GatewaySessionContextClient:
+    return _require_service(
+        request, "workspace_session_context_transport", GatewaySessionContextClient, "Gateway 会话传输尚未初始化",
+    )
 
 
 def get_session_context_fork_service(request: Request) -> SessionContextForkService:
@@ -462,8 +481,16 @@ def get_session_communication_service(request: Request) -> SessionCommunicationS
     return _require_service(request, "session_communication_service", SessionCommunicationService, "SessionCommunicationService 尚未在应用启动阶段初始化")
 
 
-def get_team_service(request: Request) -> TeamCoordinationService:
-    return _require_service(request, "team_service", TeamCoordinationService, "TeamCoordinationService 尚未初始化")
+def get_optional_team_service(request: Request) -> TeamCoordinationService | None:
+    return _get_container(request).team_service
+
+
+def get_team_service(
+    service: Annotated[TeamCoordinationService | None, Depends(get_optional_team_service)],
+) -> TeamCoordinationService:
+    if service is None:
+        raise HTTPException(status_code=409, detail="当前 Workspace 未启用团队贡献")
+    return service
 
 
 def get_session_orchestrator(request: Request) -> SessionMessageOrchestrator:
@@ -480,10 +507,6 @@ def get_session_catalog_service(request: Request) -> SessionCatalogService:
 
 def get_workspace_search_service(request: Request) -> WorkspaceSearchService:
     return _require_service(request, "workspace_search_service", WorkspaceSearchService, "WorkspaceSearchService 尚未在应用启动阶段初始化")
-
-
-def get_session_generation_service(request: Request) -> SessionGenerationService:
-    return _require_service(request, "session_generation_service", SessionGenerationService, "SessionGenerationService 尚未在应用启动阶段初始化")
 
 
 def get_thread_residency_tracker(request: Request) -> ThreadResidencyTracker:

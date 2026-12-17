@@ -13,28 +13,21 @@ import type { AppState } from "../../types/frontend";
 import type { Agent } from "../../types/backend";
 import Composer from "./Composer";
 import { installComposerTestGlobals } from "./composerTestFixtures";
+import { sessionScopeKey } from "../../state/session/sessionScope";
 
-const WORKSPACE_ID = JSON.stringify(["gateway", "workspace"]);
+const WORKSPACE_UUID = "00000000-0000-0000-0000-000000000001";
+const WORKSPACE_ID = JSON.stringify(["gateway", WORKSPACE_UUID]);
+const THREAD_ID = "thr_00000000700070008000000000000001";
 const SESSION_A = "session_a";
 const SESSION_B = "session_b";
-const SCOPE_KEY = "workspace::session_a";
+const SCOPE_KEY = sessionScopeKey(WORKSPACE_ID, SESSION_A);
 
 const agent = (): Agent => ({
   agent_id: "default",
   name: "default",
-  model: "primary",
+  default_model_plan_id: "default",
   tools: [],
   capabilities: [],
-  models: [
-    {
-      model_ref: { provider_id: "provider_a", model_id: "default" },
-      model: "model-a",
-      custom_llm_provider: "openai",
-      available: true,
-      workspace_default: false,
-      configuration_error: null,
-    },
-  ],
   workspace_default: false,
 }) as unknown as Agent;
 
@@ -44,12 +37,15 @@ function appState(sessionId: string): AppState {
     activeGatewayWorkspaceId: WORKSPACE_ID,
     currentSession: {
       session_id: sessionId,
-      workspace_id: WORKSPACE_ID,
+      thread_id: THREAD_ID,
+      workspace_id: WORKSPACE_UUID,
       title: sessionId,
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     },
     currentSessionWorkspaceId: WORKSPACE_ID,
+    threadSelection: { session_id: sessionId, thread_id: THREAD_ID, revision: 1,
+      agent_id: "default", model_plan_id: "default" },
     contentView: "default",
     uiSettings: {
       layout: {},
@@ -59,8 +55,8 @@ function appState(sessionId: string): AppState {
     },
     agents: [agent()],
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
     currentGoal: null,
     currentGoalSessionId: null,
     goalLoading: false,
@@ -103,7 +99,7 @@ function mountComposer(
     const ref = useRef<ComposerStateSnapshot | null>(null);
     const snapshot = reuseComposerStateSnapshot(
       ref.current,
-      selectComposerState(state, SCOPE_KEY),
+      selectComposerState(state, sessionScopeKey(WORKSPACE_ID, state.currentSession!.session_id)),
     );
     ref.current = snapshot;
     const value = useMemo<ComposerContextType>(
@@ -135,6 +131,8 @@ let restoreComposerGlobals = () => {};
 
 function installComposerEnvironment(): void {
   restoreComposerGlobals = installComposerTestGlobals();
+  const observe = spyOn(executionApi, "observeThreadExecution").mockResolvedValue(undefined);
+  executionMocks.push(() => observe.mockRestore());
 }
 
 afterEach(() => {
@@ -152,14 +150,16 @@ describe("Composer 会话作用域守卫：在途提交只回写发起它的会�
   test("停止在途切换会话后，迟到失败不进入另一会话错误区", async () => {
     installComposerEnvironment();
     let state = appState(SESSION_A);
-    state.activeJobIdsBySession.set(SCOPE_KEY, "job-a");
-    state.currentSession!.thread_id = "main";
+    state.activeJobIdsByThreadScope.set(SCOPE_KEY, "job-a");
     let reject!: (error: Error) => void;
-    const read = spyOn(executionApi, "getThreadExecutionControl").mockImplementation(async (_port, _workspace, session, thread) => ({
-      session_id: session, thread_id: thread, job_id: "job-a", execution_id: "execution-a", state: "running", advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0,
-    }));
+    const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, session, thread, listener) => {
+      if (session === SESSION_A) listener.control?.({
+        session_id: session, thread_id: thread, job_id: "job-a", execution_id: "execution-a", state: "running",
+        advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0,
+      });
+    });
     const control = spyOn(executionApi, "controlThreadExecution").mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
-    executionMocks.push(() => read.mockRestore(), () => control.mockRestore());
+    executionMocks.push(() => observe.mockRestore(), () => control.mockRestore());
     const { renderer, element } = mountComposer(() => state, baseActions());
     await act(async () => { await Promise.resolve(); });
     try {

@@ -65,7 +65,7 @@ test("外部绝对 cwd 经真实创建、落盘和恢复后仍传给同一 PTY �
     workerDirectories.push(options.cwd);
     return { pid: null };
   });
-  t.mock.method(IsolatedPtyProcess.prototype, "shutdown", async () => {});
+  t.mock.method(IsolatedPtyProcess.prototype, "shutdown", async () => "terminated");
   const manager = new TerminalManager({ workspaceRoot, workspaceId });
   t.after(() => manager.shutdown());
   await manager.init();

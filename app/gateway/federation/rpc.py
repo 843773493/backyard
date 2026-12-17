@@ -25,24 +25,29 @@ import hashlib
 import logging
 import secrets
 import time
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+import httpx
 from boxteam_plugin_sdk.request_context import (
     require_current_request_id,
     reset_current_request_id,
     set_current_request_id,
 )
 
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.channel import (
     THREAD_COLLABORATION_OPERATIONS,
     FederationChannelSession,
     FederationRequestHandler,
-    require_relay_capability,
+    require_thread_collaboration,
 )
 from app.gateway.federation.grants import (
     DISCOVERY_GRANT_LIFETIME_SECONDS,
@@ -51,6 +56,7 @@ from app.gateway.federation.grants import (
     MAX_TRANSIT_GATEWAYS,
     FederationGrant,
     OperationKind,
+    required_wait_grant_lifetime,
     sign_grant,
     validate_grant_operation,
     verify_grant,
@@ -67,7 +73,6 @@ from app.gateway.federation.messages import (
 )
 from app.gateway.federation.policy import Capability, FederationPolicyStore
 from app.gateway.federation.ports import (
-    FederationCatalogPort,
     FederationSessionMainPort,
     FederationSpoke,
     FederationSpokeDirectoryPort,
@@ -79,6 +84,7 @@ from app.gateway.federation.protocol import (
     METHOD_RELAY,
     METHOD_SKILL_SOURCES,
     METHOD_STATUS,
+    optional_float,
     require_str,
 )
 from app.gateway.federation.skill_sources import (
@@ -100,8 +106,10 @@ from app.protocol.federation import (
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
     FEDERATION_TARGET_AMBIGUOUS,
     FEDERATION_TARGET_NOT_RESOLVABLE,
+    FEDERATION_TARGET_OWNER_REJECTED,
     FEDERATION_TRANSIT_LIMIT_EXCEEDED,
     FEDERATION_UNKNOWN_PEER,
+    WAIT_RELAY_MARGIN_SECONDS,
     FederationError,
 )
 from app.schemas.gateway.federation_targets import (
@@ -112,8 +120,18 @@ from app.schemas.gateway.federation_targets import (
     ResourceNavigationGrantTarget,
     TextMutationGrantTarget,
 )
+from app.services.business.communication.wait import MAX_WAIT_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
+
+
+def _remaining_wait_relay(deadline_at: float | None) -> float:
+    if deadline_at is None:
+        raise FederationError(FEDERATION_MALFORMED_FRAME, "wait relay 缺少来源 Workspace 的传输期限")
+    remaining = remaining_deadline(deadline_at)
+    if remaining > MAX_WAIT_TIMEOUT_SECONDS + WAIT_RELAY_MARGIN_SECONDS + GRANT_CLOCK_SKEW_SECONDS:
+        raise FederationError(FEDERATION_MALFORMED_FRAME, "wait relay 超过允许的传输预算")
+    return remaining
 
 
 @contextmanager
@@ -135,14 +153,14 @@ class FederationRpcService:
     policy_store: FederationPolicyStore
     control_store: FederationControlStore
     signing_key: object
-    catalog: FederationCatalogPort
     session_main: FederationSessionMainPort
     credential_store: FederationCredentialStore
     spoke_directory: FederationSpokeDirectoryPort | None = None
     gateway_skill_sources: GatewaySkillSourcePort | None = None
-    _channels: dict[str, FederationChannelSession] = field(default_factory=dict)
+    reverse_access: Callable[[str, str, str, bool], AbstractAsyncContextManager[None]] | None = None
+    _channels: dict[tuple[str, str], FederationChannelSession] = field(default_factory=dict)
     _local_channels: dict[str, FederationChannelSession] = field(default_factory=dict)
-    _hub_channels: dict[str, FederationChannelSession] = field(default_factory=dict)
+    _hub_channels: dict[tuple[str, str], FederationChannelSession] = field(default_factory=dict)
 
     # --- channel 生命周期 -------------------------------------------------
 
@@ -157,7 +175,8 @@ class FederationRpcService:
 
     async def _register_channel(self, session: FederationChannelSession, *, direction: str) -> None:
         channels = self._hub_channels if session.local_role == "spoke" else self._channels
-        previous = channels.get(session.peer_gateway_id)
+        key = (session.peer_gateway_id, session.handshake.peer.connection_id)
+        previous = channels.get(key)
         self.control_store.register_channel(
             channel_instance_id=session.channel_instance_id,
             peer_gateway_id=session.peer_gateway_id,
@@ -166,7 +185,7 @@ class FederationRpcService:
             direction=direction,
         )
         self._local_channels[session.channel_instance_id] = session
-        channels[session.peer_gateway_id] = session
+        channels[key] = session
         if previous is not None and previous.channel_instance_id != session.channel_instance_id:
             await previous.close(FederationError(FEDERATION_AUTHORIZATION_REVOKED, "channel 已被新的 epoch 替代"))
             await previous.join()
@@ -178,9 +197,9 @@ class FederationRpcService:
         )
         self._local_channels.pop(channel_instance_id, None)
         for channels in (self._channels, self._hub_channels):
-            for gateway_id, session in tuple(channels.items()):
+            for key, session in tuple(channels.items()):
                 if session.channel_instance_id == channel_instance_id:
-                    channels.pop(gateway_id)
+                    channels.pop(key)
 
     async def adopt_outbound_channel(self, session: FederationChannelSession) -> None:
         """hub 记录到 spoke 的 outbound channel（拨号成功后调用）。"""
@@ -194,17 +213,29 @@ class FederationRpcService:
         return self._hub_channel_for(None)
 
     def _hub_channel_for(self, gateway_id: str | None) -> FederationChannelSession | None:
-        if gateway_id is not None and gateway_id in self._hub_channels and not self._hub_channels[gateway_id].closed:
-            return self._hub_channels[gateway_id]
-        channels = tuple(channel for channel in self._hub_channels.values() if not channel.closed)
+        active = tuple(channel for channel in self._hub_channels.values() if not channel.closed)
+        matches = tuple(channel for channel in active if channel.peer_gateway_id == gateway_id)
+        channels = matches or active
         if len(channels) > 1:
             raise FederationError(FEDERATION_TARGET_AMBIGUOUS, "存在多个入口 Gateway，无法唯一确定协作中继")
         return channels[0] if channels else None
 
-    def channel_to(self, gateway_id: str, *, qualified: bool = False) -> FederationChannelSession:
-        session = self._channels.get(gateway_id)
-        if qualified and self.spoke_directory is not None and gateway_id not in {spoke.gateway_id for spoke in self.spoke_directory.active_spokes()}:
+    def channel_to(self, gateway_id: str, *, qualified: bool = False, connection_id: str | None = None) -> FederationChannelSession:
+        directory = self.spoke_directory
+        registered = tuple(spoke.connection_id for spoke in directory.active_spokes() if spoke.gateway_id == gateway_id) if directory is not None else ()
+        if qualified and directory is not None and not registered:
             raise FederationError(FEDERATION_UNKNOWN_PEER, "authority 指向未登记的直接 spoke")
+        if connection_id is not None and directory is not None and connection_id not in registered:
+            raise FederationError(FEDERATION_UNKNOWN_PEER, "所选连接未登记为目标 Gateway 的直接 spoke")
+        candidates = (connection_id,) if connection_id is not None else registered or tuple(
+            route for peer, route in self._channels if peer == gateway_id)
+        if len(candidates) > 1:
+            raise FederationError(FEDERATION_TARGET_AMBIGUOUS, "目标 Gateway 有多条连接，请明确选择连接")
+        session = self._channels.get((gateway_id, candidates[0])) if candidates else None
+        if session is None and qualified and connection_id is None and registered and any(
+            peer == gateway_id and not channel.closed for (peer, _), channel in self._channels.items()
+        ):
+            raise FederationError(FEDERATION_UNKNOWN_PEER, "目标 Gateway 的现有 channel 与登记连接不一致")
         if session is None or session.closed:
             raise FederationError(
                 FEDERATION_CHANNEL_CLOSED if qualified else FEDERATION_TARGET_NOT_RESOLVABLE,
@@ -314,24 +345,38 @@ class FederationRpcService:
                 "channel_epoch": session.channel_epoch,
                 "policy_revision": self.policy_store.snapshot.revision,
             }
+        if session.local_role == "hub":
+            if method not in (METHOD_DISCOVERY, METHOD_RELAY):
+                raise FederationError(FEDERATION_CAPABILITY_DENIED, f"不支持反向调用的方法: {method!r}")
+            self._check_channel(session)
+            origin = self._channel_bound_origin(session)
+            if self.reverse_access is None:
+                raise FederationError(FEDERATION_CAPABILITY_DENIED, "本机未开放反向访问")
+            peer = session.handshake.peer
+            if method == METHOD_DISCOVERY:
+                async with self.reverse_access(peer.connection_id, origin, peer.signing_key_fingerprint, False):
+                    return await self._serve_discovery_as_hub(request=request, session=session, deadline_at=deadline_at)
+            target, operation = require_target(request), require_operation(request)
+            interrupt_wait = target.gateway_id == self.gateway_id and operation == "wait"
+            try:
+                async with self.reverse_access(peer.connection_id, origin, peer.signing_key_fingerprint, interrupt_wait):
+                    return await self._serve_relay_as_hub(request=request, session=session, deadline_at=deadline_at,
+                                                         target=target, operation=operation)
+            except FederationError as error:
+                if error.detail.get("reason") == "reverse_access_revoked":
+                    with _after_relay_handoff(operation):
+                        raise
+                raise
         if method == METHOD_SKILL_SOURCES:
             return await serve_gateway_skill_sources(
                 self, request, session=session, deadline_at=deadline_at,
             )
         if method == METHOD_DISCOVERY:
-            if session.local_role == "spoke":
-                return await self._serve_discovery_as_spoke(
-                    request=request, session=session, deadline_at=deadline_at
-                )
-            return await self._serve_discovery_as_hub(
+            return await self._serve_discovery_as_spoke(
                 request=request, session=session, deadline_at=deadline_at
             )
         if method == METHOD_RELAY:
-            if session.local_role == "spoke":
-                return await self._serve_relay_as_spoke(
-                    request=request, session=session, deadline_at=deadline_at
-                )
-            return await self._serve_relay_as_hub(
+            return await self._serve_relay_as_spoke(
                 request=request, session=session, deadline_at=deadline_at
             )
         raise FederationError(FEDERATION_CAPABILITY_DENIED, f"不支持的方法: {method!r}")
@@ -354,12 +399,12 @@ class FederationRpcService:
         if deadline_at is None:
             deadline_at = time.time() + FEDERATION_DEADLINE_SECONDS
         remaining_deadline(deadline_at)
-        self._authorize(capability="discovery", origin=self.gateway_id, session=None)
+        self._require_current_policy(capability="discovery", origin=self.gateway_id, session=None)
         visited: tuple[str, ...] = (self.gateway_id,)
-        matches = await self._local_matches(session_id, workspace_id=workspace_id) if gateway_id in {None, self.gateway_id} else []
+        matches = await self._local_matches(session_id, workspace_id=workspace_id, deadline_at=deadline_at) if gateway_id in {None, self.gateway_id} else []
         if gateway_id == self.gateway_id:
             pass
-        elif self.local_role == "hub" and gateway_id not in self._hub_channels:
+        elif self.local_role == "hub" and not any(peer == gateway_id for peer, _ in self._hub_channels):
             # 本地即 hub：直接向其它 active spoke fan-out 一次。
             remaining_deadline(deadline_at)
             matches.extend(
@@ -412,7 +457,7 @@ class FederationRpcService:
             matches = [item for item in matches if item.get("gateway_id") == gateway_id]
         if workspace_id is not None:
             matches = [item for item in matches if item.get("workspace_id") == workspace_id]
-        self._authorize(capability="discovery", origin=self.gateway_id, session=None)
+        self._require_current_policy(capability="discovery", origin=self.gateway_id, session=None)
         if not matches:
             raise FederationError(
                 FEDERATION_TARGET_NOT_RESOLVABLE,
@@ -433,6 +478,7 @@ class FederationRpcService:
         operation: OperationKind,
         body: dict[str, object],
         deadline_at: float | None = None,
+        connection_id: str | None = None,
     ) -> dict[str, object]:
         """把一个 operation 经唯一 hub transit 送到目标并取回 target envelope。
 
@@ -441,19 +487,23 @@ class FederationRpcService:
         """
 
         validate_grant_operation(target, operation)
+        remaining = _remaining_wait_relay(deadline_at) if operation == "wait" else remaining_deadline(deadline_at)
         if deadline_at is None:
-            deadline_at = time.time() + FEDERATION_DEADLINE_SECONDS
-        remaining = remaining_deadline(deadline_at)
-        self._authorize(capability=operation, origin=self.gateway_id, session=None)
+            deadline_at = time.time() + remaining
+        self._require_current_policy(capability=operation, origin=self.gateway_id, session=None)
         if target.gateway_id == self.gateway_id:
+            if connection_id is not None:
+                raise FederationError(FEDERATION_UNKNOWN_PEER, "本机目标没有远端连接")
             return await self._execute_local(target=target, operation=operation, body=body, origin=self.gateway_id, remaining=remaining)
-        if self.local_role == "hub" and target.gateway_id not in self._hub_channels:
+        if connection_id is not None or (self.local_role == "hub" and not any(peer == target.gateway_id for peer, _ in self._hub_channels)):
             assert_hop_budget((self.gateway_id, target.gateway_id))
             forwarded = {
                 "body": body, "request_id": require_current_request_id("联邦 relay"),
                 "operation": operation, "target": target.to_payload(), "visited": [self.gateway_id],
                 "max_transit_gateways": MAX_TRANSIT_GATEWAYS, "max_gateway_hops": MAX_GATEWAY_HOPS,
             }
+            if operation == "wait":
+                forwarded["wait_deadline_at"] = deadline_at
             grant = self._sign_grant(
                 grant_kind="operation",
                 origin_gateway_id=self.gateway_id,
@@ -465,18 +515,12 @@ class FederationRpcService:
                 operation=operation,
                 request_preimage=forwarded,
             )
-            channel = self.channel_to(target.gateway_id, qualified=isinstance(target, (ContextGrantTarget, ForkGrantTarget, ResourceNavigationGrantTarget, TextMutationGrantTarget)))
-            require_relay_capability(channel, operation)
-            result = await channel.request(
-                method=METHOD_RELAY,
-                request={**forwarded, "grant": grant.encode()},
-                timeout=remaining,
-                deadline_at=deadline_at,
+            channel = self.channel_to(target.gateway_id, connection_id=connection_id,
+                                      qualified=isinstance(target, (ContextGrantTarget, ForkGrantTarget, ResourceNavigationGrantTarget, TextMutationGrantTarget)))
+            return await self._request_relay(
+                channel, target=target, operation=operation, request={**forwarded, "grant": grant.encode()},
+                timeout=remaining, deadline_at=deadline_at, origin=self.gateway_id,
             )
-            with _after_relay_handoff(operation):
-                self._check_channel(channel)
-                self._authorize(capability=operation, origin=self.gateway_id, session=None)
-            return result
         hub_channel = self._hub_channel_for(target.gateway_id)
         if hub_channel is None or hub_channel.closed:
             raise FederationError(
@@ -484,9 +528,8 @@ class FederationRpcService:
                 "本地没有可用 hub channel，无法 transit 到目标 Gateway",
             )
         self._check_channel(hub_channel)
-        require_relay_capability(hub_channel, operation)
-        result = await hub_channel.request(
-            method=METHOD_RELAY,
+        return await self._request_relay(
+            hub_channel, target=target, operation=operation,
             request={
                 "nonce": new_origin_nonce(),
                 "body": body,
@@ -496,13 +539,34 @@ class FederationRpcService:
                 "visited": [self.gateway_id],
                 "max_transit_gateways": MAX_TRANSIT_GATEWAYS,
                 "max_gateway_hops": MAX_GATEWAY_HOPS,
+                **({"wait_deadline_at": deadline_at} if operation == "wait" else {}),
             },
             timeout=remaining,
             deadline_at=deadline_at,
+            origin=self.gateway_id,
         )
+
+    async def _request_relay(
+        self, channel: FederationChannelSession, *, target: FederationGrantTarget, operation: OperationKind,
+        request: dict[str, object], timeout: float, deadline_at: float | None,
+        origin: str, inbound: FederationChannelSession | None = None,
+    ) -> dict[str, object]:
+        if isinstance(target, GrantTarget):
+            require_thread_collaboration(channel)
+        result: dict[str, object] | FederationError
+        try:
+            result = await channel.request(method=METHOD_RELAY, request=request, timeout=timeout, deadline_at=deadline_at)
+        except FederationError as error:
+            if error.code != FEDERATION_TARGET_OWNER_REJECTED:
+                raise
+            result = error
         with _after_relay_handoff(operation):
-            self._check_channel(hub_channel)
-            self._authorize(capability=operation, origin=self.gateway_id, session=None)
+            self._check_channel(channel)
+            if inbound is not None:
+                self._require_current_policy(capability="transit", origin=origin, session=inbound, require_explicit=True)
+            self._require_current_policy(capability=operation, origin=origin, session=inbound)
+        if isinstance(result, FederationError):
+            raise result
         return result
 
     async def _serve_discovery_as_hub(
@@ -516,7 +580,7 @@ class FederationRpcService:
 
         origin = self._channel_bound_origin(session)
         session_id = require_str(request, "session_id")
-        self._adopt_origin_envelope(
+        self._record_origin_first_use(
             request=request, session=session, grant_kind="origin_discovery"
         )
         visited, max_transit, max_hops = require_discovery_scope(
@@ -528,18 +592,24 @@ class FederationRpcService:
         path = (*visited, self.gateway_id)
         assert_hop_budget(path)
         remaining_deadline(deadline_at)
-        self._authorize(capability="discovery", origin=origin, session=session)
+        self._require_current_policy(capability="discovery", origin=origin, session=session)
         gateway_id = request.get("gateway_id")
         workspace_id = request.get("workspace_id")
         if gateway_id is not None:
             gateway_id = require_str(request, "gateway_id")
         if workspace_id is not None:
             workspace_id = require_str(request, "workspace_id")
-        # 直接查询 hub 本地候选不经过中转；继续向 spoke 查询才需要 transit。
-        if gateway_id != self.gateway_id:
-            self._authorize(capability="transit", origin=origin, session=session)
-        matches = await self._local_matches(session_id, workspace_id=workspace_id) if gateway_id in {None, self.gateway_id} else []
-        if gateway_id != self.gateway_id:
+        # 未指定目标时，只有单独授予中继权限才向其它 Gateway 查找。
+        transit = gateway_id != self.gateway_id and (
+            gateway_id is not None or self.policy_store.snapshot.evaluate(
+                capability="transit", origin_gateway_id=origin,
+                principal_ref=principal_ref_for_gateway(origin), require_explicit=True,
+            )
+        )
+        if transit:
+            self._require_current_policy(capability="transit", origin=origin, session=session, require_explicit=True)
+        matches = await self._local_matches(session_id, workspace_id=workspace_id, deadline_at=deadline_at) if gateway_id in {None, self.gateway_id} else []
+        if transit:
             matches.extend(
                 await self._fan_out_discovery(
                     session_id=session_id,
@@ -551,9 +621,9 @@ class FederationRpcService:
                     deadline_at=deadline_at,
                 )
             )
-        self._authorize(capability="discovery", origin=origin, session=session)
-        if gateway_id != self.gateway_id:
-            self._authorize(capability="transit", origin=origin, session=session)
+        self._require_current_policy(capability="discovery", origin=origin, session=session)
+        if transit:
+            self._require_current_policy(capability="transit", origin=origin, session=session, require_explicit=True)
         return discovery_response(self.gateway_id, matches)
 
     async def _serve_relay_as_hub(
@@ -562,16 +632,18 @@ class FederationRpcService:
         request: dict[str, object],
         session: FederationChannelSession,
         deadline_at: float | None,
+        target: FederationGrantTarget,
+        operation: OperationKind,
     ) -> dict[str, object]:
         """hub 中转 ``B → A → C`` 并原路返回 relay envelope。"""
 
         origin = self._channel_bound_origin(session)
-        self._adopt_origin_envelope(
+        self._record_origin_first_use(
             request=request, session=session, grant_kind="origin_operation"
         )
-        operation = require_operation(request)
-        target = require_target(request)
         validate_grant_operation(target, operation)
+        if operation == "wait" and optional_float(request, "wait_deadline_at") != deadline_at:
+            raise FederationError(FEDERATION_MALFORMED_FRAME, "wait relay 传输期限与来源不一致")
         visited, _max_transit, _max_hops = require_discovery_scope(
             request, local_gateway_id=self.gateway_id
         )
@@ -581,21 +653,32 @@ class FederationRpcService:
         assert_hop_budget(path)
         if target.gateway_id in visited:
             raise FederationError(FEDERATION_TRANSIT_LIMIT_EXCEEDED, "relay 目标造成回环")
-        self._authorize(capability="transit", origin=origin, session=session)
-        self._authorize(capability=operation, origin=origin, session=session)
+        is_transit = target.gateway_id != self.gateway_id
+        self._require_current_policy(capability="transit", origin=origin, session=session, require_explicit=is_transit)
+        self._require_current_policy(capability=operation, origin=origin, session=session)
+        remaining = _remaining_wait_relay(deadline_at) if operation == "wait" else remaining_deadline(deadline_at)
         if target.gateway_id == self.gateway_id:
-            result = await self._execute_local(target=target, operation=operation, body=request.get("body"), origin=origin, remaining=remaining_deadline(deadline_at))
+            result: dict[str, object] | FederationError
+            try:
+                result = await self._execute_local(target=target, operation=operation, body=request.get("body"), origin=origin, remaining=remaining)
+            except FederationError as error:
+                if error.code != FEDERATION_TARGET_OWNER_REJECTED:
+                    raise
+                result = error
             with _after_relay_handoff(operation):
-                self._authorize(capability="transit", origin=origin, session=session)
-                self._authorize(capability=operation, origin=origin, session=session)
+                self._require_current_policy(capability="transit", origin=origin, session=session)
+                self._require_current_policy(capability=operation, origin=origin, session=session)
+            if isinstance(result, FederationError):
+                raise result
             return result
         principal = principal_ref_for_gateway(origin)
-        remaining = remaining_deadline(deadline_at)
         forwarded = {
             "body": request.get("body"), "request_id": require_current_request_id("联邦 relay"),
             "operation": operation, "target": target.to_payload(), "visited": list(path[:-1]),
             "max_transit_gateways": MAX_TRANSIT_GATEWAYS, "max_gateway_hops": MAX_GATEWAY_HOPS,
         }
+        if operation == "wait":
+            forwarded["wait_deadline_at"] = deadline_at
         grant = self._sign_grant(
             grant_kind="operation",
             origin_gateway_id=origin,
@@ -608,17 +691,10 @@ class FederationRpcService:
             request_preimage=forwarded,
         )
         channel = self.channel_to(target.gateway_id, qualified=isinstance(target, (ContextGrantTarget, ForkGrantTarget, ResourceNavigationGrantTarget, TextMutationGrantTarget)))
-        require_relay_capability(channel, operation)
-        inner = await channel.request(
-            method=METHOD_RELAY,
-            request={**forwarded, "grant": grant.encode()},
-            timeout=remaining,
-            deadline_at=deadline_at,
+        inner = await self._request_relay(
+            channel, target=target, operation=operation, request={**forwarded, "grant": grant.encode()},
+            timeout=remaining, deadline_at=deadline_at, origin=origin, inbound=session,
         )
-        with _after_relay_handoff(operation):
-            self._check_channel(channel)
-            self._authorize(capability="transit", origin=origin, session=session)
-            self._authorize(capability=operation, origin=origin, session=session)
         return {
             "relayed_by": self.gateway_id,
             "origin_gateway_id": origin,
@@ -646,22 +722,22 @@ class FederationRpcService:
             if not spokes:
                 raise FederationError(FEDERATION_UNKNOWN_PEER, "authority 指向未登记的直接 spoke")
         principal = principal_ref_for_gateway(origin)
-        eligible_spokes: list[FederationSpoke] = []
+        eligible_spokes: dict[str, None] = {}
         for spoke in spokes:
             if spoke.gateway_id in path:
                 if gateway_id is not None:
                     raise FederationError(FEDERATION_TRANSIT_LIMIT_EXCEEDED, "discovery authority 指向已访问 Gateway")
                 continue
 
-            eligible_spokes.append(spoke)
+            eligible_spokes[spoke.gateway_id] = None
 
-        async def query_spoke(spoke: FederationSpoke) -> list[dict[str, object]]:
-            self._authorize(capability="discovery", origin=origin, session=origin_channel)
+        async def query_spoke(peer_gateway_id: str) -> list[dict[str, object]]:
+            self._require_current_policy(capability="discovery", origin=origin, session=origin_channel)
             if origin != self.gateway_id:
-                self._authorize(capability="transit", origin=origin, session=origin_channel)
+                self._require_current_policy(capability="transit", origin=origin, session=origin_channel, require_explicit=True)
             remaining = remaining_deadline(deadline_at)
-            channel = self.channel_to(spoke.gateway_id, qualified=gateway_id is not None)
-            target_path = (*path, spoke.gateway_id)
+            channel = self.channel_to(peer_gateway_id, qualified=gateway_id is not None)
+            target_path = (*path, peer_gateway_id)
             assert_hop_budget(target_path)
             forwarded = {
                 "request_id": require_current_request_id("联邦 discovery"), "session_id": session_id,
@@ -672,7 +748,7 @@ class FederationRpcService:
             grant = self._sign_grant(
                 grant_kind="discovery",
                 origin_gateway_id=origin,
-                audience_gateway_id=spoke.gateway_id,
+                audience_gateway_id=peer_gateway_id,
                 transit_path=target_path,
                 principal_ref=principal,
                 lifetime=min(DISCOVERY_GRANT_LIFETIME_SECONDS, remaining),
@@ -685,9 +761,9 @@ class FederationRpcService:
                 deadline_at=deadline_at,
             )
             self._check_channel(channel)
-            self._authorize(capability="discovery", origin=origin, session=origin_channel)
+            self._require_current_policy(capability="discovery", origin=origin, session=origin_channel)
             if origin != self.gateway_id:
-                self._authorize(capability="transit", origin=origin, session=origin_channel)
+                self._require_current_policy(capability="transit", origin=origin, session=origin_channel, require_explicit=True)
             raw_matches = result.get("matches")
             if not isinstance(raw_matches, list):
                 raise FederationError(
@@ -729,7 +805,7 @@ class FederationRpcService:
     ) -> dict[str, object]:
         """spoke 仅查本地 cold catalog 且不得递归。"""
 
-        grant = self._verify_inbound_grant(
+        grant = self._admit_inbound_grant(
             request=request,
             session=session,
             expected_kind="discovery",
@@ -754,9 +830,9 @@ class FederationRpcService:
         workspace_id = request.get("workspace_id")
         if workspace_id is not None:
             workspace_id = require_str(request, "workspace_id")
-        matches = await self._local_matches(session_id, workspace_id=workspace_id)
-        self._verify_grant_current(grant, request, session)
-        self._authorize(capability="discovery", origin=grant.origin_gateway_id, session=session)
+        matches = await self._local_matches(session_id, workspace_id=workspace_id, deadline_at=deadline_at)
+        self._reverify_grant_binding(grant, request, session)
+        self._require_current_policy(capability="discovery", origin=grant.origin_gateway_id, session=session)
         return discovery_response(self.gateway_id, matches)
 
     async def _serve_relay_as_spoke(
@@ -766,15 +842,23 @@ class FederationRpcService:
         session: FederationChannelSession,
         deadline_at: float | None,
     ) -> dict[str, object]:
-        """target 侧以受信 hub 身份与最新 local policy 重新授权并解析 main thread。"""
+        """目标侧以受信 hub 身份和最新策略复核同一个授权目标。"""
 
         operation = require_operation(request)
         capability = operation
-        grant = self._verify_inbound_grant(
+        minimum_remaining = 0.0
+        if operation == "wait":
+            if optional_float(request, "wait_deadline_at") != deadline_at:
+                raise FederationError(FEDERATION_MALFORMED_FRAME, "wait relay 传输期限与已签授权不一致")
+            minimum_remaining = required_wait_grant_lifetime(
+                effective_timeout_seconds=max(0.0, _remaining_wait_relay(deadline_at) - WAIT_RELAY_MARGIN_SECONDS),
+            )
+        grant = self._admit_inbound_grant(
             request=request,
             session=session,
             expected_kind="operation",
             capability=capability,
+            minimum_remaining_seconds=minimum_remaining,
         )
         target = require_target(request)
         validate_grant_operation(target, operation)
@@ -798,26 +882,29 @@ class FederationRpcService:
                 "relay 请求声明的路径与 grant 绑定路径不一致",
                 detail={"path": list(path), "grant": list(grant.transit_path)},
             )
-        if operation == "wait":
-            from app.schemas.internal_v2.communication import (
-                CommunicationObservationRequest,
+        result: dict[str, object] | FederationError
+        try:
+            result = await self._execute_local(
+                target=target, operation=operation, body=request.get("body"),
+                origin=grant.origin_gateway_id, remaining=remaining_deadline(deadline_at),
             )
-            body = CommunicationObservationRequest.model_validate(request.get("body"))
-            wait_deadline = datetime.fromisoformat(body.query["deadline"]["deadline_at_utc"])
-            effective = max((wait_deadline - datetime.now(UTC)).total_seconds(), 0)
-            self._verify_grant_current(grant, request, session, minimum_remaining_seconds=effective + GRANT_CLOCK_SKEW_SECONDS)
-        result = await self._execute_local(target=target, operation=operation, body=request.get("body"), origin=grant.origin_gateway_id, remaining=remaining_deadline(deadline_at))
+        except FederationError as error:
+            if error.code != FEDERATION_TARGET_OWNER_REJECTED:
+                raise
+            result = error
         with _after_relay_handoff(operation):
-            self._verify_grant_current(grant, request, session)
-            self._authorize(capability=capability, origin=grant.origin_gateway_id, session=session)
+            self._reverify_grant_binding(grant, request, session)
+            self._require_current_policy(capability=capability, origin=grant.origin_gateway_id, session=session)
+        if isinstance(result, FederationError):
+            raise result
         return result
 
     async def _execute_local(self, *, target: FederationGrantTarget, operation: OperationKind, body: dict[str, object], origin: str, remaining: float) -> dict[str, object]:
-        local_deadline = time.time() + remaining
+        local_deadline = time.monotonic() + remaining
         if target.gateway_id != self.gateway_id:
             raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "target audience 不是本 Gateway")
         explicit = operation in {"thread_activity", "thread_steer", "thread_interrupt_then_send"} and origin != self.gateway_id
-        self._authorize(capability=operation, origin=origin, session=None, require_explicit=explicit)
+        self._require_current_policy(capability=operation, origin=origin, session=None, require_explicit=explicit)
         if not isinstance(body, dict):
             raise FederationError(FEDERATION_MALFORMED_FRAME, "relay 必须包含完整业务 envelope")
         validate_grant_operation(target, operation)
@@ -854,18 +941,10 @@ class FederationRpcService:
             if query.resource_target != target or query.source_gateway_id != origin:
                 raise FederationError(FEDERATION_MALFORMED_FRAME, "上下文查询资源或 origin 与 read grant 不一致")
             frozen_target = target.to_payload()
-        elif operation in {"read", "wait"}:
-            from app.schemas.internal_v2.communication import (
-                CommunicationObservationRequest,
-            )
-            observed = CommunicationObservationRequest.model_validate(body)
-            if (observed.target.gateway_id, observed.target.workspace_id, observed.target.session_id, observed.operation) != (target.gateway_id, target.workspace_id, target.session_id, operation):
-                raise FederationError(FEDERATION_MALFORMED_FRAME, "冻结 observation target 与 grant 不一致")
-            frozen_target = observed.model_dump(mode="json")["target"]
         else:
-            resolved = await self.resolve_target_main_thread(target=target)
-            frozen_target = {"gateway_id": self.gateway_id, "workspace_id": target.workspace_id, "session_id": target.session_id, "thread_id": resolved["resolved_main_thread_id"]}
-        self._authorize(capability=operation, origin=origin, session=None, require_explicit=explicit)
+            frozen_target = target.to_payload()
+            if body.get("target") != frozen_target:
+                raise FederationError(FEDERATION_MALFORMED_FRAME, "通信正文与授权的完整 Thread 地址不一致")
         ordinary_scope: Capability | None = None
         if operation in {"thread_steer", "thread_interrupt_then_send"}:
             from app.schemas.internal_v2.communication import (
@@ -876,7 +955,7 @@ class FederationRpcService:
             if accepted.directed is None or "thread_" + accepted.directed.mode != operation:
                 raise FederationError(FEDERATION_MALFORMED_FRAME, "定向 relay 必须绑定准确投递方式")
             ordinary_scope = "reply" if accepted.payload.kind == "reply" else "send"
-            self._authorize(capability=ordinary_scope, origin=origin, session=None)
+            self._require_current_policy(capability=ordinary_scope, origin=origin, session=None)
         message_scopes: tuple[Literal["send", "reply"], ...] = ()
         if operation in {"thread_activity", "thread_withdraw"}:
             # 由目标 Gateway 重建，只转交该认证主体当前实际可用的权限。
@@ -895,55 +974,40 @@ class FederationRpcService:
             elif not body["message_scopes"]:
                 raise FederationError(FEDERATION_AUTHORIZATION_REVOKED, "未授权任何原通信类型，拒绝撤回")
         gateway_token = set_current_gateway_id(self.gateway_id)
+        result: dict[str, object] | FederationError
         try:
-            result = await self.session_main.execute(operation=operation, target=frozen_target, body=body, origin=origin, timeout=remaining_deadline(local_deadline))
+            remaining = local_deadline - time.monotonic()
+            if remaining <= 0:
+                raise FederationError(FEDERATION_DEADLINE_EXCEEDED, "联邦操作已超过本次执行期限")
+            async with asyncio.timeout(remaining if operation == "wait" else None):
+                result = await self.session_main.execute(operation=operation, target=frozen_target, body=body, origin=origin, timeout=remaining)
+        except (TimeoutError, httpx.TimeoutException) as error:
+            if operation == "wait":
+                raise FederationError(FEDERATION_DEADLINE_EXCEEDED, "等待联邦传输超时，未取得目标业务结果") from error
+            if not isinstance(error, httpx.TimeoutException):
+                raise
+            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "目标 Workspace 传输失败，未取得业务结果") from error
+        except FederationError as error:
+            if error.code != FEDERATION_TARGET_OWNER_REJECTED:
+                raise
+            result = error
+        except httpx.RequestError as error:
+            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "目标 Workspace 传输失败，未取得业务结果") from error
         finally:
             reset_current_gateway_id(gateway_token)
         with _after_relay_handoff(operation):
-            self._authorize(capability=operation, origin=origin, session=None, require_explicit=explicit)
+            self._require_current_policy(capability=operation, origin=origin, session=None, require_explicit=explicit)
             if ordinary_scope is not None:
-                self._authorize(capability=ordinary_scope, origin=origin, session=None)
-            if operation in {"thread_activity", "thread_withdraw"}:
+                self._require_current_policy(capability=ordinary_scope, origin=origin, session=None)
+            if isinstance(result, dict) and operation in {"thread_activity", "thread_withdraw"}:
                 disclosed = [result["message_kind"]] if "message_kind" in result else [
                     entry["message_kind"] for entry in result.get("results", ()) if "message_kind" in entry
                 ]
                 for kind in set(disclosed):
-                    self._authorize(capability="reply" if kind == "reply" else "send", origin=origin, session=None)
+                    self._require_current_policy(capability="reply" if kind == "reply" else "send", origin=origin, session=None)
+        if isinstance(result, FederationError):
+            raise result
         return result
-
-    async def resolve_target_main_thread(
-        self, *, target: GrantTarget
-    ) -> dict[str, object]:
-        """从本工作区权威 thread catalog 解析 main pointer，返回稳定地址。
-
-        Gateway 不读取远端 ``.boxteam``、不缓存第二份 main pointer；route hint
-        只带短 TTL 且不构成业务事实或授权。
-        """
-
-        main_thread_id = await self.session_main.resolve_main_thread(
-            gateway_id=self.gateway_id,
-            workspace_id=target.workspace_id,
-            session_id=target.session_id,
-        )
-        if not isinstance(main_thread_id, str) or not main_thread_id:
-            raise FederationError(
-                FEDERATION_SESSION_MAIN_UNAVAILABLE,
-                "目标工作区未返回权威 main thread",
-            )
-        hint = self.control_store.record_route_hint(
-            gateway_id=self.gateway_id,
-            workspace_id=target.workspace_id,
-            session_id=target.session_id,
-            resolved_main_thread_id=main_thread_id,
-            catalog_revision="resolved-main-thread",
-        )
-        return {
-            "gateway_id": hint.gateway_id,
-            "workspace_id": hint.workspace_id,
-            "session_id": hint.session_id,
-            "resolved_main_thread_id": hint.resolved_main_thread_id,
-            "route_expires_at": hint.expires_at.isoformat(),
-        }
 
     # --- 内部工具 ---------------------------------------------------------
 
@@ -962,7 +1026,7 @@ class FederationRpcService:
                 )
         return origin
 
-    def _adopt_origin_envelope(
+    def _record_origin_first_use(
         self,
         *,
         request: dict[str, object],
@@ -976,7 +1040,7 @@ class FederationRpcService:
             raise FederationError(
                 FEDERATION_MALFORMED_FRAME, "origin envelope 缺少 nonce"
             )
-        self.control_store.adopt_grant(
+        self.control_store.record_grant_first_use(
             issuer_gateway_id=session.peer_gateway_id,
             origin_gateway_id=session.peer_gateway_id,
             audience_gateway_id=self.gateway_id,
@@ -988,17 +1052,25 @@ class FederationRpcService:
             ),
         )
 
-    async def _local_matches(self, session_id: str, *, workspace_id: str | None = None) -> list[dict[str, object]]:
-        workspaces = await self.catalog.local_session_workspaces(session_id)
-        matches = []
-        for candidate in workspaces:
-            if workspace_id is not None and candidate != workspace_id:
-                continue
-            main = await self.session_main.resolve_main_thread(gateway_id=self.gateway_id, workspace_id=candidate, session_id=session_id)
-            matches.append({"gateway_id": self.gateway_id, "workspace_id": candidate, "session_id": session_id, "thread_id": main, "main_thread_id": main})
-        return matches
+    async def _local_matches(
+        self, session_id: str, *, workspace_id: str | None, deadline_at: float | None,
+    ) -> list[dict[str, object]]:
+        try:
+            async with asyncio.timeout(remaining_deadline(deadline_at)):
+                matches = await self.session_main.discover_local_sessions(
+                    gateway_id=self.gateway_id, session_id=session_id, workspace_id=workspace_id,
+                )
+        except TimeoutError as error:
+            raise FederationError(
+                FEDERATION_DEADLINE_EXCEEDED, "联邦目录发现已超过总期限",
+            ) from error
+        return [
+            {"gateway_id": self.gateway_id, "workspace_id": candidate, "session_id": session_id,
+             "thread_id": main, "main_thread_id": main}
+            for candidate, main in matches.items()
+        ]
 
-    def _authorize(
+    def _require_current_policy(
         self,
         *,
         capability: Capability | Literal["thread_withdraw"],
@@ -1045,17 +1117,16 @@ class FederationRpcService:
         if credential.peer_gateway_id != expected_peer or not secrets.compare_digest(hashlib.sha256(credential.token.encode()).hexdigest(), session.handshake.credential_digest):
             raise FederationError(FEDERATION_AUTHORIZATION_REVOKED, "channel 凭据已变更或不属于当前 peer")
         channels = self._hub_channels if session.local_role == "spoke" else self._channels
-        current = channels.get(session.peer_gateway_id)
+        current = channels.get((session.peer_gateway_id, session.handshake.peer.connection_id))
         if current is not session:
             raise FederationError(FEDERATION_AUTHORIZATION_REVOKED, "旧 channel 已被新的 epoch 替代")
 
-    def _verify_grant_current(self, grant: FederationGrant, request: dict[str, object], session: FederationChannelSession, *, minimum_remaining_seconds: float = 0.0) -> None:
+    def _reverify_grant_binding(self, grant: FederationGrant, request: dict[str, object], session: FederationChannelSession) -> None:
         verify_grant(
             grant, issuer=session.handshake.peer, local_gateway_id=self.gateway_id,
             expected_kind=grant.grant_kind, request_preimage=grant_preimage(request),
             expected_origin=grant.origin_gateway_id,
             expected_path=((session.peer_gateway_id, self.gateway_id) if grant.origin_gateway_id == session.peer_gateway_id else (grant.origin_gateway_id, session.peer_gateway_id, self.gateway_id)),
-            minimum_remaining_seconds=minimum_remaining_seconds,
         )
 
     def _sign_grant(
@@ -1088,13 +1159,14 @@ class FederationRpcService:
             operation=operation,
         )
 
-    def _verify_inbound_grant(
+    def _admit_inbound_grant(
         self,
         *,
         request: dict[str, object],
         session: FederationChannelSession,
         expected_kind: Literal["discovery", "operation"],
         capability: Capability | Literal["thread_withdraw"],
+        minimum_remaining_seconds: float = 0.0,
     ) -> FederationGrant:
         grant = FederationGrant.decode(request.get("grant"))
         hub_gateway_id = session.peer_gateway_id
@@ -1106,13 +1178,14 @@ class FederationRpcService:
             request_preimage=grant_preimage(request),
             expected_origin=grant.origin_gateway_id,
             expected_path=((hub_gateway_id, self.gateway_id) if grant.origin_gateway_id == hub_gateway_id else (grant.origin_gateway_id, hub_gateway_id, self.gateway_id)),
+            minimum_remaining_seconds=minimum_remaining_seconds,
         )
-        self._authorize(
+        self._require_current_policy(
             capability=capability,
             origin=grant.origin_gateway_id,
             session=session,
         )
-        self.control_store.adopt_grant(
+        self.control_store.record_grant_first_use(
             issuer_gateway_id=grant.issuer_gateway_id,
             origin_gateway_id=grant.origin_gateway_id,
             audience_gateway_id=grant.audience_gateway_id,
@@ -1149,7 +1222,6 @@ class _FederationRequestDispatcher(FederationRequestHandler):
 
 __all__ = [
     "FEDERATION_DEADLINE_SECONDS",
-    "FederationCatalogPort",
     "FederationRpcService",
     "FederationSessionMainPort",
     "FederationSpoke",

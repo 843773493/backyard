@@ -6,7 +6,7 @@
 
 ### Requirement: 模型方案必须独立于 Provider 和 Agent 定义
 
-系统 SHALL 在工作区 `llm.model_plans` 中按稳定 plan_id 保存模型方案，用户显示“模型方案／Model Plan”，代码和协议使用 ModelPlan／model_plan_id，不与既有参数继承节点 profiles 混用。每项包含非空 name、一个完整 primary ModelReference 及可选有序 fallbacks；省略 fallbacks 表示无备用。名称可修改且不承担身份，完整引用不得重复，首选不得重复出现在回退中。方案成员 SHALL 只引用已有 Provider／Model；不同 Provider 的同名模型或同 Provider 的不同 Model 不合并。Provider 接入、目录发现、模型测试 SHALL 不依赖方案创建；方案不复制连接、密钥、采样、上下文容量、工具或提示词配置。
+系统 SHALL 在工作区 `llm.model_plans` 中按稳定 plan_id 保存模型方案，用户显示“模型方案／Model Plan”，代码和协议使用 ModelPlan／model_plan_id，不与既有参数继承节点 profiles 混用。每项包含非空 name、一个完整 primary 成员及可选有序 fallbacks；省略 fallbacks 表示无备用。名称可修改且不承担身份，完整引用不得重复，首选不得重复出现在回退中。方案成员 SHALL 引用已有 Provider／Model，并可声明该成员的 request_options.parameters；不同 Provider 的同名模型或同 Provider 的不同 Model 不合并。Provider 接入、目录发现、模型测试 SHALL 不依赖方案创建；连接、密钥、上下文容量、工具及提示词仍由原配置 owner 管理。
 
 #### Scenario: 新增 Provider 和两个模型
 - **WHEN** 用户添加一个 Provider 和两个模型并保存，还未创建自有方案
@@ -18,7 +18,7 @@
 
 ### Requirement: 模型方案继承必须使用既有合并规则
 
-方案集合 SHALL 沿所选工作区显式 extends 单父链按稳定 ID 合并，同 ID 的普通字段递归合并；primary SHALL 是完整引用的原子替换，fallbacks 数组 SHALL 整体替换。显式 [] 清空继承回退；删除本地字段恢复继承，删除本地方案可能露出祖先同 ID。系统 MUST NOT 新增方案专用合并器、固定文件层序、隐藏删除标记或基于名称的合并。有效配置 SHALL 至少含一个方案，每个 Agent 默认方案均可解析。
+方案集合 SHALL 沿所选工作区显式 extends 单父链按稳定 ID 合并，同 ID 的普通字段递归合并；primary SHALL 是完整成员对象的原子替换，fallbacks 数组 SHALL 整体替换。显式 [] 清空继承回退；删除本地字段恢复继承，删除本地方案可能露出祖先同 ID。系统 MUST NOT 新增方案专用合并器、固定文件层序、隐藏删除标记或基于名称的合并。有效配置 SHALL 至少含一个方案，每个 Agent 默认方案均可解析。
 
 #### Scenario: 工作区只覆盖回退列表
 - **WHEN** 父方案 daily 的首选为 A、回退为 [B,C]，工作区仅定义 daily.fallbacks=[D]
@@ -27,6 +27,25 @@
 #### Scenario: 部分 ModelReference 与恢复继承
 - **WHEN** 子来源定义 primary 但只填写 provider_id，或用户移除本地方案定义
 - **THEN** 前者拒绝不完整引用，不从父补旧 model_id；后者展示真实祖先同 ID 定义，不宣称已删除所有来源
+
+#### Scenario: 同一模型用于不同方案
+- **WHEN** 两个方案引用同一模型，只有其中一个方案成员显式覆盖思考档位
+- **THEN** 两个方案的候选分别按自身配置生效，仍使用同一个 ModelReference；后续模型默认值只影响继承该值的成员
+
+#### Scenario: 更换、排序和恢复方案成员
+- **WHEN** 用户更换主模型、重排备用模型或清除某一成员参数
+- **THEN** 新模型采用自己的继承值，排序保留随成员保存的覆盖，清除单参数回到模型默认；删除来源层的完整字段恢复祖先方案的主成员或备用列表
+
+#### Scenario: 在所选来源检查和覆盖继承参数
+- **WHEN** 用户在共享来源编辑方案，当前工作区存在后代模型参数覆盖
+- **THEN** 成员表单展示共享来源草稿及其祖先解析的模型默认值
+- **AND** 编辑继承成员的参数须先明确覆盖主成员或整个备用列表；草稿改动 extends 后，相关写入须等待新父链确认
+
+#### Scenario: 同一方案的多个成员展开参数
+
+- **WHEN** 用户在同一来源和编辑版本展开同一方案的多个成员
+- **THEN** 工作区配置 owner 一次返回该方案各成员的模型协议、继承参数及来源，模型解析仅访问这些成员
+- **AND** 具有配置读取权限即可查看保存态；未保存草稿沿原配置写入授权及预检基线读取，并在草稿变更后合并刷新一次
 
 ### Requirement: 默认方案与会话选择必须由原 owner 持有
 
@@ -79,6 +98,12 @@ Provider／Model 探测、工具准确率测试、向量 embedding、只读实�
 方案选择 ID SHALL 在原消息受理入队时冻结，随后 Session 改选不影响已入队消息。方案有序候选及解析选项 SHALL 在首次实际执行准入与同一 active 快照冻结；候选准备与请求发送消费同一绑定，不访问 Agent 默认方案解析其它候选。准入前同 ID 内容变化按原配置生效规则采用，引用被删除则明确失败。已冻结派生计划保持首次值。同一执行从可恢复的持久工具检查点续接时 SHALL 复用原执行绑定；绑定不可恢复时按原规则结算，不能按现行配置改投。fallback SHALL 复用现有失败分类与执行链，仅在冻结列表内按序尝试，不重放整个 Turn 或已产生副作用的工具，不重置期限／取消／调用额度。原安全授权撤销合同保持。
 
 真实调用 SHALL 保留完整 ModelReference、实际参数来源、usage 和失败；方案身份及当时名称只解释用户选择，不能代替实际模型来源、缓存身份或私有 reasoning 同源判断。实际回退 MUST NOT 改写 Session 的方案选择。
+
+普通派生和压缩 SHALL 使用同一份包含方案参数的候选配方。对话独有的 Agent 和本次发送覆盖仍只用于对话。工作区变动沿原文件监听发布，已冻结执行的参数保持。运行时实例复用 SHALL 比较其构造时采用的本次发送档位。
+
+#### Scenario: 同一暖 Thread 连续改变思考档位
+- **WHEN** 同一 Thread 连续发送两条消息，方案 ID 和配置快照相同，每条明确设置不同的思考档位
+- **THEN** 每次请求都使用该次冻结的档位
 
 #### Scenario: 内置 Agent 保持有效候选顺序
 - **WHEN** 内置 Agent 的候选定义移到模型方案

@@ -85,6 +85,15 @@ class OwnedResourceRecord:
     fork_attachments: dict[str, ForkAttachReceipt] = field(default_factory=dict)
     # 仅记录 Terminal 创建 intent 的受管 cwd；占用仍由原 lease 账本保存。
     working_directory_uri: str | None = None
+    browser_profile: Literal["isolated", "persistent"] | None = None
+    # 原 Terminal 创建超时仍归这条 operation lease，普通运行快照不能代为结清。
+    pending_creation_lease_id: str | None = None
+    terminal_icon: str | None = None
+
+    @property
+    def uses_persistent_browser_profile(self) -> bool:
+        # 旧记录的无来源浏览器是持久资料浏览器；新创建直接记录资料类型。
+        return self.browser_profile == "persistent" if self.browser_profile is not None else self.source_thread is None
 
     def validate(self, workspace_id: str, kind: ResourceKind) -> None:
         if self.workspace_id != workspace_id:
@@ -98,8 +107,8 @@ class OwnedResourceRecord:
             raise ValueError(f"资源 记录身份或版本无效: {self.resource_id}")
         if self.retention_scope not in {"thread", "workspace"}:
             raise ValueError(f"资源 保留范围无效: {self.retention_scope}")
-        if self.source_thread is None and (kind != "browser" or self.retention_scope != "workspace"):
-            raise ValueError("只有显式创建的工作区持久浏览器可以没有来源 Thread")
+        if self.source_thread is None and self.retention_scope != "workspace":
+            raise ValueError("临时资源必须有来源 Thread")
         if self.reconciliation_status not in {"verified", "unknown", "reconcile_required"}:
             raise ValueError(f"资源 恢复事实无效: {self.resource_id}")
         if len(set(self.thread_associations)) != len(self.thread_associations):

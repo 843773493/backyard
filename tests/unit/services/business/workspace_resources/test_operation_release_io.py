@@ -88,7 +88,7 @@ async def release_write(
 ) -> AsyncIterator[ReleaseWrite]:
     gate = install_release_write(bundle, monkeypatch)
     if getattr(request, "param", None) == "receipt":
-        mark = bundle.leases.mark_operation_dispatched
+        mark = bundle.leases.record_operation_dispatch_intent
 
         def preparing(lease_id: str) -> None:
             # 这些用例注入回执后的写盘；派发准备仍沿真实账本完成，不拦截另一个阶段。
@@ -101,7 +101,7 @@ async def release_write(
             gate.before = bundle.leases._state_path.read_bytes()
             gate.lease = bundle.leases.get_lease(lease_id)
 
-        monkeypatch.setattr(bundle.leases, "mark_operation_dispatched", preparing)
+        monkeypatch.setattr(bundle.leases, "record_operation_dispatch_intent", preparing)
     try:
         yield gate
     finally:

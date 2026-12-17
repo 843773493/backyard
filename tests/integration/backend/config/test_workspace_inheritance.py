@@ -143,7 +143,7 @@ async def test_equal_profile_reference_refresh_survives_restart(installed_worksp
 async def test_explicit_parent_can_bypass_user_sources(installed_workspace: InstalledWorkspace) -> None:
     case = installed_workspace
     entry = case.workspace / ".boxteam/workspace.jsonc"
-    entry.write_text(json.dumps({"config_version": 6, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8")
+    entry.write_text(json.dumps({"config_version": 7, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8")
     (case.config_root / "workspace.jsonc").unlink()
     (case.config_root / "workspace_local.jsonc").unlink()
     assert await case.service.reload()
@@ -160,7 +160,7 @@ async def test_source_document_reuses_current_read_without_reparsing_or_publishi
     case = installed_workspace
     source = case.workspace / ".boxteam/workspace.jsonc"
     active = case.service.get_snapshot()
-    payload = {"config_version": 6, "extends": "user:workspace_local",
+    payload = {"config_version": 7, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {"name": "Saved only"}}}}}
     if literal_secret:
         payload["profiles"] = {"unused": {"settings": {"model_options": {
@@ -184,7 +184,7 @@ async def test_source_document_reuses_current_read_without_reparsing_or_publishi
     assert document.effective["agents"]["default"]["name"] != "Saved only"
     assert case.service.get_snapshot() is active
 
-    source.write_text('{"config_version": 6, invalid}', encoding="utf-8")
+    source.write_text('{"config_version": 7, invalid}', encoding="utf-8")
     with pytest.raises(ValueError):
         case.service.get_source_document(source_key=document.source_key, gateway_id=document.gateway_id)
     assert case.service.get_snapshot() is active
@@ -228,12 +228,12 @@ async def test_missing_declared_parent_is_not_created_and_can_be_repaired(instal
     entry = case.workspace / ".boxteam/workspace.jsonc"
     parent = entry.parent / "parent.jsonc"
     active = case.service.get_snapshot()
-    entry.write_text(json.dumps({"config_version": 6, "extends": "./parent.jsonc", "settings": {}}), encoding="utf-8")
+    entry.write_text(json.dumps({"config_version": 7, "extends": "./parent.jsonc", "settings": {}}), encoding="utf-8")
     with pytest.raises(FileNotFoundError, match="声明的配置来源不存在"):
         await case.service.reload()
     assert not parent.exists()
     assert case.service.get_snapshot() is active
-    parent.write_text(json.dumps({"config_version": 6, "extends": "user:workspace_local", "settings": {}}), encoding="utf-8")
+    parent.write_text(json.dumps({"config_version": 7, "extends": "user:workspace_local", "settings": {}}), encoding="utf-8")
     assert await case.service.reload() is False
     repaired = case.service.get_snapshot()
     assert repaired.revision == active.revision
@@ -271,7 +271,7 @@ async def test_private_child_uses_the_inspected_external_reference_through_save_
     case = installed_workspace
     source = case.config_root / "workspace.jsonc"
     external = case.config_root / "external#parent%.jsonc"
-    external.write_text(json.dumps({"config_version": 6, "settings": {}, "profiles": {"base": {
+    external.write_text(json.dumps({"config_version": 7, "settings": {}, "profiles": {"base": {
         "extends": "builtin:workspace#/profiles/provider.primary", "settings": {"model_options": {
             "request_options": {"parameters": {"temperature": 0.25}},
         }},
@@ -334,7 +334,7 @@ async def test_shared_external_profile_fanout_recovers_and_stops_after_dependenc
     await case.service.close()
     source = case.config_root / "workspace.jsonc"
     shared = case.config_root / "shared.jsonc"
-    profile = {"config_version": 6, "settings": {}, "profiles": {"shared": {
+    profile = {"config_version": 7, "settings": {}, "profiles": {"shared": {
         "extends": "builtin:workspace#/profiles/provider.primary", "settings": {
             "model_options": {"request_options": {"parameters": {"temperature": 0.25}}},
         },

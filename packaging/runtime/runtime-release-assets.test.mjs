@@ -177,7 +177,6 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   write("LICENSE", "BoxTeam MIT License\n");
   write("resources/branding/fixture.txt", "Runtime branding fixture\n");
   write("package.json", JSON.stringify({ version: fixtureVersion }));
-  write(`packages/runtime-${target}/package.json`, JSON.stringify({ name: `@boxteam/runtime-${target}` }));
   write("packaging/runtime/node-package.json", "{}");
   const sourceRoot = path.join(fixtureRoot, "packages/launcher");
   fs.cpSync(launcherSourceRoot, sourceRoot, {
@@ -196,7 +195,6 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   const nodeExecutable = path.join(runtimePackageRoot, "node", mode === "linux" ? "bin/node" : "node.exe");
   const bunExecutable = path.join(toolchainRoot, "bun");
   const uvExecutable = path.join(toolchainRoot, "uv");
-  const nodeGypEntrypoint = path.join(fixtureRoot, "node_modules/node-gyp/bin/node-gyp.js");
   const expectedTarget = {
     os: mode === "linux" ? "linux" : "windows",
     architecture: "x64",
@@ -254,7 +252,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
           assert.equal(options.file, "fixture-node.tgz");
           assert.equal(options.cwd, path.join(runtimePackageRoot, "node"));
           assert.equal(options.strip, 1);
-          assert.deepEqual(Array.from(entries), ["node-v22.17.0-linux-x64/bin/node", "node-v22.17.0-linux-x64/LICENSE"]);
+          assert.deepEqual(Array.from(entries), ["node-v22.17.0-linux-x64/bin/node", "node-v22.17.0-linux-x64/LICENSE", "node-v22.17.0-linux-x64/lib/node_modules/npm"]);
           write(path.relative(fixtureRoot, nodeExecutable), "fixture-node");
           write(path.relative(fixtureRoot, path.join(options.cwd, "LICENSE")), "fixture-license");
         }
@@ -305,6 +303,14 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
           JSON.stringify({ settings: { gateway: { plugins: { workspace_defaults: { entries } } } } }));
       },
       writeApplicationNodeManifest() {},
+    };
+    else if (specifier === "../../scripts/build-process-runtime.mjs") exports = {
+      buildProcessRuntime({ projectRoot, outputRoot }) {
+        assert.equal(projectRoot, fixtureRoot);
+        assert.equal(outputRoot, path.join(runtimePackageRoot, "application"));
+        const binary = mode === "linux" ? "supervise" : "supervise.exe";
+        write(path.relative(fixtureRoot, path.join(outputRoot, "out/native/process-runtime", binary)), "supervisor fixture");
+      },
     };
     else if (specifier === "./versions.mjs") exports = { ...await import(new URL(specifier, builderUrl).href), BOXTEAM_VERSION: fixtureVersion };
     else if (specifier === "./windows-python-dependencies.mjs") exports = { installWindowsPythonDependencies() {} };
@@ -396,6 +402,9 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   }
   assert.equal(cli.status, 0, String(cli.stderr));
   assert.equal(String(cli.stdout), `${fixtureVersion}\n`);
+  const supervisor = mode === "linux" ? "supervise" : "supervise.exe";
+  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/out/native/process-runtime", supervisor), "utf8"),
+    "supervisor fixture");
   assert.deepEqual(stagedFiles.map(({ path }) => path), ["LICENSE", ...expectedFiles.map(({ path }) => path)]);
   const license = fs.readFileSync(path.join(fixtureRoot, "LICENSE"));
   assert.deepEqual(fs.readFileSync(path.join(launcherPackageRoot, "LICENSE")), license);
@@ -412,14 +421,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     "@boxteam/runtime-windows-x64": fixtureVersion,
   });
   const runtimePackage = path.join(runtimePackageRoot, "package.json");
-  if (mode === "linux") {
-    assert.equal(fs.existsSync(runtimePackage), false);
-  } else {
-    assert.deepEqual(fs.readFileSync(path.join(runtimePackageRoot, "LICENSE")), license);
-    assert.deepEqual(JSON.parse(fs.readFileSync(runtimePackage, "utf8")), {
-      name: `@boxteam/runtime-${target}`, version: fixtureVersion,
-    });
-  }
+  assert.equal(fs.existsSync(runtimePackage), false);
   const runtimeManifest = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"));
   const themeManifest = JSON.parse(fs.readFileSync(path.join(themeSource, "plugin.jsonc"), "utf8"));
   const themeArchive = "application/resources/plugins/alpine-lake.zip";
@@ -449,7 +451,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     ["mcp-stdio", path.join(runtimePackageRoot, "application/resources/plugins/mcp-stdio.zip")],
   ].map(([name, output]) => [name, {
     projectRoot: fixtureRoot, output, target: expectedTarget, bundled: true,
-    bunExecutable, nodeExecutable, nodeGypEntrypoint, uvExecutable, pythonExecutable,
+    bunExecutable, nodeExecutable, uvExecutable, pythonExecutable,
   }]);
   assert.deepEqual(pluginPackCalls, expectedPluginOptions, "两个预构建 ZIP 必须使用同一目标 runtime 与明确工具路径");
   assert(!buildEvents.some(event => event.includes("node-gyp") || event.includes("subst.exe")),
@@ -465,13 +467,12 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   for (const [, options] of pluginPackCalls) {
     assert.equal(path.isAbsolute(options.bunExecutable), true);
     assert.equal(path.isAbsolute(options.nodeExecutable), true);
-    assert.equal(path.isAbsolute(options.nodeGypEntrypoint), true);
     assert.equal(path.isAbsolute(options.uvExecutable), true);
     assert.equal(path.isAbsolute(options.pythonExecutable), true);
     assert.equal(fs.readFileSync(options.output, "utf8"), `ZIP fixture\n${JSON.stringify(expectedTarget)}\n`);
   }
   assert.equal(packCalls.length, 1);
-  assert.equal(packCalls[0].cwd, mode === "linux" ? launcherPackageRoot : runtimePackageRoot);
+  assert.equal(packCalls[0].cwd, launcherPackageRoot);
   return { mode, sourceFiles: sourceFiles.length, stagedFiles: stagedFiles.length,
     sourceBytes: sourceFiles.reduce((total, file) => total + file.bytes, 0),
     stagedBytes: stagedFiles.reduce((total, file) => total + file.bytes, 0), launcherVersion: String(cli.stdout).trim() };

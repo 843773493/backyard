@@ -1,3 +1,4 @@
+import { chooseConfigurationScope } from '../../../support/workbench/settings.mjs';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -39,14 +40,14 @@ try {
   await command('workbench.action.openSettings');
   await page.locator('.settings-toc-entry').filter({ hasText: /^Agent 管理$/ }).click();
   const settings = page.locator('.settings-editor:visible');
-  const scopeSelect = settings.getByRole('combobox', { name: '配置范围', exact: true });
+  const scopeSelect = settings.getByRole('button', { name: '配置范围', exact: true });
   const form = settings.locator('.configuration-entities[data-definition-kind="agents"]');
   const panel = form.locator('.configuration-agent-tools');
   const summary = panel.locator(':scope > summary');
   const rows = panel.locator('.composer-tool-item');
-  await scopeSelect.selectOption({ label: workspaceName(fixture.activeWorkspaceId) });
+  await chooseConfigurationScope(page, scopeSelect, workspaceName(fixture.activeWorkspaceId));
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.activeWorkspaceId);
-  await scopeSelect.selectOption({ label: workspaceName(fixture.workspaceId) });
+  await chooseConfigurationScope(page, scopeSelect, workspaceName(fixture.workspaceId));
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.workspaceId);
   await expect(summary).toBeVisible();
   await expect(panel).not.toHaveAttribute('open', '');

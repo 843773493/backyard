@@ -4,7 +4,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import { HttpRequestError } from "../../api/http";
 import { discardSessionAttachment } from "../../api/session/sessionMessages";
 import {
-  controlWorkspaceUpload, getAttachmentTransfer, isAttachmentTransfer, newFileOperationId, observeWorkspaceFileTransfers, sendAttachmentTransfer,
+  controlFileTransfer, getAttachmentTransfer, isAttachmentTransfer, newFileOperationId, observeWorkspaceFileTransfers, sendAttachmentTransfer,
   type AttachmentTransferReceipt, type FileTransferView,
 } from "../../api/workspaceFileTransfers";
 import { ComposerDiagnosticsContext } from "../../components/composer/ComposerDiagnosticsContext";
@@ -12,7 +12,7 @@ import { errorMessage } from "../../utils/errorMessage";
 import { fileToSelectedAttachment, type SelectedAttachment } from "../../utils/media/mediaAttachments";
 
 export function useAttachmentUpload({
-  apiPort, sessionId, threadId, workspaceId, attachments, setAttachments, setError, retainedIds,
+  apiPort, sessionId, threadId, workspaceId, attachments, setAttachments, setError, retainedIds, requireWrite,
 }: {
   apiPort: number;
   sessionId?: string | null;
@@ -22,6 +22,7 @@ export function useAttachmentUpload({
   setAttachments: Dispatch<SetStateAction<SelectedAttachment[]>>;
   setError: (error: string) => void;
   retainedIds?: ReadonlySet<string>;
+  requireWrite?: () => void;
 }) {
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const scope = useMemo(() => ({
@@ -136,6 +137,7 @@ export function useAttachmentUpload({
     const controller = new AbortController();
     setUploadState(attachment.file_id, "uploading");
     const done = (async () => {
+      let attempted = false;
       try {
         const blob = typeof source === "string"
           ? await (await fetch(source, { signal: controller.signal })).blob()
@@ -143,14 +145,18 @@ export function useAttachmentUpload({
         const file = new File([blob], attachment.name ?? "attachment",
           { type: attachment.content_type ?? "application/octet-stream" });
         const receipt = await sendAttachmentTransfer(apiPort, workspaceId, attachment.file_id, file,
-          resume ? undefined : { sessionId, threadId, resultKey: transfer.resultKey }, controller.signal);
+          resume ? undefined : { sessionId, threadId, resultKey: transfer.resultKey }, controller.signal, () => {
+            controller.signal.throwIfAborted();
+            requireWrite?.();
+            attempted = true;
+          });
         const result = receipt.state === "committed" && !controller.signal.aborted
           ? await getAttachmentTransfer(apiPort, workspaceId, attachment.file_id, transfer.resultKey, controller.signal)
           : receipt;
         applyReceipt(attachment, result);
       } catch (error) {
         if (!controller.signal.aborted && scope.active && !scope.removed.has(attachment.file_id)) {
-          if (scope.observed.has(attachment.file_id)) {
+          if (attempted && scope.observed.has(attachment.file_id)) {
             try {
               const receipt = await getAttachmentTransfer(apiPort, workspaceId, attachment.file_id, transfer.resultKey, controller.signal);
               applyReceipt(attachment, receipt);
@@ -169,8 +175,13 @@ export function useAttachmentUpload({
     scope.pending.set(attachment.file_id, { controller, done });
   }
 
+  function checkWrite() {
+    try { requireWrite?.(); return true; }
+    catch (error) { setError(errorMessage(error)); return false; }
+  }
+
   async function addFiles(files: File[]) {
-    if (files.length === 0) return;
+    if (!scope.active || files.length === 0 || !checkWrite()) return;
     const batch = Symbol();
     scope.preparing.add(batch);
     const results = await Promise.allSettled(files.map(async (file, index) => {
@@ -184,7 +195,7 @@ export function useAttachmentUpload({
     if (!scope.preparing.delete(batch) || !scope.active) return;
     const added = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
     setError(results.flatMap(result => result.status === "rejected" ? [errorMessage(result.reason)] : []).join("；"));
-    if (added.length === 0) return;
+    if (added.length === 0 || !checkWrite()) return;
     setAttachments(current => [...current, ...added.map(({ attachment }) => attachment)]);
     for (const { attachment, file } of added) upload(attachment, file, false);
   }
@@ -203,7 +214,7 @@ export function useAttachmentUpload({
         if (transfer) {
           await pending?.done;
           try {
-            const receipt = await controlWorkspaceUpload(apiPort, workspaceId, fileId, "cancel");
+            const receipt = await controlFileTransfer(apiPort, workspaceId, fileId, "cancel");
             if (isAttachmentTransfer(receipt) && receipt.state === "committed") {
               reference = (await getAttachmentTransfer(apiPort, workspaceId, fileId, transfer.resultKey)).result?.file_id ?? null;
             }
@@ -234,7 +245,7 @@ export function useAttachmentUpload({
     retry: (fileId: string) => {
       const attachment = attachments.find(item => item.file_id === fileId);
       const source = attachment?.transfer?.source ?? attachment?.data_url;
-      if (!attachment || !source) return;
+      if (!scope.active || !attachment || !source || !checkWrite()) return;
       if (attachment.transfer && attachment.uploadState === "paused") {
         upload(attachment, source, true);
       } else {

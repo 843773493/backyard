@@ -9,8 +9,8 @@ from langchain_core.tools import BaseTool, tool
 
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import file_uri_child, parse_resource_uri
-from app.core.trace_middleware import require_current_gateway_id
 from app.schemas.internal_v2.session_navigation.operations import validate_operation_id
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileMutationIntentDTO,

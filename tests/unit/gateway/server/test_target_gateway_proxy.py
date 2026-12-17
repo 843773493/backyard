@@ -30,6 +30,7 @@ from app.gateway.main import gateway_http_exception_handler
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.resource_navigation import router as navigation_router
+from app.gateway.server.session_catalog import router as catalog_router
 from app.gateway.server.text_mutation import router as text_mutation_router
 from app.gateway.server.workspace_proxy import router
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
@@ -37,14 +38,14 @@ from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
     ResourceNavigationGrantTarget,
 )
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation import SessionCatalogNodeDTO
-from app.services.business.session_context_query.resources import (
+from app.services.business.session_navigation.catalog_query import (
+    compute_catalog_view_revision,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
-)
-from app.services.business.session_navigation.catalog_query import (
-    catalog_projection_revision,
 )
 
 WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"
@@ -126,6 +127,7 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
 
     app.add_exception_handler(HTTPException, http_error)
     app.include_router(navigation_router)
+    app.include_router(catalog_router)
     app.include_router(text_mutation_router)
     app.include_router(router)
     app.state.registry = registry
@@ -136,7 +138,7 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
     app.state.federation_rpc_service = relay
     async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as upstream:
         app.state.http_client = app.state.streaming_http_client = upstream
-        catalog = GatewaySessionCatalogSearchService(registry=registry, http_client=upstream, cache_dir=tmp_path / "catalog-index", gateway_id=gateway_id)
+        catalog = GatewaySessionCatalogSearchService(registry=registry, http_client=upstream, cache_dir=tmp_path / "catalog-index")
         app.state.session_catalog_search_service = catalog
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
                                     headers={"X-Local-Token": get_gateway_local_token()}) as client:
@@ -147,6 +149,32 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
                     task.cancel()
                 await asyncio.gather(*catalog._in_flight.values(), return_exceptions=True)
                 registry.close()
+
+
+@pytest.mark.parametrize(("method", "suffix"), [
+    ("GET", ""), ("GET", "/content"), ("HEAD", "/raw"), ("GET", "/raw"), ("POST", "/references"),
+])
+async def test_workspace_file_browse_respects_federated_read_revocation(target_proxy: Proxy, method, suffix):
+    state = target_proxy
+    state.policy.publish({"rules": [{"capability": "read", "effect": "deny"}]})
+    credential = state.credentials.get("rgw_0")
+    response = await state.client.request(method, f"/api/v1/workspace/files{suffix}",
+        params={"path": ".boxteam"}, headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token,
+            "X-BoxTeam-Gateway-Id": state.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID})
+    assert response.status_code == 403, response.text
+    assert state.requests == []
+
+
+async def test_workspace_file_save_respects_federated_write_revocation(target_proxy: Proxy):
+    state = target_proxy
+    state.policy.publish({"rules": [{"capability": "file_write", "effect": "deny"}]})
+    credential = state.credentials.get("rgw_0")
+    response = await state.client.put("/api/v1/workspace/files/content", params={"path": ".boxteam/note.txt"},
+        json={"content": "blocked", "expected_revision": "0" * 64},
+        headers={"X-Local-Token": "", "X-BoxTeam-Federation-Token": credential.token,
+                 "X-BoxTeam-Gateway-Id": state.gateway_id, "X-BoxTeam-Workspace-Id": WORKSPACE_ID})
+    assert response.status_code == 403, response.text
+    assert state.requests == []
 
 
 @pytest.mark.parametrize("index", [None, 0, 1])
@@ -179,7 +207,7 @@ async def test_canonical_workspace_route_uses_target_gateway_without_merging_equ
 async def test_catalog_mirror_keeps_owner_request_and_105_minimum_on_authoritative_fallback(target_proxy: Proxy, path, scope):
     state = target_proxy
     owner = GatewaySearchWorkspaceOwnerDTO(gateway_id=state.gateway_id, workspace_id=WORKSPACE_ID)
-    snapshot = _CatalogSnapshot(owner, 103, catalog_projection_revision(103, "config"), datetime.now(UTC), {
+    snapshot = _CatalogSnapshot(owner, 103, compute_catalog_view_revision(103, "config"), datetime.now(UTC), {
         "folder": SessionCatalogNodeDTO(node_id="folder", kind="folder", name="镜像目录", node_revision=1, folder_id="folder"),
     })
     state.catalog._snapshots[owner] = snapshot

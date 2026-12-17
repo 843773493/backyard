@@ -31,7 +31,7 @@ export async function prepareDevelopmentPlugins({ projectRoot, pythonExecutable,
   if (bunVersion.exitCode !== 0) throw new Error(`内置插件 Bun 探测失败: ${bunVersion.stderr.toString()}`);
   hash.update(bunVersion.stdout);
   hash.update(developerToolsSourceDigest(projectRoot));
-  for (const file of ["node_modules/node-gyp/package.json", "scripts/plugins/pack-developer-tools.mjs", "scripts/plugins/build-sdk.mjs", "scripts/plugins/artifact-directory.mjs", "scripts/launch/development/bundled-plugins.mjs"]) {
+  for (const file of ["scripts/plugins/pack-developer-tools.mjs", "scripts/plugins/build-sdk.mjs", "scripts/plugins/artifact-directory.mjs", "scripts/launch/development/bundled-plugins.mjs"]) {
     hash.update(file).update(readFileSync(path.join(projectRoot, file)));
   }
   const directory = path.join(projectRoot, "out/development-runtime/bundled-plugins", hash.digest("hex"));
@@ -41,8 +41,7 @@ export async function prepareDevelopmentPlugins({ projectRoot, pythonExecutable,
     const temporary = path.join(directory, `developer-tools-${process.pid}`);
     console.log("[dev] 构建内置开发工具完整目录（未变依赖复用）");
     try {
-      await buildDeveloperToolsDirectory({ projectRoot, output: temporary, target, sdk, bunExecutable, nodeExecutable,
-        pythonExecutable, nodeGypEntrypoint: path.join(projectRoot, "node_modules/node-gyp/bin/node-gyp.js") });
+      await buildDeveloperToolsDirectory({ projectRoot, output: temporary, target, sdk, bunExecutable, nodeExecutable });
       stampDevelopmentVersion(temporary);
       renameSync(temporary, packageDirectory);
     } finally { rmSync(temporary, { recursive: true, force: true }); }

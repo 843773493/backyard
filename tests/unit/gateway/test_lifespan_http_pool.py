@@ -93,7 +93,7 @@ def lifespan_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _LifespanC
             "telemetry": {"runtime": {"enabled": False, "sample_ratio": 1, "sample_buffer_limit": 256}},
             "statistics": {"runtime": {"enabled": False, "collection_interval_ms": 5000}},
             "network": {"proxy": {"mode": "direct"}}},
-        revision="pool-lifecycle-config", default_workspace_skill_groups=[],
+        revision="pool-lifecycle-config",
         gateway_process_health_poll_interval_seconds=1,
         gateway_process_health_request_timeout_seconds=1,
         gateway_process_connection_drain_timeout_seconds=1,
@@ -397,6 +397,7 @@ async def test_backend_exits_while_gateway_dependencies_are_still_open(
     backend_closed: list[str] = []
 
     def close_backend() -> None:
+        assert lifespan_case.app.state.realtime_subscriptions.state == "closed"
         assert not lifespan_case.clients[0].is_closed
         assert lifespan_case.gateway_state.close.call_count == 0
         assert lifespan_case.registry.close.call_count == 0
@@ -461,4 +462,30 @@ async def test_handoff_keeps_backend_under_original_owner(
     backend.close.assert_not_called()
     assert lifespan_case.registry.close.call_args.kwargs == {
         "preserve_workspace_backends": True,
+        "detach_adopted_managed_processes": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_unpromoted_gateway_closes_only_its_own_backend_before_http_drain(
+    lifespan_case: _LifespanCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BOXTEAM_CONFIG_CANDIDATE_REF", "test-handoff")
+    lifespan_case.gateway_state.get_gateway_restart_intent.return_value = SimpleNamespace(
+        candidate_id="test-candidate", old_generation=None,
+    )
+    gateway_lifespan._should_preserve_gateway_generation_for_handoff.return_value = True
+    adopted = Mock(lock=asyncio.Lock(), adopted=True)
+    created = Mock(lock=asyncio.Lock(), adopted=False)
+
+    async with gateway_lifespan.lifespan(lifespan_case.app) as callbacks:
+        lifespan_case.registry.backend_owners.return_value = (adopted, created)
+        await callbacks["before_http_shutdown"]()
+        adopted.close.assert_not_called()
+        created.close.assert_called_once_with()
+        assert not lifespan_case.clients[0].is_closed
+
+    assert lifespan_case.registry.close.call_args.kwargs == {
+        "preserve_workspace_backends": False,
+        "detach_adopted_managed_processes": True,
     }

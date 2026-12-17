@@ -222,10 +222,10 @@ def build_detail(
     supplements = projection.get("user_supplements", {}) if projection is not None else {}
     for item in projected_users:
         if position := supplements.get(item.message_id):
-            item.supplement_item_id, item.logical_item_ordinal, receipt = position
+            item.supplement_item_id, item.logical_item_ordinal, receipt, item.supplement_model_call_id = position
             if receipt is not None:
                 item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
-    last_model_request = projection.get("last_model_request") if projection is not None else None
+    status = projection.get("status", JobStatus.completed) if projection is not None else JobStatus.completed
     detail = TurnDetailDTO(
         failure=projection.get("failure") if projection is not None else None,
         turn_id=turn_id,
@@ -234,20 +234,17 @@ def build_detail(
         root_input_item_id=projection.get("root_input_item_id") if projection is not None else None,
         started_at=projection.get("started_at") if projection is not None else None,
         task_trigger=projection.get("task_trigger") if projection is not None else None,
+        composer_operation_id=projection.get("composer_operation_id") if projection is not None else None,
         session_id=session_id,
         ordinal=ordinal,
         root_logical_item_ordinal=root_logical_item_ordinal,
         source_view_id=source_view_id,
         source_view_revision=source_view_revision,
         revision=1,
-        status=JobStatus(
-            str(projection.get("status", JobStatus.completed.value))
-            if projection is not None
-            else JobStatus.completed.value
-        ),
+        status=status,
         created_at=created_at,
         updated_at=updated_at,
-        completed_at=updated_at,
+        completed_at=None if status == "truncated" else updated_at,
         source_message_ids=[
             message_id(item, f"{turn_id}:user:{index}")
             for index, item in enumerate(user_messages)
@@ -262,7 +259,11 @@ def build_detail(
         tool_summary_truncated=tool_summary_truncated,
         final_response=final_text,
         response_items=response_items or [],
-        last_model_request=TurnModelRequestDTO.model_validate(last_model_request) if last_model_request is not None else None,
+        **{
+            field: TurnModelRequestDTO.model_validate(value)
+            for field in ("first_model_request", "last_model_request")
+            if projection is not None and (value := projection.get(field)) is not None
+        },
         items=selected_tool_items,
         detail_truncated=tool_summary_truncated or final_text_truncated,
         activity_stats=activity_stats,

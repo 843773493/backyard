@@ -17,6 +17,7 @@ from deepagents.middleware.filesystem import (
     FilesystemState,
     _check_fs_permission,
 )
+from deepagents.middleware.permissions import FilesystemPermission
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import InjectedToolArg, StructuredTool
@@ -24,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.abstractions.resource_file_content import ResourceFileReader
 from app.agents.middleware_prompts import FILESYSTEM_TOOL_DESCRIPTIONS
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import (
     file_access_error_detail,
     mark_public_failure,
@@ -35,7 +37,6 @@ from app.core.resource_uri import (
     parse_resource_uri,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.federation import FederationError
 from app.runtime.image_preparation import prepare_image
 from app.schemas.internal_v2.resource_navigation import (
@@ -65,6 +66,14 @@ GrepOutputMode = Literal["files_with_matches", "content", "count"]
 DEFAULT_MAX_LINES = 2_000
 class _ToolSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+def require_workspace_file_write_permission(
+    target: ParsedResourceUri, permissions: list[FilesystemPermission] | None,
+) -> None:
+    relative = "/".join(target.tail_segments[1:])
+    if _check_fs_permission(permissions or [], "write", "/" + relative) == "deny":
+        raise ResourceUriResolveError("capability_denied", "文件目标被当前工具写入规则拒绝")
 
 
 class WorkspaceReadFileSchema(_ToolSchema):
@@ -164,26 +173,6 @@ def _path_error(
     )
 
 
-def _runtime_path_error(tool_name: str, relative_path: str) -> ValueError:
-    return ValueError(
-        f"{tool_name} 禁止访问工作区运行时目录: {relative_path!r}。"
-        " .boxteam 由系统管理，不能用于普通源码搜索或读写；"
-        "Skill 文件应通过已公布的资源 URI 读取；激活使用 skill_load。"
-    )
-
-
-def _validate_model_path(
-    tool_name: str,
-    relative_path: str,
-) -> str:
-    parts = PurePosixPath(relative_path).parts
-    if not parts or parts[0] != ".boxteam":
-        return relative_path
-    raise _runtime_path_error(tool_name, relative_path)
-
-
-
-
 def _read_navigation_message(
     result: ResourceNavigationResultDTO, runtime: ToolRuntime[None, FilesystemState], max_response_bytes: int,
 ) -> ToolMessage:
@@ -235,8 +224,6 @@ def _validate_glob_pattern(pattern: str) -> None:
     normalized = pattern.replace("\\", "/")
     if ".." in PurePosixPath(normalized).parts:
         raise ValueError("glob 模式不能包含越界路径段")
-    if ".boxteam" in PurePosixPath(normalized).parts or ".boxteam/" in normalized:
-        raise _runtime_path_error("glob", pattern)
 
 
 def configure_workspace_filesystem_tools(
@@ -331,11 +318,7 @@ def configure_workspace_filesystem_tools(
             return _path_error("read_file", runtime, error)
 
     def authorize_write(uri: str) -> None:
-        parsed = parse_resource_uri(uri)
-        relative = "/".join(parsed.tail_segments[1:])
-        _validate_model_path("write_file", relative)
-        if _check_fs_permission(middleware._permissions, "write", "/" + relative) == "deny":
-            raise ResourceUriResolveError("capability_denied", "文件目标被当前工具写入规则拒绝")
+        require_workspace_file_write_permission(parse_resource_uri(uri), middleware._permissions)
 
     def mutation_message(tool_name: str, result: dict[str, object], runtime: ToolRuntime[None, FilesystemState]) -> ToolMessage:
         return ToolMessage(content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),

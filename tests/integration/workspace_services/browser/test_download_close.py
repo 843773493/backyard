@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from app.abstractions.browser_resources import BrowserRequestError
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.browser_plugin_runtime import (
     browser_client as browser_client,  # noqa: PLC0414 — 复用装具，按当前文件隔离。
@@ -15,7 +15,7 @@ from tests.support.browser_plugin_runtime import (
 
 
 async def test_close_waits_for_the_original_download_publication_after_native_save(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
 ) -> None:
     client, root, run = browser_client
     target, peer = (f"browser_{uuid4().hex}" for _ in range(2))

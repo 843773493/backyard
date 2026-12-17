@@ -5,6 +5,7 @@ import type { PluginChannelDescriptor } from "./generated-json/boxteam/gateway/v
 import type {
   ChannelAccountReconcileRequest,
   ChannelAccountRuntimeStatus,
+  ChannelCredentialField,
   ChannelFailureDTO,
   ChannelProviderIdentity,
   ChannelProviderRegistration,
@@ -68,14 +69,21 @@ async function writeLine(response: ServerResponse, value: unknown): Promise<void
   });
 }
 
-function requestSecrets(value: ChannelRegistrationFlowCallRequest | ChannelAccountReconcileRequest): string[] {
-  const secrets: string[] = [];
-  if ("credentials" in value && value.credentials?.app_secret) secrets.push(value.credentials.app_secret);
-  if ("accounts" in value) {
-    for (const account of value.accounts ?? []) if (account.credentials?.app_secret) secrets.push(account.credentials.app_secret);
+function credentialSecrets(
+  fields: readonly ChannelCredentialField[], value: Record<string, string> | undefined,
+): string[] {
+  return fields.flatMap(field => {
+    const entry = value?.[field.key];
+    return field.secret && entry ? [entry] : [];
+  });
+}
+
+function checkCredentials(fields: readonly ChannelCredentialField[], value: Record<string, string>): void {
+  const keys = new Set(fields.map(field => field.key));
+  if (Object.keys(value).some(key => !keys.has(key) || !value[key])
+      || fields.some(field => field.required && !Object.hasOwn(value, field.key))) {
+    reject("通道凭据输入缺少必填字段或包含未声明字段", 422);
   }
-  if (value.network_proxy?.proxy_url) secrets.push(value.network_proxy.proxy_url);
-  return secrets;
 }
 
 function operationSignal(request: IncomingMessage, response: ServerResponse) {
@@ -236,6 +244,7 @@ export function createPluginChannels(
       registration_id: randomUUID(),
       registration_methods: Object.freeze([...declaration.registration_methods]),
       capabilities: Object.freeze([...declaration.capabilities]),
+      credential_fields: declaration.credential_fields ?? [],
       text_limits: Object.freeze(textLimits),
     }) as unknown as Readonly<ChannelProviderRegistration>;
     providers.set(declaration.id, { handler, identity: providerIdentity, registration });
@@ -401,7 +410,12 @@ export function createPluginChannels(
       if (pathname === "/internal/plugin/channels/registration-flows") {
         const value = protocol<ChannelRegistrationFlowCallRequest>(ChannelRegistrationFlowCallRequestSchema, payload);
         const provider = checkedProvider(value.target);
-        const secrets = requestSecrets(value);
+        const fields = provider.registration.credential_fields ?? [];
+        if (value.action === "begin" && value.registration_method === "credentials") {
+          checkCredentials(fields, value.credentials ?? {});
+        }
+        const secrets = credentialSecrets(fields, value.credentials);
+        if (value.network_proxy?.proxy_url) secrets.push(value.network_proxy.proxy_url);
         const result = await invoke(request, response, secrets, signal =>
           provider.handler.registrationFlow(Object.freeze(value), context(provider, signal)));
         const normalized = protocol<ChannelRegistrationFlowCallResult>(ChannelRegistrationFlowCallResultSchema, result);
@@ -423,7 +437,9 @@ export function createPluginChannels(
             || new Set(value.accounts.map(account => account.account_id)).size !== value.accounts.length) {
           reject("通道账号协调必须提供单 provider 的完整唯一账号集合", 422);
         }
-        const secrets = requestSecrets(value);
+        const fields = provider.registration.credential_fields ?? [];
+        const secrets = value.accounts.flatMap(account => credentialSecrets(fields, account.credentials));
+        if (value.network_proxy?.proxy_url) secrets.push(value.network_proxy.proxy_url);
         const statuses = await invoke(request, response, secrets, signal =>
           provider.handler.reconcileAccounts(Object.freeze(value), context(provider, signal)));
         const normalizedStatuses = statuses.map(status => {

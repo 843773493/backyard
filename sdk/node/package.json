@@ -1,7 +1,7 @@
 {
   "name": "@boxteam/plugin-sdk",
   "license": "MIT",
-  "version": "0.0.58",
+  "version": "0.0.61",
   "type": "module",
   "files": [
     "dist"
@@ -60,7 +60,7 @@
       "default": "./dist/terminal-protocol.js"
     },
     "./browser-protocol": {
-      "types": "./src/browser-protocol.js",
+      "types": "./src/browser-protocol.ts",
       "default": "./dist/browser-protocol.js"
     },
     "./terminal-command-markers": {

@@ -101,9 +101,12 @@ class RolloutSchemaIntrospectionMixin:
         namespace_projection_epoch = strict_non_negative_int(
             namespace_state[1], field="checkpoint_namespace_state.projection_epoch"
         )
+        # 同一次提交可能包含多个 checkpoint，只有当前分支的 head 才是恢复位置。
         latest = connection.execute(
-            "SELECT checkpoint_id FROM checkpoints WHERE checkpoint_ns = ? AND status = 'active' ORDER BY commit_id DESC LIMIT 1",
-            (checkpoint_ns,),
+            "SELECT c.checkpoint_id FROM branches b "
+            "JOIN checkpoints c ON c.checkpoint_id = b.head_checkpoint_id "
+            "WHERE b.branch_id = ? AND c.checkpoint_ns = ? AND c.status = 'active'",
+            (namespace_branch_id, checkpoint_ns),
         ).fetchone()
         latest_checkpoint_id = (
             strict_text(latest[0], field="checkpoints.checkpoint_id")
@@ -316,10 +319,6 @@ class RolloutSchemaIntrospectionMixin:
                 "rollout JSONL message format 版本不受支持: "
                 f"database={row[1]}, supported={storage_version.MESSAGE_FORMAT_VERSION}"
             )
-        if schema_version >= 28 and connection.execute(
-            "SELECT 1 FROM pragma_table_info('team_source_observations') WHERE name='facet_hashes_json'"
-        ).fetchone() is None:
-            raise RuntimeError("schema-incompatible: rollout 缺少团队 facet 投递回执结构")
         if connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='index' "
             "AND name='item_catalog_background_result_identity'"
@@ -356,6 +355,104 @@ class RolloutSchemaIntrospectionMixin:
             "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='composer_input_payloads')",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 缺少 Composer 队列接收结构")
+        if schema_version >= 41 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('execution_queue') WHERE name='human_text_admitted' "
+            "AND (SELECT COUNT(*) FROM sqlite_schema WHERE name IN "
+            "('execution_queue_first_human_text','context_text_members','context_block_text_bounds',"
+            "'context_block_text_insert','context_view_text_final',"
+            "?,?))=7 "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?) "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+            (
+                "context_block_page_replaced" if schema_version >= 77 else "context_view_text_insert",
+                "context_block_page_removed" if schema_version >= 77 else "context_view_text_update",
+                "block_directory_question_seek" if schema_version >= 81 else (
+                    "context_view_question_seek" if schema_version >= 65 else "context_view_text_seek"
+                ),
+                "context_block_page_refs" if schema_version >= 81 else (
+                    "context_block_set_pages" if schema_version >= 77 else "context_view_blocks" if schema_version >= 65 else (
+                        "context_view_text_locations" if schema_version >= 50 else "context_view_text_bounds"
+                    )
+                ),
+            ),
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少会话命名查询结构")
+        if schema_version >= 65 and connection.execute(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name IN "
+            "(?,?) HAVING COUNT(*)=2",
+            ("block_directory_summary_seek", "block_directory_previous_reply_seek") if schema_version >= 81
+            else ("context_view_summary_seek", "context_view_previous_reply_seek"),
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少命名上下文索引")
+        if schema_version >= 42 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='thread_notice_acknowledgements'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少提示确认表")
+        if schema_version >= 82 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='tool_calls_fork_missing_result_item' AND type='index'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少分支工具结果缺失关系")
+        if schema_version >= 82 and connection.execute(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name IN "
+            "('execution_queue_pending_result_batch','execution_queue_pending_result_boundary') HAVING COUNT(*)=2",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少后台结果队列索引")
+        if schema_version >= 82 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='item_catalog_created_at_seek'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少 Item 时间索引")
+        if schema_version >= 46 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('context_assembly_selections') WHERE name='ref_item_sequence'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少封存 Item 坐标")
+        if schema_version >= 49 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('context_plans') WHERE name='draft_manifest' AND type='BLOB'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少紧凑草稿清单")
+        if 50 <= schema_version < 74 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('context_view_jumps') WHERE name='ancestor_sequence' "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='index' AND name='view_block_context_cutoff')",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少视图定位索引")
+        if schema_version >= 76 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='checkpoint_context_source_identity' "
+            "AND EXISTS (SELECT 1 FROM pragma_table_info('checkpoint_context_source_uses') "
+            "WHERE name='source_version_id')",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少 checkpoint 冻结来源版本")
+        if schema_version >= 75 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('compaction_history_range_index') WHERE name='item_sequence'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少压缩原文位置索引")
+        if schema_version >= 80 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('checkpoints') WHERE name='control_sequence' "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='index' AND name='checkpoints_control_sequence') "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='view' AND name='canonical_item_relation_targets') "
+            "AND EXISTS (SELECT 1 FROM pragma_table_info('context_assemblies') WHERE name='retired_plan_creation_key') "
+            "AND EXISTS (SELECT 1 FROM pragma_table_info('checkpoint_channel_bindings') "
+            "WHERE name='checkpoint_sequence')",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少当前检查点、退役请求或来源关系结构")
+        if schema_version >= 74 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('context_views') WHERE name='lineage_skip_sequence' "
+            "AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?)",
+            ("block_directory_context_cutoff" if schema_version >= 81 else "view_block_context_cutoff",),
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少视图祖先坐标")
+        if schema_version >= 64 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='context_assemblies_seal_sequence' "
+            "AND EXISTS (SELECT 1 FROM pragma_table_info('context_assembly_selection_uses') WHERE name='seal_sequence') "
+            "AND EXISTS (SELECT 1 FROM pragma_table_info('context_assembly_contribution_uses') WHERE name='seal_sequence')",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少封存明细整数键")
+        if schema_version >= 72 and connection.execute(
+            "SELECT 1 FROM pragma_table_xinfo('item_catalog') WHERE name='source_revision' AND hidden=2",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少生成的 Item 来源版本")
+        if schema_version >= 73 and connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='canonical_item_relations' AND type='table'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少 canonical 关系索引")
         validate_schema_journal(connection, schema_version)
 
     @staticmethod
@@ -568,9 +665,10 @@ class RolloutSchemaIntrospectionMixin:
                 "database_meta.last_item_sequence 与 item_catalog 不一致: "
                 f"meta={database_last_item_sequence}, catalog={expected_item_sequence - 1}"
             )
-        validate_projection_membership(connection)
+        schema_version = strict_non_negative_int(row[3], field="database_meta.schema_version")
+        validate_projection_membership(connection, schema_version=schema_version)
         # TODO：旧库显式升级链路移除后，取消 schema 23 的分界；旧表尚未使用成员块。
-        if strict_non_negative_int(row[3], field="database_meta.schema_version") >= 23:
+        if schema_version >= 23:
             validate_block_order(connection)
 
     def _commit_connection(self, connection: sqlite3.Connection) -> None:

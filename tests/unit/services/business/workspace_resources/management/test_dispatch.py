@@ -66,7 +66,7 @@ async def test_unknown_write_failure_protects_exact_management_lease(
         observe_lease_commits(fault, lambda target, _changes: reject_write(target))
         with pytest.raises(OSError) as caught:
             if action == "release-thread":
-                await owner.release_thread(SESSION_A, THREAD_A, 1)
+                await owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
             elif action == "release-session":
                 await owner.cleanup_session(SESSION_A)
             else:

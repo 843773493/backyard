@@ -204,7 +204,9 @@ class SourceLifecycleMixin:
             for state in states:
                 descriptor = state.descriptor
                 if descriptor is None:
-                    raise RuntimeError("tracked-source-unavailable: 目标 registration 缺少 source owner binding")
+                    raise RuntimeError(
+                        f"tracked-source-unavailable: 目标 registration 缺少 source owner binding: {state.source_id}"
+                    )
                 bound_states.append((state, descriptor))
             supplier = self._published_revision_supplier
             resource_descriptors = tuple(

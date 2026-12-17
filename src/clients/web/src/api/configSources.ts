@@ -4,11 +4,12 @@ import type { GatewayRequestTarget } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { validateConfigEventDTO, validateGatewayConfigEventDTO } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse, ConfigSourcesDTO } from "../types/backend";
+import type { ConfigDefinitionCopyDTO } from "../types/protocol_generated/boxteam/workspace/v2/public.js";
 import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import type { LlmProvidersDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "./workspaceIdentity";
-import type { ConfigActiveOptionsInspectionDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ConfigActiveOptionsInspectionDTO, ConfigPlanModelOptionsDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import { gatewayWorkspaceRequestHeaders, requestGatewayResponse, requestJson, unwrapApiData } from "./http";
 import { consumeSseResponse, decodeJsonSseData, defineSseEvent, SseProtocolError } from "../sse/sseClient";
 import { validateLlmTestStartDTO, validateLlmTestDeltaDTO, validateLlmTestResultDTO } from "../../../../shared/sseRuntimeValidators.js";
@@ -172,6 +173,16 @@ export async function getConfigSourceDocument(port: number, target: GatewayWorks
   return document;
 }
 
+export async function inspectSourcePlanModels(target: GatewayWorkspaceRequestTarget, sourceKey: string,
+  planId: string, intent: ConfigSourceEditRequest | undefined, signal?: AbortSignal): Promise<ConfigPlanModelOptionsDTO[]> {
+  const query = new URLSearchParams({ plan_id: planId });
+  return unwrapApiData(await requestJson<APIResponse<ConfigPlanModelOptionsDTO[]>>(0,
+    `/api/v1/config/sources/${encodeURIComponent(sourceKey)}/model-options?${query}`, {
+      ...(intent ? { method: "POST", body: JSON.stringify(intent) } : {}),
+      headers: gatewayWorkspaceRequestHeaders(target), cache: "no-store", signal,
+    }));
+}
+
 /** 同一意图原样预检和保存；不在客户端合并来源或更新 active。 */
 export async function preflightConfigSource(port: number, target: GatewayWorkspaceRequestTarget, intent: ConfigSourceEditRequest,
   signal?: AbortSignal, selector?: { provider_id: string; model_id?: string }): Promise<ConfigSourcePreflightDTO> {
@@ -190,6 +201,17 @@ export async function preflightConfigSource(port: number, target: GatewayWorkspa
   if (selector?.model_id !== undefined && (result.model_options?.model_ref?.provider_id !== selector.provider_id
       || result.model_options.model_ref.model_id !== selector.model_id)) throw new Error("模型选项回执不属于原模型");
   return result;
+}
+
+export async function prepareConfigDefinitionCopy(target: GatewayWorkspaceRequestTarget, intent: ConfigSourceEditRequest,
+  providerId: string, modelId: string | undefined, name: string, signal: AbortSignal): Promise<ConfigDefinitionCopyDTO> {
+  if (intent.gateway_id !== target.gateway_id || intent.workspace_id !== target.workspace_id) throw new Error("配置编辑意图不属于原 Gateway／工作区");
+  const query = new URLSearchParams({ provider_id: providerId, name });
+  if (modelId !== undefined) query.set("model_id", modelId);
+  return unwrapApiData(await requestJson<APIResponse<ConfigDefinitionCopyDTO>>(0,
+    `/api/v1/config/sources/${encodeURIComponent(intent.source_key)}/definition-copy?${query}`, {
+      method: "POST", headers: gatewayWorkspaceRequestHeaders(target), body: JSON.stringify(intent), cache: "no-store", signal,
+    }));
 }
 
 export async function saveConfigSource(port: number, target: GatewayWorkspaceRequestTarget, intent: ConfigSourceEditRequest,
@@ -272,10 +294,12 @@ async function streamConfigChanges(target: GatewayRequestTarget, signal: AbortSi
   let cursor = 0;
   const observe = () => consumeRealtimeSubscription(0, () => {
     const query = new URLSearchParams({ after: String(cursor) });
+    if (target.workspace_id) {
+      return { path: `/api/v1/config/events/stream?${query}`,
+        headers: gatewayWorkspaceRequestHeaders({ ...target, workspace_id: target.workspace_id }) };
+    }
     if (target.gateway_connection_id) query.set('gateway_connection_id', target.gateway_connection_id);
-    return { path: `${target.workspace_id ? '/api/v1/config' : '/api/gateway/config'}/events/stream?${query}`,
-      headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id,
-        ...(target.workspace_id ? { 'X-BoxTeam-Workspace-Id': target.workspace_id } : {}) } };
+    return { path: `/api/gateway/config/events/stream?${query}`, headers: { 'X-BoxTeam-Target-Gateway-Id': target.gateway_id } };
   }, { signal, onConnected: () => changed(), events: { config: defineRealtimeEvent((data, frame) => {
     const value = data;
     const validate = target.workspace_id ? validateConfigEventDTO : validateGatewayConfigEventDTO;

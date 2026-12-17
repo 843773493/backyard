@@ -12,10 +12,18 @@ from urllib.error import URLError
 import httpx
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
-from app.abstractions.browser_resources import BrowserRequestError
+from app.abstractions.browser_resources import (
+    BrowserPluginDisabled,
+    BrowserRequestError,
+)
 from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.abstractions.terminal.resources import (
+    TERMINAL_EXECUTION_CAPACITY_CODE,
+    TerminalPluginDisabled,
+    TerminalRequestError,
+)
 from app.api.browser_preview import preview_callback
 from app.api.deps import (
     get_browser_resource_owner,
@@ -29,13 +37,18 @@ from app.api.deps import (
     get_workspace_service,
     verify_local_token,
 )
-from app.api.errors import state_conflict_error
+from app.api.errors import (
+    forbidden_http_error,
+    state_conflict_error,
+    workspace_business_error,
+)
+from app.api.workspace_file_response import WorkspaceFileResponse
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import (
     ResourceUriGrammarError,
     workspace_agent_spec_display_uri,
 )
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
@@ -65,9 +78,11 @@ from app.schemas.internal_v2.text_mutation import (
     TextMutationTransferDTO,
 )
 from app.schemas.internal_v2.workspace_resource import (
+    BrowserCapturePageDTO,
     BrowserResourceCreateRequest,
     BrowserResourceOperationRequest,
     ResourceTransportGrantDTO,
+    TerminalAppearanceRequest,
     TerminalResourceCreateRequest,
     WorkspaceResourceChangesDTO,
     WorkspaceResourceCommandRequest,
@@ -116,6 +131,55 @@ from app.services.infrastructure.workspace_service import WorkspaceService
 
 router = APIRouter(prefix="/resources", tags=["resources"])
 
+
+@contextmanager
+def _capture_errors() -> Iterator[None]:
+    try:
+        yield
+    except FileNotFoundError as error:
+        raise HTTPException(404, detail="已发布的浏览器产物不存在") from error
+    except ForbiddenError as error:
+        raise forbidden_http_error(error) from error
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+
+
+@router.get("/browser-captures", response_model=APIResponse[BrowserCapturePageDTO])
+async def browser_capture_page(
+    _: Annotated[str, Depends(verify_local_token)],
+    owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    before: str | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> APIResponse[BrowserCapturePageDTO]:
+    with _capture_errors():
+        page = await asyncio.to_thread(owner.capture_page, require_current_gateway_id("浏览器产物"),
+                                       before=before, limit=limit)
+        return APIResponse(data=page, request_id=request_id)
+
+
+@router.get("/browser-captures/download", response_class=Response)
+async def browser_capture_download(
+    uri: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+    check_only: bool = Query(default=False, include_in_schema=False),
+) -> Response:
+    with _capture_errors():
+        download = await asyncio.to_thread(owner.capture_download, require_current_gateway_id("浏览器产物"), uri)
+        return Response(status_code=204) if check_only else WorkspaceFileResponse(download, disposition="attachment")
+
+
+@router.delete("/browser-captures", status_code=204)
+async def delete_browser_capture(
+    uri: Annotated[str, Query(min_length=1)],
+    _: Annotated[str, Depends(verify_local_token)],
+    owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
+) -> Response:
+    with _capture_errors():
+        await asyncio.to_thread(owner.delete_capture, require_current_gateway_id("浏览器产物"), uri)
+        return Response(status_code=204)
+
+
 @router.get("/events", response_class=StreamingResponse, responses=event_responses("工作区资源变更", {"resources_changed": WorkspaceResourceChangesDTO}))
 async def workspace_resource_events(
     _: Annotated[str, Depends(verify_local_token)],
@@ -145,14 +209,16 @@ def _navigation_errors() -> Iterator[None]:
     try:
         yield
     except ResourceUriGrammarError as error:
-        raise HTTPException(400, detail={"owner": "resource_uri_grammar", "code": error.reason_code, "message": str(error)}) from error
+        raise workspace_business_error(400, {"owner": "resource_uri_grammar", "code": error.reason_code, "message": str(error)}) from error
     except ResourceUriResolveError as error:
         status = 404 if error.reason_code == "unknown_resource" else 403
-        raise HTTPException(status, detail={"owner": "resource_uri_resolver", "code": error.reason_code, "message": str(error)}) from error
+        raise workspace_business_error(status, {"owner": "resource_uri_resolver", "code": error.reason_code, "message": str(error)}, disclose=False) from error
     except ResourceFileOperationError as error:
-        raise HTTPException(404 if error.code == "file_not_found" else 400, detail=error.detail()) from error
+        raise workspace_business_error(404 if error.code == "file_not_found" else 400, error.detail()) from error
+    except FileNotFoundError as error:
+        raise workspace_business_error(404, {"owner": "resource_navigation", "type": type(error).__name__, "errno": error.errno}) from error
     except (OSError, UnicodeError) as error:
-        raise HTTPException(400, detail={"owner": "resource_navigation", "type": type(error).__name__, "errno": getattr(error, "errno", None)}) from error
+        raise workspace_business_error(400, {"owner": "resource_navigation", "type": type(error).__name__, "errno": getattr(error, "errno", None)}) from error
 
 
 @router.get("/composer-skills", response_model=APIResponse[list[ComposerSkillDTO]], summary="选择仅随本条消息发送的 Skill")
@@ -273,7 +339,7 @@ async def mutate_text(
 
 
 @contextmanager
-def _owner_errors() -> Iterator[None]:
+def _owner_errors(*, creating: bool = False) -> Iterator[None]:
     try:
         yield
     except SessionArchiveConflictError as error:
@@ -282,11 +348,42 @@ def _owner_errors() -> Iterator[None]:
         raise HTTPException(409, detail=str(error)) from error
     except KeyError as error:
         raise HTTPException(404, detail=public_error(error)) from error
+    except (BrowserPluginDisabled, TerminalPluginDisabled) as error:
+        raise HTTPException(503, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(400, detail=public_error(error)) from error
     except BrowserRequestError as error:
+        if (code := error.confirmed_capacity_code) is not None:
+            raise HTTPException(error.status, detail={
+                "code": code, "stage": "create", "outcome": "not_created", "message": public_error(error),
+                **({"limit": error.capacity_limit} if error.capacity_limit is not None else {}),
+            }) from error
+        if error.method == "POST" and error.path == "/api/browsers" and not error.operation_confirmed:
+            raise HTTPException(error.status, detail={
+                "code": "resource_creation_unknown", "stage": "create", "outcome": "unknown",
+                "message": "浏览器是否创建尚未核实。请查询目标工作区资源，不要重复创建来探测。",
+            }) from error
+        raise HTTPException(error.status, detail=public_error(error)) from error
+    except TerminalRequestError as error:
+        if (limit := error.confirmed_capacity_limit) is not None:
+            raise HTTPException(error.status, detail={
+                "code": TERMINAL_EXECUTION_CAPACITY_CODE, "stage": "create", "outcome": "not_created",
+                "limit": limit,
+                "message": "当前目标工作区终端执行已满，未创建新终端。请在目标工作区查询并处理不再需要的终端。",
+            }) from error
+        if error.method == "POST" and error.path == "/api/terminals" and not error.operation_confirmed:
+            raise HTTPException(error.status, detail={
+                "code": "resource_creation_unknown", "stage": "create", "outcome": "unknown",
+                "message": "终端是否创建尚未核实。请查询目标工作区资源，不要重复创建来探测。",
+            }) from error
         raise HTTPException(error.status, detail=public_error(error)) from error
     except (ConnectionError, TimeoutError, URLError) as error:
+        if creating:
+            public_error(error)
+            raise HTTPException(503, detail={
+                "code": "resource_creation_unknown", "stage": "create", "outcome": "unknown",
+                "message": "资源是否创建尚未核实。请查询目标工作区资源，不要重复创建来探测。",
+            }) from error
         raise HTTPException(503, detail=public_error(error)) from error
 
 
@@ -326,7 +423,7 @@ async def create_terminal(
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     owner: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
 ):
-    with _owner_errors():
+    with _owner_errors(creating=True):
         result = await owner.create_terminal(
             session_id=body.session_id, thread_id=body.thread_id,
             retention_scope=body.retention_scope, title=body.title,
@@ -342,7 +439,7 @@ async def create_browser(
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
 ):
-    with _owner_errors():
+    with _owner_errors(creating=True):
         result = await owner.create_browser(
             **body.model_dump(), holder_id=f"request:{request_id}", operation_id=request_id,
         )
@@ -388,6 +485,19 @@ async def browser_operation(
         raise HTTPException(403, detail=str(error)) from error
     result["browser"] = WorkspaceResourceDTO.from_owner(result["browser"])
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.patch("/{resource_id}/terminal-appearance", response_model=APIResponse[WorkspaceResourceDTO])
+async def change_terminal_appearance(
+    *, resource_id: str, body: TerminalAppearanceRequest,
+    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+    owner: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
+) -> APIResponse[WorkspaceResourceDTO]:
+    with _owner_errors():
+        result = await owner.set_appearance(
+            resource_id, expected_revision=body.expected_revision, title=body.title, icon=body.icon,
+        )
+    return APIResponse(data=WorkspaceResourceDTO.from_owner(result), request_id=request_id)
 
 
 @router.get("/{resource_id}", response_model=APIResponse[WorkspaceResourceDTO])

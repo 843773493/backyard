@@ -34,6 +34,7 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
 from app.prompting.validation import parse_root_section
 from app.runtime.agent_runtime import prepare_agent_model
+from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.events.event_channel_service import EventChannelService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -67,10 +68,12 @@ from app.services.orchestration.resource_activation.contracts import (
     reset_current_execution_resource_activation,
     set_current_execution_resource_activation,
 )
+from configs.network import DirectProxy
 from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 _SKILL_BODY = "仅显式加载后可见的集成样本正文：production-context-skill-body"
 
@@ -104,12 +107,12 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
     registry = ResourceRegistry(
         publication_lock=owner.publication_lock, capture_validator=owner.validate_resource_capture,
     )
-    monkeypatch.setenv("BOXTEAM_DEFAULT_SKILL_GROUPS", "[]")
     coordinator = ResourceActivationCoordinator(
         registry=registry, saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store),
     )
     config = MagicMock()
+    config.get_bundled_skill_groups.return_value = ()
     config.get_tool_policy_resolver.return_value = ToolPolicyResolver(
         policy_defaults={}, policy_rules={}, restrictions={},
     )
@@ -126,23 +129,27 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
     protocol = getattr(request, "param", "chat_completions")
     config.get_revision.return_value = "config:production:1"
     config.get_source_message_grouping.return_value = "aggregate"
+    config.expand_llm_model.side_effect = dict
     config.get_agent_runtime_config.return_value = {
+        "config_revision": "config:production:1",
         "system_prompt": "配置基础说明",
         "runtime_identity_description": "集成测试的路径说明",
         "models": [{
             "provider_id": "fixture", "model_id": "default", "model": "openai/gpt-4.1",
             "api_key": "factory-fixture-key", "endpoint": "http://127.0.0.1:1/v1",
             "custom_llm_provider": "openai",
+            "proxy_routes": ProxyRoutes.from_configuration(DirectProxy()),
             "api_mode": {"protocol": protocol},
         }],
     }
-    model_setup = prepare_agent_model("default", config)
+    model_setup = prepare_agent_model("default", config, lifetime_scope=scope)
     model = model_setup.model
     captured["model"] = model
     tools = [StructuredTool.from_function(
         lambda value: value, name=name, description="受信注册工具",
-    ) for name in ("create_team", "send_session_message")]
+    ) for name in ("send_session_message",)]
     sessions = MagicMock()
+    sessions.fork_branch_context.return_value = None
     sessions.session_context_control_admission.side_effect = lambda *_args, **_kwargs: nullcontext()
     graph = agent_factory.assemble_deep_agent(
         model=model, instruction_producers=model_setup.instruction_producers,
@@ -150,7 +157,7 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
         session_id=session, thread_id=thread, agent_id="default", tools=tools,
         background_task_registry=MagicMock(), background_mailbox=MagicMock(),
         job_event_bus=MagicMock(), job_service=MagicMock(), message_service=MagicMock(),
-        session_service=sessions, session_orchestrator=MagicMock(),
+        session_service=sessions, runtime_source_dispatcher=MagicMock(),
         session_subagent_service=MagicMock(), session_context_query_service=MagicMock(),
         workspace_session_context_client=MagicMock(), config_service=config,
         workspace_root=workspace, workspace_file_resource_registry=platform.file_registry, middleware=[],
@@ -243,11 +250,11 @@ def test_real_factory_bridge_registers_all_seven_sources_and_uses_sealed_request
     assert outbound.system_message is None
     assert isinstance(outbound.messages[0], SystemMessage)
     assert sum(isinstance(message, SystemMessage) for message in outbound.messages) == 1
-    snapshot = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    snapshot = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     sources = snapshot.seal_binding.root.sources
     assert {source.source_identity for source in sources} == {
         "instruction:csm-protocol", "instruction:agent-instructions", "instruction:runtime-identity",
-        "instruction:team-coordination-policy", "instruction:todo-list",
+        "instruction:todo-list",
         "instruction:skill-catalog", "instruction:filesystem-rules",
         "instruction:compact-tool-usage",
     }
@@ -276,7 +283,7 @@ def test_sealed_skill_metadata_follows_skill_load_without_read_file(
     assert isinstance(outbound.messages[0], SystemMessage)
     assert ("集成测试 Skill" in outbound.messages[0].content) is skill_enabled
     assert all(_SKILL_BODY not in message.content for message in outbound.messages)
-    sealed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     assert ("instruction:skill-catalog" in {
         source.source_identity for source in sealed.seal_binding.root.sources
     }) is skill_enabled
@@ -285,7 +292,7 @@ def test_sealed_skill_metadata_follows_skill_load_without_read_file(
 def test_runtime_selection_hard_rebase_preserves_retry_and_graph_registration(factory_context, monkeypatch):
     saver, session, thread, _connection, selection, manager, captured, registered, dispatch, _file_registry = factory_context
     first = dispatch("first")
-    original = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    original = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     selection.apply_changes(agent_id="default", changes={"write_todos": (False, False)})
 
     def no_live_desired(*_args: object, **_kwargs: object):
@@ -298,7 +305,7 @@ def test_runtime_selection_hard_rebase_preserves_retry_and_graph_registration(fa
         retry = dispatch("first")
     assert retry.messages == first.messages and retry.tools == first.tools
     second = dispatch("second")
-    changed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    changed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     assert "write_todos" in registered
     assert "write_todos" not in {schema["function"]["name"] for schema in second.tools}
     assert changed.seal_binding.prefix.state.epoch.ordinal == original.seal_binding.prefix.state.epoch.ordinal + 1
@@ -344,7 +351,7 @@ def test_factory_skill_graph_blocks_required_capture_and_recovers_without_semant
         with pytest.raises(ResourceActivationError, match="required snapshot"):
             asyncio.run(coordinator._await_required_snapshots(ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={}), boundary="turn"))
     # 已 seal 的 assembly 仍只消费自身冻结正文。
-    sealed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     frozen = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=sealed.assembly_id,
         plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
@@ -365,7 +372,7 @@ def test_frozen_skill_tool_uses_durable_body_after_live_catalog_changes(
 ):
     saver, session, thread, _connection, _selection, manager, captured, _registered, dispatch, file_registry = factory_context
     dispatch("skill-catalog-initial")
-    sealed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=sealed.assembly_id,
         plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,

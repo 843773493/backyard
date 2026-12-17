@@ -23,8 +23,11 @@ from app.agents.tool_output_middleware import ToolOutputMiddleware
 from app.agents.tools import web
 from app.agents.workspace_backend import build_workspace_backend
 from app.agents.workspace_filesystem_tools import configure_workspace_filesystem_tools
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.path_utils import get_session_path_resolver
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (

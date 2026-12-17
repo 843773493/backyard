@@ -17,7 +17,6 @@ from tests.unit.services.business.session_children.helpers import (
     SUBAGENT_TYPE,
     _control_for,
     _create_child_thread,
-    _create_team,
     _owner_thread_factory,
     _start_real_child_creation_before_publish,
 )
@@ -30,7 +29,6 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
     parent = await session_service.create(SessionCreateRequest(title="读取与发布交错"))
     parent_thread_id = await session_service.resolve_main_thread(parent.session_id)
     factory = _owner_thread_factory(session_service)
-    _, board = await _create_team(session_service, parent.session_id, parent_thread_id)
     with factory.for_owner_session(parent.session_id) as owner:
         delegation_id = "del_" + "e" * 32
         (
@@ -43,27 +41,21 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
             coordinator_thread_id=parent_thread_id,
             idempotency_key="consumer-read-publication-race",
             delegation_id=delegation_id,
-            team_id=board.team_id,
         )
         assert record.state == "preparing"
-        assert (
-            owner.control_store.get_collaboration_member(delegation_id).state
-            == "registering"
-        )
 
         row_loaded = threading.Event()
         resume_reader = threading.Event()
         snapshot_flags: list[bool] = []
         reader_results = []
         reader_errors: list[Exception] = []
-        original_projection = SessionControlStore.list_collaboration_member_summaries
+        original_projection = SessionControlStore.list_child_thread_rows
 
-        def pause_after_member_row(control, **kwargs):
+        def pause_after_catalog_read(control, **kwargs):
             rows = original_projection(control, **kwargs)
             if (
                 not resume_reader.is_set()
                 and control.database_path == owner.control_store.database_path
-                and any(row["delegation_id"] == delegation_id for row in rows)
             ):
                 snapshot_flags.append(control.connection.in_transaction)
                 row_loaded.set()
@@ -73,8 +65,8 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
 
         monkeypatch.setattr(
             SessionControlStore,
-            "list_collaboration_member_summaries",
-            pause_after_member_row,
+            "list_child_thread_rows",
+            pause_after_catalog_read,
         )
 
         def read_child_threads() -> None:
@@ -124,6 +116,7 @@ async def test_list_child_threads_is_a_guarded_sqlite_snapshot_during_real_publi
 
 async def test_list_child_threads_projects_control_store_state(
     session_service: SessionService,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parent = await session_service.create(SessionCreateRequest(title="父会话"))
     control = _control_for(session_service, parent.session_id)
@@ -141,6 +134,10 @@ async def test_list_child_threads_projects_control_store_state(
     finally:
         control.close()
 
+    def reject_team_read(*_args, **_kwargs):
+        raise AssertionError("普通子 Thread 列表读取了团队账本")
+
+    monkeypatch.setattr(SessionControlStore, "list_team_memberships", reject_team_read)
     async with session_service.session_read_admission(parent.session_id):
         result = await session_service.list_child_threads(parent.session_id)
 
@@ -152,10 +149,8 @@ async def test_list_child_threads_projects_control_store_state(
     assert item.delegation_id == "del_" + "b" * 32
     assert item.subagent_type == SUBAGENT_TYPE
     assert item.title == "委派：做一件事"
-    assert item.collaboration_state == "published"
     assert item.admission_state == "pending"
     assert item.status == "pending"
-    assert item.role == "delegated_subagent"
 
 
 async def test_list_child_threads_derives_one_authoritative_status(
@@ -203,7 +198,7 @@ async def test_list_child_threads_derives_one_authoritative_status(
             delegation_id=None,
             title=None,
         )
-        assert control.get_collaboration_member("del_" + "c" * 32).state == "cancelled"
+        assert control.get_thread_creation_record("aborted-member").state == "aborted"
         assert aborted_thread not in {
             row.thread_id for row in control.list_child_thread_rows()
         }
@@ -222,7 +217,6 @@ async def test_list_child_threads_derives_one_authoritative_status(
         unmember_thread: "pending",
     }
     unmember = next(item for item in result.items if item.thread_id == unmember_thread)
-    assert unmember.collaboration_state is None
     assert unmember.admission_state == "pending"
 
 
@@ -281,6 +275,5 @@ async def test_list_child_threads_orders_by_created_at_desc(
 
     assert [item.thread_id for item in result.items] == [later, earlier]
     # 无 member 的 child row 仍可见，并保留 owner 创建的 pending intent。
-    assert result.items[0].collaboration_state is None
     assert result.items[0].admission_state == "pending"
     assert result.items[0].status == "pending"

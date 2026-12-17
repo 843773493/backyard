@@ -3,6 +3,7 @@ import type { Session, ThreadSelectionDTO } from "../../../types/backend";
 import type { AppState } from "../../../types/frontend";
 import type { GatewayWorkspaceRequestTarget } from "../../../api/workspaceIdentity";
 import type { SetAppState } from "../../contentViewLoaderTypes";
+import type { RequireThreadAction } from "../useThreadActionAvailability";
 import type { SessionCatalogOutboxRuntime } from "../sessionCatalogOutboxRuntime";
 
 export type SessionLifecycleContext = {
@@ -20,5 +21,6 @@ export type SessionLifecycleContext = {
   sessionCatalogOutboxRuntime?: SessionCatalogOutboxRuntime;
 
   workspaceRequestTargets: readonly GatewayWorkspaceRequestTarget[];
+  requireThreadAction?: RequireThreadAction;
   selectionIntentRef: MutableRefObject<number>;
 };

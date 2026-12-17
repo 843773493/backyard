@@ -13,7 +13,7 @@ from weakref import WeakValueDictionary
 
 import httpx
 
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import atomic_write_private, restrict_private_path_access
 from app.core.logging_layout import get_runtime_log_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_upload_paths import upload_staging_root
@@ -75,10 +75,8 @@ class WorkspaceUploadProcesses:
         restrict_private_path_access(state, is_directory=True)
         password = secrets.token_urlsafe(36)
         config = state / "service.conf"
-        config.write_text(f"[accounts]\n  boxteam: {password}\n", encoding="utf-8")
-        restrict_private_path_access(config)
+        atomic_write_private(config, f"[accounts]\n  boxteam: {password}\n", inherit=True, sync_file=False, sync_directory=False)
         port = allocate_local_port()
-        log = ProcessLogStore(get_runtime_log_root()).open("workspace-up2k", port)
         command = [
             sys.executable, "-B", "-u", "-m", "copyparty", "-c", str(config),
             "-i", "127.0.0.1", "-p", str(port), "--http-only", "--rproxy", "0", "--keep-qem",
@@ -88,11 +86,20 @@ class WorkspaceUploadProcesses:
             "--hist", str(state / "history"),
             "-v", f"{root}:/stage:rw,boxteam",
         ]
-        child = _spawn_logged_process(command, log_file=log, cwd=state,
-                                      env={**os.environ, "XDG_CONFIG_HOME": str(state)})
-        current = _WorkspaceProcess(ManagedProcess(child, log), f"http://127.0.0.1:{port}", password, root)
-        self._processes[workspace_id] = current
+        def spawn() -> None:
+            log = ProcessLogStore(get_runtime_log_root()).open("workspace-up2k", port, inherited_stream=True)
+            child = _spawn_logged_process(
+                command, log_file=log, cwd=state, env={**os.environ, "XDG_CONFIG_HOME": str(state)},
+                owned_by_gateway=True,
+            )
+            # 在取消可以释放工作区锁前，先将真实进程登记到原 owner。
+            self._processes[workspace_id] = _WorkspaceProcess(
+                ManagedProcess(child, log), f"http://127.0.0.1:{port}", password, root,
+            )
+
         try:
+            await run_sync_shielded(spawn)
+            current = self._processes[workspace_id]
             async with asyncio.timeout(COPY_PARTY_STARTUP_TIMEOUT_SECONDS), httpx.AsyncClient(trust_env=False, timeout=1) as client:
                 while current.process.is_alive():
                     try:
@@ -104,9 +111,14 @@ class WorkspaceUploadProcesses:
                         pass
                     await asyncio.sleep(0.05)
             raise RuntimeError("copyparty 在私有监听就绪前退出")
-        except BaseException:
-            await run_sync_shielded(current.process.close)
-            del self._processes[workspace_id]
+        except BaseException as error:
+            if current := self._processes.get(workspace_id):
+                try:
+                    await run_sync_shielded(current.process.close)
+                except Exception as cleanup_error:  # noqa: BLE001 — 原启动错误仍为主异常，进程继续由 owner 持有。
+                    error.add_note(f"copyparty 启动失败后的进程关闭失败: {cleanup_error}")
+                else:
+                    del self._processes[workspace_id]
             raise
 
     async def close(self) -> None:

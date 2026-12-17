@@ -2,8 +2,6 @@
 
 `scripts/` 存放仓库级开发、构建、生成、调试和轻量测试入口脚本。
 
-按职责分组：`launch/` 存放开发和目标生命周期入口，`install/` 存放安装后处理入口，`release/` 存放发布打包入口；协议、fixture、诊断和轻量测试脚本保留在根目录或对应的专用目录。
-
 ```text
 scripts/
 ├── git/                     Git worktree与索引隔离检查
@@ -12,6 +10,7 @@ scripts/
 │   ├── dev.mjs              开发栈入口，负责安装调试模板
 │   └── development/        开发栈内部实现、tests/ 与只读 fixtures/
 ├── install/                 安装后处理
+├── plugins/                 插件包和 SDK 制品的构建入口
 ├── release/                 发布打包
 └── generate_*.{py,mjs}      协议、类型和测试数据生成入口
 ```

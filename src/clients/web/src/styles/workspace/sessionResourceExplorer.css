@@ -116,6 +116,7 @@
 
 .session-resource-expand-toggle:not(.session-resource-main-action),
 .session-resource-node-icon {
+  position: relative;
   display: grid;
   width: 18px;
   height: 22px;
@@ -200,28 +201,10 @@
   content: "";
 }
 
-.session-resource-row-action[data-unread="true"] {
-  position: relative;
-  opacity: 1;
-}
-
-.session-resource-unread-dot {
-  position: absolute;
-  inset-block-start: 3px;
-  inset-inline-end: 2px;
-  inline-size: 6px;
-  block-size: 6px;
-  border-radius: 50%;
-  background: var(--bt-link-foreground);
-  box-shadow: 0 0 0 1px var(--bt-sidebar-background);
-  pointer-events: none;
-}
-
 @media (forced-colors: active) {
-  .session-resource-unread-dot {
+  .session-activity-indicator.unread::before {
     forced-color-adjust: none;
     background: Highlight;
-    box-shadow: 0 0 0 1px Canvas;
   }
 }
 
@@ -282,10 +265,6 @@
   border-radius: 6px;
   font-size: var(--bt-font-size);
   line-height: var(--bt-line-height);
-}
-
-.session-resource-error-card.global {
-  margin-left: 8px;
 }
 
 .session-resource-error-actions {
@@ -352,3 +331,5 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+.navigation-problems { position: absolute; inset-block-start: 0; inset-inline-end: 4px; z-index: 2; }

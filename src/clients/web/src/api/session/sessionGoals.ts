@@ -8,13 +8,14 @@ import {
   unwrapApiData,
   workspaceHeader,
 } from "../http";
+import type { WorkspaceRequestSelection } from "../workspaceIdentity";
 import { parseSessionGoalOperation } from "../../protocol/sessionGoal";
 
 export async function updateSessionGoal(
   port: number,
   sessionId: string,
   payload: SessionGoalWriteRequest,
-  workspaceId?: string | null,
+  workspaceId?: WorkspaceRequestSelection | null,
 ): Promise<SessionGoalOperationResultDTO> {
   const result = parseSessionGoalOperation(unwrapApiData(
     await requestJson<APIResponse<SessionGoalOperationResultDTO>>(
@@ -35,7 +36,7 @@ export async function getSessionGoalOperation(
   port: number,
   sessionId: string,
   operationId: string,
-  workspaceId?: string | null,
+  workspaceId?: WorkspaceRequestSelection | null,
 ): Promise<SessionGoalOperationResultDTO> {
   return parseSessionGoalOperation(unwrapApiData(await requestJson<APIResponse<SessionGoalOperationResultDTO>>(
     port,
@@ -48,7 +49,7 @@ export async function clearSessionGoal(
   port: number,
   sessionId: string,
   operation: { operation_id: string; expected_control_revision: number },
-  workspaceId?: string | null,
+  workspaceId?: WorkspaceRequestSelection | null,
 ): Promise<SessionGoalOperationResultDTO> {
   const result = parseSessionGoalOperation(unwrapApiData(await requestJson<APIResponse<SessionGoalOperationResultDTO>>(
     port,

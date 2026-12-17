@@ -1,5 +1,7 @@
 # VS Code Graph Agent 专业级 UI 排版方案
 
+> **历史提案。** 下文面向旧 Webview 外壳。当前 Web 和 Electron 共用 Workbench 原生布局，区域与数据归属见[主窗口区域与数据层级](../architecture/main-window-data-scopes.md)。
+
 ## 目标
 
 当前 UI 的核心问题不是“组件不够多”，而是**布局责任和内容责任混在一起**，导致历史栏、聊天区、输入区在不同宽度下容易出现挤压、固定宽度失效、内容区不可用等问题。

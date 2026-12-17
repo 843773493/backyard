@@ -1,3 +1,4 @@
+import { workspaceDebugPane } from './debug_workspace_pane.mjs';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -22,7 +23,8 @@ const result = { phase: 'initialization', pageErrors: [], dap: [] };
 const errors = [];
 let browser, page;
 try {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    args: input.cdpPort ? [`--remote-debugging-port=${input.cdpPort}`] : [] });
   page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   page.setDefaultTimeout(15_000);
   page.on('pageerror', error => result.pageErrors.push(error.message));
@@ -118,7 +120,7 @@ try {
   result.instance = ready.instance;
   if (input.scenario === 'native-ux') {
     const { inspectNativeDebugUX } = await import('./debug_native_ux.mjs');
-    await inspectNativeDebugUX({ page, api, owner, result, artifacts: input.artifacts,
+    await inspectNativeDebugUX({ page, browser, baseUrl: input.baseUrl, api, owner, result, artifacts: input.artifacts, cdpPort: input.cdpPort,
       workspaceName });
   } else {
   const session = await api('/api/v1/sessions', { method: 'POST', body: { title: 'Debug UI shared run' } }, owner);
@@ -147,16 +149,15 @@ try {
   const otherSession = await api('/api/v1/sessions', { method: 'POST', body: { title: 'Debug focus destination' } }, otherOwner);
   const otherThread = await api(`/api/v1/sessions/${otherSession.session_id}/main-thread`, {}, otherOwner);
   Object.assign(otherOwner, { sessionId: otherSession.session_id, threadId: otherThread.thread_id });
-  await api('/api/v1/debug/node/configurations', { method: 'POST', body: { session_id: owner.sessionId, thread_id: owner.threadId,
-    name: 'UI shared Node', script_path: 'debug-ui.mjs', working_directory: '.', args: [], breakpoints: [] } }, owner);
-  await api('/api/v1/debug/node/configurations', { method: 'POST', body: { session_id: otherOwner.sessionId, thread_id: otherOwner.threadId,
-    name: 'Other Thread Node', script_path: 'debug-ui.mjs', working_directory: '.', args: [], breakpoints: [] } }, otherOwner);
-  const threadScope = target => new URLSearchParams({ session_id: target.sessionId, thread_id: target.threadId });
-  const configFor = async (target, name) => (await api(`/api/v1/debug/node/configurations?${threadScope(target)}`, {}, target))
-    .find(item => item.name === name);
+  const configRoot = '/api/v1/debug/node/workspace/configurations';
+  const config = await api(configRoot, { method: 'POST', body: {
+    name: 'UI shared Node', script_path: 'debug-ui.mjs', working_directory: '.',
+  } }, owner);
+  const configFor = () => api(`${configRoot}/${config.configuration_id}`, {}, owner);
+  const temporaryStart = '/api/v1/debug/node/start';
   const openScope = (target, title) => ({ ...target, title,
     workspaceKey: JSON.stringify([target.gatewayId, target.workspaceId]) });
-  const isConfiguredStart = url => /^\/api\/v1\/debug\/node\/configurations\/[^/]+\/start$/.test(url.pathname);
+  const isTemporaryStart = url => url.pathname === temporaryStart;
   const mutations = [];
   page.on('request', request => {
     if (request.method() === 'PATCH' && new URL(request.url()).pathname.endsWith('/breakpoints')) mutations.push(request);
@@ -201,12 +202,13 @@ try {
   await expect(quick).not.toBeVisible();
   await expect(page.getByRole('button', { name: /^行 2，列 \d+$/ })).toBeVisible();
   await page.keyboard.press('F9');
-  assert.equal((await configFor(owner, 'UI shared Node')).breakpoints.length, 0);
+  assert.equal((await configFor()).breakpoints.length, 0);
   assert.equal(mutations.length, 0, '未选择配置时 F9 不发送写请求');
-  const selecting = command('boxteam.debug.threadConfiguration', openScope(owner, 'Debug UI shared run'));
-  await quick.getByText('UI shared Node', { exact: true }).click();
-  await quick.getByText('选中以编辑断点', { exact: true }).click();
-  await selecting;
+  const pane = workspaceDebugPane(page);
+  await command('boxteam.debug.workspace', openScope(owner, 'Debug UI shared run'));
+  await pane.menu('UI shared Node', '选中以编辑断点');
+  await expect(page.locator('[id="boxteam.status.debugBreakpoints"] a')).toHaveAccessibleName(
+    /^断点：UI shared Node · 工作区调试配置 · .+。修改作用于此配置，不跟随调试会话焦点。$/);
   const patchReply = page.waitForResponse(response => response.request().method() === 'PATCH'
     && new URL(response.url()).pathname.endsWith('/breakpoints'));
   await command('editor.debug.action.toggleBreakpoint');
@@ -216,12 +218,8 @@ try {
   assert.equal(patchResult.request_id, patched.headers()['x-request-id']);
   assert.equal(patchResult.data.breakpoints[0].line, 2);
   await expect(page.locator('.glyph-margin-widgets [class*="codicon-debug-breakpoint"]')).toHaveCount(1);
-  const siblingConfig = await configFor(otherOwner, 'Other Thread Node');
-  await api(`/api/v1/debug/node/configurations/${siblingConfig.configuration_id}?${threadScope(otherOwner)}&expected_revision=${siblingConfig.revision}`, {
-    method: 'PUT', body: { session_id: otherOwner.sessionId, thread_id: otherOwner.threadId, name: siblingConfig.name,
-      script_path: siblingConfig.script_path, breakpoints: [{ path: 'debug-ui.mjs', line: 2 }] },
-  }, otherOwner);
   await command('workbench.action.focusFirstEditorGroup');
+  await command('workbench.view.explorer');
   await sessionRow(owner).dblclick();
   await expect(threadPane.getByTestId('composer-input')).toBeVisible();
   await threadPane.getByTestId('composer-input').click();
@@ -229,17 +227,21 @@ try {
   const originalPlugin = ready;
   const originalDeclaration = (await api(`/api/v1/debug/node/debugger-contributions?workspace_id=${owner.workspaceId}`, {}, owner)).debuggers[0];
   await installPlugin(api, { gateway_id: owner.gatewayId, path: input.upgradedPackage });
-  let releaseStaleConfiguration, enterStaleConfiguration;
-  const staleBarrier = new Promise(resolve => { releaseStaleConfiguration = resolve; });
-  const staleEntered = new Promise(resolve => { enterStaleConfiguration = resolve; });
-  const stalePattern = url => url.pathname === '/api/v1/debug/node/configurations'
-    && url.searchParams.get('session_id') === owner.sessionId && url.searchParams.get('thread_id') === owner.threadId;
-  const delayStaleConfiguration = async route => { enterStaleConfiguration(); await staleBarrier; await route.continue(); };
-  await page.route(stalePattern, delayStaleConfiguration);
-  // 原命令可由 DebugService 报错后返回 false，也可拒绝；业务入口的明确拒绝才是准入证据。
+  const promptForScript = async () => {
+    const path = quick.locator('input:visible').first();
+    await expect(path).toBeFocused();
+    await path.fill('debug-ui.mjs');
+    await path.press('Enter');
+  };
+  let releaseStaleStart, enterStaleStart;
+  const staleBarrier = new Promise(resolve => { releaseStaleStart = resolve; });
+  const staleEntered = new Promise(resolve => { enterStaleStart = resolve; });
+  const delayStaleStart = async route => { enterStaleStart(); await staleBarrier; await route.continue(); };
+  await page.route(isTemporaryStart, delayStaleStart);
   const staleLaunching = command('boxteam.debug.start').then(value => ({ value }), error => ({ error: String(error) }));
   try {
-    await Promise.race([staleEntered, staleLaunching.then(() => { throw new Error('旧启动没有进入冻结声明后的配置读取'); })]);
+    await promptForScript();
+    await Promise.race([staleEntered, staleLaunching.then(() => { throw new Error('旧声明没有发出冻结的启动请求'); })]);
     await bindDebugger(owner, '0.2.0', 'debug-ui-switch-while-resolving');
     await expect.poll(async () => {
       const snapshot = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: owner.gatewayId } });
@@ -258,13 +260,11 @@ try {
     assert.equal(siblingDeclaration.package_version, input.installedVersion); assert.equal(siblingDeclaration.label, 'Node.js');
     assert.equal(siblingDeclaration.configuration_schema.properties.v2Only, undefined);
     result.targetDeclarations = { current: currentDeclaration, sibling: siblingDeclaration };
-    const rejected = page.waitForResponse(response => isConfiguredStart(new URL(response.url())));
-    releaseStaleConfiguration();
-    await expect(quick.getByText('UI shared Node', { exact: true })).toBeVisible();
-    await quick.getByText('UI shared Node', { exact: true }).click();
+    const rejected = page.waitForResponse(response => isTemporaryStart(new URL(response.url())));
+    releaseStaleStart();
     const response = await rejected;
     assert.equal(response.status(), 400);
-    const sent = Object.fromEntries(new URL(response.url()).searchParams), failure = await response.json();
+    const sent = response.request().postDataJSON(), failure = await response.json();
     assert.equal(sent.debugger_registration_id, originalDeclaration.registration_id);
     assert.equal(sent.session_id, owner.sessionId); assert.equal(sent.thread_id, owner.threadId);
     assert.equal(failure.request_id, response.headers()['x-request-id']);
@@ -279,35 +279,19 @@ try {
       newVersion: ready.binding.package_version, oldPluginPid: originalPlugin.instance.process_id };
     result.instance = ready.instance;
   } finally {
-    releaseStaleConfiguration();
-    await page.unroute(stalePattern, delayStaleConfiguration);
+    releaseStaleStart();
+    await page.unroute(isTemporaryStart, delayStaleStart);
   }
   result.phase = 'debug-start';
-  let releaseConfiguration;
-  const configurationBarrier = new Promise(resolve => { releaseConfiguration = resolve; });
-  let enteredConfiguration;
-  const configurationEntered = new Promise(resolve => { enteredConfiguration = resolve; });
-  const configurationPattern = url => url.pathname === '/api/v1/debug/node/configurations'
-    && url.searchParams.get('session_id') === owner.sessionId && url.searchParams.get('thread_id') === owner.threadId;
-  const delayConfiguration = async route => {
-    enteredConfiguration();
-    await configurationBarrier;
-    await route.continue();
+  const startAndAttach = async (target, title, breakpoints) => {
+    const ownerArgs = { session_id: target.sessionId, thread_id: target.threadId };
+    const run = await api(temporaryStart, { method: 'POST', body: { ...ownerArgs, path: 'debug-ui.mjs', breakpoints } }, target);
+    await command('boxteam.debug.attach', openScope(target, title), run.run_id);
+    return run;
   };
-  await page.route(configurationPattern, delayConfiguration);
-  const launching = command('boxteam.debug.start');
-  try {
-    await Promise.race([configurationEntered, launching.then(() => { throw new Error('调试启动未读取冻结 Thread 的配置'); })]);
-    await otherPane.getByTestId('composer-input').click();
-    releaseConfiguration();
-    await expect(quick.getByText('UI shared Node', { exact: true })).toBeVisible();
-    await expect(quick).toContainText('Node.js v2');
-    await quick.getByText('UI shared Node', { exact: true }).click();
-    await launching;
-  } finally {
-    releaseConfiguration();
-    await page.unroute(configurationPattern, delayConfiguration);
-  }
+  await otherPane.getByTestId('composer-input').click();
+  const ownerBreakpoints = (await configFor()).breakpoints.map(({ path, line }) => ({ path, line }));
+  await startAndAttach(owner, 'Debug UI shared run', ownerBreakpoints);
   let paused;
   await expect.poll(async () => { paused = await state(); return [paused.status, paused.call_stack[0]?.line]; }, { timeout: 20_000 }).toEqual(['paused', 2]);
   assert.equal(paused.debugger_binding.instance_id, ready.instance.instance_id);
@@ -341,9 +325,9 @@ try {
     await fresh.getByTestId('composer-input').click();
     await fresh.keyboard.press('F1');
     const palette = fresh.locator('.quick-input-widget');
-    await palette.locator('input').first().fill('>附加到 Thread 调试运行');
-    await palette.getByText('附加到 Thread 调试运行…', { exact: true }).click();
-    await palette.getByText('UI shared Node', { exact: true }).click();
+    await palette.locator('input').first().fill('>附加到调试运行');
+    await palette.getByText('附加到调试运行…', { exact: true }).click();
+    await palette.getByText('debug-ui.mjs', { exact: true }).click();
     await showModuleVariables(fresh);
     await expect.poll(() => attachTraffic.frames.some(item => item.direction === 'in' && item.value.event === 'stopped')).toBe(true);
   } finally {
@@ -357,7 +341,6 @@ try {
   assert.equal(afterAttach.run_id, beforeAttach.run_id);
   assert.equal(afterAttach.pid, beforeAttach.pid);
   assert.equal(afterAttach.status, 'paused');
-  assert.equal(afterAttach.configuration_revision, beforeAttach.configuration_revision);
   assert.deepEqual(afterAttach.breakpoints, beforeAttach.breakpoints);
   result.readOnlyAttach = { runId: afterAttach.run_id, paused: true, ...attachTraffic };
   await command('workbench.action.focusFirstEditorGroup');
@@ -469,10 +452,8 @@ try {
   await command('workbench.action.focusSecondEditorGroup');
   await expect(otherPane.getByTestId('composer-input')).toBeVisible();
   await otherPane.getByTestId('composer-input').click();
-  const otherLaunching = command('boxteam.debug.start');
-  await expect(quick.getByText('Other Thread Node', { exact: true })).toBeVisible();
-  await quick.getByText('Other Thread Node', { exact: true }).click();
-  await otherLaunching;
+  const siblingBreakpoints = [{ path: 'debug-ui.mjs', line: 2 }];
+  await startAndAttach(otherOwner, 'Debug focus destination', siblingBreakpoints);
   let otherPaused;
   await expect.poll(async () => { otherPaused = await otherState(); return [otherPaused.status, otherPaused.call_stack[0]?.line]; },
     { timeout: 20_000 }).toEqual(['paused', 2]);
@@ -484,9 +465,9 @@ try {
   const selectedDebugSessionName = () => page.locator('.debug-toolbar .select-container .monaco-select-box')
     .evaluate(element => element.selectedOptions[0]?.textContent);
   // 通过真实调用栈选择要停止的运行，并确认 Debug Session 选择器已同步焦点。
-  const otherDebugSession = debugSessionName('Other Thread Node · Debug focus destination');
+  const otherDebugSession = debugSessionName('debug-ui.mjs · Debug focus destination');
   await otherDebugSession.click();
-  await expect.poll(selectedDebugSessionName).toBe('Other Thread Node · Debug focus destination');
+  await expect.poll(selectedDebugSessionName).toBe('debug-ui.mjs · Debug focus destination');
   await showModuleVariables(page);
   await command('workbench.action.debug.stop');
   await expect.poll(async () => (await otherState()).status, { timeout: 15_000 }).toBe('exited');
@@ -497,9 +478,10 @@ try {
   assert.equal((await state()).status, 'paused');
   result.parallelThread = { runId: otherPaused.run_id, pid: otherPaused.pid, stopped: true, originalStillPaused: true };
   result.phase = 'agent-shared-run';
-  const originalDebugSession = debugSessionName('UI shared Node · Debug UI shared run');
+  const originalRunLabel = 'debug-ui.mjs · Debug UI shared run';
+  const originalDebugSession = debugSessionName(originalRunLabel);
   await originalDebugSession.click();
-  await expect.poll(selectedDebugSessionName).toBe('UI shared Node · Debug UI shared run');
+  await expect.poll(selectedDebugSessionName).toBe(originalRunLabel);
   const raceStart = result.dap.length;
   const calls = await testControl({ action: 'plan_model', session_id: owner.sessionId, thread_id: owner.threadId, interactions: input.modelInteractions });
   result.modelCallIds = calls;
@@ -570,7 +552,7 @@ try {
   result.phase = 'lost-evaluate-response';
   // REPL 命令使用当前 Debug 会话；停止另一个 Thread 后先显式选回暂停中的原 run。
   await originalDebugSession.click();
-  await expect.poll(selectedDebugSessionName).toBe('UI shared Node · Debug UI shared run');
+  await expect.poll(selectedDebugSessionName).toBe(originalRunLabel);
   await expect.poll(async () => (await state()).status).toBe('paused');
   result.replSelection = { sessionId: owner.sessionId, threadId: owner.threadId, runId: result.runId };
   loseEvaluation = true;
@@ -634,12 +616,7 @@ try {
   assert.equal(remaining.instance.instance_id, siblingReady.instance.instance_id);
   await groups.nth(1).getByRole('tab', { name: /Debug focus destination/ }).click();
   await otherPane.getByTestId('composer-input').click();
-  const siblingLaunching = command('boxteam.debug.start');
-  await expect(quick.getByText('Other Thread Node', { exact: true })).toBeVisible();
-  await expect(quick).toContainText('Node.js');
-  await expect(quick).not.toContainText('Node.js v2');
-  await quick.getByText('Other Thread Node', { exact: true }).click();
-  await siblingLaunching;
+  await startAndAttach(otherOwner, 'Debug focus destination', siblingBreakpoints);
   let siblingPaused;
   await expect.poll(async () => { siblingPaused = await otherState(); return [siblingPaused.status, siblingPaused.call_stack[0]?.line]; }).toEqual(['paused', 2]);
   assert.equal(siblingPaused.debugger_binding.instance_id, siblingReady.instance.instance_id);
@@ -669,17 +646,7 @@ try {
     if (!scopes.success) throw new Error(scopes.message);
     return { frameId, variablesReference: scopes.body.scopes.find(scope => scope.presentationHint !== 'global').variablesReference };
   }, { owner: otherOwner, runId: beforeRestart.run_id });
-  const restartOperation = command('boxteam.debug.threadConfiguration', openScope(otherOwner, 'Debug focus destination'));
-  const restartInput = quick.locator('input:visible').first();
-  await expect(quick).toContainText('Thread 调试配置 · Debug focus destination');
-  await restartInput.fill('Other Thread Node');
-  await expect(quick.getByRole('option', { name: /Other Thread Node/ })).toBeVisible();
-  await restartInput.press('Enter');
-  await expect(quick).toContainText('Other Thread Node');
-  await restartInput.fill('重启当前运行');
-  await expect(quick.getByRole('option', { name: /重启当前运行/ })).toBeVisible();
-  await restartInput.press('Enter');
-  await restartOperation;
+  await page.locator('.debug-toolbar .codicon-debug-restart:visible').click();
   await expect.poll(async () => {
     siblingPaused = await otherState();
     return [siblingPaused.run_id !== beforeRestart.run_id, siblingPaused.status, siblingPaused.call_stack[0]?.line];
@@ -755,9 +722,9 @@ try {
   result.siblingAfterUnbind = { pid: siblingPaused.pid, pluginPid: siblingReady.instance.process_id, originalInstanceKept: true };
   result.phase = 'lost-launch-response';
   let launchRequests = 0;
-  const lostLaunchPattern = isConfiguredStart;
+  const lostLaunchPattern = isTemporaryStart;
   const dropLaunchResponse = async route => {
-    const sent = Object.fromEntries(new URL(route.request().url()).searchParams);
+    const sent = route.request().postDataJSON();
     assert.equal(sent.session_id, otherOwner.sessionId);
     assert.equal(sent.thread_id, otherOwner.threadId);
     launchRequests++;
@@ -778,8 +745,7 @@ try {
     await groups.nth(1).getByRole('tab', { name: /Debug focus destination/ }).click();
     await otherPane.getByTestId('composer-input').click();
     const unknownLaunching = command('boxteam.debug.start').then(value => ({ value }), error => ({ error: String(error) }));
-    await expect(quick.getByText('Other Thread Node', { exact: true })).toBeVisible();
-    await quick.getByText('Other Thread Node', { exact: true }).click();
+    await promptForScript();
     assert.match((await unknownLaunching).error, /fetch|network|网络|请求/i);
     const retained = await otherState();
     assert.equal(retained.run_id, result.launchResponseLoss.runId);

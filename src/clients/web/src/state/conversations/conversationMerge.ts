@@ -1,13 +1,14 @@
 import type { ConversationView } from "../../types/frontend";
 import { dedupeTraceEvents } from "../traceEvents";
 
-/** Turn 已确认的终态集合；落入终态后，迟到的旧 SSE 不得再把它改回运行态。 */
+/** 已结算或截断的历史不能被迟到的事件改回运行态。 */
 export const TERMINAL_TURN_STATUSES = new Set([
   "completed",
   "succeeded",
   "failed",
   "cancelled",
   "timed_out",
+  "truncated",
 ]);
 
 function conversationStartTimeMs(conversation: ConversationView): number {
@@ -134,7 +135,8 @@ export function mergeConversation(
   if (changedExecution) {
     // 当前控制面已确认新执行时保留历史成员，旧终态只属于前一执行。
     return pending.activeJobOverlay
-      ? { ...persisted, ...pending, userMessage: persisted.userMessage, responseItems: persisted.responseItems,
+      ? { ...persisted, ...pending, queueOperationId: persisted.queueOperationId ?? pending.queueOperationId,
+          userMessage: persisted.userMessage, responseItems: persisted.responseItems,
           turnStartedAt: persisted.turnStartedAt, taskTrigger: persisted.taskTrigger,
           turnStatus: pending.turnStatus ?? "running" }
       : persisted;
@@ -169,12 +171,15 @@ export function mergeConversation(
       ...pending,
       userMessage,
       turnId: persisted.turnId,
+      queueOperationId: persisted.queueOperationId ?? pending.queueOperationId,
       executionId: persisted.executionId ?? pending.executionId,
       turnStartedAt: persisted.turnStartedAt ?? pending.turnStartedAt,
       taskTrigger: persisted.taskTrigger ?? pending.taskTrigger,
       turnRevision: persisted.turnRevision,
       turnOrdinal: persisted.turnOrdinal,
       turnItemsView: persisted.turnItemsView,
+      sourceViewId: persisted.sourceViewId,
+      sourceViewRevision: persisted.sourceViewRevision,
       supplementalInputs: persisted.supplementalInputs,
       rootLogicalItemOrdinal: persisted.rootLogicalItemOrdinal,
       responseItems: priorItems.length

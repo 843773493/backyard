@@ -23,7 +23,7 @@
 
 **Goals:** Provider 接入、模型参数、执行候选和会话选择各有明确归属。模型方案可按来源继承、被多个 Agent 复用，并作为工作区所有业务生成的默认入口，包括独立派生和摘要压缩。
 
-**Non-Goals:** 不做负载均衡、权重路由、自动成本优化、供应商健康轮询、任务调度分组、方案嵌套或独立方案插件。不新增方案级采样、输出限制、提示词、工具权限、压缩阈值或用途分类。Gateway 仍仅代理工作区业务；模型密钥继续归原 Gateway vault。
+**Non-Goals:** 不做负载均衡、权重路由、自动成本优化、供应商健康轮询、任务调度分组、方案嵌套或独立方案插件。方案可以按成员覆盖请求参数。提示词、工具权限、压缩阈值和业务用途仍由原模块决定。Gateway 仍仅代理工作区业务；模型密钥继续归原 Gateway vault。
 
 ## Decisions
 
@@ -41,7 +41,11 @@
         "model_plans": {
           "daily": {
             "name": "日常编程",
-            "primary": { "provider_id": "my-service", "model_id": "fast" },
+            "primary": {
+              "provider_id": "my-service",
+              "model_id": "fast",
+              "request_options": { "parameters": { "reasoning_effort": "low" } }
+            },
             "fallbacks": [
               { "provider_id": "my-service", "model_id": "strong" },
               { "provider_id": "backup", "model_id": "general" }
@@ -61,9 +65,11 @@
 
 plan_id 遵循现有稳定目录键格式，name 是必需的非空显示名，可重命名但不改身份；新建默认生成稳定键。primary 必需，fallbacks 可省略并解释为空列表，支持显式 [] 清空继承列表；列表整体有序，完整 ModelReference 不得重复，primary 也不得在 fallbacks 重复。有效配置至少保留一个方案及每个 Agent 的合法默认引用。Provider 里可以存在不被任何方案引用的模型。
 
-对象／数组使用既有 schema 合并，不写方案专用 merge 函数：模型方案集合按 ID 合并，同 ID 的 name、primary、fallbacks 按字段继承。primary 的 ModelReference 使用 `x-merge: replace`，禁止子来源只改 provider_id 时偷偷继承旧 model_id；本地定义 primary 时必须写完整引用。fallbacks 数组整体替换；删除本地字段表示恢复父值，不增加 null 删除、tombstone 或级联修改祖先。没有新的 config_ref／profiles 节点体系。
+对象／数组使用既有 schema 合并，不写方案专用 merge 函数：模型方案集合按 ID 合并，同 ID 的 name、primary、fallbacks 按字段继承。primary 成员对象使用 `x-merge: replace`，禁止子来源只改 provider_id 时偷偷继承旧 model_id；本地定义 primary 时必须写完整引用。fallbacks 数组整体替换；删除本地字段表示恢复父值，不增加 null 删除、tombstone 或级联修改祖先。没有新的 config_ref／profiles 节点体系。
 
-Agent 的 model.primary／fallbacks 移除，默认改为 agents.<id>.model_plan_id；现有 model.temperature／top_p／max_output_tokens 等显式参数保持原临时选项节点合同，未配置时不补值。方案只影响候选，不复制或覆盖 Provider／Model 参数，避免出现 Provider→Model→方案→Agent 的第二参数继承链。
+Agent 默认通过 agents.<id>.model_plan_id 选择方案。成员可在原完整引用上附加 request_options.parameters，参数表复用模型 schema 和合并机制。默认链是内置 Workspace → 后端 Home 用户级 → 后端 Home 机器本地 → 当前工作区 → Provider → Model → 方案成员。持久节点按实际 extends 解析，方案参数合并进各成员配方，对话再叠加 Agent 和本次调用。
+
+编辑继承来的主成员或备用列表参数时，先由用户明确复制该主成员或整个备用列表形成当前来源的原子覆盖。删除当前来源的 primary 或 fallbacks 恢复父来源对应字段。删除成员参数恢复所选模型的有效值；显式 null 在最终请求省略该字段。换模型使用新引用及其继承值，排序携带成员已有覆盖。重复项按完整模型引用判定。
 
 内置配置直接把各 Agent 原有效有序引用移到明确命名的内置方案。只有首选和回退完整引用及顺序一致的 Agent 才可共用方案，单独定义的 Agent 请求参数仍各自保留。开发模板和 fixture 按同样原则迁齐；此处是仓库配置的显式改写，与用户持久数据迁移分开。
 
@@ -114,6 +120,7 @@ SessionDefaults 文件独立于配置来源 CAS。设置／清除默认和配置
 
 - 新增 `GET /api/v1/workspaces/{workspace_id}/model-plans`，返回该工作区身份、同一 active revision／digest 的方案列表和各成员完整引用及名称。工具准确率面板打开需要选模型时，经同一读取显式加 `include_models=true`，从同一快照补所有已配置模型的简要定义（稳定引用、显示名及服务端名），包含尚未加入方案的模型。目录直接投影定义，不借 LiteLLM 能力目录猜实际配置，也不用会展开凭据的全量接入解析。Composer 默认不读取额外模型。Settings 编辑者仍通过原来源文档读取父链、所选层及草稿。定义读取不构造 SDK／Graph、不展开密钥、不探测上游。
 - 方案写入继续 `/api/v1/config/sources/{source_key}` 原来源草稿、预检、CAS、保存与 active／pending，不建另一组 CRUD 或独立数据库。
+- 成员参数默认值通过 `GET /api/v1/config/sources/{source_key}/model-options` 读取所选来源及其祖先；有本地草稿时，使用同一路径的 POST 和原编辑基线预览。完整 Workspace 候选仍由原保存预检检查。
 - SessionUpdateRequest 的 model 改为 model_plan_id；SessionDTO／导航投影的 current_model 改为 current_model_plan_id。原 Session API 路径不变，旧写字段拒绝，不双读写。
 - AgentDTO 移除人工模型目录 models 及单个 model 字段，返回有效 default_model_plan_id 及可选 workspace_default_model_plan_id，后者仅在本工作区有覆盖时存在。Agent 定义的来源与配置默认继续从来源文档读。工具准确率选择器用已配置模型简表，选中后继续原单模型测试 API；单模型 inspection 仍是查询已知引用详情的入口。
 - 工作区默认统一走 `/api/v1/agents/{agent_id}/workspace-default-model-plan`。PUT 带必需的 model_plan_id 设置覆盖，DELETE 清除该 Agent 的覆盖；两种操作走同一个 SessionDefaults 读改写并返回完整 Agent 列表。不用旧路由、空字符串或 Protobuf 无法区分的 null／缺省表示清除。
@@ -124,7 +131,7 @@ SessionDefaults 文件独立于配置来源 CAS。设置／清除默认和配置
 
 ### 5. 在原模型调用边界接入方案
 
-**候选来源在执行准入冻结。** 第一次真正准备执行时，在现有准入边界从队列中的 ID 和同一 active snapshot 解析一次候选。Runner 读取不含模型的 Agent 行为设置，模型池凭据、构造、代 key 和压缩观测都消费同一绑定，移除沿途再次解析 Agent 默认方案的调用。原执行在途或同一执行从已持久化的工具审批检查点恢复时使用原有序配方和相关选项，凭据仅保留引用。把恢复所需绑定留在原执行／检查点 owner；没有足够证据安全续接时沿既有恢复拒绝和操作结算，不另造续跑协议。尚未进入执行的队列记录只持有方案 ID。沿 `prepare_agent_model`／`AgentModelSetup` 构造候选并注册原生命周期，代 key 纳入 plan_id 与实际配置／凭据身份，再由 `CapabilityRoutingMiddleware` 处理。整次凭据准备失败及首选 SDK 构造失败沿原入口失败，可独立识别的备用构造失败沿既有规则跳过。此阶段不记上游模型调用，也不改写会话方案。
+**候选来源在执行准入冻结。** 第一次真正准备执行时，在现有准入边界从队列中的 ID 和同一 active snapshot 解析一次候选。Runner 读取不含模型的 Agent 行为设置，模型池凭据、构造、代 key 和压缩观测都消费同一绑定，移除沿途再次解析 Agent 默认方案的调用。原执行在途或同一执行从已持久化的工具审批检查点恢复时使用原有序配方和相关选项，凭据仅保留引用。把恢复所需绑定留在原执行／检查点 owner；没有足够证据安全续接时沿既有恢复拒绝和操作结算，不另造续跑协议。尚未进入执行的队列记录只持有方案 ID。沿 `prepare_agent_model`／`AgentModelSetup` 构造候选并注册原生命周期，代 key 纳入 plan_id、实际配置／凭据身份与构造模型时采用的本次思考档位，再由 `CapabilityRoutingMiddleware` 处理。整次凭据准备失败及首选 SDK 构造失败沿原入口失败，可独立识别的备用构造失败沿既有规则跳过。此阶段不记上游模型调用，也不改写会话方案。
 
 **一个候选路由执行一张策略表。** 行为权威是 [模型方案规范中的候选回退与冷却要求](specs/model-plans/spec.md#requirement-模型方案必须统一执行候选回退与冷却)。以现有 `route_model_candidates` 为共同入口，保留同步和异步入口需要的派发及事件回调，收敛各自复制的候选决策。错误分类沿 `app/runtime/provider_errors.py` 和既有上游失败标记归一，适配器提供 SDK 异常类型、HTTP 状态、结构化错误码和可用的 `Retry-After`。上游时间建议收到后归一为截止点，避免 SDK、流事件和候选路由各自重新起算。代码内的同一张策略表决定本次动作和状态更新，未列出的结果落到默认规则。适配器新增兼容错误时优先归入现有分类，只有运行行为不同才新增表项。工具检查、发现及指定模型测试仍沿各自入口使用已有请求合同。
 
@@ -138,7 +145,7 @@ SessionDefaults 文件独立于配置来源 CAS。设置／清除默认和配置
 
 每次通过原统一上下文准备、CSM 投影与封存入口，使用实际候选的 ModelReference、协议、网络／代理、能力、预算与来源身份。切换 Responses／Chat Completions 或缩小窗口时按新的实际目标重投影、重校验，沿原规则产生该次封存／请求身份。已封存的失败尝试可冷读，同候选的 overflow 恢复沿原限额并服从探测的单次派发约束。冻结列表持有本次候选身份及顺序，实际派发遵循原授权撤销合同。
 
-**普通派生和压缩共用派生模型绑定。** 各原冻结输入消费同一方案解析结果，保存方案 ID、配置身份和有序 recipes，凭据保留引用。继承的是各成员的 Provider／Model 选项，正式对话的 Agent 请求覆盖、提示词和工具授权继续由原业务 owner 绑定，不能随着方案进入另一个任务。执行时沿原模型构造、凭据准备与关闭边界展开。从现有候选路由提取或复用共同判定，接入 `run_derived_agent` 的单次模型绑定。候选在同一调用步骤基于当前冻结来源及已接纳的前序结果做自己的投影、能力／预算检查和封存。已有代码在 `aexecute_derived` 内写入 canonical 输出，接入时需在该提交前完成候选结果接纳判定，防止已被回退的候选写成成功输出或触发工具。失败尝试仍由原调用记录结算，压缩与普通派生的输入准备和最终结果发布继续由各自 owner 负责。
+**普通派生和压缩共用派生模型绑定。** 各原冻结输入消费同一方案解析结果，保存方案 ID、配置身份和有序 recipes，凭据保留引用。继承的是各成员合并了方案覆盖的 Provider／Model 选项，正式对话的 Agent 请求覆盖、提示词和工具授权继续由原业务 owner 绑定，不能随着方案进入另一个任务。执行时沿原模型构造、凭据准备与关闭边界展开。从现有候选路由提取或复用共同判定，接入 `run_derived_agent` 的单次模型绑定。候选在同一调用步骤基于当前冻结来源及已接纳的前序结果做自己的投影、能力／预算检查和封存。已有代码在 `aexecute_derived` 内写入 canonical 输出，接入时需在该提交前完成候选结果接纳判定，防止已被回退的候选写成成功输出或触发工具。失败尝试仍由原调用记录结算，压缩与普通派生的输入准备和最终结果发布继续由各自 owner 负责。
 
 普通派生沿用首次冻结的来源、已选 ready 摘要和固定 deadline。每次真实候选派发在原 `max_model_calls` 额度内占一次，准备拒绝未派发则不占用。把现有计数从图节点入口接到实际派发边界，换候选和加入工具结果共用同一额度。候选发往上游前核额度和期限；耗尽保留已有失败记录，按原任务终态结算。维持派生／压缩构造时关闭 SDK 自动重试的既有规则。普通派生容量不适配时可检查下一个候选，仍不生成、等待新摘要或自行截断。取消或重启后结果未知的调用与工具沿原恢复和核实规则处理。
 
@@ -202,6 +209,10 @@ Provider 模型行的“用此模型创建方案”在该来源的**同一**文�
 复用现有配置事件和会话事件，通过统一 realtime WS 失效或替换镜像。以配置事件已应用路径判定相关变更，包括方案定义和目录实际显示的成员模型字段；事件只给 active revision 或断线恢复无法确认时允许合并补读一次。工作区默认值变化经原配置流发送成功写入后的默认值失效事件，使用原事件游标，不伪造配置 active revision 或来源应用成功。方案目录使用同一前端 Workbench 内按 Gateway／Workspace 的共享读取结果及在途合并，回执须核归属。只在目录有消费者时补读，pending、仅保存回执和只改工作区默认不重刷方案目录。已选名称随有效目录更新，会话改选由原 Session 事件同步，迟到结果不能覆盖较新观察。按需模型简表沿同一查询与失效机制读取，不另建订阅或轮询。
 
 普通完整暖读取 p95≤500ms、单次≤1500ms；真实会话 Composer 可操作每次≤2000ms，冷数据≤3000ms，沿既有更严格标准。测量包含 Gateway 路由、队列、序列化和 UI，至少20个暖样本记录 p95／max 和 request_id；业务空闲零持续 HTTP，初始化和恢复单列。不得用延迟显示 loading 或扩大 timeout 冒充达标。
+
+### 客户端模型方案状态和选择器的文件名
+
+`web/src/state/modelPlanState.ts` 提供模型方案目录、偏好和改选的待确认状态。Composer、设置页和欢迎页共用其中的目录，发送入口消费改选状态。已打开的 Thread 标签持有共享目录观察，切换标签时 Composer 重新挂载仍使用原目录；关闭标签或失去原连接时释放该标签持有的观察。Workbench 的 `sessions/modelPicker.ts` 实现原生选择器。[共享状态](../../../src/clients/web/src/state/modelPlanState.ts#L41) · [Workbench 选择器](../../../src/clients/workbench/src/sessions/modelPicker.ts#L51)
 
 ## Risks / Trade-offs
 

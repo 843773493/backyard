@@ -1,7 +1,7 @@
 """控制面发现和联邦查询共用登记的原生工作区归属。"""
 
 from app.gateway.registry import WorkspaceTarget
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 
 
 def workspace_owner(target: WorkspaceTarget) -> GatewaySearchWorkspaceOwnerDTO:

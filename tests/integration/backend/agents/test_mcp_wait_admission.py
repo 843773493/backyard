@@ -25,6 +25,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.e2e_control.harness import control_request
 from tests.support.mcp.authorization import (
     authorize,
     task_resource,
@@ -50,6 +51,7 @@ from tests.support.mcp.product_control import (
     product_workspace as product_workspace,  # noqa: PLC0414
 )
 from tests.support.model_stream.config import ModelStreamReplay
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,7 @@ def verify_requests(wait: PendingWait, expected_count: int) -> list[dict]:
     records = [json.loads((wait.replay.artifacts / f"{identity}.json").read_text())["request"] for identity in wait.calls[:expected_count]]
     resolver = get_session_path_resolver(wait.case.mount.workspace_root / ".boxteam/sessions")
     with RolloutCheckpointSaver(resolver.sessions_root) as saver:
-        assemblies = saver.list_context_assemblies(wait.session, wait.thread)
+        assemblies = read_retained_request_snapshots(saver._storage, wait.session, wait.thread)
     assert len(assemblies) == expected_count
     for assembly, record in zip(assemblies, records, strict=True):
         assert (assembly.session_id, assembly.thread_id) == (wait.session, wait.thread)
@@ -111,6 +113,67 @@ def verify_requests(wait: PendingWait, expected_count: int) -> list[dict]:
             projector_version=assembly.projector_version, target_format=assembly.target_format, wire_request=wire,
         )
     return records
+
+
+@pytest.mark.parametrize("disconnect", [False, True], ids=["catalog-ready", "connection-lost"])
+async def test_active_model_call_adopts_authorization_with_original_execution(
+    product_case, oauth_endpoint_factory, http_schema_endpoint_factory, wait_plan, wait_mount, disconnect,
+):
+    async with (
+        oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling,
+        product_case(secure, sibling, boundary="model_call", startup_mount=wait_mount) as (client, replay, case),
+    ):
+        session = await create_session(client, "授权完成后在同一执行采用")
+        thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+        calls = wait_plan(replay, session, thread, "授权完成后调用 probe。", keep_origin=True)
+        operation = software_tool_operation_id("mcp_connect", session, thread, str(UUID(calls[0])), "debug-e2e-call-0")
+        task = mcp_wait_task_id(session, thread, operation)
+        boundary = (calls[1], "model.response_ready")
+        replay.control.arm(*boundary)
+        try:
+            accepted = (await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+                "message": {"content": "授权 secure，接着处理其它工具。"},
+                "run": {"mode": "single_agent", "agent_id": "default"},
+            }))).raise_for_status().json()["data"]
+            await asyncio.to_thread(replay.control.acknowledged, *boundary)
+            old_request = (replay.artifacts / f"{calls[1]}.json").read_bytes()
+            await authorize(client, secure, operation)
+            completed = await task_resource(client, session, task, "completed")
+            assert completed["metadata"]["result"]["delivery"] == "submitted"
+            assert not (replay.artifacts / f"{calls[2]}.json").exists()
+            if disconnect:
+                disconnected = (await client.post("/api/v1/mcp/connection-operations", json={
+                    "operation_id": "disconnect-after-enqueue", "server_id": "secure", "action": "disconnect",
+                })).raise_for_status().json()["data"]
+                await ready_operation(client, disconnected["operation_id"])
+        finally:
+            replay.control.release(*boundary)
+        await wait_for_job_done(client, accepted["job_id"], max_attempts=140)
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        index = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
+        with closing(sqlite3.connect(index)) as database:
+            execution, = database.execute("SELECT execution_id,turn_id FROM executions").fetchall()
+            assert execution[1] == accepted["turn_id"]
+            assert database.execute("SELECT composer_result,composer_target_execution_id FROM execution_queue "
+                                    "WHERE result_batch=?", (task,)).fetchall() == (
+                [("withdrawn", None)] if disconnect else [("applied", execution[0])]
+            )
+        records = verify_requests(PendingWait(client, replay, case, secure, session, thread, operation, task, calls,
+                                             accepted["turn_id"], completed["metadata"]["result"]["operation"]["deadline"], index), len(calls))
+        messages = records[2]["messages"]
+        notices = [index for index, message in enumerate(messages)
+                   if "MCP 连接操作已核实成功" in str(message["content"]) and operation in str(message["content"])]
+        tool, = [index for index, message in enumerate(messages) if message.get("tool_call_id") == "debug-e2e-call-1"]
+        if disconnect:
+            assert notices == []
+            assert not secure.receipts.exists() or not secure.receipts.read_text().strip()
+        else:
+            notice, = notices
+            assert tool < notice
+            result = next(message for message in records[-1]["messages"] if message.get("tool_call_id") == "debug-e2e-call-3")
+            assert json.loads(result["content"][0]["text"])["arguments"] == {"proof": "authorized-continuation"}
+        assert (replay.artifacts / f"{calls[1]}.json").read_bytes() == old_request
+        assert secure.exchanges == secure.registrations == 1
 
 
 @pytest.mark.parametrize("pending_wait", [True], indirect=True)
@@ -131,7 +194,7 @@ async def test_user_input_finishes_before_authorization_continuation(pending_wai
         # 唤醒已经持久接受，但正在生成的用户回复仍被真实模型屏障阻挡。
         assert not (wait.replay.artifacts / f"{wait.calls[3]}.json").exists()
         with closing(sqlite3.connect(wait.index)) as database:
-            assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 1
+            assert database.execute("SELECT count(*) FROM execution_queue WHERE result_batch IS NOT NULL").fetchone()[0] == 1
         assert not wait.secure.receipts.exists() or not wait.secure.receipts.read_text().strip()
     finally:
         wait.replay.control.release(wait.calls[2], "model.response_ready")
@@ -194,14 +257,6 @@ async def ready_operation(client: httpx.AsyncClient, operation: str) -> dict:
 async def test_deleted_session_cannot_resume_but_shared_authorization_can_complete(pending_wait: PendingWait):
     wait = pending_wait
     verify_requests(wait, 2)
-    blocked = await delete_session(wait.client, wait.session)
-    assert blocked["state"] == "rejected" and blocked["error_code"] == "conflict"
-    assert wait.task in blocked["error_detail"]
-    # 保持原产品合同：活动后台任务阻挡删除，先由用户明确取消，再提交新的删除。
-    response = await wait.client.post(
-        f"/api/v1/sessions/{wait.session}/resources/background_task/{wait.task}/control", json={"action": "cancel"},
-    )
-    assert response.status_code == 200 and response.json()["data"]["status"] == "cancelled", response.text
     deleted = await delete_session(wait.client, wait.session)
     assert deleted["state"] == "committed" and deleted["settlement"] == "settled", deleted
     await authorize(wait.client, wait.secure, wait.operation)
@@ -211,6 +266,72 @@ async def test_deleted_session_cannot_resume_but_shared_authorization_can_comple
     assert all(not (wait.replay.artifacts / f"{identity}.json").exists() for identity in wait.calls[2:])
     assert not wait.secure.receipts.exists() or not wait.secure.receipts.read_text().strip()
     assert wait.secure.exchanges == wait.secure.registrations == 1
+
+
+@pytest.mark.parametrize("reconnect", [False, True], ids=["disconnected", "reconnected"])
+async def test_disconnect_after_mailbox_commit_blocks_original_continuation(pending_wait: PendingWait, reconnect: bool):
+    wait = pending_wait
+    phase = "mcp.wait.mailbox_committed"
+    wait.replay.control.arm(wait.task, phase)
+    try:
+        await authorize(wait.client, wait.secure, wait.operation)
+        await asyncio.to_thread(wait.replay.control.acknowledged, wait.task, phase)
+        disconnected = await wait.client.post("/api/v1/mcp/connection-operations", json={
+            "operation_id": "disconnect-before-continuation", "server_id": "secure", "action": "disconnect",
+        })
+        assert disconnected.status_code == 200, disconnected.text
+        await ready_operation(wait.client, disconnected.json()["data"]["operation_id"])
+        if reconnect:
+            connected = await wait.client.post("/api/v1/mcp/connection-operations", json={
+                "operation_id": "reconnect-before-continuation", "server_id": "secure", "action": "connect",
+            })
+            assert connected.status_code == 200, connected.text
+            await ready_operation(wait.client, connected.json()["data"]["operation_id"])
+    finally:
+        wait.replay.control.release(wait.task, phase)
+
+    completed = await task_resource(wait.client, wait.session, wait.task, "completed")
+    assert completed["metadata"]["result"]["delivery"] == ("connection_replaced" if reconnect else "connection_not_ready")
+    assert completed["metadata"]["result"]["operation"]["operation_id"] == wait.operation
+    assert completed["metadata"]["result"]["operation"]["status"] == "succeeded"
+    verify_requests(wait, 2)
+    assert not any((wait.replay.artifacts / f"{identity}.json").exists() for identity in wait.calls[2:])
+    with closing(sqlite3.connect(wait.index)) as database:
+        assert database.execute("SELECT count(*) FROM execution_queue WHERE result_batch IS NOT NULL").fetchone()[0] == 0
+
+
+async def test_disconnect_after_follow_up_claim_blocks_first_provider_request(pending_wait: PendingWait):
+    wait = pending_wait
+    barrier_id = "follow-up-before-first-seal"
+    wait.replay.control.arm_match(barrier_id, "execution.queue.started", {
+        "session_id": wait.session, "thread_id": wait.thread,
+    })
+    try:
+        await authorize(wait.client, wait.secure, wait.operation)
+        started = await asyncio.to_thread(wait.replay.control.acknowledged_match, barrier_id)
+        disconnected = (await wait.client.post("/api/v1/mcp/connection-operations", json={
+            "operation_id": "disconnect-after-follow-up-claim", "server_id": "secure", "action": "disconnect",
+        })).raise_for_status().json()["data"]
+        await ready_operation(wait.client, disconnected["operation_id"])
+    finally:
+        address = json.loads(wait.replay.environment["BOXTEAM_E2E_TEST_CONTROL"])
+        control_request(address, {"action": "release_match", "barrier_id": barrier_id})
+
+    execution_id = started["details"]["execution_id"]
+    async with asyncio.timeout(30):
+        while True:
+            with closing(sqlite3.connect(wait.index)) as database:
+                outcome, phase, disposition = database.execute(
+                    "SELECT execution.outcome,queue.phase,queue.composer_result "
+                    "FROM executions execution JOIN execution_queue queue USING(execution_id) "
+                    "WHERE execution.execution_id=?", (execution_id,),
+                ).fetchone()
+            if phase == "terminal":
+                break
+            await asyncio.sleep(0.05)
+    assert outcome == "failed" and disposition == "opened"
+    verify_requests(wait, 2)
+    assert all(not (wait.replay.artifacts / f"{identity}.json").exists() for identity in wait.calls[2:])
 
 
 async def test_wait_registered_after_authorization_observes_original_terminal_state(
@@ -250,7 +371,7 @@ async def test_wait_registered_after_authorization_observes_original_terminal_st
             executions = database.execute("SELECT execution_origin,turn_id,job_id FROM executions ORDER BY created_at").fetchall()
             follow_up, = database.execute("SELECT turn_id FROM turn_acceptances WHERE task_trigger='follow_up'").fetchall()
             assert [row[:2] for row in executions] == [("turn", accepted["turn_id"]), ("turn", follow_up[0])]
-            assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 1
+            assert database.execute("SELECT count(*) FROM execution_queue WHERE result_batch IS NOT NULL").fetchone()[0] == 1
         await wait_for_job_done(client, executions[-1][2], max_attempts=100)
         records = verify_requests(PendingWait(client, replay, case, secure, session, thread, operation, task, calls,
                                              accepted["turn_id"], deadline, index), 5)
@@ -284,7 +405,7 @@ async def test_successful_authorization_does_not_renew_wait_deadline(pending_wai
     verify_requests(wait, 2)
     with closing(sqlite3.connect(wait.index)) as database:
         assert database.execute("SELECT count(*) FROM executions").fetchone()[0] == 1
-        assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
+        assert database.execute("SELECT count(*) FROM execution_queue WHERE result_batch IS NOT NULL").fetchone()[0] == 0
     assert all(not (wait.replay.artifacts / f"{identity}.json").exists() for identity in wait.calls[2:])
     assert not wait.secure.receipts.exists() or not wait.secure.receipts.read_text().strip()
     assert wait.secure.exchanges == wait.secure.registrations == 1

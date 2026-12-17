@@ -27,13 +27,12 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.identifier import create_uuid_hex
 from app.core.session_catalog_store import (
     SessionCatalogStore,
 )
 from app.core.session_control_store import (
-    CollaborationMemberInput,
     SessionControlStore,
     ThreadCreationRecord,
 )
@@ -169,7 +168,6 @@ async def owner(
         session_metadata={
             "kind": "normal",
             "delegation": None,
-            "generation_origin": None,
             "current_agent_id": "default",
             "current_model_plan_id": "default_provider",
             "context_source_session_id": None,
@@ -217,7 +215,6 @@ async def do_create(
     initial_state: str = "running",
     metadata: dict[str, object] | None = None,
     artifacts: dict[str, object] | None = None,
-    collaboration_member: dict[str, object] | None = None,
 ) -> ThreadCreationResult:
     default_metadata = (
         make_metadata(
@@ -235,9 +232,6 @@ async def do_create(
         initial_state=initial_state,
         session_metadata=metadata if metadata is not None else default_metadata,
         artifact_manifest=artifacts if artifacts is not None else make_artifacts(),
-        collaboration_member=(collaboration_member if collaboration_member is not None else {
-            "role": "delegated_subagent", "subagent_type": "general-purpose", "title": "委派：做一件事",
-        } if delegation_id is not None else None),
     )
 
 
@@ -332,12 +326,6 @@ def prepare_manual_record(
         created_at=fixture_created_at,
         thread_id=fixture_thread_id,
         delegation_id=delegation_id,
-        owner_session_id=owner.session_id,
-        collaboration_member=(CollaborationMemberInput(
-            coordinator_session_id=owner.session_id,
-            coordinator_thread_id=owner.main_thread_id,
-            role="delegated_subagent", subagent_type="general-purpose", title="委派：做一件事",
-        ) if delegation_id is not None else None),
         task_seed=(
             canonical_json_text(effective_metadata["task_seed"])
             if effective_metadata["task_seed"] is not None
@@ -716,7 +704,7 @@ async def test_create_rejects_artifact_path_budget_exceeded(
 ) -> None:
     """artifact 单组件超 255 bytes → 准入前明确拒绝，不留裸 OSError。
 
-    修复前：超限路径在 ``_atomic_write_bytes`` 抛裸 ``OSError``（Errno 36），
+    修复前：超限路径在 ``_atomic_write`` 抛裸 ``OSError``（Errno 36），
     同时留下半成品 staging，重入永久 fail closed。
     """
     too_long = {"a" * 300 + "/f.txt": "x"}
@@ -803,23 +791,14 @@ async def test_create_delegated_unique_constraint(
     service: ThreadCreationService,
     owner: OwnerSession,
 ) -> None:
-    # R25 起 delegated creation 必须登记 collaboration member（record 冻结
-    # 登记后的 ledger revision，publish CAS 校验）。
     first = await do_create(
         service,
         owner,
         key="key-d1",
         delegation_id="dlg-1",
-        collaboration_member={
-            "role": "delegated_subagent",
-            "subagent_type": "general-purpose",
-            "title": "委派：做一件事",
-        },
     )
     assert first.record_state == "published"
-    member = owner.control.get_collaboration_member("dlg-1")
-    assert member.state == "published"
-    assert member.child_thread_id == first.child_thread_id
+    assert owner.control.get_initial_execution_intent("key-d1").thread_id == first.child_thread_id
     # 同 delegation_id 不同 key → 部分唯一约束拒绝
     with pytest.raises(RuntimeError, match="delegation_id"):
         await do_create(
@@ -827,11 +806,6 @@ async def test_create_delegated_unique_constraint(
             owner,
             key="key-d2",
             delegation_id="dlg-1",
-            collaboration_member={
-                "role": "delegated_subagent",
-                "subagent_type": "general-purpose",
-                "title": "委派：做一件事",
-            },
         )
     # 同 delegation 同 key → 幂等
     again = await do_create(service, owner, key="key-d1", delegation_id="dlg-1")
@@ -842,11 +816,6 @@ async def test_create_delegated_unique_constraint(
         owner,
         key="key-d3",
         delegation_id="dlg-2",
-        collaboration_member={
-            "role": "delegated_subagent",
-            "subagent_type": "general-purpose",
-            "title": "委派：做另一件事",
-        },
     )
     assert second.child_thread_id != first.child_thread_id
 
@@ -925,11 +894,6 @@ async def test_concurrent_sibling_delegations_each_publish_without_poisoning(
                                 "parent_thread_id": owner.main_thread_id, "delegation_id": key},
             ),
             artifact_manifest={},
-            collaboration_member={
-                "role": "delegated_subagent",
-                "subagent_type": "general-purpose",
-                "title": "成员 " + key,
-            },
         )
 
     try:
@@ -944,9 +908,7 @@ async def test_concurrent_sibling_delegations_each_publish_without_poisoning(
     assert first.record_state == "published"
     assert second.record_state == "published"
     assert first.child_thread_id != second.child_thread_id
-    # 两个 delegation 的 member 全部转正，无一被 abort 取消（不毒化）
-    assert owner.control.get_collaboration_member(key_a).state == "published"
-    assert owner.control.get_collaboration_member(key_b).state == "published"
+    assert owner.control.list_collaboration_fanouts() == ()
     assert count_rows(owner.control, "thread_creation_records") == 2
     assert count_rows(owner.control, "thread_catalog") == 3  # main + 2 child
     assert count_rows(owner.control, "thread_execution_intents") == 2
@@ -1234,7 +1196,7 @@ async def test_publish_reentry_rejects_child_thread_id_drift_without_reuse(
 
 
 @pytest.mark.parametrize("phase", ["prepared", "staged", "renamed", "published"])
-async def test_delegated_creation_cold_resume_preserves_atomic_membership_and_admission(
+async def test_delegated_creation_cold_resume_preserves_atomic_admission(
     service: ThreadCreationService, store: SessionCatalogStore, owner: OwnerSession,
     sessions_root: Path, monkeypatch: pytest.MonkeyPatch, phase: str,
 ) -> None:
@@ -1266,20 +1228,14 @@ async def test_delegated_creation_cold_resume_preserves_atomic_membership_and_ad
             await do_create(service, owner, delegation_id="delegated-cold")
 
     record = owner.control.get_thread_creation_record("key-1")
-    member = owner.control.get_collaboration_member("delegated-cold")
     published = phase == "published"
     assert record.state == ("published" if published else "preparing")
-    assert member.state == ("published" if published else "registering")
-    assert member.child_thread_id == record.child_thread_id
-    assert member.membership_preimage_hash == record.membership_preimage_hash
     assert len(owner.control.list_child_thread_rows()) == int(published)
     assert len(owner.control.list_initial_execution_intents()) == int(published)
-    assert owner.control.get_collaboration_ledger_revision() == (2 if published else 1)
-    # 关闭原连接，恢复必须从 SQLite 的原 record/member 取得身份及冻结内容。
+    assert owner.control.get_collaboration_ledger_revision() == 0
     owner.control.close()
     with closing(SessionControlStore(owner.session_dir / "session-control.sqlite")) as cold:
         assert cold.get_thread_creation_record("key-1") == record
-        assert cold.get_collaboration_member("delegated-cold") == member
         recovered_owner = replace(owner, control=cold)
         recovered_service = ThreadCreationService(
             store=store, control_store=cold, sessions_root=sessions_root,
@@ -1288,20 +1244,18 @@ async def test_delegated_creation_cold_resume_preserves_atomic_membership_and_ad
         )
         result = await do_create(recovered_service, recovered_owner, delegation_id="delegated-cold")
         final_record = cold.get_thread_creation_record("key-1")
-        final_member = cold.get_collaboration_member("delegated-cold")
         intent = cold.get_initial_execution_intent("key-1")
-        assert result.child_thread_id == record.child_thread_id == final_member.child_thread_id == intent.thread_id
-        assert final_record.state == final_member.state == "published"
+        assert result.child_thread_id == record.child_thread_id == intent.thread_id
+        assert final_record.state == "published"
         assert final_record.preimage_hash == record.preimage_hash
-        assert final_member.membership_preimage_hash == member.membership_preimage_hash
         assert final_record.artifact_manifest_hash == record.artifact_manifest_hash
-        assert cold.get_collaboration_ledger_revision() == 2
+        assert cold.get_collaboration_ledger_revision() == 0
         assert count_rows(cold, "thread_catalog") == 2
         assert count_rows(cold, "thread_creation_records") == count_rows(cold, "thread_execution_intents") == 1
         cold.validate_initial_execution_readiness(intent)
         replay = await do_create(recovered_service, recovered_owner, delegation_id="delegated-cold")
         assert replay.child_thread_id == result.child_thread_id
-        assert cold.get_collaboration_ledger_revision() == 2
+        assert cold.get_collaboration_ledger_revision() == 0
         assert cold.list_initial_execution_intents() == (intent,)
         assert not (owner.session_dir / record.staging_locator).exists()
         assert count_rows(store, "nodes") == 1
@@ -1532,8 +1486,7 @@ async def test_delete_waits_live_creation_holder_without_holding_publish_gate(
         assert (await asyncio.wait_for(deleting, 2)).record_state == "completed"
         assert owner.control.get_thread_creation_record("key-1").state == "aborted"
         assert owner.control.list_initial_execution_intents() == ()
-        if delegation_id is not None:
-            assert owner.control.get_collaboration_member(delegation_id).state == "cancelled"
+        assert owner.control.list_collaboration_fanouts() == ()
     finally:
         release.set()
         for task in (creation, deleting):
@@ -1574,18 +1527,7 @@ async def test_delete_cancels_original_abandoned_creation(
         assert terminal.owner_session_lifecycle_generation == record.owner_session_lifecycle_generation
         assert cold.list_initial_execution_intents() == ()
         assert count_rows(cold, "thread_catalog") == 1
-        if delegation_id is not None:
-            member = cold.get_collaboration_member(delegation_id)
-            assert member.state == "cancelled"
-            assert member.child_thread_id == record.child_thread_id
-            assert member.membership_preimage_hash == record.membership_preimage_hash
-            # 删除先排空原 creation，再关 fence；只允许原成员的取消事件。
-            assert cold.get_collaboration_ledger_revision() == 2
-            fanouts = cold.list_collaboration_fanouts()
-            assert len(fanouts) == 2
-            assert json.loads(fanouts[-1].payload_json)["event"] == {
-                "type": "member.cancelled", "delegation_id": delegation_id,
-            }
+        assert cold.list_collaboration_fanouts() == ()
         isolated = sessions_root / ".deleting" / "delete-original-creation" / owner.session_id
         assert not (isolated / record.staging_locator).exists()
         assert not (isolated / record.final_relative_locator).exists()
@@ -1608,15 +1550,25 @@ async def test_tampered_staging_content_fail_closed(
 async def test_foreign_staging_directory_not_absorbed(
     service: ThreadCreationService,
     owner: OwnerSession,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """无 record 目录不吸收：同名 staging 残留对外来 key 是外部改动。"""
     foreign = owner.session_dir / ".staging" / "key-1"
     foreign.mkdir(parents=True)
-    (foreign / "junk.txt").write_text("外来内容", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="staging 复验: 文件集与预期不一致"):
-        await do_create(service, owner)
+    unexpected = foreign / "junk.txt"
+    unexpected.write_text("外来内容", encoding="utf-8")
+    open_file = Path.open
+
+    def open_declared_file(path: Path, *args, **kwargs):
+        assert path != unexpected, "目录核验不应读取未登记文件"
+        return open_file(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", open_declared_file)
+        with pytest.raises(RuntimeError, match="staging 复验: 文件集与预期不一致"):
+            await do_create(service, owner)
     # 外来目录原样保留（不吸收、不删除）
-    assert (foreign / "junk.txt").read_text(encoding="utf-8") == "外来内容"
+    assert unexpected.read_text(encoding="utf-8") == "外来内容"
     # record 保持 preparing（未吸收现场）
     assert owner.control.get_thread_creation_record("key-1").state == ("preparing")
 
@@ -1921,8 +1873,7 @@ async def test_durability_barrier_fsync_observable(
     owner: OwnerSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """staging 准备与 rename 的 durability barrier 可观测：目录/文件
-    fsync 均被调用（monkeypatch 计数，最小下界断言）。"""
+    """暂存目录自底向上同步，发布时每条路径链同步一次。"""
     import app.core.thread_creation as thread_creation_module
 
     fsync_dir_calls: list[Path] = []
@@ -1933,15 +1884,14 @@ async def test_durability_barrier_fsync_observable(
         original_dir(directory)
 
     monkeypatch.setattr(thread_creation_module, "_fsync_directory", counting_dir)
-    await do_create(service, owner)
-    # 目录 fsync：staging 树（4 目录）+ .staging 父目录 + rename 后父目录
-    # 链（threads/YYYY/MM/DD + session 目录）等，至少覆盖 6 次调用。
-    assert len(fsync_dir_calls) >= 6
-    # 文件级 fsync（原子写内 os.fsync）由目录屏障补足；此处
-    # 断言 atomic write 的 replace 目录项 fsync 已被计入目录调用。
-    staged_paths = {str(path) for path in fsync_dir_calls}
-    assert any(".staging" in path for path in staged_paths)
-    assert any("threads" in path for path in staged_paths)
+    await do_create(service, owner, artifacts={"a/b/context.txt": "附件正文"})
+    staging = next(directory for directory in fsync_dir_calls if directory.name == "key-1")
+    nested = [staging / "artifacts/a/b", staging / "artifacts/a", staging / "artifacts", staging]
+    positions = [fsync_dir_calls.index(path) for path in nested]
+    assert positions == sorted(positions)
+    assert all(fsync_dir_calls.count(path) == 1 for path in nested)
+    assert fsync_dir_calls.count(staging.parent) == 2
+    assert sum(path.name == owner.session_dir.name for path in fsync_dir_calls) == 2
 
 
 async def test_rename_fsyncs_parent_chain(
@@ -2070,8 +2020,6 @@ def test_thread_node_files_deterministic() -> None:
         task_reference=None,
         owner_session_lifecycle_generation=1,
         catalog_precondition_revision=1,
-        collaboration_precondition_revision=None,
-        membership_preimage_hash=None,
         initial_state="running",
         admission_intent="{}",
         initial_agent_id="default",

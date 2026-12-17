@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 
+from app.abstractions.state_conflict import SessionArchiveConflictError
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionProgress
 from app.schemas.internal_v2.task_usage import TaskExecutionReferenceDTO
 
@@ -38,23 +40,41 @@ async def execution_sample(runtime: PersistentTaskRuntime, job_id: str,
                            reference: TaskExecutionReferenceDTO) -> tuple[RuntimeExecutionProgress, int]:
     async with runtime._sessions.session_read_admission(reference.session_id):
         runtime._sessions.path_resolver.resolve_thread_node(reference.session_id, reference.thread_id)
-        progress = runtime._saver.execution_progress(reference.session_id, reference.thread_id,
-            job_id=job_id, execution_id=reference.execution_id)
+        return _execution_sample(runtime, job_id, reference)
+
+
+def _execution_sample(runtime: PersistentTaskRuntime, job_id: str,
+                      reference: TaskExecutionReferenceDTO) -> tuple[RuntimeExecutionProgress, int]:
+    progress = runtime._saver.execution_progress(reference.session_id, reference.thread_id,
+        job_id=job_id, execution_id=reference.execution_id)
     elapsed = max(0, int(datetime.fromisoformat(progress.updated_at).timestamp() - reference.started_at.timestamp()))
     return progress, elapsed
 
 
-async def settle_execution(runtime: PersistentTaskRuntime, task_id: str, job_id: str,
-                           reference: TaskExecutionReferenceDTO) -> str:
-    progress, elapsed = await execution_sample(runtime, job_id, reference)
+def settle_execution(runtime: PersistentTaskRuntime, task_id: str, job_id: str,
+                     reference: TaskExecutionReferenceDTO) -> str:
+    """从调用方已保护的原历史采样并提交记账。"""
+    progress, elapsed = _execution_sample(runtime, job_id, reference)
     settled = progress.outcome != "unknown"
     if runtime.store.account_execution(task_id, job_id=job_id, tokens=progress.total_tokens,
-            elapsed_seconds=elapsed, settled=settled, now=runtime.clock()):
+            elapsed_seconds=elapsed, settled=settled, now=runtime.clock(), outcome=progress.outcome if settled else None):
         runtime.notify(task_id)
     return progress.outcome
 
 
 async def settle_task(runtime: PersistentTaskRuntime, task_id: str, jobs: set[str]) -> None:
     for job_id, accounting in runtime.store.usage_state(task_id).accounted_jobs.items():
-        if accounting.execution is not None and (not accounting.settled or job_id in jobs):
-            await settle_execution(runtime, task_id, job_id, accounting.execution)
+        reference = accounting.execution
+        if reference is None or (accounting.settled and job_id not in jobs):
+            continue
+        try:
+            async with runtime._sessions.session_read_admission(reference.session_id):
+                runtime._sessions.path_resolver.resolve_readable_thread_node(reference.session_id, reference.thread_id)
+                settle_execution(runtime, task_id, job_id, reference)
+        except SessionArchiveConflictError as error:
+            if error.code != "thread_deleted":
+                raise
+            # 目录已交给删除 owner，由它在回收前读取实际用量。
+            continue
+        except SessionDeletionPendingError:
+            continue

@@ -32,6 +32,23 @@ class McpConnectionOperationStore:
             raise LookupError("MCP 连接操作不存在")
         return str(row[0])
 
+    def continuation_operation(self, operation_id: str) -> tuple[McpConnectionOperationDTO, str, bool]:
+        """读取原操作及其后的断开事实，同配置重连也不能恢复旧继续意图。"""
+        with closing(self._store.connection()) as connection:
+            row = connection.execute(
+                "SELECT original.*, EXISTS (SELECT 1 FROM mcp_connection_operations AS later "
+                "WHERE later.connection_id=original.connection_id AND later.rowid>original.rowid "
+                "AND later.action='disconnect' AND later.status='succeeded') AS subsequently_disconnected "
+                "FROM mcp_connection_operations AS original "
+                "JOIN mcp_connection_operation_aliases AS alias USING (operation_id) WHERE alias.intent_id=?",
+                (operation_id,),
+            ).fetchone()
+        if row is None:
+            raise LookupError("MCP 连接操作不存在")
+        values = dict(row)
+        disconnected = bool(values.pop("subsequently_disconnected"))
+        return self._operation(values), row["configuration_ref"], disconnected
+
     def active(self) -> tuple[McpConnectionOperationDTO, ...]:
         with closing(self._store.connection()) as connection:
             rows = connection.execute("SELECT * FROM mcp_connection_operations WHERE status IN ('pending', 'waiting_user', 'verifying') ORDER BY created_at").fetchall()

@@ -75,7 +75,7 @@ try {
     const [response] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/resource-addresses/parse'
         && response.request().postDataJSON()?.uri === item.file_id),
-      row.getByRole('button', { name: '复制资源 URI', exact: true }).click(),
+      row.getByRole('button', { name: '复制资源链接', exact: true }).click(),
     ]);
     const payload = await response.json();
     expect(response.status()).toBe(200); expect(payload.request_id).toBe(response.headers()['x-request-id']);

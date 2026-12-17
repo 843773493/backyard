@@ -63,16 +63,14 @@ async def pending_gateway(tmp_path: Path) -> AsyncIterator[PendingGateway]:
         state.close()
 
 
-def _record_failure(case: PendingGateway, error: BaseException, *, entry: str,
-                    monkeypatch: pytest.MonkeyPatch) -> None:
+def _record_failure(case: PendingGateway, error: BaseException, *, entry: str) -> None:
     intent = case.state.get_gateway_restart_intent(candidate_ref=case.candidate_ref)
     assert intent is not None and intent.gateway_id is not None
     if entry == "early":
-        monkeypatch.setenv("BOXTEAM_CONFIG_GENERATION", intent.target_generation)
-        monkeypatch.setenv("BOXTEAM_CONFIG_FENCING_TOKEN", intent.fencing_token)
         assert _record_owned_gateway_startup_failure(
             gateway_state=case.state, gateway_id=intent.gateway_id,
-            candidate_ref=case.candidate_ref, error=error,
+            candidate_ref=case.candidate_ref, target_generation=intent.target_generation,
+            fencing_token=intent.fencing_token, error=error,
         )
     else:
         case.service.record_pending_restart_failure(
@@ -97,7 +95,7 @@ def _restart_facts(state: GatewayStateStore) -> dict[str, list[tuple[object, ...
 @pytest.mark.parametrize("phase", ["pending", "applying"])
 @pytest.mark.parametrize("location", ["/private/pending/config", r"C:\private\pending\config", r"\\server\share\pending"])
 async def test_startup_failure_publishes_facts_in_one_original_transaction(
-    pending_gateway: PendingGateway, monkeypatch: pytest.MonkeyPatch,
+    pending_gateway: PendingGateway,
     caplog: pytest.LogCaptureFixture, entry: str, phase: str, location: str,
 ) -> None:
     case = pending_gateway
@@ -106,7 +104,7 @@ async def test_startup_failure_publishes_facts_in_one_original_transaction(
         case.service.begin_pending_restart(candidate_ref=case.candidate_ref)
     error = OSError(13, f"原生失败: {location}", location)
     error.__cause__ = RuntimeError(f"原始原因: {location}")
-    _record_failure(case, error, entry=entry, monkeypatch=monkeypatch)
+    _record_failure(case, error, entry=entry)
     intent = case.state.get_gateway_restart_intent(candidate_ref=case.candidate_ref)
     pending = case.state.get_pending_config_candidate(config_domain="gateway")
     assert intent is not None and pending is not None
@@ -140,7 +138,7 @@ async def test_startup_failure_settles_even_when_original_log_sink_fails(
     def reject_log(*args: object, **kwargs: object) -> None:
         raise OSError(5, "日志原生位置 /private/gateway/log")
     monkeypatch.setattr("app.core.failures.logger.error", reject_log)
-    _record_failure(pending_gateway, error, entry="service", monkeypatch=monkeypatch)
+    _record_failure(pending_gateway, error, entry="service")
     status = pending_gateway.service.status()
     assert status.state == "recovery_required"
     assert status.last_error is not None and "diagnostic_sink_error=OSError" in status.last_error
@@ -151,30 +149,31 @@ async def test_startup_failure_settles_even_when_original_log_sink_fails(
 
 @pytest.mark.parametrize("mismatch", ["gateway", "generation", "token"])
 async def test_unowned_early_failure_leaves_candidate_and_events_unchanged(
-    pending_gateway: PendingGateway, monkeypatch: pytest.MonkeyPatch, mismatch: str,
+    pending_gateway: PendingGateway, mismatch: str,
 ) -> None:
     case = pending_gateway
     intent = case.state.get_gateway_restart_intent(candidate_ref=case.candidate_ref)
     assert intent is not None and intent.gateway_id is not None
     before = case.service.status()
     events = case.service.list_events()
-    monkeypatch.setenv("BOXTEAM_CONFIG_GENERATION", "stale" if mismatch == "generation" else intent.target_generation)
-    monkeypatch.setenv("BOXTEAM_CONFIG_FENCING_TOKEN", "stale" if mismatch == "token" else intent.fencing_token)
     assert not _record_owned_gateway_startup_failure(
         gateway_state=case.state, gateway_id="gateway_other" if mismatch == "gateway" else intent.gateway_id,
-        candidate_ref=case.candidate_ref, error=RuntimeError("/private/stale"),
+        candidate_ref=case.candidate_ref,
+        target_generation="stale" if mismatch == "generation" else intent.target_generation,
+        fencing_token="stale" if mismatch == "token" else intent.fencing_token,
+        error=RuntimeError("/private/stale"),
     )
     assert case.service.status() == before
     assert case.service.list_events() == events
 
 
 async def test_startup_failure_rejects_preformatted_strings_without_publishing(
-    pending_gateway: PendingGateway, monkeypatch: pytest.MonkeyPatch,
+    pending_gateway: PendingGateway,
 ) -> None:
     case = pending_gateway
     before = case.service.status()
     with pytest.raises(TypeError, match="必须提供原异常"):
-        _record_failure(case, cast(BaseException, "/private/old-error-text"), entry="service", monkeypatch=monkeypatch)
+        _record_failure(case, cast(BaseException, "/private/old-error-text"), entry="service")
     assert case.service.status() == before
 
 

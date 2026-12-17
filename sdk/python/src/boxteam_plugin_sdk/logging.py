@@ -145,9 +145,7 @@ def runtime_log_path_identity(path: Path) -> tuple[str, str]:
         return _log_file_identity(stream.fileno())
 
 
-def _verify_runtime_log_sink(sink: dict[str, str] | None) -> dict[str, str] | None:
-    if sink is None:
-        return None
+def _verify_runtime_log_sink(sink: dict[str, str]) -> dict[str, str]:
     expected = (sink["device"], sink["inode"])
     identities = [
         _log_file_identity(1),
@@ -157,6 +155,13 @@ def _verify_runtime_log_sink(sink: dict[str, str] | None) -> dict[str, str] | No
     if any(identity != expected for identity in identities):
         raise RuntimeError("受管进程实际日志描述符与冻结去向不一致")
     return dict(sink)
+
+
+def require_runtime_log_sink(*, role: str) -> dict[str, str]:
+    sink = _read_runtime_log_sink()
+    if sink is None or sink["role"] != role:
+        raise RuntimeError("受管进程日志去向非法")
+    return _verify_runtime_log_sink(sink)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,7 +306,8 @@ def runtime_logging_state() -> RuntimeLoggingState:
         return RuntimeLoggingState(
             service=formatter.service, pid=os.getpid(), runtime_instance_id=_runtime_instance_id(),
             applied_revision=handler.applied_revision, level=logging.getLevelName(handler.level).lower(),
-            pretty=formatter.pretty, log_sink=_verify_runtime_log_sink(handler.log_sink),
+            pretty=formatter.pretty,
+            log_sink=_verify_runtime_log_sink(handler.log_sink) if handler.log_sink is not None else None,
         )
 
 
@@ -330,18 +336,18 @@ def apply_runtime_logging(
         return runtime_logging_state()
 
 
-def runtime_logging_router(*, prefix: str, verify_token) -> APIRouter:
+def runtime_logging_router(*, prefix: str, verify_token, request_identity=get_request_id) -> APIRouter:
     router = APIRouter(
         prefix=prefix, include_in_schema=False,
         dependencies=[Depends(verify_local_control_request), Depends(verify_token)],
     )
 
     @router.get("")
-    async def status(request_id: str = Depends(get_request_id)) -> dict[str, object]:
+    async def status(request_id: str | None = Depends(request_identity)) -> dict[str, object]:
         return {"data": asdict(runtime_logging_state()), "request_id": request_id}
 
     @router.post("")
-    async def apply(payload: RuntimeLoggingApply, request_id: str = Depends(get_request_id)) -> dict[str, object]:
+    async def apply(payload: RuntimeLoggingApply, request_id: str | None = Depends(request_identity)) -> dict[str, object]:
         try:
             state = apply_runtime_logging(**payload.model_dump())
         except RuntimeLoggingConflictError as error:
@@ -352,9 +358,21 @@ def runtime_logging_router(*, prefix: str, verify_token) -> APIRouter:
 
 
 __all__ = [
-    "APPLICATION_LOG_HANDLER_NAME", "RuntimeLogRecord", "RuntimeLoggingApply",
-    "RuntimeLoggingConflictError", "RuntimeLoggingHttpService", "RuntimeLoggingService",
-    "RuntimeLoggingSink", "RuntimeLoggingState", "RuntimeLoggingStatus", "apply_runtime_logging",
-    "configure_application_logging", "format_runtime_log_record", "runtime_log_file_identity",
-    "runtime_log_path_identity", "runtime_logging_router", "runtime_logging_state",
+    "APPLICATION_LOG_HANDLER_NAME",
+    "RuntimeLogRecord",
+    "RuntimeLoggingApply",
+    "RuntimeLoggingConflictError",
+    "RuntimeLoggingHttpService",
+    "RuntimeLoggingService",
+    "RuntimeLoggingSink",
+    "RuntimeLoggingState",
+    "RuntimeLoggingStatus",
+    "apply_runtime_logging",
+    "configure_application_logging",
+    "format_runtime_log_record",
+    "require_runtime_log_sink",
+    "runtime_log_file_identity",
+    "runtime_log_path_identity",
+    "runtime_logging_router",
+    "runtime_logging_state",
 ]

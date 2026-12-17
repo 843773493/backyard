@@ -21,8 +21,13 @@ from boxteam.workspace.v2.public_pb2 import (
 from google.protobuf.json_format import ParseDict
 from PIL import Image
 
+from app.api.messages import download_session_attachment, get_session_attachment_content
 from app.container import AppContainer
-from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.hashing import sha256_hex
 from app.core.resource_uri import (
     file_uri_child,
@@ -30,11 +35,6 @@ from app.core.resource_uri import (
     parse_resource_uri,
     resource_display_uri,
     thread_resource_uri,
-)
-from app.core.trace_middleware import (
-    get_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
 )
 from app.schemas.internal_v2.job import JobStatus
 from app.schemas.internal_v2.message import (
@@ -66,6 +66,9 @@ from app.services.infrastructure.attachment_blob_catalog.locator import (
 )
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
 )
 from app.services.infrastructure.workspace_files.text_publication import (
     WorkspaceFileConflictError,
@@ -104,8 +107,8 @@ async def test_message_uploads_are_independent_and_canonical_acceptance_protects
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="独立目录上传"))
     body = b"independent original bytes"
-    first = await container.message_service.create(session.session_id, MessageCreateRequest(content="第一个", attachments=[upload(body), upload(body)]))
-    second = await container.message_service.create(session.session_id, MessageCreateRequest(content="第二个", attachments=[upload(body)]))
+    first = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="第一个", attachments=[upload(body), upload(body)]))
+    second = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="第二个", attachments=[upload(body)]))
     refs = [*first.attachments, *second.attachments]
     assert len({ref.file_id for ref in refs}) == len({ref.directory_uri for ref in refs}) == 3
     for ref in refs:
@@ -148,7 +151,7 @@ async def test_regular_file_and_managed_attachments_share_history_and_fork_witho
                                gateway_authority=get_current_gateway_id())
     value = {"relative": file.name, "absolute": str(file), "uri": uri}[input_kind]
     session = await container.session_service.create(SessionCreateRequest(title="混合附件归属"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
         content="普通文件和上传目录使用各自owner", attachments=[
             AttachmentRef(file_id=value), upload(b"managed original"),
         ],
@@ -207,23 +210,38 @@ async def test_preview_generation_releases_and_rebuilds_same_directory_after_run
     directory = resolve_attachment_directory(store._attachments_root, record.relative_locator)
     canonical = container.session_service.path_resolver.resolve_thread_node(session.session_id, accepted.thread_id) / "rollout/rollout.jsonl"
     history = canonical.read_bytes()
-    preview = store.read_thumbnail(session.session_id, ref.file_id)
-    assert preview.content_type == "image/webp"
-    with Image.open(BytesIO(preview.data)) as image:
+    container.job_service.close_admission()
+    try:
+        preview = await get_session_attachment_content(
+            session.session_id, "local", store, container.session_service, ref.file_id, variant="thumbnail", max_edge=512,
+        )
+        original_response = await get_session_attachment_content(
+            session.session_id, "local", store, container.session_service, ref.file_id, variant="original",
+        )
+        download = await download_session_attachment(
+            session.session_id, "local", container.session_service, store, container.workspace_service, ref.file_id,
+            thread_id=accepted.thread_id, check_only=True,
+        )
+        assert preview.media_type == "image/webp"
+        assert original_response.media_type == "image/png" and original_response.body == original
+        assert download.status_code == 204
+    finally:
+        container.job_service.open_admission()
+    with Image.open(BytesIO(preview.body)) as image:
         assert max(image.size) == min(512, max(size))
-    assert store.read_thumbnail(session.session_id, ref.file_id).data == preview.data
+    assert store.read_thumbnail(session.session_id, ref.file_id).data == preview.body
     assert store.read(session.session_id, ref.file_id).data == original
-    assert store.read(session.session_id, file_uri_child(ref.directory_uri, "preview", "512.webp")).data == preview.data
+    assert store.read(session.session_id, file_uri_child(ref.directory_uri, "preview", "512.webp")).data == preview.body
     preview_uri = file_uri_child(ref.directory_uri, "preview", "512.webp")
     await runtime_case.tracker.close(session_id=session.session_id)
     assert not directory.exists(), "系统生成的预览不属于用户处理结果"
-    for uri, expected_mime, expected_data in ((ref.file_id, "image/png", original), (preview_uri, "image/webp", preview.data)):
+    for uri, expected_mime, expected_data in ((ref.file_id, "image/png", original), (preview_uri, "image/webp", preview.body)):
         result = await container.resource_navigation.navigate(ResourceNavigationRequest(uri=uri, operation="read", read_format="auto"),
             local_gateway_id="gateway_6c8b2f9317a5a2c6c4569958b1e23d84")
         assert result.media_type == "image" and result.mime_type == expected_mime
         assert result.content is not None
         assert base64.b64decode(result.content) == expected_data
-    assert store.read_thumbnail(session.session_id, ref.file_id).data == preview.data
+    assert store.read_thumbnail(session.session_id, ref.file_id).data == preview.body
     assert store.describe_reference(ref, session_id=session.session_id) == ref
     assert directory.exists() and not store._catalog.runtime_bindings()
     assert canonical.read_bytes() == history
@@ -235,7 +253,7 @@ async def test_released_attachment_requires_reliable_original_when_opened_throug
 ) -> None:
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="原件版本不可用"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
         content="上传后尚未接受", attachments=[upload(b"rebuild requires original version")],
     ))
     ref, = message.attachments
@@ -269,7 +287,7 @@ async def test_upload_retry_keeps_identity_and_conflict_does_not_change_original
     session = await container.session_service.create(SessionCreateRequest(title="上传幂等"))
     body = b"frozen upload input"
     original = upload(body)
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(content="同一个消息", attachments=[original]))
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="同一个消息", attachments=[original]))
     store = container.attachment_blob_store
     retried = await store.persist_inline(session.session_id, [original], thread_id=message.thread_id, message_id=message.message_id)
     assert retried == message.attachments
@@ -286,7 +304,7 @@ async def test_upload_retry_keeps_identity_and_conflict_does_not_change_original
 async def test_recovery_distinguishes_unused_upload_and_durable_queued_input(startup_container: AppContainer, accepted: bool) -> None:
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="目录上传恢复"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(content="排队附件", attachments=[upload(b"queued input")]))
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="排队附件", attachments=[upload(b"queued input")]))
     if accepted:
         accept_queued_message(container.message_service, message)
     store = container.attachment_blob_store
@@ -320,7 +338,7 @@ async def test_local_fork_retains_directory_without_rewriting_canonical_history(
     for owner in (container.terminal_resource_owner, container.browser_resource_owner):
         monkeypatch.setattr(owner._transport, "list_resources", AsyncMock(return_value=[]))
     session = await container.session_service.create(SessionCreateRequest(title="目录 fork 来源"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(content="带目录的历史输入", attachments=[upload(b"fork retained directory")]))
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="带目录的历史输入", attachments=[upload(b"fork retained directory")]))
     accept_queued_message(container.message_service, message)
     context = _production_fork_context(container)
     before = container.checkpointer._storage.storage.read_items(session.session_id, message.thread_id)
@@ -361,7 +379,7 @@ async def test_remote_fork_copies_frozen_directory_after_live_source_is_removed(
     source_token = set_current_gateway_id("gateway_4aae160f813ed87bcf65a8bb8bfd3729")
     try:
         session = await source.session_service.create(SessionCreateRequest(title="跨工作区目录来源"))
-        message = await source.message_service.create(session.session_id, MessageCreateRequest(
+        message = await source.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
             content="冻结后移离原件", attachments=[upload(b"captured directory original")],
         ))
         accept_queued_message(source.message_service, message)
@@ -446,7 +464,7 @@ async def test_remote_fork_copies_frozen_directory_after_live_source_is_removed(
 async def directory_file_case(startup_container: AppContainer):
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="普通文件 owner 访问附件"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
         content="保留原件并生成处理结果", attachments=[upload("原件 Ω\n".encode())],
     ))
     accept_queued_message(container.message_service, message)
@@ -550,24 +568,23 @@ async def test_directory_file_operations_copy_both_directions_and_reject_origina
     assert container.attachment_blob_store.read(session.session_id, ref.file_id).data == "原件 Ω\n".encode()
 
 
-async def test_directory_file_access_does_not_open_native_private_paths_or_follow_aliases(directory_file_case) -> None:
+async def test_directory_file_access_keeps_attachment_uri_rules_without_filtering_dot_directories(directory_file_case) -> None:
     container, _, ref = directory_file_case
     service = container.workspace_service
     root = parse_resource_uri(ref.directory_uri).display_uri
     native = service.file_paths.native(root)
     files_root = service.file_paths.workspace_uri
     for target in (str(native), file_uri_child(files_root, *native.relative_to(container.workspace_root).parts)):
-        with pytest.raises(ForbiddenError):
-            await service.list_files(path=target)
-    with pytest.raises(PermissionError):
+        assert {item.name for item in (await service.list_files(path=target)).items} >= {"original", "derived"}
+    with pytest.raises(ResourceUriResolveError, match="附件原件和预览只读") as rejected:
         container.text_mutations.execute(CreateText(target=file_uri_child(root, "preview", "bad.txt"), content="x"))
+    assert rejected.value.reason_code == "capability_denied"
     derived = file_uri_child(root, "derived")
     private = native / "derived/.boxteam"
     private.mkdir()
     (private / "secret.txt").write_text("private")
-    assert not (await service.list_files(path=derived)).items
-    with pytest.raises(ForbiddenError):
-        await service.get_file_content(path=file_uri_child(derived, ".boxteam", "secret.txt"))
+    assert [item.name for item in (await service.list_files(path=derived)).items] == [".boxteam"]
+    assert (await service.get_file_content(path=file_uri_child(derived, ".boxteam", "secret.txt"))).content == "private"
     outside = container.workspace_root / "outside.txt"
     outside.write_text("outside")
     (native / "derived/link.txt").symlink_to(outside)

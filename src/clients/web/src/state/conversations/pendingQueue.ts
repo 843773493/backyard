@@ -182,6 +182,7 @@ export function writePendingSnapshot(
     snapshotConversations.push({
       ...live,
       ...conversation,
+      queueOperationId: conversation.queueOperationId ?? live.queueOperationId,
       assistantMessages: live.assistantMessages,
       events: live.events,
       status: terminal || live.status === "running" ? live.status
@@ -286,6 +287,7 @@ export function syncActiveJobConversation(
     ? {
         ...conversation,
         turnId: activeTurn?.turn_id ?? conversation.turnId,
+        queueOperationId: activeTurn?.composer_operation_id ?? conversation.queueOperationId,
         executionId: activeTurn?.execution_id ?? conversation.executionId,
         turnStartedAt: activeTurn?.started_at ?? conversation.turnStartedAt,
         taskTrigger: activeTurn?.task_trigger ?? conversation.taskTrigger,
@@ -305,6 +307,7 @@ export function syncActiveJobConversation(
       sessionId,
       threadId,
       turnId: activeTurn.turn_id,
+      queueOperationId: activeTurn.composer_operation_id ?? undefined,
       executionId: activeTurn.execution_id ?? undefined,
       turnStartedAt: activeTurn.started_at ?? undefined,
       taskTrigger: activeTurn.task_trigger ?? undefined,

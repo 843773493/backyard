@@ -5,6 +5,8 @@ from typing import Literal
 from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from app.schemas.event import ModelTokenUsagePayload
+
 MessageStreamJsonObject = dict[str, JsonValue]
 
 StreamStatus = Literal[
@@ -48,6 +50,7 @@ class TranscriptHistoryVersionDTO(_MessageStreamDTO):
 
 class TranscriptPositionDTO(TranscriptHistoryVersionDTO):
     active_turn_stream_id: str | None
+    internal_execution_id: str | None = Field(default=None, min_length=1)
 
 
 class TranscriptSettledDTO(_MessageStreamDTO):
@@ -112,6 +115,12 @@ class MessageStreamToolExecutionSnapshotDTO(_MessageStreamDTO):
     tool_attempt_id: str | None = None
 
 
+class MessageStreamToolItemAnchorDTO(_MessageStreamDTO):
+    item_id: str = Field(min_length=1)
+    view_id: str = Field(min_length=1)
+    view_revision: int = Field(ge=0)
+
+
 class MessageStreamToolCallDTO(_MessageStreamDTO):
     # tool_call_id 是对应模型调用作用域内的规范工具调用身份。
     tool_call_id: str = Field(min_length=1)
@@ -132,6 +141,8 @@ class MessageStreamToolCallDTO(_MessageStreamDTO):
     tool_attempt_id: str | None = None
     provider_call_index: int | None = Field(default=None, ge=0)
     model_call_id: str | None = Field(default=None, min_length=1)
+    arguments_anchor: MessageStreamToolItemAnchorDTO | None = None
+    result_anchor: MessageStreamToolItemAnchorDTO | None = None
 
 
 class MessageStreamModelCallSnapshotDTO(_MessageStreamDTO):
@@ -143,6 +154,7 @@ class MessageStreamModelCallSnapshotDTO(_MessageStreamDTO):
     completion_reason: str | None = None
     retryable: bool | None = None
     model: str | None = None
+    usage: ModelTokenUsagePayload | None = None
     started_seq: int | None = Field(default=None, ge=0)
     last_event_seq: int | None = Field(default=None, ge=0)
     completed_seq: int | None = Field(default=None, ge=0)
@@ -168,6 +180,7 @@ class MessageStreamActivityDTO(_MessageStreamDTO):
     updated_at: str | None = None
     detail_available: bool | None = None
     detail_error: str | None = None
+    settled_by_stream_failure: bool | None = None
     started_seq: int | None = Field(default=None, ge=0)
     last_event_seq: int | None = Field(default=None, ge=0)
     completed_seq: int | None = Field(default=None, ge=0)

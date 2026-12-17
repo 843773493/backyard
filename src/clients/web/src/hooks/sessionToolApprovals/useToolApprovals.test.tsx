@@ -41,14 +41,14 @@ test("提交失败后仍回读权威状态，成功回读不能掩盖提交错�
   await act(async () => { renderer = create(<Probe />); });
   const payload = { command_id: "command-original", checkpoint_id: "checkpoint-original", responses: [] };
   await act(async () => { await state.submit("job-original", payload); });
-  expect(submit.mock.calls[0].slice(0, 4)).toEqual([8014, "workspace-one", "job-original", payload]);
+  expect(submit.mock.calls[0]).toEqual([8014, "workspace-one", "job-original", payload]);
   expect(read).toHaveBeenCalledTimes(2);
   expect(state.error).toBe("检查点已拒绝");
   expect(state.busy).toBe(false);
   expect(state.receipt).toBeNull();
 });
 
-test("卸载中止请求，迟到失败不会恢复旧错误", async () => {
+test("卸载中止读取，迟到失败不会恢复旧错误", async () => {
   let rejectRead!: (reason: Error) => void;
   read.mockImplementation(() => new Promise((_, reject) => { rejectRead = reject; }));
   await act(async () => { renderer = create(<Probe />); });
@@ -58,4 +58,21 @@ test("卸载中止请求，迟到失败不会恢复旧错误", async () => {
   expect(signal?.aborted).toBe(true);
   await act(async () => { rejectRead(new Error("旧目标读取失败")); });
   expect(state.error).toBeNull();
+});
+
+test("等待结束先移除表单时，已发出的审批继续收取原 Job 回执", async () => {
+  read.mockResolvedValue([]);
+  const response = Promise.withResolvers<Awaited<ReturnType<typeof jobs.submitToolApprovals>>>();
+  submit.mockReturnValue(response.promise);
+  await act(async () => { renderer = create(<Probe />); });
+  const payload = { command_id: "command-original", checkpoint_id: "checkpoint-original", responses: [] };
+  let finished!: Promise<void>;
+  act(() => { finished = state.submit("job-original", payload); });
+  expect(submit.mock.calls[0]).toEqual([8014, "workspace-one", "job-original", payload]);
+  act(() => renderer!.unmount());
+  renderer = undefined;
+  response.resolve({ command_id: payload.command_id, checkpoint_id: payload.checkpoint_id, status: "accepted" });
+  await finished;
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(state.receipt).toBeNull();
 });

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import Context
 from datetime import UTC, datetime
@@ -20,6 +20,10 @@ from app.abstractions.background_task_registry import (
     BackgroundTaskHandler,
     DerivedBackgroundTaskHandler,
 )
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.failures import failure_detail
 from app.core.session_lifecycle_gate import (
     OperationHolderGate,
@@ -29,7 +33,6 @@ from app.core.thread_residency_contracts import (
     BackgroundResidencyPort,
     ResidencyBlocker,
 )
-from app.core.trace_middleware import get_current_gateway_id, set_current_gateway_id
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
     BackgroundTaskDescriptor,
@@ -66,6 +69,7 @@ class BackgroundTaskRegistry:
         self._derived_queue: deque[tuple[str, str]] = deque()
         self._derived_background: tuple[str, str] | None = None
         self._derived_admission = asyncio.Lock()
+        self._derived_offer: asyncio.Task[None] | None = None
         self._active_session_ids: set[str] | None = None
         self._stopping = False
         residency_tracker.add_blocker_source(self)
@@ -125,6 +129,20 @@ class BackgroundTaskRegistry:
             if self._active_session_ids is not None and handle.status in ACTIVE_BACKGROUND_TASK_STATUSES:
                 self._active_session_ids.add(session_id)
             return handle
+
+    def offer_derived(self, submit: Callable[[], Awaitable[None]]) -> bool:
+        """自动触发不等待受理；仅一个在途受理，不另排队。"""
+        if self._stopping or self._derived_offer is not None or self._derived_admission.locked() or len(self._derived_queue) >= 4:
+            return False
+
+        async def offer() -> None:
+            try:
+                await submit()
+            finally:
+                self._derived_offer = None
+
+        self._derived_offer = asyncio.create_task(offer(), name="derived-admission-offer")
+        return True
 
     async def spawn_derived(
         self, *, session_id: str, thread_id: str, agent_id: str, task_id: str,
@@ -291,7 +309,7 @@ class BackgroundTaskRegistry:
                 raise ValueError("派生任务完成必须引用已提交的完整结果")
 
     async def _settle_derived(
-        self, handle: BackgroundTaskHandle, status: Literal["failed", "cancelled"], note: str,
+        self, handle: BackgroundTaskHandle, status: Literal["failed", "cancelled"], note: str, *, holder_lost: bool = False,
     ) -> BackgroundTaskHandle:
         try:
             async with self._store.admission(handle.session_id):
@@ -310,7 +328,7 @@ class BackgroundTaskRegistry:
                     await cast(DerivedBackgroundTaskHandler, self._handler(current.descriptor)).abandon(
                         current, outcome=status,
                     )
-                    return self._finish(current, status, note)
+                    return self._finish(current, status, note, holder_lost=holder_lost)
                 self._validate_step(current, step)
                 if not step.completed:
                     raise ValueError("派生恢复只能确认已提交的完整结果")
@@ -358,7 +376,9 @@ class BackgroundTaskRegistry:
                             control.takeover_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
                             handle = control.claim_background_task(current.task_id, expected_token=current.fencing_token,
                                 runtime_generation=self._residency.snapshot(session_id, thread_id).generation)
-                    recovered.append(await self._settle_derived(handle, "failed", "派生请求已失去 holder 且无已提交结果；禁止自动重放"))
+                    recovered.append(await self._settle_derived(
+                        handle, "failed", "派生请求已失去 holder 且无已提交结果；禁止重放原派生请求", holder_lost=True,
+                    ))
         if not self._derived_admission.locked():
             self._start_next_derived()
         return tuple(recovered)
@@ -484,9 +504,12 @@ class BackgroundTaskRegistry:
             control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token,
                                  outcome=handle.status if handle.status in {"completed", "cancelled"} else "failed")
 
-    def _finish(self, handle: BackgroundTaskHandle, status: BackgroundTaskStatus, note: str) -> BackgroundTaskHandle:
+    def _finish(self, handle: BackgroundTaskHandle, status: BackgroundTaskStatus, note: str,
+                *, holder_lost: bool = False) -> BackgroundTaskHandle:
         with self._store.control(handle.session_id) as control:
-            handle = control.finish_background_task(handle.task_id, token=handle.fencing_token, status=status, note=note)
+            handle = control.finish_background_task(
+                handle.task_id, token=handle.fencing_token, status=status, note=note, holder_lost=holder_lost,
+            )
         self._settle_lease(handle)
         return handle
 
@@ -507,6 +530,9 @@ class BackgroundTaskRegistry:
 
     async def stop(self) -> None:
         self._stopping = True
+        if self._derived_offer is not None:
+            self._derived_offer.cancel()
+            await asyncio.gather(self._derived_offer, return_exceptions=True)
         while self._derived_queue:
             handle = self.get_handle(*self._derived_queue.popleft())
             if handle is not None:

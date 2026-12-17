@@ -6,7 +6,7 @@
 
 以 `itemized-rollout-context` 的 Thread 独立 active slot／准入顺序、`rollout-checkpoint-storage` 的提交类型与不可变 item、`turn-message-stream` 的稳定 TurnStream 及 `interactive-latency-budgets` 的适用预算为前提。相关通道插件变更仍走普通消息准入，不因来源是平台消息而隐式 steer；活动组摘要继续消费原 ModelCall／Item 生命周期，不增加另一套计时或组身份。本变更不要求修改这两个并行变更的业务合同。
 
-规范同步以本变更的 capability delta 为准：补全原 fence／acceptance、控制 inbox、两处 Turn 历史分页及分支继续合同；普通发送的新输入建立新 Turn，显式 steer 在活动 execution 内追加，不是 continue/resume；删除旧“合并 steering Job”语义。存储、恢复、历史读取和 fork 统一消费原 storage owner 的当前格式3／schema35 闸门，移除旧 schema31／34 固定目标及“fork 只接受 v2、先导入 v1”的过时要求，不增加转换支持。扩展授权续跑和周期维护只同步名称，不改变行为。主规范的 FIFO Purpose 已同步为 Thread 范围及原 durable claim 恢复合同，不再声称领取后允许丢失。不得仅在 design 中解释例外而让合并后的 requirement 仍互相矛盾。
+规范同步以本变更的 capability delta 为准：补全原 fence／acceptance、控制 inbox、两处 Turn 历史分页及分支继续合同；普通发送的新输入建立新 Turn，显式 steer 在活动 execution 内追加，不是 continue/resume；删除旧“合并 steering Job”语义。存储、恢复、历史读取和 fork 统一消费原 storage owner 登记的 canonical 格式与 SQLite 版本。该变更沿用原 owner 已登记的升级与冻结恢复边界。扩展授权续跑和周期维护只同步名称，不改变行为。主规范的 FIFO Purpose 已同步为 Thread 范围及原 durable claim 恢复合同，不再声称领取后允许丢失。不得仅在 design 中解释例外而让合并后的 requirement 仍互相矛盾。
 
 逐项复核还确认以下问题。这里记录的是源码调用链与现有测试覆盖，不代表已完成动态复现或性能测量：
 
@@ -177,11 +177,11 @@ pending 快照不是新增输入的完整发现来源：操作可能在两次快
 
 ## Migration Plan
 
-先完成第0节队列正确性切片，再按命名表迁齐普通调度与终端完成通知各自的纵向消费者，最后接入真正 steer；各切片独立验证，不能在旧伪接口外包一层。复用当前格式3的 user_input／turn_member，不为已有字段的新组合凭空升级 JSONL 格式。队列结构由原 rollout SQLite owner、终端状态由原 terminal SQLite owner 维护，实际 DDL 改变才提升对应库 schema version。
+先完成第0节队列正确性切片，再按命名表迁齐普通调度与终端完成通知各自的纵向消费者，最后接入真正 steer；各切片独立验证，不能在旧伪接口外包一层。复用 `rollout-checkpoint-storage` 定义的现行 canonical user_input／turn_member。队列结构由原 rollout SQLite owner、终端状态由原 terminal SQLite owner 维护，实际 DDL 改变才提升对应库 schema version。
 
 已核对 `browserUiSettings.ts`：默认队列策略保存在原浏览器 IndexedDB 展示设置中，以 Gateway 身份隔离；`app/schemas/gateway/ui_settings.py` 的 DTO 文件位置不代表它是 Gateway 配置。字段及两项枚举沿原展示设置 reader／writer、声明和客户端消费者迁齐，旧字段／非法值明确拒绝并保留原记录，不清空数据库或其它设置，不向 Backend 新增设置同步。当前 Gateway／Workspace JSONC 均没有该字段，本次不提升它们的 config_version、不修改安装器或新增配置迁移；仅当后续发现真实配置消费者时，才按该 owner 的实际契约处理，不凭全仓改名机械扩张。
 
-本队列切片的结构边界如下：rollout SQLite 从开发版34提升为35，覆盖空闲资格、普通队列及 runtime wakeup 的 queue dispatch 字段；SessionControlStore 从开发版20提升为21，覆盖通信 inbox／outbox 的同名持久列。新库沿各原 owner 初始化当前结构，旧版本在业务读写前明确拒绝。历史迁移 SQL 及其目标版本保持冻结，不能让旧离线入口因导入当前常量而输出混合结构或误标为35／21；当前初始化不通过覆写历史 SQL 实现更名。终端库的实际目标版本在其独立命名切片核定，不为仅持久化 JSON 字段更名机械提升无关数据库版本。格式3及冻结 payload／hash 不变。
+队列切片当时将 rollout SQLite 从开发版34提升为35，覆盖空闲资格、普通队列及 runtime wakeup 的 queue dispatch 字段；SessionControlStore 从开发版20提升为21，覆盖通信 inbox／outbox 的同名持久列。新库沿各原 owner 初始化当前结构，旧版本的支持范围以对应 owner 的维护入口为准。历史迁移 SQL、冻结 payload 和 hash 保持原值，各迁移步骤输出其登记的目标版本。终端库的目标版本由终端 owner 确定。
 
 当前 `refs/boxteam/releases/` 无可核验发布记录，34的开发队列也无法还原当时空闲资格，因此不新增猜测回填或34→35、20→21自动迁移。现有有序迁移保留原来源、目标与结构校验；旧离线入口输出的历史格式仍须由其原后续链处理，不能直接冒充当前可运行数据。
 

@@ -94,6 +94,7 @@ class AgentToolCatalog:
         from app.services.mapping.tool_catalog import tools_to_catalog_definitions
 
         dependencies = self._dependencies
+        text_mutations = dependencies.get_text_mutations()
         # 无 Thread 的上下文仅用于构造定义，工具实例不会返回或留在缓存中。
         context = CustomToolFactoryContext(
             agent_id=agent_id, sender_agent_id=agent_id,
@@ -104,36 +105,38 @@ class AgentToolCatalog:
             job_service=dependencies.get_job_service(),
             session_context_query_service=dependencies.get_session_context_query_service(),
             workspace_session_context_client=dependencies.get_workspace_session_context_client(),
-            session_orchestrator=dependencies.get_session_orchestrator(),
             config_service=self._config_service,
             terminal_resource_owner=dependencies.get_terminal_resource_owner(),
             browser_resource_owner=dependencies.get_browser_resource_owner(),
             invocation_context=ToolInvocationContext(),
             session_communication_service=dependencies.get_session_communication_service(),
+            team_service=dependencies.get_team_service(),
+            agent_memory_service=dependencies.get_agent_memory_service(),
+            session_turn_history_service=dependencies.get_session_turn_history_service(),
             node_debug_service=dependencies.get_node_debug_service(),
             mcp_connection_service=dependencies.get_mcp_connection_service(),
             gateway_channel_client=dependencies.get_gateway_channel_client(),
+            text_mutations=text_mutations,
         )
         specs = resolve_agent_custom_tool_specs(
             self._config_service.get_agent_tool_config(agent_id)["custom"],
             context=f"agent {agent_id} 的 tools.custom",
+            contributions=dependencies.get_contribution_tool_specs(),
         )
         custom = build_custom_tools(specs, context=context)
         default = build_default_tools(
             session_id=None, agent_id=agent_id,
-            text_mutations=dependencies.get_text_mutations(),
+            text_mutations=text_mutations,
             file_sender=dependencies.get_file_sender(),
             background_task_registry=self._background_tasks,
             background_mailbox=self._background_mailbox,
             session_subagent_service=dependencies.get_session_subagent_service(),
-            team_service=dependencies.get_team_service(),
             terminal_resource_owner=context.terminal_resource_owner,
             invocation_context=context.invocation_context,
             persistent_task_service=dependencies.get_persistent_task_service(),
             user_question_service=dependencies.get_user_question_service(),
             session_communication_service=context.session_communication_service,
             include_test_tools=self._config_service.development_test_tools_enabled(),
-            include_team_tools=self._config_service.get_agent_run_mode() == "team",
             agents=self._config_service.list_agents(),
         )
         apply_terminal_tool_ui([*default, *custom], self._config_service)
@@ -141,7 +144,7 @@ class AgentToolCatalog:
             backend=build_workspace_backend(self._workspace_root),
             workspace_root=self._workspace_root,
             resource_navigation=dependencies.get_resource_navigation(),
-            text_mutations=dependencies.get_text_mutations(),
+            text_mutations=text_mutations,
             artifact_reader=None, permissions=None,
         )
         return tools_to_catalog_definitions(

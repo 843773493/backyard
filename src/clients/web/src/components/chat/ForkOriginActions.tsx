@@ -1,3 +1,5 @@
+import TooltipButton from "../overlays/TooltipButton";
+import PanelFeedback from '../feedback/PanelFeedback.js';
 import { createContext, useContext, useEffect, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
@@ -28,8 +30,8 @@ export function ForkOriginActions({ workspaceId, sessionId, threadId }: {
   const pending = origin?.pending_persistent_tasks ?? [];
   const failureLabel = failure == null ? null : failureSummary(errorMessage(failure));
   return <>
-    {origin && <button type="button" className="button-with-icon" aria-label={t("navigation.fork.openSource")}
-      title={[t("navigation.fork.openSource"), origin.source_title, origin.anchor_preview].filter(Boolean).join(" · ")}
+    {origin && <TooltipButton type="button" className="button-with-icon" aria-label={t("navigation.fork.openSource")}
+      tooltip={[t("navigation.fork.openSource"), origin.source_title, origin.anchor_preview].filter(Boolean).join(" · ")}
       onClick={() => {
         setFailure(null);
         void openSource?.(origin.source_uri, origin.source_title).catch(setFailure);
@@ -37,9 +39,9 @@ export function ForkOriginActions({ workspaceId, sessionId, threadId }: {
       <span className="codicon codicon-repo-forked" aria-hidden="true" />
       <span className="button-label">{origin.source_title
         ? t("navigation.fork.sourceSummary", origin.source_title) : t("navigation.fork.openSource")}</span>
-    </button>}
-    {workspaceId && pending.length > 0 && <button type="button" className="button-with-icon" disabled={retrying}
-      title={pending.join(" · ")} onClick={() => {
+    </TooltipButton>}
+    {workspaceId && pending.length > 0 && <TooltipButton type="button" className="button-with-icon" disabled={retrying}
+      tooltip={pending.join(" · ")} onClick={() => {
         setFailure(null);
         setRetrying(true);
         void retrySessionForkTasks(workspaceId, sessionId, threadId).then(async errors => {
@@ -48,8 +50,8 @@ export function ForkOriginActions({ workspaceId, sessionId, threadId }: {
         }).catch(setFailure).finally(() => setRetrying(false));
       }}>
       <span className={`codicon codicon-refresh${retrying ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />
-      <span className="button-label">{t(retrying ? "navigation.fork.copyingTasks" : "navigation.fork.retryTaskCopy")}</span>
-    </button>}
-    {failureLabel && <span role="alert" className="fork-origin-error failure-summary" title={failureLabel}>{failureLabel}</span>}
+      <span className="button-label">{t("navigation.fork.retryTaskCopy")}</span>
+    </TooltipButton>}
+    {failureLabel && <PanelFeedback summary={failureLabel} message={errorMessage(failure)} />}
   </>;
 }

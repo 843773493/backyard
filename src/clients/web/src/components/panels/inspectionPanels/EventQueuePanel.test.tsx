@@ -150,7 +150,7 @@ describe("EventQueuePanel", () => {
 
     expect(html).toContain("加载更早事件");
     expect(html).toContain("Trace 历史游标已失效");
-    expect(html).toContain("重新加载事件历史");
+    expect(html).toContain('class="panel-feedback-toggle"');
   });
 });
 

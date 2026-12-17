@@ -64,6 +64,7 @@ from tests.support.api_helpers import (
     with_message_run_operation_id,
 )
 from tests.support.http_server import running_http_server
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -250,7 +251,7 @@ async def test_configured_nonstream_uses_real_http_and_preserves_complete_messag
         "request_options": {"parameters": {"temperature": 0.5, "top_p": None,
                                            "max_output_tokens": 128,
                                            "extra_body": {"vendor_nullable": None}}},
-    }, runtime_config={"temperature": 0}, invocation_purpose="tool_test")
+    }, request_overrides={"temperature": 0}, invocation_purpose="tool_test")
     model.max_retries = 0
     messages = [HumanMessage(content="检查文件")]
     run_id = UUID("00000000-0000-4000-8000-000000000001")
@@ -288,6 +289,8 @@ async def test_configured_nonstream_uses_real_http_and_preserves_complete_messag
     assert "vendor_nullable" in extensions and extensions["vendor_nullable"] is None
     if protocol != "anthropic_messages":
         params = responses_wire_params(model) if protocol == "responses" else chat_wire_params(model, stream=False)
+        if protocol == "responses":
+            params.update(params.pop("extra_body", {}))
         assert all(request[key] == value for key, value in params.items())
 
 
@@ -314,7 +317,7 @@ async def test_explicit_no_auth_does_not_use_process_credentials_over_real_http(
         "api_mode": {"protocol": protocol, "streaming": False,
                      "model_info": {"supports_reasoning": True, "supports_function_calling": True},
                      "supports_reasoning": reasoning},
-    }, runtime_config={}, invocation_purpose="tool_test")
+    }, request_overrides={}, invocation_purpose="tool_test")
     try:
         messages = [HumanMessage(content="检查匿名模型")]
         result = model.invoke(messages) if entry == "invoke" else await model.ainvoke(messages)
@@ -340,7 +343,7 @@ async def test_turn_cancel_closes_nonstream_http_before_first_content(
                                                  "model_info": {"supports_reasoning": False}, "supports_reasoning": {}},
         "proxy_routes": ProxyRoutes(()),
         "request_options": {"parameters": {"max_output_tokens": 128}},
-    }, runtime_config={}, invocation_purpose="tool_test")
+    }, request_overrides={}, invocation_purpose="tool_test")
     model.max_retries = 0
     scope = TurnExecutionScope(turn_stream_id="nonstream-cancel")
     token = set_current_turn_execution_scope(scope)
@@ -373,7 +376,7 @@ async def test_canonical_history_replays_private_blocks_only_to_same_model_over_
     reasoning = {"reasoning_items": {"summary": True, "encrypted_content": True}} if protocol == "responses" else {
         "thinking_blocks": {"thinking": True, "redacted_thinking": True},
     }
-    config = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+    config = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
         "llm": {"providers": {"service": {"config_ref": "#/profiles/service", "models": {
             model_id: {"model": "test-model", "config_ref": "context:provider/service"}
             for model_id in ("main", "fallback")
@@ -505,8 +508,17 @@ async def nonstream_job_backend(
 async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wire(nonstream_job_backend) -> None:
     client, workspace, requests, context, protocol, gateway_id = nonstream_job_backend
     session = await create_session(client, "非流式正式执行与来源回放")
+    selection_path = None
+    if protocol == "chat_completions":
+        main_thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]
+        selection_path = f"/api/v1/sessions/{session}/threads/{main_thread['thread_id']}/selection"
     jobs: list[dict[str, object]] = []
-    for index in range(3):
+    for index, effort in enumerate(("low", "high", None)):
+        if selection_path:
+            current = (await client.get(selection_path)).raise_for_status().json()["data"]
+            (await client.patch(selection_path, json={
+                "expected_revision": current["revision"], "reasoning_effort": effort,
+            })).raise_for_status()
         if index == 2:
             selected = await patch_main_thread_selection(client, session, model_plan_id="alternate")
             assert selected.status_code == 200, selected.text
@@ -529,6 +541,8 @@ async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wir
         assert job["status"] == "completed", job
         jobs.append(job)
     assert len(requests) == 4, requests
+    if protocol == "chat_completions":
+        assert [request.get("reasoning_effort") for request in requests] == ["low", "low", "high", None]
     assert all(request.get("stream", False) is False for request in requests)
     assert all("stream_options" not in request for request in requests)
     for request in requests:
@@ -553,7 +567,7 @@ async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wir
     assert all(source["gateway_id"] == gateway_id and source["workspace_id"] == load_or_create_workspace_id(workspace)
                and source["authentication"] == "env:NONSTREAM_JOB_KEY" for source in sources)
     with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
-        assemblies = cold.list_context_assemblies(session, thread)
+        assemblies = read_retained_request_snapshots(cold._storage, session, thread)
         assert len(assemblies) == len(requests)
         for assembly, request in zip(assemblies, requests, strict=True):
             assert assembly.request_hash_preimage == normalize_wire_request(request)

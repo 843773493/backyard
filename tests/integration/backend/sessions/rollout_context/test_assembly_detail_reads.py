@@ -15,24 +15,27 @@ from app.abstractions.session_context import (
 from app.abstractions.session_read import SessionListReaderProtocol
 from app.schemas.internal_v2.session import SessionDTO
 from app.schemas.internal_v2.session_context import SessionContextReadRequest
-from app.services.business.session_context_query.resources import (
-    context_assembly_identity,
+from app.services.business.session_context_query.workspace import (
+    SessionContextQueryService,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     session_resource_uri,
 )
-from app.services.business.session_context_query.workspace import (
-    SessionContextQueryService,
+from app.services.infrastructure.rollout_context.assembly.content_store import (
+    without_snapshot_replay,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.rollout_context.test_schema4_assembly_manifest import (
+from tests.integration.backend.sessions.rollout_context.test_assembly_manifest import (
     _seal,
 )
-from tests.integration.backend.sessions.rollout_context.test_schema4_assembly_manifest import (
+from tests.integration.backend.sessions.rollout_context.test_assembly_manifest import (
     assembly_case as assembly_case,  # noqa: PLC0414 - 按当前测试文件隔离真实存储
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.fixture
@@ -57,7 +60,7 @@ def assembly_detail(assembly_case):
         )
         query = SessionContextReadRequest(
             resource_identity=identity, uri=uri, scope="workspace", view="assembly",
-            assembly_ref=context_assembly_identity(identity, snapshots[-1].assembly_id),
+            assembly_ref=snapshots[-1].assembly_id,
             max_chars=65_536,
         )
         yield case, snapshots, cold, service, query
@@ -67,10 +70,6 @@ def assembly_detail(assembly_case):
 async def test_detail_read_only_restores_selected_assembly(assembly_detail, request):
     case, snapshots, cold, service, query = assembly_detail
     target = snapshots[-1]
-    ids = tuple(value.assembly_id for value in snapshots)
-    assert cold.list_context_assembly_ids(case.session_id, case.thread_id) == ids
-    assert cold.list_context_assembly_ids(case.session_id, case.thread_id, turn_id=case.turn_id) == ids
-    assert cold.list_context_assembly_ids(case.session_id, case.thread_id, turn_id="missing") == ()
     listing = await service.read_context(query.model_copy(update={"view": "assemblies", "assembly_ref": None}))
     assert [item.data for item in listing.items] == [
         {"session_id": value.session_id, "assembly_id": value.assembly_id, "plan_id": value.plan_id,
@@ -100,7 +99,7 @@ async def test_detail_read_only_restores_selected_assembly(assembly_detail, requ
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damage", ["header", "body", "content_node"])
+@pytest.mark.parametrize("damage", ["header", "body", "replay"])
 async def test_detail_defers_unselected_damage_but_rejects_selected_damage(assembly_detail, damage):
     case, snapshots, cold, service, query = assembly_detail
     expected = await service.read_context(query)
@@ -113,30 +112,30 @@ async def test_detail_defers_unselected_damage_but_rejects_selected_damage(assem
         elif damage == "body":
             case.connection.execute("UPDATE context_assemblies SET snapshot_json='{}' WHERE assembly_id=?", (old.assembly_id,))
         else:
-            manifest, = case.connection.execute(
+            raw, = case.connection.execute(
                 "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (old.assembly_id,),
             ).fetchone()
             case.connection.execute(
-                "UPDATE assembly_content_nodes SET body_json='{}' WHERE session_id=? AND thread_id=? AND node_id=?",
-                (old.session_id, old.thread_id, json.loads(manifest)["tool_set_refs"]["node"]),
+                "UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?",
+                (without_snapshot_replay(raw) + b"broken", old.assembly_id),
             )
     before = case.connection.execute("SELECT * FROM context_assemblies ORDER BY rowid").fetchall()
     jsonl = case.jsonl_path.read_bytes()
     assert (await service.read_context(query)).model_dump() == expected.model_dump()
     broken_query = query.model_copy(update={
-        "assembly_ref": context_assembly_identity(query.resource_identity, old.assembly_id),
+        "assembly_ref": old.assembly_id,
     })
     error, message = {
         "header": (RuntimeError, "context assembly header"),
         "body": (ValueError, "assembly content manifest 格式不受支持"),
-        "content_node": (ValueError, "assembly content hash 不一致"),
+        "replay": (ValueError, "assembly content 精确正文损坏"),
     }[damage]
     with pytest.raises(error, match=message):
         await service.read_context(broken_query)
     # 完整列表仍维持恢复全部快照的校验合同。
     with pytest.raises(error, match=message):
-        cold.list_context_assemblies(case.session_id, case.thread_id)
-    if damage == "content_node":
+        read_retained_request_snapshots(cold._storage, case.session_id, case.thread_id)
+    if damage == "replay":
         assert (await service.read_context(list_query)).model_dump() == listing.model_dump()
     else:
         with pytest.raises(error, match="summary header" if damage == "header" else message):

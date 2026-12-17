@@ -20,7 +20,6 @@ from typing import Literal
 from app.domain.itemized.execution_queue import QueueDispatchPolicy
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
-    ResolvedMainTargetBinding,
     TeamCommunicationScope,
 )
 from app.services.business.communication.errors import CommunicationContractError
@@ -59,14 +58,28 @@ class CommunicationPayload:
 @dataclass(frozen=True, slots=True)
 class DirectedDelivery:
     mode: Literal["steer", "interrupt_then_send"]
-    execution_id: str
-    source_execution_id: str
+    execution_id: str | None
+    source_execution_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
 class CollaborationDelivery:
     directed: DirectedDelivery | None = None
     team: TeamCommunicationScope | None = None
+    mailbox: bool = False
+
+    def preimage(self) -> dict[str, object]:
+        if self.mailbox and self.team is None:
+            return {"mailbox": True}
+        team = None if self.team is None else asdict(self.team)
+        if team is not None and team["sender"] == "agent":
+            # 已受理的 Agent 通信仍按原预像结算；只为用户来源增加显式标记。
+            del team["sender"]
+        return {
+            "directed": None if self.directed is None else asdict(self.directed),
+            "team": team,
+            **({"mailbox": True} if self.mailbox else {}),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +87,7 @@ class CommunicationSendRequest:
     """source 侧一次逻辑 send 的完整请求；preimage 由其派生。"""
 
     source: GlobalThreadAddress
-    target_binding: ResolvedMainTargetBinding
+    target: GlobalThreadAddress
     send_operation_id: str
     payload: CommunicationPayload
     delivery: CollaborationDelivery | None = None
@@ -129,7 +142,7 @@ class CommunicationAdmissionDecision:
 def resolve_request_preimage_hash(request: CommunicationSendRequest) -> str:
     """冻结 (target, payload) 的稳定 preimage hash；同 preimage 才允许幂等复用。"""
     return communication_preimage_hash(
-        target=request.target_binding.target,
+        target=request.target,
         payload=request.payload, collaboration=request.delivery,
     )
 
@@ -156,7 +169,7 @@ def communication_preimage_hash(
             "kind": payload.kind,
             "reply_to_communication_id": payload.reply_to_communication_id,
             "queue_dispatch_policy": payload.queue_dispatch_policy,
-            **({"collaboration": asdict(collaboration)} if collaboration is not None else {}),
+            **({"collaboration": collaboration.preimage()} if collaboration is not None else {}),
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -202,7 +215,7 @@ def decide_send_admission(
             f"{existing.source} != {request.source}"
         )
     existing_preimage = (existing.target, existing.payload_hash)
-    request_target = request.target_binding.target
+    request_target = request.target
     request_preimage_pair = (request_target, request_preimage_hash)
     if existing.send_operation_id == request.send_operation_id:
         if existing_preimage != request_preimage_pair:
@@ -248,7 +261,7 @@ def _validate_reply_correlation(
             f"reply_context 指向 {reply_context.communication_id!r}，"
             f"与 reply_to_communication_id {reply_to!r} 不一致",
         )
-    target = request.target_binding.target
+    target = request.target
     direction_reversed = (
         reply_context.source == target and reply_context.target == request.source
     )

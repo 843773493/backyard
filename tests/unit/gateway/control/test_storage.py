@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from app.core import file_permissions
+from app.core.filesystem import _atomic as atomic_fs
+from app.core.filesystem import _permissions as file_permissions
 from app.gateway.control import storage
 
 
@@ -42,30 +43,25 @@ def test_read_json_object_returns_a_copy_of_default_for_missing_file(
     assert first is not second
 
 
-def test_atomic_write_json_sets_private_windows_acl(
+def test_atomic_write_json_uses_directory_permissions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[Path] = []
-
-    def set_acl(path: Path, *, is_directory: bool) -> None:
-        calls.append(path)
+    def reject_acl_call(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("普通 JSON 不应查询或重设私有权限")
 
     monkeypatch.setattr(file_permissions, "_is_windows", lambda: True)
     monkeypatch.setattr(
-        file_permissions.windows_fs,
+        file_permissions._windows,
         "private_acl_is_current",
-        lambda *_args, **_kwargs: False,
+        reject_acl_call,
     )
-    monkeypatch.setattr(file_permissions.windows_fs, "set_private_acl", set_acl)
+    monkeypatch.setattr(file_permissions._windows, "set_private_acl", reject_acl_call)
     target = tmp_path / "gateway.json"
 
     storage.atomic_write_json(target, {"value": "serializable"})
 
     assert target.is_file()
-    assert len(calls) == 1
-    assert calls[0].parent == file_permissions.native_io_path(tmp_path)
-    assert calls[0] != file_permissions.native_io_path(target)
 
 
 def test_write_error_remains_primary_when_temporary_cleanup_fails(
@@ -78,7 +74,7 @@ def test_write_error_remains_primary_when_temporary_cleanup_fails(
     cleanup_paths: list[Path] = []
     original_unlink = Path.unlink
 
-    def fail_dump(*_args: object, **_kwargs: object) -> None:
+    def fail_write(*_args: object, **_kwargs: object) -> None:
         raise primary_error
 
     def fail_temporary_unlink(
@@ -86,13 +82,13 @@ def test_write_error_remains_primary_when_temporary_cleanup_fails(
         *,
         missing_ok: bool = False,
     ) -> None:
-        if path.parent == tmp_path and path.name.startswith(f".{target.name}."):
+        if path.parent == atomic_fs.native_io_path(tmp_path) and path.name.startswith(f".{target.name}."):
             cleanup_paths.append(path)
             raise cleanup_error
         original_unlink(path, missing_ok=missing_ok)
 
     with monkeypatch.context() as patch:
-        patch.setattr(storage.json, "dump", fail_dump)
+        patch.setattr(atomic_fs.os, "fsync", fail_write)
         patch.setattr(Path, "unlink", fail_temporary_unlink)
         with pytest.raises(ValueError) as caught:
             storage.atomic_write_json(target, {"value": "serializable"})
@@ -100,13 +96,13 @@ def test_write_error_remains_primary_when_temporary_cleanup_fails(
     assert caught.value is primary_error
     assert len(cleanup_paths) == 1
     assert primary_error.__notes__ == [
-        f"临时文件清理失败: {cleanup_paths[0]}: {cleanup_error!r}"
+        f"原子写入收尾失败: stage=cleanup, path={cleanup_paths[0]}, error={cleanup_error!r}"
     ]
     assert cleanup_paths[0].exists()
     cleanup_paths[0].unlink()
 
 
-def test_cleanup_error_after_replace_remains_visible(
+def test_no_temporary_cleanup_after_successful_replace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -121,19 +117,16 @@ def test_cleanup_error_after_replace_remains_visible(
         *,
         missing_ok: bool = False,
     ) -> None:
-        if path.parent == tmp_path and path.name.startswith(f".{target.name}."):
+        if path.parent == atomic_fs.native_io_path(tmp_path) and path.name.startswith(f".{target.name}."):
             cleanup_paths.append(path)
             raise cleanup_error
         original_unlink(path, missing_ok=missing_ok)
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "unlink", fail_temporary_unlink)
-        with pytest.raises(PermissionError) as caught:
-            storage.atomic_write_json(target, payload)
+        storage.atomic_write_json(target, payload)
 
-    assert caught.value is cleanup_error
-    assert len(cleanup_paths) == 1
-    assert not cleanup_paths[0].exists()
+    assert cleanup_paths == []
     assert target.read_text(encoding="utf-8") == json.dumps(
         payload,
         ensure_ascii=False,

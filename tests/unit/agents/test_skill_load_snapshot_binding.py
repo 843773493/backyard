@@ -22,6 +22,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.rollout.skill_catalog import load_fixture_skill
 from tests.unit.services.infrastructure.rollout_context.conftest import (
     source_seal_case as source_seal_case,  # noqa: PLC0414 - 当前测试文件独立正式产物
@@ -59,7 +60,8 @@ async def test_skill_mode_and_cold_restore_preserve_same_name_instruction(
     initial = json.loads(await tool.ainvoke({"name": "shared", "mode": "tracked"}))
     assert initial["status"] == "loaded", initial
     source_seal_case.seal(manager)
-    sealed = source_seal_case.saver._storage.assemblies.list_context_assemblies(
+    sealed = read_retained_request_snapshots(
+        source_seal_case.saver._storage,
         source_seal_case.owner.session_id, source_seal_case.owner.thread_id,
     )[-1]
     sealed_bytes = canonical_json_bytes(sealed.to_dict())

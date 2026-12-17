@@ -12,7 +12,8 @@ from typing import Self, TextIO, cast
 
 import pytest
 
-import app.gateway.credentials as credentials_module
+from app.core.filesystem import _atomic as atomic_fs
+from app.core.filesystem import _permissions as file_permissions
 from app.gateway.credentials import FederationCredential, FederationCredentialStore
 
 
@@ -54,15 +55,15 @@ def publish_case(tmp_path: Path) -> Iterator[PublishCase]:
 @pytest.fixture
 def inject_write_fault(publish_case: PublishCase) -> Callable[[pytest.MonkeyPatch, str, BaseException | None], WriteFault]:
     case = publish_case
-    mkdir, mkstemp = Path.mkdir, credentials_module.tempfile.mkstemp
+    mkdir, mkstemp = Path.mkdir, atomic_fs.tempfile.mkstemp
     fdopen, fsync, publish = os.fdopen, os.fsync, os.replace
-    restrict = credentials_module.restrict_private_path_access
+    restrict = file_permissions.restrict_private_path_access
 
     def install(patch: pytest.MonkeyPatch, stage: str, failure: BaseException | None = None) -> WriteFault:
         fault = WriteFault(failure if failure is not None else OSError(errno.EIO, f"private-write-marker {case.path}", str(case.path)))
 
         def prepare(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
-            if path == case.path.parent:
+            if path == atomic_fs.native_io_path(case.path.parent):
                 raise fault.error
             mkdir(path, mode, parents, exist_ok)
 
@@ -122,6 +123,7 @@ def inject_write_fault(publish_case: PublishCase) -> Callable[[pytest.MonkeyPatc
         def permissions(path: Path, *, descriptor: int | None = None) -> None:
             assert path in fault.temporaries and descriptor is not None
             if stage == "permissions":
+                assert os.fstat(descriptor).st_size == 0
                 raise fault.error
             restrict(path, descriptor=descriptor)
 
@@ -131,16 +133,16 @@ def inject_write_fault(publish_case: PublishCase) -> Callable[[pytest.MonkeyPatc
             fsync(descriptor)
 
         def replace_file(source: Path, target: Path) -> None:
-            assert source in fault.temporaries and target == case.path
-            if stage == "publish":
+            assert source in fault.temporaries and target == atomic_fs.native_io_path(case.path)
+            if stage == "replace":
                 raise fault.error
             publish(source, target)
 
-        patch.setattr(credentials_module.tempfile, "mkstemp", create_temp)
-        patch.setattr(credentials_module.os, "fdopen", open_stream)
-        patch.setattr(credentials_module, "restrict_private_path_access", permissions)
-        patch.setattr(credentials_module.os, "fsync", sync)
-        patch.setattr(credentials_module.os, "replace", replace_file)
+        patch.setattr(atomic_fs.tempfile, "mkstemp", create_temp)
+        patch.setattr(atomic_fs.os, "fdopen", open_stream)
+        patch.setattr(file_permissions, "restrict_private_path_access", permissions)
+        patch.setattr(atomic_fs.os, "fsync", sync)
+        patch.setattr(atomic_fs.os, "replace", replace_file)
         return fault
 
     return install
@@ -154,7 +156,7 @@ def assert_handles_closed(case: PublishCase) -> None:
 
 
 @pytest.mark.parametrize("method", ["issue", "put", "remove"])
-@pytest.mark.parametrize("stage", ["prepare", "create_temp", "open_stream", "permissions", "write", "flush", "fsync", "close", "publish"])
+@pytest.mark.parametrize("stage", ["prepare", "create_temp", "open_stream", "permissions", "write", "flush", "fsync", "close", "replace"])
 def test_publish_failure_preserves_original_authorization_and_can_retry(
     publish_case: PublishCase,
     inject_write_fault: Callable[[pytest.MonkeyPatch, str, BaseException | None], WriteFault],
@@ -211,7 +213,7 @@ def test_cleanup_keeps_all_original_failures_and_only_owns_this_attempt(
     original_unlink, original_close = Path.unlink, os.close
 
     with monkeypatch.context() as patch:
-        fault = inject_write_fault(patch, "open_stream" if close_descriptor_fails else "publish", None)
+        fault = inject_write_fault(patch, "open_stream" if close_descriptor_fails else "replace", None)
 
         def reject_cleanup(path: Path, missing_ok: bool = False) -> None:
             if path in fault.temporaries:
@@ -225,7 +227,7 @@ def test_cleanup_keeps_all_original_failures_and_only_owns_this_attempt(
 
         patch.setattr(Path, "unlink", reject_cleanup)
         if close_descriptor_fails:
-            patch.setattr(credentials_module.os, "close", reject_close)
+            patch.setattr(atomic_fs.os, "close", reject_close)
         with pytest.raises(ExceptionGroup) as caught:
             case.store.put(replace(case.credential, token="new-secret"))
     errors = caught.value.exceptions
@@ -288,10 +290,9 @@ def test_stream_close_failure_preserves_original_write_context(
     with monkeypatch.context() as patch:
         fault = inject_write_fault(patch, "write", None)
         fault.close_error = close_error
-        with pytest.raises(OSError) as caught:
+        with pytest.raises(ExceptionGroup) as caught:
             case.store.remove(case.credential.connection_id)
-    assert caught.value.__cause__ is close_error
-    assert close_error.__context__ is fault.error
+    assert [error.__cause__ for error in caught.value.exceptions] == [fault.error, close_error]
     assert str(case.path) not in str(caught.value)
     assert_handles_closed(case)
     assert all(not path.exists() for path in fault.temporaries)
@@ -318,7 +319,7 @@ def test_completed_publication_does_not_report_failure_from_an_absent_temporary(
     original_unlink = Path.unlink
 
     def reject_absent_temporary(path: Path, missing_ok: bool = False) -> None:
-        if path.parent == case.path.parent and path.name.startswith(f".{case.path.name}."):
+        if path.parent == atomic_fs.native_io_path(case.path.parent) and path.name.startswith(f".{case.path.name}."):
             raise PermissionError(errno.EACCES, str(path), str(path))
         original_unlink(path, missing_ok=missing_ok)
 

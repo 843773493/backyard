@@ -26,9 +26,8 @@ class ContextReconciliationMixin:
         """记录一次已提交 context 变化，并保持 history/source 两条轴独立。
 
         调用方必须先完成相应的 Saver-owned storage 操作，再调用本方法；本
-        方法不直接写 JSONL/SQLite，也不接受业务层自行扫描出的 refs。若没有
-        显式传入 revision，则只把当前已提交 manifest 作为同步点，不伪造一次
-        history mutation。
+        方法不直接写 JSONL/SQLite，也不接受业务层自行扫描出的 refs。Fork
+        使用本次快照的新 view revision。其他调用省略 revision 时只同步已提交状态。
         """
         if not session_id:
             raise ValueError("reconcile_context 缺少 session_id")
@@ -38,6 +37,8 @@ class ContextReconciliationMixin:
             session_id, thread_id, checkpoint_ns
         ) as snapshot:
             manifest = snapshot.manifest
+            if operation == "fork" and history_view_revision is None:
+                history_view_revision = manifest.history_view_revision
             active = self._storage.assemblies.list_source_overlays(
                 session_id,
                 thread_id,

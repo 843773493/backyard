@@ -1,10 +1,10 @@
 # 目录用途
 
-保存 Workspace 文件 operation 的结构、初始化种子与受支持的版本转换。
+保存 Workspace 文件 operation 的结构和初始化种子，以及文件域数据的版本转换。
 
 # 可修改内容
 
-- 所属 owner 的 SQL 资产与有版本的迁移执行协调。
+- 所属 owner 的 SQL 资产与有版本的数据转换。
 
 # 不可修改内容
 

@@ -1,11 +1,11 @@
 import type { ResourceThreadRef } from "../api/workspaceResources";
-import { workspaceOwnerFromKey } from "../api/workspaceIdentity";
+import { workspaceRequestTargetFromKey, type WorkspaceRequestSelection } from "../api/workspaceIdentity";
 
 export type AttachResourceKind = "terminal" | "browser";
 
 export function buildGatewayAttachUrl(
   kind: AttachResourceKind,
-  workspaceId: string,
+  workspaceId: WorkspaceRequestSelection,
   resourceId: string,
   embedded = false,
   thread?: ResourceThreadRef,
@@ -16,10 +16,13 @@ export function buildGatewayAttachUrl(
   if (!resourceId) {
     throw new Error("打开后台连接需要 resource_id");
   }
-  const owner = workspaceOwnerFromKey(workspaceId);
+  const target = typeof workspaceId === "string" ? workspaceRequestTargetFromKey(workspaceId) : workspaceId;
   const url = new URL(`/api/gateway/attach/${kind}/`, window.location.origin);
-  url.searchParams.set("workspaceId", owner.workspaceId);
-  url.searchParams.set("target_gateway_id", owner.gatewayId);
+  url.searchParams.set("workspaceId", target.workspace_id);
+  url.searchParams.set("target_gateway_id", target.gateway_id);
+  if (target.gateway_connection_id) {
+    url.searchParams.set("gateway_connection_id", target.gateway_connection_id);
+  }
   url.searchParams.set(kind === "terminal" ? "terminalId" : "browserId", resourceId);
   if (thread) {
     url.searchParams.set("sessionId", thread.session_id);

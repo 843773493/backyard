@@ -20,12 +20,14 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.schemas.internal_v2.common import ControlAction
 from app.schemas.internal_v2.job import JobControlRequest
 from app.schemas.internal_v2.session import SessionInterruptResultDTO
-from app.services.business.job.lifecycle import PAUSABLE_JOB_STATUSES
 from app.services.business.message_service import MessageService
 from app.services.business.runtime_reminder import (
     build_user_interrupt_reminder,
 )
-from app.services.infrastructure.message_stream_store import MessageStreamStore
+from app.services.infrastructure.message_stream_store import (
+    MessageStreamExpiredError,
+    MessageStreamStore,
+)
 
 
 class SessionInterruptService:
@@ -74,29 +76,14 @@ class SessionInterruptService:
         collaboration_source: dict[str, object] | None,
         commit_admission: AbstractAsyncContextManager[None] | None,
     ) -> SessionInterruptResultDTO:
-        # 活动执行已在 Job owner 内；停止准入内不能恢复队列或申请新的 preparation。
-        jobs = await self._job_service.list()
-        active_job = next(
-            (
-                job
-                for job in jobs
-                if job.session_id == session_id and job.thread_id == thread_id
-                and job.status in PAUSABLE_JOB_STATUSES
-            ),
-            None,
-        )
-        if active_job is None:
+        admission = self._job_service.interruptible_execution(session_id, thread_id)
+        if admission is None:
             if execution_id is not None:
                 raise ClientStateConflictError("打断目标已不再执行，请刷新后重试")
             raise ValueError(f"SessionThread {session_id}/{thread_id} 当前没有正在运行的任务")
 
-        # 选中后冻结 Job，绑定已消失时明确失败，不能重选后继执行或其它 Thread。
-        record = self._message_service.execution_queue_record(session_id, thread_id, active_job.job_id)
-        admission = record.cursor.admission
         if execution_id is not None and admission.execution_id != execution_id:
             raise ClientStateConflictError("打断目标已不再执行，请刷新后重试")
-        if record.input.execution_binding != self._job_service.get_execution_binding(admission.job_id):
-            raise RuntimeError(f"活动 Job 与原准入绑定不一致: {admission.job_id}")
         turn_id = admission.turn_id
         registry = self._execution_scope_registry
 
@@ -149,7 +136,7 @@ class SessionInterruptService:
                         raise ClientStateConflictError("打断目标已结束，请刷新后重试")
                     return SessionInterruptResultDTO(
                         execution_id=admission.execution_id,
-                        session_id=session_id, thread_id=thread_id, job_id=active_job.job_id,
+                        session_id=session_id, thread_id=thread_id, job_id=admission.job_id,
                         status={"completed_empty": "completed", "execution_lost": "failed"}.get(result, result),
                         interrupt_request_id=interrupt_request_id, phase=phase,
                         tool_name=tool_name, interrupted_at=interrupted_at,
@@ -157,6 +144,9 @@ class SessionInterruptService:
                 if registry is not None:
                     await registry.cancel(admission.execution_id, reason)
             else:
+                record = self._message_service.execution_queue_record(session_id, thread_id, admission.job_id)
+                if record.cursor.admission != admission:
+                    raise RuntimeError(f"活动 Job 与原准入绑定不一致: {admission.job_id}")
                 message_stream = await self._message_stream_store.open(
                     session_id=session_id,
                     thread_id=thread_id,
@@ -209,25 +199,27 @@ class SessionInterruptService:
                         execution_id=admission.execution_id,
                         session_id=session_id,
                         thread_id=thread_id,
-                        job_id=active_job.job_id,
+                        job_id=admission.job_id,
                         status=str(stream_state["stream_status"]),
                         interrupt_request_id=interrupt_request_id,
                         phase=phase,
                         tool_name=tool_name,
                         interrupted_at=interrupted_at,
                     )
+        except MessageStreamExpiredError as error:
+            raise ClientStateConflictError("打断目标已结束，请刷新后重试") from error
         finally:
             # 接受身份发布后，即使 reminder 或 scope hook 失败，也必须通知已冻结的 Job。
             if cancellation_prepared:
                 control_result = await self._job_service.control(
-                    active_job.job_id,
+                    admission.job_id,
                     JobControlRequest(action=ControlAction.cancel),
                     interrupt_request_id=interrupt_request_id,
                 )
 
         if self._job_event_bus is not None:
             await self._job_event_bus.publish(
-                job_id=active_job.job_id,
+                job_id=admission.job_id,
                 event_type=EventType.SESSION_INTERRUPTED,
                 payload={
                     "session_id": session_id,
@@ -243,7 +235,7 @@ class SessionInterruptService:
             execution_id=admission.execution_id,
             session_id=session_id,
             thread_id=thread_id,
-            job_id=active_job.job_id,
+            job_id=admission.job_id,
             status=control_result.status.value,
             interrupt_request_id=interrupt_request_id,
             phase=phase,

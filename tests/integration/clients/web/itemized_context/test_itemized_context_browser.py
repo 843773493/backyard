@@ -28,9 +28,6 @@ from app.domain.itemized.records import (
     TurnScope,
 )
 from app.runtime.model_stream import configure_model_stream_from_environment
-from app.services.business.session_context_query.resources import (
-    context_assembly_identity,
-)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -67,6 +64,7 @@ from tests.support.processes.workspace import (
 from tests.support.rollout.itemized_projection import (
     register_projection_draft,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["inspection_resource_registry"]
 
@@ -242,7 +240,8 @@ async def browser_source(browser_runtime, browser_model_replay, inspection_resou
             "session_id": session_id, "thread_id": thread_id, "model_call_id": call_id,
         }
         with dispatch_execution_scope(saver, session_id, turn_id):
-            (first,) = saver.list_context_assemblies(
+            (first,) = read_retained_request_snapshots(
+                saver._storage,
                 session_id, saver._storage.storage.main_thread_id(session_id)
             )
             # 本装具直接调用模型图，没有产品event adapter；按真实已封存call登记控制事实。
@@ -399,12 +398,8 @@ async def browser_source(browser_runtime, browser_model_replay, inspection_resou
                 final_item_id=turn_final.item_id,
                 thread_id=saver._storage.storage.main_thread_id(session_id),
             )
-    first_evidence["assembly_ref"] = context_assembly_identity(
-        session["resource_identity"], first_evidence["assembly_id"]
-    )
-    rich_evidence["assembly_ref"] = context_assembly_identity(
-        session["resource_identity"], rich_evidence["assembly_id"]
-    )
+    first_evidence["assembly_ref"] = first_evidence["assembly_id"]
+    rich_evidence["assembly_ref"] = rich_evidence["assembly_id"]
     fixture = {
         "session_resource": {
             key: session[key] for key in ("resource_identity", "uri", "scope")

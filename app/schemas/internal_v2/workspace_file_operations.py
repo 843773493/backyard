@@ -138,7 +138,7 @@ class WorkspaceFileOperationReceiptDTO(BaseModel):
     operation_id: str
     client_sequence: int
     queue_seq: int
-    kind: Literal["create", "paste", "copy", "upload"]
+    kind: Literal["create", "paste", "copy", "upload", "delete", "move"]
     state: NavigationMutationState | Literal["receiving", "paused"]
     receipt_revision: int
     effect: Literal["none", "complete", "partial", "unverified"]

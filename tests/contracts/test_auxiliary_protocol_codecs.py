@@ -12,7 +12,7 @@ from app.protocol.codecs.terminal import (
     terminal_session_to_proto,
 )
 from app.schemas.gateway.diagnostics import GatewayHealthDTO
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 
 
 @pytest.fixture
@@ -117,7 +117,34 @@ def test_terminal_exit_fields_keep_strict_validation(
     terminal_snapshot: dict[str, object], name: str, invalid: object,
 ) -> None:
     terminal_snapshot[name] = invalid
-    with pytest.raises(ValueError, match=f"Terminal 会话退出码必须是整数: {name}"):
+    with pytest.raises(ValueError, match=f"Terminal 会话字段必须是非负整数: {name}"):
+        terminal_session_to_proto(terminal_snapshot)
+
+
+def test_terminal_windows_exit_code_round_trips_as_unsigned_32_bits(
+    terminal_snapshot: dict[str, object],
+) -> None:
+    """Windows 退出码 0xC000013A 是无符号 32 位值，按原值上线和还原，不折算符号。"""
+    terminal_snapshot.update({"status": "exited", "exit_code": 0xC000013A, "signal": 0})
+
+    encoded = terminal_session_to_proto(terminal_snapshot)
+
+    assert encoded.exit_code == 0xC000013A
+    decoded = terminal_session_to_json(encoded)
+    assert type(decoded["exit_code"]) is int
+    assert decoded["exit_code"] == 0xC000013A
+
+
+@pytest.mark.parametrize("name", ["exit_code", "last_command_exit_code"])
+def test_terminal_exit_fields_reject_negative_and_over_32_bits(
+    terminal_snapshot: dict[str, object], name: str,
+) -> None:
+    terminal_snapshot[name] = -1
+    with pytest.raises(ValueError, match=f"Terminal 会话字段必须是非负整数: {name}"):
+        terminal_session_to_proto(terminal_snapshot)
+
+    terminal_snapshot[name] = 2**32
+    with pytest.raises(ValueError, match=f"Terminal 会话 32 位字段超出范围: {name}"):
         terminal_session_to_proto(terminal_snapshot)
 
 
@@ -265,7 +292,7 @@ def test_gateway_adapter_uses_only_gateway_protocol_fields() -> None:
     assert encoded.active_workspace.workspace_id == "00000000-0000-4000-8000-000000000001"
     assert encoded.process_id == 123
 
-@pytest.mark.parametrize("exit_code", [0, 9, -9, -(2**31), 2**31 - 1, None])
+@pytest.mark.parametrize("exit_code", [0, 9, 2**31 - 1, 2**31, 0xC000013A, 2**32 - 1, None])
 def test_terminal_exit_codes_keep_integer_type_and_presence_through_wire(exit_code: int | None) -> None:
     value = {
         "terminal_id": "term_exit_presence",

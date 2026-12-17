@@ -257,7 +257,7 @@ function repairDeleteFixture(refreshFails: boolean) {
     queried, releaseRepair, refreshFailure, runtimeOptions, accepted: accepted.promise, notify: notifications.send };
 }
 
-describe("真实 runtime 的删除修复提示", () => {
+describe("真实 runtime 在目录提交后结束界面删除", () => {
   test("首次公开 submit 与空回执启动对账并发时保留精确持久操作", async () => {
     const fixture = repairDeleteFixture(false);
     try {
@@ -288,7 +288,7 @@ describe("真实 runtime 的删除修复提示", () => {
   });
 
   for (const refreshFails of [false, true]) {
-    test(`Folder repair 回执与${refreshFails ? "失败" : "成功"}刷新均保留同操作的排空错误`, async () => {
+    test(`Folder repair 回执只在${refreshFails ? "分支刷新失败时报告刷新错误" : "目录确认后清除本地意图"}`, async () => {
       const fixture = repairDeleteFixture(refreshFails);
       let mounted: Awaited<ReturnType<typeof mountSessionResourceExplorerHarness>> | undefined;
       try {
@@ -304,26 +304,24 @@ describe("真实 runtime 的删除修复提示", () => {
         await fixture.queried;
         await act(async () => {
           fixture.releaseRepair();
-          await expect(result.completion).rejects.toThrow(fixture.detail);
+          if (refreshFails) await expect(result.completion).rejects.toThrow(fixture.refreshFailure.message);
+          else await expect(result.completion).resolves.toBe(false);
           await flushReactEffects();
         });
         expect(fixture.enqueued).toEqual([result.operationId]);
         expect(fixture.phases).toContain("accepted:queued:none");
         expect(fixture.phases).toContain("committed:committed:repair_required");
-        expect(fixture.deleted).toEqual([]);
-        expect(fixture.records.get(result.operationId)?.operation).toMatchObject({
-          client_operation_id: result.operationId, state: "committed", settlement: "repair_required",
-          error_detail: fixture.detail, receipt_revision: 2,
-        });
-        const firstRepair = fixture.errors.find((message) => message.includes(fixture.detail));
-        expect(firstRepair).toContain(result.operationId);
-        expect(firstRepair).toContain("删除已提交但排空失败");
-        const finalError = fixture.errors[fixture.errors.length - 1];
-        expect(finalError).toContain(result.operationId);
-        expect(finalError).toContain("删除已提交但排空失败，需修复");
-        expect(finalError).toContain(fixture.detail);
-        if (refreshFails) expect(finalError).toContain(fixture.refreshFailure.message);
-        else expect(finalError).not.toContain("目录分支刷新失败");
+        expect(fixture.errors.join("\n")).not.toContain(fixture.detail);
+        if (refreshFails) {
+          expect(fixture.errors.join("\n")).toContain(fixture.refreshFailure.message);
+          expect(fixture.records.get(result.operationId)?.operation).toMatchObject({
+            client_operation_id: result.operationId, state: "committed", settlement: "repair_required",
+            error_detail: fixture.detail, receipt_revision: 2,
+          });
+        } else {
+          expect(fixture.errors).toEqual([]);
+          expect(fixture.records.has(result.operationId)).toBe(false);
+        }
       } finally {
         mounted?.unmount();
         fixture.releaseRepair();
@@ -332,7 +330,7 @@ describe("真实 runtime 的删除修复提示", () => {
     });
   }
 
-  test("恢复的未跟踪 repair 操作在分支刷新失败时仍报告原身份与后端排空详情", async () => {
+  test("重开已提交删除时只报告本次对账错误", async () => {
     const fixture = repairDeleteFixture(true);
     let mounted: Awaited<ReturnType<typeof mountSessionResourceExplorerHarness>> | undefined;
     let recovered: ReturnType<typeof createSessionCatalogOutboxRuntime> | undefined;
@@ -347,9 +345,8 @@ describe("真实 runtime 的删除修复提示", () => {
       void fixture.notify();
       await fixture.queried;
       fixture.releaseRepair();
-      await expect(terminal).rejects.toThrow(fixture.detail);
-      await expect(terminal).rejects.toHaveProperty("name", "ReportedError");
-      expect(fixture.errors.some((message) => message.includes(fixture.detail))).toBe(true);
+      await expect(terminal).resolves.toMatchObject({ state: "committed", settlement: "repair_required" });
+      expect(fixture.errors).toEqual([]);
       fixture.runtime.dispose();
       recovered = createSessionCatalogOutboxRuntime(fixture.runtimeOptions);
       const restored = await recovered.openWorkspace(WORKSPACE_TARGET, );
@@ -361,12 +358,9 @@ describe("真实 runtime 的删除修复提示", () => {
       mounted = await mountSessionResourceExplorerHarness({ props: {
         apiPort: API_PORT, activeWorkspaceId: GATEWAY_WORKSPACE_ID, workspaces: [WORKSPACE_TARGET], sessionCatalogOutboxRuntime: recovered,
       } });
-      const restoredError = fixture.errors.slice(previousErrors).find((message) =>
-        message.includes("终态分支刷新失败"));
-      expect(restoredError).toContain(submitted.operationId);
-      expect(restoredError).toContain("删除已提交但排空失败，需修复");
-      expect(restoredError).toContain(fixture.detail);
-      expect(restoredError).toContain(fixture.refreshFailure.message);
+      const restoredErrors = fixture.errors.slice(previousErrors).join("\n");
+      expect(restoredErrors).toContain(fixture.refreshFailure.message);
+      expect(restoredErrors).not.toContain(fixture.detail);
       expect(fixture.deleted).toEqual([]);
       expect(fixture.records.get(submitted.operationId)?.operation.settlement).toBe("repair_required");
       expect(fixture.enqueued).toEqual([submitted.operationId]);

@@ -204,7 +204,7 @@ class BackgroundWorkMixin:
             changed = connection.execute(
                 "UPDATE background_tasks SET status='pending',lease_id=?,ended_at=NULL,"
                 "fencing_token=fencing_token+1,runtime_generation=0,"
-                "metadata_json=json_set(json_remove(metadata_json,'$.status_note'),'$.deadline',?,"
+                "metadata_json=json_set(json_remove(metadata_json,'$.status_note','$.holder_lost'),'$.deadline',?,"
                 "'$.request_context',json(?)) "
                 "WHERE task_id=? AND status='failed' AND fencing_token=?",
                 (lease.lease_id, deadline.isoformat(), json.dumps(request_context),
@@ -241,10 +241,10 @@ class BackgroundWorkMixin:
             if row is None:
                 raise RuntimeError(f"后台任务 checkpoint fencing 失败: {task_id}, token={token}")
             for message in step.messages:
-                if (message.session_id, message.thread_id, message.agent_id) != (
-                    row["session_id"], row["thread_id"], row["agent_id"],
+                if (message.session_id, message.thread_id) != (
+                    row["session_id"], row["thread_id"],
                 ):
-                    raise RuntimeError("后台任务消息不能越过精确 thread/agent 归属")
+                    raise RuntimeError("后台任务消息不能越过精确 Session／Thread 归属")
                 self._insert_background_message(connection, message)
             result_json = row["result_json"]
             if step.result is not None:
@@ -253,8 +253,8 @@ class BackgroundWorkMixin:
                 for message_id in step.result_message_ids:
                     message = connection.execute(
                         "SELECT message_json FROM background_mailbox WHERE message_id=? "
-                        "AND thread_id=? AND agent_id=?",
-                        (message_id, row["thread_id"], row["agent_id"]),
+                        "AND thread_id=?",
+                        (message_id, row["thread_id"]),
                     ).fetchone()
                     if message is None:
                         raise RuntimeError(f"后台完成回执缺少已提交消息: {message_id}")
@@ -279,7 +279,7 @@ class BackgroundWorkMixin:
 
     def finish_background_task(
         self, task_id: str, *, token: int, status: BackgroundTaskStatus,
-        note: str | None = None,
+        note: str | None = None, holder_lost: bool = False,
     ) -> BackgroundTaskHandle:
         if status not in {"pending", "reconcile_required", "cancelled", "failed", "deleted"}:
             raise ValueError(f"后台任务终结状态非法: {status}")
@@ -296,6 +296,8 @@ class BackgroundWorkMixin:
             metadata = json.loads(row["metadata_json"])
             if note is not None:
                 metadata["status_note"] = note
+            if holder_lost:
+                metadata["holder_lost"] = True
             connection.execute(
                 "UPDATE background_tasks SET status=?,ended_at=?,metadata_json=? "
                 "WHERE task_id=? AND fencing_token=?",

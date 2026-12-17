@@ -17,7 +17,7 @@ import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.session_catalog_store.contracts import (
     CatalogBackupManifest,
     CatalogIntegrityReport,

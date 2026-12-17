@@ -2,6 +2,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { useEffect, useRef, useState } from "react";
 import { getSessionForkSourcePoint } from "../../api/session/sessions";
 import { HttpRequestError } from "../../api/http";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type {
   SessionForkMode,
   SessionForkRequest,
@@ -10,6 +11,23 @@ import type {
 } from "../../types/backend";
 import type { QuickForkDestination } from "../../types/frontend";
 import { errorMessage } from "../../utils/errorMessage";
+
+interface SafeForkAnchor {
+  source_view_id: string;
+  anchor_item_id: string;
+  anchor_mode: "before";
+  anchor_kind: string;
+  anchor_preview: string;
+}
+
+export function forkAnchorLabel(anchor: { anchor_kind?: string | null; anchor_preview?: string | null } | null): string {
+  if (anchor?.anchor_preview) return anchor.anchor_preview;
+  const kind = anchor?.anchor_kind;
+  return t(`navigation.fork.anchorKind.${
+    kind === "user_input" || kind === "assistant_output" || kind === "tool_call" || kind === "tool_result"
+      ? kind : "other"
+  }`);
+}
 
 export interface SessionForkDialogState {
   sourceWorkspaceId: string;
@@ -26,14 +44,16 @@ export interface SessionForkDialogState {
   loading: boolean;
   submitting: boolean;
   error: string | null;
-  unsafeBoundary?: boolean;
+  safeAnchor?: SafeForkAnchor;
   targetAgentError?: string;
 }
 
-export type SessionForkDialogSelection = Pick<SessionForkDialogState, "mode" | "anchorMode" | "targetContainerUri">;
+export type SessionForkDialogSelection = Pick<SessionForkDialogState, "mode" | "anchorMode" | "targetContainerUri"> & {
+  useSafeAnchor?: true;
+};
 
 export interface SessionForkSourceSelection {
-  threadId?: string; turnId?: string; itemId?: string;
+  threadId?: string; turnId?: string; itemId?: string; upperBoundItemId?: string; groupItemIds?: readonly string[];
   sourceViewId?: string; sourceViewRevision?: number;
   quickDestination?: QuickForkDestination;
 }
@@ -46,10 +66,25 @@ export interface SessionForkDialogInput {
   invalidateSessionCatalog: (workspaceId: string) => void;
 }
 
-function unsafeForkBoundary(error: unknown): boolean {
-  return error instanceof HttpRequestError && error.status === 409
+function forkPreflightFailure(error: unknown, sourceViewId?: string): Pick<SessionForkDialogState, "error" | "safeAnchor"> {
+  if (error instanceof HttpRequestError && error.status === 409
     && typeof error.detail === "object" && error.detail !== null && "code" in error.detail
-    && error.detail.code === "tool-protocol-boundary-conflict";
+    && error.detail.code === "tool-protocol-boundary-conflict") {
+    const anchor = "safe_anchor" in error.detail ? error.detail.safe_anchor : undefined;
+    if (typeof anchor === "object" && anchor !== null
+      && "source_view_id" in anchor && typeof anchor.source_view_id === "string" && anchor.source_view_id
+      && (sourceViewId === undefined || anchor.source_view_id === sourceViewId)
+      && "anchor_item_id" in anchor && typeof anchor.anchor_item_id === "string" && anchor.anchor_item_id
+      && "anchor_mode" in anchor && anchor.anchor_mode === "before"
+      && "anchor_kind" in anchor && typeof anchor.anchor_kind === "string"
+      && "anchor_preview" in anchor && typeof anchor.anchor_preview === "string") {
+      return { error: t('navigation.fork.incompleteTools'), safeAnchor: {
+        source_view_id: anchor.source_view_id, anchor_item_id: anchor.anchor_item_id,
+        anchor_mode: anchor.anchor_mode, anchor_kind: anchor.anchor_kind, anchor_preview: anchor.anchor_preview,
+      } };
+    }
+  }
+  return { error: errorMessage(error), safeAnchor: undefined };
 }
 
 /** 管理 fork 来源读取、复制范围选择和提交对话框的状态流。 */
@@ -70,7 +105,11 @@ export function useSessionForkDialog({
   }, []);
 
   const publishFork = async (workspaceId: string, result: SessionForkResult, intent: number, notice?: string) => {
-    invalidateSessionCatalog(workspaceId);
+    if (result.creation_kind === "new_session_main") {
+      invalidateSessionCatalog(gatewayWorkspaceKey({
+        gateway_id: result.target_gateway_id, workspace_id: result.session.workspace_id,
+      }));
+    }
     await onForkCreated?.(workspaceId, result, intent, notice);
   };
 
@@ -89,7 +128,9 @@ export function useSessionForkDialog({
       invocation?.assertAccess();
       if (!point.anchor_item_id || point.resource_mode !== "view_prefix_fork"
         || (sourceSelection.sourceViewId && sourceSelection.sourceViewId !== point.source_view_id)
-        || (point.resource_anchor_mode === "inclusive" && sourceSelection.itemId && point.anchor_item_id !== sourceSelection.itemId)) {
+        || (sourceSelection.itemId && (point.anchor_item_id !== sourceSelection.itemId || point.resource_anchor_mode !== "inclusive"))
+        || (sourceSelection.groupItemIds && (!sourceSelection.groupItemIds.includes(point.anchor_item_id)
+          || point.resource_anchor_mode !== "inclusive"))) {
         throw new Error(t('navigation.fork.sourceReceiptMismatch'));
       }
       const shouldOpen = readSessionSelectionIntent() === initialIntent;
@@ -99,14 +140,17 @@ export function useSessionForkDialog({
         anchor_item_id: point.anchor_item_id, mode: point.resource_mode, anchor_mode: point.resource_anchor_mode,
         target_container_uri: point.child_container_uri,
         creation_kind: quickDestination === "child_thread" ? "new_child_thread" : "new_session_main",
+        naming_intent: "after_publish",
         branch_context: {},
-        relationship: "detached",
         resources: point.resources.filter(resource => !resource.required_for_context)
           .map(resource => ({ resource_uri: resource.resource_uri, action: "omit" })),
       });
       const intent = shouldOpen ? readSessionSelectionIntent() : -1;
-      await publishFork(workspaceId, await operation, intent,
-        point.resource_anchor_mode === "before" ? t('chat.itemMenu.forkAdjusted') : undefined);
+      const notice = t(
+        point.resource_anchor_mode === "before" ? "chat.itemMenu.forkCreatedBefore" : "chat.itemMenu.forkCreatedThrough",
+        forkAnchorLabel(point),
+      );
+      await publishFork(workspaceId, await operation, intent, notice);
       return;
     }
     command.current?.complete();
@@ -125,6 +169,8 @@ export function useSessionForkDialog({
       if (sourceSelection.sourceViewId !== undefined && (
         sourcePoint.source_view_id !== sourceSelection.sourceViewId
         || sourceSelection.itemId !== undefined && sourcePoint.anchor_item_id !== sourceSelection.itemId
+        || sourceSelection.groupItemIds && (!sourcePoint.anchor_item_id
+          || !sourceSelection.groupItemIds.includes(sourcePoint.anchor_item_id))
       )) throw new Error(t('navigation.fork.sourceReceiptMismatch'));
       setForkDialog((currentDialog) => currentDialog ? {
         ...currentDialog, sourcePoint,
@@ -134,40 +180,44 @@ export function useSessionForkDialog({
     }).catch((error: unknown) => {
       if (dialogRequestVersion.current !== requestVersion) return;
       setForkDialog((currentDialog) => currentDialog
-        ? { ...currentDialog, loading: false, unsafeBoundary: unsafeForkBoundary(error), error: errorMessage(error) }
+        ? { ...currentDialog, loading: false, ...forkPreflightFailure(error, selection.sourceViewId) }
         : null);
     });
     await closed;
   };
 
-  const updateForkDialogSelection = async (selectionChange: Partial<SessionForkDialogSelection>) => {
+  const updateForkDialogSelection = async ({ useSafeAnchor, ...selectionChange }: Partial<SessionForkDialogSelection>) => {
     if (!forkDialog || forkDialog.submitting || forkDialog.frozenRequest) return;
-    const chooseSafeRange = forkDialog.unsafeBoundary && selectionChange.mode === "last_completed_turn_fork";
-    if (!forkDialog.sourcePoint && !chooseSafeRange) return;
-    if (selectionChange.mode === undefined && selectionChange.anchorMode === undefined) {
+    const safeAnchor = useSafeAnchor ? forkDialog.safeAnchor : undefined;
+    if (!safeAnchor && (useSafeAnchor || !forkDialog.sourcePoint)) return;
+    if (!safeAnchor && selectionChange.mode === undefined && selectionChange.anchorMode === undefined) {
       setForkDialog(current => current && { ...current, ...selectionChange });
       return;
     }
-    const frozenSourcePoint = chooseSafeRange ? null : forkDialog.sourcePoint;
-    const previousDialog = forkDialog;
-    const nextDialog = { ...previousDialog, ...selectionChange, loading: true, error: null, unsafeBoundary: false };
+    const frozenSourcePoint = forkDialog.sourcePoint;
+    const nextDialog: SessionForkDialogState = {
+      ...forkDialog, ...selectionChange, loading: true, error: null, safeAnchor: undefined,
+      ...(safeAnchor ? { mode: "view_prefix_fork", anchorMode: safeAnchor.anchor_mode } : {}),
+    };
+    const sourceViewId = safeAnchor?.source_view_id ?? frozenSourcePoint?.source_view_id;
+    const anchorItemId = safeAnchor?.anchor_item_id ?? forkDialog.sourceAnchorItemId;
     const requestVersion = ++dialogRequestVersion.current;
     setForkDialog(nextDialog);
     try {
       command.current?.assertAccess?.();
-      const sourcePoint = await getSessionForkSourcePoint(apiPort, previousDialog.sourceSessionId, {
-        threadId: previousDialog.sourceThreadId,
-        itemId: nextDialog.mode === "view_prefix_fork" ? previousDialog.sourceAnchorItemId ?? undefined : undefined,
-        sourceViewId: frozenSourcePoint?.source_view_id,
+      const sourcePoint = await getSessionForkSourcePoint(apiPort, forkDialog.sourceSessionId, {
+        threadId: forkDialog.sourceThreadId,
+        itemId: nextDialog.mode === "view_prefix_fork" ? anchorItemId ?? undefined : undefined,
+        sourceViewId,
         sourceViewRevision: frozenSourcePoint?.source_view_revision,
         mode: nextDialog.mode, anchorMode: nextDialog.anchorMode,
-      }, previousDialog.sourceWorkspaceId);
+      }, forkDialog.sourceWorkspaceId);
       if (dialogRequestVersion.current !== requestVersion) return;
       command.current?.assertAccess?.();
-      if ((frozenSourcePoint && (sourcePoint.source_uri !== frozenSourcePoint.source_uri
-        || sourcePoint.source_view_id !== frozenSourcePoint.source_view_id
+      if ((sourceViewId !== undefined && sourcePoint.source_view_id !== sourceViewId)
+        || (frozenSourcePoint && (sourcePoint.source_uri !== frozenSourcePoint.source_uri
         || nextDialog.mode !== "view_prefix_fork" && sourcePoint.source_view_revision !== frozenSourcePoint.source_view_revision))
-        || nextDialog.mode === "view_prefix_fork" && (sourcePoint.anchor_item_id ?? null) !== previousDialog.sourceAnchorItemId
+        || nextDialog.mode === "view_prefix_fork" && (sourcePoint.anchor_item_id ?? null) !== anchorItemId
         || nextDialog.mode === "full_rollout_copy" && sourcePoint.anchor_item_id != null
         || sourcePoint.resource_mode !== nextDialog.mode
         || sourcePoint.resource_anchor_mode !== nextDialog.anchorMode) {
@@ -175,12 +225,13 @@ export function useSessionForkDialog({
       }
       setForkDialog(current => current && {
         ...current, sourcePoint, loading: false,
+        sourceAnchorItemId: anchorItemId,
         targetContainerUri: current.targetContainerUri || (frozenSourcePoint ? "" : sourcePoint.child_container_uri),
       });
     } catch (error) {
       if (dialogRequestVersion.current !== requestVersion) return;
       setForkDialog(current => current && {
-        ...current, loading: false, unsafeBoundary: unsafeForkBoundary(error), error: errorMessage(error),
+        ...current, loading: false, ...forkPreflightFailure(error, sourceViewId),
       });
     }
   };

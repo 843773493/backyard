@@ -35,6 +35,7 @@ from app.services.infrastructure.external_resource_leases import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.integration.backend.sessions.rollout_context.test_execution_history_storage import (
     HistoryTarget,
@@ -127,7 +128,6 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         ref, = history.json()["data"]["items"][0]["user_messages"][0]["attachments"]
         derived = file_uri_child(ref["directory_uri"], "derived", "result.txt")
         assert parse_resource_uri(derived).gateway_authority == gateway_id
-        change_uri = parse_resource_uri(derived, local_gateway_id=gateway_id).display_uri
         frozen_text = "已冻结的派生输入 Ω\n"
         calls += plan(target, session, thread, [
             tool("write_file", {"file_path": derived, "content": frozen_text}, "write-derived"),
@@ -141,14 +141,6 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         }))
         assert accepted.status_code == 200, accepted.text
         await wait_for_job_done(client, accepted.json()["data"]["job_id"])
-        changes = await client.get(f"/api/v1/sessions/{session}/changesets/all")
-        assert changes.status_code == 200, changes.text
-        change, = changes.json()["data"]["files"]
-        assert (change["file_path"], change["after_preview"]) == (change_uri, frozen_text)
-        reviewed = await client.post(f"/api/v1/sessions/{session}/changesets/all/review", json={
-            "file_path": derived, "reviewed": True,
-        })
-        assert reviewed.status_code == 200 and reviewed.json()["data"]["file_path"] == change_uri, reviewed.text
         current = await client.get("/api/v1/workspace/files/content", params={"path": derived})
         assert current.status_code == 200, current.text
         assert current.json()["data"]["content"] == frozen_text
@@ -252,10 +244,6 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         assert loaded.status_code == 200, loaded.text
         historical_ref, = loaded.json()["data"]["items"][0]["user_messages"][0]["attachments"]
         assert historical_ref["file_id"] == ref["file_id"] and historical_ref["availability"] == "available"
-        changes = await client.get(f"/api/v1/sessions/{session}/changesets/all")
-        assert changes.status_code == 200, changes.text
-        change, = changes.json()["data"]["files"]
-        assert (change["file_path"], change["after_preview"], change["reviewed"]) == (change_uri, frozen_text, True)
         with closing(AttachmentBlobStore(target.workspace)) as store:
             saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
             assert_frozen_requests(saver, session, thread, assemblies=assemblies, frozen=frozen,
@@ -311,6 +299,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         fork_evidence = audit_sealed_requests(
             fork_index, (resolver.resolve_session_node(fork_session) / "logs/llm_requests").glob("*.json"),
             {warm_call: warm_capture, removal: removed, continuation: continued},
+            read_inherited_items=RolloutContextStore(target.workspace / ".boxteam/sessions").storage.read_shared_fork_items,
         )
         await asyncio.to_thread(target.restart)
         assert not root.exists()

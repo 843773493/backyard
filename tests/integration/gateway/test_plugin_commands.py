@@ -186,8 +186,8 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
                 response = streams.enter_context(client.stream("POST", "/api/gateway/service-plugins/commands/events",
                     json=target, timeout=15))
                 response.raise_for_status()
-                iterator = _snapshots(response.iter_lines())
-                assert next(iterator) == expected
+                iterator = response.iter_lines()
+                assert next(_snapshots(iterator)) == expected
                 lines.append(iterator)
             processes = exchange("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id}).raise_for_status().json()["data"]["plugins"]
             removed_pids = [item["instance"]["process_id"] for item in processes if item["binding"]["workspace_id"] == target_a["workspace_id"]]
@@ -195,8 +195,11 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
             removed = exchange("DELETE", f"/api/gateway/workspaces/{target_a['workspace_id']}").raise_for_status().json()["data"]
             assert all(item["workspace_id"] != target_a["workspace_id"] for item in removed["items"])
             # 停止过程可逐项发布；登记移除后原订阅必须结束，不能留下旧注册。
-            residual = list(lines[0])
-            assert all(snapshot["workspace_id"] == target_a["workspace_id"] for snapshot in residual)
+            residual = [json.loads(line) for line in lines[0] if line]
+            events = [item for item in residual if item["type"] != "heartbeat"]
+            assert events[-1]["event"] == "realtime_error" and events[-1]["data"]["status"] == 503
+            assert all(item["event"] == "snapshot" and item["data"]["workspace_id"] == target_a["workspace_id"]
+                       for item in events[:-1])
             evidence.append({"removed_target": target_a, "closed_stream": residual, "removed_pids": removed_pids})
             assert all(not psutil.pid_exists(pid) for pid in removed_pids)
             assert exchange("POST", "/api/gateway/service-plugins/commands/publications", target_a).status_code == 409
@@ -213,7 +216,7 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
             assert next(_snapshots(reconnected.iter_lines())) == before_b
             bind(target_b, None)
             deadline = time.monotonic() + 15
-            while next(lines[1])["publications"]:
+            while next(_snapshots(lines[1]))["publications"]:
                 assert time.monotonic() < deadline, "B 解绑后原贡献未释放"
         exchange("POST", "/api/gateway/service-plugins/uninstall", {
             "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "2.0.0"}).raise_for_status()

@@ -76,12 +76,15 @@ export declare type TerminalSession = Message<"boxteam.terminal.v1.TerminalSessi
   transportOwnerRevision: bigint;
 
   /**
-   * @generated from field: optional int32 exit_code = 15;
+   * OS 报告的 32 位进程退出码按无符号原值上报，Windows NTSTATUS（如 0xC000013A）不折算；
+   * 未知退出码（例如隔离 PTY Worker 异常终止）不伪造数值，以缺省表示。
+   *
+   * @generated from field: optional uint32 exit_code = 15;
    */
   exitCode?: number | undefined;
 
   /**
-   * @generated from field: optional int32 last_command_exit_code = 16;
+   * @generated from field: optional uint32 last_command_exit_code = 16;
    */
   lastCommandExitCode?: number | undefined;
 

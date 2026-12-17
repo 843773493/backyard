@@ -9,18 +9,17 @@ from fastapi.testclient import TestClient
 
 from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
-    resolve_bundled_skill_groups,
 )
 from app.agents.workspace_backend import build_workspace_backend
-from app.core.path_utils import get_boxteam_home
-from app.core.trace_middleware import (
-    GATEWAY_ID_HEADER,
-    TraceMiddleware,
+from app.core.execution_identity import (
     get_current_gateway_id,
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.path_utils import get_boxteam_home
+from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.services.infrastructure.resource_platform.registry.semantic_registry import (
     ResourceRegistry,
 )
@@ -67,7 +66,7 @@ def _build_test_skill_catalog(
     *,
     registry: ResourceRegistry,
     file_registry: WorkspaceFileResourceRegistry | None = None,
-    bundled_skill_groups=None,
+    bundled_skill_groups=(),
     project_root: Path | None = None,
     gateway_sources=None,
 ):
@@ -109,7 +108,6 @@ def test_build_workspace_skill_catalog_empty_layers_publishes_empty_revision(
     monkeypatch,
 ):
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
 
     registry = ResourceRegistry()
     catalog = _build_test_skill_catalog(tmp_path, registry=registry)
@@ -379,16 +377,15 @@ def test_gateway_layer_build_writes_nothing_into_workspace_storage(
 
 
 def test_build_workspace_skill_catalog_uses_inline_manifest(tmp_path, monkeypatch):
-    monkeypatch.setenv("BOXTEAM_DEFAULT_SKILL_GROUPS", '["gateway-context"]')
     monkeypatch.setenv(
         "BOXTEAM_RUNTIME_MANIFEST", str(_write_runtime_manifest(tmp_path))
     )
 
-    assert resolve_bundled_skill_groups() == ("gateway-context",)
     catalog = _build_test_skill_catalog(
         tmp_path,
         registry=ResourceRegistry(),
         project_root=Path.cwd(),
+        bundled_skill_groups=("gateway-context",),
     )
     assert [entry.name for entry in catalog.entries] == ["gateway-context"]
     inline_entry = catalog.entries[0]
@@ -406,7 +403,6 @@ def test_build_workspace_skill_catalog_fails_closed_without_manifest(
     tmp_path, monkeypatch
 ):
     # 缺失 runtime manifest 时 MUST fail-closed，绝不回退 local 虚假默认值。
-    monkeypatch.setenv("BOXTEAM_DEFAULT_SKILL_GROUPS", '["gateway-context"]')
     monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
 
     with pytest.raises(RuntimeError, match="BOXTEAM_RUNTIME_MANIFEST"):
@@ -414,6 +410,7 @@ def test_build_workspace_skill_catalog_fails_closed_without_manifest(
             tmp_path,
             registry=ResourceRegistry(),
             project_root=Path.cwd(),
+            bundled_skill_groups=("gateway-context",),
         )
 
 
@@ -424,7 +421,6 @@ def test_build_workspace_skill_catalog_rejects_symlink_entry(tmp_path, monkeypat
     outside.mkdir()
     (skills_root / "evil").symlink_to(outside)
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
 
     with pytest.raises(RuntimeError, match="symlink") as caught:
         _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
@@ -433,7 +429,7 @@ def test_build_workspace_skill_catalog_rejects_symlink_entry(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("failure", ["invalid_utf8", "skill_symlink", "directory_io"])
-def test_skill_catalog_failure_exposes_logical_source_without_native_locator(
+def test_skill_catalog_failure_preserves_source_identity_and_known_io_reason(
     tmp_path,
     monkeypatch,
     failure,
@@ -443,7 +439,6 @@ def test_skill_catalog_failure_exposes_logical_source_without_native_locator(
     skill = skill_dir / "SKILL.md"
     skill.write_bytes(b"\xff")
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
     if failure == "skill_symlink":
         skill.unlink()
         target = tmp_path / "private-target.md"
@@ -454,21 +449,23 @@ def test_skill_catalog_failure_exposes_logical_source_without_native_locator(
 
         def fail_directory(path):
             if path == skill_dir.parent:
-                raise PermissionError(13, "private diagnostic", str(path))
+                raise PermissionError(13, "拒绝读取 Skill 目录", str(path))
             return original_iterdir(path)
 
         monkeypatch.setattr(Path, "iterdir", fail_directory)
     with pytest.raises(RuntimeError) as caught:
         _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
     message = str(caught.value)
-    assert str(tmp_path) not in message
     if failure == "invalid_utf8":
+        assert str(tmp_path) not in message
         assert "invalid_utf8" in message
         assert "/resources/skills/demo/SKILL.md" in message
     elif failure == "skill_symlink":
+        assert str(tmp_path) not in message
         assert "symlink" in message and "demo" in message
     else:
         assert "PermissionError" in message and "errno=13" in message
+        assert str(PermissionError(13, "拒绝读取 Skill 目录", str(skill_dir.parent))) in message
 
 
 def test_build_workspace_skill_catalog_rejects_name_dir_mismatch(
@@ -482,7 +479,6 @@ def test_build_workspace_skill_catalog_rejects_name_dir_mismatch(
         encoding="utf-8",
     )
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
 
     with pytest.raises(RuntimeError, match="目录名一致"):
         _build_test_skill_catalog(tmp_path, registry=ResourceRegistry())
@@ -493,7 +489,6 @@ def test_build_workspace_skill_catalog_revision_is_immutable_hash(
     monkeypatch,
 ):
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
     skill_dir = tmp_path / ".boxteam" / "skills" / "demo"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(

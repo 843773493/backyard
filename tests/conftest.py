@@ -81,18 +81,9 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
         manifest = installed.manifest
         if manifest.target is None or not (root / "node_modules").is_dir():
             raise ValueError("预备开发工具包缺少目标元数据或已准备的 Node 依赖")
-        pty_binary = root / "node_modules/node-pty/build/Release/pty.node"
-        if not pty_binary.is_file():
-            raise ValueError("预备开发工具包缺少已构建的 node-pty")
         node_bin = shutil.which("node")
         if node_bin is None:
             raise RuntimeError("开发工具插件测试需要 PATH 中存在 node")
-        native_load = subprocess.run(
-            [node_bin, "-e", "require(process.argv[1])", str(pty_binary)],
-            capture_output=True, text=True, check=False, timeout=10,
-        )
-        if native_load.returncode:
-            raise RuntimeError(f"预备 node-pty 与测试 Node 不兼容: {native_load.stderr}")
         subprocess.run(
             ["bun", "scripts/plugins/pack-developer-tools.mjs", "--verify-installed", str(root), node_bin],
             cwd=project_root, timeout=60, check=True,

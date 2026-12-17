@@ -14,11 +14,23 @@ on:
       sequence:
         description: "Windows 渠道发布序号"
         type: string
-        required: false
+        required: true
       expires-at:
         description: "Windows 渠道有效期（UTC ISO 时间）"
         type: string
+        required: true
+      linux-online-source:
+        description: "允许在线升级的已验收 Linux 来源提交 SHA，可用空格分隔。首个固定版本留空。"
+        type: string
         required: false
+      linux-sequence:
+        description: "Linux 渠道发布序号"
+        type: string
+        required: true
+      linux-expires-at:
+        description: "Linux 渠道有效期（UTC ISO 时间）"
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -33,8 +45,6 @@ jobs:
     uses: ./.github/workflows/package-windows-x64.yml
     with:
       ref: ${{ inputs.tag }}
-      channel-url: ${{ vars.BOXTEAM_COMPONENT_URL }}
-      channel-name: stable
       channel-public-key: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
 
   publish:
@@ -71,88 +81,132 @@ jobs:
       - run: bun run worktree create release HEAD --no-setup
       - run: bun run worktree setup release --scopes=root
       - run: git fetch origin 'refs/boxteam/releases/*:refs/boxteam/releases/*'
+      - run: git fetch origin main:refs/remotes/origin/main
 
-      - name: 发布固定组件、Windows 渠道和 npm 入口
+      - name: 发布固定组件、平台渠道和 npm 入口
         env:
           GH_TOKEN: ${{ github.token }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           SIGNING_KEY: ${{ secrets.BOXTEAM_COMPONENT_SIGNING_KEY }}
           PUBLIC_KEY: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
-          COMPONENT_URL: ${{ vars.BOXTEAM_COMPONENT_URL }}
-          COMPONENT_STORAGE: ${{ vars.BOXTEAM_COMPONENT_STORAGE }}
+          PREVIOUS_COMPONENT_STORAGE: ${{ vars.BOXTEAM_COMPONENT_STORAGE }}
           RELEASE_TAG: ${{ inputs.tag }}
           ONLINE_SOURCES: ${{ inputs.online-source }}
           CHANNEL_SEQUENCE: ${{ inputs.sequence }}
           CHANNEL_EXPIRES_AT: ${{ inputs.expires-at }}
+          LINUX_ONLINE_SOURCES: ${{ inputs.linux-online-source }}
+          LINUX_CHANNEL_SEQUENCE: ${{ inputs.linux-sequence }}
+          LINUX_CHANNEL_EXPIRES_AT: ${{ inputs.linux-expires-at }}
         run: |
           set -euo pipefail
-          : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}" "${COMPONENT_URL:?}" "${COMPONENT_STORAGE:?}"
-          [[ "$COMPONENT_URL" == https://*/ && "$COMPONENT_STORAGE" == /* && -d "$COMPONENT_STORAGE" ]]
+          : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}"
           [[ "$RELEASE_TAG" == "v$(jq -r .version package.json)" ]]
-          read -r -a commits <<< "$ONLINE_SOURCES"
-          arguments=()
-          if [[ "${#commits[@]}" -gt 0 ]]; then
-            [[ "$CHANNEL_SEQUENCE" =~ ^[1-9][0-9]*$ && -n "$CHANNEL_EXPIRES_AT" ]]
-            node --input-type=module -e 'const [sequence, expiry] = process.argv.slice(1); if (!Number.isSafeInteger(Number(sequence)) || !(Date.parse(expiry) > Date.now())) process.exit(1)' "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
+          git merge-base --is-ancestor "$RELEASE_TAG^{commit}" origin/main
+          release_commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
+          channel_arguments() {
+            local -n arguments="$1"
+            local sources="$2" sequence="$3" expiry="$4"
+            local -a commits
+            local commit
+            read -r -a commits <<< "$sources"
+            [[ "$sequence" =~ ^[1-9][0-9]*$ && -n "$expiry" ]]
+            node --input-type=module -e 'const [sequence, expiry] = process.argv.slice(1); if (!Number.isSafeInteger(Number(sequence)) || !(Date.parse(expiry) > Date.now())) process.exit(1)' "$sequence" "$expiry"
+            arguments=(--channel stable --sequence "$sequence" --expires-at "$expiry")
+            if [[ "${#commits[@]}" -eq 0 ]]; then
+              arguments+=(--from "$release_commit")
+              return
+            fi
             for commit in "${commits[@]}"; do
               [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
               bun run --silent release:policy compare "$commit" "$RELEASE_TAG" |
                 jq -e '.source_in_release_window and all(.contracts[]; .status == "unchanged")' >/dev/null
               arguments+=(--from "$commit")
             done
-          else
-            [[ -z "$CHANNEL_SEQUENCE" && -z "$CHANNEL_EXPIRES_AT" ]]
-          fi
-          key="$(mktemp "${RUNNER_TEMP}/boxteam-component-key.XXXXXX")"
-          trap 'rm -f "$key"' EXIT
+          }
+          windows_channel=()
+          linux_channel=()
+          channel_arguments windows_channel "$ONLINE_SOURCES" "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
+          channel_arguments linux_channel "$LINUX_ONLINE_SOURCES" "$LINUX_CHANNEL_SEQUENCE" "$LINUX_CHANNEL_EXPIRES_AT"
+          staging="$(mktemp -d "${RUNNER_TEMP}/boxteam-components.XXXXXX")"
+          trap 'rm -rf "$staging"' EXIT
+          key="$staging/signing-key"
+          (umask 077; touch "$key")
           printf '%s\n' "$SIGNING_KEY" > "$key"
           cmp <(openssl pkey -in "$key" -pubout -outform DER) <(printf '%s\n' "$PUBLIC_KEY" | openssl pkey -pubin -outform DER)
           unset SIGNING_KEY
+          storage="$staging/storage"
+          attachments="$staging/attachments"
+          mkdir -p "$storage/channels/linux-x64" "$attachments"
+          latest="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          if [[ -n "$latest" ]]; then
+            bun -e 'import { compareReleaseVersions } from "./packages/launcher/src/configuration/component-manifest.mjs"; if (compareReleaseVersions(process.argv[1].slice(1), process.argv[2].slice(1)) < 0) process.exit(1)' "$RELEASE_TAG" "$latest"
+            gh release download "$latest" --pattern channels--stable.json --output "$storage/channels/stable.json"
+          fi
+          if [[ -n "$PREVIOUS_COMPONENT_STORAGE" ]]; then
+            [[ "$PREVIOUS_COMPONENT_STORAGE" == /* && -d "$PREVIOUS_COMPONENT_STORAGE" ]]
+            for object in channels/stable.json channels/linux-x64/stable.json; do
+              if [[ ! -e "$storage/$object" && -e "$PREVIOUS_COMPONENT_STORAGE/$object" ]]; then
+                cp "$PREVIOUS_COMPONENT_STORAGE/$object" "$storage/$object"
+              fi
+            done
+          fi
+          if npm_latest="$(npm view boxteam@latest version 2>"$staging/npm-view.log")"; then
+            if [[ -n "$npm_latest" ]]; then
+              bun -e 'import { compareReleaseVersions } from "./packages/launcher/src/configuration/component-manifest.mjs"; if (compareReleaseVersions(process.argv[1].slice(1), process.argv[2]) < 0) process.exit(1)' "$RELEASE_TAG" "$npm_latest"
+              previous="$(npm pack "@boxteam/runtime-linux-x64@$npm_latest" --json --ignore-scripts --pack-destination "$staging" | jq -er '.[0].filename')"
+              tar -xOf "$staging/$previous" package/channel.signed.json > "$storage/channels/linux-x64/stable.json"
+            fi
+          elif ! grep -q 'E404' "$staging/npm-view.log"; then
+            cat "$staging/npm-view.log" >&2
+            exit 1
+          fi
 
           publish_component() {
             bun run release:components --project-root "$PWD/out/worktrees/release" \
-              --component-output "$1" --destination "$COMPONENT_STORAGE" --signing-key "$key" "${@:2}"
+              --component-output "$1" --destination "$storage" --signing-key "$key" "${@:2}"
           }
 
           windows=artifacts/boxteam-windows-x64-unsigned
           linux=artifacts/boxteam-linux-x64-unsigned
-          publish_component "$linux/component-release" --npm-component-url "$COMPONENT_URL" > "$linux/component-release/publication.json"
-          publish_component "$windows/component-release" > "$windows/component-release/publication.json"
-          for publication in "$linux/component-release/publication.json" "$windows/component-release/publication.json"; do
-            object="$(jq -r .manifest "$publication")"
-            digest="$(jq -r .sha256 "$publication")"
-            actual="$(curl --fail --silent --show-error --max-time 60 "$COMPONENT_URL$object" | sha256sum | cut -d ' ' -f 1)"
-            [[ "$actual" == "$digest" ]]
-          done
+          publish_component "$linux/component-release" --npm "${linux_channel[@]}" > "$linux/component-release/publication.json"
+          publish_component "$windows/runtime/component-release" --npm > "$windows/runtime/component-release/publication.json"
+          publish_component "$windows/component-release" "${windows_channel[@]}" > "$windows/component-release/publication.json"
+          while IFS=$'\t' read -r object name; do
+            [[ -e "$attachments/$name" ]] || ln "$storage/$object" "$attachments/$name"
+          done < <(jq -r '.github_assets[] | [.object, .name] | @tsv' "$windows/component-release/publication.json")
 
-          mapfile -t assets < <(find "$windows" -type f \( -name '*.exe.sha256' -o -name '*-setup.exe' -o -path '*/release-assets/*.tgz' -o -path '*/standalone/*.zip' \) | sort)
-          [[ "${#assets[@]}" == 4 ]]
+          mapfile -t assets < <(find "$windows" -type f \( -name '*.exe.sha256' -o -name '*-setup.exe' -o -path '*/standalone/*.zip' \) | sort)
+          [[ "${#assets[@]}" == 3 ]]
+          assets+=("$attachments"/*)
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --title "BoxTeam $RELEASE_TAG" --generate-notes
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "BoxTeam $RELEASE_TAG" --generate-notes
           fi
+          release_details="$(gh release view "$RELEASE_TAG" --json isDraft,assets)"
           for asset in "${assets[@]}"; do
             name="${asset##*/}"
-            if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+            if jq -e --arg name "$name" '.assets | any(.name == $name)' <<< "$release_details" >/dev/null; then
               actual="$(gh release download "$RELEASE_TAG" --pattern "$name" --output - | sha256sum | cut -d ' ' -f 1)"
               [[ "$actual" == "$(sha256sum "$asset" | cut -d ' ' -f 1)" ]]
             else
+              jq -e '.isDraft' <<< "$release_details" >/dev/null
               gh release upload "$RELEASE_TAG" "$asset"
             fi
           done
+          gh release edit "$RELEASE_TAG" --verify-tag --draft=false --latest
 
           npm_pack() {
-            local archive="$1" spec expected current output
+            local archive="$1" tag="$2" spec expected current output
             spec="$(tar -xOf "$archive" package/package.json | jq -r '.name + "@" + .version')"
             expected="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
             output="$(mktemp "${RUNNER_TEMP}/boxteam-npm-view.XXXXXX")"
             if current="$(npm view "$spec" dist.integrity 2>"$output")"; then
               if [[ -z "$current" ]]; then
-                npm publish "$archive" --access public
+                npm publish "$archive" --access public --tag "$tag"
               else
                 [[ "$current" == "$expected" ]]
               fi
             elif grep -q 'E404' "$output"; then
-              npm publish "$archive" --access public
+              npm publish "$archive" --access public --tag "$tag"
             else
               cat "$output" >&2
               rm -f "$output"
@@ -166,12 +220,12 @@ jobs:
             return 1
           }
 
-          version="${RELEASE_TAG#v}"
-          npm_pack "$windows/runtime/tarballs/boxteam-runtime-windows-x64-$version.tgz"
-          npm_pack "$linux/component-release/npm-tarballs/boxteam-runtime-linux-x64-$version.tgz"
-          npm_pack "$linux/tarballs/boxteam-$version.tgz"
-
-          if [[ "${#arguments[@]}" -gt 0 ]]; then
-            publish_component "$windows/component-release" --channel stable \
-              --sequence "$CHANNEL_SEQUENCE" --expires-at "$CHANNEL_EXPIRES_AT" "${arguments[@]}"
-          fi
+          for publication in "$windows/runtime/component-release/publication.json" "$linux/component-release/publication.json"; do
+            mapfile -t components < <(jq -er '.component_tarballs[]' "$publication")
+            [[ "${#components[@]}" -gt 0 ]]
+            for archive in "${components[@]}"; do
+              npm_pack "$archive" runtime
+            done
+            npm_pack "$(jq -er '.platform_tarball' "$publication")" latest
+          done
+          npm_pack "$linux/tarballs/boxteam-${RELEASE_TAG#v}.tgz" latest

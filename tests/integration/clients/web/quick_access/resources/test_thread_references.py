@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
@@ -15,6 +14,7 @@ from uuid import uuid4
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -112,9 +112,8 @@ async def test_thread_main_child_reference_copy_and_composer_file_picker(
     )
     result_path = context.artifacts_dir / "thread-references-browser.json"
     screenshot_path = context.artifacts_dir / "thread-references-failure.png"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     command = ["node", "tests/integration/clients/web/quick_access/resources/thread_references.mjs"]
-    supervised_command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    supervised_command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                           "--timeout-seconds", "210", "--", *command]
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{history_target.gateway_port}",

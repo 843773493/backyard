@@ -3,25 +3,6 @@ import {
   installTerminalShortcuts,
 } from "./terminalShortcuts.js";
 
-const SEARCH_DECORATIONS = Object.freeze({
-  matchBackground: "#334155",
-  matchOverviewRuler: "#64748b",
-  activeMatchBackground: "#b45309",
-  activeMatchColorOverviewRuler: "#f59e0b",
-});
-const STANDARD_SEARCH_OPTIONS = Object.freeze({
-  incremental: false,
-  decorations: SEARCH_DECORATIONS,
-});
-const INCREMENTAL_SEARCH_OPTIONS = Object.freeze({
-  incremental: true,
-  decorations: SEARCH_DECORATIONS,
-});
-
-function searchOptions(incremental = false) {
-  return incremental ? INCREMENTAL_SEARCH_OPTIONS : STANDARD_SEARCH_OPTIONS;
-}
-
 export function installTerminalUserActions({
   terminal,
   searchAddon,
@@ -48,6 +29,7 @@ export function installTerminalUserActions({
     : /win/i.test(platform)
       ? "windows"
       : "linux";
+  let decorations;
 
   function updateSearch(direction = "next", incremental = false) {
     const query = searchInput.value;
@@ -56,9 +38,10 @@ export function installTerminalUserActions({
       searchResult.textContent = "";
       return false;
     }
+    const options = { incremental, decorations };
     return direction === "previous"
-      ? searchAddon.findPrevious(query, searchOptions())
-      : searchAddon.findNext(query, searchOptions(incremental));
+      ? searchAddon.findPrevious(query, options)
+      : searchAddon.findNext(query, options);
   }
 
   function openSearch() {
@@ -125,5 +108,16 @@ export function installTerminalUserActions({
     searchInput.focus();
   });
   searchClose.addEventListener("click", closeSearch);
-  return { openSearch };
+  return {
+    openSearch,
+    setSearchColors(colors) {
+      decorations = colors;
+      if (searchBar.hidden || !searchInput.value) return;
+      const { viewportY } = terminal.buffer.active;
+      // 清掉旧颜色的搜索缓存，从当前匹配起点重绘，保留阅读位置。
+      searchAddon.clearDecorations();
+      updateSearch("next", true);
+      terminal.scrollToLine(viewportY);
+    },
+  };
 }

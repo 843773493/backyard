@@ -8,6 +8,7 @@ channel 建立后，双方在同一 WebSocket 上双向发起 request/response/e
 from __future__ import annotations
 
 import json
+import math
 import secrets
 from dataclasses import dataclass
 from typing import Literal
@@ -138,9 +139,9 @@ def optional_float(payload: dict[str, object], field: str) -> float | None:
     value = payload.get(field)
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise FederationError(
-            FEDERATION_MALFORMED_FRAME, f"帧字段 {field} 必须是数字"
+            FEDERATION_MALFORMED_FRAME, f"帧字段 {field} 必须是有限数字"
         )
     return float(value)
 

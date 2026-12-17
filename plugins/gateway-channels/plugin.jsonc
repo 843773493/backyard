@@ -27,6 +27,10 @@
             "service_id": "channels",
             "contract_version": 1,
             "registration_methods": ["qr", "credentials"],
+            "credential_fields": [
+              { "key": "app_id", "label": "App ID", "required": true, "secret": false },
+              { "key": "app_secret", "label": "App Secret", "required": true, "secret": true }
+            ],
             "capabilities": ["direct_text", "group_mention_text"]
           },
           {
@@ -35,6 +39,10 @@
             "service_id": "channels",
             "contract_version": 1,
             "registration_methods": ["qr", "credentials"],
+            "credential_fields": [
+              { "key": "app_id", "label": "App ID", "required": true, "secret": false },
+              { "key": "app_secret", "label": "App Secret", "required": true, "secret": true }
+            ],
             "capabilities": ["direct_text", "group_mention_text"]
           }
         ],

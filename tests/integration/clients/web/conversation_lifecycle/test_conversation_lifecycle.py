@@ -21,7 +21,9 @@ from app.core.path_utils import get_session_path_resolver
 from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.hashing import sha256_jcs
 from app.gateway.runtime.process_lifecycle import ManagedProcess
-from app.services.business.session_context_query.resources import session_resource_uri
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_uri,
+)
 from app.testing.model_stream import load_model_stream_config
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -215,16 +217,16 @@ async def section8_product_nodes(
     section8_selection_contract: dict[str, object],
     section8_mcp_catalogs: dict[str, dict[str, Path]],
     section8_ports: TestFilePorts,
-    prepared_developer_tools_package: Path,
-    prepared_mcp_stdio_package: Path,
-    prepared_mcp_stdio_version: str,
 ) -> AsyncIterator[dict[str, CommunicationNode]]:
     """唯一产品 owner 的三工作区；真实 SSH/channel，模型沿显式回放 transport。"""
     project = Path.cwd().resolve()
     context = section8_context
     selected = section8_selection_contract["selected"]
     assert isinstance(selected, list)
-    transcript_focus = set(selected) <= {"basic_chat", "message_stream_after20"}
+    needs_service_plugins = bool(set(selected) - {
+        "basic_chat", "message_stream_after20", "execution_recovery_notice", "team_member_message",
+    })
+    developer_tools_package = request.getfixturevalue("prepared_developer_tools_package") if needs_service_plugins else None
     context.artifacts_dir.mkdir(parents=True, exist_ok=True)
     phase_path = section8_context.artifacts_dir / "basic-chat-tool-loop-phases.log"
     with phase_path.open("a") as phase_output:
@@ -249,8 +251,6 @@ async def section8_product_nodes(
         clear_test_provider_api_keys(config)
         workspace_settings = config["settings"]["workspace"]
         workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
-        if node_context.workspace_root.name == "workspace" and node_context.workspace_root.parent.name in {"a", "c"}:
-            workspace_settings["runtime"].setdefault("agent", {}).setdefault("run", {})["mode"] = "team"
         if node_context.workspace_root == context.workspace_root / "c/workspace":
             workspace_settings.setdefault("context", {}).setdefault("resource_activation", {}).setdefault("overrides", {}).update({
                 "team_state": "model_call", "mcp_tool_catalog": "model_call",
@@ -261,8 +261,8 @@ async def section8_product_nodes(
 
     async with open_communication_triad(
         context, prepare, ports=section8_ports, node_port_offsets=SECTION8_NODE_PORT_OFFSETS,
-        browser_plugin_nodes=() if transcript_focus else ("a", "b", "c"),
-        prepared_developer_tools_package=prepared_developer_tools_package,
+        browser_plugin_nodes=("a", "b", "c") if needs_service_plugins else (),
+        prepared_developer_tools_package=developer_tools_package,
         gateway_runtime_root=section8_runtime / "gateways",
         backend_asgi_app="tests.support.e2e_control.backend_app:app",
         backend_environment=section8_control.environment | {
@@ -275,7 +275,10 @@ async def section8_product_nodes(
             "BOXTEAM_WEB_ASSETS": str(section8_web_assets),
         },
     ) as nodes:
-        for name in (() if transcript_focus else ("a", "c")):
+        for name in (("a", "c") if needs_service_plugins else ()):
+            assert developer_tools_package is not None
+            prepared_mcp_stdio_package = request.getfixturevalue("prepared_mcp_stdio_package")
+            prepared_mcp_stdio_version = request.getfixturevalue("prepared_mcp_stdio_version")
             node = nodes[name]
             node.client.headers.update({
                 "X-BoxTeam-Target-Gateway-Id": node.gateway_id,
@@ -284,7 +287,7 @@ async def section8_product_nodes(
             })
             packages: dict[str, str] = {}
             runtime_entries = [{
-                "package_id": DEVELOPER_TOOLS_PACKAGE_ID, "package_version": prepared_developer_tools_package.name,
+                "package_id": DEVELOPER_TOOLS_PACKAGE_ID, "package_version": developer_tools_package.name,
                 "plugin_id": "browser", "enabled": True,
             }]
             plugin_values = {}
@@ -341,6 +344,7 @@ async def test_conversation_lifecycle_through_real_workbench(
     section8_browser_temporary_directory: str,
     section8_mcp_catalogs: dict[str, dict[str, Path]],
     section8_selection_contract: dict[str, object],
+    section8_ports: TestFilePorts,
 ) -> None:
     del request
     project_root = Path.cwd().resolve()
@@ -363,7 +367,6 @@ async def test_conversation_lifecycle_through_real_workbench(
     sources = (
         "tests/integration/clients/web/conversation_lifecycle/test_conversation_lifecycle.py",
         "tests/integration/clients/web/conversation_lifecycle/conversation_lifecycle.mjs",
-        "tests/integration/clients/web/conversation_lifecycle/generated_internal_history_oracle.mjs",
         "tests/integration/clients/web/conversation_lifecycle/fork_history_oracle.mjs",
         "tests/integration/clients/web/conversation_lifecycle/native_shutdown.mjs",
         "tests/integration/clients/web/conversation_lifecycle/diagnostic_response_bodies.mjs",
@@ -422,6 +425,8 @@ async def test_conversation_lifecycle_through_real_workbench(
             }
         )
         environment.update(section8_control.environment)
+        if "team_member_message" in section8_selection_contract["selected"] and section8_selection_contract["mode"] == "focus":
+            environment["BOXTEAM_TEAM_CONTRAST_CDP_PORT"] = str(section8_ports.port(61))
         with phase_path.open("a") as phase_output, browser_stdout_path.open("w") as browser_stdout, browser_stderr_path.open("w") as browser_stderr, capture_test_processes():
             print(f"{datetime.now(UTC).isoformat()} browser_driver_begin pid={os.getpid()}", file=phase_output, flush=True)
             process = await asyncio.to_thread(
@@ -590,7 +595,7 @@ async def test_conversation_lifecycle_through_real_workbench(
         covered_calls = set()
         audit_targets = []
         for scenario, node_name in (
-            ("basic_chat", "a"), ("child", "a"), ("team_turn", "a"),
+            ("basic_chat", "a"), ("child", "a"), ("team_turn", "a"), ("team_member_message", "a"),
             ("team_model_call", "c"), ("mcp_turn", "a"), ("mcp_model_call", "c"),
             ("background_mailbox", "a"), ("compaction", "a"),
         ):
@@ -682,13 +687,14 @@ async def test_conversation_lifecycle_through_real_workbench(
             (initial,) = child["initialHistory"]["internal_executions"]
             assert initial["session_id"] == child["sessionId"] and initial["thread_id"] == child["threadId"]
             panel = child["panelEvidence"]
-            provenance = panel["reportNotice"]["provenance"]
-            assert provenance["source_session_id"] == child["sessionId"]
-            assert provenance["source_thread_id"] == child["threadId"]
-            assert provenance["source_execution_id"] == initial["execution_id"]
+            notices = panel["reportNotices"]
+            assert len(notices) == 2
+            assert len({notice["noticeId"] for notice in notices}) == 2
+            assert len({notice["executionId"] for notice in notices}) == 2
+            assert all(isinstance(notice["anchorOrdinal"], int) for notice in notices)
             assert panel["sourceReport"]["thread_id"] == child["threadId"]
-            assert [execution["execution_id"] for execution in panel["sourceReport"]["internal_executions"]] == [initial["execution_id"]]
-            assert panel["sourceReport"]["items"] == []
+            assert isinstance(panel["reportTurnId"], str) and panel["reportTurnId"]
+            assert [turn["turn_id"] for turn in panel["sourceReport"]["items"]] == [panel["reportTurnId"]]
             assert panel["selectedSessionId"] == child["sessionId"]
             assert panel["childDraft"] != panel["siblingDraft"]
             assert panel["mainTurnIds"] == [child[name]["sent"]["turnId"] for name in ("creation", "siblingCreation")]
@@ -749,16 +755,13 @@ async def test_conversation_lifecycle_through_real_workbench(
         if "compaction" in selected:
             compaction = result["section8"]["compaction"]
             recovery = compaction["activationRecovery"]
-            refs = json.loads(recovery["control"]["payload_json"])["resource_activation_refs"]
-            assert refs == recovery["refs"] and refs
-            assert len({ref["assembly_id"] for ref in refs}) == len(refs)
+            payload = json.loads(recovery["control"]["payload_json"])
+            assert payload["candidate_id"]
+            assert "resource_activation_refs" not in payload
             frozen = {row["assembly_id"]: row for row in recovery["frozenAtRestart"]}
-            for ref in refs:
-                assert ref == {key: value for key, value in frozen[ref["assembly_id"]].items() if key != "snapshot_json"}
             assert len(recovery["frozenBefore"]) >= len(compaction["prepared"]) == 3
             for row in recovery["frozenBefore"]:
                 assert frozen[row["assembly_id"]] == row
-                assert row["assembly_id"] in {ref["assembly_id"] for ref in refs}
             assert recovery["frozenAfter"] == recovery["frozenAtRestart"]
             assert recovery["killed"]["before_pid"] != recovery["restarted"]["after_pid"]
             assert len(recovery["evidence"]["turns"]) == 4
@@ -795,43 +798,6 @@ async def test_conversation_lifecycle_through_real_workbench(
             terminal = recovery["parentTerminal"]
             assert terminal["execution_id"] == parent["execution_id"] and terminal["turn_id"] == parent["turn_id"]
             assert terminal["turn_status"] == "unknown" and terminal["outcome"] == "execution_lost"
-        if "generated_internal_history" in selected:
-            generated = result["section8"]["generated_internal_history"]
-            admission, notice = generated["admission"], generated["canonicalNotice"]
-            assert admission["session_id"] == generated["target"] and admission["execution_origin"] == "internal"
-            assert admission["turn_id"] is None and admission["accepted_ingress_id"] is None
-            assert admission["commit_status"] == "committed" and admission["commit_mode"] == "item_bearing"
-            assert admission["jsonl_record_count"] == 1 and generated["roots"] == [{"turns": 1, "roots": 1}]
-            assert admission["admission_payload_hash"] == sha256_jcs(generated["admissionPreimage"])
-            assert json.loads(admission["metadata_json"]) == generated["admissionMetadata"]
-            assert generated["admissionMetadata"]["request_input"] == {"kind": "runtime_notice", "payload": notice["payload"]}
-            assert notice["content_hash"] == sha256_jcs({"payload_kind": notice["payload_kind"], "payload": notice["payload"]})
-            assert len(generated["notices"]) == 1 and generated["notices"][0]["item_id"] == notice["item_id"]
-            assert notice.get("turn_id") is None and notice["turn_scope"] == "pending_next_turn"
-            internal = generated["internal"]
-            assert internal["execution_id"] == admission["execution_id"] and internal["job_id"] == admission["job_id"]
-            assert internal["session_id"] == admission["session_id"] and internal["thread_id"] == admission["thread_id"]
-            (display,) = internal["display_items"]
-            assert display["item_id"] == notice["item_id"] and display["text"] == notice["payload"]["display_part"]["text"]
-            assert display["kind"] == "generated_session_result" and display["provenance"]["source_session_id"] == generated["generated"]
-            assert len(generated["membership"]) > 256 and len(generated["pages"]) > 1
-            paged_parts = []
-            for page in generated["pages"]:
-                assert page["items"] == []
-                (entry,) = page["internal_executions"]
-                assert entry["execution_id"] == admission["execution_id"] and entry["status"] == "completed"
-                records = {part["item_id"] for part in entry["display_items"]}
-                records.update(part["source"]["item_id"] for part in entry["response_items"])
-                assert len(records) <= 256
-                paged_parts.extend(entry["response_items"])
-            assert len({part["id"] for part in paged_parts}) == len(paged_parts)
-            assert sorted(paged_parts, key=lambda part: part["id"]) == sorted(internal["response_items"], key=lambda part: part["id"])
-            assert generated["snapshot"]["stale"]["status"] == 409
-            assert generated["snapshot"]["stale"]["body"]["detail"]["code"] == "stale_turn_cursor"
-            assert generated["crossOwner"]["status"] == 400
-            assert generated["head"]["zero"]["items"] == []
-            assert len(generated["head"]["zero"]["internal_executions"]) == 1
-            assert generated["head"]["history"]["internal_executions"] == generated["head"]["zero"]["internal_executions"]
         if "background_mailbox" in selected:
             mailbox = result["section8"]["background_mailbox"]
             assert mailbox["mainThreadId"] != mailbox["threadId"]

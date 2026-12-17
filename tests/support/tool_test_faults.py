@@ -106,16 +106,20 @@ class SingleProviderRuntimeConfig:
         return nullcontext()
 
     def get_llm_model(self, reference: ModelReferenceDTO) -> dict[str, Any]:
-        return next(model for model in self.get_agent_runtime_config(self.resolve_agent_id(None))["models"]
-                    if (model["provider_id"], model["model_id"]) == (reference.provider_id, reference.model_id))
+        for model in self.list_llm_models():
+            if (model["provider_id"], model["model_id"]) == (reference.provider_id, reference.model_id):
+                return model
+        raise ValueError("配置目录中不存在该模型")
+
+    def list_llm_models(self) -> list[dict[str, Any]]:
+        return [{"provider_id": "provider_only", "model_id": "general", "model": "model-only", "api_key": "test-key"}]
+
+    def get_agent_request_parameters(self, agent_id: str) -> dict[str, Any]:
+        assert agent_id == "default"
+        return {}
+
+    def expand_llm_model(self, model: dict[str, Any]) -> dict[str, Any]:
+        return model
 
     def resolve_agent_id(self, agent_id: str | None) -> str:
         return "default" if agent_id is None else agent_id
-
-    def get_agent_runtime_config(self, agent_id: str) -> dict[str, Any]:
-        assert agent_id == "default"
-        return {
-            "models": [
-                {"provider_id": "provider_only", "model_id": "general", "model": "model-only", "api_key": "test-key"}
-            ]
-        }

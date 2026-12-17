@@ -19,7 +19,11 @@ from app.agents.providers.wire_finalize import (
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.identity.model_source import ModelSource
+from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.serialization import normalize_wire_request
+from app.services.infrastructure.rollout_context.assembly.content_store import (
+    ReadSharedItems,
+)
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
     read_registration,
 )
@@ -91,6 +95,7 @@ def logged_provider_wire(attempt: dict[str, object], *, target_format: str) -> d
 
 def audit_sealed_requests(
     index: Path, log_paths: Iterable[Path], captures: Mapping[str, dict[str, object]],
+    *, read_inherited_items: ReadSharedItems | None = None,
 ) -> dict[str, object]:
     """不读当前配置、不补业务状态；输入路径由调用方的catalog resolver提供。"""
     with (
@@ -117,7 +122,9 @@ def audit_sealed_requests(
                 if (ref["session_id"], ref["thread_id"]) != (session, thread):
                     continue
                 call = ref["callback_model_call_id"]
-                registration = read_registration(connection, session, thread, ref["attempt_key"])
+                registration = read_registration(
+                    connection, session, thread, ref["attempt_key"], read_shared_items=read_inherited_items,
+                )
                 snapshot = registration.sealed_snapshot
                 assert snapshot is not None and snapshot.seal_binding is not None
                 expected_ref = SealedContextDispatchRef.from_snapshot(
@@ -138,20 +145,29 @@ def audit_sealed_requests(
                     source = entry.ref
                     if not entry.included or source.ref_type != "canonical_item":
                         continue
-                    require_historical_scope(connection, source.session_id, source.thread_id)
                     if source.ref_id not in canonical:
                         row = connection.execute(
                             "SELECT i.item_sequence,i.jsonl_offset,i.jsonl_length,i.payload_length,"
                             "i.source_revision,i.content_hash,e.session_id,e.thread_id FROM item_catalog i "
                             "JOIN executions e USING(execution_id) WHERE i.item_id=?", (source.ref_id,),
                         ).fetchone()
-                        assert row is not None, source.ref_id
-                        require_historical_scope(connection, row[6], row[7])
-                        item = RolloutCanonicalReadMixin._read_item_at(
-                            connection, stream, sequence=row[0], offset=row[1], length=row[2],
-                        )
+                        if row is None:
+                            assert read_inherited_items is not None, source.ref_id
+                            item, (owner_session, owner_thread) = read_inherited_items(session, thread, (source.ref_id,))[source.ref_id]
+                            resolved = ContextRef.canonical_item(item, session_id=owner_session, thread_id=owner_thread)
+                            # 请求选集用目标的上下文身份；读取冻结段时仍核对实际原件归属。
+                            assert (source.session_id, source.thread_id) in {(session, thread), (owner_session, owner_thread)}
+                            canonical[source.ref_id] = (
+                                resolved.item_sequence, resolved.content_length, resolved.source_revision, resolved.content_hash,
+                            )
+                        else:
+                            require_historical_scope(connection, source.session_id, source.thread_id)
+                            require_historical_scope(connection, row[6], row[7])
+                            item = RolloutCanonicalReadMixin._read_item_at(
+                                connection, stream, sequence=row[0], offset=row[1], length=row[2],
+                            )
+                            canonical[source.ref_id] = (row[0], row[3], row[4], row[5])
                         assert item.item_id == source.ref_id
-                        canonical[source.ref_id] = (row[0], row[3], row[4], row[5])
                     assert canonical[source.ref_id] == (
                         source.item_sequence, source.content_length, source.source_revision, source.content_hash,
                     ), source.ref_id

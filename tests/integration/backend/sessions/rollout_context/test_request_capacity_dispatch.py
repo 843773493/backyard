@@ -18,6 +18,7 @@ from tests.integration.backend.sessions.test_itemized_dispatch_contract import (
 from tests.integration.backend.sessions.test_itemized_dispatch_contract import (
     toolset_dispatch_case as toolset_dispatch_case,  # noqa: PLC0414
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
@@ -33,7 +34,7 @@ async def test_real_dispatch_rejects_model_capacity_before_seal_and_retains_pend
     assert rejected.value.budget.capacity.context_window == 1
     assert case.controller.transport.call_count == 0
     assert case.dispatches == []
-    assert case.saver.list_context_assemblies(case.session, case.thread) == ()
+    assert read_retained_request_snapshots(case.saver._storage, case.session, case.thread) == ()
     assert case.manager.prepare_pending() == pending
     with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
         outcomes = connection.execute("SELECT error_code FROM context_plan_seal_failures").fetchall()

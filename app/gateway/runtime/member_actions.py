@@ -6,10 +6,9 @@ import asyncio
 from dataclasses import replace
 
 import httpx
-from boxteam_plugin_sdk.failures import bounded_failure_text
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.core.failures import failure_detail
+from app.core.failures import failure_detail, mark_public_failure
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import mounted_workspace_manifest_digest
 from app.core.shielded_cleanup import run_sync_shielded
@@ -83,6 +82,9 @@ class ManagedWorkspaceMemberActions:
             except httpx.HTTPStatusError as error:
                 if error.response.status_code == 409:
                     owner.unsettled_mount = None
+                    detail = error.response.json().get("detail")
+                    if isinstance(detail, str) and detail:
+                        mark_public_failure(error, detail)
                 raise
             finally:
                 owner.starting_contract = None
@@ -94,8 +96,6 @@ class ManagedWorkspaceMemberActions:
         except (OSError, ValueError, RuntimeError, httpx.HTTPError) as error:
             if self._registry.backend_owner(workspace_id) is None:
                 detail = failure_detail(error, stage="workspace_mount", label="工作区挂载失败")
-                if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 409:
-                    detail = bounded_failure_text(str(error.response.json().get("detail", detail)))
                 try:
                     self._registry.mark_connection_error(workspace_id, detail)
                 except Exception as record_error:  # noqa: BLE001 — 状态写入失败不能掩盖原挂载错误。

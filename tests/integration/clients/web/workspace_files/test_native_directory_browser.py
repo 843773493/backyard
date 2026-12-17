@@ -29,6 +29,7 @@ from tests.support.communication.cases import (
 from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 独立 Gateway 与真实 SSH 路由
 )
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
@@ -84,6 +85,33 @@ def _workspace_state(response) -> dict:
     # checked_at 是每次健康检查的采样时间，不是注册表事实；其它 DTO 字段完整比较。
     return {**data, "items": [{key: value for key, value in item.items() if key != "checked_at"}
                             for item in data["items"]]}
+
+
+@pytest.mark.asyncio
+async def test_workspace_favorites_are_independent_of_session_favorites(communication_case):
+    case = communication_case
+    favorite = case.workspace / "workspace-favorite"
+    favorite.mkdir()
+    listed = (await case.client.get("/api/v1/workspace/files")).raise_for_status().json()["data"]
+    (favorite_uri,) = (entry["path"] for entry in listed["items"] if entry["name"] == favorite.name)
+    session_id = await create_session(case.client, "当前会话的收藏")
+    fixture = {"session_id": session_id, "directory": str(case.workspace), "workspace_favorite": favorite_uri}
+    artifacts = case.artifacts / f"run-{os.getpid()}"
+    await _browse(case, fixture, artifacts / "add-favorites")
+
+    favorites_url = "/api/v1/workspace/files/shortcuts"
+    favorite_entries = (await case.client.get(favorites_url)).raise_for_status().json()["data"]
+    assert [(item["path"], item["source"]) for item in favorite_entries] == [(favorite_uri, "workspace")]
+    created_later = await create_session(case.client, "新会话的收藏应独立")
+    later_settings = await case.client.get(f"/api/v1/sessions/{created_later}/file-tree-settings")
+    assert later_settings.raise_for_status().json()["data"]["session_shortcuts"] == []
+
+    await case.hard_restart()
+    await _browse(case, {**fixture, "reopened": True}, artifacts / "reopen-favorites")
+    assert (await case.client.get(favorites_url)).raise_for_status().json()["data"] == []
+    settings = await case.client.get(f"/api/v1/sessions/{session_id}/file-tree-settings")
+    entries = settings.raise_for_status().json()["data"]["session_shortcuts"]
+    assert [(item["path"], item["source"]) for item in entries] == [(favorite_uri, "session")]
 
 
 @pytest.mark.asyncio
@@ -174,19 +202,16 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     workspace = next(item for item in listing.json()["data"]["items"]
                      if item["workspace_id"] == parse_resource_uri(local_uri).scope_id)
     workspace_name = workspace["name"]
-    private = case.workspace / ".boxteam/cache/private-boundary.txt"
-    private.parent.mkdir(parents=True, exist_ok=True)
-    private.write_text("private boundary original", encoding="utf-8")
-    private_uri = file_uri_child(file_uri_root(local_uri), ".boxteam", "cache", private.name)
-    for target in (str(private), private_uri):
-        for suffix in ("content", "raw", "download"):
-            denied = await case.client.get(f"/api/v1/workspace/files/{suffix}", params={"path": target})
-            assert denied.status_code == 403, denied.text
-            assert "private boundary original" not in denied.text
-            assert str(case.workspace) not in denied.text
+    dot_file = case.workspace / ".boxteam/cache/editor-boundary.txt"
+    dot_file.parent.mkdir(parents=True, exist_ok=True)
+    dot_file.write_text("original editor content", encoding="utf-8")
+    dot_uri = file_uri_child(file_uri_root(local_uri), ".boxteam", "cache", dot_file.name)
+    downloaded = await case.client.get("/api/v1/workspace/files/download", params={"path": dot_uri})
+    assert downloaded.status_code == 200, downloaded.text
+    assert downloaded.content == dot_file.read_bytes()
     public_tree = await case.client.get("/api/v1/workspace/files")
     assert public_tree.status_code == 200, public_tree.text
-    assert ".boxteam" not in {item["name"] for item in public_tree.json()["data"]["items"]}
+    assert ".boxteam" in {item["name"] for item in public_tree.json()["data"]["items"]}
     references = [
         {"label": "相对文件", "target": local.relative_to(case.workspace).as_posix(), "uri": local_uri,
          "content": local.read_text(), "breadcrumbs": [workspace_name, "debug", local.parent.name, local.name]},
@@ -202,25 +227,30 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     title = "文件链接统一目标"
     session_id = await create_session(case.client, title)
     # 受控 Provider 回显用户给定目标以验证 Markdown 文件入口；不代表系统引用生成策略。
-    await case.plan(session_id, [{"content": markdown}])
+    call, = await case.plan(session_id, [{"content": markdown}])
     response = await case.client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
         "message": {"content": markdown}, "run": {"mode": "single_agent", "agent_id": "default"},
     }))
     assert response.status_code == 200, response.text
     await _completed(case.client, response.json()["data"]["job_id"])
+    wire = case.request(call)
+    system, = (message for message in wire["messages"] if message["role"] == "system")
+    assert "workspace_runtime_directory" in system["content"] and ".boxteam/" in system["content"]
+    assert ".boxteam" not in json.dumps(wire["tools"], ensure_ascii=False)
     result = await _browse(case, {"session_id": session_id, "session_title": title,
-        "references": references, "missing": missing, "directory": str(external), "gateway_id": workspace["gateway_id"]},
+        "references": references, "missing": missing, "directory": str(external), "gateway_id": workspace["gateway_id"],
+        "dot_file": {"uri": dot_uri, "content": dot_file.read_text(encoding="utf-8"), "edited": "saved from Workbench"}},
         case.artifacts / f"run-{os.getpid()}/references")
+    assert dot_file.read_text(encoding="utf-8") == "saved from Workbench"
     assert result["references"] == [item["uri"] for item in references]
     assert result["page_errors"] == []
     assert native.read_text() == "外部原件\n独立第二行\n"
     assert decoy.read_text() == "不得打开的旧回退对照\n"
     assert local.read_text() == "本地原件\n定位第二行\n"
-    assert private.read_text(encoding="utf-8") == "private boundary original"
 
 
 @pytest.mark.asyncio
-async def test_gateway_directory_selector_registers_uri_after_native_input_and_reload(communication_case):
+async def test_gateway_directory_selector_registers_uri_after_native_input_and_reload(communication_case, request):
     case = communication_case
     # 跟随通信装具每轮重建的工作区，避免上轮新建的目录跳过本轮创建流程。
     directory = case.workspace / "选择 目录% Ω"
@@ -241,9 +271,21 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
         response = await case.client.get(path)
         assert response.status_code == 200, response.text
         assert response.json()["request_id"] == response.headers["X-Request-ID"]
+    for name in ("研究工作区", "运行观察", "草稿实验", "工具验证", "构建验证", "发行检查"):
+        response = await case.client.post("/api/gateway/managed-workspaces", json={
+            "root_path": str(case.workspace / "范围选择" / name),
+            "name": name,
+            "create_directory": True,
+        })
+        assert response.status_code == 200, response.text
     before = await case.client.get("/api/gateway/workspaces")
+    folder_name = "新工作区分组"
+    created_folder = await case.client.post("/api/gateway/workspace-navigation/folders", json={"name": folder_name})
+    assert created_folder.status_code == 200, created_folder.text
+    folder_id = next(item["node_id"] for item in created_folder.json()["data"]["nodes"] if item["name"] == folder_name)
     result = await _browse(case, {"directory_selection": True, "directory": str(directory),
-        "directory_name": directory.name, "target_name": target.name},
+        "directory_name": directory.name, "target_name": target.name, "folder_id": folder_id,
+        "cdp_port": integration_ports_for_file(Path(request.node.path)).port(22)},
         case.artifacts / f"run-{os.getpid()}/directory-selection")
     assert result["request"]["root_path"] == result["target_uri"]
     assert result["creation_request"]["create_directory"] is True
@@ -255,6 +297,11 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
     created = [item for item in after.json()["data"]["items"] if item["workspace_id"] not in previous]
     assert {item["name"] for item in created} == {target.name, missing.name} and len(created) == 2
     assert all(item["managed"] is True and item["status"] == "ready" for item in created)
+    navigation = await case.client.get("/api/gateway/workspace-navigation")
+    assert navigation.status_code == 200, navigation.text
+    children = [item for item in navigation.json()["data"]["nodes"] if item["parent_node_id"] == folder_id]
+    assert [item["workspace"]["workspace_id"] for item in children] == [result["created_workspace_id"]]
+    assert children[0]["name"] == missing.name
     assert str(directory) not in after.text
     # 真实控制面根绑定必须精确指向所选目录；不允许按 URI 文本拼出另一个目录。
     rows = _registry(case.workspace)
@@ -311,3 +358,30 @@ async def test_remote_directory_selection_resolves_only_on_fixed_gateway(communi
         "listing": response.json(), "reopened": cold.json(), "relative": child.json(),
         "source_gateway": source.gateway_id, "target_gateway": target.gateway_id,
     }, ensure_ascii=False, indent=2))
+
+
+@pytest.mark.parametrize("parent_parts", [(), (".boxteam", "relocation-fixture")], ids=["root", "dot-directory"])
+async def test_file_tree_rename_cut_move_and_delete(communication_case, parent_parts):
+    case = communication_case
+    parent = case.workspace.joinpath(*parent_parts)
+    parent.mkdir(parents=True, exist_ok=True)
+    original = parent / "relocation-source.txt"
+    original.write_text("normal workspace file", encoding="utf-8")
+    destination = parent / "relocation-target"
+    destination.mkdir()
+    root = (await case.client.get("/api/v1/workspace/files")).json()["data"]["path"]
+    title = "工作区文件操作"
+    session_id = await create_session(case.client, title)
+    result = await _browse(case, {"session_id": session_id, "session_title": title, "directory": str(destination.parent),
+        "relocations": {
+            "root": root,
+            "parents": [file_uri_child(root, *parent_parts[:depth]) for depth in range(1, len(parent_parts) + 1)],
+            "from": file_uri_child(root, *parent_parts, original.name),
+            "renamed": file_uri_child(root, *parent_parts, "重命名.txt"),
+            "folder": file_uri_child(root, *parent_parts, destination.name),
+            "moved": file_uri_child(root, *parent_parts, destination.name, "重命名.txt"),
+        }},
+        case.artifacts / f"run-{os.getpid()}/relocations")
+    assert result["page_errors"] == []
+    assert not original.exists() and not (parent / "重命名.txt").exists()
+    assert list(destination.iterdir()) == []

@@ -32,7 +32,6 @@ Provider 合同区分单次 provide 的本地筛选与重新打开的当前发�
 
 配置合同运行真实 ResourceQuickAccess 与配置 API，命令宿主只捕获冻结的来源和编辑器选项；验证同 Gateway 去重、工作区隔离、取消、分支权限及零提前正文读取。完整打开、侧开、原 JSONC writer 保存、只读、冲突和草稿恢复由 `test_settings_source_editor.py` 的正式 Workbench 页面覆盖，不把合同装具当产品验收。
 
-变更合同运行原 Provider，HTTP 与编辑器宿主为具名装具；核明确 Session、入选工作区、摘要零正文、冻结 child／组／changeset 与取消。正式 `test_change_documents.py` 通过产品执行生成更改，经 resource 目录选择后进入原面板／Diff／补丁；不预写 changeset 或浏览器展示态。
 
 附件合同复用原 Provider，核精确 Thread、独立上传、显式分页及关闭后的迟到结果；浏览零原件读取。正式附件页面通过消息产品入口生成文本与非文本附件，接受后进入原预览，分屏／刷新沿原展示态，不预写历史或浏览器存储。
 
@@ -51,3 +50,5 @@ Thread 引用页面经产品消息及 fork 创建 main／child，再从最近候
 `test_remote_gateway_uri.py` 经正式 Workbench、两个真实 Gateway／独立 Backend 和相同工作区 UUID，核规范 URI 的目标、复制、只读、迟到解析、main／durable child、双组草稿恢复及登记路由重解。复用原网络装具的 loopback SSH 配对执行／隧道及既有受控 ID／时钟 composition，模型只沿一次精确 model_stream 准备历史；不预写业务状态。每次页面初始化以当前文档的原命令订阅证明 Gateway 身份已发布，截图交既有运行上下文逆序清理；不新增产品 hook 或健康预读。
 
 容量变体保留 CDP 请求／响应／终结和实际 HTTP 连接身份，独立 socket 仅作诊断，页面同源请求必须成功。停机与旧端口被独立 Gateway 占用时，原 B 来源读取须精确 409、通知可见且未下发任何 Backend、零新 Tab／空分屏及零自动改投；替代 Gateway 对旧凭据的两条发现请求按原认证合同返回 401。原后台目录同步若尝试旧登记，也只允许精确 A→B 的 catalog export 401，并核相同 request_id 未交付任何 Backend；不能宣称验证了认证成功后的 Gateway 身份不匹配。显式删除旧登记并注册 B 新端口后，沿同一公开 URI 重开，不将此 Integration 证据表述为真实 SSH、Electron 或其它平台验收。
+
+共享工作副本变体为 B 登记两条连接，通过 SCM 打开同一文件并验证分屏、搜索回填和 Git 比较。核文件观察及保存始终使用首次打开的连接，外部写入后保存冲突，撤销写权限后两组仍显示未保存正文。

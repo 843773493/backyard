@@ -105,6 +105,16 @@ class CatalogQueriesMixin:
                 (session_id,),
             ).fetchone()
 
+    def latest_session_archive_sequence(self, session_id: str) -> int:
+        with self.read_transaction() as connection:
+            row = connection.execute(
+                "SELECT queue_seq FROM navigation_mutation_records WHERE target_node_id=? "
+                "AND kind IN ('archive_session', 'restore_session') AND kind='archive_session' AND state='committed' "
+                "ORDER BY queue_seq DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        return 0 if row is None else int(row[0])
+
     def read_catalog_children(
         self, parent_node_id: str | None, *, limit: int | None,
         page_offset: Callable[[int, int], int], minimum_catalog_revision: int,
@@ -317,6 +327,25 @@ class CatalogQueriesMixin:
                 _encode_session_list_cursor(next_offset, revision=revision) if has_more else None,
                 has_more,
             )
+
+    def maintenance_node_range(self, *, after: str, limit: int) -> list[tuple[str, bool]]:
+        """按主键只访问一页节点，保留归档 Session 并让游标跨过 folder。"""
+        with self.read_transaction() as connection:
+            return self._active_session_node_range(connection, after=after, limit=limit)
+
+    def history_source_node_range(self, *, after: str, limit: int) -> tuple[int, list[tuple[str, bool]]]:
+        """历史来源分页把原导航 revision 和同一短快照中的节点一并交付。"""
+        with self.read_transaction() as connection:
+            return _catalog_revision_in(connection, 0), self._active_session_node_range(
+                connection, after=after, limit=limit,
+            )
+
+    @staticmethod
+    def _active_session_node_range(connection: sqlite3.Connection, *, after: str, limit: int) -> list[tuple[str, bool]]:
+        return [(row[0], row[1]) for row in connection.execute(
+            "SELECT node_id, kind='session' AND state='active' FROM nodes "
+            "WHERE node_id>? ORDER BY node_id LIMIT ?", (after, limit),
+        )]
 
     def read_nodes_snapshot(
         self, *, check: Callable[[], None] | None = None,

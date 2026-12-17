@@ -5,8 +5,8 @@ Web 与 Electron 共用的 Workbench 外观。由 `appearance.contribution.ts` �
 ## 可修改内容
 
 - `appearanceConfiguration.ts` 注册原生外观设置和命令，提供背景配置校验。
-- `colors.ts` 注册产品主题色，并按宿主颜色关系解析覆盖。`terminalColors.ts` 将当前宿主主题映射到 xterm。
-- `productTheme.css` 将共享颜色应用到工作台表面，`pluginTheme.css` 绘制主题材质。
+- `colors.ts` 注册产品主题色，计算半透明底面的文字对比度。`terminalColors.ts` 将当前宿主主题映射到 xterm。
+- `pluginTheme.css` 定义主题材质。私有宿主的 `../host/code-oss/appearance.ts` 、`colors.ts` 和 `appearance.css` 将有效外观投影到原生控件与各窗口根。
 
 ## 不可修改内容
 

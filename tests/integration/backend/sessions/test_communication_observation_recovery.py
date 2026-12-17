@@ -13,10 +13,11 @@ from typing import cast
 
 import pytest
 
+from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     session_resource_uri,
 )
@@ -69,8 +70,8 @@ async def test_hard_restart_replays_original_observation_and_one_tool_result(
             "scope": "workspace", "view": "messages",
         }}
     else:
-        tool_name = "wait_for_session"
-        arguments = {"target_session_id": target, "job_id": target_dispatch["job_id"]}
+        tool_name = "wait_for_thread"
+        arguments = {"target_thread_uri": thread_resource_uri(case.backend.workspace_id, target, target_dispatch["thread_id"]), "job_id": target_dispatch["job_id"]}
     provider_call = "observation-crash-" + operation
     first, final = await case.plan(source, [
         _tool(tool_name, arguments, provider_call), {"content": "原观察已恢复"},
@@ -168,14 +169,16 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
     await case.plan(target, [
         {"content": "冻结后新增任务完成"}, {"content": "原通信任务完成"},
     ])
-    arguments = {"target_session_id": target}
+    target_thread = (await case.client.get(f"/api/v1/sessions/{target}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    arguments_for_target = {"target_thread_uri": thread_resource_uri(case.backend.workspace_id, target, target_thread)}
+    arguments = dict(arguments_for_target)
     if timeout_seconds == 300:
         arguments["timeout_seconds"] = timeout_seconds
     _send, first, final = await case.plan(source, [
-        _tool("send_message_to_session", {
-            "target_session_id": target, "content": "保留待绑定通信", "kind": "result",
+        _tool("send_message_to_thread", {
+            **arguments_for_target, "content": "保留待绑定通信", "kind": "result",
         }, "wait-budget-send"),
-        _tool("wait_for_session", arguments, "wait-budget-source"),
+        _tool("wait_for_thread", arguments, "wait-budget-source"),
         {"content": "等待按原预算结束"},
     ])
     source_thread = case.planned_calls[first]["thread_id"]
@@ -274,7 +277,7 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
             assert after.snapshot == frozen.snapshot and after.result == result
             target_page, = store.list_remote_pages(frozen.observation_id, side="target")
             assert target_page.request == page.request and target_page.result == result
-        tool_result, = [message for message in case.request(final)["messages"] if message["role"] == "tool" and message["name"] == "wait_for_session"]
+        tool_result, = [message for message in case.request(final)["messages"] if message["role"] == "tool" and message["name"] == "wait_for_thread"]
         assert tool_result["tool_call_id"] == "wait-budget-source"
         assert json.loads(tool_result["content"]) == result
         canonical, = _tool_results(case.main_thread_node(source) / "rollout/index.sqlite", first + ":tool-call:wait-budget-source")

@@ -1,5 +1,5 @@
 import { defineRealtimeEvent } from "../../../../../shared/realtime.js";
-import { validateTranscriptPositionDTO, validateTranscriptSettledDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import { validateTranscriptContextNoticesDTO, validateTranscriptPositionDTO, validateTranscriptSettledDTO } from "../../../../../shared/sseRuntimeValidators.js";
 import { workspaceHeader } from "../http";
 import type { MessageStreamEvent, MessageStreamEventType } from "../../state/messageStream/index";
 import { stringValue } from "../../state/messageStream/state";
@@ -7,31 +7,44 @@ import { isRecord } from "../../utils/jsonDisplay";
 import { validateMessageStreamSnapshotPayload } from "./messageStreamSnapshot";
 import { consumeRealtimeSubscription } from "./realtime";
 
+import type { TurnResponseItem } from "../../types/backend";
+
+export type TranscriptContextNotices = {
+  turn_id: string;
+  turn_stream_id: string;
+  event_seq: number;
+  projection_epoch: number;
+  items: TurnResponseItem[];
+};
+
 export type TranscriptHistoryVersion = {
   projection_epoch: number;
   history_view_revision: number;
   active_turn_stream_id: string | null;
+  internal_execution_id?: string | null;
 };
 
 export async function streamThreadTranscript(
   port: number,
-  owner: { workspaceId: string | null; sessionId: string; threadId: string },
+  owner: { workspaceRequestKey: string | null; sessionId: string; threadId: string },
   options: {
     signal: AbortSignal;
     cursor: () => { turnStreamId: string; afterSeq: number } | null;
     onHistoryVersion: (version: TranscriptHistoryVersion) => void;
     onSettled: (jobId: string) => void;
-    onEvent: (event: MessageStreamEvent) => void;
+    onEvent: (event: MessageStreamEvent, notices?: TranscriptContextNotices) => void;
     onDisconnected: (error: unknown) => void;
   },
 ): Promise<void> {
+  let pendingNotices: TranscriptContextNotices | undefined;
   await consumeRealtimeSubscription(port, () => {
+    pendingNotices = undefined;
     const cursor = options.cursor();
     const path = `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/transcript/events`;
     const query = cursor ? new URLSearchParams({
       turn_stream_id: cursor.turnStreamId, after_seq: String(cursor.afterSeq),
     }) : null;
-    return { path: query ? `${path}?${query}` : path, headers: workspaceHeader(owner.workspaceId) };
+    return { path: query ? `${path}?${query}` : path, headers: workspaceHeader(owner.workspaceRequestKey) };
   }, {
     signal: options.signal,
     onDisconnected: options.onDisconnected,
@@ -47,6 +60,10 @@ export async function streamThreadTranscript(
         }
         return position;
       }, options.onHistoryVersion),
+      "transcript.context_notices": defineRealtimeEvent(data => {
+        if (!validateTranscriptContextNoticesDTO(data)) throw new Error("Thread 上下文标记无效");
+        return data as TranscriptContextNotices;
+      }, notices => { pendingNotices = notices; }),
       "transcript.settled": defineRealtimeEvent(data => {
         if (!validateTranscriptSettledDTO(data)) throw new Error("Thread 调度收敛记录无效");
         return (data as { job_id: string }).job_id;
@@ -58,7 +75,15 @@ export async function streamThreadTranscript(
           throw new Error("Thread 正文事件归属或序号与信封不一致");
         }
         return event;
-      }, options.onEvent),
+      }, event => {
+        const notices = pendingNotices;
+        pendingNotices = undefined;
+        if (notices && (notices.turn_id !== event.turn_id || notices.turn_stream_id !== event.turn_stream_id || notices.event_seq !== event.event_seq
+          || event.type !== "model.started" && event.type !== "stream.snapshot")) {
+          throw new Error("Thread 上下文标记与正文续点不一致");
+        }
+        options.onEvent(event, notices);
+      }),
     },
   });
 }
@@ -135,6 +160,7 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
 const MESSAGE_STREAM_EVENT_TYPES = [
     "stream.opened",
     "model.started",
+    "model.usage",
     "model.completed",
     "model.retrying",
     "model.failed",
@@ -146,6 +172,7 @@ const MESSAGE_STREAM_EVENT_TYPES = [
     "tool_call.completed",
     "tool.started",
     "tool.completed",
+    "tool.items_committed",
     "activity.started",
     "activity.updated",
     "activity.completed",

@@ -25,7 +25,7 @@ try {
   run.addCleanup('target-settings-context', () => context.close());
   page = await context.newPage();
   page.on('pageerror', error => result.pageErrors.push(String(error)));
-  page.on('request', request => {
+  context.on('request', request => {
     const url = new URL(request.url()), headers = request.headers();
     const item = { phase: result.phase, path: url.pathname, method: request.method(), params: Object.fromEntries(url.searchParams),
       owner: { gateway_id: headers['x-boxteam-target-gateway-id'], workspace_id: headers['x-boxteam-workspace-id'] },
@@ -33,7 +33,7 @@ try {
     if (url.pathname.startsWith('/api/v1/config/')) result.requests.push(item);
     if (request.method() !== 'GET' && /\/(messages|jobs)(\/|$)/.test(url.pathname)) result.forbiddenWrites.push(item);
   });
-  page.on('requestfinished', request => {
+  context.on('requestfinished', request => {
     if (!new URL(request.url()).pathname.startsWith('/api/v1/config/')) return;
     const phase = result.phase;
     responseReads.push((async () => {
@@ -82,8 +82,8 @@ try {
 
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
-  const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
-  const form = page.locator('.configuration-entities[data-definition-kind="agents"]');
+  let quick = page.locator('.quick-input-widget');
+  let form = page.locator('.configuration-entities[data-definition-kind="agents"]');
   const modal = page.locator('.monaco-dialog-box[role="dialog"]');
   const choose = async text => {
     const row = quick.locator('.monaco-list-row').filter({ hasText: text });
@@ -91,7 +91,7 @@ try {
   };
   const startCommand = async () => {
     await command('workbench.action.showCommands');
-    await input.fill('>编辑目标工作区默认 Agent 来源');
+    await quick.locator('input').first().fill('>编辑目标工作区默认 Agent 来源');
     await choose('编辑目标工作区默认 Agent 来源');
     await expect(quick).toContainText('选择业务配置目标');
   };
@@ -133,10 +133,10 @@ try {
 
   await checkpoint('open-agent-form');
   await openAgentSource(sourceKey);
-  await form.locator('nav button').filter({ hasText: 'reviewer' }).click();
-  const reviewer = form.locator('[data-definition-id="reviewer"]');
-  await expect(reviewer).toBeVisible();
-  await reviewer.getByRole('button', { name: '设为本来源的配置默认 Agent', exact: true }).click();
+  const sourceDefault = () => form.getByRole('button', { name: '配置中的默认 Agent', exact: true });
+  await sourceDefault().click();
+  await page.locator('.boxteam-search-dropdown').getByText('Code Reviewer', { exact: true }).click();
+  await expect(sourceDefault()).toHaveText('Code Reviewer');
   await expect(page.locator('.tabs-container .tab.active')).toHaveClass(/\bdirty\b/);
   expect(phaseWrites('open-agent-form')).toEqual([]);
   result.enteredAgentFormAndEditedDraft = true;
@@ -165,11 +165,18 @@ try {
     }
     return route.continue();
   };
-  await page.route('**/api/v1/config/sources/**', sourceRoute);
+  await context.route('**/api/v1/config/sources/**', sourceRoute);
+  const status = form.locator('.settings-save-status');
+  const defaultsTop = () => form.locator('.configuration-agent-defaults').evaluate(node => node.getBoundingClientRect().top);
+  const originalTop = await defaultsTop();
+  await expect(status).toHaveText('未保存');
   const putRequest = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname === sourcePath);
   await form.getByRole('button', { name: '保存来源', exact: true }).click();
   try {
     expect(await preflightReady.promise).toBe(200);
+    await expect(status).toHaveText('保存中');
+    await expect(form.getByRole('button', { name: '保存来源', exact: true })).toBeDisabled();
+    expect(await defaultsTop()).toBe(originalTop);
     expect(phaseWrites('set').map(item => item.method)).toEqual(['POST']);
     await api(`/api/gateway/workspaces/${ownerB.workspace_id}/activate`, ownerB, 'POST', {});
   } finally { resumeSave.resolve(); }
@@ -177,6 +184,8 @@ try {
   await expect(modal).toBeHidden();
   await expect.poll(() => blockedQueries).toBeGreaterThan(0);
   await expect(form.getByRole('button', { name: '查询原提交', exact: true })).toBeVisible();
+  await expect(status).toHaveText('待确认');
+  expect(await defaultsTop()).toBe(originalTop);
   expect(unknownSave?.edit.source_saved).toBe(true);
   expect(unknownSave?.edit.layer_imported).toBe(true);
   const setWrites = phaseWrites('set');
@@ -185,6 +194,19 @@ try {
   expect(setWrites.every(item => item.owner.gateway_id === ownerA.gateway_id && item.owner.workspace_id === ownerA.workspace_id)).toBe(true);
   const savedKey = setWrites[1].body.idempotency_key;
   expect(unknownSave.edit.idempotency_key).toBe(savedKey);
+
+  await checkpoint('reopen-unconfirmed-save');
+  await page.close();
+  page = await context.newPage();
+  page.on('pageerror', error => result.pageErrors.push(String(error)));
+  quick = page.locator('.quick-input-widget');
+  form = page.locator('.configuration-entities[data-definition-kind="agents"]');
+  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('.native-session-navigation').getByText('Target Settings B', { exact: true })).toBeVisible();
+  await openAgentSource(sourceKey);
+  await expect(form.getByRole('button', { name: '查询原提交', exact: true })).toBeVisible();
+  expect(phaseWrites('reopen-unconfirmed-save')).toEqual([]);
 
   allowReceiptQuery = true;
   const queryResponse = page.waitForResponse(response => response.request().method() === 'GET'
@@ -197,43 +219,30 @@ try {
   expect(queryEnvelope.data.edit).toMatchObject({ idempotency_key: savedKey, source_saved: true, layer_imported: true });
   await expect(form.getByRole('button', { name: '查询原提交', exact: true })).toHaveCount(0);
   expect(phaseWrites('set').map(item => item.method)).toEqual(['POST', 'PUT']);
-  await page.unroute('**/api/v1/config/sources/**', sourceRoute);
+  await context.unroute('**/api/v1/config/sources/**', sourceRoute);
   result.unknownSaveResolvedByOriginalKey = savedKey;
 
   result.afterSet = await api(`${sourcePath}?${new URLSearchParams({ idempotency_key: savedKey })}`, ownerA);
-  expect(result.afterSet.effective.default_agent).toBe('default');
+  expect(result.afterSet.effective.default_agent).toBe('reviewer');
   expect(result.afterSet.source_effective.default_agent).toBe('reviewer');
-  expect(result.afterSet.status).toMatchObject({ state: 'pending_restart', restart_required: true, applied_paths: [], deferred_paths: ['/default_agent'] });
+  expect(result.afterSet.status).toMatchObject({ state: 'active', restart_required: false,
+    applied_paths: ['/default_agent'], deferred_paths: [], candidate_ref: null });
   expect(result.afterSet.edit).toMatchObject({ source_saved: true, layer_imported: true, idempotency_key: savedKey });
   expect(result.afterSet.jsonc).toContain('"default_agent": "reviewer"');
   expect((await api('/api/gateway/workspaces?check_health=false')).active_workspace).toEqual(ownerB);
   result.savedToFrozenOwner = true;
-  result.savedPendingShown = true;
-
-  await checkpoint('pending-actions');
+  await checkpoint('applied-status');
   await startStatusCommand({ version: 2, ...ownerA, source_key: sourceKey, name: 'Target Settings A' });
   await expect(quick).toContainText(ownerA.workspace_id);
-  await expect(quick.locator('.monaco-list-row').filter({ hasText: '重试原 pending 状态' })).toHaveCount(1);
-  const discardResponse = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === '/api/v1/config/pending/discard');
-  await choose('丢弃原 pending 候选');
-  await expect(quick).toContainText('确认原 pending 操作');
-  await expect(quick).toContainText(result.afterSet.status.candidate_ref);
-  await choose('丢弃原 pending 候选');
-  expect((await discardResponse).status()).toBe(200);
-  await expect(quick).toContainText(ownerA.workspace_id);
+  await expect(quick.locator('.monaco-list-row').filter({ hasText: /重试原 pending 状态|丢弃原 pending 候选/ })).toHaveCount(0);
+  await choose('查看默认 Agent 来源与配置状态');
+  await expect(quick.locator('.monaco-list-row').filter({ hasText: '运行中 default_agent' })).toContainText('"reviewer"');
+  await expect(quick.locator('.monaco-list-row').filter({ hasText: '应用结果' })).toContainText('applied=/default_agent');
+  await page.keyboard.press('Escape');
   await expect(quick.locator('.monaco-list-row').filter({ hasText: '刷新原来源' })).toHaveCount(1);
-  const discardWrites = phaseWrites('pending-actions');
-  expect(discardWrites).toHaveLength(1);
-  expect(discardWrites[0]).toMatchObject({ path: '/api/v1/config/pending/discard', owner: ownerAIdentity,
-    params: { candidate_ref: result.afterSet.status.candidate_ref },
-    body: { expected_active_revision: result.afterSet.active_revision, expected_active_digest: result.afterSet.active_digest } });
   await closeStatusCommand();
-  result.afterDiscard = await api(sourcePath, ownerA);
-  expect(result.afterDiscard.status.state).toBe('discarded');
-  expect(result.afterDiscard.effective.default_agent).toBe('default');
-  expect(result.afterDiscard.source_effective.default_agent).toBe('reviewer');
-  result.pendingDiscarded = true;
+  expect(phaseWrites('applied-status')).toEqual([]);
+  result.appliedStatusShown = true;
 
   await checkpoint('readonly');
   const sources = await api('/api/v1/config/sources', ownerA), inline = sources.sources.find(item => item.layer === 'inline');
@@ -245,9 +254,11 @@ try {
   await expect(sourceLabel).toHaveCount(1);
   await sourceLabel.click();
   await expect(form).toBeVisible();
-  await expect(form.locator('h2').first()).toHaveAttribute('title', `当前编辑来源：${inline.source_key}。更改通过原来源写入流程显式保存。`);
+  await expect(form.getByRole('heading', { name: 'Agent 管理' })).toHaveAttribute(
+    'title', `Agent 管理\n当前编辑来源：${inline.source_key}。更改通过原来源写入流程显式保存。`,
+  );
   await expect(form.getByRole('button', { name: '保存来源', exact: true })).toBeDisabled();
-  await expect(form.locator('article').first().getByRole('button', { name: '设为本来源的配置默认 Agent', exact: true })).toBeDisabled();
+  await expect(sourceDefault()).toBeDisabled();
   expect(phaseWrites('readonly')).toEqual([]);
   result.readonlyWithoutWrite = true;
 

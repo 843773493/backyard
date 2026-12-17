@@ -10,7 +10,7 @@ const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_
 const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
 if (!base || !output || !screenshot) throw new Error('只读模型验收缺少隔离目标或产物目录');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_change_documents.py');
-const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], consoleErrors: [], reads: [], sources: [], addresses: [], mcpReads: [], changesetLists: [], reviews: [], executions: [], pastes: [],
+const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], consoleErrors: [], reads: [], sources: [], addresses: [], mcpReads: [], changeLists: [], executions: [],
   boundary: '真实Gateway／后端／正式Workbench；模型协议采用model_stream；产品创建更改及编辑器状态，仅恢复故障阶段改坏一条真实只读编辑器记录' };
 let page, failure;
 try {
@@ -26,12 +26,11 @@ try {
     const path = new URL(request.url()).pathname;
     if (path.startsWith('/api/gateway/resource-addresses/')) result.addresses.push({ phase: result.phase, path, body: request.postDataJSON() });
     if (path.endsWith('/messages') && request.method() === 'POST') result.executions.push({ phase: result.phase, path });
-    if (path.endsWith('/changesets')) result.changesetLists.push({ phase: result.phase, path,
+    if (path.endsWith('/git/status')) result.changeLists.push({ phase: result.phase, path,
       gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
-    if (path.endsWith('/review')) result.reviews.push({ phase: result.phase, method: request.method(), path });
     if (path === '/api/v1/mcp/servers') result.mcpReads.push({ path,
       gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
-    if (/\/changesets\/.+$/.test(path)) result.reads.push({ phase: result.phase, path,
+    if (path.endsWith('/git/comparison')) result.reads.push({ phase: result.phase, path,
       gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
     if (path === '/api/v1/resources/navigation' && request.postDataJSON()?.operation === 'read') {
       result.sources.push({ phase: result.phase, body: request.postDataJSON(),
@@ -51,8 +50,7 @@ try {
     }
     return payload.data;
   }, { path, data, owner });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const health = await api('/api/gateway/health'), targets = await api('/api/gateway/workspaces?check_health=false');
   const target = targets.active_workspace;
   expect(target.gateway_id).toBe(health.gateway_id);
@@ -66,7 +64,7 @@ try {
   const owner = { ...workspaceOwner,
     sessionId: session.session_id, threadId: main.thread_id, title: session.title };
   result.owner = owner;
-  const interactions = JSON.parse(process.env.BOXTEAM_CHANGE_INTERACTIONS), turns = [];
+  const interactions = JSON.parse(process.env.BOXTEAM_CHANGE_INTERACTIONS);
   for (let index = 0; index < 2; index++) {
     result.phase = 'execute-' + index;
     await testControl({ action: 'plan_model', session_id: owner.sessionId, thread_id: owner.threadId, interactions: interactions.splice(0, 2) });
@@ -77,13 +75,14 @@ try {
       if (['failed', 'cancelled', 'timed_out', 'execution_lost'].includes(job.status)) throw new Error(JSON.stringify(job));
       return job.status;
     }, { timeout: 30_000 }).toBe('completed');
-    turns.push(accepted.turn_id);
   }
-  result.turns = turns;
-  const changesetId = 'turn:' + turns[1];
-  const data = await api(`/api/v1/sessions/${owner.sessionId}/changesets/${encodeURIComponent(changesetId)}`, undefined, owner);
-  const file = data.files.find(file => file.file_path.endsWith('/diff-history.txt'));
-  expect(file.before_preview).toContain('history v1 line 01'); expect(file.after_preview).toContain('history v2 line 01');
+  const filePath = 'diff-history.txt';
+  const { repositories: [gitStatus] } = await api('/api/v1/workspace/git/status', undefined, owner);
+  const staged = await api('/api/v1/workspace/git/local-action', {
+    repository_id: gitStatus.repository_id, action: 'stage', repository_paths: [filePath],
+  }, owner);
+  expect(staged.outcome).toBe('succeeded');
+  const fileUri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/${filePath}`;
   await page.reload({ waitUntil: 'domcontentloaded' });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
     await globalThis.workbench.commands.executeCommand(id, ...args);
@@ -93,147 +92,55 @@ try {
   const thread = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(thread).toBeVisible();
   const quick = page.locator('.quick-input-widget');
-  const chosen = quick.locator('.monaco-list-row').filter({ hasText: '会话变更 ·' }).filter({ hasText: changesetId });
-  result.phase = 'browse-changesets';
-  await command('boxteam.quickAccess.resources');
-  await quick.locator('input').first().fill('resource ' + changesetId);
-  await expect(chosen).toBeVisible();
-  await quick.locator('input').first().fill('resource all');
-  await expect(quick.locator('.monaco-list-row').filter({ hasText: '会话变更 ·' }).filter({ hasText: ' · all' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  const listings = result.changesetLists.filter(read => read.phase === result.phase);
-  expect(listings).toEqual([{ phase: result.phase, path: `/api/v1/sessions/${owner.sessionId}/changesets`,
-    gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }]);
+  result.phase = 'browse-current-changes';
+  await command('workbench.view.scm');
+  const scm = page.locator('.scm-view');
+  const change = scm.getByRole('treeitem').filter({ hasText: filePath }).last();
+  await expect(change).toBeVisible();
+  expect(result.changeLists.filter(read => read.phase === result.phase)).toContainEqual({
+    phase: result.phase, path: '/api/v1/workspace/git/status',
+    gatewayId: owner.gatewayId, workspaceId: owner.workspaceId,
+  });
   expect(result.reads.filter(read => read.phase === result.phase)).toEqual([]);
-  expect(result.reviews).toEqual([]);
-  result.changesetBrowseOnly = true;
-  result.phase = 'accept-changeset';
-  await command('boxteam.quickAccess.resources');
-  await quick.locator('input').first().fill('resource ' + changesetId);
-  await expect(chosen).toBeVisible(); await chosen.click();
-  await expect(thread.getByRole('tab', { name: '更改', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(thread.locator(`.session-changeset-row[title="显示任务 ${turns[1]} 中产生的文件变更"]`)).toHaveClass(/active/);
-  result.changesetOpened = true;
-  await expect(thread.locator('.session-change-file-main')).toHaveCount(1);
-  await expect(thread.locator('.session-change-file-main')).toContainText('修改');
-  result.phase = 'open-real-diff';
-  await thread.locator('.session-change-file-main').click();
+  result.changeListWithoutDiff = true;
+  result.phase = 'open-current-diff';
+  await change.click();
   const groups = page.locator('.editor-group-container');
-  const diff = index => groups.nth(index).locator('.monaco-diff-editor').filter({ visible: true });
+  const editor = index => groups.nth(index).locator('.editor-instance .monaco-editor').filter({ visible: true });
+  const lines = index => editor(index).locator('.view-lines');
   const assertDiff = async index => {
-    await expect(diff(index).locator('.editor.original .view-lines[role="presentation"]')).toContainText('history v1 line 01');
-    await expect(diff(index).locator('.editor.modified .view-lines[role="presentation"]')).toContainText('history v2 line 01');
+    await expect(editor(index)).toHaveCount(2);
+    await expect(lines(index).last()).toContainText('history v2 line 01');
+    await expect(lines(index).first()).not.toContainText('history v1 line 01');
   };
   await assertDiff(0);
-  expect(result.reads.filter(read => read.phase === 'open-real-diff')).toHaveLength(1);
+  expect(result.reads.filter(read => read.phase === result.phase)).toHaveLength(1);
   result.singleDiffRead = true;
-  result.phase = 'copy-diff-uri';
-  await command('boxteam.resource.copyUri');
-  const copied = await page.evaluate(() => navigator.clipboard.readText());
-  const canonicalFile = file.file_path.startsWith(`boxteam://${owner.gatewayId}/`) ? file.file_path
-    : file.file_path.replace('boxteam://', `boxteam://${owner.gatewayId}/`);
-  // 预期按公开合同独立构造，不能从地址响应取同一值当作验证。
-  expect(copied).toBe(`boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/changes/${owner.sessionId}/${turns[1]}/${canonicalFile.slice('boxteam://'.length)}`);
-  expect(result.addresses.filter(read => read.phase === result.phase)).toEqual([{ phase: result.phase,
-    path: '/api/gateway/resource-addresses/change', body: { local_gateway_id: owner.gatewayId, resource_gateway_id: owner.gatewayId,
-      workspace_id: owner.workspaceId, session_id: owner.sessionId, changeset_id: changesetId, file_uri: file.file_path } }]);
-  expect(result.reads.filter(read => read.phase === result.phase)).toEqual([]);
-  result.diffReference = copied;
-  result.phase = 'close-diff-restore-thread';
-  // 关闭 Diff 后原 Thread 重新激活，会自行重读更改面板；先结清该读取再计量 URI 打开。
-  const [panelRestore] = await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/changesets/${encodeURIComponent(changesetId)}`),
-    command('workbench.action.closeActiveEditor'),
-  ]);
-  expect(panelRestore.status()).toBe(200);
-  await expect(thread.locator('.session-change-file-main')).toBeVisible();
-  await expect(thread.getByText('正在读取会话变更...', { exact: true })).toHaveCount(0);
-  result.phase = 'reopen-diff-uri';
-  await command('workbench.action.quickOpen', copied);
-  await quick.getByText('打开链接', { exact: true }).click();
-  await assertDiff(0);
-  expect(result.reads.filter(read => read.phase === result.phase)).toEqual([{ phase: result.phase,
-    path: `/api/v1/sessions/${owner.sessionId}/changesets/${encodeURIComponent(changesetId)}`,
-    gatewayId: owner.gatewayId, workspaceId: owner.workspaceId }]);
-  result.diffUriReopened = true;
-  result.phase = 'split-original-diff';
+  result.phase = 'split-current-diff';
   await command('workbench.action.splitEditorRight');
   await expect(groups).toHaveCount(2);
   await assertDiff(0); await assertDiff(1);
   expect(result.reads.filter(read => read.phase === result.phase)).toEqual([]);
   result.splitShared = true;
-  const modified = diff(1).locator('.editor.modified');
-  await modified.getByRole('textbox').focus(); await page.keyboard.insertText('UNEXPECTED MUTATION');
-  await assertDiff(1); await expect(modified.locator('.view-lines[role="presentation"]')).not.toContainText('UNEXPECTED MUTATION');
+  await editor(1).last().getByRole('textbox').focus();
+  await page.keyboard.insertText('UNEXPECTED MUTATION');
+  await expect(lines(1).last()).not.toContainText('UNEXPECTED MUTATION');
   result.readonly = true;
-  // 原 Thread 保持可见；Diff 左右及 patch 的选择均交同一个草稿 writer。
+
   await groups.nth(0).getByRole('tab').filter({ hasText: owner.title }).click();
   const composer = thread.locator('textarea[data-testid="composer-input"]');
   await expect(composer).toBeEnabled();
-  await expect(composer).toHaveValue('');
-  await expect(thread.locator('.session-change-file-main')).toBeVisible();
-  let pasted = '';
-  const paste = async (editor, expected, wholeDocument = false) => {
-    await editor.getByRole('textbox').focus();
-    await page.keyboard.press('ControlOrMeta+Home');
-    await page.keyboard.press(wholeDocument ? 'ControlOrMeta+A' : 'Shift+End');
-    const pending = command('boxteam.resource.pasteSelectionToChat');
-    await expect(quick).toContainText('选择接收草稿的 Thread');
-    await quick.getByRole('option').filter({ hasText: owner.threadId }).click();
-    await pending;
-    pasted += (pasted ? '\n' : '') + expected;
-    await expect(composer).toHaveValue(pasted);
-    expect(result.reads.filter(read => read.phase === result.phase)).toEqual([]);
-    expect(result.sources.filter(read => read.phase === result.phase)).toEqual([]);
-    expect(result.executions).toHaveLength(2);
-    result.pastes.push({ phase: result.phase, content: expected });
-  };
-  result.phase = 'paste-diff-original';
-  await paste(diff(1).locator('.editor.original'), 'history v1 line 01');
-  result.phase = 'paste-diff-modified';
-  await paste(modified, 'history v2 line 01');
-  result.phase = 'diff-uri-chat-capability';
-  const unavailable = await command('boxteam.resource.attachToChat').then(() => '', error => String(error));
-  expect(unavailable).toContain('此资源尚未提供规范引用能力');
-  const rawAttach = page.evaluate(async ({ reference, owner }) => {
-    try {
-      await globalThis.workbench.commands.executeCommand('boxteam.resource.attachToChat', globalThis.workbench.URI.parse(reference), owner);
-      return '';
-    } catch (error) { return String(error); }
-  }, { reference: copied, owner: workspaceOwner });
+  await editor(1).last().getByRole('textbox').focus();
+  await page.keyboard.press('ControlOrMeta+A');
+  const paste = command('boxteam.resource.pasteSelectionToChat').then(() => null, error => error);
   await expect(quick).toContainText('选择接收草稿的 Thread');
   await quick.getByRole('option').filter({ hasText: owner.threadId }).click();
-  expect(await rawAttach).toContain('更改 URI 用于打开 Diff');
-  await expect(composer).toHaveValue(pasted);
-  expect(result.reads.filter(read => read.phase === result.phase)).toEqual([]);
-  expect(result.sources.filter(read => read.phase === result.phase)).toEqual([]);
-  expect(result.executions).toHaveLength(2);
-  result.diffReferenceNotOfferedAsReadable = true;
-  result.phase = 'open-original-patch';
-  await command('boxteam.changes.openPatch');
-  const text = () => groups.nth(1).locator('.editor-instance .monaco-editor').filter({ visible: true });
-  await expect(text().locator('.view-lines')).toContainText('+history v2 line 01');
-  result.patch = true;
-  result.phase = 'paste-patch';
-  await paste(text(), file.diff_text, true);
-  await command('workbench.action.closeActiveEditor'); await assertDiff(1);
-  await groups.nth(0).getByRole('tab').filter({ hasText: 'diff-history.txt' }).click();
-  await assertDiff(0);
+  expect(await paste).toBeNull();
+  await expect(composer).toHaveValue(/history v2 line 01/);
+  const pasted = await composer.inputValue();
+  await groups.nth(0).getByRole('tab').filter({ hasText: filePath }).click();
   await command('workbench.action.focusSecondEditorGroup');
-  result.phase = 'migrate-legacy-resource';
-  const legacy = await page.evaluate(({ owner, file, changesetId }) => globalThis.workbench.URI.from({
-    scheme: 'boxteam-change', authority: owner.workspaceId,
-    path: `/${owner.sessionId}/${changesetId}/after/diff-history.txt`,
-    query: JSON.stringify({ owner: { ...owner, routeId: 'retired-route', title: '旧标题' }, changesetId, filePath: file.file_path,
-      editId: file.latest_edit_id, phase: 'after' }),
-  }).toString(), { owner, file, changesetId });
-  await command('_workbench.open', legacy, [1, { pinned: true }]);
-  await expect(text().locator('.view-lines')).toContainText('history v2 line 01');
-  expect(result.reads.filter(read => read.phase === result.phase)).toEqual([]);
-  result.legacyMigrated = true;
-  await command('workbench.action.closeActiveEditor'); await assertDiff(1);
   result.phase = 'diff-refresh-restore';
-  // 原正常 Reload Window 会等待生命周期提交；浏览器强制导航不保证异步存储完成。
   const reload = () => Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), command('workbench.action.reloadWindow')]);
   await reload();
   await assertDiff(0); await assertDiff(1);
@@ -244,6 +151,7 @@ try {
   result.pasteRestored = true;
   await groups.nth(0).getByRole('tab').filter({ hasText: 'diff-history.txt' }).click();
   await command('workbench.action.focusSecondEditorGroup');
+  const text = () => editor(1);
   result.phase = 'readonly-source';
   await command('workbench.action.focusSecondEditorGroup');
   const source = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/agent-spec/root/AGENTS.md`;
@@ -352,12 +260,14 @@ try {
     await expect(text()).toHaveCount(1);
     await expect(text().locator('.view-lines')).toContainText('只读来源模型验收');
   }
-  await verifyEditorNavigation({ page, command, owner, fileUri: file.file_path, result });
+  await verifyEditorNavigation({ page, command, owner, fileUri, result });
   await verifyViewNavigation({ page, command, owner, result });
   await command('workbench.action.closeAllEditors');
   result.phase = 'last-close-reopen';
-  await command('_workbench.open', legacy, [0, { pinned: true }]);
-  await expect(groups.nth(0).locator('.editor-instance .view-lines')).toContainText('history v2 line 01');
+  await page.getByTestId(`catalog-node-${workspaceKey}-${owner.sessionId}`).locator(`button[data-session-id="${owner.sessionId}"]`).dblclick();
+  await command('workbench.view.scm');
+  await change.click();
+  await assertDiff(0);
   expect(result.reads.filter(read => read.phase === result.phase)).toHaveLength(1);
   result.lastCloseRereads = true;
   expect([...result.reads, ...result.sources].every(read => read.gatewayId === owner.gatewayId && read.workspaceId === owner.workspaceId)).toBe(true);

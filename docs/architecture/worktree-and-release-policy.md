@@ -25,7 +25,7 @@
 - 验证记录实际 checkout、基础 SHA、受影响未提交内容指纹及命令。运行中相关源码变化后，已有结果只证明原输入，不直接归给最新工作树。
 - 验证优先级不替代测试隔离：根源码也使用 `out/tests/` 下的工作区，不把仓库注册成业务测试工作区。现有集成/E2E 闸门、外部超时与内存保护继续生效。
 
-供开发者查看的固定 dev 实例从根 worktree 启动 Workbench Vite 与 Browser 前端，从 `out/worktrees/dev/` 启动 Launcher、Gateway、Workspace 后端及 Browser 辅助后端。Terminal attach 资源由 Gateway 发布，Terminal 插件由 Gateway 管理。Python 环境、配置模板、Skill 资源均取后端 checkout；Home 和业务工作区独立属于 dev。启动器显式传入两侧路径，并在日志和状态中展示。同步时核对 DTO、生成协议及公开路由；这种组合不替代 release 的同提交验收。根源码自测使用 `bun run dev:root`，实验默认仍从自己的 checkout 启动整组服务。
+固定 dev 组合根 Workbench/Vite 和 dev checkout 的后台，运行拓扑见[源码实例运行与验证](runtime-distribution.md#源码实例运行与验证)。同步时核对 DTO、生成协议及公开路由；release 从同一个干净候选提交验证完整产物。
 
 ## worktree 脚本
 
@@ -152,16 +152,27 @@ bun run release:policy record <published-sha> --accepted-by-user --evidence='<�
 
 已发布迁移原则上冻结；默认支持窗口外的升级明确拒绝并说明支持边界，用户要求更旧来源时再扩大支持。缩小支持窗口不能直接删掉新库初始化或受支持库升级仍依赖的历史步骤，不能重排已登记版本。软件识别已有支持合同的旧版本后，自动沿原生命周期停写、备份、迁移、校验并恢复服务；只有未知版本或涉及数据取舍时才需要用户决定。普通 I/O 或运行故障明确失败并保留原件，不伪报迁移完成。
 
+## 启动升级与显式维护
+
+正常初始化通过 [启动迁移入口](../../configs/maintenance/startup.py) 执行受支持且无需取舍的跨资源升级，数据库的有序增量由各 owner 在开放服务前执行。产品行为见[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
+
+- 源码 checkout 可用 `uv run python -m configs.boxteam migrate --preview` 只读预检。旧工作区身份需要核验时，预检可以通过现有连接访问远端。发现未知版本或数据取舍时保留原件，请用户决定；未结算的操作由原 owner 处理。
+- 运行时配置需要定向预检时，用 `uv run python -m configs.boxteam migrate-runtime-config --preview --migration-workspace /absolute/workspace`，可重复指定工作区。若需要明确日志取值，先核对冲突，再按实际决定提供 `--level`、`--pretty`。停服务后移除 `--preview` 执行同一维护。它按候选更新配置文件和 SQLite 中的配置资产，保留备份与待生效状态。
+- 维护中断时按所属入口及 journal 的冻结计划继续，支持恢复的操作可沿同一入口用 `--restore` 恢复原件。若目标已有后续写入，恢复会拒绝覆盖。启动接续已有 journal 的范围与发起新迁移的范围分别由入口登记。用户明确回退后保留原方向。
+- 固定开发来源的显式维护按原授权及适用版本执行。落盘的候选、备份或迁移回执只证明该次转换，发布支持仍按[release 支持基线](#release-支持基线)核实。
+
 ## 迁移目录与边界
 
 ```text
 configs/
 ├── migrations/
-│   └── legacy.py                   既有旧配置族的显式导入
+│   ├── gateway/                    Gateway 配置域的有版本转换
+│   └── workspace/                  Workspace 配置域的有版本转换
 └── maintenance/
     ├── layout.py                   布局维护与显式旧文件处理
     ├── runtime_logging_*.py        运行配置跨资源维护
-    └── workspace_identity_*.py     身份预检、提交与恢复
+    ├── workspace_identity_*.py     身份预检、提交与恢复
+    └── startup.py                  启动升级预检及协调
 
 <数据库 owner>/
 └── migrations/
@@ -169,6 +180,6 @@ configs/
     └── ...                         必要回调仍由 owner 清单显式排序
 ```
 
-Gateway state、Workspace state 与已有资源路径调整涉及的 12 个 SQLite owner，SQL 统一放在自身 `migrations/`；后者包括 session catalog/control 系列、attachment blob、config source、rollout activation/fork/storage 与 workspace files。这次只完成资源目录落位，不修改 SQL 字节、schema 版本或升级策略。顺序继续由 `_schema.py` / owner 清单唯一决定，不扫描文件名推导版本；静态结构 SQL 不因目录名而被当作增量迁移自动执行，显式离线维护仍归原 owner。以后有 release 证据的配置域有序转换可放 `configs/migrations/<domain>/`，不预造空目录或 V1。配置域与各数据库独立版本化，复用既有 `SQLiteStateDatabase`，不新增全仓迁移调度框架。
+JSONC 文档与 SQLite 配置快照的语义转换归 [`configs/migrations/<domain>/`](../../configs/migrations)，跨资源协调归 [`configs/maintenance/`](../../configs/maintenance)。数据库 schema 增量归各 owner 的 `migrations/`，由原 schema 清单登记顺序。静态结构 SQL 继续按原初始化入口执行。
 
-迁移源码按域和版本组织，不加 `YYYY/MM/DD` 作为执行顺序。日期仅用于实验、证据与备份。正常初始化／升级在停止原 writer 后自动调用受支持来源的原维护 owner；配置 loader 仍只读取当前格式，不双读、不派生旧身份。显式维护入口保留预检、取舍与恢复，和自动入口共用备份、发布及校验链。用户明确回退后保留原方向，不在下次启动自动反转。历史 release 证据缺失时保留既有迁移，不据此增加猜测的兼容来源或删除历史版本。
+任意持久格式的显式转换放在所属 owner 的 `migrations/`，文件名体现源版本、源格式、目标版本和目标格式，步骤由 owner 显式注册。日期仅用于实验、证据与备份。命名与多阶段目录示例见[版本升级与迁移约定](../../.codex/skills/version-upgrade-conventions/SKILL.md)。

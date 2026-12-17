@@ -21,7 +21,7 @@ import {
 import type { ExecutionItemReference } from "../../state/session/internalExecutionHistory";
 import { errorMessage } from "../../utils/errorMessage";
 import { useTurnBootstrap } from "./bootstrap";
-import { useTurnDetailLoader } from "./details";
+import { restoreExecutionItemBodies, useTurnDetailLoader } from "./details";
 import { useContextNoticeLoader } from "./contextNotices";
 import { writeTurnLoadFailure } from "./turnLoadSupport";
 import {
@@ -41,6 +41,7 @@ export function useSessionTurnHistory({
   sessionCacheKey,
   getCurrentTimeline,
   reloadNonce,
+  reconcileOnReload,
   setState,
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
@@ -52,6 +53,7 @@ export function useSessionTurnHistory({
   sessionCacheKey: string | null;
   getCurrentTimeline: () => SessionTurnTimeline | null;
   reloadNonce: number;
+  reconcileOnReload?: boolean;
   setState: SetAppState;
 }) {
   const generationRef = useRef(0);
@@ -63,7 +65,7 @@ export function useSessionTurnHistory({
         invalidatedTurnIdsRef.current.add(turnId);
       }
       setState((previous) => {
-        const current = previous.turnTimelinesBySession.get(sessionCacheKey);
+        const current = previous.turnTimelinesByThreadScope.get(sessionCacheKey);
         if (!current) return previous;
         let next = current;
         for (const turnId of missingTurnIds) {
@@ -71,8 +73,8 @@ export function useSessionTurnHistory({
         }
         return {
           ...previous,
-          turnTimelinesBySession: writeTurnTimelineCache(
-            previous.turnTimelinesBySession,
+          turnTimelinesByThreadScope: writeTurnTimelineCache(
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
             next,
           ),
@@ -98,6 +100,26 @@ export function useSessionTurnHistory({
     () => () => requestScopeController.abort(),
     [requestScopeController],
   );
+  const refreshExecution = useCallback(async (executionId: string) => {
+    if (apiPort === null || !sessionId || !sessionCacheKey || requestScopeController.signal.aborted) return;
+    const generation = generationRef.current;
+    const page = await loadSessionHistory(apiPort, sessionId, {
+      execution_id: executionId,
+      include: ["internal", "reasoning_summary", "tool_summary", "final_response"],
+    }, workspaceId, requestScopeController.signal, threadId);
+    setState(previous => {
+      const current = previous.turnTimelinesByThreadScope.get(sessionCacheKey);
+      if (requestScopeController.signal.aborted || !current || current.generation !== generation) return previous;
+      const epoch = decideTurnProjectionEpoch(current.projectionEpoch, page.projection_epoch);
+      if (epoch === "refresh_bootstrap") {
+        return {...previous, sessionHistoryReloadNonce: previous.sessionHistoryReloadNonce + 1};
+      }
+      if (epoch === "discard_older" || !page.internal_executions?.length
+        || (page.source_view_revision ?? -1) < (current.historyViewRevision ?? 0)) return previous;
+      return {...previous, turnTimelinesByThreadScope: writeTurnTimelineCache(previous.turnTimelinesByThreadScope,
+        sessionCacheKey, applyTurnHistoryPage(current, page, "details"))};
+    });
+  }, [apiPort, sessionId, sessionCacheKey, requestScopeController, workspaceId, threadId, setState]);
   const reconcileTranscriptHistory = useCallback(async (position: TranscriptHistoryVersion) => {
     const timeline = getCurrentTimeline();
     if (apiPort === null || !sessionId || !sessionCacheKey || !timeline || requestScopeController.signal.aborted) return;
@@ -109,6 +131,11 @@ export function useSessionTurnHistory({
     }
     if (position.history_view_revision <= (timeline.historyViewRevision ?? 0)) return;
 
+    if (position.internal_execution_id) {
+      await refreshExecution(position.internal_execution_id);
+      return;
+    }
+
     const anchorTurnId = timeline.hasAfter
       ? timeline.bodyWindowTurnIds?.at(-1) ?? timeline.orderedTurnIds.at(-1)
       : timeline.orderedTurnIds.at(-1);
@@ -118,38 +145,18 @@ export function useSessionTurnHistory({
     workspaceId, requestScopeController.signal, threadId);
     if (requestScopeController.signal.aborted) return;
     setState(previous => {
-      const current = previous.turnTimelinesBySession.get(sessionCacheKey);
+      const current = previous.turnTimelinesByThreadScope.get(sessionCacheKey);
       if (!current || current.generation !== timeline.generation || requestScopeController.signal.aborted) return previous;
       const pageEpoch = decideTurnProjectionEpoch(current.projectionEpoch, page.projection_epoch);
       if (pageEpoch === "refresh_bootstrap") {
         return { ...previous, sessionHistoryReloadNonce: previous.sessionHistoryReloadNonce + 1 };
       }
       if (pageEpoch === "discard_older" || (page.source_view_revision ?? 0) < position.history_view_revision) return previous;
-      return { ...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession, sessionCacheKey,
+      return { ...previous, turnTimelinesByThreadScope: writeTurnTimelineCache(previous.turnTimelinesByThreadScope, sessionCacheKey,
         applyTurnHistoryPage(current, page, current.hasAfter ? "details" : anchorTurnId ? "after" : "around")) };
     });
-  }, [apiPort, getCurrentTimeline, refreshTurnHistory, requestScopeController.signal, sessionCacheKey, sessionId,
+  }, [apiPort, getCurrentTimeline, refreshExecution, refreshTurnHistory, requestScopeController.signal, sessionCacheKey, sessionId,
     setState, threadId, workspaceId]);
-  const refreshExecution = useCallback(async (executionId: string) => {
-    if (apiPort === null || !sessionId || !sessionCacheKey || requestScopeController.signal.aborted) return;
-    const generation = generationRef.current;
-    const page = await loadSessionHistory(apiPort, sessionId, {
-      execution_id: executionId,
-      include: ["internal", "reasoning_summary", "tool_summary", "final_response"],
-    }, workspaceId, requestScopeController.signal, threadId);
-    setState(previous => {
-      const current = previous.turnTimelinesBySession.get(sessionCacheKey);
-      if (requestScopeController.signal.aborted || !current || current.generation !== generation) return previous;
-      const epoch = decideTurnProjectionEpoch(current.projectionEpoch, page.projection_epoch);
-      if (epoch === "refresh_bootstrap") {
-        return {...previous, sessionHistoryReloadNonce: previous.sessionHistoryReloadNonce + 1};
-      }
-      if (epoch === "discard_older" || !page.internal_executions?.length
-        || (page.source_view_revision ?? -1) < (current.historyViewRevision ?? 0)) return previous;
-      return {...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession,
-        sessionCacheKey, applyTurnHistoryPage(current, page, "details"))};
-    });
-  }, [apiPort, sessionId, sessionCacheKey, requestScopeController, workspaceId, threadId, setState]);
   const loadTurnDetailsRaw = useTurnDetailLoader({
     apiPort,
     sessionId,
@@ -191,13 +198,13 @@ export function useSessionTurnHistory({
     const itemIds = executionItems.map(item => item.itemId);
     executionBodyWindow.current = itemIds;
     setState(previous => {
-      const current = previous.turnTimelinesBySession.get(sessionCacheKey);
+      const current = previous.turnTimelinesByThreadScope.get(sessionCacheKey);
       if (!current) return previous;
       const retained = current.bodyWindowTurnIds;
       const retainedItems = current.bodyWindowExecutionItemIds;
       if (retained?.length === turnIds.length && retained.every((id, index) => id === turnIds[index])
         && retainedItems?.length === itemIds.length && retainedItems.every((id, index) => id === itemIds[index])) return previous;
-      return { ...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession,
+      return { ...previous, turnTimelinesByThreadScope: writeTurnTimelineCache(previous.turnTimelinesByThreadScope,
         sessionCacheKey, { ...current, bodyWindowTurnIds: turnIds, bodyWindowExecutionItemIds: itemIds }) };
     });
     const generation = generationRef.current;
@@ -207,24 +214,8 @@ export function useSessionTurnHistory({
         if (requestScopeController.signal.aborted) return;
         await loadTurnDetails(missing.slice(index, index + 4));
       }
-      const byExecution = new Map<string, string[]>();
-      for (const reference of executionItems) {
-        const execution = timeline?.internalExecutions.find(item => item.execution_id === reference.executionId);
-        if (!execution?.display_items.some(part => part.item_id === reference.itemId && part.bodyEvicted)) continue;
-        const ids = byExecution.get(reference.executionId) ?? [];
-        if (!ids.includes(reference.itemId)) ids.push(reference.itemId);
-        byExecution.set(reference.executionId, ids);
-      }
-      for (const [executionId, ids] of byExecution) for (let index = 0; index < ids.length; index += 4) {
-        if (requestScopeController.signal.aborted) return;
-        const execution = timeline?.internalExecutions.find(entry => entry.execution_id === executionId);
-        if (!execution?.sourceViewId || execution.sourceViewRevision === undefined) continue;
-        const selected = ids.slice(index, index + 4).filter(id => executionBodyWindow.current.includes(id));
-        if (!selected.length) continue;
-        await loadTurnDetails([], null, false, ["internal", "assistant", "thinking", "tool_call", "tool_result"],
-          undefined, {executionId, itemIds: selected,
-            sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision});
-      }
+      await restoreExecutionItemBodies(timeline?.internalExecutions ?? [], executionItems,
+        () => executionBodyWindow.current, requestScopeController.signal, loadTurnDetails);
     } catch (error) {
       if (!requestScopeController.signal.aborted) {
         writeTurnLoadFailure(setState, sessionCacheKey, generation, errorMessage(error));
@@ -251,6 +242,7 @@ export function useSessionTurnHistory({
     workspaceId,
     sessionCacheKey,
     reloadNonce,
+    reconcileOnReload,
     manualReloadNonce,
     getCurrentTimeline,
     generationRef,

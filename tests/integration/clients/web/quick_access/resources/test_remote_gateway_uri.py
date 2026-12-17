@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -15,7 +14,9 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
+from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.clients.web.quick_access.resources.test_thread_references import (
     _configure_gateway_url,
@@ -99,7 +100,7 @@ async def _prepare_history_runtime(client: httpx.Client, gateway_id: str, worksp
                                             package_version=package_version, plugin_ids=("terminal", "browser"))
 
 
-@pytest.mark.parametrize("scenario", ("connection-capacity", "resources"))
+@pytest.mark.parametrize("scenario", ("connection-capacity", "resources", "shared-working-copy"))
 def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse(
     request: pytest.FixtureRequest,
     remote_uri_environment: ModelStreamReplay,
@@ -120,9 +121,9 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     seed_developer_tools_package(prepared_developer_tools_package, network.gateway_homes[1])
     asyncio.run(_prepare_history_runtime(client_b, gateway_b, network.workspace_id, prepared_developer_tools_package.name))
 
-    def register_remote(port: int) -> dict[str, object]:
+    def register_remote(port: int, *, name="URI 远端 B", username="uri-integration") -> dict:
         response = client_a.post("/api/gateway/remote-gateways", json={
-            "name": "URI 远端 B", "host": "127.0.0.1", "port": 22, "username": "uri-integration",
+            "name": name, "host": "127.0.0.1", "port": 22, "username": username,
             "private_key_path": topology["private_key"], "remote_gateway_port": port,
         })
         response.raise_for_status()
@@ -134,16 +135,28 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
 
     original_port, changed_port = topology["ports"][3:5]
     registered = register_remote(original_port)
-    connection_id = registered["remote_gateways"][0]["gateway_connection_id"]
+    primary, = registered["remote_gateways"]
+    connection_id = primary["gateway_connection_id"]
+    alternate = None
+    if scenario == "shared-working-copy":
+        linked = register_remote(original_port, name="URI 远端 B 第二连接", username="uri-integration-alternate")
+        alternate, = (item for item in linked["remote_gateways"] if item["gateway_connection_id"] != connection_id)
+        workspace = network.workspace_roots[1]
+        tracked = workspace / "same-uri.txt"
+        tracked.write_text("GIT BASELINE B\n", encoding="utf-8")
+        for arguments in (("init",), ("add", tracked.name),
+                          ("-c", "user.name=Resource Test", "-c", "user.email=resource@example.test", "commit", "-m", "initial")):
+            subprocess.run(["git", *arguments], cwd=workspace, check=True, capture_output=True, timeout=15)
+        tracked.write_text("REMOTE-TEXT-B 😀\n", encoding="utf-8")
     result_path = context.artifacts_dir / "remote-uri.json"
     screenshot_path = context.artifacts_dir / "remote-uri.png"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "330", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "330", "--",
                "node", "tests/integration/clients/web/quick_access/resources/remote_gateway_uri.mjs"]
     fixture = {
         "baseUrl": str(client_a.base_url).rstrip("/"), "gatewayA": gateway_a, "gatewayB": gateway_b,
         "workspaceId": network.workspace_id, "interaction": _interaction(network.workspace_roots[1]),
         "resultPath": str(result_path), "screenshotPath": str(screenshot_path), "scenario": scenario,
+        "connections": [primary, alternate],
     }
     host_actions = []
     with ExitStack() as cleanup, chromium_temporary_environment(
@@ -214,6 +227,31 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
                 assert new_connection != connection_id
                 receipt = {"action": action, "target": target, "old_connection": connection_id,
                            "new_connection": new_connection}
+            elif action == "change-file":
+                source = network.workspace_roots[1] / "same-uri.txt"
+                stat = source.stat()
+                source.write_text("EXTERNAL DISK CHANGE\n", encoding="utf-8")
+                # 保留原 mtime，让实际保存经过 Gateway 和后端的原字节 revision 检查。
+                os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                receipt = {"action": action}
+            elif action == "revoke-file-write":
+                key = "gateway_mutable_override"
+                path = f"/api/gateway/config/sources/{key}"
+                current = client_b.get(path).raise_for_status().json()["data"]
+                document = commentjson.loads(current["jsonc"])
+                document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
+                    "default_effect": "allow", "rules": [{
+                        "capability": "file_write", "effect": "deny", "principal_ref": principal_ref_for_gateway(gateway_a),
+                    }],
+                }
+                edited = client_b.put(path, json={
+                    "gateway_id": gateway_b, "source_key": key, "jsonc": json.dumps(document),
+                    "base_file_digest": current["file_digest"], "base_layer_revision": current["layer_revision"],
+                    "base_layer_digest": current["layer_digest"], "expected_active_revision": current["active_revision"],
+                    "expected_active_digest": current["active_digest"], "idempotency_key": "resource-working-copy-revoke",
+                }).raise_for_status()
+                assert edited.json()["data"]["edit"]["state"] == "active", edited.text
+                receipt = {"action": action, "request_id": edited.headers["X-Request-ID"]}
             else:
                 raise AssertionError(f"未知浏览器进程协调动作：{action}")
             host_actions.append(receipt)
@@ -225,6 +263,10 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     assert result["phase"] == "complete" and result["pageErrors"] == []
     if scenario == "connection-capacity":
         assert result["connectionCapacity"]
+    elif scenario == "shared-working-copy":
+        assert result["sharedWorkingCopy"]
+        assert result["newWindowWorkingCopyRoute"]["connectionId"] == connection_id
+        assert result["newWindowWorkingCopyRoute"]["requestIds"]
     else:
         assert all(result[name] for name in ("remoteText", "remoteReadonlySource", "lateOpenKeptOwnerAndGroup",
             "exactMainChild", "copyWithoutBody", "normalRestore", "offlineRejected", "reusedRouteRejected", "newRouteReopened"))
@@ -232,6 +274,11 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     # 浏览器请求与真实下游 socket 逐一对应，不能只凭编辑器标题判断归属。
     observations = {role: [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
                     for role, path in network.observation_paths.items()}
+    if scenario == "shared-working-copy":
+        for request_id in result["newWindowWorkingCopyRoute"]["requestIds"]:
+            assert any(item["request_id"] == request_id and item["response_request_id"] == request_id
+                       for item in observations["backend-b"])
+            assert not any(item["request_id"] == request_id for item in observations["backend-a"])
     for receipt in result["remoteBodyReceipts"]:
         request_id = receipt["requestId"]
         assert receipt["gatewayId"] == gateway_b and receipt["workspaceId"] == network.workspace_id
@@ -264,7 +311,8 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
     with remote_uri_environment.control._condition:
         calls = {key: count for key, count in remote_uri_environment.control._counters.items()
                  if key.startswith("model_call/")}
-    assert sum(calls.values()) == (0 if scenario == "connection-capacity" else 1), calls
+    assert sum(calls.values()) == (1 if scenario == "resources" else 0), calls
     for marker, workspace in zip(("A", "B"), network.workspace_roots, strict=True):
-        assert (workspace / "same-uri.txt").read_text(encoding="utf-8") == f"REMOTE-TEXT-{marker} 😀\n"
+        expected = "EXTERNAL DISK CHANGE\n" if scenario == "shared-working-copy" and marker == "B" else f"REMOTE-TEXT-{marker} 😀\n"
+        assert (workspace / "same-uri.txt").read_text(encoding="utf-8") == expected
         assert (workspace / "AGENTS.md").read_text(encoding="utf-8") == f"# 相同名称\nREMOTE-AGENTS-{marker} 😀\n"

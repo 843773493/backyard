@@ -103,6 +103,7 @@ export interface CatalogOutboxDriverInput {
   adapter?: SessionCatalogOperationsAdapter;
   /** 失败闭包只在 confirmed owner 完成权威刷新与本地投影后清理。 */
   reconcileFailure?: CatalogOutboxFailureReconciler;
+  onStatusReadError?: (error: unknown) => void;
   /** 每次 outbox 变化（含同步 pending 与对账）都回调，供 UI 立即重投影。 */
   onChange?: (outbox: CatalogOutbox) => void;
   /** 跨 tab 通知通道；未提供时不广播，但本地流程完全一致。 */
@@ -275,7 +276,7 @@ export function createSessionCatalogOutboxDriver(
       try {
         result = await withRequestSignal((signal) => adapter.enqueue(
           input.port,
-          input.workspaceTarget,
+          { ...input.workspaceTarget, gateway_connection_id: batch[0].gateway_connection_id },
           catalogOutboxBatchToIntents(batch),
           signal,
         ));
@@ -408,13 +409,30 @@ export function createSessionCatalogOutboxDriver(
       (operation) => operation.state !== "pending_local",
     );
     if (tracked.length === 0) return await reconcileReceipts([], 0);
-    const page = await withRequestSignal((signal) => adapter.queryStatus(
-      input.port, input.workspaceTarget,
-      tracked.map((operation) => operation.client_operation_id), signal,
-    ));
-    for (const operationId of page.unknown_operation_ids) retryableOperationIds.add(operationId);
-    for (const receipt of page.items) retryableOperationIds.delete(receipt.operation_id);
-    return await reconcileReceipts(page.items, page.catalog_revision);
+    const byConnection = new Map<string | undefined, string[]>();
+    for (const operation of tracked) {
+      const connection = operation.gateway_connection_id;
+      const ids = byConnection.get(connection) ?? [];
+      ids.push(operation.client_operation_id);
+      byConnection.set(connection, ids);
+    }
+    const results = await Promise.allSettled([...byConnection].map(([connection, ids]) => withRequestSignal(
+      (signal) => adapter.queryStatus(input.port, { ...input.workspaceTarget, gateway_connection_id: connection }, ids, signal),
+    )));
+    assertActive();
+    const pages = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    const failures = results.filter(result => result.status === "rejected");
+    if (pages.length === 0) throw failures[0].reason;
+    for (const page of pages) {
+      for (const operationId of page.unknown_operation_ids) retryableOperationIds.add(operationId);
+      for (const receipt of page.items) retryableOperationIds.delete(receipt.operation_id);
+    }
+    const reconciled = await reconcileReceipts(pages.flatMap(page => page.items), Math.max(...pages.map(page => page.catalog_revision)));
+    for (const failure of failures) {
+      if (!input.onStatusReadError) throw failure.reason;
+      input.onStatusReadError(failure.reason);
+    }
+    return reconciled;
   };
 
   const reconcileInternal = async (reported?: {

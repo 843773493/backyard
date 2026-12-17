@@ -12,7 +12,7 @@ workspace/  (所有文件直接位于本目录；测试与被测实现按缩进�
 │   └── useWorkspaceRefreshOrchestration.test.tsx
 ├── useWorkspaceSessionActivity.ts               工作区范围的会话后台活动流
 │   └── useWorkspaceSessionActivity.test.tsx
-├── workspaceObservationLifecycle.ts             跨工作区观察注册、暂停与恢复
+├── workspaceObservationLifecycle.ts             按工作区登记前端观察者、暂停与恢复
 │   └── workspaceObservationLifecycle.test.tsx
 ├── useWorkspaceFileWatch.ts                      文件变更观察与重连
 │   ├── useWorkspaceFileWatch.test.tsx

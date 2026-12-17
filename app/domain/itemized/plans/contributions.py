@@ -165,6 +165,7 @@ class ContextContribution:
             "overlay_delta",
             "notice",
             "model_message",
+            "fork_tool_receipt",
         }:
             raise ItemSchemaError(
                 f"contribution-kind-unsupported: 不支持的 ContextContribution.contribution_kind: {self.contribution_kind}"
@@ -214,6 +215,11 @@ class ContextContribution:
         elif role != BaseDeltaRole.NONE:
             raise ItemSchemaError("非 overlay contribution 不得绑定 overlay SourceBinding")
         if self.body is not None:
+            if self.contribution_kind == "fork_tool_receipt" and (
+                not isinstance(self.body, Mapping) or set(self.body) != {"call_item_id"}
+                or not isinstance(self.body["call_item_id"], str) or not self.body["call_item_id"]
+            ):
+                raise ItemSchemaError("fork_tool_receipt 必须引用冻结的工具声明")
             if self.contribution_kind == "model_message":
                 if not isinstance(self.body, Mapping) or set(self.body) != {
                     "message", "result_ref", "output_refs", "dispatch_ref", "coverage",

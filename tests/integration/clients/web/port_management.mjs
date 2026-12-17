@@ -61,8 +61,9 @@ try {
   const refresh = () => refreshButton.click();
   const row = id => cell(id, 'label').locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " monaco-list-row ")]');
   const editor = page.locator('dialog.port-editor');
-  const field = name => ['入口主机', '目标主机', '协议标记'].includes(name)
-    ? editor.getByRole('combobox', { name }) : editor.getByLabel(name, { exact: true });
+  const field = name => ['入口主机', '目标主机'].includes(name)
+    ? editor.getByRole('button', { name, exact: true }) : editor.getByLabel(name, { exact: true });
+  const remoteHost = hosts.items.find(host => host.host_id === 'rgw_c3_b');
   const add = () => page.getByRole('button', { name: '添加端口转发', exact: true }).first().click();
   const save = () => editor.getByRole('button', { name: '保存更改', exact: true }).click();
   const start = () => editor.getByRole('button', { name: '保存并启动', exact: true }).click();
@@ -84,6 +85,13 @@ try {
   await expect(editor.getByRole('group', { name: '入口 · 从哪里访问' })).toBeVisible();
   await expect(editor.getByRole('group', { name: '目标 · 服务在哪里' })).toBeVisible();
   await expect(field('入口主机')).toBeFocused();
+  await page.keyboard.press('Enter');
+  const initialHostMenu = editor.locator('.boxteam-search-dropdown');
+  await expect(hosts.items.length > 8 ? initialHostMenu.getByRole('combobox')
+    : initialHostMenu.getByRole('listbox', { name: '入口主机' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeVisible();
+  await expect(field('入口主机')).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(field('入口地址')).toBeFocused();
   await page.keyboard.press('Tab');
@@ -100,7 +108,11 @@ try {
   await expect(field('目标地址')).toHaveValue('127.0.0.1');
   await field('入口端口').fill('1e3');
   await field('目标端口').fill(String(fixture.remotePort));
-  await field('目标主机').selectOption('rgw_c3_b');
+  await field('目标主机').click();
+  const remoteChoice = editor.locator('.boxteam-search-dropdown').getByRole('option')
+    .filter({ has: page.getByText(remoteHost.label, { exact: true }) });
+  await expect(remoteChoice).toContainText(remoteHost.description);
+  await remoteChoice.click();
   await field('规则名称（可选）').fill('Host 间 SSH 转发');
   await start();
   await expect(editor.getByRole('alert')).toContainText('入口端口');
@@ -115,7 +127,7 @@ try {
     await start();
     await expect(editor.getByRole('alert')).toBeVisible();
     await expect(field('入口端口')).toHaveValue(String(fixture.localPort));
-    await expect(field('目标主机')).toHaveValue('rgw_c3_b');
+    await expect(field('目标主机')).toHaveText(remoteHost.label);
     assert.equal((await api(endpoint)).items.length, 0, '失败不生成假规则');
   } finally { await page.unroute(createPath, failCreate); }
   const countBeforeCreate = mutations.length;
@@ -178,7 +190,17 @@ try {
     assert.deepEqual(await layout(), stableLayout);
     await expect(cell(forward.forward_id, 'label')).toContainText('Host 间 SSH 转发');
     await page.screenshot({ path: artifacts + '/ports-refresh-pending.png' });
+    await editByKeyboard(forward.forward_id);
+    const draftName = field('规则名称（可选）');
+    await draftName.fill('刷新期间的转发草稿');
+    const beforeRefresh = mutations.length;
     await receipt('GET', '', () => releaseRead());
+    await expect(draftName).toHaveValue('刷新期间的转发草稿');
+    await expect(field('入口端口')).toHaveValue(String(fixture.localPort));
+    assert.equal(mutations.length, beforeRefresh, '刷新不能提交草稿');
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeHidden();
+    result.draftPreservedAfterOwnerRefresh = true;
   } finally { releaseRead(); await page.unroute(listRoute, delayedRead); }
   const failedRead = route => route.request().method() === 'GET' ? route.abort('connectionfailed') : route.continue();
   await page.route(listRoute, failedRead);
@@ -206,7 +228,7 @@ try {
   await cell(forward.forward_id, 'label').dblclick();
   const name = field('规则名称（可选）');
   await name.fill('SSH 开发服务');
-  await field('协议标记').selectOption('http');
+  await editor.getByRole('combobox', { name: /^协议标记/ }).selectOption('http');
   const updated = await receipt('PUT', `/${forward.forward_id}`, () => name.press('Enter'));
   await expect(editor).toBeHidden();
   assert.equal(updated.items[0].forward_id, forward.forward_id);

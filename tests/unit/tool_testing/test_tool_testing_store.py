@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.tool_testing.store import ToolTestStore
 from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
@@ -40,7 +39,7 @@ def test_tool_test_store_lists_readable_run_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("native", ["/private/tool-test.json", r"C:\private\tool-test.json", r"\\server\share\tool-test.json"])
-@pytest.mark.parametrize("stage", ["initialize", "reset_tool", "prepare_case", "write_case", "write_run", "read_run", "list_runs"])
+@pytest.mark.parametrize("stage", ["initialize", "reset_tool", "prepare_attempt", "write_attempt", "write_run", "read_run", "list_runs"])
 @pytest.mark.parametrize("sink_fails", [False, True], ids=["log-ok", "log-failed"])
 def test_store_io_failure_keeps_original_in_diagnostics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
@@ -50,15 +49,16 @@ def test_store_io_failure_keeps_original_in_diagnostics(
     store.reset_tool("apply_patch")
     payload = {"run_id": "run_a", "tool_name": "apply_patch", "created_at": "1"}
     store.write_run("run_a", payload)
-    case = store.prepare_case_dir(tool_name="apply_patch", model_ref=ModelReferenceDTO(provider_id="provider", model_id="general"), case_id="case")
+    attempt = store.prepare_attempt_dir(tool_name="apply_patch", run_id="run_a", attempt_id="attempt_a")
+    next_attempt = store.attempt_dir("apply_patch", "run_a", "attempt_b")
     original = PermissionError(13, f"原生 I/O 错误 {native}", native)
     if sink_fails:
         diagnostic_sink.primary = original
     method, target = {
         "initialize": ("mkdir", store.root),
         "reset_tool": ("mkdir", store.tool_dir("apply_patch")),
-        "prepare_case": ("mkdir", case),
-        "write_case": ("write_text", case / "result.json.tmp"),
+        "prepare_attempt": ("mkdir", next_attempt),
+        "write_attempt": ("write_text", attempt / "result.json.tmp"),
         "write_run": ("write_text", store.tool_dir("apply_patch") / "run.json.tmp"),
         "read_run": ("read_text", store.tool_dir("apply_patch") / "run.json"),
         "list_runs": ("read_text", store.tool_dir("apply_patch") / "run.json"),
@@ -66,8 +66,8 @@ def test_store_io_failure_keeps_original_in_diagnostics(
     operation = {
         "initialize": lambda: ToolTestStore(root=store.root),
         "reset_tool": lambda: store.reset_tool("apply_patch"),
-        "prepare_case": lambda: store.prepare_case_dir(tool_name="apply_patch", model_ref=ModelReferenceDTO(provider_id="provider", model_id="general"), case_id="case"),
-        "write_case": lambda: store.write_case_json(tool_name="apply_patch", model_ref=ModelReferenceDTO(provider_id="provider", model_id="general"), case_id="case", file_name="result.json", payload={}),
+        "prepare_attempt": lambda: store.prepare_attempt_dir(tool_name="apply_patch", run_id="run_a", attempt_id="attempt_b"),
+        "write_attempt": lambda: store.write_attempt_json(tool_name="apply_patch", run_id="run_a", attempt_id="attempt_a", file_name="result.json", payload={}),
         "write_run": lambda: store.write_run("run_a", payload),
         "read_run": lambda: store.read_run("run_a"),
         "list_runs": lambda: store.list_runs(),

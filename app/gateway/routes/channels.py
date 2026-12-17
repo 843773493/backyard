@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import ExitStack
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 import httpx
 from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
@@ -14,11 +14,11 @@ from fastapi.responses import StreamingResponse
 
 from app.gateway.auth import (
     GatewayAuthContext,
+    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
 from app.gateway.channels.service import ChannelService
-from app.gateway.federation.policy import require_federation_capability
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
@@ -43,6 +43,7 @@ from app.schemas.gateway.channels import (
     ChannelGatewayTarget,
     ChannelMessageSendRequest,
     ChannelRegistrationFlowRequest,
+    ChannelRegistrationReceiptDTO,
     ChannelSnapshotDTO,
     ChannelSnapshotRequest,
     ChannelThreadContextRequest,
@@ -98,22 +99,28 @@ async def _relay(
         return response
 
 
-def _remote_snapshot(
+_ChannelResponse = TypeVar("_ChannelResponse", ChannelSnapshotDTO, ChannelRegistrationReceiptDTO)
+
+
+def _remote_result(
     response: httpx.Response,
     *,
     target: ChannelGatewayTarget,
     request_id: str,
-) -> APIResponse[ChannelSnapshotDTO]:
+    response_type: type[_ChannelResponse],
+) -> APIResponse[_ChannelResponse]:
     if response.is_error:
         raise relay_http_error(response, gateway_id=target.gateway_id, request_id=request_id)
     try:
-        result = APIResponse[ChannelSnapshotDTO].model_validate_json(response.content)
+        result = APIResponse[response_type].model_validate_json(response.content)
     except ValueError as error:
-        raise HTTPException(502, "远端通道快照不符合公开合同") from error
+        raise HTTPException(502, "远端通道响应不符合当前协议版本") from error
+    data = result.data
+    snapshot = data.snapshot if isinstance(data, ChannelRegistrationReceiptDTO) else data
     if (
-        result.data is None
+        snapshot is None
         or result.request_id != request_id
-        or result.data.gateway_id != target.gateway_id
+        or snapshot.gateway_id != target.gateway_id
     ):
         raise HTTPException(502, "远端通道快照的 request_id 或 Gateway 归属不匹配")
     return result
@@ -138,32 +145,39 @@ async def snapshot(
     _require_read(request, auth)
     remote = await _relay(request, payload.target, auth)
     if remote is not None:
-        return _remote_snapshot(
+        return _remote_result(
             remote,
             target=payload.target,
             request_id=get_request_id(request),
+            response_type=ChannelSnapshotDTO,
         )
     return APIResponse(data=await service.snapshot(), request_id=get_request_id(request))
 
 
 @router.post(
     "/api/gateway/channels/registration-flows",
-    response_model=APIResponse[ChannelSnapshotDTO],
+    response_model=APIResponse[ChannelRegistrationReceiptDTO],
 )
 async def registration_flows(
     payload: ChannelRegistrationFlowRequest,
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     service: Annotated[ChannelService, Depends(channel_service)],
-) -> APIResponse[ChannelSnapshotDTO]:
+) -> APIResponse[ChannelRegistrationReceiptDTO]:
     _require_write(request, auth)
     remote = await _relay(request, payload.target, auth)
     if remote is not None:
-        return _remote_snapshot(
+        receipt = _remote_result(
             remote,
             target=payload.target,
             request_id=get_request_id(request),
+            response_type=ChannelRegistrationReceiptDTO,
         )
+        if payload.flow_id is not None and (
+            receipt.data is None or receipt.data.flow_id != payload.flow_id
+        ):
+            raise HTTPException(502, "远端通道注册回执不属于本次流程")
+        return receipt
     try:
         result = await service.registration(payload)
     except (ConfigConflictError, LookupError, RuntimeError, ValueError, httpx.HTTPError) as error:
@@ -184,10 +198,11 @@ async def accounts(
     _require_write(request, auth)
     remote = await _relay(request, payload.target, auth)
     if remote is not None:
-        return _remote_snapshot(
+        return _remote_result(
             remote,
             target=payload.target,
             request_id=get_request_id(request),
+            response_type=ChannelSnapshotDTO,
         )
     try:
         result = await service.mutate_account(payload)
@@ -209,10 +224,11 @@ async def bindings(
     _require_write(request, auth)
     remote = await _relay(request, payload.target, auth)
     if remote is not None:
-        return _remote_snapshot(
+        return _remote_result(
             remote,
             target=payload.target,
             request_id=get_request_id(request),
+            response_type=ChannelSnapshotDTO,
         )
     try:
         result = await service.mutate_binding(payload, request_id=get_request_id(request))

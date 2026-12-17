@@ -2,31 +2,38 @@ import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/edito
 import { t } from '../../../shared/core/i18n/index.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
+import { MutableDisposable, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { IEditorSerializer, IUntypedEditorInput, isResourceEditorInput, Verbosity } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
+import { ModelPlanDirectory } from '../../../web/src/state/modelPlanState.js';
 import { compareSessionMetadata } from '../../../web/src/state/session/sessions.js';
 import type { IResourceEditorInput } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
 import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { threadAttention } from './threadAttention.js';
 
-export type ThreadResourceTab = 'files' | 'changes' | 'tasks' | 'connections' | 'threads' | 'debug';
+import type { ThreadEditorOptions } from './threadPane.js';
+
+export function threadOpenOptions(connectionId: string | undefined, options: ThreadEditorOptions): ThreadEditorOptions {
+  return connectionId ? { ...options, boxteamConnectionId: connectionId, forceReload: true } : options;
+}
+
+export type ThreadResourceTab = 'files' | 'tasks' | 'connections' | 'threads' | 'teams' | 'debug';
 interface ThreadViewState {
   resourcesVisible: boolean;
   resourceTab: ThreadResourceTab;
-  selectedChangesetId?: string;
   selectedAttachment?: TurnAttachmentDTO;
   resourceRatio: number;
   filePreviewLayout: WebUiLayoutSettings;
   fileTreeExpandedPaths: string[];
 }
 
-type ThreadTarget = Omit<ThreadOwner, 'workspaceKey' | 'title'>;
+type ThreadTarget = Omit<ThreadOwner, 'workspaceKey' | 'title' | 'gatewayConnectionId'>;
 interface StoredThread {
   version: 2;
   target: ThreadTarget;
@@ -49,35 +56,50 @@ export class UnavailableThreadInput extends EditorInput {
 }
 
 export class ThreadInput extends EditorInput {
+  private static readonly routeChanges = new Emitter<ThreadInput>();
+  static readonly onDidChangeRoute = ThreadInput.routeChanges.event;
+
+  selectConnection(connectionId: string): void {
+    if (this.owner.gatewayConnectionId === connectionId) return;
+    this.modelPlanObservation.clear();
+    this.owner.gatewayConnectionId = connectionId;
+    ThreadInput.routeChanges.fire(this);
+  }
   static readonly ID = 'boxteam.editor.thread';
   readonly resource: URI;
   restorable = true;
   resourcesVisible = false;
   resourceTab: ThreadResourceTab = 'files';
-  selectedChangesetId?: string;
   selectedAttachment?: TurnAttachmentDTO;
   resourceRatio = 0.42;
   filePreviewLayout: WebUiLayoutSettings = {};
   fileTreeExpandedPaths: string[] = [];
   private resolving?: Promise<ResolvedThreadOwner>;
   private readonly sessionUpdates = this._register(new Emitter<Session>());
+  private readonly modelPlanObservation = this._register(new MutableDisposable());
   readonly onDidRefreshSession = this.sessionUpdates.event;
   private refreshedSession?: Session;
   private presentationGateway?: string;
   constructor(readonly owner: ThreadOwner) {
     super();
-    this.resource = URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
-      path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
+    this.resource = ThreadInput.resourceForOwner(owner);
     this._register(threadAttention.onDidChange(key => {
       if (key === this.resource.toString()) this._onDidChangeLabel.fire();
     }));
-    this._register({ dispose: onGatewayTokenInvalidated(0, () => { this.presentationGateway = undefined; }) });
+    this._register({ dispose: onGatewayTokenInvalidated(0, () => {
+      this.presentationGateway = undefined;
+      this.modelPlanObservation.clear();
+    }) });
     this._register({ dispose: workspaceContext.subscribe(() => {
       if (this.presentationGateway !== workspaceContext.getSnapshot().gatewayId) this.presentationGateway = undefined;
       this._onDidChangeLabel.fire();
     }) });
   }
-  static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title'> {
+  static resourceForOwner(owner: ThreadTarget): URI {
+    return URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
+      path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
+  }
+  static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title' | 'gatewayConnectionId'> {
     const [workspaceId, sessionId, threadId, extra] = resource.path.slice(1).split('/');
     if (resource.scheme !== 'boxteam-thread' || !resource.authority || !workspaceId || !sessionId || !threadId
       || extra !== undefined || resource.query || resource.fragment) throw new Error(t('thread.restore.invalidResource'));
@@ -124,6 +146,12 @@ export class ThreadInput extends EditorInput {
       ? `${this.getName()}, ${t('thread.attention.newReply')}` : this.getName();
   }
   get latestSession(): Session | undefined { return this.refreshedSession; }
+  observeModelPlans(): void {
+    if (this.modelPlanObservation.value) return;
+    // 标签保留共享方案目录，切换编辑器时 React 卸载不会丢掉这份订阅。
+    const directory = ModelPlanDirectory.forWorkspace(0, workspaceRequestKey(this.owner));
+    this.modelPlanObservation.value = toDisposable(directory.subscribe(() => {}));
+  }
   rememberPresentation(session: Session, gatewayId: string): void {
     this.refreshSession(session);
     this.presentationGateway = gatewayId;
@@ -146,6 +174,11 @@ export class ThreadInput extends EditorInput {
     }
     return true;
   }
+  refreshChildTitle(title: string): void {
+    if (this.owner.title === title) return;
+    this.owner.title = title;
+    this._onDidChangeLabel.fire();
+  }
   override getDescription(_verbosity?: Verbosity): string | undefined {
     return workspaceContext.getSnapshot().workspaces.find(workspace =>
       gatewayWorkspaceKey(workspace) === gatewayWorkspaceKey(this.owner))?.name;
@@ -162,14 +195,14 @@ export class ThreadInput extends EditorInput {
     return input;
   }
   getViewState(): ThreadViewState {
-    return { resourcesVisible: this.resourcesVisible, resourceTab: this.resourceTab, selectedChangesetId: this.selectedChangesetId, selectedAttachment: this.selectedAttachment, resourceRatio: this.resourceRatio,
+    return { resourcesVisible: this.resourcesVisible, resourceTab: this.resourceTab, selectedAttachment: this.selectedAttachment, resourceRatio: this.resourceRatio,
       filePreviewLayout: this.filePreviewLayout, fileTreeExpandedPaths: this.fileTreeExpandedPaths };
   }
   restoreViewState(viewState: object | undefined): void {
     const state = viewState as Partial<ThreadViewState> | undefined;
     this.resourcesVisible = state?.resourcesVisible ?? false;
-    this.resourceTab = state?.resourceTab ?? 'files';
-    this.selectedChangesetId = state?.selectedChangesetId;
+    const tab = state?.resourceTab;
+    this.resourceTab = tab && (['files', 'tasks', 'connections', 'threads', 'teams', 'debug'] as const).includes(tab) ? tab : 'files';
     this.selectedAttachment = state?.selectedAttachment;
     this.resourceRatio = state?.resourceRatio ?? 0.42;
     this.filePreviewLayout = state?.filePreviewLayout ?? {};

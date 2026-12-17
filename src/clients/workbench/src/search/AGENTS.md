@@ -12,7 +12,7 @@
 
 # 规范
 
-使用唯一文件投影及现有 Gateway 传输；查询发起前限制根、extraFileResources 和模型。取消和 dispose 释放实际操作；不支持的选项明确拒绝。原生虚拟容器沿原服务，业务资源不进入浏览器文件 handle worker。
+使用唯一文件投影及现有 Gateway 传输；查询发起前限制根、extraFileResources 和模型。取消和 dispose 释放实际操作；不支持的选项明确拒绝。业务资源不进入浏览器文件 handle worker。
 
 Quick Access 统一入口从原 EditorGroupsService 捕获发起组，包括没有活动 Pane 的空组；模式转接及二级选择沿同一 `searchGroup` 传递。文件、来源、符号和历史接受将它交给原 `IEditorOptions.sourceGroup`，不在异步完成时重采活动组，也不在各 Provider 建立第二套选组算法。
 
@@ -26,9 +26,9 @@ Quick Access 的 Session／Thread／文件名称及消息、工具结果、LLM �
 
 Quick Access 分支只按后端 `state` 区分取消与失败：`cancelled` 显示取消、保留已有候选及原 code／reason／request_id，原 `retryable` 控制单分支明确重试；`failed` 与 `deadline` 保持原失败和超时语义，不从消息文本推断状态。
 
-`workspace ` 只调用原 Gateway 登记发现 API，沿原导航 cursor 有界续查；浏览、范围选择和取消不启动、连接或激活目标。工作区菜单和 Quick Access 的「管理后端」按明确工作区定位 Gateway 设置里的后端组。启停和重启由服务运行时发起，沿原导航 runtime 和 Backend 完整组确认。执行前固定并重新核验完整 owner。
+`workspace ` 只调用原 Gateway 登记发现 API，沿原导航 cursor 有界续查；浏览、范围选择和取消不启动、连接或激活目标。工作区菜单和 Quick Access 的「管理后端」按明确工作区定位主窗口底部面板「工作区后端」中的所属后端。启停和重启由面板交给共享的托管后端命令，不依赖导航挂载或激活工作区。执行前固定并重新核验完整 owner。
 
-会话重命名、上下文分支与删除由 `sessionActions` 的同一 Action／Command 交原导航对话框、确认与生命周期 writer；导航菜单和 Session 候选按钮不另建 writer。显式 Session／分支快照优先于发起 Thread，发起 child 的分支保留精确 Thread，仍不明确时用原 `session ` Provider 只选择，不先读取 main Thread 或打开详情。命令重解稳定 owner、核验 ready 状态及权威会话标题；原确认前身份失效拒绝写入，已受理操作继续由原 owner 结算，不重放、不把排队回执说成物理删除完成。
+会话重命名、上下文分支与删除由 `sessionActions` 的同一 Action／Command 交原导航对话框、确认与生命周期 writer；导航菜单和 Session 候选按钮不另建 writer。显式 Session／分支快照优先于发起 Thread，发起 child 的分支保留精确 Thread，仍不明确时用原 `session ` Provider 只选择。命令重解稳定 owner 并核验 ready 状态。重命名和删除读取权威会话标题；分支预检由 Workspace 核验来源并返回标题。原确认前身份失效拒绝写入，已受理操作继续由原 owner 结算，不重放、不把排队回执说成物理删除完成。
 
 管理调用的 `resourceSelection` 明确区分 Session 与 Thread，只选择时返回原领域身份，不执行打开或行内动作。资源关联复用专用 `thread ` 前缀和冻结的单 owner；不新建 Thread 目录或只枚举已打开编辑器，folder 不作为接收者。
 
@@ -38,10 +38,6 @@ Thread 名称与最近候选的分支按钮直接交同一 Session Command，保
 
 运行日志与 Gateway 自有日志使用同一联邦客户端的 `runtime_log` 查询；每个 Gateway 的每种明确来源各一条分支，同时选择时保留两者。工作区只筛选关联进程，共享文件不按工作区重复查询。原行引用仅作具名诊断定位动作，不新造资源 URI，接受后交给原 Output 命令精确读取。
 
-`#` 的明确工作区范围必须等于原 IWorkspaceContextService 的完整窗口工作区集合，确认后才调用原 WorkspaceSymbolProviderRegistry。部分范围和没有 Provider 时显示具体原因，不查其它目标后过滤，不恢复旧用户宿主。原排序、接受、resolve 和取消继续由原 SymbolsQuickAccessProvider 持有。
+`@` 通过原生 Provider 查当前模型的符号。`#` 已退役，直接输入时显示说明。默认入口供给最近记录、会话、Thread 与文件，不查询全根符号。Search Editor 另存时单独确认业务工作区及连接，随后由原文件选择器和原文件服务保存；已保存的查询范围不随写入位置变化。
 
-明确范围沿原 getWorkspaceSymbols 的可选失败回调保留成功候选并报告具体原因；取消后不发布迟到错误。原无范围查询、公开符号命令和未传回调的消费者保持原宽容语义，不复制聚合或维护第二份符号索引。原聚合器公布逐 Provider 结果，增量与最终结果共用原去重和评分；原 Picker 的逐次 token 管输入、关闭及重试取消，失败按钮只重读对应 Provider，不重查成功分支。
-
-默认 Quick Access 的 `search.quickOpen.includeSymbols` 与 `#` 共用明确范围符号查询、原 Provider、评分及单分支重试；默认入口保留原全局符号过滤，附在文件组后。两组结果共用查询 token 和加载状态，文件限定／调用方 delegate／行列定位不启动符号查询。接受和侧开沿原 resolve 与修饰键，通过原生 sourceGroup 固定发起组作为选组起点；不强制目标组或复制符号打开链。
-
-Quick Access 的 PickerEditorState 沿原 Anything Provider 归 Provider 持有，每次 provide 重置；接受时原 Controller 先隐藏并释放 Picker，再执行打开，侧开须等待预览恢复。符号行按钮沿原 Promise<TriggerAction> 等异步 resolve／打开完成后再关闭，Esc 仍取消迟到打开。侧开图标和文案跟随原分屏方向设置。
+Quick Access 的 PickerEditorState 由原 Picker 的会话持有，每次 provide 重置；接受时原 Controller 先隐藏并释放 Picker，再执行打开，侧开须等待预览恢复。Esc 仍取消迟到打开。侧开图标和文案跟随原分屏方向设置。

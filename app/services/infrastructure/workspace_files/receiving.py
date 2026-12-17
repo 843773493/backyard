@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING
 import httpx
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.core.atomic_fs import fsync_directory, native_io_path
 from app.core.exceptions import ForbiddenError
 from app.core.failures import mark_public_failure, report_failure
+from app.core.filesystem import fsync_directory, native_io_path
 from app.core.path_utils import safe_join
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded

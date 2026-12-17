@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.schemas.gateway.service_plugin import PluginBinding
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.support.resource_owners.sessions import SESSION_A, WORKSPACE_ID
 from tests.support.resource_owners.terminal import TerminalOwnerFixture
 
@@ -39,7 +39,7 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
     })
     assert detached.status_code == 200, detached.text
     resource = detached.json()["data"]
-    transport = TerminalManagerClient(gateway_url="http://terminal.test", workspace_id=WORKSPACE_ID,
+    transport = TerminalPluginClient(gateway_url="http://terminal.test", workspace_id=WORKSPACE_ID,
         binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
             plugin_id="terminal", enabled=True, workspace_id=WORKSPACE_ID))
     attempted: list[tuple[str, str]] = []
@@ -98,7 +98,7 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
     assert native_path not in failed.text
     diagnostic_records = [
         record for record in caplog.records
-        if record.name == "app.services.infrastructure.terminal_manager_client"
+        if record.name == "app.services.infrastructure.terminal_plugin_client"
         and isinstance(record.args, tuple) and record.args[-1] == diagnostic
     ]
     assert len(diagnostic_records) == 1
@@ -138,7 +138,7 @@ def test_transport_error_body_stays_in_diagnostics_after_owner_restart(
 
 def test_invalid_terminal_grant_keeps_the_original_lease_pending(
     terminal_resource_api_client: TestClient, terminal_owner_bundle: TerminalOwnerFixture,
-    terminal_manager_client: TerminalManagerClient, monkeypatch: pytest.MonkeyPatch,
+    terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture, resource_http,
 ) -> None:
     created = terminal_resource_api_client.post("/api/v1/resources/terminals", json={"session_id": SESSION_A})
@@ -152,7 +152,7 @@ def test_invalid_terminal_grant_keeps_the_original_lease_pending(
     resource_http(lambda request: httpx.Response(200, json={"data": grant}, headers={
         "X-BoxTeam-Plugin-Instance-Id": "terminal-instance", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test",
     }))
-    monkeypatch.setattr(terminal_owner_bundle.transport, "issue_transport_grant", terminal_manager_client.issue_transport_grant)
+    monkeypatch.setattr(terminal_owner_bundle.transport, "issue_transport_grant", terminal_plugin_client.issue_transport_grant)
     failed = terminal_resource_api_client.post(f"/api/v1/resources/{rid}/transport-grant", json={
         "expected_revision": resource["owner_revision"], "thread": resource["source_thread"],
     })

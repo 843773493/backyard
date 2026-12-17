@@ -1,7 +1,6 @@
 import type { SessionTurnTimeline, TurnRecord } from "./turnTimeline";
 import type { InternalExecutionRecord } from "./internalExecutionHistory";
-
-const TERMINAL_STATUSES = new Set(["completed", "succeeded", "failed", "cancelled", "timed_out"]);
+import { TERMINAL_TURN_STATUSES } from "../conversations/conversationMerge";
 
 /** 这是前端正文占位记录，不是后端摘要；身份、版本和排序坐标仍来自实际读取。 */
 function withoutBody(turn: TurnRecord): TurnRecord {
@@ -25,7 +24,7 @@ export function compactTurnBodies(timeline: SessionTurnTimeline): SessionTurnTim
   const evicted = new Set<string>();
   for (const turnId of timeline.orderedTurnIds) {
     const turn = turnsById[turnId];
-    if (retained.has(turnId) || !TERMINAL_STATUSES.has(turn.status)) continue;
+    if (retained.has(turnId) || !TERMINAL_TURN_STATUSES.has(turn.status)) continue;
     if (turn.bodyEvicted && !summaryTurnsById[turnId]) continue;
     if (turnsById === timeline.turnsById) turnsById = { ...turnsById };
     if (summaryTurnsById === timeline.summaryTurnsById) summaryTurnsById = { ...summaryTurnsById };
@@ -57,18 +56,12 @@ export function compactInternalExecutionBodies(executions: readonly InternalExec
         recent.sort((left, right) => right.ordinal - left.ordinal);
         recent.length = Math.min(recent.length, 2);
       };
-      for (const part of execution.display_items) visit(part.item_id, part.logical_item_ordinal);
       for (const part of execution.response_items) if (part.kind !== "context_notice") {
         visit(part.source.item_id, part.source.logical_item_ordinal);
       }
       retained = new Set([...retainedItems, ...recent.map(item => item.id)]);
     }
     let changed = false;
-    const display_items = execution.display_items.map(part => {
-      if (part.bodyEvicted || retained.has(part.item_id)) return part;
-      changed = true;
-      return { ...part, text: "", bodyEvicted: true as const };
-    });
     const response_items = execution.response_items.map(part => {
       // context notice 本来就只有来源 metadata；正文始终由 inspect 按需读取。
       if (part.kind === "context_notice" || part.bodyEvicted || retained.has(part.source.item_id ?? "")) return part;
@@ -77,6 +70,6 @@ export function compactInternalExecutionBodies(executions: readonly InternalExec
       const { text: _text, content: _content, arguments: _arguments, result: _result, ...metadata } = part;
       return { ...metadata, projection: "summary" as const, bodyEvicted: true as const };
     });
-    return changed ? { ...execution, activityOutline: undefined, display_items, response_items } : execution;
+    return changed ? { ...execution, activityOutline: undefined, response_items } : execution;
   });
 }

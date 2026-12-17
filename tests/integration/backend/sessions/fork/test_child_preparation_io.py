@@ -124,7 +124,7 @@ async def test_product_child_fork_keeps_original_creation_until_directory_io_set
             await context.forks.fork(request)
 
 
-@pytest.mark.parametrize("stage", ["record", "manifest"])
+@pytest.mark.parametrize("stage", ["record", "manifest", "materialization"])
 async def test_product_child_fork_settles_admission_before_cancel_releases_gates(
     production_fork_container: AppContainer, fork_execution_source: SessionDTO,
     native_step: NativeStep, monkeypatch: pytest.MonkeyPatch, stage: str,
@@ -139,6 +139,8 @@ async def test_product_child_fork_settles_admission_before_cancel_releases_gates
     loop_thread = threading.get_ident()
     method = "create_or_get_thread_creation_record" if stage == "record" else "freeze_thread_creation_artifact_manifest"
     original = getattr(SessionControlStore, method)
+    fork_store = production_fork_container.checkpointer._storage.forks
+    original_complete = fork_store.complete_fork_materialization
     blockers: list[sqlite3.Connection] = []
 
     def wait(control, *args, **kwargs):
@@ -152,6 +154,11 @@ async def test_product_child_fork_settles_admission_before_cancel_releases_gates
         if stage == "manifest" and not native_step.calls:
             native_step.block()
         return result
+
+    def wait_for_materialization(**kwargs):
+        if not native_step.calls:
+            native_step.block()
+        return original_complete(**kwargs)
 
     def release() -> None:
         native_step.release.set()
@@ -169,7 +176,10 @@ async def test_product_child_fork_settles_admission_before_cancel_releases_gates
             entered[index].set()
 
     with monkeypatch.context() as patch:
-        patch.setattr(SessionControlStore, method, wait)
+        if stage == "materialization":
+            patch.setattr(fork_store, "complete_fork_materialization", wait_for_materialization)
+        else:
+            patch.setattr(SessionControlStore, method, wait)
         creating = asyncio.create_task(context.forks.fork(request))
         tasks: list[Awaitable[object]] = [creating]
         try:
@@ -177,7 +187,12 @@ async def test_product_child_fork_settles_admission_before_cancel_releases_gates
             tasks.extend(asyncio.create_task(contend(index)) for index in range(len(gates)))
             creating.cancel("取消原fork准入等待")
             await yield_event_loop_turns()
-            assert not creating.done() and not any(event.is_set() for event in entered)
+            assert not creating.done() and not entered[0].is_set()
+            if stage == "materialization":
+                await tasks[-1]
+                assert entered[1].is_set()
+            else:
+                assert not entered[1].is_set()
             assert canonical.read_bytes() == source_bytes
             release()
             with pytest.raises(asyncio.CancelledError, match="取消原fork准入等待"):

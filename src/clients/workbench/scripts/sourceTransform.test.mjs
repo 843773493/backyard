@@ -1,11 +1,36 @@
 import { expect, test } from 'bun:test';
 import ts from 'typescript';
 import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { pinnedUpstreamCommit, sourceTransform, transformedSourcePaths } from './sourceTransform.mjs';
 import { pruneUnusedImportsAndConstants } from './extensions/extensionManagementTransform.mjs';
 import { parseUniqueJson } from './actionTitles.mjs';
 import { CancellationError, isCancellationError } from '../upstream/src/vs/base/common/errors.ts';
+
+test('产品公共代码的导入与再导出不进入原生 Workbench', async () => {
+  const workbench = resolve('src/clients/workbench');
+  const raw = ts.readConfigFile(resolve('src/clients/web/tsconfig.json'), ts.sys.readFile);
+  if (raw.error) throw new Error(ts.flattenDiagnosticMessageText(raw.error.messageText, '\n'));
+  const options = ts.convertCompilerOptionsFromJson(raw.config.compilerOptions, resolve('src/clients/web')).options;
+  const cache = ts.createModuleResolutionCache(process.cwd(), name => ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase(), options);
+  const violations = [];
+  for (const root of ['src/clients/web/src', 'src/clients/shared', 'packages/ui']) {
+    const files = ts.sys.readDirectory(resolve(root), ['.ts', '.tsx', '.js', '.jsx', '.mjs'],
+      ['**/node_modules/**', '**/dist/**', '**/*.test.*', '**/tests/**']);
+    for (const file of files) {
+      const source = await readFile(file, 'utf8');
+      for (const specifier of ts.preProcessFile(source, true, true).importedFiles) {
+        const target = ts.resolveModuleName(specifier.fileName, file, options, ts.sys, cache).resolvedModule?.resolvedFileName;
+        if (!target) continue;
+        const path = relative(workbench, ts.sys.realpath?.(target) ?? target);
+        if (path && !path.startsWith('..') && !isAbsolute(path) && !path.startsWith('node_modules')) {
+          violations.push(`${relative(process.cwd(), file)} → ${specifier.fileName}`);
+        }
+      }
+    }
+  }
+  expect(violations).toEqual([]);
+});
 
 test.each([
   ['browser/parts/globalCompositeBar.ts', 'addAccountsFromProvider'],

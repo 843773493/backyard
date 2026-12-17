@@ -67,15 +67,12 @@ def test_task_public_structure_accepts_business_union_without_erasing_constraint
         TaskConditionDTO.model_validate({"version": "1", "type_id": "builtin.script"})
 
 
-@pytest.mark.parametrize("mutation", ["extra", "missing_everywhere", "missing_common", "branch_type"])
+@pytest.mark.parametrize("mutation", ["extra", "missing_common", "branch_type"])
 def test_business_union_still_rejects_public_field_drift(mutation: str) -> None:
     schema = SSE_EVENT_MODELS["PersistentTaskListDTO"].model_json_schema(mode="serialization")
     runtime = schema["$defs"]["RuntimeSourceActionDTO"]["properties"]
-    generation = schema["$defs"]["SessionGenerationActionDTO"]["properties"]
     if mutation == "extra":
         runtime["unexpected"] = {"type": "string"}
-    elif mutation == "missing_everywhere":
-        del generation["generation"]
     elif mutation == "missing_common":
         del runtime["version"]
     else:

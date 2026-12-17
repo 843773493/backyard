@@ -12,10 +12,15 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.gateway.credentials import FederationCredentialStore
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import (
+    source_workbench_assets,
+)
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
 )
+from tests.support.e2e_control.harness import E2ETestControlHarness
 from tests.support.model_stream.config import prepare_e2e_model_stream_config
 from tests.support.paths import chromium_temporary_environment, output_root_for_test
 from tests.support.ports import integration_ports_for_file
@@ -57,11 +62,23 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(scope="module")
+def deletion_control(request: pytest.FixtureRequest):
+    artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
+    control = E2ETestControlHarness(artifacts / "child-thread-phases")
+    control.start()
+    try:
+        yield control
+    finally:
+        control.close()
+
+
+@pytest.fixture(scope="module")
 def integration_backend_process(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
     integration_backend_port: int,
+    deletion_control: E2ETestControlHarness,
 ):
     assert Path(integration_workspace_config_path).is_file()
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -76,7 +93,9 @@ def integration_backend_process(
         workspace_root=integration_workspace_root_path,
         port=integration_backend_port,
         log_name="child-thread-integration-backend",
+        asgi_app="tests.support.e2e_control.backend_app:app",
         env_overrides={
+            **deletion_control.environment,
             "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
             "BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(replay_config),
             # 模型请求使用显式回放，仍经过真实 Agent 与 task 工具。
@@ -90,16 +109,19 @@ def integration_backend_process(
 
 
 @pytest.mark.asyncio
-async def test_child_thread_panel_delegate_flow_through_real_web_surface(
+@pytest.mark.parametrize("scenario", ["delegate", "deletion"])
+async def test_child_thread_panel_through_real_web_surface(
     request: pytest.FixtureRequest,
+    scenario: str,
     integration_workspace_root_path: str,
     integration_backend_process: object,
     integration_backend_port: int,
-    web_workbench_assets: Path,
+    deletion_control: E2ETestControlHarness,
 ) -> None:
     del integration_backend_process
     project_root = Path.cwd().resolve()
     workspace_root = Path(integration_workspace_root_path).resolve()
+    web_assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
     chromium_path = (
         os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
         or shutil.which("chromium")
@@ -109,14 +131,20 @@ async def test_child_thread_panel_delegate_flow_through_real_web_surface(
     if chromium_path is None:
         pytest.fail("子会话线程面板 Web Integration 需要 Chromium")
 
-    port = integration_ports_for_file(Path(request.node.fspath)).port(22)
+    ports = integration_ports_for_file(Path(request.node.fspath))
+    port = ports.port(22)
     backend_url = f"http://127.0.0.1:{integration_backend_port}"
+    home = workspace_root.parent / "boxteam-home"
+    peer = FederationCredentialStore(storage_path=home / "state/gateway/credentials/federation.json").issue(
+        connection_id="thread-deletion-peer", peer_gateway_id="gateway_thread_deletion_peer",
+    ) if scenario == "deletion" else None
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=backend_url,
         port=port,
+        boxteam_home=home,
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(web_workbench_assets)
+            "BOXTEAM_WEB_ASSETS": str(web_assets),
         },
     )
     artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
@@ -138,16 +166,21 @@ async def test_child_thread_panel_delegate_flow_through_real_web_surface(
             gateway_id = owner["gateway_id"]
 
         environment = os.environ.copy()
+        environment.update(deletion_control.environment)
         environment.update(
             {
                 "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
                 "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
+                "BOXTEAM_BROWSER_WORKSPACE_ROOT": str(workspace_root),
                 "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
                 "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
+                "BOXTEAM_CHILD_THREAD_SCENARIO": scenario,
             }
         )
+        if os.getenv("BOXTEAM_CHILD_THREAD_CONTRAST") == "1":
+            environment["BOXTEAM_BROWSER_CONTRAST_PORT"] = str(ports.port(23))
         scope = TestRunContext.from_test_file(Path(request.node.path)).prepare()
         with chromium_temporary_environment(scope.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary_environment:
             browser_result = await asyncio.to_thread(
@@ -171,6 +204,34 @@ async def test_child_thread_panel_delegate_flow_through_real_web_surface(
         )
         result = json.loads(result_path.read_text(encoding="utf-8"))
         assert result["classification"] == "Integration"
+        if scenario == "deletion":
+            deletion = result["deletion"]
+            assert deletion["childThreadId"] and deletion["requestId"]
+            assert deletion["committedRevision"] > 0 and deletion["replayed"]
+            assert result["lostDeleteResponse"]["requestId"]
+            for name, state in (("parentHandoff", "settled"), ("parentHandoffFailure", "repair_required")):
+                handoff = result[name]
+                assert handoff["terminalRevision"] > handoff["pendingRevision"]
+                assert handoff["terminalState"] == state and handoff["requestId"]
+                assert handoff["childWrites"] == 1
+            queue = result["queueDeletion"]
+            assert queue["before"] < queue["after"] < queue["latest"]
+            assert queue["replayVersion"] < queue["siblingVersion"] and queue["requestId"]
+            assert len(deletion["menuMs"]["samples"]) == 20
+            assert deletion["openMs"]["max"] <= 2000, deletion["openMs"]
+            rejected = result["lostRejectedDeleteResponse"]
+            path = f"/api/v1/sessions/{result['sessionId']}/threads/{rejected['threadId']}/deletion"
+            headers = {"X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": gateway_id}
+            assert peer is not None
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=headers) as client:
+                params = {"operation_id": rejected["operationId"]}
+                original = await client.get(path, params=params, headers=LOCAL_TOKEN_HEADERS)
+                assert original.raise_for_status().json()["data"]["state"] == "rejected"
+                different = await client.get(path, params=params, headers={
+                    "X-BoxTeam-Federation-Token": peer.token, "X-BoxTeam-Navigation-Actor": "local",
+                })
+                assert different.raise_for_status().json()["data"] is None
+            return
         assert result["navigation"]["reusedTabDebugVisible"] is True
         assert result["sessionId"], "浏览器脚本未创建会话"
 
@@ -186,8 +247,8 @@ async def test_child_thread_panel_delegate_flow_through_real_web_surface(
         # 会话资源栏的独立 Thread 标签展示 child 项。
         child = result["childThread"]
         assert child["childThreadId"], "面板未提供 child thread_id"
-        assert child["title"].startswith("委派：")
-        assert "完成示例任务并输出结果" in child["title"]
+        assert child["title"] == "Web 子会话线程委派流程-1"
+        assert child["nextForkTitle"] == "Web 子会话线程委派流程-2"
         assert child["statusText"] == "已完成"
         assert "general-purpose" in child["metaText"]
 

@@ -5,11 +5,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import cast
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.agents.tools.testing import LARGE_TEST_TARGET_VALUE
 from app.core.workspace_identity import read_workspace_id
@@ -53,8 +53,7 @@ async def test_canonical_tool_result_opens_in_original_readonly_editor(
         port=ports.port(20), artifacts_dir=context.artifacts_dir / "gateway", boxteam_home=chat_backend_boxteam_home,
         extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
     command = ["node", "tests/integration/clients/web/quick_access/resource_opener_sources.mjs"]
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    supervised_command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    supervised_command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                           "--timeout-seconds", "180", "--", *command]
     result_path = context.artifacts_dir / "resource-opener-sources.json"
     try:

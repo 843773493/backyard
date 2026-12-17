@@ -13,7 +13,7 @@ import pytest
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
@@ -27,7 +27,7 @@ from tests.support.workspaces import prepare_default_test_workspace
 async def browser_service(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[BrowserManagerClient, TestRunContext, Path, Path, DeveloperToolsGateway]]:
+) -> AsyncIterator[tuple[BrowserPluginClient, TestRunContext, Path, Path, DeveloperToolsGateway]]:
     with TestRunContext.from_test_file(Path(request.path)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -48,14 +48,14 @@ async def browser_service(
             root, run.artifacts_dir, unused_tcp_port, home,
             plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
         ) as gateway:
-            yield BrowserManagerClient(workspace_id=load_or_create_workspace_id(root),
+            yield BrowserPluginClient(workspace_id=load_or_create_workspace_id(root),
                 config_service=ConfigService(workspace_root=root), gateway_url=gateway.gateway_url,
                 binding=gateway.binding), run, root, control, gateway
 
 
 @pytest.mark.parametrize("fail_sink", [False, True], ids=["healthy-log", "failed-log"])
 async def test_runtime_and_log_failures_keep_original_creation_receipt_and_allow_recovery(
-    browser_service: tuple[BrowserManagerClient, TestRunContext, Path, Path, DeveloperToolsGateway], fail_sink: bool,
+    browser_service: tuple[BrowserPluginClient, TestRunContext, Path, Path, DeveloperToolsGateway], fail_sink: bool,
 ) -> None:
     client, run, root, control, _gateway = browser_service
     failed_id, peer_id = [f"browser_{uuid4().hex}" for _ in range(2)]

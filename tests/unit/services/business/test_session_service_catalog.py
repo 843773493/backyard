@@ -13,12 +13,16 @@ from typing import Literal
 import pytest
 
 from app.core.exceptions import NotFoundError
+from app.core.identifier import create_prefixed_id
 from app.core.path_utils import (
     get_session_creation_service,
     get_session_path_resolver,
 )
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.schemas.internal_v2.session import SessionCreateRequest
+from app.services.business.session_navigation.operations_service import (
+    local_navigation_scope,
+)
 from app.services.business.session_navigation.service import SessionCatalogService
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.session_trace.store import TraceEventStore
@@ -232,17 +236,23 @@ async def test_auto_title_command_updates_sqlite_title_source(
 
     await catalog.operations.start()
     try:
-        result = await catalog.auto_title_session(
+        operation_id = create_prefixed_id("op")
+        await catalog.enqueue_auto_title(
             session.session_id,
+            operation_id=operation_id,
+            expected_revision=catalog.operations.node_revision(session.session_id),
             expected_title=session.title,
             title="由首条消息生成",
+            fork_creation_key=None,
         )
+        receipt = await catalog.operations.await_terminal(operation_id, local_navigation_scope(catalog.workspace_id))
     finally:
         await catalog.operations.stop()
 
-    assert result.outcome == "applied"
-    assert result.session.title == "由首条消息生成"
-    assert result.session.title_source == "auto"
+    assert receipt.state == "committed"
+    result = await service.get(session.session_id)
+    assert result.title == "由首条消息生成"
+    assert result.title_source == "auto"
     assert (await service.get(sibling.session_id)).title_source == "user"
     assert workspace.node(session.session_id).title_source == "auto"
     manifest = workspace.manifest(session.session_id)
@@ -306,7 +316,9 @@ async def test_factory_wired_service_end_to_end(factory_resolver) -> None:
     assert isinstance(resolver, SessionCatalogPathResolver)
     assert got.title == "工厂会话"
     assert got.workspace_id == workspace_id
-    assert got.current_model_plan_id
+    assert got.thread_id
+    selection = await service.thread_selection(got.session_id, got.thread_id)
+    assert selection.model_plan_id
 
 
 # ----------------------------------------------------------------------

@@ -9,7 +9,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import wave
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -17,6 +16,7 @@ from typing import cast
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -151,8 +151,7 @@ async def test_attachment_uri_reopen_decodes_original_media_and_preserves_owner(
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "附件媒体重开验收需要 Chromium"
     output = context.artifacts_dir / "attachment-media-reopen.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "210", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "210", "--",
                "node", "tests/integration/clients/web/quick_access/attachment_media_reopen.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,

@@ -20,6 +20,7 @@ interface ExecutionObserver {
   control?: (snapshot: ThreadExecutionControlDTO) => void;
   pending?: (snapshot: PendingRequestList) => void;
   steer?: (receipt: ExecutionSteerReceiptDTO) => void;
+  disconnected?: () => void;
   finish: (error?: unknown) => void;
 }
 interface ExecutionObservation {
@@ -32,7 +33,7 @@ const observations = new Map<string, ExecutionObservation>();
 
 /** 同一 Thread 的控制与队列消费者共享一个逻辑订阅；每个视图独立释放。 */
 export function observeThreadExecution(port: number, workspaceId: string, sessionId: string, threadId: string,
-  callbacks: Pick<ExecutionObserver, 'control' | 'pending' | 'steer'>, signal: AbortSignal): Promise<void> {
+  callbacks: Pick<ExecutionObserver, 'control' | 'pending' | 'steer' | 'disconnected'>, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   const key = JSON.stringify([port, workspaceId, sessionId, threadId]);
   let source = observations.get(key);
@@ -81,7 +82,11 @@ export function observeThreadExecution(port: number, workspaceId: string, sessio
       };
       const query = new URLSearchParams({ session_id: sessionId, thread_id: threadId });
       void consumeRealtimeSubscription(port, () => ({ path: `/api/v1/jobs/control/events?${query}`, headers: workspaceHeader(workspaceId) }), {
-        signal: current.controller.signal, events: {
+        signal: current.controller.signal, onDisconnected: () => {
+          current.control = undefined;
+          current.pending = undefined;
+          for (const observer of current.observers) observer.disconnected?.();
+        }, events: {
           control: defineRealtimeEvent(decode, value => publish('control', value)),
           pending: defineRealtimeEvent(decode, value => publish('pending', value)),
           steer: defineRealtimeEvent(decode, value => {
@@ -143,10 +148,10 @@ export async function getThreadToolApprovals(
 }
 
 export async function submitToolApprovals(
-  port: number, workspaceId: string | null | undefined, jobId: string, payload: ToolApprovalSubmitRequest, signal?: AbortSignal,
+  port: number, workspaceId: string | null | undefined, jobId: string, payload: ToolApprovalSubmitRequest,
 ): Promise<ToolApprovalCommand> {
   return unwrapApiData(await requestJson<APIResponse<ToolApprovalCommand>>(port, `/api/v1/jobs/${encodeURIComponent(jobId)}/approvals`, {
-    method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload), signal,
+    method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload),
     timeoutMs: AGENT_STATE_TIMEOUT_MS,
   }));
 }

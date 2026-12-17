@@ -124,16 +124,6 @@
       "addTab": "添加标签页",
       "ariaLabelAddTab": "添加标签页"
     },
-    "vs/workbench/contrib/search/browser/anythingQuickAccess": {
-      "invalidQuickOpenLink": "无效链接",
-      "invalidQuickOpenLinkDescription": "输入有效链接以从快速打开中打开。",
-      "quickOpenLinkNotOpened": "无法打开链接。可能不支持此链接，或打开操作已取消。",
-      "openLinkToSide": "在侧边打开 ({0})",
-      "openLinkToBottom": "在下方打开 ({0})",
-      "openQuickOpenLink": "打开链接",
-      "openQuickOpenLinkWith": "打开链接",
-      "openQuickOpenLinkDefault": "默认"
-    },
     "vs/workbench/contrib/preferences/browser/settingsSearchMenu": {
       "expAssignmentSettingsSearch": "ExP 分配",
       "expAssignmentSettingsSearchTooltip": "显示已分配 ExP 实验处理的设置"
@@ -156,9 +146,7 @@
       "watermark.commandsIcon": "编辑器水印中用于显示所有命令的图标。",
       "watermark.quickOpenIcon": "编辑器水印中用于转到文件的图标。",
       "watermark.openFileIcon": "编辑器水印中用于打开文件的图标。",
-      "watermark.openFolderIcon": "编辑器水印中用于打开文件夹的图标。",
-      "watermark.openFileFolderIcon": "编辑器水印中用于打开文件或文件夹的图标。",
-      "watermark.openRecentIcon": "编辑器水印中用于打开最近工作区的图标。",
+      "watermark.openRecentIcon": "编辑器水印中用于打开最近文件的图标。",
       "watermark.newFileIcon": "编辑器水印中用于创建文件的图标。",
       "watermark.findInFilesIcon": "编辑器水印中用于在文件中查找的图标。",
       "watermark.terminalIcon": "编辑器水印中用于切换终端的图标。",

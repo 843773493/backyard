@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@hpke/core": "^1.9.0",
+    "@joaomoreno/unique-names-generator": "5.2.0",
     "@microsoft/1ds-core-js": "3.2.13",
     "@microsoft/1ds-post-js": "3.2.13",
     "@microsoft/applicationinsights-common": "^3.3.4",
@@ -98,6 +99,7 @@
     "oss-which-pm-2.2.0": "npm:which-pm@2.2.0",
     "oss-yaml-2.9.0": "npm:yaml@2.9.0",
     "path-browserify": "^1.0.1",
+    "picomatch": "4.0.7",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "tas-client": "0.4.6",

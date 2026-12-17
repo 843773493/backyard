@@ -104,7 +104,7 @@ for (const cwdKind of ["relative-missing", "absolute-missing", "file", "nul"]) {
   });
 }
 
-test("启动诊断次错保留原PTY异常和原Worker句柄", async (t) => {
+test("启动诊断次错保留原PTY异常和原生 PTY句柄", async (t) => {
   const session = completedSession(t, { status: "created" });
   const original = new Error(`spawn ${session.cwd}/private-shell EACCES`);
   const diagnosticError = new Error(`日志写入失败: ${session.cwd}/private-log`);
@@ -157,10 +157,10 @@ test("启动诊断次错逐层保留cwd及PTY阶段原因", async (t) => {
 test("启动诊断次错保留启动清理三错、未知身份和显式重试", async (t) => {
   const session = completedSession(t, { status: "created" });
   const original = new Error("原启动失败");
-  const cleanupError = new Error("原Worker未确认退出");
+  const cleanupError = new Error("原生 PTY未确认退出");
   const diagnosticError = new Error(`日志写入失败: ${session.cwd}/private-log`);
   const diagnostic = t.mock.method(process.stderr, "write", () => { throw diagnosticError; });
-  const worker = { pid: 42002, startupCleanupResult: "terminated", async shutdown() { throw cleanupError; } };
+  const worker = { pid: 42002, async shutdown() { throw cleanupError; } };
   session.lifecycle.ptyProcess = worker;
   const states = [];
   session.manager.persist = async () => { states.push(session.toRecord()); };
@@ -194,50 +194,61 @@ test("启动诊断次错保留启动清理三错、未知身份和显式重试",
   });
 });
 
-test("Worker 错误不进入持久状态，仍保留 unknown 与原始诊断", async (t) => {
+test("原生退出回执缺失不进入持久状态，仍保留 unknown 与原始诊断", async (t) => {
   const session = completedSession(t);
   const original = new Error(`EIO: ${session.cwd}/private-worker`);
   const diagnostic = t.mock.method(process.stderr, "write", () => {});
-  await session.lifecycle.handlePtyExit({ exitCode: -1, signal: 0, workerExit: true, error: original });
-  assert.equal(session.snapshot().release_reason, "pty_worker_error");
+  await session.lifecycle.handlePtyExit({ exitCode: null, signal: 0, cleanupResult: "cleanup_failed", error: original });
+  assert.equal(session.snapshot().release_reason, "pty_exit_cleanup_failed");
   assert.equal(session.snapshot().status, "exited");
   assert.equal(session.snapshot().reconciliation_status, "unknown");
   assert.equal(JSON.stringify(session.toRecord()).includes(session.cwd), false);
   assert(diagnostic.mock.calls[0].arguments[0].includes(inspect(original)));
 });
 
-for (const cleanupResult of ["missing", "terminated", "force_killed", "still_running", "cleanup_failed", null]) {
-  test(`启动失败仅凭正式进程树结果签发回执：${cleanupResult}`, async (t) => {
-    const session = completedSession(t, { status: "created" });
-    const original = new Error("受控启动失败");
-    const shutdown = Promise.withResolvers();
-    const stopped = ["missing", "terminated", "force_killed"].includes(cleanupResult);
-    // 无原生身份的负例不能把替身PID送进真实OS；已交付PID的停止由真实PTY集成覆盖。
-    const pid = stopped ? 42002 : null;
-    session.lifecycle.ptyProcess = { pid, startupCleanupResult: cleanupResult, shutdown: () => shutdown.promise };
-    const states = [];
-    session.manager.persist = async () => { states.push(session.toRecord()); };
-    const rejected = assert.rejects(session.lifecycle.failStartup(original), error => error === original);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(original.creationReceipt, undefined, "Worker退出确认前不能签回执");
-    assert.equal(states.length, 1);
-    assert.equal(states[0].reconciliation_status, "unknown");
-    assert.equal(states[0].os_pid, pid);
-    shutdown.resolve();
-    await rejected;
-    assert.equal(states.length, 2);
-    assert.equal(session.lifecycle.ptyProcess, null);
-    assert.equal(session.reconciliationStatus, stopped ? "verified" : "unknown");
-    assert.equal(session.status, stopped ? "terminated" : "created");
-    if (stopped) {
-      assert.deepEqual(original.creationReceipt, {
-        resource_id: session.id, workspace_id: session.workspaceId, owner_revision: 1,
-        outcome: "failed", resource: session.snapshot(),
-      });
-      assert(Number.isFinite(Date.parse(states[1].ended_at)));
-    } else assert.equal(original.creationReceipt, undefined);
+test("原生 32 位退出码按无符号原值记录并广播", async (t) => {
+  const session = completedSession(t);
+  const events = [];
+  t.mock.method(session, "broadcast", (event) => events.push(event));
+
+  await session.lifecycle.handlePtyExit({
+    exitCode: -1073741510, signal: 0, cleanupResult: "terminated",
   });
-}
+
+  assert.equal(session.snapshot().exit_code, 0xC000013A);
+  assert.equal(events.at(-1).exitCode, 0xC000013A);
+});
+
+test("恢复记录时旧 -1 退出码归一为 null，int32 负数还原为无符号原值", (t) => {
+  assert.equal(completedSession(t, { exit_code: -1 }).snapshot().exit_code, null);
+  assert.equal(completedSession(t, { exit_code: -1073741510 }).snapshot().exit_code, 0xC000013A);
+  assert.equal(completedSession(t, { exit_code: 0xC000013A }).snapshot().exit_code, 0xC000013A);
+});
+
+test("启动失败等待真实退出回执、冻结身份及最终落盘", async (t) => {
+  const session = completedSession(t, { status: "created" });
+  const original = new Error("受控启动失败");
+  const shutdown = Promise.withResolvers();
+  const pid = 42002;
+  session.lifecycle.ptyProcess = { pid, shutdown: () => shutdown.promise };
+  const states = [];
+  session.manager.persist = async () => { states.push(session.toRecord()); };
+  const pending = assert.rejects(session.lifecycle.failStartup(original), error => error === original);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(original.creationReceipt, undefined);
+  assert.equal(states.length, 1);
+  assert.equal(states[0].reconciliation_status, "unknown");
+  assert.equal(states[0].os_pid, pid);
+  shutdown.resolve("terminated");
+  await pending;
+  assert.equal(states.length, 2);
+  assert.equal(session.lifecycle.ptyProcess, null);
+  assert.equal(session.reconciliationStatus, "verified");
+  assert.deepEqual(original.creationReceipt, {
+    resource_id: session.id, workspace_id: session.workspaceId, owner_revision: 1,
+    outcome: "failed", resource: session.snapshot(),
+  });
+});
 
 test("未取得原生PID的创建不能经管理停止伪造已终止", async t => {
   const session = completedSession(t, { status: "created", reconciliation_status: "unknown" });
@@ -251,47 +262,11 @@ test("未取得原生PID的创建不能经管理停止伪造已终止", async t 
   assert.equal(shutdowns, 0);
 });
 
-for (const cleanupResult of ["force_killed", "still_running", null]) {
-  test(`原生身份在启动收尾期间到达仍按真实停止回执结算：${cleanupResult}`, async t => {
-    const session = completedSession(t, { status: "created" });
-    const original = new Error("原启动在身份交付前失败");
-    const shutdown = Promise.withResolvers();
-    const worker = { pid: null, startupCleanupResult: null, shutdown: () => shutdown.promise };
-    session.lifecycle.ptyProcess = worker;
-    const states = [];
-    session.manager.persist = async () => { states.push(session.toRecord()); };
-    const rejected = assert.rejects(session.lifecycle.failStartup(original), error => error === original);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(states[0].os_pid, null);
-    assert.equal(states[0].reconciliation_status, "unknown");
-    assert.equal(original.creationReceipt, undefined);
-    worker.pid = 42002;
-    worker.processIdentity = { pid: 42002, processGroupId: 42002, processSessionId: 42002, processStartTime: 9123 };
-    worker.startupCleanupResult = cleanupResult;
-    shutdown.resolve();
-    await rejected;
-    assert.equal(session.osPid, 42002);
-    assert.equal(states.at(-1).os_pid, 42002);
-    assert.equal(states.at(-1).process_group_id, 42002);
-    assert.equal(states.at(-1).process_session_id, 42002);
-    assert.equal(states.at(-1).process_start_time, 9123);
-    assert.equal(session.lifecycle.ptyProcess, null);
-    const stopped = cleanupResult === "force_killed";
-    assert.equal(session.status, stopped ? "terminated" : "created");
-    assert.equal(session.reconciliationStatus, stopped ? "verified" : "unknown");
-    if (stopped) assert.deepEqual(original.creationReceipt, {
-      resource_id: session.id, workspace_id: session.workspaceId, owner_revision: 1,
-      outcome: "failed", resource: session.snapshot(),
-    });
-    else assert.equal(original.creationReceipt, undefined);
-  });
-}
-
-test("正常启动持久化原Worker身份，不重新采样进程启动标记", async t => {
+test("正常启动持久化原生 PTY身份，不重新采样进程启动标记", async t => {
   const session = completedSession(t, { status: "created" });
   const identity = { pid: 42002, processGroupId: 42002, processSessionId: 42002, processStartTime: 9123 };
   t.mock.method(IsolatedPtyProcess.prototype, "start", async function () {
-    this.pid = identity.pid;
+    this.process = { pid: identity.pid };
     this.processIdentity = identity;
     return { pid: this.pid };
   });
@@ -329,50 +304,9 @@ test("停止失败落盘包含收尾期间到达的原生身份，保留原异�
   assert.equal(session.lifecycle.releasePromise, null);
 });
 
-for (const failSave of [false, true]) {
-  test(`迟到身份遇到Worker关闭失败仍保存原事实并保留错误：${failSave}`, async t => {
-    const session = completedSession(t, { status: "created" });
-    const identity = { pid: 42002, processGroupId: 42002, processSessionId: 42002, processStartTime: 9123 };
-    const original = new Error("原创建失败"), cleanup = new Error("原Worker尚未确认退出"), disk = new Error("身份写盘失败");
-    t.mock.method(process.stderr, "write", () => {});
-    const worker = { pid: null, processIdentity: undefined, async shutdown() {
-      this.pid = identity.pid;
-      this.processIdentity = identity;
-      throw cleanup;
-    } };
-    session.lifecycle.ptyProcess = worker;
-    const attempts = [];
-    session.manager.persist = async () => {
-      attempts.push(session.toRecord());
-      if (failSave && attempts.length === 2) throw disk;
-    };
-    await assert.rejects(session.lifecycle.failStartup(original), error => {
-      assert(error instanceof AggregateError);
-      assert.equal(error.cause, original);
-      assert.equal(error.errors[0], original);
-      if (failSave) {
-        assert(error.errors[1] instanceof AggregateError);
-        assert.deepEqual(error.errors[1].errors, [cleanup, disk]);
-        assert.equal(error.errors[1].cause, cleanup);
-      } else assert.equal(error.errors[1], cleanup);
-      return true;
-    });
-    assert.equal(attempts.length, 2);
-    assert.equal(attempts[0].os_pid, null);
-    assert.equal(attempts[1].os_pid, identity.pid);
-    assert.equal(attempts[1].process_group_id, identity.processGroupId);
-    assert.equal(attempts[1].process_session_id, identity.processSessionId);
-    assert.equal(attempts[1].process_start_time, identity.processStartTime);
-    assert.equal(attempts[1].reconciliation_status, "unknown");
-    assert.equal(session.lifecycle.ptyProcess, worker);
-    assert.equal(session.status, "created");
-    assert.equal(original.creationReceipt, undefined);
-  });
-}
-
 test("未实际执行停止时不能把原未知记录签为创建失败回执", async t => {
   const session = completedSession(t, { status: "exited", reconciliation_status: "unknown", os_pid: 42002 });
-  const original = new Error("原Worker已丢失");
+  const original = new Error("原生 PTY已丢失");
   await assert.rejects(session.lifecycle.failStartup(original), error => error === original);
   assert.equal(session.lifecycle.ptyProcess, null);
   assert.equal(session.status, "exited");
@@ -387,13 +321,13 @@ for (const status of ["created", "completed", "exited", "terminated", "deleted"]
       process_session_id: 42002, process_start_time: 123,
     });
     const original = new Error("原持久身份拒绝，禁止发送任何信号");
-    const verify = t.mock.method(session.lifecycle, "verifyPersistedProcessIdentity", async () => { throw original; });
+    const verify = t.mock.method(session.lifecycle, "stopPersistedProcess", async () => { throw original; });
     const signals = t.mock.method(process, "kill", () => assert.fail("核验失败不得发送信号"));
     const saved = [];
     session.manager.persist = async () => { saved.push(session.toRecord()); };
     await assert.rejects(session.kill(), (error) => error === original);
     assert.equal(verify.mock.callCount(), 1);
-    assert.deepEqual(verify.mock.calls[0].arguments, [42002]);
+    assert.deepEqual(verify.mock.calls[0].arguments, []);
     assert.equal(signals.mock.callCount(), 0);
     assert.equal(session.lifecycle.ptyProcess, null);
     assert.equal(session.status, status);
@@ -436,12 +370,12 @@ for (const field of ["os_pid", "process_session_id", "process_start_time"]) {
   });
 }
 
-test("启动收尾失败保留原Worker句柄、未知记录及两份异常", async (t) => {
+test("启动收尾失败保留原生 PTY句柄、未知记录及两份异常", async (t) => {
   const session = completedSession(t, { status: "created" });
   const original = new Error("原启动失败");
   const cleanup = new Error("Worker未确认退出");
   t.mock.method(process.stderr, "write", () => {});
-  const worker = { pid: 42002, startupCleanupResult: "terminated", async shutdown() { throw cleanup; } };
+  const worker = { pid: 42002, async shutdown() { throw cleanup; } };
   session.lifecycle.ptyProcess = worker;
   const states = [];
   session.manager.persist = async () => { states.push(session.toRecord()); };
@@ -462,271 +396,65 @@ for (const failedSave of [1, 2]) {
     const session = completedSession(t, { status: "created" });
     const original = new Error("原启动失败");
     const disk = new Error("结果落盘失败");
-    const worker = { pid: 42002, startupCleanupResult: "terminated", async shutdown() {} };
-    session.lifecycle.ptyProcess = worker;
+    const shutdown = t.mock.fn(async () => "terminated");
+    session.lifecycle.ptyProcess = { pid: 42002, shutdown };
     let saves = 0;
     session.manager.persist = async () => { if (++saves === failedSave) throw disk; };
-    await assert.rejects(session.lifecycle.failStartup(original), error => error === disk);
+    await assert.rejects(session.lifecycle.failStartup(original), error => {
+      assert.deepEqual(error.errors, [original, disk]);
+      return true;
+    });
     assert.equal(saves, failedSave);
     assert.equal(original.creationReceipt, undefined);
-    if (failedSave === 1) assert.equal(session.lifecycle.ptyProcess, worker);
+    assert.equal(shutdown.mock.callCount(), 1);
+    assert.equal(session.lifecycle.ptyProcess, null);
   });
 }
 
-test("退出清理失败只广播阶段，原始异常只留在诊断", async (t) => {
-  const session = completedSession(t);
-  const original = new Error(`EIO: ${session.cwd}/private-cleanup`);
-  const diagnostic = t.mock.method(process.stderr, "write", () => {});
+test("退出回执和日志同时失败，发布后再报告两份原因", async (t) => {
+  const session = completedSession(t, { last_command_status: "running" });
+  const original = new Error(`原退出回执失败: ${session.cwd}/private-pty`);
+  const diagnostic = new Error("原诊断写入失败");
+  t.mock.method(process.stderr, "write", () => { throw diagnostic; });
   const events = [];
   t.mock.method(session, "broadcast", (event) => events.push(event));
-  t.mock.method(IsolatedPtyProcess.prototype, "start", async () => ({ pid: null }));
-  t.mock.method(session.lifecycle, "handlePtyExit", async () => { throw original; });
-  try {
-    await session.lifecycle.start();
-    session.lifecycle.ptyProcess._emitExit({ exitCode: -1, signal: 0, workerExit: true });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(session.toRecord().release_reason, "pty_exit_cleanup_failed");
-    assert.equal(session.snapshot().status, "exited");
-    assert.equal(events.length, 1);
-    assert.equal(events[0].error, "pty_exit_cleanup_failed");
-    assert.equal(JSON.stringify([session.snapshot(), events]).includes(session.cwd), false);
-    assert(diagnostic.mock.calls[0].arguments[0].includes(inspect(original)));
-  } finally {
-    await session.dispose();
-  }
-});
-
-test("Worker诊断次错保留原原因与未知身份，交由原退出回调结算", async (t) => {
-  const session = completedSession(t);
-  const original = new Error(`EIO: ${session.cwd}/private-worker`);
-  const diagnosticError = new Error(`日志失败: ${session.cwd}/private-log`);
-  const worker = {};
-  session.lifecycle.ptyProcess = worker;
-  t.mock.method(process.stderr, "write", () => { throw diagnosticError; });
-  await assert.rejects(session.lifecycle.handlePtyExit({ exitCode: -1, signal: 0, workerExit: true, error: original }), (error) => {
-    assert(error instanceof AggregateError);
-    assert.deepEqual(error.errors, [original, diagnosticError]);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  session.manager.persist = async () => { entered.resolve(); await release.promise; };
+  const result = assert.rejects(session.lifecycle.handlePtyExit({
+    exitCode: null, signal: 0, cleanupResult: "cleanup_failed", error: original,
+  }), error => {
+    assert.deepEqual(error.errors, [original, diagnostic]);
     assert.equal(error.cause, original);
     return true;
   });
-  assert.equal(session.status, "exited");
-  assert.equal(session.reconciliationStatus, "unknown");
-  assert.equal(session.releaseReason, "pty_worker_error");
-  assert.equal(session.lifecycle.ptyProcess, worker);
-});
-
-test("Worker诊断和原停止信号同时失败时保留全部原因", { skip: process.platform !== "linux" }, async (t) => {
-  const session = completedSession(t, { os_pid: process.pid });
-  const original = new Error("原Worker失败");
-  const diagnosticError = new Error("原Worker诊断失败");
-  const cleanupError = Object.assign(new Error("原停止信号失败"), { code: "EPERM" });
-  t.mock.method(process.stderr, "write", () => { throw diagnosticError; });
-  // 当前进程只提供真实可读身份；所有信号均在系统调用前拒绝，不向OS发送任何信号。
-  const signals = t.mock.method(process, "kill", () => { throw cleanupError; });
-  await assert.rejects(session.lifecycle.handlePtyExit({ exitCode: -1, signal: 0, workerExit: true, error: original }), (error) => {
-    assert.equal(error.message, `终端退出清理及诊断失败: terminal_id=${session.id}`);
-    const [diagnosticFailure, secondary] = error.errors;
-    assert.equal(error.cause, diagnosticFailure);
-    assert.deepEqual(diagnosticFailure.errors, [original, diagnosticError]);
-    assert.equal(diagnosticFailure.cause, original);
-    assert(secondary.message.startsWith("进程操作失败:"));
-    assert.equal(secondary.code, "EPERM");
-    assert.deepEqual(secondary.cause.errors, [cleanupError, diagnosticError]);
-    assert.equal(secondary.cause.cause, cleanupError);
-    return true;
-  });
-  assert.equal(signals.mock.callCount(), 1);
-  assert.deepEqual(signals.mock.calls[0].arguments, [process.pid, "SIGTERM"]);
-  assert.equal(session.reconciliationStatus, "unknown");
-});
-
-async function startedExitCallback(t, session) {
-  let onExit;
-  t.mock.method(IsolatedPtyProcess.prototype, "onExit", (handler) => { onExit = handler; });
-  t.mock.method(IsolatedPtyProcess.prototype, "start", async () => ({ pid: null }));
-  t.after(() => session.dispose());
-  await session.lifecycle.start();
-  assert.equal(typeof onExit, "function");
-  return onExit;
-}
-
-test("插件关闭中的PTY在进程树和Worker均确认退出后结清待核实状态", async (t) => {
-  const session = completedSession(t);
-  const onExit = await startedExitCallback(t, session);
-  session.markReconciliationStatus("reconcile_required");
-  session.releaseReason = "terminal_plugin_control";
-  const worker = session.lifecycle.ptyProcess;
-  worker.workerState = "running";
-  const entered = Promise.withResolvers();
-  const exit = Promise.withResolvers();
-  const shutdown = t.mock.method(worker, "shutdown", async (options) => {
-    assert.deepEqual(options, { terminatePty: false });
-    entered.resolve();
-    await exit.promise;
-    worker.workerState = "exited";
-  });
-  let finished = false;
-  const pending = onExit({ exitCode: 0, signal: 0, workerExit: false, cleanupResult: "missing" })
-    .then(() => { finished = true; });
   try {
     await entered.promise;
-    assert.equal(finished, false);
+    assert.equal(session.status, "exited");
     assert.equal(session.reconciliationStatus, "unknown");
-    assert.equal(session.lifecycle.ptyProcess, worker);
+    assert.equal(session.lastCommandStatus, "exited");
+    assert.equal(events.length, 0);
   } finally {
-    exit.resolve();
-    await pending;
+    release.resolve();
   }
-  assert.equal(shutdown.mock.callCount(), 1);
-  assert.equal(session.lifecycle.ptyProcess, null);
-  assert.equal(session.reconciliationStatus, "verified");
+  await result;
+  assert.equal(events[0].error, "pty_exit_cleanup_failed");
+  assert.equal(JSON.stringify(events).includes(session.cwd), false);
 });
 
-for (const action of ["kill", "delete"]) {
-  test(`PTY退出等待Worker期间${action}不得提前成功或被迟到退出覆盖`, async (t) => {
-    const session = completedSession(t);
-    const onExit = await startedExitCallback(t, session);
-    const worker = session.lifecycle.ptyProcess;
-    worker.workerState = "running";
-    const entered = Promise.withResolvers();
-    const exit = Promise.withResolvers();
-    t.mock.method(worker, "shutdown", async () => {
-      entered.resolve();
-      await exit.promise;
-      worker.workerState = "exited";
-    });
-    const pendingExit = onExit({ exitCode: 0, signal: 0, workerExit: false });
-    await entered.promise;
-    let finished = false;
-    const pendingManagement = session[action]().then(() => { finished = true; });
-    try {
-      await new Promise(resolve => setImmediate(resolve));
-      assert.equal(finished, false);
-      assert.equal(session.reconciliationStatus, "unknown");
-      assert.equal(session.lifecycle.ptyProcess, worker);
-    } finally {
-      exit.resolve();
-      await Promise.all([pendingExit, pendingManagement]);
-    }
-    assert.equal(session.lifecycle.ptyProcess, null);
-    assert.equal(session.reconciliationStatus, "verified");
-    assert.equal(session.status, action === "kill" ? "terminated" : "deleted");
-    assert.equal(session.releaseReason, action === "kill" ? "terminal_cancel" : "terminal_delete");
-  });
-}
-
-test("PTY自发退出后Worker停止失败保留unknown及原句柄，同一管理链可重试", async (t) => {
-  const session = completedSession(t);
-  const onExit = await startedExitCallback(t, session);
-  const worker = session.lifecycle.ptyProcess;
-  worker.workerState = "running";
-  const failure = new Error("原Worker退出未确认");
-  const diagnostic = t.mock.method(process.stderr, "write", () => {});
-  let attempts = 0;
-  const shutdown = t.mock.method(worker, "shutdown", async (options) => {
-    assert.deepEqual(options, { terminatePty: false });
-    if (++attempts === 1) throw failure;
-    worker.workerState = "exited";
-  });
-  await onExit({ exitCode: 0, signal: 0, workerExit: false });
-  assert.equal(session.status, "exited");
-  assert.equal(session.reconciliationStatus, "unknown");
-  assert.equal(session.lifecycle.ptyProcess, worker);
-  assert.equal(session.releaseReason, "pty_exit_cleanup_failed");
-  assert(diagnostic.mock.calls[0].arguments[0].includes(inspect(failure)));
-  assert.equal(await session.kill(), true);
-  assert.equal(shutdown.mock.callCount(), 2);
-  assert.equal(session.lifecycle.ptyProcess, null);
-  assert.equal(session.status, "terminated");
-  assert.equal(session.reconciliationStatus, "verified");
-});
-
-for (const [failPrimaryLog, failPersist, failPersistLog] of [
-  [false, false, false], [true, false, false], [false, true, false],
-  [true, true, false], [false, true, true], [true, true, true],
-]) {
-  test(`退出失败结算等待发布：日志${failPrimaryLog}／存储${failPersist}／存储诊断${failPersistLog}`, async (t) => {
-    const session = completedSession(t, { last_command_status: "running" });
-    const original = new Error(`原退出失败: ${session.cwd}/private-worker`);
-    const persistError = new Error(`原存储失败: ${session.cwd}/private-state`);
-    const primaryLogError = new Error(`原退出诊断失败: ${session.cwd}/private-log`);
-    const persistLogError = new Error(`原存储诊断失败: ${session.cwd}/private-log`);
-    const onExit = await startedExitCallback(t, session);
-    const worker = session.lifecycle.ptyProcess;
-    t.mock.method(session.lifecycle, "handlePtyExit", async () => { throw original; });
-    const diagnostics = t.mock.method(process.stderr, "write", (chunk) => {
-      if (chunk.includes("退出清理失败") && failPrimaryLog) throw primaryLogError;
-      if (chunk.includes("退出失败状态持久化失败") && failPersistLog) throw persistLogError;
-    });
-    const events = [];
-    t.mock.method(session, "broadcast", (event) => events.push(event));
-    const entered = Promise.withResolvers();
-    const release = Promise.withResolvers();
-    session.manager.persist = async () => {
-      entered.resolve();
-      await release.promise;
-      if (failPersist) throw persistError;
-    };
-    let finished = false;
-    const pending = Promise.allSettled([onExit({ exitCode: -1, signal: 0, workerExit: true })])
-      .then((results) => { finished = true; return results[0]; });
-    try {
-      await entered.promise;
-      assert.equal(finished, false, "状态发布完成前不能提前结算退出失败");
-      assert.equal(session.status, "exited");
-      assert.equal(session.lastCommandStatus, "exited");
-      assert.equal(session.lifecycle.ptyProcess, worker, "未取得Worker退出确认不能因诊断失败丢弃句柄");
-      assert.equal(session.reconciliationStatus, "unknown");
-      assert.equal(events.length, 1);
-      assert.equal(events[0].error, "pty_exit_cleanup_failed");
-      assert.equal(events[0].exitCode, -1);
-      assert.equal(JSON.stringify(events).includes(session.cwd), false);
-    } finally {
-      release.resolve();
-    }
-    const result = await pending;
-    assert.equal(diagnostics.mock.callCount(), failPersist ? 2 : 1);
-    assert(diagnostics.mock.calls[0].arguments[0].includes(inspect(original)));
-    if (!failPrimaryLog && !failPersistLog) {
-      assert.equal(result.status, "fulfilled", "原错误已有完整诊断，保持原后台处理合同");
-    } else {
-      assert.equal(result.status, "rejected");
-      const failure = result.reason;
-      assert(failure instanceof AggregateError);
-      assert.equal(failure.cause, original);
-      if (!failPersist) {
-        assert.deepEqual(failure.errors, [original, primaryLogError]);
-      } else {
-        const [primary, secondary] = failure.errors;
-        if (failPrimaryLog) {
-          assert.deepEqual(primary.errors, [original, primaryLogError]);
-          assert.equal(primary.cause, original);
-        } else assert.equal(primary, original);
-        if (failPersistLog) {
-          assert.deepEqual(secondary.errors, [persistError, persistLogError]);
-          assert.equal(secondary.cause, persistError);
-        } else assert.equal(secondary, persistError);
-      }
-    }
-  });
-}
-
-test("退出广播再次失败仍保留原退出及日志异常", async (t) => {
+test("退出与其结算双错保留原诊断及失败顺序", async (t) => {
   const session = completedSession(t);
   const original = new Error("原退出失败");
-  const diagnosticError = new Error("原退出诊断失败");
-  const broadcastError = new Error("原退出广播失败");
-  const onExit = await startedExitCallback(t, session);
-  t.mock.method(session.lifecycle, "handlePtyExit", async () => { throw original; });
-  t.mock.method(process.stderr, "write", () => { throw diagnosticError; });
-  t.mock.method(session, "broadcast", () => { throw broadcastError; });
-  await assert.rejects(onExit({ exitCode: -1, signal: 0, workerExit: true }), (error) => {
-    assert(error instanceof AggregateError);
-    assert.equal(error.cause, original);
+  const diagnostic = new Error("原诊断写入失败");
+  const persist = new Error("原存储失败");
+  t.mock.method(process.stderr, "write", () => { throw diagnostic; });
+  session.manager.persist = async () => { throw persist; };
+  await assert.rejects(session.lifecycle.handlePtyExit({
+    exitCode: null, signal: 0, cleanupResult: "cleanup_failed", error: original,
+  }), error => {
     const [primary, secondary] = error.errors;
-    assert.deepEqual(primary.errors, [original, diagnosticError]);
-    assert.equal(primary.cause, original);
-    assert.equal(secondary, broadcastError);
+    assert.deepEqual(primary.errors, [original, diagnostic]);
+    assert.equal(secondary, persist);
+    assert.equal(error.cause, original);
     return true;
   });
 });
@@ -737,6 +465,10 @@ test("只有返回给模型的后台 execution 可以 claim completion notificat
 
   assert.equal(session.claimCompletionNotification(identity), false);
   session.markModelBackgrounded();
+  session.markReconciliationStatus("unknown");
+  assert.equal(session.claimCompletionNotification(identity), false);
+  assert.equal(session.snapshot().completion_notification_dispatching, false);
+  session.markReconciliationStatus("verified");
   assert.equal(session.claimCompletionNotification(identity), true);
   assert.equal(session.claimCompletionNotification(identity), true);
   session.finishCompletionNotification({ ...identity, dispatched: true });
@@ -754,15 +486,32 @@ test("迟到 claim 和 finish 不得修改另一命令 generation", (t) => {
     { ...current, completionEventId: "terminal_completed:term_completed:old" },
     { ...current, commandStartSequence: 2 },
   ]) {
-    assert.throws(() => session.claimCompletionNotification(stale), /event\/generation 不匹配/);
-    assert.throws(() => session.finishCompletionNotification({ ...stale, dispatched: true }), /event\/generation 不匹配/);
+    const conflict = {
+        message: /event\/generation 不匹配/,
+        statusCode: 409,
+        code: "terminal_completion_generation_conflict",
+    };
+    assert.throws(() => session.claimCompletionNotification(stale), conflict);
+    assert.throws(() => session.finishCompletionNotification({ ...stale, dispatched: true }), conflict);
   }
   assert.deepEqual(session.toRecord(), before);
 });
 
 test("恢复持久 claim 保留原 completion event 和 generation", (t) => {
-  const session = completedSession(t, { completion_notification_dispatching: true });
+  const original = completedSession(t);
+  original.markModelBackgrounded("exec-original");
+  const session = completedSession(t, {
+    ...original.toRecord(),
+    completion_notification_dispatching: true,
+  });
   const identity = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
+  assert.equal(session.backgroundSourceExecutionId, "exec-original");
+  assert.equal(session.snapshot().background_source_execution_id, undefined);
+  assert.throws(() => session.markModelBackgrounded("exec-later"), /来源执行与已提交的来源不一致/);
+  session.markReconciliationStatus("unknown");
+  assert.equal(session.claimCompletionNotification(identity), false);
+  assert.equal(session.snapshot().completion_notification_dispatching, true);
+  session.markReconciliationStatus("verified");
   assert.equal(session.claimCompletionNotification(identity), true);
   session.finishCompletionNotification({ ...identity, dispatched: true });
   assert.equal(session.snapshot().completion_notification_dispatched, true);
@@ -776,6 +525,37 @@ test("模型读取完成输出后抑制 terminal completion notification", async
 
   assert.equal(session.snapshot().completion_observed_by_model, true);
   assert.equal(session.claimCompletionNotification({ completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence }), false);
+});
+
+test("模型跨读取过滤半截 VT 序列；原始快照和重放仍保留输入字节", async (t) => {
+  const session = completedSession(t, { last_command_status: "running", completion_event_id: null });
+  const chunks = [
+    ["开始😀\r\n\x1b", "开始😀\r\n"],
+    ["[8;", ""],
+    ["1H\x1b]0;隐藏", ""],
+    ["标题\x1b", ""],
+    ["\\\x1b[32m结束\x1b[0m\t\x07", "结束\t"],
+  ];
+  for (const [index, [chunk, text]] of chunks.entries()) {
+    session.handlePtyOutput(chunk);
+    const { output, sequence } = await session.readModelOutput();
+    assert.equal(output, text);
+    assert.equal(sequence, index + 1);
+    assert.equal((await session.readModelOutput()).output, "");
+  }
+  const raw = chunks.map(([original]) => original).join("");
+  assert.equal(session.toRecord().buffer, raw);
+  assert.equal(session.snapshot().buffer, raw);
+  assert.equal(session.outputMultiplexer.readAfter(0).output, raw);
+
+  session.handlePtyOutput("\x1b]0;未结束的标题");
+  assert.equal((await session.readModelOutput()).output, "");
+  // 旧读取点已被淘汰：新快照不能沿用旧读取点的 OSC 状态。
+  session.handlePtyOutput("x".repeat(512 * 1024) + "新正文");
+  const replay = await session.readModelOutput();
+  assert.equal(replay.replay_mode, "snapshot");
+  assert.ok(replay.output.endsWith("新正文"));
+  assert.equal(replay.output, session.snapshot().buffer);
 });
 
 test("持久记录只承载工作区内相对路径，绝不落盘任何真实绝对路径", (t) => {
@@ -1028,7 +808,7 @@ test("没有运行中的模型命令时，PTY输出保留正文与序号但不�
     await session.lifecycle.start();
     try {
       const output = "\x1b[31m交互正文 中😀\x1b[0m\n__BOXTEAM_CMD_DONE_deadbeef__:9\n";
-      for (const receive of session.lifecycle.ptyProcess.ptyOutputHandlers) receive(output);
+      session.lifecycle.ptyProcess.outputHandler(output);
       assert.equal(session.buffer, output);
       assert.equal(session.outputMultiplexer.readAfter(0).output, output);
       assert.equal(session.outputSequence, 1);
@@ -1059,7 +839,7 @@ test("模型命令仍解析跨块和ANSI标记，完成后停止扫描且只释�
     session.write("__BOXTEAM_CMD_START_cafe__\n__BOXTEAM_CMD_DONE_cafe__", { source: "agent", command: "exit 7" });
     const outputs = ["旧标记 __BOXTEAM_CMD_DONE_deadbeef__:9\n\x1b]0;旧标题\x1b\\", "\x1b[31m__BOXTEAM_CMD_DONE_ca", "fe__\x1b[0m:7\r\n\x1b]0;新标题\x1b\\", "尾部正文 __BOXTEAM_CMD_DONE_cafe__:8\n"];
     for (const [index, output] of outputs.entries()) {
-      for (const receive of session.lifecycle.ptyProcess.ptyOutputHandlers) receive(output);
+      session.lifecycle.ptyProcess.outputHandler(output);
       if (index < 2) assert.equal(session.lastCommandStatus, "running");
     }
     assert.equal(scans, 3);
@@ -1081,7 +861,7 @@ for (const action of ["kill", "delete"]) {
     const failure = new Error("受控 Worker 退出未确认");
     let shutdowns = 0;
     // 这里只验证句柄和回执顺序；不向宿主进程发信号。
-    const worker = { pid: null, async shutdown() { if (++shutdowns === 1) throw failure; } };
+    const worker = { pid: null, async shutdown() { if (++shutdowns === 1) throw failure; return "terminated"; } };
     session.lifecycle.ptyProcess = worker;
     const saved = [];
     session.manager.persist = async () => { saved.push(session.toRecord()); };
@@ -1108,7 +888,7 @@ test("停止必须等待同一次 Worker 确认与最终写盘，不能提前发
   const saved = Promise.withResolvers();
   const saveStarted = Promise.withResolvers();
   let shutdowns = 0;
-  session.lifecycle.ptyProcess = { pid: null, async shutdown() { shutdowns += 1; await workerExit.promise; } };
+  session.lifecycle.ptyProcess = { pid: null, async shutdown() { shutdowns += 1; await workerExit.promise; return "terminated"; } };
   session.manager.persist = async () => { saveStarted.resolve(); await saved.promise; };
   const events = [];
   t.mock.method(session, "broadcast", (event) => events.push(event));
@@ -1135,7 +915,7 @@ for (const action of ["kill", "delete"]) {
     const session = completedSession(t);
     const disk = new Error("受控终态写盘失败");
     let shutdowns = 0;
-    const worker = { pid: null, async shutdown() { shutdowns += 1; } };
+    const worker = { pid: null, async shutdown() { shutdowns += 1; return "terminated"; } };
     session.lifecycle.ptyProcess = worker;
     let writes = 0;
     session.manager.persist = async () => { if (++writes === 1) throw disk; };

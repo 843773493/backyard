@@ -14,7 +14,7 @@ import pytest
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
@@ -82,9 +82,9 @@ async def browser_plugin(
 @asynccontextmanager
 async def _browser_client(
     runtime: tuple[DeveloperToolsGateway, Path, TestRunContext],
-) -> AsyncIterator[tuple[BrowserManagerClient, Path, TestRunContext]]:
+) -> AsyncIterator[tuple[BrowserPluginClient, Path, TestRunContext]]:
     gateway, root, run = runtime
-    client = BrowserManagerClient(
+    client = BrowserPluginClient(
         workspace_id=gateway.workspace_id,
         config_service=ConfigService(workspace_root=root),
         gateway_url=gateway.gateway_url,
@@ -99,7 +99,7 @@ async def _browser_client(
 @pytest.fixture
 async def browser_client(
     browser_plugin: tuple[DeveloperToolsGateway, Path, TestRunContext],
-) -> AsyncIterator[tuple[BrowserManagerClient, Path, TestRunContext]]:
+) -> AsyncIterator[tuple[BrowserPluginClient, Path, TestRunContext]]:
     async with _browser_client(browser_plugin) as client:
         yield client
 
@@ -112,7 +112,7 @@ async def resource_client(
     monkeypatch: pytest.MonkeyPatch,
     unused_tcp_port: int,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[BrowserManagerClient, Path, TestRunContext]]:
+) -> AsyncIterator[tuple[BrowserPluginClient, Path, TestRunContext]]:
     async with (
         _open_browser_plugin(
             request, integration_workspace_root_path, integration_config_path,
@@ -126,7 +126,7 @@ async def resource_client(
 
 @pytest.fixture
 def resource_owner_mount(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
 ) -> MountedWorkspace:
     _client, root, _run = resource_client
     return MountedWorkspace(load_or_create_workspace_id(root), root)
@@ -134,8 +134,8 @@ def resource_owner_mount(
 
 @pytest.fixture
 def resource_workspace(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
-) -> tuple[BrowserManagerClient, Path, TestRunContext]:
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
+) -> tuple[BrowserPluginClient, Path, TestRunContext]:
     _browser, root, _run = resource_client
     # 此测试不调用模型，仅覆盖资源入口；隔离配置不能依赖个人 Provider 凭据。
     config_path = root / ".boxteam/workspace.jsonc"
@@ -157,7 +157,7 @@ async def browser_process_health(gateway: DeveloperToolsGateway) -> dict:
 
 @pytest.fixture
 async def owner_mount(
-    browser_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    browser_client: tuple[BrowserPluginClient, Path, TestRunContext],
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[MountedWorkspace]:
     _client, root, run = browser_client

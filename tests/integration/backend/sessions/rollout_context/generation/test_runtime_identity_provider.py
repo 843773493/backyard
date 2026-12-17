@@ -22,8 +22,11 @@ from app.agents.providers.wire_finalize import (
 )
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -37,6 +40,7 @@ from tests.integration.backend.sessions.rollout_context.test_agent_production_co
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
 )
@@ -81,7 +85,7 @@ def _provider_handler(actual):
 
 
 def _restore_and_send(saver, session, thread, model):
-    snapshot = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    snapshot = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     cold = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
     restored = cold.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id)
     assert restored == snapshot
@@ -116,7 +120,7 @@ def test_runtime_scope_reaches_serialized_http_and_restores_without_host_root(fa
     assert outgoing_http[0] == outgoing_http[1]
     serialized = json.dumps(outgoing_http, ensure_ascii=False)
     assert str(files.workspace_root) not in serialized
-    binding = saver._storage.assemblies.list_context_assemblies(session, thread)[-1].seal_binding
+    binding = read_retained_request_snapshots(saver._storage, session, thread)[-1].seal_binding
     identity = next(block for block in parse_source_blocks(binding.root.content)
                     if block.source_identity == "instruction:runtime-identity")
     assert json.loads(identity.body)["runtime_facts"]["workspace_root"] == "."
@@ -149,9 +153,9 @@ def test_restored_legacy_r02_is_rejected_without_rewriting_or_http(factory_conte
         old_writer.setattr(wire_finalize, "validate_provider_system_scope", lambda _payload: None)
         with pytest.raises(_HTTPBoundaryReached):
             dispatch("r02-legacy", provider_handler=_provider_handler)
-    before = saver._storage.assemblies.list_context_assemblies(session, thread)
+    before = read_retained_request_snapshots(saver._storage, session, thread)
     with pytest.raises(ValueError, match="real-path-not-allowed: R02"):
         _restore_and_send(saver, session, thread, captured["model"])
     assert len(outgoing_http) == 1
-    assert saver._storage.assemblies.list_context_assemblies(session, thread) == before
+    assert read_retained_request_snapshots(saver._storage, session, thread) == before
     assert str(files.workspace_root) in json.dumps(before[-1].request_hash_preimage, ensure_ascii=False)

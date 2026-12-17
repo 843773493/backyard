@@ -1,16 +1,13 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
-import { useState } from "react";
-import type {
-  SessionResourceAction,
-  SessionResourceKind,
-} from "../../../types/backend";
+import { useState, type ReactNode } from "react";
 import { formatDateTime } from "../../../utils/format";
 import type { ResourceThreadRef } from "../../../api/workspaceResources";
 import { resourceThreadAssociations } from "../../../state/display/workspaceResourceDisplay";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import {
-  actionLabel,
+  actionLabelForKind,
   type ResourceDisplay,
+  type ResourceDisplayAction,
   kindLabel,
   resourceMetadataRows,
   resourceTreeDescription,
@@ -19,15 +16,15 @@ import {
   resourceTreeTitle,
 } from "../../../state/display/resourceDisplay";
 
-function resourceActionIcon(action: SessionResourceAction): string {
+function resourceActionIcon(action: ResourceDisplayAction): string {
   if (action === "delete") return "codicon-trash";
-  if (action === "cancel") return "codicon-debug-stop";
+  if (action === "cancel" || action === "stop") return "codicon-debug-stop";
   if (action === "pause") return "codicon-debug-pause";
   if (action === "resume") return "codicon-debug-continue";
   return "codicon-settings-gear";
 }
 
-export default function ResourceTreeRow({
+export default function ResourceTreeRow<Action extends ResourceDisplayAction>({
   resource,
   selected,
   busy,
@@ -41,15 +38,12 @@ export default function ResourceTreeRow({
   extensionWindow = false,
   previewContext,
   canAttachCurrent = false,
+  lifecycleControl,
 }: {
-  resource: ResourceDisplay;
+  resource: ResourceDisplay<Action>;
   selected: boolean;
   busy: boolean;
-  onControl: (
-    kind: SessionResourceKind,
-    resourceId: string,
-    action: SessionResourceAction,
-  ) => void;
+  onControl: (action: Action) => void;
   onOwnerControl?: (resourceId: string, action: "promote" | "detach" | "attach", thread?: ResourceThreadRef) => void;
   onCopy: (resourceId: string) => void;
   onOpenTerminal: (resourceId: string) => void;
@@ -59,6 +53,7 @@ export default function ResourceTreeRow({
   extensionWindow?: boolean;
   previewContext?: "thread" | "workspace";
   canAttachCurrent?: boolean;
+  lifecycleControl?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const metadataRows = expanded ? resourceMetadataRows(resource) : [];
@@ -80,8 +75,9 @@ export default function ResourceTreeRow({
       onOpenBrowser(resource.resource_id);
       return;
     }
-    if (resource.kind === "browser" && resource.available_actions.includes("resume")) {
-      onControl(resource.kind, resource.resource_id, "resume");
+    const resume = resource.kind === "browser" && resource.available_actions.find(action => action === "resume");
+    if (resume) {
+      onControl(resume);
       return;
     }
     setExpanded((open) => !open);
@@ -167,21 +163,24 @@ export default function ResourceTreeRow({
                 <span className="codicon codicon-open-preview" aria-hidden="true" />
               </button>
             ) : null}
-            {resource.available_actions.map((action) => (
+          {resource.available_actions.map((action) => {
+            const label = busy ? t("resources.busy") : actionLabelForKind(resource.kind, action);
+            return (
               <button
                 key={action}
                 type="button"
                 className={`resource-action-${action}`}
                 disabled={busy}
-                onClick={() => onControl(resource.kind, resource.resource_id, action)}
-                title={busy ? t("resources.busy") : actionLabel(resource, action)}
-                aria-label={busy ? t("resources.busy") : actionLabel(resource, action)}
+                onClick={() => onControl(action)}
+                title={label}
+                aria-label={label}
               >
                 <span className={`codicon ${resourceActionIcon(action)}`} aria-hidden="true" />
               </button>
-            ))}
+            );
+          })}
             {resource.kind === "browser" && onReplaceBrowser &&
-            (resource.status === "lost" || resource.available_actions.includes("resume")) ? (
+            (resource.status === "lost" || resource.available_actions.some(action => action === "resume")) ? (
               <button
                 type="button"
                 className="resource-action-replace"
@@ -195,14 +194,15 @@ export default function ResourceTreeRow({
             ) : null}
           </div>
           {["terminal", "browser"].includes(resource.kind) ? <div className="resource-tree-lifecycle">
-            <span>{resource.metadata.retention_scope === "workspace" ? t("resources.keep") : t("resources.releaseWithThread")}</span>
-            {resource.metadata.retention_scope === "thread" && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "promote")}>{t("resources.keep")}</button> : null}
+            <span>{t(resource.metadata.retention_scope === "workspace" ? "resources.retainedInWorkspace" : "resources.releaseWithThread")}</span>
+            {resource.metadata.retention_scope === "thread" && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "promote")}>{t(resource.kind === "terminal" && typeof resource.metadata.command === "string" ? "resources.keepTerminalExecution" : "resources.keep")}</button> : null}
             {resourceThreadAssociations(resource).filter((ref) => extensionWindow || previewContext === "workspace" || ref.session_id === resource.session_id).map((ref) => <span key={`${ref.session_id}/${ref.thread_id}`} title={`${ref.session_id} / ${ref.thread_id}`}>
               {t("resources.thread", ref.thread_id.slice(-8))}
               {onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "detach", ref)}>{t("resources.detach")}</button> : null}
             </span>)}
             {canAttachCurrent && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "attach")}>{t("resources.attach")}</button> : null}
-            {typeof resource.metadata.reclaim_at === "string" ? <span>{t("resources.reclaim", formatDateTime(resource.metadata.reclaim_at))}</span> : null}
+            {typeof resource.metadata.reclaim_at === "string" ? <span>{t("resources.reclaim", formatDateTime(resource.metadata.reclaim_at))} {t("resources.reclaimCancelHint")}</span> : null}
+            {lifecycleControl}
             {typeof resource.metadata.error === "string" && resource.metadata.error ? <span className="failure-summary" role="alert">{failureSummary(resource.metadata.error)}</span> : null}
           </div> : null}
           {metadataRows.length > 0 ? (

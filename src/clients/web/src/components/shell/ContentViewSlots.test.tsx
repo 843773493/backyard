@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { SessionChangesSummary } from "../../types/backend";
 import type { ConversationContentView } from "../../types/frontend";
 import AgentStatePanel from "../panels/inspectionPanels/AgentStatePanel";
 import EventQueuePanel from "../panels/inspectionPanels/EventQueuePanel";
@@ -14,9 +13,7 @@ import { createSessionTurnTimeline } from "../../state/session/turnTimeline";
 
 /** 主窗口会话区四个内容视图槽的编排契约：错误/骨架分支、槽位显隐与变更摘要优先级。 */
 
-function summary(files: number): SessionChangesSummary {
-  return { files, additions: 0, deletions: 0 };
-}
+
 
 type SlotOverrides = Partial<Parameters<typeof ContentViewSlots>[0]>;
 
@@ -49,10 +46,7 @@ function slotProps(overrides: SlotOverrides = {}): Parameters<typeof ContentView
     onRetryRequestLogs: () => {},
     conversations: [],
     activeTurnTimeline: null,
-    changesHint: null,
-    changesHintLoading: false,
-    activeChangeset: null,
-    sessionViewStates: new Map(),
+
     onLoadOlderMessages: async () => {},
     onLoadNewerMessages: async () => {},
     onLoadLatestMessages: async () => {},
@@ -245,47 +239,16 @@ describe("ContentViewSlots 内容视图编排契约", () => {
     await act(async () => renderer!.unmount());
   });
 
-  test("三个检视视图隐藏会话记录槽，变更视图仍保留会话记录槽", () => {
+  test("检视视图隐藏会话记录槽，资源视图保留会话记录槽", () => {
     const inspectionViews: ConversationContentView[] = ["agent", "events", "requests"];
     for (const contentView of inspectionViews) {
       expect(slotMarkup(slot({ contentView }), 3)).toContain("hidden=\"\"");
     }
 
-    // 变更视图属于会话记录一侧，会话记录槽必须保持可见。
-    const changes = slot({ contentView: "changes" });
-    expect(slotMarkup(changes, 3)).not.toContain("hidden=");
-    expect(slotMarkup(changes, 0)).toContain("hidden=\"\"");
+    // 资源视图属于会话记录一侧，会话记录槽必须保持可见。
+    const resources = slot({ contentView: "resources" });
+    expect(slotMarkup(resources, 3)).not.toContain("hidden=");
+    expect(slotMarkup(resources, 0)).toContain("hidden=\"\"");
   });
 
-  test("变更摘要优先取与当前会话匹配的提示，内容视图为变更时回退活动变更集", () => {
-    const matching = slot({
-      contentView: "default",
-      changesHint: { sessionId: "session-1", summary: summary(3) },
-    });
-    expect(matching).toContain("本会话有 3 个文件变更待审查");
-
-    // 提示属于其它会话时不得串用，此时按活动变更集回退。
-    const staleHint = slot({
-      contentView: "changes",
-      changesHint: { sessionId: "session-other", summary: summary(3) },
-      activeChangeset: { summary: summary(7) } as Parameters<
-        typeof ContentViewSlots
-      >[0]["activeChangeset"],
-    });
-    expect(staleHint).not.toContain("本会话有 3 个文件变更待审查");
-    expect(staleHint).toContain("本会话有 7 个文件变更待审查");
-  });
-
-  test("非变更视图不消费活动变更集，只显示检查中提示", () => {
-    const html = slot({
-      contentView: "default",
-      changesHintLoading: true,
-      activeChangeset: { summary: summary(7) } as Parameters<
-        typeof ContentViewSlots
-      >[0]["activeChangeset"],
-    });
-
-    expect(html).not.toContain("本会话有 7 个文件变更待审查");
-    expect(html).toContain("正在检查会话文件变更...");
-  });
 });

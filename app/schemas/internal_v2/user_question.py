@@ -17,6 +17,8 @@ class UserQuestionSummaryDTO(BaseModel):
     thread_id: str
     count: int = Field(ge=0)
     revision: int = Field(ge=0)
+    deleted_id: str | None = None
+    cleared_through: int | None = Field(default=None, ge=0)
 
 
 class UserQuestionPageDTO(UserQuestionSummaryDTO):

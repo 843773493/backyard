@@ -5,6 +5,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +19,10 @@ from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.agents.execution_checkpoint import AcceptedExecutionInput
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.agents.policy import ToolPolicyResolver
+from app.agents.skill_catalog import (
+    build_workspace_skill_catalog,
+    start_workspace_skill_catalog_publication,
+)
 from app.agents.tools.testing import create_test_tool
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.model_delta_context import (
@@ -27,6 +32,7 @@ from app.core.model_delta_context import (
     model_tool_invocation_scope,
 )
 from app.core.path_utils import get_session_catalog_components, workspace_context
+from app.core.resource_uri import thread_resource_uri
 from app.core.session_interrupt_state import JobInterrupt, current_job_interrupt
 from app.core.turn_execution_scope import ScopeCancelledError
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -40,6 +46,8 @@ from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.records import CanonicalItemRecord
 from app.schemas.gateway.secrets import ResolvedSecret
+from app.schemas.internal_v2.communication import ThreadMessageToolReceipt
+from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.business.resource_derivations.agents import (
     WORKSPACE_AGENTS_RESOURCE_ID,
 )
@@ -64,6 +72,9 @@ from app.services.infrastructure.mcp.tool_guidance import extension_tool_guidanc
 from app.services.infrastructure.resource_platform.derivation.types import (
     ResourceSnapshot,
 )
+from app.services.infrastructure.resource_platform.registry.semantic_registry import (
+    ResourceRegistry,
+)
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
 )
@@ -73,6 +84,12 @@ from app.services.infrastructure.workspace_file_watch_service import (
 from app.services.orchestration.agent_execution_service import (
     AgentExecutionService,
 )
+from app.services.orchestration.communication.reply_obligation import (
+    session_reply_obligation,
+)
+from app.services.orchestration.delegated_result_delivery import (
+    delegated_report_obligation,
+)
 from app.services.orchestration.event_stream.contracts import (
     AgentEventStreamResult,
     SuccessfulToolCall,
@@ -80,12 +97,6 @@ from app.services.orchestration.event_stream.contracts import (
 from app.services.orchestration.event_stream.identity import (
     STREAM_JOB_ID_METADATA_KEY,
     STREAM_SESSION_ID_METADATA_KEY,
-)
-from app.services.orchestration.execution_step.reminders import (
-    has_valid_delegated_report as _has_valid_delegated_report,
-)
-from app.services.orchestration.execution_step.reminders import (
-    has_valid_session_question_reply as _has_valid_session_question_reply,
 )
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
@@ -286,6 +297,7 @@ def agent_execution_dependencies(
         config_dir=Path.cwd() / "configs", workspace_root=workspace_root,
     ).get_snapshot()
     config_service.get_revision.return_value = config_service.get_snapshot.return_value.revision
+    config_service.get_bundled_skill_groups.return_value = ()
     config_service.use_snapshot.side_effect = lambda _snapshot: nullcontext()
     config_service.prepare_llm_credentials = AsyncMock(return_value={})
     config_service.use_llm_credentials.side_effect = lambda _credentials: nullcontext()
@@ -321,7 +333,7 @@ def agent_execution_dependencies(
         "runtime_identity_description": "",
         "require_delegated_report": False,
     }
-    config_service.freeze_model_plan.side_effect = lambda _agent, plan: {
+    config_service.freeze_model_plan_binding.side_effect = lambda _agent, plan: {
         **config_service.get_agent_runtime_config.return_value,
         "model_plan_id": plan, "model_plan_name": "测试方案", "config_revision": "fixture-revision",
     }
@@ -336,7 +348,6 @@ def agent_execution_dependencies(
     msg_bus = MagicMock()
     job_event_bus = MagicMock()
     job_event_bus.publish = AsyncMock()
-    session_changes_service = MagicMock()
     tool_selection_store = MagicMock()
     tool_selection_store.snapshot.side_effect = lambda agent_id: ToolSelectionSnapshot(
         agent_id, {}, {},
@@ -345,7 +356,7 @@ def agent_execution_dependencies(
     dependency_provider = MagicMock()
     dependency_provider.get_message_service.return_value = MagicMock()
     dependency_provider.get_session_service.return_value = MagicMock()
-    dependency_provider.get_session_orchestrator.return_value = MagicMock()
+    dependency_provider.get_runtime_source_dispatcher.return_value = MagicMock()
     accepted_inputs = _AcceptedUserInputStore()
     # 此处只测编排，Saver 端口和 checkpoint 业务写入由显式 fake 替代。
     # 生产依赖始终包含 checkpointer，不能用 None 隐式关闭整个 v2 生命周期。
@@ -354,12 +365,12 @@ def agent_execution_dependencies(
             "append_items",
             "commit_tool_result",
             "register_model_call",
-            "consume_prepared_context_for_dispatch",
+            "consume_pending_sealed_dispatch",
             "update_model_call_outcome",
             "execution_for_turn",
             "execution_admission_for_job",
             "execution_queue_record",
-            "execution_model_plan",
+            "execution_model_plan_binding",
             "execution_admission",
             "internal_execution_interrupt",
             "read_canonical_items",
@@ -383,8 +394,8 @@ def agent_execution_dependencies(
         return admission
     saver.execution_queue_record.return_value.input.model_plan_id = "default"
     saver.execution_queue_record.return_value.claim_generation = 1
-    saver.execution_model_plan.side_effect = lambda _admission, *, checkpoint_ns, binding=None: (
-        binding if binding is not None else config_service.freeze_model_plan("test_agent", "default")
+    saver.execution_model_plan_binding.side_effect = lambda _admission, *, checkpoint_ns, binding=None: (
+        binding if binding is not None else config_service.freeze_model_plan_binding("test_agent", "default")
     )
     saver.execution_admission.side_effect = read_execution_admission
     saver.internal_execution_interrupt.return_value = None
@@ -392,7 +403,12 @@ def agent_execution_dependencies(
     saver.frozen_resource_activation_for_admission.return_value = None
     saver.frozen_resource_activation_for_model_call.return_value = None
     saver.save_resource_activation_snapshot = AsyncMock()
-    def activation_factory(resource_registry):
+    def prepare_thread_resources(_session_id, _thread_id, gateway_id, scope):
+        mcp_owner = dependency_provider.get_mcp_catalog_owner()
+        resource_registry = ResourceRegistry(
+            publication_lock=mcp_owner.publication_lock,
+            capture_validator=mcp_owner.validate_resource_capture,
+        )
         publisher = McpCatalogResourcePublisher(registry=resource_registry, policy_resolver=extension_catalog_policy_resolver)
         publisher.publish(McpCatalogPublication(
             binding_ref=build_extension_catalog_binding(
@@ -411,18 +427,26 @@ def agent_execution_dependencies(
             source_lineage=(("skill-source:workspace:catalog", "sha256:fixture-empty"),),
             generation=0,
         ))
-        return ResourceActivationCoordinator(
+        activation = ResourceActivationCoordinator(
             registry=resource_registry, saver=saver, body_store=activation_body_store,
         )
+        skills = build_workspace_skill_catalog(
+            workspace_root, registry=resource_registry, file_registry=workspace_file_resource_registry,
+            gateway_id=gateway_id, bundled_skill_groups=config_service.get_bundled_skill_groups(),
+        )
+        return resource_registry, activation, skills, partial(
+            start_workspace_skill_catalog_publication, skills, registry=resource_registry,
+            file_registry=workspace_file_resource_registry, lifetime_scope=scope,
+        )
 
-    saver.consume_prepared_context_for_dispatch.return_value = {
+    saver.consume_pending_sealed_dispatch.return_value = {
         "assembly_id": "assembly_test",
         "execution_id": "execution_test",
     }
-    default_prepared = saver.consume_prepared_context_for_dispatch.return_value
+    default_prepared = saver.consume_pending_sealed_dispatch.return_value
 
     def consume_prepared(session_id, thread_id, *, execution_id, model_call_id, checkpoint_ns):
-        prepared = saver.consume_prepared_context_for_dispatch.return_value
+        prepared = saver.consume_pending_sealed_dispatch.return_value
         if prepared is not default_prepared:
             return prepared
         admission = require_current_execution_admission(langgraph_thread_id=thread_id)
@@ -432,7 +456,7 @@ def agent_execution_dependencies(
             assembly_id=prepared["assembly_id"], callback_model_call_id=model_call_id,
         )}
 
-    saver.consume_prepared_context_for_dispatch.side_effect = consume_prepared
+    saver.consume_pending_sealed_dispatch.side_effect = consume_prepared
 
     saver.execution_for_turn.return_value = "execution_test"
     saver.register_execution_source.return_value = None
@@ -514,12 +538,11 @@ def agent_execution_dependencies(
 
     return {
         "residency_tracker": ThreadResidencyTracker(),
-        "resource_activation_factory": activation_factory,
+        "prepare_thread_resources": prepare_thread_resources,
         "config_service": config_service,
         "registry": registry,
         "msg_bus": msg_bus,
         "job_event_bus": job_event_bus,
-        "session_changes_service": session_changes_service,
         "tool_selection_store": tool_selection_store,
         "dependency_provider": dependency_provider,
         "accepted_user_inputs": accepted_inputs,
@@ -627,16 +650,20 @@ async def _run_accepted_step(service, agent_execution_dependencies, **step_args)
 
 def _build_agent_execution_service(dependencies):
     """用当前测试夹具构造 AgentExecutionService。"""
+    config_service = dependencies["config_service"]
     return AgentExecutionService(
         residency_tracker=dependencies["residency_tracker"],
-        resource_activation_factory=dependencies["resource_activation_factory"],
-        team_resource_subscriber=lambda _session, _thread, _registry, _scope: None,
-        config_service=dependencies["config_service"],
+        prepare_thread_resources=dependencies["prepare_thread_resources"],
+        committed_item_observer=dependencies["dependency_provider"].get_mcp_catalog_owner().execution_handles.acknowledge_tool_results,
+        completion_obligation=lambda agent_id, metadata: (
+            delegated_report_obligation(metadata, lambda: config_service.get_agent_behavior(agent_id))
+            or session_reply_obligation(metadata)
+        ),
+        config_service=config_service,
         background_task_registry=dependencies["registry"],
         background_mailbox=dependencies["msg_bus"],
         job_event_bus=dependencies["job_event_bus"],
         dependency_provider=dependencies["dependency_provider"],
-        session_changes_service=dependencies["session_changes_service"],
         tool_selection_store=dependencies["tool_selection_store"],
         message_stream_store=dependencies["message_stream_store"],
         workspace_id=dependencies["workspace_id"],
@@ -687,10 +714,6 @@ async def test_run_step_pins_snapshot_through_async_tool_stage(
     async def fake_process_events(**kwargs):
         assert active_snapshot.get() is snapshot
         assert kwargs["agent"] is built_agent
-        assert (
-            kwargs["session_changes_service"]
-            is agent_execution_dependencies["session_changes_service"]
-        )
         assert kwargs["workspace_root"] == agent_execution_dependencies["workspace_root"]
         await asyncio.sleep(0)
         # 模拟模型返回后进入异步工具阶段，snapshot 仍必须固定。
@@ -729,59 +752,53 @@ async def test_run_step_pins_snapshot_through_async_tool_stage(
     assert active_snapshot.get() is None
 
 
+def _communication_receipt(*, kind="result", reply_to=None) -> ThreadMessageToolReceipt:
+    parent = GlobalThreadAddress("gw-question", WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)
+    return ThreadMessageToolReceipt(
+        communication_id="comm_report", source=parent, target=parent,
+        payload_hash="sha256:fixture", admission_id="admission_report",
+        accepted_at="2026-07-16T00:00:00Z", kind=kind,
+        reply_required=kind == "question", reply_to_communication_id=reply_to,
+    )
+
+
 def test_delegated_report_requires_successful_parent_directed_system_message():
-    parent = "ses_parent"
-    assert not _has_valid_delegated_report(
-        [
-            SuccessfulToolCall(
-                "send_message_to_session", {"target_session_id": "ses_other"}
-            )
-        ],
-        parent_session_id=parent,
+    obligation = delegated_report_obligation(
+        {"internal": True, "source": "session_subagent_delegation",
+         "parent_session_id": SOURCE_SESSION, "parent_thread_id": SOURCE_THREAD},
+        lambda: {"require_delegated_report": True},
     )
-    assert not _has_valid_delegated_report(
-        [
-            SuccessfulToolCall(
-                "send_message_to_session",
-                {
-                    "target_session_id": parent,
-                    "kind": "progress",
-                },
-            )
-        ],
-        parent_session_id=parent,
-    )
-    assert _has_valid_delegated_report(
-        [
-            SuccessfulToolCall(
-                "send_message_to_session",
-                {
-                    "target_session_id": parent,
-                    "kind": "result",
-                },
-            )
-        ],
-        parent_session_id=parent,
-    )
+    assert obligation is not None
+    assert not obligation.accepts(SuccessfulToolCall("send_message_to_thread", {"target_thread_id": SOURCE_THREAD}))
+    assert not obligation.accepts(SuccessfulToolCall(
+        "send_message_to_thread", {}, _communication_receipt(kind="progress"),
+    ))
+    receipt = _communication_receipt()
+    assert obligation.accepts(SuccessfulToolCall(
+        "send_message_to_thread", {"target_thread_uri": thread_resource_uri(WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)}, receipt,
+    ))
+    assert not obligation.accepts(SuccessfulToolCall(
+        "send_message_to_thread", {"target_thread_id": SOURCE_THREAD},
+        receipt.model_copy(update={"target": GlobalThreadAddress("other", WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)}),
+    ))
 
 
 def test_session_question_reply_requires_matching_communication_id():
-    valid = SuccessfulToolCall(
-        "send_message_to_session",
-        {
-            "target_session_id": "ses_sender",
-            "kind": "reply",
-            "reply_to_communication_id": "comm_question",
-        },
-    )
-    assert _has_valid_session_question_reply(
-        [valid],
-        communication_id="comm_question",
-    )
-    assert not _has_valid_session_question_reply(
-        [valid],
-        communication_id="comm_other",
-    )
+    obligation = session_reply_obligation({
+        "source": "send_message_to_thread",
+        "kind": "question",
+        "reply_required": True,
+        "communication_id": "comm_question",
+        "source_address": {"gateway_id": "gw-question", "workspace_id": WORKSPACE_ID,
+                           "session_id": SOURCE_SESSION, "thread_id": SOURCE_THREAD},
+    })
+    assert obligation is not None
+    assert obligation.accepts(SuccessfulToolCall(
+        "send_message_to_thread", {}, _communication_receipt(kind="reply", reply_to="comm_question"),
+    ))
+    assert not obligation.accepts(SuccessfulToolCall(
+        "send_message_to_thread", {}, _communication_receipt(kind="reply", reply_to="comm_other"),
+    ))
 
 
 @pytest.mark.asyncio
@@ -813,8 +830,8 @@ async def test_delegated_report_is_not_enforced_by_default(agent_execution_depen
             message_id="msg_child",
             message_created_at="2026-07-16T00:00:00+00:00",
             message_metadata={
-                "source": "session_subagent_delegation",
-                "parent_session_id": "ses_parent",
+                "internal": True, "source": "session_subagent_delegation", "parent_session_id": SOURCE_SESSION,
+                "parent_thread_id": "thr_parent",
             },
             thread_id="thr_test",
         )
@@ -851,7 +868,7 @@ async def test_delegated_first_turn_fails_after_two_missing_tool_reports(
             new=AsyncMock(side_effect=stream_results),
         ) as process,
     ):
-        with pytest.raises(RuntimeError, match="没有通过 send_message_to_session"):
+        with pytest.raises(RuntimeError, match="没有通过 send_message_to_thread"):
             await _run_accepted_step(service, agent_execution_dependencies,
                 session_id="ses_child",
                 message="委派任务",
@@ -861,8 +878,8 @@ async def test_delegated_first_turn_fails_after_two_missing_tool_reports(
                 message_id="msg_child",
                 message_created_at="2026-07-16T00:00:00+00:00",
                 message_metadata={
-                    "source": "session_subagent_delegation",
-                    "parent_session_id": "ses_parent",
+                    "internal": True, "source": "session_subagent_delegation", "parent_session_id": SOURCE_SESSION,
+                    "parent_thread_id": "thr_parent",
                 },
                 thread_id="thr_test",
             )
@@ -880,11 +897,12 @@ async def test_delegated_progress_only_cannot_replace_final_result(
     ] = True
     service = _build_agent_execution_service(agent_execution_dependencies)
     progress_call = SuccessfulToolCall(
-        "send_message_to_session",
+        "send_message_to_thread",
         {
-            "target_session_id": "ses_parent",
+            "target_thread_id": "thr_parent",
             "kind": "progress",
         },
+        _communication_receipt(kind="progress"),
     )
     stream_results = [
         AgentEventStreamResult(
@@ -907,7 +925,7 @@ async def test_delegated_progress_only_cannot_replace_final_result(
             new=AsyncMock(side_effect=stream_results),
         ),
     ):
-        with pytest.raises(RuntimeError, match="没有通过 send_message_to_session"):
+        with pytest.raises(RuntimeError, match="没有通过 send_message_to_thread"):
             await _run_accepted_step(service, agent_execution_dependencies,
                 session_id="ses_child",
                 message="委派任务",
@@ -917,8 +935,8 @@ async def test_delegated_progress_only_cannot_replace_final_result(
                 message_id="msg_child",
                 message_created_at="2026-07-16T00:00:00+00:00",
                 message_metadata={
-                    "source": "session_subagent_delegation",
-                    "parent_session_id": "ses_parent",
+                    "internal": True, "source": "session_subagent_delegation", "parent_session_id": SOURCE_SESSION,
+                    "parent_thread_id": "thr_parent",
                 },
                 thread_id="thr_test",
             )
@@ -944,12 +962,13 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
             last_tool_result_text="accepted",
             successful_tool_calls=(
                 SuccessfulToolCall(
-                    "send_message_to_session",
+                    "send_message_to_thread",
                     {
-                        "target_session_id": SOURCE_SESSION,
+                        "target_thread_id": SOURCE_THREAD,
                         "kind": "reply",
                         "reply_to_communication_id": "comm_question",
                     },
+                    _communication_receipt(kind="reply", reply_to="comm_question"),
                 ),
             ),
         ),
@@ -978,7 +997,7 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
             message_id="msg_question",
             message_created_at="2026-07-16T00:00:00+00:00",
             message_metadata={
-                "source": "send_message_to_session",
+                "source": "send_message_to_thread",
                 "kind": "question",
                 "reply_required": True,
                 "source_address": {"gateway_id": "gw-question", "workspace_id": WORKSPACE_ID, "session_id": SOURCE_SESSION, "thread_id": SOURCE_THREAD},
@@ -1423,6 +1442,8 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
     retry = agent_execution_dependencies["dependency_provider"].get_checkpointer.return_value.register_execution_source.call_args.kwargs["message"]
     assert retry.metadata["source"] == "missing_custom_tool_retry"
     assert retry.metadata["missing_tools"] == ["read_context", "test_tool_2", "web_search"]
+    assert "search_tools 的 tool_ids" in retry.content and "完整定义" in retry.content
+    assert '"arguments": {}' not in retry.content
 
 
 @pytest.mark.asyncio
@@ -2049,7 +2070,10 @@ async def test_scope_job_timeout_cancelled_error_keeps_job_timeout_code(
         )
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    _assert_terminal_failure(agent_execution_dependencies, writer, code="job_timeout", message="Job 执行超过总超时上限")
+    _assert_terminal_failure(
+        agent_execution_dependencies, writer,
+        code="job_timeout", message="Job 因长时间没有真实进展而停止",
+    )
 
 
 @pytest.mark.asyncio
@@ -2180,7 +2204,10 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
         )
 
     writer = agent_execution_dependencies["message_stream_store"].open.return_value
-    _assert_terminal_failure(agent_execution_dependencies, writer, code="job_timeout", message="Job 执行超过总超时上限")
+    _assert_terminal_failure(
+        agent_execution_dependencies, writer,
+        code="job_timeout", message="Job 因长时间没有真实进展而停止",
+    )
 
 
 @pytest.mark.asyncio
@@ -2299,8 +2326,7 @@ async def test_runtime_generation_uses_the_execution_graph_selector(
                     execution_origin="turn", turn_id="turn_frozen_graph",
                 ),
                 agent_id="test_agent", execution_overrides={},
-                model_visibility_overrides={}, model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"),
-                include_team_tools=False,
+                model_visibility_overrides={}, model_plan=agent_execution_dependencies["config_service"].freeze_model_plan_binding("test_agent", "default"),
                 graph_binding=original_graph,
             )
             async with lease:
@@ -2339,8 +2365,7 @@ async def test_generation_reactor_release_is_isolated_per_thread(agent_execution
             agent_id="test_agent",
             execution_overrides={},
             model_visibility_overrides={},
-            model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"),
-            include_team_tools=False,
+            model_plan=agent_execution_dependencies["config_service"].freeze_model_plan_binding("test_agent", "default"),
         )
 
     with patch(
@@ -2403,7 +2428,7 @@ async def test_mcp_catalog_change_updates_resident_registry_without_rebuilding_r
             agent_id="test_agent",
             execution_overrides={} if mcp_enabled is None else {"mcp__mini__echo": mcp_enabled},
             model_visibility_overrides={} if mcp_enabled is None else {"mcp__mini__echo": mcp_enabled},
-            model_plan=agent_execution_dependencies["config_service"].freeze_model_plan("test_agent", "default"), include_team_tools=False,
+            model_plan=agent_execution_dependencies["config_service"].freeze_model_plan_binding("test_agent", "default"),
         )
 
     try:
@@ -2483,7 +2508,7 @@ async def test_named_secret_rotation_rebuilds_resident_model_on_next_turn(agent_
             session_id="ses_named_secret", thread_id="thr_test", execution_id=f"exec_{job_id}", job_id=job_id,
             admission_idempotency_key=f"adm_{job_id}", execution_origin="turn", turn_id=f"turn_{job_id}"),
             agent_id="test_agent", execution_overrides={}, model_visibility_overrides={},
-            model_plan=config.freeze_model_plan("test_agent", "default"), include_team_tools=False)
+            model_plan=config.freeze_model_plan_binding("test_agent", "default"))
 
     try:
         with patch("app.services.orchestration.agent_execution_service.assemble_agent", side_effect=build) as builder:

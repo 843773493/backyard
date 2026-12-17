@@ -45,8 +45,11 @@ async function sync(root) {
   const web = await json(join(root, 'upstream/remote/web/package.json'));
   const lock = await json(join(root, 'upstream/remote/web/package-lock.json'));
   const deps = Object.fromEntries(Object.entries(web.dependencies).map(([name, range]) => [name, lock.packages[`node_modules/${name}`]?.version ?? range]));
+  const gitLock = await json(join(root, 'upstream/extensions/git/package-lock.json'));
+  const nameGenerator = '@joaomoreno/unique-names-generator';
+  deps[nameGenerator] = gitLock.packages[`node_modules/${nameGenerator}`].version;
   // Workbench 中按需动态加载的依赖，以及官方扩展脚本直接使用的构建依赖。
-  for (const name of ['@hpke/core', '@vscode/diff', '@xterm/headless', 'libsodium-wrappers', 'path-browserify', 'buffer', '@vscode/hubrpc', '@microsoft/applicationinsights-common']) deps[name] = pkg.dependencies[name] ?? (name === '@vscode/hubrpc' ? '0.0.2-20' : undefined);
+  for (const name of ['@hpke/core', '@vscode/diff', '@xterm/headless', 'libsodium-wrappers', 'path-browserify', 'buffer', '@vscode/hubrpc', '@microsoft/applicationinsights-common', 'picomatch']) deps[name] = pkg.dependencies[name] ?? (name === '@vscode/hubrpc' ? '0.0.2-20' : undefined);
   for (const entry of await extensionDependencies(root)) deps[entry.alias] = `npm:${entry.dependency}@${entry.version}`;
   pkg.dependencies = deps;
   await writeFile(join(root, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');

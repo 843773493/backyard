@@ -1,4 +1,4 @@
-"""真实任务准入后装载失败，原 Job 仍可取消、重试和关闭。"""
+"""真实任务准入后装载失败，原 Job 仍可取消、重试或留给下次启动。"""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.support.trace_storage import trace_bytes
 
 
-@pytest.mark.parametrize("operation", ["cancel", "shutdown", "shutdown-write-failure", "redispatch_needs_attention"])
+@pytest.mark.parametrize("operation", ["cancel", "shutdown", "redispatch_needs_attention"])
 async def test_accepted_job_survives_projection_failure(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, operation: str,
 ) -> None:
@@ -69,25 +69,32 @@ async def test_accepted_job_survives_projection_failure(
         assert case.call_count(session_id, thread_id) == 0
 
         trace_path = case.container.session_service.path_resolver.resolve_session_node(session_id) / "logs/traces/trace.sqlite"
-        if operation.startswith("shutdown"):
-            if operation == "shutdown-write-failure":
-                write_error = OSError("注入原 Job 的取消终态写入失败")
-
-                def fail_terminal(**_kwargs: object) -> bool:
-                    raise write_error
-
-                with monkeypatch.context() as fault:
-                    fault.setattr(saver, "mark_job_terminal_status", fail_terminal)
-                    with pytest.raises(BaseExceptionGroup) as caught:
-                        await backend.close()
-                assert caught.value.exceptions == (write_error,)
-                assert not backend.closed and main.app.state.workspace_lifespan is backend
-                assert jobs._jobs[wakeup.job_id] is job and job.status == JobStatus.accepted
-                assert job.task is None and job.ended_at is None
-                assert saver.runtime_execution_outcome(session_id, thread_id, wakeup.execution_id) == "unknown"
+        if operation == "shutdown":
+            # 停机不是取消：后继 Backend 继续拥有尚未开始的原持久接受项。
+            queue_sql = (
+                "SELECT job_id,execution_id,phase,claim_owner,input_json,input_hash "
+                "FROM execution_queue WHERE job_id=?"
+            )
+            queue_before = case.sql(session_id, thread_id, queue_sql, (job.job_id,))
+            entry, = queue_before
+            assert entry[:4] == (job.job_id, wakeup.execution_id, "queued", None)
             await backend.close()
             assert backend.closed and main.app.state.workspace_lifespan is None
-        elif operation == "cancel":
+            assert jobs._jobs[wakeup.job_id] is job and job.status == JobStatus.accepted
+            assert job.task is None and job.ended_at is None
+            assert case.call_count(session_id, thread_id) == 0 and case.requests() == []
+            events = [json.loads(line) for line in trace_bytes(trace_path).splitlines()]
+            assert not any(event["job_id"] == wakeup.job_id and event["type"] in {
+                "job_cancelled", "session_interrupted",
+            } for event in events)
+            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as cold:
+                assert cold.execute(queue_sql, (job.job_id,)).fetchall() == queue_before
+                assert cold.execute(
+                    "SELECT execution_id,job_id,admission_idempotency_key,admission_payload_hash,outcome FROM executions"
+                ).fetchall() == [(*identity[0], "unknown")]
+            case.write_actual("accepted-shutdown", {"identity": identity, "failed_run": failed, "status": job.status.value})
+            return
+        if operation == "cancel":
             response = await jobs.control(wakeup.job_id, JobControlRequest(action=ControlAction.cancel))
             assert response.status == JobStatus.cancelled
         else:
@@ -103,11 +110,6 @@ async def test_accepted_job_survives_projection_failure(
         assert await jobs.drain_blockers() == [] and jobs._thread_current_job == {}
         assert jobs._pending_queue.snapshot_version(session_id) > 0
         assert case.call_count(session_id, thread_id) == 0 and case.requests() == []
-        if operation.startswith("shutdown"):
-            events = [json.loads(line) for line in trace_bytes(trace_path).splitlines()]
-            job_events = [event for event in events if event["job_id"] == wakeup.job_id]
-            assert [event["type"] for event in job_events].count("job_cancelled") == 1
-            assert all(event["type"] != "session_interrupted" for event in job_events)
         with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as cold:
             assert cold.execute("SELECT execution_id,job_id,admission_idempotency_key,admission_payload_hash,outcome FROM executions").fetchall() == [(*identity[0], "cancelled")]
         if operation == "cancel":

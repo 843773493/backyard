@@ -82,8 +82,6 @@ export type {
   SessionForkResourceChoice,
   SessionForkOwnerReference,
   SessionInformationSnapshot,
-  InternalDisplayProvenance,
-  InternalExecutionDisplayItem,
   InternalExecutionHistory,
   InternalExecutionStatus,
   SessionResource,
@@ -137,12 +135,7 @@ export type {
   NodeDebugBreakpointRequest,
   NodeDebugCapabilities,
   NodeDebugConfiguration,
-  NodeDebugConfigurationActivateRequest,
-  NodeDebugConfigurationCopyRequest,
-  NodeDebugConfigurationCreateRequest,
-  NodeDebugConfigurationImportRequest,
   NodeDebugConfigurationSummary,
-  NodeDebugConfigurationUpdateRequest,
   NodeDebugEvaluation,
   NodeDebugLaunchProfile,
   NodeDebugStackFrame,
@@ -209,12 +202,6 @@ export type {
 import type { TraceEventDTO } from "../protocol/jsonTypes";
 import type {
   LLMRequestLogRecordDTO,
-  SessionChangesSummaryDTO,
-  SessionChangesetDTO,
-  SessionChangesetListDTO,
-  SessionChangesetListItemDTO,
-  SessionFileChangeDTO,
-  SessionFileReviewResultDTO,
 } from "./protocol_generated/boxteam/workspace/v2/public";
 import type {
   AddLocalWorkspaceRequest as GeneratedAddLocalWorkspaceRequest,
@@ -302,47 +289,6 @@ export interface TraceEvent
   raw?: TraceRaw;
 }
 
-export type SessionChangesSummary = Required<SessionChangesSummaryDTO>;
-
-export type SessionChangesetKind = "all" | "turn";
-export type SessionFileChangeKind = "create" | "edit" | "delete";
-
-export type SessionChangesetListItem = Omit<
-  SessionChangesetListItemDTO,
-  "is_default" | "summary"
-> & {
-  is_default: boolean;
-  summary: SessionChangesSummary;
-};
-
-export type SessionChangesetList = Omit<SessionChangesetListDTO, "items"> & {
-  items: SessionChangesetListItem[];
-};
-
-export type SessionFileChange = Omit<
-  SessionFileChangeDTO,
-  "additions" | "deletions" | "reviewed" | "tool_call_ids" | "turn_ids"
-> & {
-  kind: SessionFileChangeKind;
-  additions: number;
-  deletions: number;
-  reviewed: boolean;
-  tool_call_ids: string[];
-  turn_ids: string[];
-};
-
-export type SessionChangeset = Omit<
-  SessionChangesetDTO,
-  "status" | "summary" | "files"
-> & {
-  change_kind: SessionChangesetKind;
-  status: "ready";
-  summary: SessionChangesSummary;
-  files: SessionFileChange[];
-};
-
-export type SessionFileReviewResult = SessionFileReviewResultDTO;
-
 export interface APIResponse<T> {
   code: number;
   message: string;
@@ -383,12 +329,11 @@ export type WorkspaceNavigationNodeUpdateRequest =
 export type WorkspaceNavigationPlacementRequest =
   GeneratedWorkspaceNavigationPlacementRequest;
 
-export type GatewayWorkspace = Omit<Required<GatewayWorkspaceDTO>, "backend_id" | "backend_generation" | "parent_workspace" | "runtime_action" | "config_reload" | "connection_error"> & {
+export type GatewayWorkspace = Omit<Required<GatewayWorkspaceDTO>, "backend_id" | "backend_generation" | "parent_workspace" | "runtime_action" | "connection_error"> & {
   backend_id?: GatewayWorkspaceDTO["backend_id"];
   backend_generation?: string | null;
   parent_workspace?: GatewayWorkspaceDTO["parent_workspace"];
   runtime_action?: GatewayWorkspaceDTO["runtime_action"];
-  config_reload?: GatewayConfigReloadStatus;
   connection_error?: string | null;
 };
 export type GatewayConfigReloadStatus = GatewayConfigReloadStatusDTO & Required<
@@ -429,8 +374,9 @@ export type CreateGatewayPortForwardRequest = import("./gatewayProtocol").Create
 export type GatewayManagedWorkspace = Required<GatewayManagedWorkspaceDTO>;
 export type GatewayManagedWorkspaceList = Omit<
   Required<GatewayManagedWorkspaceListDTO>,
-  "gateway_connection_id" | "items"
+  "created_workspace_id" | "gateway_connection_id" | "items"
 > & {
+  created_workspace_id?: string | null;
   gateway_connection_id?: string | null;
   items: GatewayManagedWorkspace[];
 };
@@ -655,5 +601,3 @@ export type SshConnectionOptionList = Omit<
 
 export type SessionResourceKind = SessionResource["kind"];
 export type SessionResourceAction = SessionResource["available_actions"][number];
-
-export type { SessionGenerationPreviewRequest, SessionGenerationPreviewDTO } from "./protocol";

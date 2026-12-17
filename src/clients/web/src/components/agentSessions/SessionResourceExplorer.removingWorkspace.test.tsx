@@ -116,7 +116,7 @@ async function mountExplorer(options: {
         onOpenDiagnostic={() => undefined}
         onOpenWorkspaceMenu={options.onOpenWorkspaceMenu}
         onOpenSessionMenu={() => undefined}
-        activeJobIdsBySession={new Map()}
+        runningSessionKeys={new Set()}
         unreadSessionKeys={new Set()}
         onRequestAddWorkspace={() => undefined}
         onOpenConnectionManager={() => undefined}

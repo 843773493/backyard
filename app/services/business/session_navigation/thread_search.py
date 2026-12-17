@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.fuzzy import is_subsequence
 from app.core.resource_uri import thread_resource_uri
+from app.core.search_deadline import SearchDeadline
 from app.core.session_control_thread_catalog.search import (
     ThreadDirectoryScope,
     ThreadNameRow,
@@ -18,7 +19,6 @@ from app.schemas.internal_v2.session_navigation.thread_search import (
     SessionThreadSearchResultDTO,
     SessionThreadSearchResultsDTO,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 from app.services.business.session_navigation.read_service import (
     SessionCatalogReadService,
 )
@@ -71,7 +71,7 @@ async def search_session_threads(
     if not 1 <= limit <= 100:
         raise ValueError("Thread 名称查询 limit 必须在 1 到 100 之间")
     deadline = monotonic() + _QUERY_SECONDS
-    budget = NameSearchBudget.create(deadline_at)
+    budget = SearchDeadline.create(deadline_at)
     snapshot = await catalog.export_index(check=budget.check)
     state = _ThreadSearchCursor(
         workspace_id=sessions.workspace_id,

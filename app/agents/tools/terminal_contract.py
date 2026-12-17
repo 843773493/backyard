@@ -10,9 +10,13 @@ MIN_YIELD_TIME_MS = 250
 MAX_YIELD_TIME_MS = 30_000
 MIN_EMPTY_POLL_YIELD_TIME_MS = 5_000
 MAX_EMPTY_POLL_YIELD_TIME_MS = 300_000
-DEFAULT_MAX_OUTPUT_TOKENS = 10_000
+DEFAULT_MAX_OUTPUT_TOKENS = 2_000
 APPROX_BYTES_PER_TOKEN = 4
 PORT_IN_USE_MARKERS = ("Address already in use", "EADDRINUSE", "Errno 98")
+
+def _normalize_terminal_lines(output: str) -> str:
+    # 控制序列由终端服务在消费游标处跨次读取解析；这里仅整理回执行边界。
+    return output.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def extract_command_output(
@@ -20,8 +24,8 @@ def extract_command_output(
     buffer: str,
     start_marker: str,
     done_marker: str,
-) -> tuple[bool, str, int | None]:
-    normalized_output = buffer.replace("\r\n", "\n").replace("\r", "\n")
+) -> tuple[str, int | None]:
+    normalized_output = _normalize_terminal_lines(buffer)
     done_matches = list(
         re.finditer(
             rf"{re.escape(done_marker)}:(\d+)",
@@ -36,8 +40,8 @@ def extract_command_output(
             )
         )
         if start_matches:
-            return False, normalized_output[start_matches[-1].end() :].strip(), None
-        return False, buffer, None
+            return normalized_output[start_matches[-1].end() :].strip(), None
+        return normalized_output, None
 
     done_match = done_matches[-1]
     start_matches = list(
@@ -50,7 +54,7 @@ def extract_command_output(
         output = normalized_output[start_matches[-1].end() : done_match.start()]
     else:
         output = normalized_output[: done_match.start()]
-    return True, output.strip(), int(done_match.group(1))
+    return output.strip(), int(done_match.group(1))
 
 
 def contains_command_completion_marker(output_window: str, done_marker: str) -> bool:
@@ -59,7 +63,7 @@ def contains_command_completion_marker(output_window: str, done_marker: str) -> 
 
 
 def clean_terminal_delta(output: str, terminal: dict[str, Any]) -> str:
-    normalized = output.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _normalize_terminal_lines(output)
     for marker_field in ("last_command_start_marker", "last_command_done_marker"):
         marker = terminal.get(marker_field)
         if not isinstance(marker, str) or not marker:
@@ -85,13 +89,11 @@ def truncate_output(
     if original_token_count <= resolved_limit:
         return output, original_token_count
 
-    marker = (
-        f"\n... 已截断 {original_token_count - resolved_limit} 个输出 token ...\n"
-    )
+    marker = "\n... 输出过长，仅显示首尾 ...\n"
     max_bytes = resolved_limit * APPROX_BYTES_PER_TOKEN
     marker_bytes = marker.encode("utf-8")
     if len(marker_bytes) >= max_bytes:
-        return marker_bytes[:max_bytes].decode("utf-8", errors="ignore"), original_token_count
+        return encoded[:max_bytes].decode("utf-8", errors="ignore"), original_token_count
     content_bytes = max_bytes - len(marker_bytes)
     head_bytes = content_bytes // 2
     tail_bytes = content_bytes - head_bytes
@@ -126,12 +128,11 @@ def classify_terminal_environment_issue(
 def tool_output(
     *,
     terminal_id: str,
+    terminal: dict[str, object],
     wall_time_seconds: float,
     output: str,
     max_output_tokens: int | None,
     exit_code: int | None = None,
-    running: bool,
-    environment_issue: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     truncated_output, original_token_count = truncate_output(
         output,
@@ -144,13 +145,22 @@ def tool_output(
         "original_token_count": original_token_count,
         "output": truncated_output,
     }
-    if running:
-        result["session_id"] = terminal_id
-    elif exit_code is not None:
+    if exit_code is not None:
         result["exit_code"] = exit_code
         result["status"] = "success" if exit_code == 0 else "error"
-    if environment_issue is not None:
-        result["environment_issue"] = environment_issue
+        if (issue := classify_terminal_environment_issue(output, exit_code)) is not None:
+            result["environment_issue"] = issue
+    elif terminal.get("status") == "running" and terminal.get("last_command_status") in {None, "running"}:
+        result["session_id"] = terminal_id
+        result["status"] = "interactive" if terminal.get("last_command") is None else "running"
+        if not output:
+            result["hint"] = ("暂无新增输出，交互 Shell 仍活动。" if result["status"] == "interactive" else
+                              "暂无新增输出，原命令仍在运行。")
+    else:
+        result["status"] = "error"
+        result["terminal_status"] = terminal["status"]
+        result["release_reason"] = terminal.get("release_reason")
+        result["error"] = "未取得命令退出码，不能确认执行结果。"
     return result
 
 
@@ -158,7 +168,6 @@ __all__ = [
     "DEFAULT_EXEC_YIELD_TIME_MS",
     "DEFAULT_MAX_OUTPUT_TOKENS",
     "DEFAULT_WRITE_STDIN_YIELD_TIME_MS",
-    "classify_terminal_environment_issue",
     "clean_terminal_delta",
     "contains_command_completion_marker",
     "effective_yield_time_ms",

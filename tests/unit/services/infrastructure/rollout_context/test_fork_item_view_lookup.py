@@ -66,10 +66,10 @@ def test_item_lookup_uses_all_namespace_branches_and_publication_order(item_view
         database.execute("UPDATE context_views SET created_at='2099-01-01',head_message_sequence=999 WHERE view_id='old'")
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="", item_id=item_id, view_id=None,
-        ) == "latest"
+        ) == ("latest", 0)
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="foreign", item_id=item_id, view_id=None,
-        ) == "foreign"
+        ) == ("foreign", 0)
 
 
 def test_explicit_item_view_does_not_follow_latest(item_views):
@@ -77,7 +77,7 @@ def test_explicit_item_view_does_not_follow_latest(item_views):
     with connection() as database:
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="", item_id=item_id, view_id="old",
-        ) == "old"
+        ) == ("old", 0)
 
 
 @pytest.mark.parametrize("view", ["hidden", "unselected", "backing", "foreign", "missing"])
@@ -104,7 +104,7 @@ def test_active_successor_uses_its_original_publication_not_append_time(item_vie
         replace_members(database, "successor", [(item_id, 0, 1, "canonical", 1, 0)])
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="", item_id=item_id, view_id=None,
-        ) == "successor"
+        ) == ("successor", 0)
 
 
 def test_old_view_control_event_does_not_change_creation_order(item_views):
@@ -113,7 +113,7 @@ def test_old_view_control_event_does_not_change_creation_order(item_views):
         database.execute("UPDATE context_views SET control_sequence=900 WHERE view_id='old'")
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="", item_id=item_id, view_id=None,
-        ) == "latest"
+        ) == ("latest", 0)
 
 
 def test_creation_order_is_immutable_and_unique(item_views):

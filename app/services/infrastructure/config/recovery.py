@@ -47,6 +47,32 @@ class ConfigRecoveryPlan:
     blockers: tuple[dict[str, str], ...]
 
 
+def _gateway_process_may_be_live(pid: int, recorded_at: str) -> bool:
+    try:
+        started_at = psutil.Process(pid).create_time()
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return True
+    try:
+        recorded = datetime.fromisoformat(recorded_at)
+    except ValueError:
+        return True
+    # 代次登记发生在子进程启动后。后来获得同一 PID 的进程不属于原代次。
+    return recorded.tzinfo is None or started_at <= recorded.timestamp()
+
+
+def live_gateway_generations(connection: sqlite3.Connection) -> tuple[tuple[str, int], ...]:
+    return tuple(
+        (generation, pid)
+        for generation, pid, recorded_at in connection.execute(
+            "SELECT generation_id,process_id,created_at FROM gateway_runtime_generation "
+            "WHERE state NOT IN ('closed','failed') AND process_id IS NOT NULL",
+        )
+        if _gateway_process_may_be_live(pid, recorded_at)
+    )
+
+
 def _stopped_effect(connection: sqlite3.Connection, effect: dict[str, object], domain: str, matches_active: bool) -> bool:
     """只识别已有账本能证明结束的副作用，未知插件副作用必须交还原 owner。"""
     if effect.get("resource") == "runtime-logging":
@@ -64,11 +90,11 @@ def _stopped_effect(connection: sqlite3.Connection, effect: dict[str, object], d
         if effect.get("resource") not in {"registry-batch", "ssh-tunnel-proxy", "workspace-process", "remote-projection"}:
             return False
         row = connection.execute(
-            "SELECT process_id,state,listener_state FROM gateway_runtime_generation WHERE generation_id=?",
+            "SELECT process_id,state,listener_state,created_at FROM gateway_runtime_generation WHERE generation_id=?",
             (effect.get("generation"),),
         ).fetchone()
         return bool(row and row[1] in {"closed", "failed"} and row[2] == "closed"
-                    and (row[0] is None or not psutil.pid_exists(row[0])))
+                    and (row[0] is None or not _gateway_process_may_be_live(row[0], row[3])))
     return effect.get("phase") == "compensation" and effect.get("status") == "succeeded"
 
 
@@ -84,12 +110,8 @@ def plan_stopped_config_recovery(connection: sqlite3.Connection, domain: str) ->
     if active is not None and active[2] != "active":
         blockers.append({"kind": "active", "id": domain, "state": str(active[2])})
     if domain == "gateway":
-        for generation, pid in connection.execute(
-            "SELECT generation_id,process_id FROM gateway_runtime_generation "
-            "WHERE state NOT IN ('closed','failed') AND process_id IS NOT NULL",
-        ):
-            if psutil.pid_exists(pid):
-                blockers.append({"kind": "runtime", "id": generation, "state": "running"})
+        for generation, _ in live_gateway_generations(connection):
+            blockers.append({"kind": "runtime", "id": generation, "state": "running"})
     for apply_id, expires in connection.execute(
         "SELECT apply_id,lease_expires_at FROM config_apply_claim WHERE config_domain=?", (domain,),
     ):

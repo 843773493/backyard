@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   changedPathToTreePath,
+  isExpandedBranch,
   isTreePathInside,
   parentFileTreePath,
   parseClipboardFilePaths,
@@ -16,6 +17,17 @@ const gatewayRoot = `boxteam://${gatewayId}/gateway/${gatewayId}/resources/files
 const attachmentRoot = `boxteam://${gatewayId}/workspace/ws-1/resources/attachments/att_00000000000000000000000000000000`;
 
 describe("文件树 URI 路径语义", () => {
+  test("主根折叠时只观察独立书签的展开分支", () => {
+    const child = `${workspaceSource}/components`;
+    const sibling = `${workspaceRoot}/tests`;
+    const shortcuts = new Set([workspaceSource]);
+    const expanded = new Set([workspaceSource, child, sibling]);
+    expect(isExpandedBranch(child, expanded, shortcuts)).toBe(true);
+    expect(isExpandedBranch(sibling, expanded, shortcuts)).toBe(false);
+    expanded.delete(workspaceSource);
+    expect(isExpandedBranch(child, expanded, shortcuts)).toBe(false);
+  });
+
   test("文件与根目录的父级按 URI segment 收敛，根停在自身", () => {
     const sourceDirectory = `${workspaceSource}/components`;
     const sourceFile = `${sourceDirectory}/%E4%B8%AD%E6%96%87%20file.ts`;

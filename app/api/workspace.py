@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import aclosing
-from pathlib import Path
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
@@ -18,6 +17,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import (
+    get_file_tree_shortcut_store,
     get_workspace_file_watch_service,
     get_workspace_service,
     verify_local_token,
@@ -28,10 +28,9 @@ from app.api.workspace_file_response import (
     file_operation_http_error,
 )
 from app.core.exceptions import ForbiddenError
+from app.core.execution_identity import get_current_navigation_actor
 from app.core.failures import failure_detail, file_access_error_detail, report_failure
-from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_navigation_actor
 from app.protocol.codecs.workspace_events import (
     file_change_batch_to_json,
     file_change_batch_to_proto,
@@ -47,6 +46,8 @@ from app.protocol.event_stream import (
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.schemas.internal_v2.workspace import (
+    FileTreeShortcutDTO,
+    FileTreeShortcutRequest,
     WorkspaceContextDTO,
     WorkspaceDTO,
     WorkspaceFileChangeBatchDTO,
@@ -56,11 +57,34 @@ from app.schemas.internal_v2.workspace import (
     WorkspaceFilePasteRequest,
     WorkspaceFileReferencesDTO,
     WorkspaceFileReferencesRequest,
+    WorkspaceFileRelocationRequest,
     WorkspaceFileRevealDTO,
     WorkspaceFileRootsDTO,
     WorkspaceFileScope,
     WorkspaceFileUpdateRequest,
     WorkspaceFileWatchRequest,
+    WorkspaceGitBlameDTO,
+    WorkspaceGitBranchesDTO,
+    WorkspaceGitCloneRequest,
+    WorkspaceGitCommitMode,
+    WorkspaceGitComparison,
+    WorkspaceGitComparisonDTO,
+    WorkspaceGitHeadDTO,
+    WorkspaceGitHistoryAncestorDTO,
+    WorkspaceGitHistoryChangesDTO,
+    WorkspaceGitHistoryPageDTO,
+    WorkspaceGitHistoryRefsDTO,
+    WorkspaceGitLocalActionDTO,
+    WorkspaceGitLocalActionRequest,
+    WorkspaceGitNetworkDTO,
+    WorkspaceGitNetworkOptionsDTO,
+    WorkspaceGitNetworkRequest,
+    WorkspaceGitNetworkStartedDTO,
+    WorkspaceGitRemoteTagsDTO,
+    WorkspaceGitStashesDTO,
+    WorkspaceGitStatusDTO,
+    WorkspaceGitTimelineDTO,
+    WorkspaceGitWorktreesDTO,
     WorkspaceIndexRebuildDTO,
     WorkspaceIndexStatusDTO,
 )
@@ -68,22 +92,28 @@ from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceFileListDTO,
     WorkspaceFileOperationReceiptDTO,
     WorkspaceFileOperationStatusDTO,
+    WorkspaceFileURI,
 )
 from app.services.business.session_navigation.operations_service import (
     local_navigation_scope,
 )
+from app.services.infrastructure.file_tree_shortcut_store import FileTreeShortcutStore
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileChangeBatch,
     WorkspaceFileWatchService,
 )
-from app.services.infrastructure.workspace_files.browser_captures import (
-    list_browser_captures,
-    resolve_browser_capture,
-)
 from app.services.infrastructure.workspace_files.events import (
     file_events,
     file_operation_events,
+    file_watch_roots,
 )
+from app.services.infrastructure.workspace_files.git_changes import (
+    GitCommandFailed,
+    GitCommandOutcomeUnknown,
+    GitComparisonChanged,
+    GitComparisonUnavailable,
+)
+from app.services.infrastructure.workspace_files.git_history import GitRefSort
 from app.services.infrastructure.workspace_files.store import (
     WorkspaceFileOperationConflictError,
 )
@@ -95,6 +125,453 @@ from app.services.infrastructure.workspace_service import (
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
 
+@router.get("/git/status", response_model=APIResponse[WorkspaceGitStatusDTO])
+async def get_workspace_git_status(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    refresh: bool = False,
+    parent_repository_id: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
+    scan_depth: Annotated[int, Query(ge=-1)] = 1,
+    ignored_folder: Annotated[list[str] | None, Query(max_length=128)] = None,
+    scan_path: Annotated[list[str] | None, Query(max_length=128)] = None,
+    submodule_limit: Annotated[int, Query(ge=0)] = 10,
+    worktree_limit: Annotated[int, Query(ge=0)] = 0,
+    ignored_repository: Annotated[list[str] | None, Query(max_length=128)] = None,
+    ignore_submodules: bool = False,
+    similarity_threshold: Annotated[int, Query(ge=0, le=100)] = 50,
+    status_limit: Annotated[int, Query(ge=0)] = 10000,
+    closed_repository_id: Annotated[list[Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")]] | None, Query(max_length=128)] = None,
+):
+    try:
+        data = await workspace_service.git.status(refresh=refresh, parent_repository_id=parent_repository_id,
+            scan_depth=scan_depth, ignored_folders=tuple(ignored_folder or ()), scan_paths=tuple(scan_path or ()),
+            submodule_limit=submodule_limit, worktree_limit=worktree_limit,
+            closed_repository_ids=frozenset(closed_repository_id or ()), ignored_repositories=tuple(ignored_repository or ()),
+            ignore_submodules=ignore_submodules, similarity_threshold=similarity_threshold, status_limit=status_limit)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitComparisonUnavailable as error:
+        raise HTTPException(422, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/comparison", response_model=APIResponse[WorkspaceGitComparisonDTO])
+async def get_workspace_git_comparison(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    path: Annotated[str, Query(max_length=8192)],
+    comparison: WorkspaceGitComparison,
+    original_repository_path: Annotated[str | None, Query(max_length=8192)] = None,
+    original_only: bool = False,
+    repository_root: Annotated[str | None, Query(max_length=8192)] = None,
+    similarity_threshold: Annotated[int, Query(ge=0, le=100)] = 50,
+):
+    try:
+        result = await workspace_service.git.compare(
+            repository_id, path, comparison, original_repository_path,
+            original_only=original_only, repository_root=repository_root, similarity_threshold=similarity_threshold,
+        )
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitComparisonUnavailable as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/git/merge-preview", response_model=APIResponse[str])
+async def get_workspace_git_merge_preview(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    path: Annotated[str, Query(max_length=8192)],
+    repository_root: Annotated[WorkspaceFileURI, Query(max_length=8192)],
+    diff3: bool = False,
+):
+    try:
+        result = await workspace_service.git.merge_preview(repository_id, path, repository_root, diff3=diff3)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitComparisonUnavailable as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/git/branches", response_model=APIResponse[WorkspaceGitBranchesDTO])
+async def list_workspace_git_branches(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+):
+    try:
+        data = await workspace_service.git.branches(repository_id)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.post("/git/local-action", response_model=APIResponse[WorkspaceGitLocalActionDTO])
+async def workspace_git_local_action(
+    payload: WorkspaceGitLocalActionRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+):
+    try:
+        data = await workspace_service.git.local_action(payload)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except (GitCommandFailed, GitComparisonUnavailable, ValueError) as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/head", response_model=APIResponse[WorkspaceGitHeadDTO])
+async def get_workspace_git_head(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    include_template: bool = False,
+):
+    try:
+        data = await workspace_service.git.head(repository_id, include_template=include_template)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except (GitCommandFailed, GitComparisonUnavailable) as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/commit-patch", response_model=APIResponse[str])
+async def get_workspace_git_commit_patch(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    mode: WorkspaceGitCommitMode,
+    expected_head: Annotated[str, Query(pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})?$")],
+    amend: bool = False,
+):
+    try:
+        patch = await workspace_service.git.commit_patch(repository_id, mode, expected_head=expected_head, amend=amend)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitComparisonUnavailable as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=patch, request_id=request_id)
+
+
+@router.post("/git/trust-repository", response_model=APIResponse[bool])
+async def trust_workspace_git_repository(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    repository_root: Annotated[WorkspaceFileURI, Query(max_length=8192)],
+):
+    try:
+        await workspace_service.git.trust_repository(repository_id, repository_root)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitCommandFailed as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=True, request_id=request_id)
+
+
+@router.get("/git/stashes", response_model=APIResponse[WorkspaceGitStashesDTO])
+async def get_workspace_git_stashes(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+):
+    try:
+        data = await workspace_service.git.stashes(repository_id)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/worktrees", response_model=APIResponse[WorkspaceGitWorktreesDTO])
+async def get_workspace_git_worktrees(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+):
+    try:
+        data = await workspace_service.git.worktrees(repository_id)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitCommandFailed as error:
+        raise HTTPException(422, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/history/refs", response_model=APIResponse[WorkspaceGitHistoryRefsDTO])
+async def get_workspace_git_history_refs(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    details: bool = False,
+    sort: GitRefSort = "alphabetically",
+    include_branch_base: bool = False,
+):
+    try:
+        data = await workspace_service.git.history_refs(repository_id, details=details, sort=sort,
+                                                       include_branch_base=include_branch_base)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/history/commits", response_model=APIResponse[WorkspaceGitHistoryPageDTO])
+async def get_workspace_git_history_commits(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    revision: Annotated[list[str] | None, Query(max_length=128)] = None,
+    skip: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 50,
+    search: Annotated[str, Query(max_length=512)] = "",
+    exact: Annotated[str | None, Query(max_length=64)] = None,
+):
+    try:
+        data = await workspace_service.git.history_page(repository_id, revisions=tuple(revision or ()),
+                                                         skip=skip, limit=limit, search=search, exact=exact)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/history/timeline", response_model=APIResponse[WorkspaceGitTimelineDTO])
+async def get_workspace_git_history_timeline(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    repository_root: Annotated[str, Query(max_length=8192)],
+    path: Annotated[str | None, Query(max_length=8192)] = None,
+    cursor: Annotated[str | None, Query(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")] = None,
+    cursor_path: Annotated[str | None, Query(max_length=8192)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    skip: Annotated[int, Query(ge=0)] = 0,
+):
+    try:
+        data = await workspace_service.git.history_timeline(repository_id, repository_root=repository_root, path=path,
+            cursor=cursor, cursor_path=cursor_path, limit=limit, skip=skip)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except (GitCommandFailed, ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/history/blame", response_model=APIResponse[WorkspaceGitBlameDTO])
+async def get_workspace_git_blame(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    repository_root: Annotated[str, Query(max_length=8192)],
+    path: Annotated[str, Query(max_length=8192)],
+    commit: Annotated[str | None, Query(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")] = None,
+    ignore_whitespace: bool = False,
+):
+    try:
+        data = await workspace_service.git.file_blame(repository_id, path, repository_root, commit,
+            ignore_whitespace=ignore_whitespace)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitComparisonUnavailable as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/history/changes", response_model=APIResponse[WorkspaceGitHistoryChangesDTO])
+async def get_workspace_git_history_changes(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    commit: Annotated[str, Query(max_length=64)],
+    base_commit: Annotated[str | None, Query(max_length=64)] = None,
+    similarity_threshold: Annotated[int, Query(ge=0, le=100)] = 50,
+):
+    try:
+        data = await workspace_service.git.history_changes(repository_id, commit, base_commit, similarity_threshold=similarity_threshold)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/history/ancestor", response_model=APIResponse[WorkspaceGitHistoryAncestorDTO])
+async def get_workspace_git_history_ancestor(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    left: Annotated[str, Query(max_length=64)],
+    right: Annotated[str, Query(max_length=64)],
+):
+    try:
+        data = await workspace_service.git.history_ancestor(repository_id, left, right)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/history/file", response_model=APIResponse[WorkspaceGitComparisonDTO])
+async def get_workspace_git_history_file(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    path: Annotated[str, Query(max_length=8192)],
+    repository_root: Annotated[str, Query(max_length=8192)],
+    commit: Annotated[str, Query(max_length=64)],
+    base_commit: Annotated[str | None, Query(max_length=64)] = None,
+    original_repository_path: Annotated[str | None, Query(max_length=8192)] = None,
+):
+    try:
+        data = await workspace_service.git.history_file(repository_id, path, repository_root=repository_root,
+            commit=commit, base_commit=base_commit, original_repository_path=original_repository_path)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitComparisonUnavailable as error:
+        raise HTTPException(422, detail=str(error)) from error
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/network-options", response_model=APIResponse[WorkspaceGitNetworkOptionsDTO])
+async def workspace_git_network_options(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+):
+    try:
+        data = await workspace_service.git.network_options(repository_id)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/remote-tags", response_model=APIResponse[WorkspaceGitRemoteTagsDTO])
+async def workspace_git_remote_tags(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    repository_id: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    remote: Annotated[str, Query(min_length=1, max_length=1024)],
+    remote_revision: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+):
+    try:
+        data = await workspace_service.git.remote_tags(repository_id, remote, remote_revision)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except GitCommandOutcomeUnknown as error:
+        raise HTTPException(504, detail=str(error)) from error
+    except GitCommandFailed as error:
+        raise HTTPException(502, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.post("/git/network-action", status_code=202, response_model=APIResponse[WorkspaceGitNetworkStartedDTO])
+async def workspace_git_network_action(
+    payload: WorkspaceGitNetworkRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+):
+    try:
+        data = workspace_service.git.start_network_action(payload)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.post("/git/clone", status_code=202, response_model=APIResponse[WorkspaceGitNetworkStartedDTO])
+async def clone_workspace_git_repository(
+    payload: WorkspaceGitCloneRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+):
+    try:
+        data = workspace_service.git.start_clone(payload)
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
+@router.get("/git/network-action/{operation_id}", response_model=APIResponse[WorkspaceGitNetworkDTO])
+async def workspace_git_network_result(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    operation_id: str,
+):
+    return await _workspace_git_network_response(
+        workspace_service.git.wait_for_network_result(operation_id), request_id,
+    )
+
+
+@router.post("/git/network-action/{operation_id}/cancel", response_model=APIResponse[WorkspaceGitNetworkDTO])
+async def cancel_workspace_git_network_action(
+    _: Annotated[str, Depends(verify_local_token)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    operation_id: str,
+):
+    return await _workspace_git_network_response(
+        workspace_service.git.cancel_network_and_wait(operation_id), request_id,
+    )
+
+
+async def _workspace_git_network_response(
+    result: Awaitable[WorkspaceGitNetworkDTO], request_id: str,
+) -> APIResponse[WorkspaceGitNetworkDTO]:
+    try:
+        data = await result
+    except KeyError as error:
+        raise HTTPException(404, detail="没有该 Git 网络操作的结算信息，请核对仓库，不自动重试") from error
+    except GitComparisonChanged as error:
+        raise HTTPException(409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, detail=str(error)) from error
+    return APIResponse(data=data, request_id=request_id)
+
+
 @router.get("/files/roots", response_model=APIResponse[WorkspaceFileRootsDTO])
 async def get_workspace_file_roots(
     _: Annotated[str, Depends(verify_local_token)],
@@ -102,6 +579,21 @@ async def get_workspace_file_roots(
     request_id: Annotated[str, Depends(get_request_id)],
 ):
     return APIResponse(data=await workspace_service.file_roots(), request_id=request_id)
+
+
+@router.get("/files/display-path", response_model=APIResponse[str], summary="复制目标主机上的文件路径")
+async def get_workspace_file_display_path(
+    uri: Annotated[str, Query(min_length=1, max_length=8192, pattern=r"^boxteam://")],
+    relative: bool,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+):
+    try:
+        path = await workspace_service.file_display_path(uri, relative=relative)
+        return APIResponse(data=path, request_id=request_id)
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
 
 
 @router.post("/files/references", response_model=APIResponse[WorkspaceFileReferencesDTO])
@@ -156,7 +648,15 @@ def open_workspace_file_events(
     watch_service: WorkspaceFileWatchService,
     workspace_service: WorkspaceService,
 ) -> AsyncIterator[str]:
-    if payload.operation_ids:
+    if payload.git_autofetch:
+        if payload.paths or payload.operation_ids or payload.git_status or payload.expected_workspace_id != workspace_service.workspace_id:
+            raise HTTPException(409, "Git Auto Fetch 必须独立指定固定工作区")
+        source = workspace_service.git.autofetch_events(payload.git_autofetch, focused=payload.git_focused)
+    elif payload.git_status:
+        if payload.paths or payload.operation_ids or payload.expected_workspace_id != workspace_service.workspace_id:
+            raise HTTPException(409, "Git 观察必须独立指定固定工作区")
+        source = workspace_service.git.events()
+    elif payload.operation_ids:
         if payload.paths or payload.expected_workspace_id != workspace_service.workspace_id:
             raise HTTPException(409, "文件操作观察必须指定原工作区及操作 ID")
         source = file_operation_events(
@@ -176,20 +676,9 @@ def _directory_event_source(
     paths: list[str], watch_service: WorkspaceFileWatchService, workspace_service: WorkspaceService,
 ) -> AsyncIterator[WorkspaceFileChangeBatch]:
     try:
-        references = {}
-        watch_paths = []
-        include_workspace = False
-        for value in paths or [""]:
-            native, uri = workspace_service.file_paths.resolve(value, allow_empty=True, materialize=False, require_directory=True)
-            references[native] = uri
-            # 附件 locator 位于原工作区 watcher 内；工作副本释放不使订阅失效。
-            if parse_resource_uri(uri).kind != "attachments":
-                watch_paths.append(str(native))
-            else:
-                include_workspace = True
-        roots = watch_service.resolve_watch_roots(
-            watch_paths, include_workspace=include_workspace,
-        )
+        references = dict(workspace_service.file_paths.resolve(value, allow_empty=True, materialize=False)
+                          for value in paths or [""])
+        roots = file_watch_roots(watch_service, references)
     except ValidationError:
         raise
     except FileNotFoundError as error:
@@ -418,13 +907,6 @@ async def download_workspace_file_entry(
     workspace_service: WorkspaceService = Depends(get_workspace_service),
 ):
     try:
-        if path.startswith("browser-capture:"):
-            if scope != "workspace":
-                raise ForbiddenError("浏览器产物只属于其目标工作区")
-            capture = await asyncio.to_thread(
-                resolve_browser_capture, Path(workspace_service.root_path), path.removeprefix("browser-capture:"),
-            )
-            return Response(status_code=204) if check_only else WorkspaceFileResponse(capture, disposition="attachment")
         if check_only:
             await asyncio.to_thread(workspace_service.check_file_download, path=path, scope=scope)
             return Response(status_code=204)
@@ -438,38 +920,6 @@ async def download_workspace_file_entry(
     except (IsADirectoryError, ValueError) as error:
         raise HTTPException(status_code=400, detail=file_access_error_detail(error)) from error
     return WorkspaceFileResponse(download, disposition="attachment")
-
-
-@router.get("/files/browser-captures", response_model=APIResponse[list[str]])
-async def get_browser_captures(
-    _: Annotated[str, Depends(verify_local_token)],
-    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    before: str | None = None, limit: Annotated[int, Query(ge=1, le=100)] = 50,
-) -> APIResponse[list[str]]:
-    try:
-        items = await asyncio.to_thread(list_browser_captures, Path(workspace_service.root_path), before, limit)
-    except ForbiddenError as error:
-        raise forbidden_http_error(error) from error
-    except ValueError as error:
-        raise HTTPException(400, detail=str(error)) from error
-    return APIResponse(data=items, request_id=request_id)
-
-
-@router.delete("/files/browser-captures/{capture_id}", status_code=204)
-async def delete_browser_capture(
-    capture_id: str,
-    _: Annotated[str, Depends(verify_local_token)],
-    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
-) -> Response:
-    try:
-        download = await asyncio.to_thread(resolve_browser_capture, Path(workspace_service.root_path), capture_id)
-        await asyncio.to_thread(download.path.unlink)
-    except FileNotFoundError as error:
-        raise HTTPException(status_code=404, detail="已发布的浏览器产物不存在") from error
-    except ForbiddenError as error:
-        raise forbidden_http_error(error) from error
-    return Response(status_code=204)
 
 
 @router.put(
@@ -588,6 +1038,26 @@ async def copy_workspace_file_entry(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.post("/files/relocations", response_model=APIResponse[WorkspaceFileOperationReceiptDTO],
+             status_code=202, summary="移动、重命名或删除普通文件条目")
+async def relocate_workspace_file_entry(
+    payload: WorkspaceFileRelocationRequest,
+    path: Annotated[WorkspaceFileURI, Query()],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    scope: WorkspaceFileScope = "workspace",
+):
+    try:
+        result = await workspace_service.file_operations.enqueue(
+            kind=payload.kind, directory_path=path, scope=scope, intent=payload.intent,
+            actor=_file_operation_actor(workspace_service), data={"source_path": payload.source_path, "name": payload.name},
+        )
+    except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 @router.get("/files/operations", response_model=APIResponse[WorkspaceFileOperationStatusDTO], summary="查询原文件操作的持久受理和逐项效果")
 async def get_workspace_file_operations(
     operation_id: Annotated[list[str], Query(min_length=1, max_length=100)],
@@ -606,6 +1076,44 @@ async def get_workspace_file_operations(
         raise HTTPException(status_code=404, detail=file_access_error_detail(error)) from error
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=report_failure(error, detail=file_access_error_detail(error))) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+async def list_workspace_file_shortcuts(
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
+):
+    result = await asyncio.to_thread(shortcut_store.read_workspace_shortcuts)
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+async def add_workspace_file_shortcut(
+    payload: FileTreeShortcutRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
+):
+    try:
+        result = await asyncio.to_thread(shortcut_store.add_workspace_shortcut, path=payload.path, label=payload.label)
+    except (FileNotFoundError, NotADirectoryError, ValueError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.delete("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+async def remove_workspace_file_shortcut(
+    path: Annotated[str, Query(min_length=1, max_length=4096)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
+):
+    try:
+        result = await asyncio.to_thread(shortcut_store.remove_workspace_shortcut, path=path)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
 
 

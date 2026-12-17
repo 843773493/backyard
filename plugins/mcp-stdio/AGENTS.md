@@ -19,14 +19,14 @@
 - 发布阶段使用锁定依赖准备插件 ZIP，并把发行 Python 所需包放入包内 `python/site-packages`；安装阶段只校验，不准备依赖。
 - 插件入口通过 `main()` 启动本地 HTTP 服务，端口和配置只从 Gateway 注入环境读取。
 - 使用项目 MCP bridge 和官方 SDK transport；不支持的协议能力必须显式报错。
-- 原始 MCP 子进程随插件实例关闭并等待实际退出。
+- 原始 MCP 子进程由产品原生监督器绑定到插件实例，关闭须取得实际进程及其托管组的退出回执。发行插件装配同一 Python 调用入口，原生监督器由产品运行时交付。
 
 独立装配入口：
 
 ```sh
 bun assemble.mjs --out "$output_dir" --target-json "$target_json" \
   --sdk "$sdk_wheel" --sdk-version "$sdk_version" --cache "$cache_dir" \
-  --python "$python_bin" --uv "$uv_bin"
+  --python "$python_bin" --uv "$uv_bin" --process-binding "$process_binding"
 ```
 
 使用目标 Python 及发布工具声明的 Bun、uv 版本。独立检查在完整装配目录中

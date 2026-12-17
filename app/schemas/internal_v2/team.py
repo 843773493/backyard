@@ -108,6 +108,7 @@ class TeamMemberSummaryDTO(BaseModel):
     thread_id: str
     role: str
     work_mode: TeamWorkMode
+    blocking_task_id: str | None = None
 
 
 class TeamTaskSummaryDTO(BaseModel):
@@ -123,6 +124,7 @@ class TeamTaskSummaryDTO(BaseModel):
     assigned_turn_id: str | None = None
     execution_id: str | None = None
     execution_state: TeamTaskExecutionState | None = None
+    cancellable: bool = False
 
 
 class TeamBoardSummaryDTO(BaseModel):
@@ -138,6 +140,17 @@ class TeamBoardSummaryDTO(BaseModel):
     paused_count: int = 0
 
 
+class TeamThreadDTO(BaseModel):
+    thread_id: str
+    title: str | None = None
+
+
+class SessionTeamDirectoryDTO(BaseModel):
+    session_id: str
+    items: list[TeamBoardSummaryDTO]
+    threads: list[TeamThreadDTO] = Field(default_factory=list)
+
+
 class TeamMemberOperationDTO(BaseModel):
     board: TeamBoardDTO
     member: TeamMemberDTO
@@ -145,7 +158,7 @@ class TeamMemberOperationDTO(BaseModel):
     child_delegation_id: str | None = None
     child_admission_state: str | None = Field(
         default=None,
-        description="子线程初始 execution intent 状态（pending 或 bound）；bound 仅表示 execution/job identity 已绑定，不代表 Job 已启动。",
+        description="成员启动任务的准入状态。bound 表示原任务已受理，Job 仍可能排队。",
     )
 
 

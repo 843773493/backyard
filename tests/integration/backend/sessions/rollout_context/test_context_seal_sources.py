@@ -123,36 +123,47 @@ def tool_messages():
     )
 
 
+@pytest.fixture
+def during_wire_seal(monkeypatch):
+    """区分准备阶段的预算投影和提交阶段的正式封存。"""
+    original = preparation.seal_registered_plan
+    active = False
+
+    def seal(*args, **kwargs):
+        nonlocal active
+        active = True
+        try:
+            return original(*args, **kwargs)
+        finally:
+            active = False
+
+    monkeypatch.setattr(preparation, "seal_registered_plan", seal)
+    return lambda: active
+
+
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
 def test_wire_seal_reads_canonical_once_and_validates_after_projection(
-    production_context, tool_messages, monkeypatch, target_format,
+    production_context, tool_messages, during_wire_seal, monkeypatch, target_format,
 ):
     saver, _session, _thread, _connection, _manager, prepare = production_context
-    original_seal = preparation.seal_registered_plan
     original_read = saver._storage.storage.read_ref_items
     original_project = saver._project_context_projection
     original_validate = saver._validate_snapshot_sources
-    active, reads, projected, validated = [], [], [], []
+    reads, projected, validated = [], [], []
     events = []
-
-    def seal(*args, **kwargs):
-        active.append(True)
-        try:
-            return original_seal(*args, **kwargs)
-        finally:
-            active.pop()
 
     def read(*args, **kwargs):
         result = original_read(*args, **kwargs)
-        if active:
+        if during_wire_seal():
             assert kwargs.get("snapshot") is None
             reads.append((tuple(kwargs["refs"]), result))
             events.append("read")
         return result
 
     def project(*args, **kwargs):
-        projected.append(args[3])
-        events.append("project")
+        if during_wire_seal():
+            projected.append(args[3])
+            events.append("project")
         return original_project(*args, **kwargs)
 
     def validate(*args, **kwargs):
@@ -160,7 +171,6 @@ def test_wire_seal_reads_canonical_once_and_validates_after_projection(
         events.append("validate")
         return original_validate(*args, **kwargs)
 
-    monkeypatch.setattr(preparation, "seal_registered_plan", seal)
     monkeypatch.setattr(saver._storage.storage, "read_ref_items", read)
     monkeypatch.setattr(saver, "_project_context_projection", project)
     monkeypatch.setattr(saver, "_validate_snapshot_sources", validate)
@@ -180,7 +190,7 @@ def test_wire_seal_reads_canonical_once_and_validates_after_projection(
 
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
 def test_wire_seal_rejects_nested_payload_mutation_after_first_projection(
-    production_context, tool_messages, monkeypatch, target_format,
+    production_context, tool_messages, during_wire_seal, monkeypatch, target_format,
 ):
     saver, session, _thread, connection, manager, prepare = production_context
     original_project = saver._project_context_projection
@@ -190,6 +200,8 @@ def test_wire_seal_rejects_nested_payload_mutation_after_first_projection(
 
     def project(*args, **kwargs):
         result = original_project(*args, **kwargs)
+        if not during_wire_seal():
+            return result
         content = next(item for item in args[3].values() if item.semantic_kind == "assistant_output")
         assert isinstance(content.payload, list)
         content.payload[0]["text"] = "投影后正文已改变"
@@ -214,7 +226,7 @@ def test_wire_seal_rejects_nested_payload_mutation_after_first_projection(
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
 @pytest.mark.parametrize("damage", ["catalog", "body"])
 def test_full_audit_rejects_storage_damage_after_projection(
-    production_context, monkeypatch, target_format, damage,
+    production_context, during_wire_seal, monkeypatch, target_format, damage,
 ):
     saver, session, thread, connection, _manager, prepare = production_context
     storage = saver._storage.storage
@@ -226,6 +238,8 @@ def test_full_audit_rejects_storage_damage_after_projection(
 
     def project(*args, **kwargs):
         result = original_project(*args, **kwargs)
+        if not during_wire_seal():
+            return result
         if damage == "catalog":
             connection.execute("UPDATE item_catalog SET content_hash='forged-after-projection'")
             connection.commit()
@@ -248,7 +262,7 @@ def test_full_audit_rejects_storage_damage_after_projection(
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
 @pytest.mark.parametrize("missing_prefix", [False, True])
 def test_wire_seal_keeps_plan_and_prefix_validation_before_source_read(
-    production_context, monkeypatch, target_format, missing_prefix,
+    production_context, during_wire_seal, monkeypatch, target_format, missing_prefix,
 ):
     _saver, _session, _thread, connection, manager, prepare = production_context
     original_assembly = ContextPlanComposer.assembly
@@ -256,6 +270,8 @@ def test_wire_seal_keeps_plan_and_prefix_validation_before_source_read(
 
     def assembly(*args, **kwargs):
         snapshot = original_assembly(*args, **kwargs)
+        if not during_wire_seal():
+            return snapshot
         selection = snapshot.selection
         index = next(index for index, entry in enumerate(selection) if entry.ref.ref_type == "canonical_item")
         missing = replace(selection[index], ref=replace(selection[index].ref, ref_id="missing-wire-source"))

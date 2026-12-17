@@ -13,7 +13,6 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import (
     AfterValidator,
     BaseModel,
-    ConfigDict,
     Field,
     JsonValue,
     PlainSerializer,
@@ -24,10 +23,11 @@ from app.core.resource_uri import parse_session_artifact_uri
 from app.domain.itemized.execution_admission import ExecutionBinding
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.pending_request import (
+    ComposerDelivery,
     QueueDispatchBoundary,
     QueueDispatchPolicy,
 )
-from app.schemas.internal_v2.session_changes import SessionChangeFileURI
+from app.schemas.internal_v2.text_mutation import TextMutationFileURI
 
 # assistant 文本流的载体闭集：``markdown`` 为可见正文，``reasoning`` 为思考内容。
 TextStreamKind = Literal["markdown", "reasoning"]
@@ -133,7 +133,7 @@ class StatusChangePayload(BaseModel):
     pending_job_count: int | None = Field(default=None, ge=1)
     message_id: str | None = None
     enqueue_sequence: int | None = Field(default=None, ge=1)
-    queue_dispatch_policy: QueueDispatchPolicy | None = None
+    queue_dispatch_policy: ComposerDelivery | None = None
     boundary: QueueDispatchBoundary | None = None
     queue_snapshot_version: int = Field(default=0, ge=0)
 
@@ -193,16 +193,6 @@ class ToolCallStartPayload(BaseModel):
     call_index: int | None = Field(default=None, ge=0)
 
 
-class FileEditPayload(BaseModel):
-    """工具产生的可审查文件变更摘要。"""
-    model_config = ConfigDict(extra="forbid")
-    edit_id: str
-    file_path: SessionChangeFileURI
-    kind: str
-    additions: int = 0
-    deletions: int = 0
-
-
 def _require_tool_result_uri(value: str) -> str:
     parsed = parse_session_artifact_uri(value)
     if parsed.session_artifact_kind != "tool-results":
@@ -226,6 +216,10 @@ class ToolOutputReferencePayload(BaseModel):
     truncated: bool = True
 
 
+class ToolFileEffect(BaseModel):
+    file_path: TextMutationFileURI
+
+
 class ToolCallEndPayload(BaseModel):
     """TOOL_CALL_END 事件的 payload"""
     execution_id: str
@@ -238,8 +232,7 @@ class ToolCallEndPayload(BaseModel):
     invocation_tool_name: str | None = None
     skill_names: list[str] = Field(default_factory=list)
     tool_output: ToolOutputReferencePayload | None = None
-    file_edit: FileEditPayload | None = None
-    file_edits: list[FileEditPayload] = Field(default_factory=list)
+    file_edits: list[ToolFileEffect] = Field(default_factory=list)
     call_index: int | None = Field(default=None, ge=0)
 
 

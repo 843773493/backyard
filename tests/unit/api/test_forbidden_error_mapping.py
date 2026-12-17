@@ -1,17 +1,4 @@
-"""冻结 ``ForbiddenError`` 家族不再泄漏 5xx / 内部字典 repr。
-
-触发源唯一：``app/core/path_utils.py`` 的 ``safe_join`` 路径越界抛
-``ForbiddenError``。该类继承 ``HTTPException`` 但基类硬编码 ``status_code=500``，
-且 ``str()`` 返回 ``"500: {'code': 403000, ...}"``。适配层漏接会冒泡成 500，
-已捕获时 ``detail=str(error)`` 又把内部字典 repr 当契约下发。
-
-本文件覆盖两类入口：
-- node_debug 的配置/启动/动作入口：原先 500 + 内部字典；
-- workspace 的文件读取/写入/浏览入口：原先 403 但 detail 泄漏字典 repr，或 500。
-
-按 tests/unit/api 规范：用依赖注入隔离服务，文件系统用 pytest 临时目录。
-workspace 入口使用真实 ``WorkspaceService``，只改工作区磁盘状态。
-"""
+"""验证路径保护错误在 API 边界返回 403。"""
 
 from __future__ import annotations
 
@@ -28,13 +15,13 @@ _THREAD_ID = "thr_00000000700070008000000000000001"
 
 from app.api.node_debug import (
     apply_node_debug_action,
-    create_node_debug_configuration,
-    get_node_debug_configuration,
+    create_workspace_debug_configuration,
+    get_workspace_debug_configuration,
     start_node_debug,
 )
 from app.core.exceptions import ForbiddenError
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugConfigurationCreateRequest,
+    NodeDebugConfigurationDraftRequest,
     NodeDebugSetBreakpointActionRequest,
     NodeDebugSetBreakpointParams,
     NodeDebugStartRequest,
@@ -96,8 +83,7 @@ def test_client_error_message_extracts_forbidden_message_body() -> None:
     error = ForbiddenError("Path traversal detected")
 
     assert client_error_message(error) == "Path traversal detected"
-    # 未泛化前 str(error) 会带上状态码前缀与内部字典 repr。
-    assert client_error_message(error) != str(error)
+    assert str(error) == "Path traversal detected"
 
 
 # --- node_debug：9 处入口 ---------------------------------------------------
@@ -105,8 +91,8 @@ def test_client_error_message_extracts_forbidden_message_body() -> None:
 
 def _node_debug_service_raising(error: Exception) -> MagicMock:
     service = MagicMock()
-    service.create_configuration = AsyncMock(side_effect=error)
-    service.get_configuration = Mock(side_effect=error)
+    service.create_workspace_configuration = Mock(side_effect=error)
+    service.get_workspace_configuration = Mock(side_effect=error)
     service.start = AsyncMock(side_effect=error)
     service.apply_action = AsyncMock(side_effect=error)
     return service
@@ -117,12 +103,12 @@ async def test_node_debug_create_configuration_traversal_is_403() -> None:
     service = _node_debug_service_raising(ForbiddenError("Path traversal detected"))
 
     with pytest.raises(HTTPException) as raised:
-        await create_node_debug_configuration(
-            payload=NodeDebugConfigurationCreateRequest(
-                session_id="ses_x", thread_id=_THREAD_ID, name="t",
+        await create_workspace_debug_configuration(
+            payload=NodeDebugConfigurationDraftRequest(
+                name="t",
                 script_path=_TRAVERSAL,
             ),
-            _="local", request_id="req", node_debug_service=service,
+            _="local", request_id="req", service=service,
         )
 
     assert raised.value.status_code == 403
@@ -134,9 +120,9 @@ async def test_node_debug_get_configuration_traversal_is_403() -> None:
     service = _node_debug_service_raising(ForbiddenError("Path traversal detected"))
 
     with pytest.raises(HTTPException) as raised:
-        await get_node_debug_configuration(
-            session_id="ses_x", configuration_id="dbgcfg_x", thread_id=_THREAD_ID,
-            _="local", request_id="req", node_debug_service=service,
+        await get_workspace_debug_configuration(
+            configuration_id="dbgcfg_x",
+            _="local", request_id="req", service=service,
         )
 
     assert raised.value.status_code == 403

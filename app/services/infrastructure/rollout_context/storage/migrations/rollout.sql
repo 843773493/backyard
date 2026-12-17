@@ -212,19 +212,6 @@
             UNIQUE(relation, source_ref, target_ref, attempt)
         );
 
-        CREATE TABLE IF NOT EXISTS fork_debug_snapshots (
-            materialization_id TEXT PRIMARY KEY REFERENCES fork_materializations(materialization_id),
-            target_session_id TEXT NOT NULL,
-            target_thread_id TEXT NOT NULL,
-            state TEXT NOT NULL CHECK(state IN ('prepared','ready','published')),
-            proof_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            ready_at TEXT,
-            published_at TEXT,
-            CHECK((state='prepared' AND ready_at IS NULL AND published_at IS NULL)
-                OR (state='ready' AND ready_at IS NOT NULL AND published_at IS NULL)
-                OR (state='published' AND ready_at IS NOT NULL AND published_at IS NOT NULL))
-        );
         CREATE TABLE IF NOT EXISTS model_calls (
             model_call_id TEXT PRIMARY KEY,
             session_id TEXT NOT NULL,

@@ -1,11 +1,11 @@
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, workspaceRequestKey } from "../../api/workspaceIdentity";
 import { afterEach, describe, expect, test } from "bun:test";
-import type { Session, SessionForkRequest, SessionStreamEvent, ThreadSelectionDTO } from "../../types/backend";
+import type { Session, SessionForkRequest, ThreadSelectionDTO } from "../../types/backend";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import type { SessionCatalogOutboxRuntime } from "./sessionCatalogOutboxRuntime";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { createMessageStreamState } from "../../state/messageStream/index";
-import { flushSessionStreamEventBatch } from "../sessionEventStream/batchUpdates";
+import { refreshCurrentSessionCatalogOwner } from "./lifecycle/sessionCatalogOwnerRefresh";
 import { refreshWorkspaceSessionList } from "../sessionEventStream/sessionRefresh";
 import {
   apiSuccessResponse,
@@ -133,7 +133,8 @@ function raceSession(sessionId: string): Session {
 function selection(value: Session, overrides?: Partial<ThreadSelectionDTO>): ThreadSelectionDTO {
   return { session_id: value.session_id, thread_id: value.thread_id!, revision: 1,
     agent_id: "default", model_plan_id: "main",
-    session_archived_at: undefined, archived_at: undefined, session_archive_operation: undefined, thread_archive_operation: undefined, ...overrides };
+    session_archived_at: undefined, archived_at: undefined, session_archive_operation: undefined, thread_archive_operation: undefined,
+    thread_delete_operation: undefined, ...overrides };
 }
 
 const selectionPath = (item: ThreadSelectionDTO) =>
@@ -445,7 +446,7 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     ]);
   });
 
-  test("需修复删除保留已打开聊天与原回执，不显示已删除成功", async () => {
+  test("已提交删除收敛聊天，物理收尾失败留给后端诊断", async () => {
     const current = raceSession("ses_repair");
     const outbox = createSessionCatalogOutboxTestRuntime({ result: () => ({
       settlement: "repair_required", errorCode: "delete_settlement_repair_required",
@@ -467,21 +468,19 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
       return undefined;
     });
     const { state: readState, actions } = mountRace(current, [current], undefined, outbox.runtime);
-    await expect(actions.deleteSession(current.session_id, RACE_WORKSPACE)).rejects.toThrow("日期目录隔离失败");
-    expect(readState().currentSession?.session_id).toBe(current.session_id);
-    expect(readState().sessions).toHaveLength(1);
-    expect(readState().status).toContain("排空未完成");
-    expect([...outbox.runtime.getSnapshot().values()][0]?.outbox.operations).toMatchObject([
-      { state: "committed", settlement: "repair_required" },
-    ]);
+    await expect(actions.deleteSession(current.session_id, RACE_WORKSPACE)).resolves.toBeUndefined();
+    expect(readState().currentSession).toBeNull();
+    expect(readState().sessions).toEqual([]);
+    expect(outbox.errors).toEqual([]);
+    expect([...outbox.runtime.getSnapshot().values()][0]?.outbox.operations).toEqual([]);
   });
 
   for (const refreshFails of [false, true]) {
-    test(`Session repair 的${refreshFails ? "双失败保留两个原错误" : "单失败保留原错误对象"}`, async () => {
+    test(`删除确认失败时${refreshFails ? "保留新增的分支刷新错误" : "显示原确认错误并收敛会话"}`, async () => {
       const current = raceSession("ses_repair_errors");
       const operationId = "test_catalog_operation_1";
       const detail = "日期目录隔离失败";
-      const terminalError = new Error(`会话目录操作 ${operationId} 删除已提交但排空失败，需修复: ${detail}`);
+      const terminalError = new Error("权威目录快照读取失败");
       const refreshError = new Error("父分支读取失败");
       const outbox = createSessionCatalogOutboxTestRuntime({ result: () => ({
         settlement: "repair_required", errorCode: "delete_settlement_repair_required", errorDetail: detail,
@@ -508,30 +507,14 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
       const mounted = mountRace(current, [current], undefined, runtime);
       const failure = await mounted.actions.deleteSession(current.session_id, RACE_WORKSPACE)
         .then(() => null, (error: unknown) => error);
-      if (refreshFails) {
-        expect(failure).toBeInstanceOf(AggregateError);
-        if (!(failure instanceof AggregateError)) throw new Error("双失败没有保留复合错误");
-        expect(failure.errors).toHaveLength(2);
-        expect(failure.errors[0]).toBe(terminalError);
-        expect(failure.errors[1]).toBe(refreshError);
-        expect(failure.message).toContain(terminalError.message);
-        expect(failure.message).toContain(refreshError.message);
-        const report = outbox.errors[outbox.errors.length - 1];
-        expect(report).toContain(operationId);
-        expect(report).toContain("删除已提交但排空失败，需修复");
-        expect(report).toContain(detail);
-        expect(report).toContain(refreshError.message);
-      } else {
-        expect(failure).toBe(terminalError);
-      }
-      expect(mounted.state().status).toContain(terminalError.message);
-      if (refreshFails) expect(mounted.state().status).toContain(refreshError.message);
-      expect(mounted.state().status).not.toContain("已删除会话");
-      expect(mounted.state().currentSession).toBe(current);
-      expect(mounted.state().sessions).toEqual([current]);
-      expect([...runtime.getSnapshot().values()][0]?.outbox.operations).toMatchObject([
+      expect(failure).toBeNull();
+      expect(outbox.errors.join("\n")).toContain(refreshFails ? refreshError.message : terminalError.message);
+      expect(outbox.errors.join("\n")).not.toContain(detail);
+      expect(mounted.state().currentSession).toBeNull();
+      expect(mounted.state().sessions).toEqual([]);
+      expect([...runtime.getSnapshot().values()][0]?.outbox.operations).toMatchObject(refreshFails ? [
         { client_operation_id: operationId, state: "committed", settlement: "repair_required" },
-      ]);
+      ] : []);
     });
   }
 
@@ -566,8 +549,8 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
 
     const initial = raceState(sesB, [sesA, sesB]);
     const deletedKey = sessionScopeKey(RACE_WORKSPACE, sesA.session_id);
-    initial.eventQueuesBySession.set(deletedKey, []);
-    initial.turnTimelinesBySession = new Map([
+    initial.eventQueuesByThreadScope.set(deletedKey, []);
+    initial.turnTimelinesByThreadScope = new Map([
       [deletedKey, { session_id: sesA.session_id, turns: [], details: new Map() } as never],
     ]);
     const otherKey = sessionScopeKey("gw_other", sesA.session_id);
@@ -581,8 +564,8 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
     await actions.deleteSession(sesA.session_id);
 
     // 被删会话的所有会话级缓存都必须随之一并消失，绝不能留成幽灵条目。
-    expect(readState().eventQueuesBySession.has(deletedKey)).toBe(false);
-    expect(readState().turnTimelinesBySession.has(deletedKey)).toBe(false);
+    expect(readState().eventQueuesByThreadScope.has(deletedKey)).toBe(false);
+    expect(readState().turnTimelinesByThreadScope.has(deletedKey)).toBe(false);
     expect(readState().sessionAttachmentSummaries.has(deletedKey)).toBe(false);
     expect(readState().sessionAttachmentSummaries.get(otherKey)?.names).toEqual(["保留.txt"]);
     expect(readState().messageStreamsByTurnStream?.has(`${deletedKey}::strm_same`)).toBe(false);
@@ -592,10 +575,10 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
   test("真实删除提交后，迟到的列表和标题不能复活已删除会话", async () => {
     const deleted = raceSession("ses_late_deleted");
     const surviving = raceSession("ses_late_surviving");
-    const initial = raceState(surviving, [deleted, surviving]);
+    const initial = raceState(deleted, [deleted, surviving]);
     const deletedKey = sessionScopeKey(RACE_WORKSPACE, deleted.session_id);
     initial.pendingConversations.set(deletedKey, []);
-    initial.activeJobIdsBySession.set(deletedKey, "job_before_delete");
+    initial.activeJobIdsByThreadScope.set(deletedKey, "job_before_delete");
     const releases = new Map<string, (response: Response) => void>();
     let readsStarted!: () => void;
     const allReadsStarted = new Promise<void>((resolve) => { readsStarted = resolve; });
@@ -609,28 +592,21 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
         if (releases.size === 2) readsStarted();
       });
     });
-    const mounted = mountLifecycle(surviving, initial);
+    const mounted = mountLifecycle(deleted, initial);
     const target: GatewayWorkspaceRequestTarget = { gateway_id: "gateway-test", workspace_id: "00000000-0000-0000-0000-000000000001" };
     const oldList = refreshWorkspaceSessionList(8014, target, mounted.setState);
-    const events = ["session_auto_title_updated"].map((reason): SessionStreamEvent => ({
-      event_id: `evt_${reason}`, session_id: deleted.session_id, thread_id: "thr_00000000700070008000000000000001", job_id: "job_before_delete",
-      timestamp: "2026-10-14T00:00:00Z", type: "status_change", phase: "status", title: reason, content: "",
-      raw: { payload: { reason } },
-    }));
-    flushSessionStreamEventBatch(events, { apiPort: 8014, sessionId: deleted.session_id,
-      workspaceId: RACE_WORKSPACE, sessionCacheKey: deletedKey, setState: mounted.setState });
+    const oldTitle = refreshCurrentSessionCatalogOwner(8014, target, mounted.state, mounted.setState, new AbortController().signal);
     await allReadsStarted;
     await mounted.actions.deleteSession(deleted.session_id, RACE_WORKSPACE);
     releases.get("/api/v1/sessions")!(sessionsListResponse([deleted, surviving]));
     releases.get(`/api/v1/sessions/${deleted.session_id}`)!(apiSuccessResponse({ ...deleted, title: "迟到标题" }));
-    await oldList;
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await Promise.all([oldList, oldTitle]);
     expect(mounted.state().sessions.map((value) => value.session_id)).toEqual([surviving.session_id]);
     expect(mounted.state().sessionsByWorkspace.get(RACE_WORKSPACE)?.map((value) => value.session_id)).toEqual([surviving.session_id]);
     expect(mounted.state().pendingConversations.has(deletedKey)).toBe(false);
-    expect(mounted.state().activeJobIdsBySession.has(deletedKey)).toBe(false);
+    expect(mounted.state().activeJobIdsByThreadScope.has(deletedKey)).toBe(false);
     expect(mounted.state().sessionGatewayWorkspaceById.has(deletedKey)).toBe(false);
-    expect(mounted.state().currentSession?.session_id).toBe(surviving.session_id);
+    expect(mounted.state().currentSession?.session_id).not.toBe(deleted.session_id);
   });
 
   test("删除当前会话的抢占分支同样清空它的事件队列与未读标记", async () => {
@@ -640,13 +616,13 @@ describe("会话生命周期写动作的竞态与失败补偿", () => {
 
     const initial = raceState(sesA, [sesA, sesB]);
     const deletedKey = sessionScopeKey(RACE_WORKSPACE, sesA.session_id);
-    initial.eventQueuesBySession.set(deletedKey, []);
+    initial.eventQueuesByThreadScope.set(deletedKey, []);
     const { state: readState, actions } = mountLifecycle(sesA, initial);
     await actions.deleteSession(sesA.session_id);
 
     // 抢占分支在删除请求发出前就切走了当前会话，它同样必须清空被删会话的缓存。
     expect(readState().currentSession?.session_id).toBe("ses_b");
-    expect(readState().eventQueuesBySession.has(deletedKey)).toBe(false);
+    expect(readState().eventQueuesByThreadScope.has(deletedKey)).toBe(false);
   });
 
   test("W7 选择不存在的会话时显式失败且不产生切换副作用", () => {
@@ -740,6 +716,28 @@ describe("会话生命周期失败后的后端重取校准", () => {
     expect(runtime.submitted[0]?.intent.kind).toBe("rename_node");
     expect(readState().currentSession).toEqual(committed);
     expect(readState().sessions[0]).toEqual(committed);
+  });
+
+  test("独立 Thread 用冻结连接回读重命名，并更新当前会话镜像", async () => {
+    const before = raceSession("ses_lifecycle");
+    const committed = { ...before, title: "新标题", updated_at: "2026-10-04T00:00:00Z" };
+    const workspaceId = workspaceRequestKey({ ...workspaceOwnerFromKey(RACE_WORKSPACE), gatewayConnectionId: "connection-2" });
+    installGatewayFetch(({ path, method, init }) => {
+      if (path === `/api/v1/sessions/${before.session_id}` && method === "GET") {
+        expect(new Headers(init?.headers).get("X-BoxTeam-Gateway-Connection-Id")).toBe("connection-2");
+        return apiSuccessResponse(committed);
+      }
+      return undefined;
+    });
+    const { state: readState, actions } = mountSessionLifecycleActions({
+      apiPort: 8014, currentSession: before, workspaceId,
+      state: createSessionHookState({ workspaceId, currentSession: before, sessions: [before] }),
+    });
+
+    await actions.renameSession(before.session_id, committed.title);
+
+    expect(readState().currentSession).toEqual(committed);
+    expect(readState().sessionsByWorkspace.get(workspaceId)).toEqual([committed]);
   });
 
   test("W9-b2 会话命名空标题也走统一失败上报", async () => {
@@ -856,8 +854,8 @@ function mountDuplicateSessionOwners(
   const otherKey = sessionScopeKey(OTHER_WORKSPACE, other.session_id);
   initial.sessionsByWorkspace.set(RACE_WORKSPACE, [active]);
   initial.sessionsByWorkspace.set(OTHER_WORKSPACE, [other]);
-  initial.eventQueuesBySession.set(activeKey, []);
-  initial.eventQueuesBySession.set(otherKey, []);
+  initial.eventQueuesByThreadScope.set(activeKey, []);
+  initial.eventQueuesByThreadScope.set(otherKey, []);
   return {
     ...mountLifecycle(active, initial, sessionCatalogOutboxRuntime, [
       { gateway_id: "gateway-test", workspace_id: "00000000-0000-0000-0000-000000000001" },
@@ -894,7 +892,7 @@ describe("会话列表收敛的活动工作区边界", () => {
       initial.sessions = [active, selected];
       initial.sessionsByWorkspace.set(RACE_WORKSPACE, [active, selected]);
       initial.sessionsByWorkspace.set(OTHER_WORKSPACE, [target]);
-      initial.eventQueuesBySession.set(activeKey, []);
+      initial.eventQueuesByThreadScope.set(activeKey, []);
       const runtime = createSessionCatalogOutboxTestRuntime();
       const mounted = mountLifecycle(active, initial, runtime.runtime, [
         { gateway_id: "gateway-test", workspace_id: "00000000-0000-0000-0000-000000000001" },
@@ -917,9 +915,9 @@ describe("会话列表收敛的活动工作区边界", () => {
       expect(next.currentSessionWorkspaceId).toBe(RACE_WORKSPACE);
       expect(next.sessions).toEqual(sessionsAfterSelection);
       expect(next.sessionsByWorkspace.get(OTHER_WORKSPACE)).toEqual([updated]);
-      expect(next.eventQueuesBySession.get(activeKey)).toEqual([]);
-      expect(next.eventQueuesBySession.get(targetKey)?.map((event) => event.sessionId)).toEqual([target.session_id]);
-      expect(next.eventQueuesBySession.get(targetKey)?.[0]?.kind).toBe("frontend");
+      expect(next.eventQueuesByThreadScope.get(activeKey)).toEqual([]);
+      expect(next.eventQueuesByThreadScope.get(targetKey)?.map((event) => event.sessionId)).toEqual([target.session_id]);
+      expect(next.eventQueuesByThreadScope.get(targetKey)?.[0]?.kind).toBe("frontend");
     });
   }
 
@@ -958,7 +956,7 @@ describe("会话列表收敛的活动工作区边界", () => {
       selected,
     );
     const statusAfterSelection = mounted.state().status;
-    const selectedQueue = mounted.state().eventQueuesBySession.get(mounted.otherKey);
+    const selectedQueue = mounted.state().eventQueuesByThreadScope.get(mounted.otherKey);
     if (!releaseGet) throw new Error("重命名未到达目标会话权威读取");
     releaseGet();
     await pending;
@@ -971,9 +969,9 @@ describe("会话列表收敛的活动工作区边界", () => {
     expect(next.sessions).toEqual([selected]);
     expect(next.sessionsByWorkspace.get(RACE_WORKSPACE)).toEqual([updated]);
     expect(next.sessionsByWorkspace.get(OTHER_WORKSPACE)).toEqual([selected]);
-    expect(next.eventQueuesBySession.get(mounted.activeKey)?.map((event) => event.kind))
+    expect(next.eventQueuesByThreadScope.get(mounted.activeKey)?.map((event) => event.kind))
       .toEqual(["frontend"]);
-    expect(next.eventQueuesBySession.get(mounted.otherKey)).toBe(selectedQueue);
+    expect(next.eventQueuesByThreadScope.get(mounted.otherKey)).toBe(selectedQueue);
   });
 
   for (const patch of [{ agent_id: "agent_new" }, { model_plan_id: "backup" }]) {

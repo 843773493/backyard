@@ -4,7 +4,7 @@
 
 `image_cache.mjs` 在同一 ASAR 原图片编辑器上通过 CDP 核验首次200、再次及正常退出重启后的304／零正文和独立profile隔离，只记录选定条件头、request_id和字节量，不采集凭据。图片来自本测试隔离工作区，不替换图片Pane，不调用缓存flush或文件系统IPC；此证据不覆盖原Webview缓存。
 
-`readonly_documents.mjs` 通过真实 Agent 的 write_file 建立更改，从原会话资源打开 Diff；核对分屏共享、只读、实际关窗重启后的 Diff／来源恢复及独立 profile 隔离。正文继续来自原内容 Provider，只观察实际读取，不预写变更集或浏览器存储；统一 model_stream 的工具调用和后续响应必须在原始模型记录中配对。
+`readonly_documents.mjs` 通过真实 Agent 的 write_file 修改测试 Git 工作区，从原生 SCM 打开当前 Git 差异；验证只读、分屏共享、实际关窗重启后重新读取与独立 profile 隔离。
 
 `launch.mjs` 为规范文件与 Webview 场景共用真实 ASAR 启动、同 profile／来源重启、正常关窗及日志释放；每个调用方显式传入自己的运行上下文。`test_webview_resource_cache.py` 复用原 Webview 的 CSS／字体／更新／定向淘汰、已缓存文件删除失败及恢复断言，同时以 CDP 核原图片首次正文和全部后续304的零正文、相同归属及独立request_id；不预写缓存或手动flush。
 
@@ -40,7 +40,7 @@
 - 每次启动保存 renderer 的原始 console error；正常关窗和重启的 IndexedDB 写入错误必须失败，不能归为原版 shutdown joiner 日志。
 - 延迟代理在客户端响应关闭时销毁对应上游请求，正常窗口关闭也必须释放 SSE；只关闭监听和客户端 socket 不能证明上游已释放，不用强制退出驱动掩盖保活连接。
 - 回放控制服务必须晚于 Backend 关闭，附件运行时释放仍会使用受控时钟；业务驱动退出后还要核对 Backend 的正常关闭日志，不能以 pytest 成功掩盖 ASGI 关闭失败。
-- 切换 Turn 变更集后先等待对应按钮的 `aria-pressed` 确认，再打开文件；旧列表仍可见不能证明异步选择已完成。Diff 的实际读取次数和完整 Gateway／Workspace 归属继续严格核对。
+- SCM 等待选定工作区的真实改动条目后再打开比较；旧列表仍可见不能证明异步选择已完成。Diff 的实际读取次数和完整 Gateway／Workspace 归属继续严格核对。
 - Linux 当前以 Xvfb 和显式 `--no-sandbox` 启动，记录实际参数；WebPreferences 的 sandbox 配置不证明 Chromium 进程沙箱已启用。Windows／macOS、真实 Provider 和崩溃恢复另行验收。
 - 正式工作区、profile、日志、截图和归档只写 `out/tests/integration/clients/electron/test_packaged_workbench/`，按 run／node 隔离；矩阵提供外部超时和 4GiB 数据段保护。
 - 打包和原生驱动都必须登记完整进程组 owner，超时也回收子进程并保存实际退出回执；不得直接复制旧下载缓存的散列目录假设当前下载库仍使用同一键。

@@ -6,8 +6,8 @@
 
 ```text
 workspace_service_clients/
-├── test_browser_manager_client.py   # Browser 请求、资源 owner 与快照协议
-└── test_terminal_manager_client.py  # Terminal 请求、PTY owner 与 transport receipt
+├── test_browser_plugin_client.py   # Browser 请求、资源 owner 与快照协议
+└── test_terminal_plugin_client.py  # Terminal 请求、PTY owner 与 transport receipt
 ```
 
 ## 可修改内容

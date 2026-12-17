@@ -414,7 +414,7 @@ class E2ETestControlHarness:
                         ).fetchone()
                         if row is None:
                             raise LookupError(f"当前SessionThread缺少sealed assembly: {call}")
-                        result.append({"call": call, "bytes": row[0], "snapshot": load_snapshot(connection, row[0])})
+                        result.append({"call": call, "bytes": row[0].hex(), "snapshot": load_snapshot(connection, row[0])})
                     return result
                 query = cast(str, request["query"])
                 if not query.lstrip().upper().startswith(("SELECT ", "WITH ")):

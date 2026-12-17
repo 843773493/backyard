@@ -44,7 +44,7 @@ def pending_owner_case(source_seal_case):
         id="recovery-carrier", content=[{"type": "reasoning_content", "text": "沿原冻结输入继续。"}],
         tool_calls=[
             {"id": "read", "name": "read_context", "args": {}, "type": "tool_call"},
-            {"id": "wait", "name": "wait_for_session", "args": {}, "type": "tool_call"},
+            {"id": "wait", "name": "wait_for_thread", "args": {}, "type": "tool_call"},
         ], response_metadata={"model_call_id": assembly.model_call_id},
     )
     items = tuple(LangChainMessageCodec().items_for_message(

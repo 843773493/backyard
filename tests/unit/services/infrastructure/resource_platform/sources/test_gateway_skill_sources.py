@@ -20,7 +20,7 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
-from app.core.trace_middleware import (
+from app.core.execution_identity import (
     get_current_gateway_id,
     get_current_navigation_actor,
     reset_current_gateway_id,

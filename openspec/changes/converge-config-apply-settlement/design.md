@@ -24,6 +24,12 @@ Gateway 的 `reload_lifecycle.py` 调用 `GatewayRuntimeConsumerTransaction` 准
 
 配置 owner 继续决定同步和跨进程切换时机。原 SQLite 事务仍是域内提交证据，候选运行态按原消费方验收。读回对账只在失去确认、恢复或重复调用时发生，普通成功链直接消费原回执。有关进程内排空使用已有 `LifetimeScope`。配置候选的权威提交和外部接管仍归各自 owner。
 
+### 应用权检查的命名
+
+- `assert_identity()` 核对原 claim 身份，失败结算仍可使用已过期但身份匹配的原 claim。用 `assert_claim_identity()` 表达这层检查。[原 claim 检查](../../../app/services/infrastructure/config/apply_settlement.py#L227)
+- `assert_current()` 还核对续租和租期，权威提交、发布和副作用登记用 `assert_apply_authority()` 明示需要仍有效的应用权。两项检查继续归原应用结算模块。[应用权检查](../../../app/services/infrastructure/config/apply_settlement.py#L232)
+- `commit()` 提交配置提升，确认丢失时沿原回执核对。用 `commit_promotion()` 标明提交对象，沿用已提交、未提交及结果未知的处理。[提升结算](../../../app/services/infrastructure/config/apply_settlement.py#L257)
+
 ## Risks / Trade-offs
 
 - 两域具有不同依赖和受控重启路径。公共入口限定在同构的身份、权利与结算规则。业务步骤通过原 owner 调用，避免按 Gateway 或 Workspace 类型堆分支。

@@ -12,4 +12,4 @@ Web 与 Electron 共用的唯一完整 Code OSS 工作台入口。复用同级 w
 
 # 规范
 
-保留完整原版 Workbench 的服务和行为，不以 Grid 仿制替代。bun 管理独立依赖；生成文件写 dist 并忽略；测试及临时工作区遵守根 AGENTS。原版子模块沿用其目录和上游指引，项目新增源码目录须有四段式 AGENTS。
+Web 和 Electron 都由 `src/host/code-oss/` 启动原生空窗口，沿用原生布局、编辑器和用户 Profile。BoxTeam 工作区由业务贡献选择，不挂接为原生项目。固定上游的接线改动统一走 `scripts/sourceTransform.mjs`。bun 管理独立依赖；生成文件写 dist 并忽略；测试及临时工作区遵守根 AGENTS。原版子模块沿用其目录和上游指引，项目新增源码目录须有四段式 AGENTS。

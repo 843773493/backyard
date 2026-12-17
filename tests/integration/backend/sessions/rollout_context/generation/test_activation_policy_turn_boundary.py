@@ -21,6 +21,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 — 原产品装具按当前文件隔离。
 )
 from tests.support.api_helpers import create_session
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
@@ -50,7 +51,7 @@ async def test_hot_policy_keeps_running_turn_frozen_and_applies_to_next_turn(
     saver = case.container.checkpointer
     try:
         await asyncio.to_thread(case.control.acknowledged, first_call, "model.response_ready", 45)
-        first, = saver.list_context_assemblies(session, thread)
+        first, = read_retained_request_snapshots(saver._storage, session, thread)
         assert first.model_call_id == first_call
         first_bytes = canonical_json_bytes(first.to_dict())
         first_projection = saver.read_context_assembly_history(session, thread, first.assembly_id)
@@ -116,7 +117,7 @@ async def test_hot_policy_keeps_running_turn_frozen_and_applies_to_next_turn(
         (resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"), captures)
     frozen = []
     with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as cold:
-        by_call = {row.model_call_id: row for row in cold.list_context_assemblies(session, thread)}
+        by_call = {row.model_call_id: row for row in read_retained_request_snapshots(cold._storage, session, thread)}
         assert set(by_call) == set(calls)
         assert canonical_json_bytes(by_call[first_call].to_dict()) == first_bytes
         for index, call in enumerate(calls):

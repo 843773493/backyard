@@ -1275,9 +1275,10 @@ def test_runtime_commit_indexes_reasoning_only_message(tmp_path, group_case, mon
     session_id, _, _, _ = group_case
     saver, _ = _save(tmp_path, group_case)
     thread_id = saver._storage.storage.main_thread_id(session_id)
+    long_reasoning = "复杂思考" * 1024
     original = AIMessage(id="reasoning-only", content=[
         {"type": "thinking", "thinking": " \t只思考\n", "signature": "private-signature"},
-        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "复杂思考"}],
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": long_reasoning}],
          "summary": [{"type": "summary_text", "text": "同源摘要"}], "encrypted_content": "private-cipher"},
         {"type": "reasoning", "summary": [{"type": "summary_text", "text": "独立摘要"}]},
     ],
@@ -1286,26 +1287,28 @@ def test_runtime_commit_indexes_reasoning_only_message(tmp_path, group_case, mon
         turn_id="turn-tool-result", execution_id="execution-group", timestamp=datetime.now(UTC).isoformat())
     saver.append_items(session_id, group, thread_id=thread_id)
     with saver._storage.storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
-        row = connection.execute("SELECT message.role, projection.has_reasoning, projection.has_encrypted_reasoning FROM messages message "
+        row = connection.execute("SELECT message.role, projection.has_tool_calls FROM messages message "
             "JOIN message_projections projection USING(message_sequence) WHERE message.message_id=?",
             (original.id,)).fetchone()
         indexed = connection.execute(
             "SELECT item_id,reasoning_text,summary_text,signature_present,encrypted_length FROM reasoning_blocks "
             "WHERE item_id IN (?,?,?) ORDER BY item_id", tuple(item.item_id for item in group),
         ).fetchall()
-    assert row == ("assistant", 1, 1)
+    assert row == ("assistant", 0)
     assert {entry[0] for entry in indexed} == {item.item_id for item in group}
+    compressed, = [entry[1] for entry in indexed if isinstance(entry[1], bytes)]
+    assert len(compressed) < len(long_reasoning.encode("utf-8"))
     assert {entry[1:] for entry in indexed} == {
-        (" \t只思考\n", None, 1, None), ("复杂思考", "同源摘要", 0, len("private-cipher")),
+        (" \t只思考\n", None, 1, None), (compressed, "同源摘要", 0, len("private-cipher")),
         (None, "独立摘要", 0, None),
     }
     with RolloutCheckpointSaver(tmp_path) as cold:
         original_read = cold._storage.checkpoints._read_record_envelopes
 
-        def reject_body_read(session_id, thread_id, checkpoint_ns, rows, *, connection=None):
+        def reject_body_read(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
             rows = list(rows)
             assert not rows, "思考安全投影不得读取JSONL正文"
-            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection)
+            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot)
 
         monkeypatch.setattr(cold._storage.checkpoints, "_read_record_envelopes", reject_body_read)
         page = cold.load_history(session_id, thread_id, TurnHistoryLoadRequest(
@@ -1313,7 +1316,7 @@ def test_runtime_commit_indexes_reasoning_only_message(tmp_path, group_case, mon
         ))
         parts = [part for part in page.items[0].response_items if part.source.item_id in {item.item_id for item in group}]
         assert [(part.source.item_id, part.text) for part in parts] == [
-            (group[0].item_id, " \t只思考\n"), (group[1].item_id, "复杂思考"), (group[2].item_id, "独立摘要"),
+            (group[0].item_id, " \t只思考\n"), (group[1].item_id, long_reasoning), (group[2].item_id, "独立摘要"),
         ]
         assert "private-signature" not in page.model_dump_json()
         assert "private-cipher" not in page.model_dump_json()
@@ -1397,10 +1400,10 @@ async def test_final_group_reuses_original_items_and_survives_cold_read(
 
         original_read = cold._storage.checkpoints._read_record_envelopes
 
-        def reject_body_read(session_id, thread_id, checkpoint_ns, rows, *, connection=None):
+        def reject_body_read(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
             rows = list(rows)
             assert not rows, "final摘要不得读取JSONL正文"
-            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection)
+            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot)
 
         monkeypatch.setattr(cold._storage.checkpoints, "_read_record_envelopes", reject_body_read)
         page = reader.load(session_id, thread, TurnHistoryLoadRequest(
@@ -1531,10 +1534,10 @@ async def test_large_final_group_uses_the_same_bounded_item_continuation(
     with RolloutCheckpointSaver(tmp_path) as cold:
         original_read = cold._storage.checkpoints._read_record_envelopes
 
-        def no_body(session_id, thread_id, checkpoint_ns, rows, *, connection=None):
+        def no_body(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
             rows = list(rows)
             assert not rows, "final与活动续读只消费SQLite投影，不物化整条原消息"
-            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection)
+            return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot)
 
         monkeypatch.setattr(cold._storage.checkpoints, "_read_record_envelopes", no_body)
         reader = RolloutHistoryReader(RolloutContextReader(cold._storage))

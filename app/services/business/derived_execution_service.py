@@ -14,16 +14,20 @@ from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
 from app.agents.instruction_producers import freeze_initial_derived_sources
-from app.core.job_context import get_current_agent_id, get_current_model_plan
+from app.core.execution_identity import get_current_gateway_id
+from app.core.job_context import get_current_agent_id, get_current_model_plan_binding
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
-    AutomationEvaluationOwner,
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
+    PersistentTaskEvaluationOwner,
 )
-from app.domain.itemized.derived_execution import DerivedUsage
+from app.domain.itemized.derived_execution import (
+    BoundedDerivedText,
+    DerivedUsage,
+    NamingAdoption,
+)
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.derived_execution import (
     DerivedDispatchReferenceDTO,
@@ -62,33 +66,73 @@ class DerivedExecutionService:
         self._tool_settings = tool_settings
 
     @staticmethod
-    def _evaluation_key(session_id: str, owner: AutomationEvaluationOwner) -> str:
-        return sha256_jcs({"session_id": session_id, "automation_evaluation": owner.model_dump(mode="json")}).rsplit(":", 1)[1]
+    def _evaluation_key(session_id: str, owner: PersistentTaskEvaluationOwner) -> str:
+        return sha256_jcs({"session_id": session_id, "persistent_task_evaluation": owner.model_dump(mode="json")}).rsplit(":", 1)[1]
 
     async def find_evaluation(
-        self, session_id: str, thread_id: str, owner: AutomationEvaluationOwner,
-    ) -> DerivedExecutionDTO | None:
+        self, session_id: str, thread_id: str, owner: PersistentTaskEvaluationOwner,
+    ) -> tuple[DerivedExecutionDTO | None, bool]:
         task_id = f"derived-{self._evaluation_key(session_id, owner)}"
         async with self._store.admission(session_id):
             self._store.resolve_thread(session_id, thread_id)
             handle = self._registry.get_handle(session_id, task_id)
             if handle is None:
-                return None
+                return None, False
             self._check_scope(handle, thread_id)
             if handle.descriptor.payload.get("evaluation_owner") != owner.model_dump(mode="json"):
                 raise DerivedExecutionConflictError("派生判断与原 Run 归属不一致")
         await self._registry.recover_derived_thread(session_id, thread_id)
-        return await self._snapshot(await self._read_handle(session_id, thread_id, task_id))
+        handle = await self._read_handle(session_id, thread_id, task_id)
+        return await self._snapshot(handle), handle.status == "failed" and handle.metadata.get("holder_lost") is True
+
+    @staticmethod
+    def _submission_identity(session_id: str, idempotency_key: str) -> str:
+        return sha256_jcs({"session_id": session_id, "idempotency_key": idempotency_key}).rsplit(":", 1)[1]
+
+    async def find_naming_suggestion(
+        self, session_id: str, thread_id: str, idempotency_key: str, *, revision: int,
+    ) -> DerivedExecutionDTO | None:
+        """内部业务重入已受理记录，避免随历史或配置变化重新取材。"""
+        task_id = f"derived-{self._submission_identity(session_id, idempotency_key)}"
+        async with self._store.admission(session_id):
+            handle = self._registry.get_handle(session_id, task_id)
+            if handle is None:
+                return None
+            self._check_scope(handle, thread_id)
+            if handle.descriptor.payload.get("naming_suggestion_revision") != revision:
+                raise DerivedExecutionConflictError("命名操作已绑定另一会话版本")
+        return await self._snapshot(handle)
 
     async def submit(
-        self, request: DerivedExecutionSubmitRequest, *, evaluation: AutomationEvaluationOwner | None = None,
+        self, request: DerivedExecutionSubmitRequest, *, evaluation: PersistentTaskEvaluationOwner | None = None,
+        bounded_text: BoundedDerivedText | None = None,
+        naming_adoption: NamingAdoption | None = None,
+        naming_suggestion_revision: int | None = None,
     ) -> DerivedExecutionDTO:
-        submission_hash = sha256_jcs(request.model_dump(mode="json", exclude={"foreground"}))
+        submission = request.model_dump(mode="json", exclude={"foreground"})
+        if bounded_text is not None:
+            if request.source is not None or request.allowed_tool_ids:
+                raise ValueError("有界派生不能混用历史来源或工具")
+            if bounded_text.view_id is None:
+                if evaluation is None or evaluation.batch_key is None:
+                    raise ValueError("外部证据正文只接受持久任务已冻结的批次")
+            elif evaluation is not None or request.model_plan_id is None:
+                raise ValueError("本地有界派生需要显式模型方案")
+            submission["bounded_text"] = bounded_text.model_dump(mode="json")
+        if naming_adoption is not None:
+            if bounded_text is None:
+                raise ValueError("标题采用只接受内部有界文本派生")
+            submission["naming_adoption"] = naming_adoption.model_dump(mode="json")
+        if naming_suggestion_revision is not None:
+            if bounded_text is None or naming_adoption is not None:
+                raise ValueError("命名建议只观察内部有界派生，不自动采用")
+            submission["naming_suggestion_revision"] = naming_suggestion_revision
+        submission_hash = sha256_jcs(submission)
         seconds = request.timeout_seconds
         if evaluation is not None:
             seconds = min(seconds, self._config.get_agent_run_timeout_seconds())
         deadline = datetime.now(UTC) + timedelta(seconds=seconds)
-        identity = sha256_jcs({"session_id": request.session_id, "idempotency_key": request.idempotency_key}).rsplit(":", 1)[1]
+        identity = self._submission_identity(request.session_id, request.idempotency_key)
         if evaluation is not None:
             identity = self._evaluation_key(request.session_id, evaluation)
         task_id, plan_id = f"derived-{identity}", f"derived-plan-{identity}"
@@ -100,7 +144,7 @@ class DerivedExecutionService:
                 current_plan_id = None
                 parent_plan = None
             else:
-                parent_plan = None if evaluation is not None else get_current_model_plan()
+                parent_plan = None if evaluation is not None or bounded_text is not None else get_current_model_plan_binding()
                 if parent_plan is not None:
                     agent_id = get_current_agent_id()
                     if agent_id is None:
@@ -122,7 +166,7 @@ class DerivedExecutionService:
                 gateway_id = get_current_gateway_id()
                 initial_tool_set = None
                 allowed_tool_ids = tuple(request.allowed_tool_ids)
-                if evaluation is not None and gateway_id is not None:
+                if evaluation is not None and bounded_text is None and gateway_id is not None:
                     policies, initial_tool_set = await run_sync_shielded(self._tool_settings().derived_tools, agent_id, None)
                     allowed_tool_ids = tuple(policies)
                 elif allowed_tool_ids:
@@ -140,12 +184,10 @@ class DerivedExecutionService:
                     model_plan_id = request.model_plan_id or current_plan_id
                     if model_plan_id is None:
                         raise RuntimeError("派生执行缺少冻结模型方案")
-                    model_plan = self._config.freeze_model_plan(agent_id, model_plan_id)
-                    if parent_plan is not None:
-                        model_plan = {**parent_plan, **{key: model_plan[key] for key in (
-                            "models", "model_plan_id", "model_plan_name", "config_revision",
-                        )}}
-                initial_sources = freeze_initial_derived_sources(
+                    model_plan = (self._config.freeze_model_plan_binding(agent_id, model_plan_id)
+                                  if parent_plan is None else
+                                  {**parent_plan, **self._config.freeze_model_plan(agent_id, model_plan_id)})
+                initial_sources = () if bounded_text is not None else freeze_initial_derived_sources(
                     agent_id=agent_id, runtime_config=model_plan,
                     config_revision=model_plan["config_revision"],
                     provider_candidates=tuple((model["provider_id"], model["model_id"]) for model in model_plan["models"]),
@@ -160,12 +202,17 @@ class DerivedExecutionService:
                     initial_sources=initial_sources,
                     gateway_id=gateway_id,
                     initial_tool_set=initial_tool_set,
+                    bounded_text=bounded_text,
                 )
                 frozen = await run_sync_shielded(self._saver.read_derived_input, request.session_id, request.thread_id, ref)
                 payload = {"input_ref": cast(JsonValue, ref.to_dict()), "checkpoint_ns": frozen.checkpoint_ns,
                            "deadline": frozen.deadline.isoformat()}
                 if evaluation is not None:
                     payload["evaluation_owner"] = evaluation.model_dump(mode="json")
+                if naming_adoption is not None:
+                    payload["naming_adoption"] = naming_adoption.model_dump(mode="json")
+                if naming_suggestion_revision is not None:
+                    payload["naming_suggestion_revision"] = naming_suggestion_revision
                 descriptor = BackgroundTaskDescriptor(kind=self._handler.kind, version=self._handler.version, payload=payload)
             try:
                 yield descriptor
@@ -234,6 +281,30 @@ class DerivedExecutionService:
     async def cancel(self, session_id: str, thread_id: str, task_id: str) -> DerivedExecutionDTO:
         await self._read_handle(session_id, thread_id, task_id)
         return await self._snapshot(await self._registry.cancel(session_id, task_id))
+
+    async def read_completed_text(self, receipt: DerivedExecutionDTO, *, max_bytes: int) -> str:
+        """内部派生消费者按完成回执读取正文，仍由原 owner 核对引用。"""
+        handle = await self._read_handle(receipt.session_id, receipt.thread_id, receipt.task_id)
+        result = receipt.result
+        if handle.status != "completed" or result is None or result.output_refs_truncated:
+            raise ValueError("派生执行没有完整文本结果")
+
+        def read() -> str:
+            frozen = self._handler.read_input(handle)
+            ids = tuple(ref.item_id for ref in result.output_refs)
+            rows = self._saver._storage.storage.read_item_projections(
+                handle.session_id, handle.thread_id, checkpoint_ns=frozen.checkpoint_ns, item_ids=ids,
+            )
+            if tuple((row["item_id"], row["content_hash"]) for row in rows) != tuple(
+                (ref.item_id, ref.content_hash) for ref in result.output_refs
+            ):
+                raise RuntimeError("派生结果与原完成回执不一致")
+            text = "".join(str(row["content"]) for row in rows)
+            if any(row["content_truncated"] for row in rows) or len(text.encode()) > max_bytes:
+                raise ValueError("派生文本超出结果预算")
+            return text
+
+        return await run_sync_shielded(read)
 
     async def usage(self, receipt: DerivedExecutionDTO) -> DerivedUsage | None:
         async with self._store.admission(receipt.session_id):

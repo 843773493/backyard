@@ -1,10 +1,11 @@
 # 目录用途
 
-本目录承载 Linux 与 Windows 自包含 runtime 的安装布局、relocation、启动及产品验收入口，并提供安装验证共享的 Gateway 就绪探针和相应测试。
+本目录承载 Linux、macOS、Windows 自包含 runtime 的安装布局、relocation、启动及产品验收入口，并提供共享的 Gateway 就绪探针。
 
 ```text
 verification/
-├── verify-{linux,windows}-x64.mjs       各平台安装、启动及关闭流程
+├── verify-posix.mjs                     Linux／macOS 安装、启动及关闭流程
+├── verify-windows-x64.mjs               Windows 安装、启动及关闭流程
 ├── verification-readiness.mjs          共用Gateway就绪观察
 ├── verification-readiness.test.mjs     就绪HTTP与进程状态场景
 ├── verification-shutdown.test.mjs      Windows Gateway停止观察
@@ -19,7 +20,7 @@ verification/
 
 # 可修改内容
 
-- `verify-posix.mjs`、`verify-windows-x64.mjs` 两个平台的安装验收流程。
+- `verify-posix.mjs` 和 `verify-windows-x64.mjs` 各自覆盖的安装验收流程。
 - `verification-readiness.mjs` 及其安装验证、Launcher 关闭测试。
 
 # 不可修改内容
@@ -31,7 +32,7 @@ verification/
 # 规范
 
 - `package:runtime` 按本机平台构建并调用本目录对应的 verifier。Windows 桌面产物通过 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 独立执行同一个 verifier。桌面 `Setup.exe` 安装及启动检查使用成品，在隔离 Windows 环境执行。
-- 两个平台共用 Gateway 就绪探针，平台特有的安装、Launcher 关闭和产品验收仍归各自 verifier。
+- 各平台共用 Gateway 就绪探针，平台特有的安装、Launcher 关闭和产品验收归各自入口。
 - Windows npm／便携版共用原安装验收步骤；业务和 Launcher 清理同时失败时按顺序保留两个原始错误，不能由清理异常覆盖业务失败。
 - 测试运行文件写入 `out/tests/packaging/runtime/verification/<测试名>/workspace/` 镜像目录。
 - 就绪和停止观察测试按 `workspace/<run_id>/<scenario>/` 保留每次独立运行的fixture，并在同镜像根 `artifacts/<run_id>/<scenario>/` 独占保存原始 `stdout.raw`、`stderr.raw` 和精简 `result.json`；不得清理或覆盖这些结果。观察函数仍须清理本次HTTP连接、socket和timer。

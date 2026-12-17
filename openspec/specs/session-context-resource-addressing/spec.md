@@ -82,7 +82,7 @@
 
 #### Scenario: 原 fragment 信息可经结构化字段表达
 - **WHEN** 调用方需要读取原先以 `#assembly={id}` 指定的 assembly 视图
-- **THEN** 该选择经 `view=assembly` 与 owner 定义的 `assembly_ref: ResourceIdentity` 表达并被正确解析，生成的 URI 中不含 `#`，也不编码该资源身份
+- **THEN** 该选择经 `view=assembly` 与 owner 定义的 `assembly_ref: ResourceIdentity` 表达。目录返回的 `assembly_ref` 直接使用封存 owner 已有的 assembly ID，只在该 URI 已授权的会话及其检查用 Thread 内定点读取。生成的 URI 中不含 `#`，也不编码该资源身份
 
 #### Scenario: 不兼容的视图与资源组合被拒绝
 - **WHEN** 调用方对单个 Session 根资源（`kind=session`）请求仅适用于工作区会话清单的 `view=inventory`

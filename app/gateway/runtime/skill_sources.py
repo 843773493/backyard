@@ -15,6 +15,9 @@ from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
 from app.core.resource_uri import ParsedResourceUri, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.skill_frontmatter import (
+    parse_skill_frontmatter,
+)
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.runtime.consumer_protocol import (
     GatewayRuntimeConsumerStage,
@@ -32,13 +35,6 @@ from app.schemas.gateway.skill_sources import (
 from app.schemas.internal_v2.resource_navigation import (
     ResourceNavigationRequest,
     ResourceNavigationResultDTO,
-)
-from app.services.business.resource_derivations.skill_frontmatter import (
-    parse_skill_frontmatter,
-)
-from app.services.infrastructure.resource_platform.observation.resource_observation_channel import (
-    ResourceObservation,
-    ResourceObservationChannel,
 )
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
     SourceUpdatePolicy,
@@ -88,6 +84,10 @@ class _GatewaySkillPublication:
     available: bool
 
 
+class GatewaySkillPublicationsClosed(RuntimeError):
+    """本代 Gateway 已停止等待 Skill 发布，快照仍由原 owner 提供。"""
+
+
 class GatewaySkillSourceOwner:
     """只从已接受文件事实派生可跨进程传输的无路径快照。"""
 
@@ -115,7 +115,7 @@ class GatewaySkillSourceOwner:
             root=skills_root, scope="gateway", scope_id=gateway_id,
         ).directory_id
         self._publication: _GatewaySkillPublication | None = None
-        self._publications = ResourceObservationChannel()
+        self._publication_changed: asyncio.Event | None = asyncio.Event()
         self._publication_generation = secrets.token_hex(16)
         self._publication_sequence = 0
         self._task: asyncio.Task[None] | None = None
@@ -192,8 +192,15 @@ class GatewaySkillSourceOwner:
     def _notify_publication(self) -> None:
         self._audience_publications.clear()
         self._publication_sequence += 1
-        self._publications.notify(ResourceObservation(uri=None, directory_id=self._directory_id,
-                                                      revision=None, available=True))
+        # 等待者只需在版本变化时回读权威快照，不需要各自的通知队列。
+        if (changed := self._publication_changed) is not None:
+            self._publication_changed = asyncio.Event()
+            changed.set()
+
+    def stop_publication_waits(self) -> None:
+        changed, self._publication_changed = self._publication_changed, None
+        if changed is not None:
+            changed.set()
 
     def read_references(self, package_id: str, version: str) -> list[str]:
         return [f"skill-read:{package_id}:{version}"] if self._reads.get((package_id, version), 0) else []
@@ -321,37 +328,30 @@ class GatewaySkillSourceOwner:
             return
         self._validate_plugin_candidates(self._plugin_skills, publication.entries)
         self._publication = publication
-        self._audience_publications.clear()
-        self._publication_sequence += 1
-        # 必须先发布权威快照，再唤醒消费者；通知自身不携带来源正文。
-        self._publications.notify(ResourceObservation(
-            uri=None, directory_id=self._directory_id, revision=revision, available=available,
-        ))
+        self._notify_publication()
 
     async def wait_for_publication(
         self, request: GatewaySkillPublicationRequest, *, workspace_id: str,
     ) -> GatewaySkillPublicationDTO:
-        subscription = self._publications.subscribe(label="Gateway Skill publication HTTP")
-        try:
-            # 先订阅后检查位置，覆盖获取快照与建立订阅之间的发布窗口。
-            cursor = f"{self._publication_generation}:{self._publication_sequence}"
-            if request.after_cursor == cursor:
-                try:
-                    async with asyncio.timeout(request.wait_ms / 1000):
-                        await subscription.next()
-                except TimeoutError:
-                    pass  # 有界长轮询保活；没有变化时不要求消费者获取正文。
-            snapshot = self.snapshot(workspace_id=workspace_id)
-            cursor = f"{self._publication_generation}:{self._publication_sequence}"
-            changed = request.after_cursor != cursor
-            previous = f"{self._publication_generation}:{self._publication_sequence - 1}"
-            return GatewaySkillPublicationDTO(
-                gateway_id=self.gateway_id, workspace_id=workspace_id, cursor=cursor,
-                revision=snapshot.revision, available=snapshot.available, changed=changed,
-                gap=changed and request.after_cursor != previous,
-            )
-        finally:
-            self._publications.unsubscribe(subscription)
+        wake = self._publication_changed
+        # 同一事件循环内读取唤醒句柄与位置；发布先更新快照，再唤醒旧位置。
+        if wake is not None and request.after_cursor == f"{self._publication_generation}:{self._publication_sequence}":
+            try:
+                async with asyncio.timeout(request.wait_ms / 1000):
+                    await wake.wait()
+            except TimeoutError:
+                pass  # 有界长轮询保活；没有变化时不要求消费者获取正文。
+        if self._publication_changed is None:
+            raise GatewaySkillPublicationsClosed("Gateway 已停止等待 Skill 发布")
+        snapshot = self.snapshot(workspace_id=workspace_id)
+        cursor = f"{self._publication_generation}:{self._publication_sequence}"
+        changed = request.after_cursor != cursor
+        previous = f"{self._publication_generation}:{self._publication_sequence - 1}"
+        return GatewaySkillPublicationDTO(
+            gateway_id=self.gateway_id, workspace_id=workspace_id, cursor=cursor,
+            revision=snapshot.revision, available=snapshot.available, changed=changed,
+            gap=changed and request.after_cursor != previous,
+        )
 
     async def navigate(self, request: ResourceNavigationRequest, *, deadline: float | None = None,
                        workspace_id: str | None = None) -> ResourceNavigationResultDTO:
@@ -450,6 +450,7 @@ class GatewaySkillSourceOwner:
         )
 
     async def close(self) -> None:
+        self.stop_publication_waits()
         await self._scope.close()
 
     @asynccontextmanager

@@ -31,9 +31,10 @@ from app.gateway.runtime.service_plugins.runtime import (
     plugin_runtime_lifespan,
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
-from app.gateway.server.service_plugin_proxy import (
-    router as service_plugin_proxy_router,
+from app.gateway.server.developer_tools_proxy_policy import (
+    DEVELOPER_TOOLS_PROXY_POLICIES,
 )
+from app.gateway.server.service_plugin_proxy import register_service_plugin_proxy
 from app.gateway.server.service_plugins import router as service_plugins_router
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginSnapshot
@@ -251,7 +252,7 @@ async def install_developer_tools_gateway_components(
         os.environ["BOXTEAM_NODE_BIN"] = node_bin
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         seed_developer_tools_package(prepared_package_root, boxteam_home)
-        app.include_router(service_plugin_proxy_router)
+        register_service_plugin_proxy(app, DEVELOPER_TOOLS_PROXY_POLICIES)
         app.include_router(service_plugins_router)
         if not any(middleware.cls is TraceMiddleware for middleware in app.user_middleware):
             app.add_middleware(TraceMiddleware)
@@ -262,7 +263,7 @@ async def install_developer_tools_gateway_components(
         ).lifespan() as skill_sources, plugin_runtime_lifespan(
             home=boxteam_home, gateway_id=gateway_id, skill_sources=skill_sources,
             payload=lambda: runtime_config,
-            revision=lambda: "service-plugin-test", preserve=lambda: False,
+            revision=lambda: "service-plugin-test", preserve=lambda: "none",
             workspace_root=workspace_root,
         ) as runtime:
             app.state.service_plugins = runtime

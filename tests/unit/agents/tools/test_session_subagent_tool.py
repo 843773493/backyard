@@ -4,7 +4,10 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app.abstractions.session_subagent import SessionSubagentAccepted
-from app.agents.tool_invocation_context import ToolInvocationContext
+from app.agents.tool_invocation_context import (
+    ThreadRuntimeBinding,
+    ToolInvocationContext,
+)
 from app.agents.tools.session_subagent import create_session_subagent_tool
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.job_context import reset_current_job_id, set_current_job_id
@@ -17,17 +20,17 @@ from app.services.orchestration.session_subagent_service import (
 )
 
 
-@pytest.fixture(autouse=True)
-def parent_admission():
+@pytest.fixture
+def invocation_context():
     admission = ExecutionAdmission(
-        session_id="ses_parent", thread_id="thr_parent", execution_id="exec_parent",
+        session_id="ses_parent", thread_id="thr_00000000400070008000000000000002", execution_id="exec_parent",
         job_id="job_parent", admission_idempotency_key="admission_parent", execution_origin="internal", turn_id=None,
     )
     with (
         session_thread_owner_scope(MutationIntentOwner(admission.session_id, admission.thread_id), langgraph_thread_id=admission.thread_id),
         execution_admission_scope(admission, langgraph_thread_id=admission.thread_id),
     ):
-        yield
+        yield ToolInvocationContext(thread_binding=ThreadRuntimeBinding(admission.session_id, admission.thread_id))
 
 
 class _SessionSubagentService:
@@ -39,6 +42,7 @@ class _SessionSubagentService:
         return SessionSubagentAccepted(
             owner_session_id="ses_parent",
             child_thread_id="thr_" + "a" * 32,
+            child_thread_uri="boxteam://workspace/workspace/resources/session/ses_parent/threads/thr_" + "a" * 32,
             delegation_id="del_" + "b" * 32,
             admission_idempotency_key="del_" + "b" * 32,
             admission_state="pending",
@@ -48,9 +52,8 @@ class _SessionSubagentService:
 
 
 @pytest.mark.asyncio
-async def test_task_returns_child_thread_identity_not_subagent_final_text():
+async def test_task_returns_child_thread_identity_not_subagent_final_text(invocation_context):
     service = _SessionSubagentService()
-    invocation_context = ToolInvocationContext()
     task = create_session_subagent_tool(
         parent_session_id="ses_parent",
         parent_agent_id="default",
@@ -71,6 +74,7 @@ async def test_task_returns_child_thread_identity_not_subagent_final_text():
 
     # 模型可见 schema：child thread 术语，无 child_session_id/job 绑定。
     assert result["child_thread_id"] == "thr_" + "a" * 32
+    assert result["child_thread_uri"].endswith(f"/ses_parent/threads/{result['child_thread_id']}")
     assert result["owner_session_id"] == "ses_parent"
     assert result["delegation_id"] == "del_" + "b" * 32
     assert result["admission_state"] == "pending"
@@ -91,21 +95,21 @@ async def test_task_returns_child_thread_identity_not_subagent_final_text():
     {"mode": "view_prefix_fork", "item_id": "item-only"},
     {"mode": "view_prefix_fork", "item_id": "item-explicit", "view_id": "old-view", "anchor_mode": "before"},
 ])
-async def test_task_schema_passes_typed_context(context):
+async def test_task_schema_passes_typed_context(context, invocation_context):
     service = _SessionSubagentService()
-    invocation = ToolInvocationContext()
     task = create_session_subagent_tool(
         parent_session_id="ses_parent", parent_agent_id="default",
-        session_subagent_service=service, invocation_context=invocation,
+        session_subagent_service=service, invocation_context=invocation_context,
     )
     job_token = set_current_job_id("job_parent")
-    tool_token = invocation.set_tool_call_id("call_context")
+    tool_token = invocation_context.set_tool_call_id("call_context")
     try:
-        await task.ainvoke({"description": "检查上下文", "context": context})
+        await task.ainvoke({"description": "检查上下文", "title": "上下文审查", "context": context})
     finally:
-        invocation.reset_tool_call_id(tool_token)
+        invocation_context.reset_tool_call_id(tool_token)
         reset_current_job_id(job_token)
     assert service.calls[0]["context"] == TypeAdapter(SessionTaskContext).validate_python(context)
+    assert service.calls[0]["title"] == "上下文审查"
 
 
 @pytest.mark.parametrize("context", [
@@ -139,7 +143,7 @@ async def test_task_context_rejects_ambiguous_or_foreign_selection(context):
 
 
 @pytest.mark.asyncio
-async def test_task_tool_propagates_fail_closed_when_no_real_binder():
+async def test_task_tool_propagates_fail_closed_when_no_real_binder(invocation_context):
     """后端未装配真实 binder 时 task 工具必须报错，不得返回虚假 accepted。"""
 
     class _UnavailableService:
@@ -150,7 +154,6 @@ async def test_task_tool_propagates_fail_closed_when_no_real_binder():
                 subagent_type=kwargs["subagent_type"],
             )
 
-    invocation_context = ToolInvocationContext()
     task = create_session_subagent_tool(
         parent_session_id="ses_parent",
         parent_agent_id="default",

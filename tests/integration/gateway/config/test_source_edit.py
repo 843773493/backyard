@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,12 +16,15 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
+from tests.support.gateway_config import write_source_launcher_manifest
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
+    GatewayProcess,
     close_gateway_process,
     reset_gateway_persistent_state,
     start_gateway_process,
+    wait_for_gateway_json,
 )
 from tests.support.processes.workspace import (
     close_backend_process,
@@ -173,6 +178,7 @@ def test_auxiliary_windows_projection_uses_active_config_and_replace_inheritance
     user_document = case.document(SOURCE)
     gateway_id = user_document["gateway_id"]
     assert projection() == {"gateway_id": gateway_id, "windows": {}}
+
     definitions = {
         "review": {"name": "审查台", "background_asset_id": "a" * 64},
         "local_scene": {"name": "本地场景", "background_scene": {
@@ -194,3 +200,102 @@ def test_auxiliary_windows_projection_uses_active_config_and_replace_inheritance
     second, _ = case.edit(LOCAL, json.dumps(local), "hide-inherited-windows")
     assert second["edit"]["state"] == "active"
     assert projection() == {"gateway_id": gateway_id, "windows": {}}
+
+
+def installed_gateway_app():
+    """真实 Gateway，发行内置文件从测试 manifest 指定的位置读取。"""
+    from app.gateway.config import loader
+    from app.gateway.main import app
+
+    manifest = json.loads(Path(os.environ["BOXTEAM_RUNTIME_MANIFEST"]).read_text(encoding="utf-8"))
+    loader.resolve_config_resource_source = lambda name: Path(manifest["config_resources"][Path(name).stem])
+    return app
+
+
+@pytest.mark.parametrize("saved_state", ["builtin_restart", "user_restart", "discarded"])
+def test_installed_upgrade_publishes_saved_window_only_with_builtin_restart_changes(
+    request: pytest.FixtureRequest, integration_workspace_root_path: str, saved_state: str,
+) -> None:
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    workspace = Path(integration_workspace_root_path)
+    port = integration_ports_for_file(Path(request.node.path)).port(1)
+    reset_gateway_persistent_state(workspace_root=workspace)
+    manifest_path = write_source_launcher_manifest(context.artifacts_dir / "runtime-manifest.json", python_executable=Path(sys.executable))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    inline_path = context.artifacts_dir / "gateway_inline.jsonc"
+    new_inline = commentjson.loads(Path("configs/gateway_inline.jsonc").read_text(encoding="utf-8"))
+    old_inline = json.loads(json.dumps(new_inline))
+    health_path = ("runtime", "gateway", "process", "health")
+    old_inline["settings"]["gateway"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] = 0.75
+
+    @contextmanager
+    def start(version: str) -> Iterator[tuple[SourceGateway, GatewayProcess]]:
+        manifest_path.write_text(json.dumps({
+            **manifest, "distribution": "standalone", "version": version,
+            "config_resources": {**manifest["config_resources"], "gateway_inline": str(inline_path)},
+        }), encoding="utf-8")
+        with ExitStack() as resources:
+            gateway = start_gateway_process(
+                workspace_root=workspace, default_backend_url=None, port=port,
+                artifacts_dir=context.artifacts_dir,
+                asgi_app="tests.integration.gateway.config.test_source_edit:installed_gateway_app",
+                extra_env={"BOXTEAM_DISTRIBUTION": "standalone", "BOXTEAM_RUNTIME_MANIFEST": str(manifest_path)},
+            )
+            resources.callback(close_gateway_process, gateway)
+            wait_for_gateway_json(
+                f"http://127.0.0.1:{port}/api/v1/workspace", LOCAL_TOKEN_HEADERS["X-Local-Token"],
+                gateway.process, lambda payload: bool(payload["data"]), timeout_seconds=30,
+            )
+            client = resources.enter_context(httpx.Client(
+                base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS, timeout=10, trust_env=False,
+            ))
+            yield SourceGateway(client, workspace.parent / "boxteam-home/config", context.artifacts_dir), gateway
+
+    inline_path.write_text(json.dumps(old_inline), encoding="utf-8")
+    with start("0.0.71") as (case, gateway):
+        before = case.document(LOCAL)
+        assert before["effective"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] == 0.75
+        gateway_id = before["gateway_id"]
+        windows = {"test": {"name": "测试", "background_scene": {
+            "gateway_id": gateway_id, "source": "manual", "library_id": "b" * 64, "project_id": "d-scene",
+        }}}
+        inline_path.write_text(json.dumps(new_inline), encoding="utf-8")
+        wait_for_gateway_json(
+            f"http://127.0.0.1:{port}/api/gateway/config/reload-status", LOCAL_TOKEN_HEADERS["X-Local-Token"],
+            gateway.process, lambda payload: payload["data"]["state"] == "pending_restart", timeout_seconds=10,
+        )
+        local = commentjson.loads(before["jsonc"])
+        settings = local["settings"].setdefault("gateway", {})
+        settings["auxiliary_windows"] = windows
+        if saved_state == "user_restart":
+            settings["runtime"] = {"gateway": {"process": {"health": {"request_timeout_seconds": 3}}}}
+        saved, _ = case.edit(LOCAL, json.dumps(local, ensure_ascii=False), "save-window-during-upgrade")
+        assert saved["edit"]["state"] == "pending_restart"
+        assert saved["active_revision"] == before["active_revision"]
+        assert case.client.get("/api/gateway/config/auxiliary-windows").raise_for_status().json()["data"]["windows"] == {}
+        if saved_state == "discarded":
+            discard = case.client.post(
+                "/api/gateway/config/discard-restart", params={"candidate_ref": saved["status"]["candidate_ref"]},
+                json={"expected_active_revision": before["active_revision"], "expected_active_digest": before["active_digest"]},
+            ).raise_for_status()
+            assert discard.json()["data"]["state"] == "discarded"
+
+    with start("0.0.75") as (case, _):
+        after = case.document(LOCAL)
+        projection = case.client.get("/api/gateway/config/auxiliary-windows").raise_for_status().json()["data"]
+        if saved_state == "builtin_restart":
+            assert after["active_revision"] > before["active_revision"]
+            assert after["status"]["state"] == "active"
+            assert after["effective"]["runtime"]["gateway"]["process"]["health"]["poll_interval_seconds"] == 0.5
+            assert projection == {"gateway_id": gateway_id, "windows": windows}
+            events = case.client.get("/api/gateway/config/events").raise_for_status().json()["data"]["events"]
+            assert events[-1]["result"] == "applied"
+            assert set(events[-1]["applied_paths"]) == {"/auxiliary_windows", "/" + "/".join((*health_path, "poll_interval_seconds"))}
+        else:
+            assert after["active_revision"] == before["active_revision"]
+            assert after["status"]["state"] == ("discarded" if saved_state == "discarded" else "pending_restart")
+            assert projection == {"gateway_id": gateway_id, "windows": {}}
+
+    if saved_state == "builtin_restart":
+        with start("0.0.75") as (case, _):
+            assert case.document(LOCAL)["active_revision"] == after["active_revision"]

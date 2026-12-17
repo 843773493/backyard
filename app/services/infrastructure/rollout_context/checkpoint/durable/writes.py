@@ -21,6 +21,12 @@ from app.services.infrastructure.rollout_context.checkpoint.durable.message_writ
     PendingMessageReferences,
     original_write_fingerprint,
 )
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutNotMaterializedError,
+)
+from app.services.infrastructure.rollout_context.storage.serialization import (
+    canonical_json_text,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_text,
@@ -98,8 +104,212 @@ def _assert_one_row(cursor: sqlite3.Cursor, *, context: str) -> None:
         raise RuntimeError(f"{context} 影响行数异常: {cursor.rowcount}")
 
 
+_APPLIED_MESSAGE_WRITES = (
+    "SELECT pending.rowid FROM pending_writes pending JOIN checkpoints checkpoint USING(checkpoint_id) "
+    "WHERE pending.channel='messages' AND substr(pending.serializer_name,1,?)=? "
+    "AND NOT EXISTS (SELECT 1 FROM executions active WHERE active.outcome='unknown') "
+    "AND NOT EXISTS (SELECT 1 FROM execution_queue_pause) "
+    "AND NOT EXISTS (SELECT 1 FROM context_epoch_transitions WHERE status='pending') "
+    "AND EXISTS (SELECT 1 FROM checkpoints child INDEXED BY checkpoints_active_parent "
+    "WHERE child.parent_checkpoint_id=checkpoint.checkpoint_id "
+    "AND child.checkpoint_ns=checkpoint.checkpoint_ns AND child.status='active') "
+    "AND NOT EXISTS (SELECT 1 FROM branches WHERE head_checkpoint_id=checkpoint.checkpoint_id) "
+    "AND NOT EXISTS (SELECT 1 FROM retention_refs ref WHERE ref.status='active' "
+    "AND (ref.reference_id=checkpoint.checkpoint_id OR ref.target_view_id=checkpoint.view_id)) "
+)
+_MESSAGE_REFERENCE_PREFIX = (len(MESSAGE_REFERENCE_SERIALIZER), MESSAGE_REFERENCE_SERIALIZER)
+
+
+_SETTLED_CHECKPOINT_RUNTIME = """
+WITH cutoffs AS MATERIALIZED (
+    SELECT namespace.checkpoint_ns, (
+        SELECT recent.commit_id FROM checkpoints recent
+        WHERE recent.checkpoint_ns=namespace.checkpoint_ns AND recent.status='active'
+        ORDER BY recent.commit_id DESC LIMIT 1 OFFSET 7
+    ) AS cutoff
+    FROM checkpoint_namespace_state namespace
+)
+SELECT checkpoint.checkpoint_id
+FROM checkpoint_runtime runtime
+CROSS JOIN checkpoints checkpoint ON checkpoint.checkpoint_id=runtime.checkpoint_id
+JOIN cutoffs ON checkpoint.checkpoint_ns=cutoffs.checkpoint_ns
+WHERE checkpoint.status='active'
+AND NOT EXISTS (SELECT 1 FROM executions WHERE outcome='unknown')
+AND NOT EXISTS (SELECT 1 FROM execution_queue_pause)
+AND NOT EXISTS (SELECT 1 FROM context_epoch_transitions WHERE status='pending')
+AND NOT EXISTS (SELECT 1 FROM fork_materializations WHERE status IN ('prepared','target_committed'))
+AND (
+    (checkpoint.checkpoint_kind='normal' AND checkpoint.commit_id<cutoffs.cutoff
+        AND EXISTS (SELECT 1 FROM checkpoints child
+            WHERE child.parent_checkpoint_id=checkpoint.checkpoint_id
+            AND child.checkpoint_ns=checkpoint.checkpoint_ns AND child.status='active'))
+    OR (checkpoint.checkpoint_kind='compaction' AND EXISTS (
+        SELECT 1 FROM context_epoch_transitions transition
+        JOIN context_assemblies assembly ON assembly.assembly_id=transition.consumed_assembly_id
+        JOIN executions consumer ON consumer.execution_id=assembly.execution_id
+        WHERE transition.checkpoint_ns=checkpoint.checkpoint_ns
+        AND transition.source_checkpoint_id=checkpoint.checkpoint_id
+        AND transition.target_view_id=checkpoint.view_id
+        AND transition.reason='compaction' AND transition.status='consumed'
+        AND assembly.status='terminal' AND consumer.outcome<>'unknown'
+    ))
+)
+AND NOT EXISTS (SELECT 1 FROM branches WHERE head_checkpoint_id=checkpoint.checkpoint_id)
+AND NOT EXISTS (SELECT 1 FROM retention_refs WHERE status='active'
+    AND (reference_id=checkpoint.checkpoint_id OR target_view_id=checkpoint.view_id))
+AND NOT EXISTS (SELECT 1 FROM fork_origins WHERE relationship='pinned'
+    AND (source_checkpoint_id=checkpoint.checkpoint_id OR source_view_id=checkpoint.view_id))
+ORDER BY checkpoint.commit_id
+"""
+
+_REDUNDANT_CHECKPOINTS = """
+WITH latest_cut AS MATERIALIZED (
+    SELECT branch_id,MAX(control_sequence) AS control_sequence FROM context_views
+    WHERE view_kind='compaction' GROUP BY branch_id
+), rewind_headers(sequence) AS MATERIALIZED (
+    SELECT rewind_root_headers_control_sequence FROM context_block_page_entries
+    UNION SELECT header.value FROM context_block_page_entries entry
+        CROSS JOIN json_each(entry.rewind_root_headers_json) header
+    UNION SELECT rewind_base_control_sequence FROM checkpoints
+), delta_channels(name) AS MATERIALIZED (
+    SELECT DISTINCT counter.key FROM checkpoints stored
+    CROSS JOIN json_each(stored.metadata_json,'$.counters_since_delta_snapshot') counter
+    WHERE counter.key<>'messages'
+)
+SELECT checkpoint.checkpoint_id
+FROM latest_cut cut
+JOIN checkpoints checkpoint ON checkpoint.branch_id=cut.branch_id
+JOIN checkpoints parent ON parent.checkpoint_id=checkpoint.parent_checkpoint_id
+    AND parent.checkpoint_ns=checkpoint.checkpoint_ns AND parent.branch_id=checkpoint.branch_id
+    AND parent.commit_id=checkpoint.commit_id AND parent.status='active'
+JOIN context_views view ON view.view_id=checkpoint.view_id
+JOIN context_views previous ON previous.view_id=parent.view_id
+    AND previous.block_set_sequence IS view.block_set_sequence
+    AND previous.turn_set_sequence IS view.turn_set_sequence
+JOIN checkpoint_context_source_uses sources ON sources.checkpoint_id=checkpoint.checkpoint_id
+JOIN checkpoint_context_source_uses inherited ON inherited.checkpoint_id=parent.checkpoint_id
+    AND inherited.source_version_id=sources.source_version_id
+JOIN checkpoint_channels channel ON channel.checkpoint_id=checkpoint.checkpoint_id AND channel.channel_name='messages'
+JOIN checkpoint_channels previous_channel ON previous_channel.checkpoint_id=parent.checkpoint_id
+    AND previous_channel.channel_name='messages'
+JOIN context_views messages ON messages.view_id=channel.context_view_id
+JOIN context_views previous_messages ON previous_messages.view_id=previous_channel.context_view_id
+    AND previous_messages.block_set_sequence IS messages.block_set_sequence
+WHERE checkpoint.checkpoint_kind='normal' AND checkpoint.status='active'
+AND checkpoint.control_sequence<cut.control_sequence
+AND json_extract(checkpoint.metadata_json,'$.boxteam_execution_binding') IS
+    json_extract(parent.metadata_json,'$.boxteam_execution_binding')
+AND NOT EXISTS (SELECT 1 FROM executions WHERE outcome='unknown')
+AND NOT EXISTS (SELECT 1 FROM execution_queue_pause)
+AND NOT EXISTS (SELECT 1 FROM context_epoch_transitions WHERE status='pending')
+AND NOT EXISTS (SELECT 1 FROM fork_materializations WHERE status IN ('prepared','target_committed'))
+AND NOT EXISTS (
+    SELECT 1 FROM checkpoint_channels stored JOIN delta_channels ON delta_channels.name=stored.channel_name
+    WHERE stored.checkpoint_id=checkpoint.checkpoint_id
+)
+AND NOT EXISTS (SELECT 1 FROM checkpoint_runtime WHERE checkpoint_id=checkpoint.checkpoint_id)
+AND NOT EXISTS (SELECT 1 FROM pending_writes WHERE checkpoint_id=checkpoint.checkpoint_id)
+AND NOT EXISTS (SELECT 1 FROM rewind_headers WHERE sequence=checkpoint.control_sequence)
+AND NOT EXISTS (SELECT 1 FROM branches WHERE head_checkpoint_id=checkpoint.checkpoint_id)
+AND NOT EXISTS (SELECT 1 FROM context_epoch_transitions WHERE source_checkpoint_id=checkpoint.checkpoint_id)
+AND NOT EXISTS (SELECT 1 FROM context_assemblies WHERE snapshot_view_id=checkpoint.view_id
+    AND checkpoint.view_id<>parent.view_id)
+AND NOT EXISTS (SELECT 1 FROM control_events WHERE checkpoint_id=checkpoint.checkpoint_id
+    OR (view_id=checkpoint.view_id AND checkpoint.view_id<>parent.view_id)
+    OR json_extract(payload_json,'$.state_header_checkpoint_id')=checkpoint.checkpoint_id)
+AND NOT EXISTS (SELECT 1 FROM retention_refs WHERE status='active'
+    AND (reference_id=checkpoint.checkpoint_id OR target_view_id=checkpoint.view_id))
+AND NOT EXISTS (SELECT 1 FROM fork_origins WHERE relationship='pinned'
+    AND (source_checkpoint_id=checkpoint.checkpoint_id OR source_view_id=checkpoint.view_id))
+AND NOT EXISTS (SELECT 1 FROM fork_materializations
+    WHERE source_checkpoint_id=checkpoint.checkpoint_id OR source_view_id=checkpoint.view_id)
+ORDER BY checkpoint.control_sequence
+"""
+
+
+def _retire_redundant_checkpoints(connection: sqlite3.Connection) -> int:
+    """删除压缩前没有独立历史边界的运行图节点，保留冻结历史视图。"""
+    retired = [row[0] for row in connection.execute(_REDUNDANT_CHECKPOINTS + "LIMIT 256")]
+    if not retired:
+        return 0
+    selected = canonical_json_text(retired)
+    # 一次连接所有保留子节点，连续删除时直接接到最早保留的祖先。
+    connection.execute(
+        "WITH RECURSIVE removed AS MATERIALIZED ("
+        "SELECT checkpoint.checkpoint_id,checkpoint.parent_checkpoint_id FROM json_each(?) id "
+        "CROSS JOIN checkpoints checkpoint ON checkpoint.checkpoint_id=id.value"
+        "), ancestry(checkpoint_id,retained_parent) AS ("
+        "SELECT checkpoint_id,parent_checkpoint_id FROM removed "
+        "WHERE parent_checkpoint_id NOT IN (SELECT checkpoint_id FROM removed) "
+        "UNION ALL SELECT child.checkpoint_id,ancestry.retained_parent FROM ancestry "
+        "JOIN removed child ON child.parent_checkpoint_id=ancestry.checkpoint_id"
+        ") UPDATE checkpoints SET parent_checkpoint_id=ancestry.retained_parent FROM ancestry "
+        "WHERE checkpoints.parent_checkpoint_id=ancestry.checkpoint_id "
+        "AND checkpoints.checkpoint_id NOT IN (SELECT checkpoint_id FROM removed)",
+        (selected,),
+    )
+    for table in ("checkpoint_context_source_uses", "checkpoints"):
+        connection.execute(
+            f"DELETE FROM {table} WHERE checkpoint_id IN (SELECT value FROM json_each(?))",
+            (selected,),
+        )
+    return len(retired)
+
+
 class RolloutWriteMixin:
     """pending write、checkpoint finalization 与删除 owner。"""
+
+    def retire_settled_checkpoint_runtime(self, session_id: str, thread_id: str) -> int:
+        """回收旧运行状态和已并入选集的消息写入，保留历史坐标。"""
+        try:
+            with self._storage.read_connection(session_id, thread_id) as connection:
+                if not (
+                    connection.execute(_SETTLED_CHECKPOINT_RUNTIME + "LIMIT 1").fetchone()
+                    or connection.execute(_APPLIED_MESSAGE_WRITES + "LIMIT 1", _MESSAGE_REFERENCE_PREFIX).fetchone()
+                    or connection.execute(_REDUNDANT_CHECKPOINTS + "LIMIT 1").fetchone()
+                ):
+                    return 0
+        except RolloutNotMaterializedError:
+            return 0
+        with self._storage.write_connection(session_id, thread_id) as connection:
+            # 复核与回收在同一事务，新的 admission 不能夹在两者之间。
+            connection.execute("BEGIN IMMEDIATE")
+            retired = [row[0] for row in connection.execute(_SETTLED_CHECKPOINT_RUNTIME + "LIMIT 256")]
+            if retired:
+                selected = canonical_json_text(retired)
+                # 其它 Delta 通道仍沿父链找基准；保留它们的通道行及 pending 增量。
+                delta = canonical_json_text([row[0] for row in connection.execute(
+                    "SELECT DISTINCT counter.key FROM checkpoints checkpoint "
+                    "JOIN json_each(checkpoint.metadata_json,'$.counters_since_delta_snapshot') counter "
+                    "WHERE counter.key<>'messages'",
+                )])
+                connection.execute(
+                    "DELETE FROM checkpoint_runtime WHERE checkpoint_id IN (SELECT value FROM json_each(?))",
+                    (selected,),
+                )
+                connection.execute(
+                    "DELETE FROM pending_writes WHERE checkpoint_id IN (SELECT value FROM json_each(?)) "
+                    "AND channel NOT IN (SELECT value FROM json_each(?))",
+                    (selected, delta),
+                )
+                connection.execute(
+                    "DELETE FROM checkpoint_channel_bindings WHERE channel_name<>'messages' "
+                    "AND checkpoint_sequence IN (SELECT checkpoint.control_sequence FROM json_each(?) id "
+                    "CROSS JOIN checkpoints checkpoint ON checkpoint.checkpoint_id=id.value) "
+                    "AND channel_name NOT IN (SELECT value FROM json_each(?))",
+                    (selected, delta),
+                )
+                connection.execute(
+                    "DELETE FROM checkpoint_state_values WHERE NOT EXISTS ("
+                    "SELECT 1 FROM checkpoint_channels channel WHERE channel.value_id=checkpoint_state_values.value_id)",
+                )
+            applied = connection.execute(
+                "DELETE FROM pending_writes WHERE rowid IN (" + _APPLIED_MESSAGE_WRITES + "LIMIT 256)",
+                _MESSAGE_REFERENCE_PREFIX,
+            ).rowcount
+            redundant = _retire_redundant_checkpoints(connection)
+            self._storage._commit_connection(connection)
+            return len(retired) + applied + redundant
 
     def pending_writes(
         self,
@@ -189,6 +399,14 @@ class RolloutWriteMixin:
         strict_text(task_id, field="append_writes.task_id")
         strict_text(task_path, field="append_writes.task_path")
         with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+            if connection.execute(
+                "SELECT 1 FROM checkpoints checkpoint WHERE checkpoint_id=? "
+                "AND NOT EXISTS (SELECT 1 FROM checkpoint_runtime runtime WHERE runtime.checkpoint_id=checkpoint.checkpoint_id) "
+                "AND NOT EXISTS (SELECT 1 FROM branches WHERE status='active' "
+                "AND head_checkpoint_id=checkpoint.checkpoint_id)",
+                (checkpoint_id,),
+            ).fetchone() is not None:
+                raise ValueError(f"checkpoint-runtime-retired: {checkpoint_id}")
             for index, (channel, value) in enumerate(writes):
                 serializer, blob, length, digest = self._storage._encode(value)
                 channel = strict_text(channel, field="pending_writes.channel")

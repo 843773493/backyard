@@ -74,7 +74,7 @@ test('最近打开 Thread 先确认目录可见性，复制 URI 不读取正文�
     workspaceId: '019a0000-0000-7000-8000-000000000001' });
   expect(result.requests[1]).toMatchObject({ path: '/api/gateway/resource-addresses/thread', method: 'POST',
     body: { session_id: result.sessionId, thread_id: result.childThreadId } });
-  expect(result.buttonLabels).toContain('复制资源 URI');
+  expect(result.buttonLabels).toContain('复制资源链接');
 });
 
 test('活动 Thread 的 Composer 仍用原文件选择器，不解析 Thread 引用或触发读取', async () => {

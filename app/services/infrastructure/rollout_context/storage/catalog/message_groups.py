@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Callable, Sequence
 from typing import BinaryIO
 
-from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.storage.catalog.history_text_ranges import (
+    summary_history_items,
+)
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
 )
@@ -22,44 +23,25 @@ MessageLocator = tuple[int, str | None, str, int, int]
 def count_uncompacted_messages(
     connection: sqlite3.Connection, item_ids: Sequence[str], *, checkpoint_ns: str,
 ) -> int | None:
-    """只展开实际消息选集的扁平摘要 provenance，按原 canonical group 计数。"""
+    """只展开实际选集的摘要来源，按原 canonical group 计数。"""
     selected = tuple(item_ids)
     if not selected or len(selected) != len(set(selected)):
         raise ValueError("原消息计数要求非空且不重复的真实 canonical anchor")
     rows = connection.execute(
-        "SELECT item_id,semantic_kind,projection_manifest_json FROM item_catalog "
+        "SELECT item_id,semantic_kind FROM item_catalog "
         "WHERE item_id IN (SELECT value FROM json_each(?))", (canonical_json_text(selected),),
     ).fetchall()
     if len(rows) != len(selected):
         raise ValueError("detail-unavailable: 原消息计数缺少实际选集中的 canonical anchor")
     originals: set[str] = set()
-    for item_id, kind, manifest_json in rows:
+    for item_id, kind in rows:
         if kind != "compaction_summary":
             originals.add(item_id)
             continue
-        manifest = ItemProjectionManifest.from_dict(json.loads(manifest_json))
-        origins = [relation.to_dict() for relation in manifest.provenance_relations
-                   if relation.relation == "derived_from" and relation.target_kind == "canonical_item"]
-        if not origins:
-            raise ValueError("compaction-coverage-mismatch: 摘要缺少扁平 canonical provenance")
-        # provenance 还包含派生输出；只有实际采用时登记的原文范围属于原消息计数。
-        coverage = connection.execute(
-            "SELECT history.item_id FROM json_each(?) origin JOIN compaction_history_ranges history "
-            "ON history.item_id=json_extract(origin.value,'$.target_id') "
-            "AND json_extract(history.ref_json,'$.session_id')=json_extract(origin.value,'$.target_session_id') "
-            "AND json_extract(history.ref_json,'$.thread_id')=json_extract(origin.value,'$.target_thread_id') "
-            "WHERE history.checkpoint_ns=?",
-            (canonical_json_text(origins), checkpoint_ns),
-        ).fetchall()
+        coverage = summary_history_items(connection, item_id, checkpoint_ns=checkpoint_ns)
         if not coverage:
             raise ValueError("compaction-coverage-mismatch: 摘要缺少原采用事件的消息范围")
-        originals.update(row[0] for row in coverage)
-        if connection.execute(
-            "SELECT 1 FROM json_each(?) origin JOIN item_catalog item "
-            "ON item.item_id=json_extract(origin.value,'$.target_id') "
-            "WHERE item.semantic_kind='compaction_summary' LIMIT 1", (canonical_json_text(origins),),
-        ).fetchone() is not None:
-            raise ValueError("compaction-coverage-mismatch: 摘要 provenance 必须扁平到原 canonical Item")
+        originals.update(coverage)
     count, present, nested = connection.execute(
         "SELECT COUNT(DISTINCT CASE WHEN NOT EXISTS (SELECT 1 FROM storage_commits admission "
         "WHERE admission.subject_id=item.execution_id AND admission.commit_kind='execution_admission' "

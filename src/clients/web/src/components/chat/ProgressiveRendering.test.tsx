@@ -49,8 +49,9 @@ describe("渐进 Markdown 渲染", () => {
       (node) => node.props["data-markdown-rendering"] === "enhanced",
     )).toHaveLength(1);
     expect(renderer!.root.findAllByType("h1")).toHaveLength(1);
-    expect(renderer!.root.findAllByType("button")[0].children.join(""))
-      .toContain("展开全文");
+    const expand = renderer!.root.findByType("button");
+    expect(expand.children.join("")).toContain("展开全文");
+    expect(expand.props.className.split(" ")).toContain("button-with-icon");
     renderer!.unmount();
   });
 
@@ -109,6 +110,37 @@ describe("渐进 Markdown 渲染", () => {
 });
 
 describe("折叠详情按需解析", () => {
+  test("扩展调试配置卡显示人类可读摘要，展开才显示完整原始工具结果", async () => {
+    const result = JSON.stringify({
+      ok: true, scope: "workspace", configurations: [{ name: "debug_demo", script_path: "debug_demo.mjs" }],
+      diagnostics: "x".repeat(13_000),
+    });
+    const [item] = responseItemsToTimelineItems([
+      { id: "debug-input", kind: "tool_call", projection: "detail", status: "completed",
+        tool_call_id: "debug-call", tool_name: "invoke_extension_tool",
+        arguments: '{"arguments":{},"tool_name":"list_debug_configurations"}',
+        source: { item_id: "debug-call-item", model_call_id: "debug-model-call", message_sequence: 1 } },
+      { id: "debug-output", kind: "tool_result", projection: "detail", status: "completed",
+        tool_call_id: "debug-call", tool_name: "invoke_extension_tool", result,
+        source: { item_id: "debug-result-item", model_call_id: "debug-model-call", message_sequence: 2 } },
+    ]);
+    if (item.kind !== "aggregated_tool") throw new Error("缺少调试工具行");
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(<ToolRow item={item} showRawDetails={false} />); });
+    const header = () => renderer.root.findAllByType("button").find(button => button.props.className === "chat-tool-summary")!;
+    const rawResults = () => renderer.root.findAllByType("pre").filter(node => node.props["aria-label"] === "原始工具结果");
+    try {
+      expect(header().props["aria-expanded"]).toBe(false);
+      expect(renderer.root.findByProps({ className: "chat-tool-label" }).children).toEqual(["查看调试配置"]);
+      expect(renderer.root.findByProps({ className: "chat-tool-preview" }).children).toEqual(["1 套"]);
+      expect(rawResults()).toHaveLength(0);
+      await act(async () => header().props.onClick());
+      expect(rawResults()[0].children).toEqual([result]);
+      await act(async () => header().props.onClick());
+      expect(rawResults()).toHaveLength(0);
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("后续思考更新不补读已展开的实时工具失败结果", async () => {
     const parts = [{
       id: "live-read", kind: "tool_result" as const, projection: "streaming" as const,

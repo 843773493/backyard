@@ -5,13 +5,13 @@ import { ReactSurface } from "../../../../../src/clients/workbench/src/react/sur
 import { productStyles } from "../../../../../src/clients/workbench/src/react/productStyles";
 import { OverlayRootContext } from "../../../../../src/clients/web/src/components/overlays/OverlayRootContext";
 import { useAppState } from "../../../../../src/clients/web/src/hooks/app/appContext";
-import WorkspaceAuxiliaryPanel, { type WorkspaceAuxiliaryTab } from "../../../../../src/clients/web/src/components/workspace/WorkspaceAuxiliaryPanel";
+import SessionResourcePanel, { type SessionResourceTab } from "../../../../../src/clients/web/src/components/workspace/SessionResourcePanel";
 import { copyTextToClipboard } from "../../../../../src/clients/web/src/utils/clipboard";
 import ChatTurnErrorBoundary from "../../../../../src/clients/web/src/components/chat/turn/ChatTurnErrorBoundary";
 import AnchoredOverlay from "../../../../../src/clients/web/src/components/overlays/AnchoredOverlay";
 import TooltipButton from "../../../../../src/clients/web/src/components/overlays/TooltipButton";
 import WarmActionDialog from "../../../../../src/clients/web/src/components/overlays/WarmActionDialog";
-import WorkspaceEditorHeader from "../../../../../src/clients/web/src/components/workspace/WorkspaceEditorHeader";
+import SessionResourceTabs from "../../../../../src/clients/web/src/components/workspace/SessionResourceTabs";
 
 const events: string[] = [];
 const diagnostics: string[] = [];
@@ -20,13 +20,13 @@ const surfaces = new Map<string, ReactSurface>();
 function Content({ name }: { name: string }): ReactNode {
   const [count, setCount] = useState(0);
   const [overlayVisible, setOverlayVisible] = useState(false);
-  const [tab, setTab] = useState<WorkspaceAuxiliaryTab>("files");
+  const [tab, setTab] = useState<SessionResourceTab>("files");
   const [copyResult, setCopyResult] = useState("");
   const [action, setAction] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [tabs, setTabs] = useState<WorkspaceAuxiliaryTab[]>(["files", "changes", "goal", "resources", "threads", "debug"]);
+  const [tabs, setTabs] = useState<SessionResourceTab[]>(["files", "goal", "resources", "threads", "debug"]);
   const overlay = useContext(OverlayRootContext);
   if (!overlay) throw new Error("真实 ReactSurface 未提供浮层宿主");
   useEffect(() => {
@@ -39,7 +39,7 @@ function Content({ name }: { name: string }): ReactNode {
     <button type="button" onClick={() => { void copyTextToClipboard('原草稿😀诊断').then(() => setCopyResult('copied'), () => setCopyResult('denied')); }}>{name} 复制</button>
     <output aria-label={`${name} 复制结果`}>{copyResult}</output>
     <button type="button" onClick={() => setOverlayVisible(value => !value)}>{name} 浮层</button>
-    <WorkspaceEditorHeader auxiliaryTab={tab} tabOrder={tabs} onSelectAuxiliaryTab={setTab} onReorderAuxiliaryTabs={setTabs} />
+    <SessionResourceTabs auxiliaryTab={tab} tabOrder={tabs} onSelectAuxiliaryTab={setTab} onReorderAuxiliaryTabs={setTabs} />
     <div className="button-group-flush">
       {["甲", "乙", "丙"].map(label => <TooltipButton key={label} type="button" className="button-with-icon"
         tooltip={`打开${label}操作`} onClick={() => setAction(label)}>{label}</TooltipButton>)}
@@ -59,19 +59,17 @@ function Content({ name }: { name: string }): ReactNode {
     <div data-bt-surface="layout">内部布局</div>
     <div data-bt-surface="panel">内部面板</div>
     <div data-testid="expected-panel" style={{ background: "var(--bt-panel-surface)" }}>面板颜色基准</div>
-    <select aria-label={`${name} 资源标签`} value={tab} onChange={event => setTab(event.target.value as WorkspaceAuxiliaryTab)}>
-      {["files", "changes", "goal", "resources", "threads", "debug"].map(value => <option key={value}>{value}</option>)}
+    <select aria-label={`${name} 资源标签`} value={tab} onChange={event => setTab(event.target.value as SessionResourceTab)}>
+      {["files", "goal", "resources", "threads", "debug"].map(value => <option key={value}>{value}</option>)}
     </select>
-    <WorkspaceAuxiliaryPanel visible flexRatio={1} tab={tab} apiPort={0} workspaceId={null}
-      workspaceFileTreeReady={false} workspaceName="组件装具" sessionId="" sessionTitle="组件装具"
-      activeFilePath={null} sessionChangesets={[]} selectedChangesetId={null} activeChangeset={null}
-      sessionChangesLoading={false} sessionChangesError={null} sessionChangesLoadedAt={null}
+    <SessionResourcePanel visible flexRatio={1} tab={tab} apiPort={0} workspaceId={null}
+      workspaceFileTreeReady={false} workspaceName="组件装具" sessionId={name}
+      activeFilePath={null}
       searchOpen={false} collapseVersion={0} expandedFileTreePaths={[]}
       onExpandedFileTreePathsChange={() => {}} resourcePanel={null} attachmentPreview={null}
       runtimePreview={null} debugPanel={null} taskPanel={null} threadPanel={null}
-      onToggleSearch={() => {}} onCollapseAll={() => {}} onSelectSessionChangeset={() => {}}
-      onRefreshSessionChanges={() => {}} onOpenSessionChangeFile={() => {}}
-      onReviewSessionChangeFile={async () => {}} onOpenFile={() => {}} onStatusChange={() => {}} />
+      onToggleSearch={() => {}} onCollapseAll={() => {}}
+      onOpenFile={() => {}} onStatusChange={() => {}} />
     {overlayVisible ? createPortal(<p role="note">{name} 的浮层</p>, overlay) : null}
   </>;
 }

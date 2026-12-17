@@ -150,89 +150,7 @@ async def test_utf8_output_replay_and_snapshot_respect_byte_limits(
 
 
 @pytest.mark.asyncio
-async def test_pty_worker_crash_is_isolated_and_shell_is_reaped(
-    e2e_workspace_root_path: str,
-    e2e_service_ports: TestFilePorts,
-    terminal_run_context: TestRunContext,
-    prepared_developer_tools_package: Path,
-) -> None:
-    backend_port = e2e_service_ports.port(74)
-    workspace_root = create_terminal_scenario_workspace(
-        e2e_workspace_root_path, "worker_isolation"
-    )
-    workspace_id = load_or_create_workspace_id(Path(workspace_root))
-    service = start_developer_tools_plugin(
-        plugin_id="terminal", backend_port=backend_port,
-        workspace_root=workspace_root,
-        artifacts_dir=terminal_run_context.artifacts_dir,
-        prepared_package_root=prepared_developer_tools_package,
-    )
-    try:
-        async with httpx.AsyncClient(
-            base_url=service.http_url,
-            headers=service.headers,
-            timeout=5,
-        ) as client:
-            response = await client.post(
-                "/api/terminals",
-                json={
-                    "workspace_id": workspace_id,
-                    "terminal_id": f"term_{create_uuid_hex()}",
-                    "owner_revision": 1,
-                    "title": "worker isolation",
-                    "cwd": str(Path(workspace_root).resolve()),
-                },
-            )
-            response.raise_for_status()
-            terminal = response.json()["data"]
-            terminal_id = str(terminal["terminal_id"])
-            shell_pid = int(terminal["os_pid"])
-            worker_pid = int(terminal["pty_worker_pid"])
-            assert worker_pid not in {service.process.pid, shell_pid}
-            survivor_response = await client.post(
-                "/api/terminals",
-                json={
-                    "workspace_id": workspace_id,
-                    "terminal_id": f"term_{create_uuid_hex()}",
-                    "owner_revision": 1,
-                    "title": "worker isolation survivor",
-                    "cwd": str(Path(workspace_root).resolve()),
-                },
-            )
-            survivor_response.raise_for_status()
-            survivor_id = str(survivor_response.json()["data"]["terminal_id"])
-
-            psutil.Process(worker_pid).kill()
-            deadline = time.monotonic() + 5
-            snapshot: dict[str, object] | None = None
-            while time.monotonic() < deadline:
-                candidate = (await client.get(f"/api/terminals/{terminal_id}")).json()[
-                    "data"
-                ]
-                if candidate["status"] == "exited":
-                    snapshot = candidate
-                    break
-                await asyncio.sleep(0.05)
-
-            assert snapshot is not None
-            assert snapshot["release_reason"] == "pty_worker_exit"
-            wait_process_gone(shell_pid)
-            assert not process_exists(worker_pid)
-
-            health = await client.get("/health")
-            health.raise_for_status()
-            assert health.json()["ok"] is True
-            survivor = (await client.get(f"/api/terminals/{survivor_id}")).json()[
-                "data"
-            ]
-            assert survivor["status"] == "running"
-            (await client.delete(f"/api/terminals/{survivor_id}")).raise_for_status()
-    finally:
-        stop_developer_tools_plugin(service)
-
-
-@pytest.mark.asyncio
-async def test_failed_terminal_start_rolls_back_session_and_worker(
+async def test_failed_terminal_start_reaps_supervisor_without_starting_shell(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
@@ -269,17 +187,20 @@ async def test_failed_terminal_start_rolls_back_session_and_worker(
                 },
             )
             assert response.status_code == 500
-            assert "隔离 PTY Worker 错误" in response.json()["error"]
-
-            terminals = (await client.get("/api/terminals")).json()["data"]
-            assert terminals == []
+            assert "终端 PTY 启动失败" in response.json()["error"]
+            receipt = response.json()["creation_receipt"]
+            assert receipt["outcome"] == "failed"
+            assert receipt["resource"]["status"] == "terminated"
+            assert receipt["resource"]["reconciliation_status"] == "verified"
+            assert receipt["resource"]["os_pid"] is None
+            assert receipt["resource"]["pty_worker_pid"] is None
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 if _direct_child_pids(service.process.pid) == initial_children:
                     break
                 await asyncio.sleep(0.05)
             assert _direct_child_pids(service.process.pid) == initial_children
-            (await client.get("/health")).raise_for_status()
+            (await client.get(f"{service.root_url}/internal/plugin/status")).raise_for_status()
     finally:
         stop_developer_tools_plugin(service)
 
@@ -601,7 +522,7 @@ async def test_concurrent_kill_and_delete_share_one_release(
             ]
             assert snapshot["status"] == "deleted"
             wait_process_gone(shell_pid)
-            (await client.get("/health")).raise_for_status()
+            (await client.get(f"{service.root_url}/internal/plugin/status")).raise_for_status()
     finally:
         stop_developer_tools_plugin(service)
 
@@ -686,7 +607,7 @@ async def test_normal_shell_exit_reaps_term_resistant_descendant(
 @pytest.mark.skipif(
     sys.platform != "linux", reason="PTY ready 前后代清理断言仅覆盖当前 Linux 环境"
 )
-async def test_pre_ready_exit_reaps_term_resistant_descendant(
+async def test_fast_command_exit_reaps_term_resistant_descendant(
     e2e_workspace_root_path: str,
     e2e_service_ports: TestFilePorts,
     terminal_run_context: TestRunContext,
@@ -726,13 +647,21 @@ async def test_pre_ready_exit_reaps_term_resistant_descendant(
                     "args": ["-c", command],
                 },
             )
-            assert response.status_code == 500
+            response.raise_for_status()
+            terminal_id = response.json()["data"]["terminal_id"]
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and not child_pid_file.exists():
                 await asyncio.sleep(0.05)
             descendant_pid = int(child_pid_file.read_text(encoding="utf-8"))
             wait_process_gone(descendant_pid)
-            assert (await client.get("/api/terminals")).json()["data"] == []
+            async with asyncio.timeout(5):
+                while True:
+                    terminal = (await client.get(f"/api/terminals/{terminal_id}")).json()["data"]
+                    if terminal["status"] == "exited":
+                        break
+                    await asyncio.sleep(0.02)
+            assert terminal["exit_code"] == 0
+            assert terminal["reconciliation_status"] == "verified"
     finally:
         stop_developer_tools_plugin(service)
 

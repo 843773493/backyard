@@ -5,14 +5,15 @@
 - `package-desktop.mjs`：桌面客户端；Windows 还生成包含后台的完整安装器。
 - `package-runtime.mjs`：npm／命令行后台运行时及安装验收。
 - `policy.mjs`：发布基线登记与检查，不构建产品。
+- `publish-components.mjs`：签署已构建的组件清单和发布指定平台产物。
 - `source-policy.mjs`：来源与基线的公共规则。
 - `internal/package-product.mjs`：两个产品入口共用的帮助、参数及阶段执行；不直接调用。
 
-从根 `package.json` 执行 `bun run package:desktop --help` 或 `bun run package:runtime --help` 查看已支持的目标、产物和输出规则。省略 `--platform` 时在当前机器构建其本机目标。两个入口对 Windows x64 采用相同的约定，Linux 上默认交叉构建，Windows 上原生构建。Linux 交叉构建尚待接通，Windows 安装和启动验收在 Windows 上执行。详见[运行时分发](../../docs/architecture/runtime-distribution.md#打包入口)。
+执行 `bun run package:desktop --help` 或 `bun run package:runtime --help` 查看各自支持的目标和输出规则。两者均在目标系统和架构上原生构建，Windows x64 的打包及安装验收在 Windows x64 完成。[运行时分发](../../docs/architecture/runtime-distribution.md#打包入口)
 
 # 可修改内容
 
-- 可以维护 Linux、Windows 后台运行时及已授权 Electron 容器的发布命令入口。
+- 可以维护现行平台的后台运行时与 Electron 桌面发布入口。
 - 可以编排 `packaging/runtime/` 中的构建与验证实现。
 
 # 不可修改内容

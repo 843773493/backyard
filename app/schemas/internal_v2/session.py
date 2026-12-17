@@ -5,10 +5,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.domain.session_catalog import (
-    SessionGenerationOriginDTO,
-    SessionKind,
-)
+from app.domain.reasoning_effort import ReasoningEffort
+from app.domain.session_catalog import NavigationDeleteSettlement, SessionKind
 from app.schemas.canonical_params import CanonicalThreadId
 
 from .agent import ModelPlanId
@@ -19,7 +17,6 @@ from .session_context import (
     SessionResourceIdentity,
 )
 from .session_resource import SessionResourceKind
-from .team import TeamBoardSummaryDTO
 from .workspace_resource import WorkspaceResourceDTO
 
 TitleSource = Literal["default", "user", "auto"]
@@ -127,6 +124,18 @@ class SessionForkBranchContext(BaseModel):
     )
 
 
+class SessionNameSuggestionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str = Field(pattern=r"^op_[0-9a-f]{32}$")
+    expected_revision: int = Field(ge=1, strict=True)
+
+
+class SessionNameSuggestionDTO(BaseModel):
+    title: str
+    task_id: str
+
+
 class SessionForkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -141,15 +150,21 @@ class SessionForkRequest(BaseModel):
     creation_kind: SessionForkCreationKind = "new_child_thread"
     title: str | None = None
     reset_fork_number: bool = Field(default=False, exclude_if=lambda value: not value)
-    relationship: Literal["detached", "pinned"] = "detached"
+    relationship: Literal["detached", "pinned"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="显式请求独立副本或带保留的副本。省略时由目标创建 owner 决定。",
+    )
     resources: list[SessionForkResourceChoice] = Field(default_factory=list)
     goal: SessionForkGoalSelection | None = None
     target_agent_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     persistent_task_ids: list[str] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
     branch_context: SessionForkBranchContext | None = Field(default=None, exclude_if=lambda value: value is None)
+    naming_intent: Literal["after_publish"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_fork_point(self) -> Self:
+        if self.naming_intent is not None and (self.mode != "view_prefix_fork" or self.title is not None):
+            raise ValueError("Fork 自动命名要求未指定名称的显式前缀 Fork")
         if self.mode == "view_prefix_fork" and self.anchor_item_id is None:
             raise ValueError("view_prefix_fork 必须提供点击 item")
         if self.mode != "view_prefix_fork" and (self.source_view_id is None or self.source_view_revision is None):
@@ -218,18 +233,51 @@ class ArchiveOperationDTO(BaseModel):
     error_detail: str | None = None
 
 
+class ThreadDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str = Field(pattern=r"^op_[0-9a-f]{32}$")
+    expected_session_node_revision: int = Field(ge=1)
+    expected_thread_catalog_revision: int = Field(ge=1)
+    preview_operation_id: str | None = Field(default=None, pattern=r"^op_[0-9a-f]{32}$")
+
+
+class ThreadDeleteTargetDTO(BaseModel):
+    thread_id: str
+    parent_thread_id: str | None
+    title: str
+
+
+class ThreadDeleteResultDTO(BaseModel):
+    session_id: str
+    thread_id: str
+    operation_id: str
+    state: Literal["confirmation_required", "rejected", "deleting", "completed", "parent_deletion"]
+    receipt_revision: int
+    committed_revision: int | None = None
+    parent_operation_id: str | None = None
+    parent_settlement: NavigationDeleteSettlement | None = None
+    parent_receipt_revision: int | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
+    impact_tree: list[ThreadDeleteTargetDTO] = Field(default_factory=list)
+
+
 class ThreadSelectionDTO(BaseModel):
     session_id: str
     thread_id: str
     agent_id: str
     model_plan_id: ModelPlanId
     revision: int
+    reasoning_effort: ReasoningEffort | None = None
+    display_title: str | None = None
     session_node_revision: int | None = None
     thread_catalog_revision: int | None = None
     session_archived_at: datetime | None = None
     archived_at: datetime | None = None
     session_archive_operation: ArchiveOperationDTO | None = None
     thread_archive_operation: ArchiveOperationDTO | None = None
+    thread_delete_operation: ThreadDeleteResultDTO | None = None
 
 
 class ThreadArchiveRequest(BaseModel):
@@ -253,13 +301,18 @@ class ThreadSelectionUpdateRequest(BaseModel):
     agent_id: str | None = Field(default=None, min_length=1)
     model_plan_id: ModelPlanId | None = None
     use_agent_default: bool = False
+    reasoning_effort: ReasoningEffort | None = None
+    clear_reasoning_effort: bool = False
 
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
         if self.model_plan_id is not None and self.use_agent_default:
             raise ValueError("显式模型方案与采用 Agent 默认互斥")
-        if self.agent_id is None and self.model_plan_id is None and not self.use_agent_default:
-            raise ValueError("请选择 Agent、模型方案或采用默认")
+        if self.reasoning_effort is not None and self.clear_reasoning_effort:
+            raise ValueError("设置与清除思考强度互斥")
+        if (self.agent_id is None and self.model_plan_id is None and not self.use_agent_default
+                and "reasoning_effort" not in self.model_fields_set and not self.clear_reasoning_effort):
+            raise ValueError("请选择 Agent、模型方案、思考强度或采用默认")
         return self
 
 
@@ -280,7 +333,6 @@ class SessionDTO(TimestampedDTO):
     parent_session_id: str | None = Field(default=None, description="catalog 导航父链中最近祖先 Session 的稳定 ID；随导航移动派生，不表示物理父目录。")
     context_source_session_id: str | None = Field(default=None, description="创建 metadata 冻结的 fork 来源 Session 稳定 ID；独立于导航祖先，普通 Session 可为空。")
     kind: SessionKind = "normal"
-    generation_origin: SessionGenerationOriginDTO | None = None
     # 普通 Session 入口显式解析出的 main thread 身份；child thread 只能经
     # 精确 (session_id, thread_id) 定位，这里不回退成 session_id。
     thread_id: str | None = None
@@ -346,26 +398,17 @@ class ChildThreadRuntimeDTO(BaseModel):
 
 
 class ChildThreadSummaryDTO(BaseModel):
+    """同一 Session 下子 Thread 的目录、初始执行及报告投影。"""
+
     archive_operation: ArchiveOperationDTO | None = None
-    """owner Session 内 durable child thread 的只读投影。
-
-    数据来自 owner session-control.sqlite 的 thread_catalog（child
-    row）+ collaboration ledger/member + initial execution intent；
-    status 是组合 admission、协作成员、fork 和报告 outcome 的展示状态，
-    不是直接的执行运行状态；admission_state 与 collaboration_state
-    继续保留为诊断字段。
-    """
-
     thread_id: str
     created_at: datetime
     delegation_id: str | None = None
-    role: str | None = None
     subagent_type: str | None = None
     title: str | None = None
-    collaboration_state: str | None = None
     admission_state: str | None = None
     status: ChildThreadStatus = Field(
-        description="子线程合成展示状态：初始 intent pending→pending、bound→running；已取消协作成员→failed；已发布 fork→idle；报告 execution 有终态 outcome 时 completed/completed_empty→completed，其它已知失败终态→failed。bound 只表示 admission 已绑定，不保证 Job 已开始。",
+        description="子线程合成展示状态：初始 intent pending→pending、bound→running、cancelled→failed；已发布 fork→idle；报告 execution 有终态 outcome 时 completed/completed_empty→completed，其它已知失败终态→failed。bound 只表示 admission 已绑定，不保证 Job 已开始。",
     )
     runtime: ChildThreadRuntimeDTO | None = None
     report_execution_id: str | None = None
@@ -377,7 +420,6 @@ class ChildThreadListDTO(BaseModel):
     parent_session_id: str
     items: list[ChildThreadSummaryDTO] = Field(default_factory=list)
     total: int
-    teams: list[TeamBoardSummaryDTO] = Field(default_factory=list)
 
 
 class SessionMainThreadDTO(BaseModel):
@@ -531,9 +573,10 @@ class ThreadCompactionStatusDTO(BaseModel):
 
     session_id: str
     thread_id: str
-    status: Literal["idle", "waiting", "compressing", "scheduled", "generating", "ready", "failed"]
+    status: Literal["idle", "waiting", "compressing", "recompressing", "scheduled", "generating", "ready", "failed"]
     task_id: str | None = None
     error: str | None = None
+    attempt: int | None = Field(default=None, ge=0)
 
 
 class SessionSkillUntrackRequest(BaseModel):

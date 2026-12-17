@@ -8,11 +8,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -98,7 +98,7 @@ async def test_navigation_session_and_file_have_total_latency_budgets(
         artifacts_dir=scope.artifacts_dir / "gateway",
         extra_env={"BOXTEAM_WEB_ASSETS": str(latency_assets)},
     )
-    command = [sys.executable, str(scope.project_root / 'app/runtime' / ('windows_job.py' if sys.platform == 'win32' else 'posix_job.py')),
+    command = [*bounded_command_args(scope.project_root),
         '--memory-limit-kb', '4194304', '--timeout-seconds', '120', '--',
         "node", "tests/e2e/clients/web/interactive_latency.mjs"]
     try:

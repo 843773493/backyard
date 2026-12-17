@@ -2,20 +2,21 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager, nullcontext
-from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
 from app.abstractions.internal_message import PreparedInternalMessage
-from app.abstractions.session_subagent import SessionSubagentAccepted
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.session_control_store.collaboration_fanout import (
     CollaborationFanoutRecord,
 )
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.message import MessageRunAccepted
 from app.schemas.internal_v2.team import TeamBoardDTO
-from app.services.business.message_display import project_message_for_display
 from app.services.business.team.service import TeamCoordinationService
 
 
@@ -50,7 +51,7 @@ class BoardStore:
 class Factory:
     def __init__(self, store):
         self.store = store
-        self.members = []
+        self.created = {}
         self.control_store = self
 
     @contextmanager
@@ -58,44 +59,60 @@ class Factory:
         assert session_id == "ses_owner"
         yield self
 
+    async def create(self, *, idempotency_key, **kwargs):
+        assert kwargs["initial_state"] == "idle" and kwargs["delegation_id"] is None
+        assert kwargs["session_metadata"]["task_seed"] is None
+        return self.created.setdefault(idempotency_key, SimpleNamespace(child_thread_id=f"thr_child_{len(self.created) + 1}"))
+
     def validate_owner_thread(self, session_id, thread_id):
         assert session_id == "ses_owner"
-        assert thread_id == "thr_main" or any(row.child_thread_id == thread_id for row in self.members)
+        assert thread_id == "thr_main" or any(row.child_thread_id == thread_id for row in self.created.values())
 
-    def list_collaboration_members(self, *, coordinator_session_id):
-        assert coordinator_session_id == "ses_owner"
-        return tuple(self.members)
+    def collaboration_fanout_for_event(self, event_id):
+        for index, event in enumerate(self.store.events, 1):
+            if event.event_id == event_id:
+                _, wakeup = self.store.commits[index - 1]
+                frozen = event.model_dump(mode="json")
+                frozen["payload"]["archive_boundary"] = [0, 0]
+                return SimpleNamespace(ledger_revision=index, payload_json=json.dumps({"event": frozen}),
+                                       wakeup_json=json.dumps(wakeup))
+        return None
 
-    def list_team_memberships(self):
-        return [{"delegation_id": row.delegation_id, "child_thread_id": row.child_thread_id,
-                 "team_id": json.loads(row.task_seed)["trusted_context"]["team_id"],
-                 "registered_revision": row.registered_revision}
-                for row in self.members if row.state == "published"]
+    def team_member_revision(self, team_id, child_thread_id):
+        for member in self.list_team_memberships():
+            if (member["team_id"], member["child_thread_id"]) == (team_id, child_thread_id):
+                return member["registered_revision"]
+        raise PermissionError(child_thread_id)
+
+    def list_team_memberships(self, *, include_instructions=False):
+        members = {}
+        for revision, event in enumerate(self.store.events, 1):
+            if event.type == "member.joined":
+                child = event.payload["thread_id"]
+                members[child] = {"delegation_id": None, "child_thread_id": child, "team_id": event.team_id,
+                                  "registered_revision": revision, "registered_at": event.created_at,
+                                  "role": event.payload.get("role", "member"),
+                                  "work_mode": event.payload.get("work_mode", "write"),
+                                  "instructions": event.payload.get("instructions", "")}
+            elif event.type == "member.left":
+                members.pop(event.payload["thread_id"])
+        return list(members.values())
 
     def collaboration_assignment_revision(self, team_id, task_id):
         return next(index for index, event in enumerate(self.store.events, start=1)
                     if event.team_id == team_id and event.type == "task.assigned" and event.payload["task_id"] == task_id)
 
+    def collaboration_assignment_has_membership(self, team_id, task_id, thread_id):
+        revision = self.collaboration_assignment_revision(team_id, task_id)
+        return any(member["team_id"] == team_id and member["child_thread_id"] == thread_id
+                   and member["registered_revision"] <= revision for member in self.list_team_memberships())
+
     def read_transaction(self):
         return nullcontext()
 
-    def get_initial_execution_intent(self, creation_idempotency_key):
-        member = next(
-            row
-            for row in self.members
-            if row.creation_idempotency_key == creation_idempotency_key
-        )
-        return SimpleNamespace(
-            state="bound",
-            thread_id=member.child_thread_id,
-            intent_updated_at=datetime.now(UTC),
-        )
-
-    def validate_initial_execution_readiness(self, intent):
-        assert any(
-            row.state == "published" and row.child_thread_id == intent.thread_id
-            for row in self.members
-        )
+class Jobs:
+    async def run_session_preparation(self, _session_id, operation, **_options):
+        return await operation()
 
 
 class Sessions:
@@ -104,35 +121,14 @@ class Sessions:
         return SimpleNamespace(thread_id="thr_main")
 
 
-class Subagents:
-    def __init__(self, factory):
-        self.factory = factory
-        self.calls = []
-
-    async def delegate(self, **kwargs):
-        self.calls.append(kwargs)
-        index = len(self.calls)
-        delegation_id = f"del_{index}"
-        child_thread_id = f"thr_child_{index}"
-        self.factory.members.append(SimpleNamespace(
-            delegation_id=delegation_id, coordinator_session_id=kwargs["parent_session_id"],
-            creation_idempotency_key=delegation_id,
-            coordinator_thread_id=kwargs["parent_thread_id"], child_thread_id=child_thread_id,
-            role=kwargs["collaboration_member"]["role"], state="published", registered_at=datetime.now(UTC),
-            registered_revision=len(self.factory.store.events),
-            updated_at=datetime.now(UTC),
-            task_seed=json.dumps({"trusted_context": kwargs["trusted_context"], "untrusted_instructions": kwargs["untrusted_instructions"]}),
-        ))
-        return SessionSubagentAccepted(owner_session_id=kwargs["parent_session_id"], child_thread_id=child_thread_id,
-                                       delegation_id=delegation_id, admission_idempotency_key=delegation_id,
-                                       admission_state="bound", execution_binding_id=f"binding_{index}", frozen_job_id=f"job_{index}")
-
-
 class Fanout:
     def __init__(self, store):
         self.store = store
         self.calls = []
         self.finalizer = None
+
+    def require_ready(self):
+        pass
 
     async def dispatch(self, session_id, revision):
         board, wakeup = self.store.commits[revision - 1]
@@ -140,6 +136,9 @@ class Fanout:
             return None
         self.calls.append((session_id, wakeup["target_thread_id"], PreparedInternalMessage(wakeup["content"], wakeup["metadata"]),
                            wakeup["source_id"], wakeup["idempotency_key"]))
+        if wakeup["metadata"]["source"] == "team_task_update":
+            # 结论投递进入后台队列，只有直接派发使用 Turn 回执收尾。
+            return None
         job_id = f"notice_{len(self.calls)}"
         record = CollaborationFanoutRecord(revision, session_id, "hash", json.dumps({"boards": [board.model_dump(mode="json")]}),
                                            "lease", json.dumps(wakeup), None, "pending", ())
@@ -162,21 +161,24 @@ def dispatch_receipt(thread_id, job_id):
 def team_case():
     store = BoardStore()
     factory = Factory(store)
-    subagents = Subagents(factory)
     fanout = Fanout(store)
     service = TeamCoordinationService(store=store, session_service=Sessions(), fanout=fanout,
-                                      session_subagent_service=subagents, thread_creation_factory=factory,
-        saver=None, jobs=None, controls=None, communication=None)
+                                      thread_creation_factory=factory,
+        saver=None, jobs=Jobs(), controls=None)
     fanout.finalizer = service.finalize_wakeup
-    return SimpleNamespace(service=service, store=store, factory=factory, subagents=subagents, fanout=fanout)
+    return SimpleNamespace(service=service, store=store, factory=factory, fanout=fanout)
 
 
 async def create_reviewer(case):
     board = await case.service.create_team(requester_session_id="ses_owner", requester_thread_id="thr_main", name="交付循环")
-    member = await case.service.create_member(requester_session_id="ses_owner", requester_thread_id="thr_main",
-                                              requester_agent_id="default", requester_job_id="job_parent", requester_tool_call_id="call_member",
-                                              team_id=board.team_id, role="reviewer", startup_prompt="确认审查职责并等待任务。",
-                                              instructions="只读审查，不修改文件。", work_mode="read_only")
+    token = set_current_model_plan_binding({"model_plan_id": "test-plan"})
+    try:
+        member = await case.service.create_member(requester_session_id="ses_owner", requester_thread_id="thr_main",
+                                                  requester_agent_id="default", requester_job_id="job_parent", requester_tool_call_id=f"call_member_{board.team_id}",
+                                                  team_id=board.team_id, role="reviewer", startup_prompt="确认审查职责并等待任务。",
+                                                  instructions="只读审查，不修改文件。", work_mode="read_only")
+    finally:
+        reset_current_model_plan_binding(token)
     return board, member
 
 
@@ -187,24 +189,27 @@ async def test_member_projection_and_task_notifications_use_same_session_exact_t
     assert member.thread_id == "thr_child_1"
     assert member.status == "active"
     assert accepted.child_admission_state == "bound"
-    frozen = team_case.subagents.calls[0]
-    assert frozen["parent_thread_id"] == "thr_main"
-    assert frozen["trusted_context"]["coordinator_thread_id"] == "thr_main"
-    assert frozen["collaboration_member"] == {"role": "reviewer"}
+    assert accepted.child_delegation_id is None
+    assert team_case.fanout.calls[0][:2] == ("ses_owner", member.thread_id)
+    assert team_case.fanout.calls[0][2].metadata["source"] == "team_member_startup"
+    assert member.role == "reviewer" and member.work_mode == "read_only"
     stored = team_case.store.get("ses_owner", board.team_id)
     assert stored.members == []
     task = await team_case.service.assign_task(requester_session_id="ses_owner", requester_thread_id="thr_main",
                                                 team_id=board.team_id, assignee_thread_id=member.thread_id, title="审查",
                                                 description="检查实现并报告。", phase="review", cycle=1,
                                                 depends_on_task_ids=[], start_assignee=True)
-    assert team_case.fanout.calls[0][:2] == ("ses_owner", member.thread_id)
-    assert task.task.assigned_job_id == task.dispatched_job_id == "notice_1"
+    assert team_case.fanout.calls[1][:2] == ("ses_owner", member.thread_id)
+    assert task.task.assigned_job_id == task.dispatched_job_id == "notice_2"
     updated = await team_case.service.update_task(requester_session_id="ses_owner", requester_thread_id=member.thread_id,
                                                   team_id=board.team_id, task_id=task.task.task_id, status="completed", summary="审查通过")
     assert updated.task.status == "completed"
-    assert team_case.fanout.calls[1][:2] == ("ses_owner", "thr_main")
-    assert "审查通过" in team_case.fanout.calls[1][2].content
-    assert "审查通过" not in project_message_for_display(team_case.fanout.calls[1][2].content, team_case.fanout.calls[1][2].metadata).content
+    assert team_case.fanout.calls[2][:2] == ("ses_owner", "thr_main")
+    notice = team_case.fanout.calls[2][2]
+    assert updated.task.task_id in notice.content
+    assert f'"minimum_board_version": {updated.board.version}' in notice.content
+    assert "审查通过" not in notice.content
+    assert updated.task.summary == "审查通过"
     assert not hasattr(team_case.service, "attach_session")
 
 
@@ -227,11 +232,11 @@ async def test_only_main_coordinator_can_create_or_assign_and_dependencies_must_
 async def test_restart_projection_uses_sqlite_readiness_and_never_json_activation(team_case):
     board, member = await create_reviewer(team_case)
     fresh = TeamCoordinationService(store=team_case.store, session_service=Sessions(), fanout=team_case.fanout,
-                                    session_subagent_service=team_case.subagents, thread_creation_factory=team_case.factory,
-        saver=None, jobs=None, controls=None, communication=None)
+                                    thread_creation_factory=team_case.factory,
+        saver=None, jobs=Jobs(), controls=None)
     restored: TeamBoardDTO = await fresh.get_board(requester_session_id="ses_owner", requester_thread_id=member.member.thread_id, team_id=board.team_id)
     assert [item.thread_id for item in restored.members] == ["thr_main", member.member.thread_id]
-    team_case.factory.members[0].state = "cancelled"
+    await team_case.store.commit(board, team_case.store.events[-1].model_copy(update={"type": "member.left"}))
     with pytest.raises(PermissionError):
         await fresh.get_board(requester_session_id="ses_owner", requester_thread_id=member.member.thread_id, team_id=board.team_id)
 
@@ -243,15 +248,15 @@ async def test_list_teams_reads_member_ledger_once_and_filters_other_teams(
 ):
     first_board, first_member = await create_reviewer(team_case)
     await create_reviewer(team_case)
-    list_members = team_case.factory.list_collaboration_members
+    list_members = team_case.factory.list_team_memberships
     list_member_calls = 0
 
-    def count_member_reads(*, coordinator_session_id):
+    def count_member_reads(*, include_instructions=False):
         nonlocal list_member_calls
         list_member_calls += 1
-        return list_members(coordinator_session_id=coordinator_session_id)
+        return list_members(include_instructions=include_instructions)
 
-    monkeypatch.setattr(team_case.factory, "list_collaboration_members", count_member_reads)
+    monkeypatch.setattr(team_case.factory, "list_team_memberships", count_member_reads)
 
     listed = await team_case.service.list_teams(
         requester_session_id="ses_owner",
@@ -299,12 +304,12 @@ async def test_original_dispatch_recovery_clears_only_its_failure_after_long_eve
         current = case.store.get("ses_owner", board.team_id)
         await case.store.commit(current.model_copy(update={"version": current.version + 1}),
             case.store.events[-1].model_copy(update={"type": "task.updated", "payload": {"task_id": f"other-{index}"}}))
-    original, wakeup = next((item, wakeup) for item, wakeup in case.store.commits if wakeup is not None)
-    record = CollaborationFanoutRecord(2, "ses_owner", "hash", json.dumps({"boards": [original.model_dump(mode="json")]}),
+    original, wakeup = next((item, wakeup) for item, wakeup in case.store.commits if wakeup is not None and wakeup["metadata"]["source"] == "team_task_assignment")
+    record = CollaborationFanoutRecord(3, "ses_owner", "hash", json.dumps({"boards": [original.model_dump(mode="json")]}),
         "lease", json.dumps(wakeup), None, "pending", ())
     fresh = TeamCoordinationService(store=case.store, session_service=Sessions(), fanout=case.fanout,
-        session_subagent_service=case.subagents, thread_creation_factory=case.factory,
-        saver=None, jobs=None, controls=None, communication=None)
+        thread_creation_factory=case.factory,
+        saver=None, jobs=Jobs(), controls=None)
     receipt = dispatch_receipt(member.member.thread_id, "original-job")
     await fresh.finalize_wakeup(record, receipt)
     restored = case.store.get("ses_owner", board.team_id).tasks[0]

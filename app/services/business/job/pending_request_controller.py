@@ -17,6 +17,7 @@ from app.domain.itemized.execution_queue import (
     ComposerDelivery,
     ComposerPendingRecord,
     ExecutionQueueSnapshot,
+    QueueWithdrawalOutcome,
 )
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import AttachmentRef
@@ -263,36 +264,30 @@ class JobPendingRequestController:
             job = self._job_by_message_id(session_id, message_id)
             if self._guard is not None:
                 self._guard(session_id, job.thread_id)
-            await self._persist_terminal_status(job, "cancelled")
-            self._pending_queue.remove(session_id, job.job_id)
-            transition_job_status(
-                job,
-                JobStatus.cancelled,
-                error_message="消息已从队列撤回",
-            )
+            await self._withdraw_job(job)
         return job.thread_id
 
-    async def clear(self, session_id: str, *, thread_id: str | None = None) -> None:
+    async def _withdraw_job(self, job: PendingJob) -> None:
+        await self._persist_terminal_status(job, "cancelled")
+        self._pending_queue.remove(job.session_id, job.job_id)
+        transition_job_status(job, JobStatus.cancelled, error_message="消息已从队列撤回")
+
+    async def withdraw(
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...],
+    ) -> dict[str, QueueWithdrawalOutcome]:
         async with self._lock:
-            jobs_by_id = self._get_jobs()
-            jobs = [jobs_by_id[job_id] for job_id in self._pending_queue.queued_job_ids(session_id, thread_id)]
             if self._guard is not None:
-                targets = dict.fromkeys(job.thread_id for job in jobs) if thread_id is None else (thread_id,)
-                for target in targets:
-                    self._guard(session_id, target)
-            if self._execution_queue is not None:
-                for entry in (await self._execution_queue.load(session_id)).entries:
-                    if isinstance(entry, ComposerPendingRecord) and (thread_id is None or entry.thread_id == thread_id):
-                        if self._guard is not None:
-                            self._guard(session_id, entry.thread_id)
-                        await self._execution_queue.withdraw_composer(entry)
-            now = datetime.now()  # noqa: DTZ005
-            for job in jobs:
-                await self._persist_terminal_status(job, "cancelled")
-                self._pending_queue.remove(session_id, job.job_id)
-                transition_job_status(
-                    job,
-                    JobStatus.cancelled,
-                    error_message="消息已从队列撤回",
-                    now=now,
-                )
+                self._guard(session_id, thread_id)
+            outcomes = await self._execution_queue.withdraw_composer_inputs(
+                session_id, thread_id, message_ids,
+            ) if self._execution_queue is not None else {}
+            remaining = set(message_ids).difference(outcomes)
+            if remaining:
+                jobs_by_id = self._get_jobs()
+                queued = self._pending_queue.queued_job_ids(session_id, thread_id)
+                for job_id in queued:
+                    job = jobs_by_id[job_id]
+                    if job.message_id in remaining and isinstance(job.execution_binding, TurnExecutionIdentity):
+                        await self._withdraw_job(job)
+                        outcomes[job.message_id] = "withdrawn"
+            return {message_id: outcomes.get(message_id, "not_pending") for message_id in message_ids}

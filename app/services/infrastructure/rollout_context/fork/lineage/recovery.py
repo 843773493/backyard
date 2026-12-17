@@ -51,7 +51,6 @@ class RolloutForkRecoveryMixin:
             raise RuntimeError(
                 f"fork_materialization_pending: {materialization_id}；必须由冻结创建 intent 恢复"
             )
-        self._assert_fork_debug_snapshot_published(connection, materialization_id)
         if relationship == "pinned":
             claim = self._catalog_store().get_fork_retention_claim(fork_id)
             if (claim.source_session_id, claim.target_session_id, claim.state) != (

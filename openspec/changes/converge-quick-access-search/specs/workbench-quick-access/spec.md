@@ -90,10 +90,17 @@
 
 联邦错误分支 SHALL 保留原 `code`，以独立 `error_owner` 和 `reason` 传递原领域错误归属和机器原因，供所有搜索消费者共用。真实下游 HTTP 拒绝 SHALL 携带 `http_status`；未取得响应的网络失败、本地调度和取消 MUST NOT 虚构 HTTP 状态。分支终态和最终汇总 SHALL 保持相同诊断、原输入 cursor 及交付计数，不以诊断字段替换稳定目标 owner。缺少原领域原因时不猜测或解析自然语言生成原因码。工作区发现 SHALL 在原错误响应中提供机器可判别的游标拒绝原因，客户端 MUST NOT 仅凭 HTTP 状态判定游标失效。
 
+领域失败的原页重试、首屏重查或结束资格 SHALL 由原查询 owner 确认。Gateway SHALL 透传该决定及原原因，不根据通用 HTTP 状态或领域错误码清单重算。Gateway 自身的网络、期限和交付额度失败继续按原传输合同给出恢复资格。当下游已拒绝原游标时，消费者 MUST NOT 重发该游标。
+
 #### Scenario: 同错误码的原领域原因仍可区分
 
 - **WHEN** 文件搜索分别在空目录提交非法正则，或携带失效的覆盖 cursor
 - **THEN** 联邦分支保留原 `execution_failed`，分别携带文件 owner 的 `invalid_search_pattern` 和 `invalid_cursor`，实际 HTTP 状态与 request_id 可核验，不推进未交付页的 cursor
+
+#### Scenario: 原输入可重试、游标被拒绝和领域错误不可恢复
+
+- **WHEN** 三个搜索分支分别遇到允许重试原页的失败、原 provider 拒绝续点和无恢复动作的领域错误
+- **THEN** Gateway 和各消费入口分别表现为沿原输入重试、只重查该分支首屏及呈现原错误。无关分支保留已校验页、游标和选中项
 
 #### Scenario: 同样无命中但结束原因不同
 

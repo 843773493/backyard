@@ -102,7 +102,7 @@ async def test_missing_artifact_uses_not_found_reason_without_native_locator(nav
 
 
 @pytest.mark.asyncio
-async def test_files_private_boundary_is_shared_with_native_aliases_but_not_skill_owner(navigation_case):
+async def test_files_include_dot_directory_and_alias_without_changing_skill_owner(navigation_case):
     owner, workspace, uri = navigation_case
     private = workspace / ".boxteam"
     skill = private / "skills/example/SKILL.md"
@@ -110,34 +110,32 @@ async def test_files_private_boundary_is_shared_with_native_aliases_but_not_skil
     skill.write_text("skill original", encoding="utf-8")
     (workspace / "private-alias").symlink_to(private, target_is_directory=True)
     (workspace / ".github").mkdir()
-    for target in (uri + "/.boxteam", uri + "/private-alias/skills/example/SKILL.md"):
-        with pytest.raises(ResourceUriResolveError) as failure:
-            await owner.navigate(ResourceNavigationRequest(uri=target, operation="read"), local_gateway_id=GATEWAY_ID)
-        assert failure.value.reason_code == "capability_denied"
+    for target in (uri + "/.boxteam/skills/example/SKILL.md", uri + "/private-alias/skills/example/SKILL.md"):
+        read = await owner.navigate(ResourceNavigationRequest(uri=target, operation="read"), local_gateway_id=GATEWAY_ID)
+        assert read.content == "skill original"
     listed = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list"), local_gateway_id=GATEWAY_ID)
-    assert {child.uri for child in listed.entries} == {uri + "/.github"}
+    assert {child.uri for child in listed.entries} == {uri + "/.github", uri + "/.boxteam", uri + "/private-alias"}
+    (workspace / "private-alias").unlink()
+    found = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="search", query="SKILL.md",
+        search_options=ResourceNavigationSearchOptions(ignore_mode="none")), local_gateway_id=GATEWAY_ID)
+    assert uri + "/.boxteam/skills/example/SKILL.md" in {node.uri for node in found.entries}
     skill_uri = resource_display_uri(scope="workspace", scope_id=WORKSPACE_ID, kind="skills", tail_segments=("example", "SKILL.md"))
     read = await owner.navigate(ResourceNavigationRequest(uri=skill_uri, operation="read"), local_gateway_id=GATEWAY_ID)
     assert read.content == "skill original"
 
 
 @pytest.mark.parametrize("limit", [1, 200], ids=["small-page", "whole-directory"])
-async def test_navigation_listing_reuses_private_root_without_skipping_child_access(navigation_case, monkeypatch, limit):
+async def test_navigation_listing_resolves_only_returned_children(navigation_case, monkeypatch, limit):
     owner, workspace, uri = navigation_case
-    for index in range(128):
-        (workspace / f"file-{index:03}.txt").write_text("scan", encoding="utf-8")
-    (workspace / ".boxteam").mkdir()
-    (workspace / "private-alias").symlink_to(workspace / ".boxteam", target_is_directory=True)
+    names = {f"file-{index:03}.txt" for index in range(128)}
+    for name in names:
+        (workspace / name).write_text("scan", encoding="utf-8")
     original_realpath = paths_module.os.path.realpath
-    roots = 0
     checked_children: set[Path] = set()
 
     def observed_realpath(path, *args, **kwargs):
-        nonlocal roots
-        if Path(path) == workspace / ".boxteam":
-            roots += 1
         candidate = Path(path)
-        if candidate.parent == workspace and candidate.name.startswith("file-"):
+        if candidate.parent == workspace and candidate.name in names:
             checked_children.add(candidate)
         return original_realpath(path, *args, **kwargs)
 
@@ -146,47 +144,8 @@ async def test_navigation_listing_reuses_private_root_without_skipping_child_acc
                                   local_gateway_id=GATEWAY_ID)
     assert len(result.entries) == min(limit, 128)
     assert result.truncated == (limit < 128)
-    assert {item.uri for item in result.entries} <= {uri + f"/file-{index:03}.txt" for index in range(128)}
-    # 每个真正输出的节点仍经 _contained 重新核访问；筛选阶段不应再逐 child 取根。
-    assert roots <= (16 if limit == 1 else 140), f"目录筛选不应逐 child 重复解析根: {roots}"
-    assert len(checked_children) <= min(limit + 1, 128), "小页不应为整目录提前解析所有文件的 realpath"
-    print(f"navigation private-root resolutions: limit={limit}, roots={roots}, children={len(checked_children)}")
-
-
-@pytest.mark.parametrize("limit", [1, 500], ids=["small-page", "whole-directory"])
-async def test_navigation_rejects_private_root_retargeted_while_filtering(navigation_case, monkeypatch, limit):
-    owner, workspace, uri = navigation_case
-    # 私有根位于被枚举目录外，避免先由 _contained 拒绝某个新私有节点，掩盖收尾重核。
-    old_store, new_store = workspace.parent / "store-a", workspace.parent / "store-b"
-    old_store.mkdir()
-    new_store.mkdir()
-    private = workspace / ".boxteam"
-    private.symlink_to(old_store, target_is_directory=True)
-    public = workspace / "a.txt"
-    public.write_text("scan", encoding="utf-8")
-    (workspace / "b.txt").write_text("lookahead", encoding="utf-8")
-    original_filter = owner._file_paths._private_path_filter
-    changed = False
-
-    def retarget_filter(**kwargs):
-        root, is_private = original_filter(**kwargs)
-
-        def retarget(path, resolved):
-            nonlocal changed
-            if path == public and not changed:
-                changed = True
-                private.unlink()
-                private.symlink_to(new_store, target_is_directory=True)
-            return is_private(path, resolved)
-
-        return root, retarget
-
-    monkeypatch.setattr(owner._file_paths, "_private_path_filter", retarget_filter)
-    with pytest.raises(ResourceUriResolveError) as failure:
-        await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list", limit=limit), local_gateway_id=GATEWAY_ID)
-    assert changed
-    assert failure.value.reason_code == "capability_denied"
-    assert "私有存储边界发生改变" in str(failure.value.__cause__)
+    assert {item.uri for item in result.entries} <= {uri + "/" + name for name in names}
+    assert len(checked_children) <= min(limit + 1, 128), "小页不应提前解析整目录成员的真实路径"
 
 
 @pytest.fixture
@@ -194,7 +153,9 @@ def navigation_case(tmp_path: Path) -> tuple[ResourceNavigation, Path, str]:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (tmp_path / "out/native").mkdir(parents=True)
-    (tmp_path / "out/native/ripgrep").symlink_to(Path.cwd() / "out/native/ripgrep", target_is_directory=True)
+    for component in ("ripgrep", "process-runtime"):
+        native = Path("out/native") / component
+        (tmp_path / native).symlink_to(Path.cwd() / native, target_is_directory=True)
     owner = ResourceNavigation(workspace_root=workspace, workspace_id=WORKSPACE_ID,
         project_root=tmp_path, file_paths=WorkspaceFilePaths(
             workspace=workspace, workspace_id=WORKSPACE_ID, bindings=None,
@@ -204,9 +165,11 @@ def navigation_case(tmp_path: Path) -> tuple[ResourceNavigation, Path, str]:
 
 
 @pytest.mark.parametrize("operation", ["describe", "read", "list"])
-async def test_missing_registered_file_is_file_operation_not_resolver_rejection(navigation_case, operation):
-    owner, _workspace, root_uri = navigation_case
-    uri = root_uri + "/missing.txt"
+@pytest.mark.parametrize("directory", ["", ".boxteam/"])
+async def test_missing_registered_file_is_file_operation_not_resolver_rejection(navigation_case, operation, directory):
+    owner, workspace, root_uri = navigation_case
+    (workspace / directory).mkdir(exist_ok=True)
+    uri = root_uri + "/" + directory + "missing.txt"
 
     with pytest.raises(ResourceFileOperationError) as failure:
         await owner.navigate(ResourceNavigationRequest(uri=uri, operation=operation), local_gateway_id=GATEWAY_ID)
@@ -215,19 +178,6 @@ async def test_missing_registered_file_is_file_operation_not_resolver_rejection(
         "owner": "resource_file_operations", "code": "file_not_found",
         "reason": "not_found", "message": "目标文件不存在",
     }
-
-
-@pytest.mark.asyncio
-async def test_private_file_remains_resolver_denied_when_missing(navigation_case):
-    owner, workspace, root_uri = navigation_case
-    private = workspace / ".boxteam"
-    private.mkdir()
-    uri = root_uri + "/.boxteam/missing.txt"
-
-    with pytest.raises(ResourceUriResolveError) as failure:
-        await owner.navigate(ResourceNavigationRequest(uri=uri, operation="read"), local_gateway_id=GATEWAY_ID)
-
-    assert failure.value.reason_code == "capability_denied"
 
 
 @pytest.mark.asyncio

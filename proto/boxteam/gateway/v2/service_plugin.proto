@@ -3,6 +3,7 @@ syntax = "proto3";
 package boxteam.gateway.v2;
 
 import "boxteam/common/v1/tool_ui.proto";
+import "boxteam/gateway/v2/channels.proto";
 import "google/protobuf/struct.proto";
 
 // 插件声明、Gateway 绑定、实例回执及管理请求的跨语言公开合同。
@@ -100,6 +101,7 @@ message PluginChannelContribution {
   int32 contract_version = 4;
   repeated string registration_methods = 5;
   repeated string capabilities = 6;
+  repeated ChannelCredentialField credential_fields = 7;
 }
 
 // 通道启动合同不消费展示名称，仍保留服务路由与能力版本。
@@ -109,6 +111,7 @@ message PluginChannelDescriptor {
   int32 contract_version = 3;
   repeated string registration_methods = 4;
   repeated string capabilities = 5;
+  repeated ChannelCredentialField credential_fields = 6;
 }
 
 message PluginThemeScene {

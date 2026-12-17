@@ -180,7 +180,7 @@ export default async function () {
     optimizeDeps: {
       include: [
         'react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client',
-        'oss-semver-7.5.2',
+        'oss-semver-7.5.2', 'picomatch/posix',
         ...webPackages,
       ],
       noDiscovery: true,

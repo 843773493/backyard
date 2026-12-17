@@ -1,6 +1,6 @@
 {
   "$schema": "../../workspace_schema.jsonc",
-  "config_version": 6,
+  "config_version": 7,
   "extends": "builtin:workspace",
   "settings": {
     "workspace": {

@@ -11,6 +11,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessageChunk
 
+from app.core.phase_observer import observe_phase
 from app.domain.itemized.identity.model_source import ModelSource
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
     CanonicalBlockAccumulator,
@@ -36,6 +37,13 @@ class MessageStreamBlockAssemblyMixin:
                     f"工具 emitting model-call 与当前执行不一致: {model_call_id}"
                 )
             await self._finish_model()
+
+    async def update_model_usage(self, model_call_id: str, usage: dict[str, int]) -> None:
+        async with self._stream_state_lock:
+            if self.writer is not None and not self._model_completed and model_call_id == self.current_model_call_id:
+                await self.writer.commit(
+                    "model.usage", {"model_call_id": model_call_id, "usage": usage}, model_call_id=model_call_id,
+                )
 
     async def start_model(self, model_call_id: str, model: str) -> None:
         async with self._stream_state_lock:
@@ -63,6 +71,7 @@ class MessageStreamBlockAssemblyMixin:
         # 登记的 model_call_id 更新 outcome，覆盖原始异常并把消息流留在 open。
         registered_execution_id: str | None = None
         if self._model_call_registrar is not None:
+            await observe_phase(model_call_id, "model.before_dispatch")
             registered_execution_id = await self._model_call_registrar(
                 model_call_id,
                 next_attempt,

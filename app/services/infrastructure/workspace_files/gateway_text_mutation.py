@@ -6,8 +6,8 @@ from collections.abc import Callable
 import httpx
 from boxteam_plugin_sdk.request_context import require_current_request_id
 
+from app.core.execution_identity import require_current_gateway_id
 from app.core.resource_uri import parse_resource_uri
-from app.core.trace_middleware import require_current_gateway_id
 from app.protocol.federation import (
     FEDERATION_ERROR_CODES,
     FEDERATION_MALFORMED_FRAME,

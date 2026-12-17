@@ -6,9 +6,9 @@ from typing import Protocol, runtime_checkable
 from app.core.session_control_store.collaboration_fanout import (
     CollaborationFanoutRecord,
 )
-from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
 from app.schemas.internal_v2.team import (
+    SessionTeamDirectoryDTO,
     TeamBoardDTO,
     TeamBoardSummaryDTO,
     TeamEventDTO,
@@ -38,6 +38,8 @@ class TeamStoreProtocol(Protocol):
 
 
 class TeamFanoutProtocol(Protocol):
+    def require_ready(self) -> None: ...
+
     async def reconcile(self, session_id: str) -> None: ...
 
     async def dispatch(self, session_id: str, revision: int) -> str | None: ...
@@ -63,19 +65,15 @@ class TeamCoordinationProtocol(Protocol):
     ) -> TeamBoardDTO: ...
 
     async def list_summaries(
-        self, *, requester_session_id: str, requester_thread_id: str, include_details: bool = True,
-        visible_threads: frozenset[str] | None = None,
+        self, *, requester_session_id: str, requester_thread_id: str,
     ) -> list[TeamBoardSummaryDTO]: ...
+
+    async def list_directory(self, session_id: str, *, include_details: bool) -> SessionTeamDirectoryDTO: ...
 
     async def control_task(
         self, *, session_id: str, thread_id: str, team_id: str, task_id: str,
         action: TeamTaskControlAction, expected_execution_id: str | None,
     ) -> TeamTaskDTO: ...
-
-    async def steer_task(
-        self, *, source: ExecutionAdmission, tool_call_id: str, team_id: str, task_id: str,
-        expected_execution_id: str, text: str,
-    ) -> dict[str, object]: ...
 
     async def create_member(
         self,

@@ -143,19 +143,19 @@ try {
     result.managementLog = await verifyRead(await managementRead, targetB);
     hideInventory = false;
 
-    result.phase = 'settings-log';
+    result.phase = 'diagnostics-panel-log';
     await command('boxteam.gateway.diagnostics', { gateway_id: input.gatewayB, gateway_connection_id: input.connectionId,
       name: input.remoteName, connection_kind: 'remote_gateway' });
-    const diagnostics = page.getByTestId('gateway-diagnostics-panel');
+    const diagnostics = page.locator('.part.panel').getByTestId('gateway-diagnostics-panel');
     await expect(diagnostics).toBeVisible();
     const metadata = await api(`/api/gateway/diagnostics?gateway_connection_id=${input.connectionId}&include_tail=false`, {}, input.gatewayB);
     const descriptor = metadata.data.logs.find(log => log.log_id === targetB.log_id);
     assert(descriptor);
     const row = diagnostics.locator('.gateway-diagnostics-log-list > div').filter({ has: page.getByText(descriptor.label, { exact: true }) });
-    const settingsRead = readResponse(targetB);
+    const diagnosticRead = readResponse(targetB);
     await row.getByRole('button', { name: '在输出中查看日志', exact: true }).click();
-    result.settingsLog = await verifyRead(await settingsRead, targetB);
-    assert.equal(await diagnostics.locator('.gateway-diagnostics-viewer').count(), 0);
+    result.diagnosticsLog = await verifyRead(await diagnosticRead, targetB);
+    await expect(diagnostics).toBeHidden();
 
   }
 

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stopInstalledWindowsLauncher } from './windows-lifecycle.mjs';
@@ -11,7 +11,7 @@ const runId = randomUUID();
 const helper = path.resolve('packaging/installers/windows-lifecycle.mjs');
 const lockOwner = pathToFileURL(path.resolve('packages/launcher/src/instance-lock.mjs')).href;
 
-for (const scenario of ['idle', 'owned', 'foreign', 'foreign-stale', 'corrupt', 'stop-failed']) {
+for (const scenario of ['idle', 'owned', 'busy', 'foreign', 'foreign-stale', 'corrupt', 'stop-failed']) {
   test(`真实安装维护入口/${scenario}按原 Launcher 身份处理`, () => {
     const workspace = path.join(output, 'workspace', runId, scenario);
     const artifacts = path.join(output, 'artifacts', runId, scenario);
@@ -22,7 +22,10 @@ for (const scenario of ['idle', 'owned', 'foreign', 'foreign-stale', 'corrupt', 
     writeFileSync(path.join(root, 'runtime/runtime-manifest.json'), '{}');
     writeFileSync(path.join(root, 'launcher/src/instance-lock.mjs'), `export { readLauncherLock, processIsAlive } from ${JSON.stringify(lockOwner)};`);
     writeFileSync(path.join(root, 'launcher/src/stop.mjs'), `import { writeFileSync } from 'node:fs';
-export async function stopLauncher(input) { ${scenario === 'stop-failed' ? 'throw new Error("控制通道拒绝停止");' : `writeFileSync(${JSON.stringify(record)}, JSON.stringify(input));`} }`);
+export async function stopLauncher(input) {
+  ${scenario === 'stop-failed' ? 'throw new Error("控制通道拒绝停止");' : `writeFileSync(${JSON.stringify(record)}, JSON.stringify(input));`}
+  return { status: input.requireIdle ? 'blocked' : 'stopped' };
+}`);
     if (scenario !== 'idle') {
       const lock = { schema_version: 1, pid: scenario === 'foreign-stale' ? 2147483647 : process.pid,
         token: 'original-token', version: '1.2.3', distribution: 'standalone',
@@ -30,7 +33,8 @@ export async function stopLauncher(input) { ${scenario === 'stop-failed' ? 'thro
       writeFileSync(path.join(home, 'state/launcher.lock'), scenario === 'corrupt' ? '{broken' : JSON.stringify(lock));
     }
     writeFileSync(path.join(home, 'keep.txt'), '用户数据');
-    const command = [process.execPath, helper, root];
+    const installLog = path.join(artifacts, 'installer.log');
+    const command = [process.execPath, helper, root, scenario === 'busy' ? '--stop-when-idle' : '--stop', installLog];
     const result = spawnSync(command[0], command.slice(1), { env: { ...process.env, BOXTEAM_HOME: home }, encoding: 'utf8', timeout: 10_000 });
     writeFileSync(path.join(artifacts, 'stdout.raw'), result.stdout ?? '');
     writeFileSync(path.join(artifacts, 'stderr.raw'), result.stderr ?? '');
@@ -40,10 +44,11 @@ export async function stopLauncher(input) { ${scenario === 'stop-failed' ? 'thro
     const failures = { foreign: '属于其它安装', corrupt: '读取 Launcher 锁失败', 'stop-failed': '控制通道拒绝停止' };
     if (failures[scenario]) {
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain(failures[scenario]);
-    } else expect(result.status).toBe(0);
-    expect(existsSync(record)).toBe(scenario === 'owned');
-    if (scenario === 'owned') expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ boxteamHome: home, expectedToken: 'original-token', allowForce: false });
+      expect(readFileSync(installLog, 'utf16le')).toContain(failures[scenario]);
+    } else expect(result.status).toBe(scenario === 'busy' ? 25 : 0);
+    expect(existsSync(record)).toBe(scenario === 'owned' || scenario === 'busy');
+    if (existsSync(record)) expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ boxteamHome: home,
+      expectedToken: 'original-token', allowForce: false, ...(scenario === 'busy' && { requireIdle: true }) });
     expect(readFileSync(path.join(home, 'keep.txt'), 'utf8')).toBe('用户数据');
   });
 }
@@ -57,3 +62,60 @@ test('Home 位于待替换目录时，在加载停止 owner 前拒绝', async ()
     })).rejects.toThrow('保留用户数据');
   }
 });
+
+// 使用真实维护入口和回执连接；本机替身只提供 Explorer 投递和 Windows 进程句柄的结果。
+for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered', 'vetoed', 'save-failed', 'accepted-but-running']) {
+  test.skipIf(process.platform === 'win32')(`退出回执/${scenario}不冒充桌面进程退出`, () => {
+    const workspace = path.join(output, 'workspace', runId, scenario);
+    const artifacts = path.join(output, 'artifacts', runId, scenario);
+    const root = path.join(workspace, 'BoxTeam');
+    const system = path.join(workspace, 'system');
+    const powerShell = path.join(system, 'System32/WindowsPowerShell/v1.0');
+    const active = path.join(root, '.boxteam-updates/active.json');
+    for (const directory of [root, powerShell, artifacts]) mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(workspace, 'System.dll'), 'NSIS 原生插件');
+    const environment = { ...process.env, SystemRoot: system, BOXTEAM_HOME: path.join(workspace, 'home') };
+    let expectedHome = environment.BOXTEAM_HOME;
+    if (scenario === 'closed') {
+      const userProfile = path.join(workspace, 'user-profile');
+      mkdirSync(userProfile);
+      environment.HOME = path.join(workspace, 'profile-alias');
+      delete environment.BOXTEAM_HOME;
+      symlinkSync(userProfile, environment.HOME, 'dir');
+      expectedHome = path.join(realpathSync(userProfile), '.boxteams');
+    }
+    const receipt = { closed: 'accepted', 'not-delivered': 'no-instance', vetoed: 'close-vetoed',
+      'save-failed': 'save-failed', 'accepted-but-running': 'accepted' }[scenario];
+    writeFileSync(path.join(powerShell, 'powershell.exe'), '#!/bin/sh\nexec node "$0.mjs" "$@"\n', { mode: 0o755 });
+    writeFileSync(path.join(powerShell, 'powershell.exe.mjs'), `
+import { readFileSync } from 'node:fs';
+import { reportWindowsDesktopQuit } from ${JSON.stringify(pathToFileURL(helper).href)};
+if (process.cwd() !== ${JSON.stringify(path.join(system, 'System32'))}) {
+  throw Error('退出命令继承了安装器的临时目录');
+}
+// POSIX 用相对 Unix socket 模拟 Windows 全局命名管道，两端须在同一目录解析。
+process.chdir(${JSON.stringify(workspace)});
+const transaction = JSON.parse(readFileSync(${JSON.stringify(active)}, 'utf8'));
+if (transaction.id !== process.env.BOXTEAM_INSTALL_QUIT) throw Error('请求与回执不是同一安装事务');
+if (transaction.boxteamHome !== ${JSON.stringify(expectedHome)}) throw Error('安装事务与桌面使用的 Home 不一致');
+${receipt ? `await reportWindowsDesktopQuit(transaction, ${JSON.stringify(receipt)});` : ''}
+${['no-receipt', 'accepted-but-running'].includes(scenario) ? `console.error('BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=12345'); process.exitCode = 1;` : ''}
+${['not-delivered', 'vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(() => process.exit(99), 10000);' : ''}
+`);
+    const command = [Bun.which('node'), helper, root, '--close-desktop'];
+    const result = spawnSync(command[0], command.slice(1), { cwd: workspace,
+      env: environment,
+      encoding: 'utf8', timeout: 5_000 });
+    writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({ command, status: result.status,
+      stdout: result.stdout, stderr: result.stderr, signal: result.signal, error: result.error?.message }));
+    expect(result.error).toBeUndefined();
+    expect(result.signal).toBeNull();
+    const failures = { 'no-receipt': '未收到桌面确认', 'not-delivered': '未找到当前 Home', vetoed: '没有同意关闭',
+      'save-failed': '保存工作台状态失败', 'accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭' };
+    const failure = failures[scenario];
+    const exitCodes = { 'not-delivered': 20, vetoed: 21, 'save-failed': 22, 'accepted-but-running': 23, 'no-receipt': 24 };
+    expect(result.status).toBe(exitCodes[scenario] ?? 0);
+    if (failure) expect(result.stderr).toContain(failure);
+    expect(existsSync(active)).toBe(false);
+  });
+}

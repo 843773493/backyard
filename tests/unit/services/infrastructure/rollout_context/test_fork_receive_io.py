@@ -11,8 +11,11 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import resource_display_uri, thread_resource_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.services.infrastructure.rollout_context.fork import source_capture, transfer
 from app.services.infrastructure.rollout_context.fork.source_snapshot import (
@@ -202,7 +205,7 @@ def import_case(capture_files, transfer_request, tmp_path, request):
             payload = f"part-{index}".encode()
         (rollout / f"part-{index:02}.bin").write_bytes(payload)
     snapshot = replace(source.snapshot, rollout=replace(source.snapshot.rollout, files=_tree_manifest(rollout)))
-    marker = source_capture.publish_captured_snapshot(source.record, snapshot)
+    marker = source_capture.publish_captured_snapshot(source.record, snapshot, export=True)
     record = replace(source.record, state="source_captured", marker_sha256=marker,
         snapshot_sha256=snapshot.snapshot_sha256, source_point_json=snapshot.source_point.frozen_json(
             preimage_hash=source.record.preimage_hash, snapshot_sha256=snapshot.snapshot_sha256, marker_sha256=marker))

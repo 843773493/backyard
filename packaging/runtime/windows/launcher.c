@@ -190,16 +190,28 @@ done:
     return 0;
 }
 
-static int request_component_update(const wchar_t *executable, const wchar_t *descriptor) {
-    wchar_t parameters[32768] = L"--apply-component-update ";
+static BOOL same_user_installation(const wchar_t *root) {
+    wchar_t path[32768];
+    DWORD bytes = sizeof(path);
+    /* x64 启动器默认读取安装器登记的 64 位注册表视图。 */
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BoxTeam",
+        L"InstallLocation", RRF_RT_REG_SZ, NULL, path, &bytes) == ERROR_SUCCESS &&
+        !_wcsicmp(root, path);
+}
+
+static int request_component_update(const wchar_t *executable, const wchar_t *descriptor, BOOL machine, BOOL when_idle) {
+    if (machine && when_idle) return fail_with_message(L"system installations require explicit approval");
+    wchar_t parameters[32768];
+    wcscpy_s(parameters, _countof(parameters), machine ? L"--apply-component-update " : L"--apply-user-component-update ");
     size_t used = wcslen(parameters);
-    if (!append_quoted_argument(parameters, _countof(parameters), &used, descriptor)) {
+    if (!append_quoted_argument(parameters, _countof(parameters), &used, descriptor) ||
+        (when_idle && !append_text(parameters, _countof(parameters), &used, L" --when-idle"))) {
         return fail_with_message(L"update plan path is too long");
     }
     SHELLEXECUTEINFOW request = {0};
     request.cbSize = sizeof(request);
     request.fMask = SEE_MASK_NOASYNC;
-    request.lpVerb = L"runas";
+    request.lpVerb = machine ? L"runas" : L"open";
     request.lpFile = executable;
     request.lpParameters = parameters;
     request.nShow = SW_HIDE;
@@ -252,19 +264,26 @@ static BOOL protected_program_directory(wchar_t *root) {
     return protected;
 }
 
-static int apply_component_update(const wchar_t *root, const wchar_t *descriptor) {
-    PWSTR program_files = NULL;
-    wchar_t expected[32768], node[32768], script[32768], command[32768] = L"";
-    if (FAILED(SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, 0, NULL, &program_files))) {
-        return show_update_error(L"无法定位受保护的 Windows 程序目录。");
+static int apply_component_update(const wchar_t *root, const wchar_t *descriptor, BOOL machine, BOOL when_idle) {
+    wchar_t node[32768], script[32768], command[32768] = L"";
+    if (machine) {
+        PWSTR program_files = NULL;
+        wchar_t expected[32768];
+        if (FAILED(SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, 0, NULL, &program_files))) {
+            return show_update_error(L"无法定位受保护的 Windows 程序目录。");
+        }
+        const BOOL located = join_path(expected, _countof(expected), program_files, L"BoxTeam");
+        CoTaskMemFree(program_files);
+        if (!located || _wcsicmp(root, expected) || !protected_program_directory(expected)) {
+            return show_update_error(L"系统级在线更新需要安装在受保护的系统目录中。");
+        }
+    } else if (!same_user_installation(root)) {
+        return show_update_error(L"更新程序与当前用户登记的 BoxTeam 安装位置不同。");
     }
-    const BOOL located = join_path(expected, _countof(expected), program_files, L"BoxTeam");
-    CoTaskMemFree(program_files);
-    if (!located || _wcsicmp(root, expected) || !protected_program_directory(expected) ||
-        !join_path(node, _countof(node), root, L"runtime\\node\\node.exe") ||
+    if (!join_path(node, _countof(node), root, L"runtime\\node\\node.exe") ||
         !join_path(script, _countof(script), root, L"launcher\\windows-apply-update.mjs") ||
         !direct_program_path(node) || !direct_program_path(script)) {
-        return show_update_error(L"在线更新需要安装在受保护的系统目录中。");
+        return show_update_error(L"更新程序路径不存在或含有重解析点。");
     }
     wchar_t system_directory[MAX_PATH];
     if (!GetSystemDirectoryW(system_directory, _countof(system_directory))) return 1;
@@ -285,7 +304,9 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
         !append_text(command, _countof(command), &used, L" ") ||
         !append_quoted_argument(command, _countof(command), &used, script) ||
         !append_text(command, _countof(command), &used, L" ") ||
-        !append_quoted_argument(command, _countof(command), &used, descriptor)) return 1;
+        !append_quoted_argument(command, _countof(command), &used, descriptor) ||
+        !append_text(command, _countof(command), &used, machine ? L" machine" : L" user") ||
+        (when_idle && !append_text(command, _countof(command), &used, L" --when-idle"))) return 1;
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION spawned;
     if (!CreateProcessW(node, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, root, &startup, &spawned)) {
@@ -309,20 +330,26 @@ int wmain(int argument_count, wchar_t **arguments) {
         show_update_error(arguments[2]);
         return 0;
     }
-    if (argument_count == 3 && wcscmp(arguments[1], L"--request-component-update") == 0) {
-        return request_component_update(module_path, arguments[2]);
-    }
     wchar_t *last_separator = wcsrchr(module_path, L'\\');
     if (last_separator == NULL) {
         return fail_with_message(L"cannot resolve the launcher directory");
     }
     wchar_t executable_name[256];
     wcsncpy_s(executable_name, _countof(executable_name), last_separator + 1, _TRUNCATE);
+    const BOOL when_idle = argument_count == 4 && !wcscmp(arguments[3], L"--when-idle");
+    if ((argument_count == 3 || when_idle) && !wcscmp(arguments[1], L"--request-component-update")) {
+        wchar_t root[32768];
+        wcscpy_s(root, _countof(root), module_path);
+        root[last_separator - module_path] = L'\0';
+        return request_component_update(module_path, arguments[2], !same_user_installation(root), when_idle);
+    }
     *last_separator = L'\0';
     if (argument_count == 3 && wcscmp(arguments[1], L"--apply-component-update") == 0) {
-        return apply_component_update(module_path, arguments[2]);
+        return apply_component_update(module_path, arguments[2], TRUE, FALSE);
     }
-
+    if ((argument_count == 3 || when_idle) && !wcscmp(arguments[1], L"--apply-user-component-update")) {
+        return apply_component_update(module_path, arguments[2], FALSE, when_idle);
+    }
     wchar_t manifest_path[32768];
     wchar_t node_path[32768];
     wchar_t launcher_path[32768];

@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from app.core.identifier import create_prefixed_id
 from app.gateway.control.storage import atomic_write_json
 from app.gateway.registry import WorkspaceKey, WorkspaceTarget
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway_control import (
     WorkspaceFolderCreateRequest,
     WorkspaceNavigationBreadcrumbDTO,
@@ -43,6 +43,31 @@ class WorkspaceNavigationStore:
             nodes=ordered,
         )
 
+    def require_folder(self, node_id: str) -> None:
+        self._require_folder(self.read_nodes(), node_id)
+
+    def place_created_workspace(
+        self, workspace_key: WorkspaceKey, parent_node_id: str, targets: tuple[WorkspaceTarget, ...],
+    ) -> None:
+        nodes = self.read_nodes()
+        self._require_folder(nodes, parent_node_id)
+        self._synchronize_workspace_refs(nodes, targets)
+        node = next((
+            item for item in nodes if item.workspace is not None
+            and (item.workspace.gateway_id, item.workspace.workspace_id) == workspace_key
+        ), None)
+        if node is None:
+            raise KeyError(f"新工作区未在入口 Gateway 登记: {workspace_key}")
+        node.position = max(
+            (item.position for item in nodes if item.parent_node_id == parent_node_id and item is not node), default=-1,
+        ) + 1
+        node.parent_node_id = parent_node_id
+        self._persist(nodes, targets)
+
+    def _require_folder(self, nodes: list[WorkspaceNavigationNodeDTO], node_id: str) -> None:
+        if self._require_node(nodes, node_id).kind != "workspace_folder":
+            raise ValueError(f"工作区导航父节点必须是文件夹: {node_id}")
+
     def create_folder(
         self,
         payload: WorkspaceFolderCreateRequest,
@@ -54,7 +79,11 @@ class WorkspaceNavigationStore:
             if parent.kind != "workspace_folder":
                 raise ValueError("工作区文件夹只能挂在另一个工作区文件夹下")
         siblings = [node for node in nodes if node.parent_node_id == payload.parent_node_id]
-        position = payload.position if payload.position is not None else len(siblings)
+        # 兄弟节点的位置来自删除/放置后的实际取值，可能带空洞；按最大位置递增才能把
+        # 新文件夹追加到末尾，用 len(siblings) 会与既有节点撞位并插进中间。
+        position = payload.position if payload.position is not None else max(
+            (node.position for node in siblings), default=-1
+        ) + 1
         folder = WorkspaceNavigationNodeDTO(
             node_id=create_prefixed_id("gwn"),
             kind="workspace_folder",

@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import file_uri_child
 from tests.harness.python.run_context import TestRunContext
 from tests.support.ports import integration_ports_for_file

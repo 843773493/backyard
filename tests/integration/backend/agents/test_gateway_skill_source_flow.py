@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
 from app.services.orchestration.session_subagent_service import _derive_delegation_id
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import with_message_run_operation_id
@@ -471,21 +472,19 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
             child_job = await _wait_job(client, intent["job_id"])
             assert child_job["status"] in {"completed", "succeeded"}, child_job
             assert child_job["thread_id"] == record["child_thread_id"]
+            digest = runtime_source_operation_digest(session_id, main_thread_id, f"subagent-result:{delegation_id}")
+            resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+            thread_node = resolver.resolve_thread_node(session_id, main_thread_id)
             async with asyncio.timeout(30):
                 while True:
-                    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
-                    thread_node = resolver.resolve_thread_node(session_id, main_thread_id)
-                    wakeups = _rows(thread_node / "rollout" / "index.sqlite", "SELECT * FROM runtime_execution_wakeups WHERE source_id = ?", (f"subagent:{delegation_id}:result",))
-                    if wakeups:
-                        assert len(wakeups) == 1
-                        assert wakeups[0]["last_error"] is None, wakeups[0]
-                        # 持久唤醒先于 Job 创建；仅派发收据提交后才查询原 Job。
-                        if wakeups[0]["state"] == "dispatched":
-                            break
+                    results = _rows(thread_node / "rollout" / "index.sqlite",
+                        "SELECT job_id,composer_operation_id FROM execution_queue "
+                        "WHERE composer_operation_id=? AND composer_result='opened'", (f"result:{digest}",))
+                    if results:
+                        result, = results
+                        break
                     await asyncio.sleep(0.05)
-            assert len(wakeups) == 1 and wakeups[0]["gateway_id"] == gateway_id
-            assert wakeups[0]["request_id"] == request_id
-            reply = await _wait_job(client, wakeups[0]["job_id"])
+            reply = await _wait_job(client, result["job_id"])
             assert reply["status"] in {"completed", "succeeded"}, reply
             assert reply["thread_id"] == main_thread_id
             compiled_child = [event for event in control.events if event["phase"] == "agent.graph.compiled" and event.get("details", {}).get("thread_id") == record["child_thread_id"]]
@@ -496,8 +495,8 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
             assert jobs[parent_job_id]["payload"]["request_id"] == request_id
             assert jobs[intent["job_id"]]["payload"]["gateway_id"] == gateway_id
             assert jobs[intent["job_id"]]["payload"]["request_id"] == request_id
-            assert jobs[wakeups[0]["job_id"]]["payload"]["gateway_id"] == gateway_id
-            assert jobs[wakeups[0]["job_id"]]["payload"]["request_id"] == request_id
+            assert jobs[result["job_id"]]["payload"]["gateway_id"] == gateway_id
+            assert jobs[result["job_id"]]["payload"]["request_id"] == request_id
             requests = [json.dumps(payload["messages"], ensure_ascii=False) for payload in state.requests]
             child_requests = [payload for payload in requests if "<delegated_task " in payload]
             reply_requests = [payload for payload in requests if "<generated_session_result " in payload]
@@ -506,7 +505,7 @@ async def test_cold_child_dispatch_and_result_keep_creation_gateway_source(
             assert OLD_BODY.strip() in reply_requests[1]
             assert len(state.requests) == len(state.call_ids) == 5
             assert all(request_id not in payload for payload in requests), "请求身份不得进入 Provider 正文"
-            (artifacts / "restored-dispatch-and-reply.json").write_text(json.dumps({"child_job": child_job, "reply_job": reply, "wakeup": wakeups[0], "job_created": jobs, "compiled_child": compiled_child}, ensure_ascii=False, indent=2) + "\n")
+            (artifacts / "restored-dispatch-and-reply.json").write_text(json.dumps({"child_job": child_job, "reply_job": reply, "result": result, "job_created": jobs, "compiled_child": compiled_child}, ensure_ascii=False, indent=2) + "\n")
     finally:
         if delegation_id is not None:
             control.release(delegation_id, phase)

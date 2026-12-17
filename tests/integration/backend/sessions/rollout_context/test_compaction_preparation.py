@@ -18,7 +18,10 @@ from app.agents.providers.wire_finalize import (
 from app.agents.summarization.generation import CompactionGenerator, SummaryCallBudget
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.compaction import ApplyCompactionCandidateIntent
@@ -181,7 +184,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
         parent = await activation.freeze_execution(
             admission=admission, policy=ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={}),
         )
-        plan_token = set_current_model_plan(recipe)
+        plan_token = set_current_model_plan_binding(recipe)
         token = set_current_execution_resource_activation(parent, admission=admission)
         selected = _SELECTED_PROVIDER.set(ProviderModelCandidate(
             "summary", "summary", model, frozenset({"text_input", "image_input"} if media_mode else {"text_input"}),
@@ -199,7 +202,7 @@ async def model_preparation_case(generation_case, compaction_runtime_case, produ
             assert not controller.installed
             yield execution, incoming, model, tokens, enabled, compactor, registry, connection, controller, session, thread
         finally:
-            reset_current_model_plan(plan_token)
+            reset_current_model_plan_binding(plan_token)
             _SELECTED_PROVIDER.reset(selected)
             reset_current_execution_resource_activation(token)
 

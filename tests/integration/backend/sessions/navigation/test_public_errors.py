@@ -14,8 +14,23 @@ import pytest
 from fastapi import FastAPI, HTTPException
 
 from app import main
-from app.api import session_navigation, sessions
-from app.api.deps import get_session_catalog_service, get_session_service
+from app.api import (
+    message_stream,
+    messages,
+    session_navigation,
+    sessions,
+    thread_notices,
+)
+from app.api.deps import (
+    get_job_service,
+    get_message_stream_store,
+    get_session_catalog_service,
+    get_session_orchestrator,
+    get_session_service,
+    get_session_turn_history_service,
+    get_thread_deletion,
+    get_thread_notice_service,
+)
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
 from app.core.session_catalog_store import CatalogMaintenanceRequiredError
@@ -51,8 +66,17 @@ async def navigation_api(
     app.add_exception_handler(HTTPException, main.workspace_http_exception_handler)
     app.include_router(session_navigation.router, prefix="/api/v1")
     app.include_router(sessions.router, prefix="/api/v1")
+    app.include_router(messages.router, prefix="/api/v1")
+    app.include_router(message_stream.router, prefix="/api/v1")
+    app.include_router(thread_notices.router, prefix="/api/v1")
     app.dependency_overrides[get_session_catalog_service] = lambda: catalog
     app.dependency_overrides[get_session_service] = lambda: container.session_service
+    app.dependency_overrides[get_thread_deletion] = lambda: container.thread_deletion
+    app.dependency_overrides[get_session_orchestrator] = lambda: container.session_orchestrator
+    app.dependency_overrides[get_job_service] = lambda: container.job_service
+    app.dependency_overrides[get_message_stream_store] = lambda: container.message_stream_store
+    app.dependency_overrides[get_session_turn_history_service] = lambda: container.session_turn_history_service
+    app.dependency_overrides[get_thread_notice_service] = lambda: container.thread_notice_service
     await catalog.operations.start()
     try:
         async with httpx.AsyncClient(
@@ -166,6 +190,7 @@ async def test_cold_startup_keeps_safe_error_and_original_diagnostics(
 ) -> None:
     container, _, _ = navigation_api
     await container.session_catalog_service.operations.stop()
+    await container.summarization_compactor.close()
     path, files = _close_and_files(container)
     with closing(sqlite3.connect(path)) as connection:
         connection.execute(f"UPDATE {table} SET {column}=?", (_PRIVATE,))

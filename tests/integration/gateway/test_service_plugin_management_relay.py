@@ -10,6 +10,7 @@ import threading
 import time
 import zipfile
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Literal
 from urllib.parse import urlsplit
@@ -73,7 +74,7 @@ def _plugin_archive(version: str, *, target: dict[str, object] | None = None) ->
                 "skills": [{"id": "guide", "path": "instructions/relay-guide"}],
                 "commands": [{"id": "probe", "handler": "probe", "title": f"Relay command {version}",
                     "arguments_schema": {"type": "object", "additionalProperties": False,
-                        "properties": {"wait": {"type": "boolean"}}},
+                        "properties": {"wait": {"type": "boolean"}, "parallel": {"type": "boolean"}}},
                     "result_schema": {"type": "object", "required": ["version", "pid", "count"],
                         "properties": {"version": {"type": "string"}, "pid": {"type": "integer"}, "count": {"type": "integer"}}},
                     "required_capabilities": ["read"]}],
@@ -85,15 +86,20 @@ def _plugin_archive(version: str, *, target: dict[str, object] | None = None) ->
         archive.writestr("plugin.jsonc", json.dumps(manifest))
         archive.writestr("server.py", STREAM_PLUGIN_SOURCE.replace(
             "app.include_router(plugin_command_router({}, shutdown=shutdown))",
-            """from app.core.trace_middleware import TraceMiddleware
-app.add_middleware(TraceMiddleware)
+            """import logging
+from boxteam_plugin_sdk.request_context import require_current_request_id
+parallel_calls = asyncio.Barrier(2)
 command_calls = 0
 async def probe(arguments, context):
     global command_calls
     command_calls += 1
-    await context.progress(1, 2, 'relay-command-started')
+    ordinal = command_calls
+    await context.progress(1, 2, require_current_request_id('probe'))
     if arguments.get('wait'): await asyncio.Event().wait()
-    return {'version': identity['package_version'], 'pid': os.getpid(), 'count': command_calls}
+    if arguments.get('parallel'):
+        await parallel_calls.wait()
+        logging.getLogger('relay-probe').info('parallel-complete %s', context.call.call_id)
+    return {'version': identity['package_version'], 'pid': os.getpid(), 'count': ordinal}
 app.include_router(plugin_command_router({'probe': probe}, shutdown=shutdown))""",
         ))
         archive.writestr("instructions/relay-guide/SKILL.md",
@@ -165,10 +171,13 @@ def test_plugin_management_and_call_relay_to_original_gateway(
 
     def exchange(client: httpx.Client, path: str, body: Mapping[str, object], request_id: str,
                  *, remote: bool = True, expected_status: int = 200) -> dict[str, object]:
+        started = time.monotonic()
         response = client.post(path, json=body, headers={
             **(headers if remote else {}), "X-Request-ID": request_id,
         })
+        elapsed_ms = (time.monotonic() - started) * 1000
         evidence.append({"request_id": request_id, "path": path,
+                         "elapsed_ms": elapsed_ms, "response_bytes": len(response.content),
                          "status": response.status_code, "body": response.json()})
         assert response.status_code == expected_status, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
@@ -264,20 +273,33 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             "instance_id": publication["instance_id"], "registration_id": registration["registration_id"],
             "command_id": "probe", "call_id": call_id, "arguments": {}, "remaining_ms": 10_000}
 
-    def call_command(publication: dict, call_id: str, *, relay: bool = True) -> dict:
+    def call_command(publication: dict, call_id: str, *, relay: bool = True, parallel: bool = False) -> dict:
         client = client_a if relay else client_b
-        response = client.post("/api/gateway/service-plugins/commands/call", json=command_payload(publication, call_id),
-            headers={**(headers if relay else {}), "X-Request-ID": call_id})
-        response.raise_for_status()
-        assert response.headers["X-Request-ID"] == call_id
-        events = [json.loads(line) for line in response.iter_lines()]
+        started = time.monotonic()
+        progress_ms = None
+        events = []
+        with client.stream("POST", "/api/gateway/service-plugins/commands/call",
+            json={**command_payload(publication, call_id), "arguments": {"parallel": parallel}},
+            headers={**(headers if relay else {}), "X-Request-ID": call_id}) as response:
+            response.raise_for_status()
+            assert response.headers["X-Request-ID"] == call_id
+            for line in response.iter_lines():
+                event = json.loads(line)
+                events.append(event)
+                if event["kind"] == "progress":
+                    progress_ms = (time.monotonic() - started) * 1000
+        complete_ms = (time.monotonic() - started) * 1000
         assert [event["kind"] for event in events] == ["started", "progress", "result"], events
         assert [event["sequence"] for event in events] == [1, 2, 3]
+        assert events[1]["message"] == call_id
         for event in events:
             assert event["request_id"] == event["call_id"] == call_id
             assert event["instance_id"] == publication["instance_id"]
             assert event["registration_id"] == publication["registrations"][0]["registration_id"]
-        evidence.append({"command": call_id, "relay": relay, "events": events})
+        assert progress_ms is not None and progress_ms <= complete_ms <= 10_000
+        evidence.append({"command": call_id, "relay": relay, "progress_ms": progress_ms,
+                         "complete_ms": complete_ms, "response_bytes": response.num_bytes_downloaded,
+                         "events": events})
         return events[-1]["result"]
 
     try:
@@ -357,6 +379,17 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         instance_id, original_pid = slot.instance.instance_id, slot.instance.process_id
         original_command = command_publication(relay=True)
         assert command_publication(relay=False) == original_command
+        publication_reads = [evidence[-1]]
+        for _ in range(20):
+            assert command_publication(relay=False) == original_command
+            publication_reads.append(evidence[-1])
+        samples = sorted(item["elapsed_ms"] for item in publication_reads[1:])
+        command_read_performance = {
+            "first": publication_reads[0], "warm": publication_reads[1:], "publications": 1,
+            "p50_ms": samples[9], "p95_ms": samples[18], "max_ms": samples[-1],
+        }
+        assert publication_reads[0]["elapsed_ms"] <= 3000
+        assert samples[18] <= 500 and samples[-1] <= 1500, command_read_performance
         assert call_command(original_command, "relay-command-v1") == {"version": "1.0.0", "pid": original_pid, "count": 1}
         assert call_command(original_command, "native-command-v1", relay=False) == {"version": "1.0.0", "pid": original_pid, "count": 2}
         first_skills = skill_snapshot("1.0.0")
@@ -437,9 +470,9 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             stream.raise_for_status()
             assert stream.headers["X-Request-ID"] == "relay-command-events"
             lines = stream.iter_lines()
-            assert next(lines) == "event: snapshot"
-            assert json.loads(next(lines).removeprefix("data: "))["publications"] == [business_command]
-            assert next(lines) == ""
+            snapshot = json.loads(next(lines))
+            assert snapshot["event"] == "snapshot"
+            assert snapshot["data"]["publications"] == [business_command]
             active_call = {**command_payload(original_command, "relay-command-in-flight"), "arguments": {"wait": True}}
             with client_a.stream("POST", "/api/gateway/service-plugins/commands/call", json=active_call,
                                  headers={**headers, "X-Request-ID": "relay-command-in-flight"}, timeout=15) as executing:
@@ -449,6 +482,8 @@ def test_plugin_management_and_call_relay_to_original_gateway(
                 partial = [json.loads(next(command_lines)) for _ in range(2)]
                 assert [event["kind"] for event in partial] == ["started", "progress"]
                 assert all(event["call_id"] == event["request_id"] == "relay-command-in-flight" for event in partial)
+                assert partial[-1]["message"] == "relay-command-in-flight"
+                assert call_command(original_command, "native-command-concurrent", relay=False)["count"] == 5
                 publish_policy(["service_plugin_installation_manage", "configuration_read",
                                 "service_plugin_runtime_manage", "configuration_write"])
                 received, transport_error = [], None
@@ -466,7 +501,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             headers={**headers, "X-Request-ID": "relay-command-revoked"})
         assert denied_command.status_code == 403, denied_command.text
         assert denied_command.headers["X-Request-ID"] == denied_command.json()["request_id"] == "relay-command-revoked"
-        assert call_command(original_command, "native-command-after-revoke", relay=False)["count"] == 5
+        assert call_command(original_command, "native-command-after-revoke", relay=False)["count"] == 6
         revoked = client_a.post(service, headers={
             **headers, "X-Request-ID": "relay-plugin-call-revoked",
         }, content=gzip.compress(payload))
@@ -488,6 +523,33 @@ def test_plugin_management_and_call_relay_to_original_gateway(
 
         publish_policy(["service_plugin_installation_manage", "configuration_read",
                         "service_plugin_runtime_manage", "configuration_write", "send", "read"])
+        active_call = {**command_payload(original_command, "relay-command-cancelled"), "arguments": {"wait": True}}
+        call_path = "/api/gateway/service-plugins/commands/call"
+        cancel_path = "/api/gateway/service-plugins/commands/cancel"
+        cancel_target = {key: value for key, value in active_call.items() if key not in {"arguments", "remaining_ms"}}
+        with client_a.stream("POST", call_path, json=active_call,
+                             headers={**headers, "X-Request-ID": active_call["call_id"]}, timeout=15) as executing:
+            executing.raise_for_status()
+            command_lines = executing.iter_lines()
+            events = [json.loads(next(command_lines)) for _ in range(2)]
+            assert [event["kind"] for event in events] == ["started", "progress"]
+            for field, invalid in (("command_id", "unknown"), ("registration_id", "retired")):
+                for path, data in ((call_path, active_call), (cancel_path, cancel_target)):
+                    rejected = client_a.post(path, json={**data, field: invalid}, headers=headers)
+                    assert rejected.status_code == 409, rejected.text
+            unrelated = client_a.post(cancel_path, json={**cancel_target, "call_id": "unrelated"},
+                                      headers=headers).raise_for_status().json()["data"]
+            assert unrelated == {"instance_id": instance_id, "call_id": "unrelated", "accepted": False}
+            cancelled = client_a.post(cancel_path, json=cancel_target, headers={
+                **headers, "X-Request-ID": "relay-cancel-request",
+            }).raise_for_status()
+            assert cancelled.headers["X-Request-ID"] == cancelled.json()["request_id"] == "relay-cancel-request"
+            assert cancelled.json()["data"] == {"instance_id": instance_id, "call_id": active_call["call_id"],
+                                                "accepted": True}
+            events.extend(json.loads(line) for line in command_lines)
+            assert [event["kind"] for event in events] == ["started", "progress", "cancelled"]
+            assert all(event["request_id"] == active_call["call_id"] for event in events)
+            assert call_command(original_command, "native-command-after-cancel", relay=False)["count"] == 8
         install(artifacts["1.1.0"], source.catalog_revision)
         after_install = PluginRuntimeStatusDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/status", target, "relay-update-keeps-instance"))
         current, = [item for item in after_install.plugins if item.binding.package_id == "relay.management.probe"]
@@ -509,6 +571,8 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         stale = client_a.post("/api/gateway/service-plugins/commands/call",
             json=command_payload(original_command, "relay-command-stale"), headers=headers)
         assert stale.status_code == 409, stale.text
+        stale_cancel = client_a.post(cancel_path, json=cancel_target, headers=headers)
+        assert stale_cancel.status_code == 409, stale_cancel.text
         second_skills = skill_snapshot("1.1.0")
         second_entry, = [entry for entry in second_skills["entries"] if entry.get("plugin")]
         assert second_skills["revision"] != first_skills["revision"]
@@ -534,23 +598,43 @@ def test_plugin_management_and_call_relay_to_original_gateway(
                             headers={**headers, "X-Request-ID": "relay-command-before-reconnect"}, timeout=15) as stream:
             stream.raise_for_status()
             lines = stream.iter_lines()
-            assert next(lines) == "event: snapshot"
-            assert json.loads(next(lines).removeprefix("data: "))["publications"] == [replacement_command]
-            assert next(lines) == ""
+            snapshot = json.loads(next(lines))
+            assert snapshot["event"] == "snapshot"
+            assert snapshot["data"]["publications"] == [replacement_command]
             reconnected = client_a.post(f"/api/gateway/remote-gateways/{connection_id}/reconnect",
                 headers={"X-Request-ID": "plugin-command-reconnect"}).raise_for_status()
             assert reconnected.headers["X-Request-ID"] == reconnected.json()["request_id"] == "plugin-command-reconnect"
-            assert list(lines) == [], "连接换代后旧贡献订阅必须释放"
+            terminal, = [json.loads(line) for line in lines]
+            assert terminal["event"] == "realtime_error" and terminal["data"]["status"] == 503
         with client_a.stream("POST", "/api/gateway/service-plugins/commands/events", json=target,
                             headers={**headers, "X-Request-ID": "relay-command-after-reconnect"}, timeout=15) as stream:
             stream.raise_for_status()
             lines = stream.iter_lines()
-            assert next(lines) == "event: snapshot"
-            assert json.loads(next(lines).removeprefix("data: "))["publications"] == [replacement_command]
+            snapshot = json.loads(next(lines))
+            assert snapshot["event"] == "snapshot"
+            assert snapshot["data"]["publications"] == [replacement_command]
         assert command_publication(relay=True) == command_publication(relay=False) == replacement_command
         assert call_command(replacement_command, "relay-command-after-reconnect") == {
             "version": "1.1.0", "pid": replacement_pid, "count": 2}
         assert call_command(replacement_command, "native-command-after-reconnect", relay=False)["count"] == 3
+        parallel_ids = ("relay-parallel-request", "native-parallel-request")
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            calls = [workers.submit(call_command, replacement_command, request_id, relay=relay, parallel=True)
+                     for request_id, relay in zip(parallel_ids, (True, False), strict=True)]
+            assert {call.result()["count"] for call in calls} == {4, 5}
+        diagnostics = client_b.get("/api/gateway/diagnostics").raise_for_status().json()["data"]
+        process, = [item for item in diagnostics["processes"] if item["service"] == "relay.management.probe/streams"]
+        assert process["error"] is None and process["state"]["pid"] == replacement_pid
+        log_id = process["state"]["log_sink"]["log_id"]
+        assert log_id
+        logs = exchange(client_b, "/api/gateway/diagnostics/query", {
+            "scope": {"source": "gateway"}, "query": "parallel-complete",
+        }, "relay-parallel-diagnostics", remote=False)
+        plugin_log = [item["preview"] for item in logs["items"] if item["reference"]["log_id"] == log_id]
+        for request_id in parallel_ids:
+            line, = [entry for entry in plugin_log if entry.endswith(f"parallel-complete {request_id}")]
+            assert f'request_id="{request_id}"' in line
+            evidence.append({"request_id": request_id, "plugin_diagnostic": line})
 
         edit_gateway_b(lambda document: bind(document, "1.1.0", enabled=False), remote=True)
         stopped = PluginRuntimeStatusDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/status", target, "relay-disabled-binding"))
@@ -582,6 +666,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             json.dumps({"gateway_ids": [gateway_a, gateway_b], "instance_id": instance_id,
                         "replacement_id": replacement_id, "exited_pids": [original_pid, replacement_pid],
                         "revoked_status": revoked.status_code, "skill_timings": skill_timings,
+                        "command_read_performance": command_read_performance,
                         "skill_versions": [first_entry, second_entry], "evidence": evidence},
                        ensure_ascii=False, indent=2), encoding="utf-8",
         )

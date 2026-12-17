@@ -57,6 +57,11 @@ class ToolCapabilityPolicy:
     execution_locked: bool
     model_visibility_locked: bool
 
+    @property
+    def model_discoverable(self) -> bool:
+        """扩展工具的软隐藏只关闭自动注入，发现仍遵守执行和硬隐藏策略。"""
+        return self.execution_enabled and not self.model_visibility_locked
+
 
 _RULE_SCOPES = (
     ("by_origin", "origin"),

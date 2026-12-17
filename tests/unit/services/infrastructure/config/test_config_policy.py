@@ -70,6 +70,28 @@ def test_agent_directory_edits_publish_without_workspace_restart():
     assert registry.activation_scope_for(("/default_agent",)) == "next_session"
 
 
+@pytest.mark.parametrize("remove", [False, True])
+def test_browser_object_changes_use_field_policy_without_admitting_unknown_fields(remove):
+    policy = workspace_config_policy()
+    previous = {"runtime": {}}
+    current = {"runtime": {"browser": {"recording_max_bytes": 1_000_000}}}
+    if remove:
+        previous, current = current, previous
+    paths = policy.changed_paths(previous, current)
+    assert paths == ("/runtime/browser/recording_max_bytes",)
+    assert not policy.restart_paths(paths)
+    assert policy.activation_scope_for(paths) == "current"
+
+    with_unknown = {"runtime": {"browser": {"recording_max_bytes": 1_000_000, "unknown": False}}}
+    assert policy.restart_paths(policy.changed_paths({"runtime": {}}, with_unknown)) == (
+        "/runtime/browser/unknown",
+    )
+    with_explicit = {"runtime": {"compaction": {"catalog": {"trusted_sources": {"/example": {}}}}}}
+    assert policy.restart_paths(policy.changed_paths({"runtime": {}}, with_explicit)) == (
+        "/runtime/compaction/catalog/trusted_sources",
+    )
+
+
 def test_activation_scope_exposes_mixed_and_restart_candidate_boundaries():
     assert workspace_config_policy().activation_scope_for(
         ("/runtime/agent/run/timeout_seconds",)
@@ -195,9 +217,10 @@ def test_mcp_supervision_timeout_is_declared_restart_configuration():
 def test_mcp_server_add_remove_uses_the_real_diff_without_recursive_admission():
     before = {"mcp": {"servers": {"alpha": {"transport": "streamable_http", "url": "https://old.example/mcp"}}}}
     after = {"mcp": {"servers": {"beta": {"transport": "streamable_http", "url": "https://new.example/mcp"}}}}
-    paths = changed_json_paths(before, after)
+    policy = workspace_config_policy()
+    paths = policy.changed_paths(before, after)
     assert paths == ("/mcp/servers/alpha", "/mcp/servers/beta")
-    assert workspace_config_policy().restart_paths(paths) == ()
+    assert policy.restart_paths(paths) == ()
 
 
 def test_recursive_policy_cannot_hide_unmatched_levels():

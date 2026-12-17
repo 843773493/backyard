@@ -11,7 +11,10 @@ from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import session_thread_owner_scope
-from app.domain.itemized.records import user_input_payload
+from app.domain.itemized.records import (
+    CANONICAL_ITEM_FORMAT_VERSION,
+    user_input_payload,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -107,7 +110,7 @@ def test_long_session_persists_message_deltas_without_snapshot_growth(
     ]
     rollout_bytes = rollout_path.stat().st_size
 
-    assert all(record["format_version"] == 3 for record in records)
+    assert all(record["format_version"] == CANONICAL_ITEM_FORMAT_VERSION for record in records)
     assert all(record["record_type"] == "item" for record in records)
     assert all(
         "role" not in record and "message" not in record and "sequence" not in record

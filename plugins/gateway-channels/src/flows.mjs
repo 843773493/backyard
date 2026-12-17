@@ -1,7 +1,7 @@
 import { failureMessage } from "@boxteam/plugin-sdk/failures";
 import { PluginChannelError } from "@boxteam/plugin-sdk/channels";
 
-import { credentials, registrationIdentity, requireValue } from "./shared.mjs";
+import { registrationIdentity, requireValue } from "./shared.mjs";
 
 const TERMINAL_STATUSES = new Set(["saved", "expired", "rejected", "cancelled", "failed"]);
 
@@ -62,7 +62,7 @@ export class RegistrationFlows {
   }
 
   async beginCredentials(request, context) {
-    const value = credentials(request.credentials);
+    const value = request.credentials;
     const expiresAt = Date.now() + 5 * 60_000;
     const flow = {
       id: request.flow_id,
@@ -84,7 +84,7 @@ export class RegistrationFlows {
       flow.material = {
         account: verified.account,
         parameters: verified.parameters ?? {},
-        credentials: { app_id: value.appId, app_secret: value.appSecret },
+        credentials: value,
       };
     } catch (error) {
       this.fail(flow, error);

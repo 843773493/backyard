@@ -1,4 +1,4 @@
-// Workspace v5：节点文档、完整 scope settings 与业务 API 投影各有明确校验入口。
+// Workspace 配置分别校验节点文档、完整 scope settings 和业务 API 投影。
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -469,6 +469,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "team": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "启用当前 Workspace 的内置团队贡献。修改后重启该 Workspace 生效。"
+            }
+          }
+        },
         "browser": {
           "type": "object",
           "additionalProperties": false,
@@ -768,13 +779,6 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "mode": {
-              "enum": [
-                "single_agent",
-                "team"
-              ],
-              "default": "single_agent"
-            },
             "response_mode": {
               "type": "string",
               "minLength": 1,
@@ -825,6 +829,19 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "git": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "realtime_worktrees": {
+              "description": "需要实时 Git 刷新的真实工作树根目录。相对路径基于工作区，目标机器上的绝对路径可用于已授权父仓库。",
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 },
+              "default": []
+            }
+          }
+        },
         "files": {
           "type": "object",
           "additionalProperties": false,
@@ -1322,12 +1339,73 @@
           "type": "integer",
           "minimum": 1,
           "description": "Optional explicit output cap. Omit to avoid imposing a client-side output limit."
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "description": "该 Agent 的思考强度覆盖；由 LiteLLM 按实际协议映射。未设置时沿用模型请求参数，再由实际调用参数覆盖。"
         }
       }
     },
     "modelPlanId": {
       "type": "string",
       "pattern": "^[a-zA-Z0-9._-]{1,64}$"
+    },
+    "modelRequestParameters": {
+      "type": "object",
+      "description": "请求默认或覆盖；按实际继承链合并，最终 null 表示不发送，扩展放入 extra_body。reasoning_effort 是唯一的思考强度语义键，由 LiteLLM 按实际协议映射。",
+      "x-key-aliases": {
+        "max_tokens": "max_output_tokens"
+      },
+      "properties": {
+        "temperature": { "type": ["number", "null"] },
+        "top_p": { "type": ["number", "null"] },
+        "max_output_tokens": { "type": ["integer", "null"], "minimum": 1 },
+        "max_tokens": { "type": ["integer", "null"], "minimum": 1 },
+        "max_completion_tokens": { "type": ["integer", "null"], "minimum": 1 },
+        "reasoning_effort": {
+          "type": ["string", "null"],
+          "enum": [
+            null,
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "description": "统一思考强度；项目只保存这一个语义值，Chat Completions、Responses 与 Anthropic Messages 的实际字段由 LiteLLM 映射。未设置时不发送，由上游决定。"
+        }
+      },
+      "additionalProperties": {
+        "x-merge": "replace"
+      },
+      "default": {}
+    },
+    "modelPlanMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider_id", "model_id"],
+      "properties": {
+        "provider_id": { "$ref": "#/$defs/modelReference/properties/provider_id" },
+        "model_id": { "$ref": "#/$defs/modelReference/properties/model_id" },
+        "request_options": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "parameters": { "$ref": "#/$defs/modelRequestParameters" }
+          }
+        }
+      }
     },
     "modelPlan": {
       "type": "object",
@@ -1339,14 +1417,14 @@
           "pattern": "\\S"
         },
         "primary": {
-          "$ref": "#/$defs/modelReference",
+          "$ref": "#/$defs/modelPlanMember",
           "x-merge": "replace"
         },
         "fallbacks": {
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/modelReference"
+            "$ref": "#/$defs/modelPlanMember"
           }
         }
       }
@@ -1437,8 +1515,10 @@
                       "search_resources",
                       "web_search",
                       "fetch_webpage",
+                      "create_skill",
                       "listBrowserPage",
                       "openBrowserPage",
+                      "closeBrowser",
                       "readPage",
                       "navigatePage",
                       "clickElement",
@@ -1580,7 +1660,7 @@
         "require_delegated_report": {
           "type": "boolean",
           "default": false,
-          "description": "是否强制委派子 Agent 通过 send_message_to_session 向父会话报告结果"
+          "description": "是否强制委派子 Agent 通过 send_message_to_thread 向父会话报告结果"
         }
       }
     },
@@ -1704,7 +1784,7 @@
                 "supports_reasoning": {
                   "type": "boolean",
                   "default": false,
-                  "description": "模型是否支持 reasoning；必须与 supports_reasoning 下至少一个实际线格式字段一致。"
+                  "description": "有效思考能力由推理格式派生；同一节点显式声明此值时，必须与实际启用的线格式一致。"
                 }
               }
             },
@@ -1849,17 +1929,7 @@
               },
               "default": {}
             },
-            "parameters": {
-              "type": "object",
-              "description": "请求默认或覆盖；Agent 及本次调用显式参数优先，最终 null 表示不发送，扩展放入 extra_body。",
-              "x-key-aliases": {
-                "max_tokens": "max_output_tokens"
-              },
-              "additionalProperties": {
-                "x-merge": "replace"
-              },
-              "default": {}
-            }
+            "parameters": { "$ref": "#/$defs/modelRequestParameters" }
           }
         }
       }
@@ -1921,13 +1991,58 @@
         }
       }
     },
+    "sessionNaming": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": ["off", "manual", "automatic"],
+          "default": "off"
+        },
+        "model_plan_id": {
+          "$ref": "#/$defs/modelPlanId"
+        },
+        "instruction": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "\\S",
+          "default": "用用户的语言生成一个简短、单行的任务标题，建议不超过 36 字。保留有用的编号和代码名称。不回答问题，只输出标题，不加引号、Markdown 或句末标点。"
+        },
+        "input_scope": {
+          "enum": ["latest_user_message", "recent_context"],
+          "default": "latest_user_message"
+        }
+      }
+    },
+    "historyInclude": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "user",
+          "assistant_text",
+          "assistant",
+          "tool_summary",
+          "tool_call",
+          "tool_result",
+          "thinking",
+          "internal",
+          "metadata",
+          "final_response"
+        ]
+      }
+    },
     "workspaceSettings": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "llm",
         "default_agent",
-        "agents"
+        "agents",
+        "session_history"
       ],
       "properties": {
         "llm": {
@@ -1939,6 +2054,15 @@
             "model_plans"
           ],
           "properties": {
+            "tasks": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "session_naming": {
+                  "$ref": "#/$defs/sessionNaming"
+                }
+              }
+            },
             "model_plans": {
               "type": "object",
               "minProperties": 1,
@@ -1961,6 +2085,39 @@
             }
           }
         },
+        "session_history": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["loading"],
+          "properties": {
+            "loading": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["initial", "anchor"],
+              "properties": {
+                "initial": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["turns", "include"],
+                  "properties": {
+                    "turns": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "include": { "$ref": "#/$defs/historyInclude" }
+                  }
+                },
+                "anchor": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["before_turns", "after_turns", "include"],
+                  "properties": {
+                    "before_turns": { "type": "integer", "minimum": 1, "maximum": 256 },
+                    "after_turns": { "type": "integer", "minimum": 1, "maximum": 256 },
+                    "include": { "$ref": "#/$defs/historyInclude" }
+                  }
+                }
+              }
+            }
+          }
+        },
         "resources": {
           "type": "object",
           "additionalProperties": false,
@@ -1972,9 +2129,20 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "gateway_updates"
+                "gateway_updates",
+                "bundled_groups"
               ],
               "properties": {
+                "bundled_groups": {
+                  "type": "array",
+                  "description": "此 Workspace 在下一项 Job 中启用的发行包 Skill 组。",
+                  "uniqueItems": true,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{1,63}$"
+                  }
+                },
                 "sources": {
                   "type": "array",
                   "default": [],
@@ -2343,18 +2511,22 @@
         "network",
         "llm",
         "default_agent",
-        "agents"
+        "agents",
+        "session_history"
       ],
       "properties": {
         "config_version": {
           "type": "integer",
-          "const": 6
+          "const": 7
         },
         "network": {
           "$ref": "#/$defs/networkSettings"
         },
         "llm": {
           "$ref": "#/$defs/workspaceSettings/properties/llm"
+        },
+        "session_history": {
+          "$ref": "#/$defs/workspaceSettings/properties/session_history"
         },
         "resources": {
           "$ref": "#/$defs/workspaceSettings/properties/resources"
@@ -2395,7 +2567,7 @@
     },
     "config_version": {
       "type": "integer",
-      "const": 6
+      "const": 7
     },
     "extends": {
       "type": "string",
@@ -2414,7 +2586,7 @@
       }
     }
   },
-  "$id": "https://boxteam.dev/schemas/workspace-config-v6.json",
+  "$id": "https://boxteam.dev/schemas/workspace-config-v7.json",
   "title": "BoxTeam Workspace Config Schema",
   "x-boxteam-config-domain": "workspace",
   "x-boxteam-policy-manifest": [
@@ -2431,9 +2603,27 @@
       "identity_key": null
     },
     {
+      "pattern": "/runtime/workspace/git/realtime_worktrees",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/workspace/git/realtime_worktrees/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
       "pattern": "/runtime/session_stop/**",
       "policy": "immediate_read",
       "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/team/**",
+      "policy": "restart_workspace",
+      "activation_scope": "restart_workspace",
       "identity_key": null
     },
     {
@@ -2509,6 +2699,18 @@
       "identity_key": null
     },
     {
+      "pattern": "/llm/tasks",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/llm/tasks/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
       "pattern": "/default_agent",
       "policy": "next_session",
       "activation_scope": "next_session",
@@ -2530,12 +2732,6 @@
       "pattern": "/runtime/agent/run/timeout_seconds",
       "policy": "next_job",
       "activation_scope": "next_job",
-      "identity_key": null
-    },
-    {
-      "pattern": "/runtime/agent/run/mode",
-      "policy": "next_session",
-      "activation_scope": "next_session",
       "identity_key": null
     },
     {
@@ -2584,6 +2780,18 @@
       "pattern": "/context/source_messages/grouping",
       "policy": "immediate_read",
       "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/session_history/loading/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/resources/skill_sources/bundled_groups",
+      "policy": "next_job",
+      "activation_scope": "next_job",
       "identity_key": null
     },
     {

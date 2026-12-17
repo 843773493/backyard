@@ -37,8 +37,8 @@ async function measureFileTreeLayout(page) {
     const workspace = document.querySelector(".workspace-file-tree");
     const notice = document.querySelector(".files-tree-notifications");
     const tree = document.querySelector(".files-tree-root");
-    const row = Array.from(tree?.querySelectorAll("[title]") ?? []).find(
-      (element) => element.getAttribute("title") === rowTitle,
+    const row = Array.from(tree?.querySelectorAll("[data-file-uri]") ?? []).find(
+      (element) => element.getAttribute("data-file-uri") === rowTitle,
     );
     if (
       !(host instanceof HTMLElement)
@@ -248,18 +248,18 @@ try {
     );
     // 根行在 roots 请求完成前已可见；按真实 URI 等待目录就绪后再读取展开态。
     const workspaceRootRow = page.locator(".files-tree-item.root").and(
-      page.getByTitle(workspaceRoot, { exact: true }),
+      page.locator("[data-file-uri=" + JSON.stringify(workspaceRoot) + "]"),
     );
     await workspaceRootRow.waitFor({ state: "visible", timeout: 10_000 });
     if (await workspaceRootRow.getAttribute("aria-expanded") === "true") {
       await workspaceRootRow.click();
       await page.waitForFunction((uri) => (
-        document.querySelector(`.files-tree-item.root[title="${uri}"]`)
+        document.querySelector(`.files-tree-item.root[data-file-uri="${uri}"]`)
           ?.getAttribute("aria-expanded") === "false"
       ), workspaceRoot, { timeout: 10_000 });
     }
     await workspaceRootRow.click();
-    const secondFileRow = page.getByTitle(`${workspaceRoot}/second.ts`, { exact: true });
+    const secondFileRow = page.locator("[data-file-uri=" + JSON.stringify(`${workspaceRoot}/second.ts`) + "]");
     await secondFileRow.waitFor({ state: "visible", timeout: 10_000 });
     await settingsResponse;
     const anchor = page.getByTestId("anchor");
@@ -337,7 +337,7 @@ try {
     const treeLayoutBeforeNotice = await measureFileTreeLayout(page);
     result.fileTreeNotice = { layoutBefore: treeLayoutBeforeNotice };
     await secondFileRow.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "在系统中显示" }).click();
+    await page.getByRole("menuitem", { name: "在工作区主机的文件管理器中显示" }).click();
     const actionError = page.locator(".files-tree-action-error");
     await actionError.waitFor({ state: "visible", timeout: 10_000 });
     const notificationNext = page.locator(".files-tree-notification-next");
@@ -401,7 +401,7 @@ try {
       throw new Error(`文件树没有展示后端错误: ${JSON.stringify(result.fileTreeNotice)}`);
     }
 
-    const lastTreeRow = page.getByTitle(`${workspaceRoot}/entry-079.ts`, { exact: true });
+    const lastTreeRow = page.locator("[data-file-uri=" + JSON.stringify(`${workspaceRoot}/entry-079.ts`) + "]");
     await lastTreeRow.scrollIntoViewIfNeeded();
     await lastTreeRow.waitFor({ state: "visible", timeout: 10_000 });
     const [notificationRowBounds, noticeBounds] = await Promise.all([
@@ -441,7 +441,7 @@ try {
     if (!treeAfterSearchStatus) {
       throw new Error("搜索状态出现后无法测量文件树范围");
     }
-    const lastFilteredRow = page.getByTitle(`${workspaceRoot}/entry-079.ts`, { exact: true });
+    const lastFilteredRow = page.locator("[data-file-uri=" + JSON.stringify(`${workspaceRoot}/entry-079.ts`) + "]");
     await lastFilteredRow.scrollIntoViewIfNeeded();
     await lastFilteredRow.waitFor({ state: "visible", timeout: 10_000 });
     const [lastRowBounds, searchStatusBounds] = await Promise.all([

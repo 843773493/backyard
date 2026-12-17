@@ -1,4 +1,4 @@
-import { t } from "../../../../shared/core/i18n/index.js";
+import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import type { TimelineItem } from "../timeline/timelineTypes";
 import { isRecord } from "../../utils/jsonDisplay";
 import { truncateDisplayText } from "../../utils/displayText";
@@ -78,16 +78,10 @@ function toolFieldLines(rows: Array<[label: string, value: string]>): string {
     .join("\n");
 }
 
-function commandStatusLabel(status: string): string {
-  const labels: Record<string, string> = {
-    completed: t("chat.tool.commandCompleted"),
-    background: t("chat.tool.commandBackground"),
-    running: t("chat.tool.commandRunning"),
-    terminated: t("chat.tool.commandTerminated"),
-    deleted: t("chat.tool.commandDeleted"),
-    failed: t("chat.tool.commandFailed"),
-  };
-  return labels[status] ?? status;
+function terminalReceiptStatus(result: Record<string, unknown>): string {
+  if (Object.prototype.hasOwnProperty.call(result, "exit_code")) return t("chat.tool.commandCompleted");
+  if (result.status === "interactive") return t("chat.tool.interactiveTerminal");
+  return fieldText(result, "session_id") ? t("chat.tool.commandRunning") : "";
 }
 
 function compactInline(value: string, maxLength = 120): string {
@@ -102,26 +96,40 @@ function isTerminalToolItem(item: AggregatedToolItem): boolean {
   return item.toolName === "exec_command" || item.toolName === "write_stdin";
 }
 
+export function terminalResultResourceId(receipt: unknown): string | undefined {
+  const id = parseJsonRecord(receipt)?.terminal_id;
+  return typeof id === "string" && /^term_[a-zA-Z0-9_-]+$/.test(id) ? id : undefined;
+}
+
+export function terminalToolTarget(item: TimelineItem): { itemId: string; resourceId?: string; singleCommand: boolean } | undefined {
+  if (item.kind !== "aggregated_tool" || !isTerminalToolItem(item)) return undefined;
+  const result = item.responseSources?.find(part => part.kind === "tool_result");
+  const itemId = result?.source.item_id;
+  if (!itemId) return undefined;
+  const receipt = toolResultRecord(item);
+  const resourceId = terminalResultResourceId(receipt) ?? terminalResultResourceId(item.rawEnd.result);
+  if (!resourceId && result?.projection !== "summary") return undefined;
+  const singleCommand = item.toolName === "exec_command" || receipt.status === "running" || typeof receipt.exit_code === "number";
+  return { itemId, resourceId, singleCommand };
+}
+
 function formatTerminalToolContent(
   inputRecord: Record<string, unknown>,
   resultRecord: Record<string, unknown>,
-  failed: boolean,
+  status: string,
   failure: string,
 ): ToolDetails {
-  const terminalId = fieldText(resultRecord, "chunk_id") ||
-    fieldText(resultRecord, "session_id") ||
-    fieldText(inputRecord, "session_id");
   const runningSessionId = fieldText(resultRecord, "session_id");
+  const terminalId = terminalResultResourceId(resultRecord) || runningSessionId;
+  const inputTerminalId = fieldText(inputRecord, "session_id");
   const exitCode = fieldText(resultRecord, "exit_code");
-  const hasExitCode = Object.prototype.hasOwnProperty.call(resultRecord, "exit_code");
-  const status = failed ? "failed" : runningSessionId ? "running" : hasExitCode ? "completed" : "";
   const output = fieldText(resultRecord, "output");
 
   const input = [
     t("chat.tool.inputHeading"),
     toolFieldLines([
       [t("chat.tool.command"), fieldText(inputRecord, "cmd")],
-      ["Session ID", fieldText(inputRecord, "session_id")],
+      [t("chat.tool.terminalId"), inputTerminalId && inputTerminalId !== terminalId ? markdownCode(inputTerminalId) : ""],
       [t("chat.tool.characters"), fieldText(inputRecord, "chars")],
       [t("chat.tool.wait"), fieldText(inputRecord, "yield_time_ms")],
       [t("chat.tool.outputLimit"), fieldText(inputRecord, "max_output_tokens")],
@@ -134,37 +142,18 @@ function formatTerminalToolContent(
   const result = [
     t("chat.tool.resultHeading"),
     toolFieldLines([
-      [t("chat.tool.commandStatus"), status ? commandStatusLabel(status) : ""],
-      ["Session ID", runningSessionId ? markdownCode(runningSessionId) : ""],
+      [t("chat.tool.commandStatus"), status],
       [t("chat.tool.terminalId"), terminalId ? markdownCode(terminalId) : ""],
       [t("chat.tool.exitCode"), exitCode],
-      ["Chunk ID", fieldText(resultRecord, "chunk_id")],
+      [t("chat.tool.outputChunkId"), fieldText(resultRecord, "chunk_id")],
       [t("chat.tool.originalTokens"), fieldText(resultRecord, "original_token_count")],
       [t("chat.tool.duration"), fieldText(resultRecord, "wall_time_seconds")],
     ]),
-    terminalId
-      ? t("chat.tool.terminalHint")
-      : "",
     failure ? t("chat.tool.outputBody", failure) : "",
     output ? t("chat.tool.outputContent", output) : "",
   ].filter((part) => part.trim().length > 0).join("\n\n");
 
   return { input, result };
-}
-
-function terminalToolCollapsedText(
-  item: AggregatedToolItem,
-  resultRecord: Record<string, unknown>,
-): string {
-  if (fieldText(resultRecord, "session_id")) {
-    return item.toolName === "write_stdin"
-      ? t("chat.tool.writtenRunning")
-      : t("chat.tool.runningAttach");
-  }
-  if (Object.prototype.hasOwnProperty.call(resultRecord, "exit_code")) {
-    return t("chat.tool.completedOpen");
-  }
-  return t("chat.tool.returnedOpen");
 }
 
 function skillNames(item: AggregatedToolItem): string[] {
@@ -189,7 +178,7 @@ export function isRoutineInternalToolItem(item: AggregatedToolItem): boolean {
   return ROUTINE_INTERNAL_TOOL_NAMES.has(item.toolName);
 }
 
-interface ToolDetails { input: string; result: string }
+interface ToolDetails { input: string; result: string; rawResult?: boolean }
 
 function formatCustomToolCardContent(item: AggregatedToolItem): ToolDetails {
   const names = skillNames(item);
@@ -205,15 +194,70 @@ function formatCustomToolCardContent(item: AggregatedToolItem): ToolDetails {
 }
 
 export interface ToolRowDisplay {
+  toolLabel?: string;
   previewText: string;
+  /** 悬停显示的完整调用参数；无可读参数时为 undefined。 */
+  parametersText?: string;
   detailsContent: ToolDetails | null;
   download?: WorkspaceFileDownloadTarget;
+}
+
+const PARAMETER_TOOLTIP_LIMIT = 1200;
+
+function toolParametersText(
+  inputRecord: Record<string, unknown>,
+  rawInput: string | undefined,
+): string | undefined {
+  const text = Object.keys(inputRecord).length > 0
+    ? JSON.stringify(inputRecord, null, 2)
+    : rawInput?.trim();
+  if (!text) {
+    return undefined;
+  }
+  return text.length > PARAMETER_TOOLTIP_LIMIT
+    ? `${truncateDisplayText(text, PARAMETER_TOOLTIP_LIMIT)}…`
+    : text;
 }
 
 export function deriveToolRowDisplay(
   item: AggregatedToolItem,
   includeExpandedContent: boolean,
 ): ToolRowDisplay {
+  // 参数解析只做一次：悬停参数、预览与详情共用同一调用输入记录。
+  const inputRecord = toolInputRecord(item);
+  const display = deriveToolRowDisplayFields(item, includeExpandedContent, inputRecord);
+  // 悬停卡只在折叠行出现；展开时正文已含参数，不再重复格式化。
+  const parametersText = includeExpandedContent ? undefined : toolParametersText(inputRecord, item.inputText);
+  return parametersText ? { ...display, parametersText } : display;
+}
+
+function deriveToolRowDisplayFields(
+  item: AggregatedToolItem,
+  includeExpandedContent: boolean,
+  inputRecord: Record<string, unknown>,
+): ToolRowDisplay {
+  const invocationInput = item.toolName === "invoke_extension_tool" ? inputRecord : null;
+  if (item.toolName === "list_debug_configurations" ||
+      invocationInput?.tool_name === "list_debug_configurations") {
+    const result = toolResultRecord(item);
+    const configurations = result.configurations;
+    const summary = Array.isArray(configurations) ? t("debug.config.count", formatNumber(configurations.length)) : "";
+    return {
+      toolLabel: t("chat.tool.listDebugConfigurations"),
+      previewText: item.outcomeUnknown ? t("chat.tool.unconfirmed")
+        : item.declared ? t("chat.tool.executionUnavailable")
+        : item.failed || result.ok === false ? compactInline(
+          fieldText(parseJsonRecord(result.error) ?? {}, "message") || fieldText(result, "error")
+            || (!Object.keys(result).length ? item.resultText : ""),
+          80,
+        ) : result.ok === true ? summary : "",
+      detailsContent: includeExpandedContent ? {
+        input: item.inputText ? t("chat.tool.inputBody", item.inputText) : "",
+        result: item.resultText,
+        rawResult: true,
+      } : null,
+    };
+  }
   if (item.outcomeUnknown) {
     return {
       previewText: t("chat.tool.unconfirmed"),
@@ -240,19 +284,19 @@ export function deriveToolRowDisplay(
     : "";
   if (isTerminalToolItem(item)) {
     const exitCode = fieldText(resultRecord, "exit_code");
+    const status = item.failed ? t("chat.tool.commandFailed") : terminalReceiptStatus(resultRecord);
     const previewText = item.failed ? compactInline(failure, 80) ||
-      (exitCode ? `${t("chat.tool.exitCode")} ${exitCode}` : t("chat.tool.commandFailed"))
+      (exitCode ? `${t("chat.tool.exitCode")} ${exitCode}` : status)
       : item.declared ? t("chat.tool.executionUnavailable")
-        : item.active ? t("chat.tool.running", item.toolName) : terminalToolCollapsedText(item, resultRecord);
+        : item.active ? t("chat.tool.running", item.toolName) : status || t("chat.tool.commandReturned");
     return {
       previewText,
       detailsContent: includeExpandedContent
-        ? formatTerminalToolContent(toolInputRecord(item), resultRecord, item.failed === true, failure)
+        ? formatTerminalToolContent(inputRecord, resultRecord, status, failure)
         : null,
     };
   }
 
-  const inputRecord = toolInputRecord(item);
   const path = fieldText(inputRecord, "file_path") || fieldText(inputRecord, "path");
   const names = skillNames(item);
   const prefix = names.length > 0

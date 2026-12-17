@@ -7,6 +7,7 @@ from app.agents.policy import (
     parse_custom_tool_specs,
     resolve_agent_custom_tool_specs,
 )
+from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 
 TEST_TOOL_SPEC = {
     "name": "test_tool_2",
@@ -14,12 +15,17 @@ TEST_TOOL_SPEC = {
 }
 
 
-def test_resolve_agent_custom_tool_specs_includes_product_terminal_extensions() -> None:
+def test_resolve_agent_custom_tool_specs_includes_product_extensions() -> None:
     assert [spec.name for spec in resolve_agent_custom_tool_specs([TEST_TOOL_SPEC])] == [
-        "test_tool_2", "list_terminal_sessions", "kill_terminal",
+        "test_tool_2", "list_terminal_sessions", "kill_terminal", *(spec.name for spec in TEAM_TOOL_SPECS),
+    ]
+    assert [spec.name for spec in resolve_agent_custom_tool_specs([], contributions=())] == [
+        "list_terminal_sessions", "kill_terminal",
     ]
     with pytest.raises(ValueError, match="不能重新声明"):
         resolve_agent_custom_tool_specs([{**TEST_TOOL_SPEC, "name": "kill_terminal"}])
+    with pytest.raises(ValueError, match="不能重新声明.*create_team"):
+        resolve_agent_custom_tool_specs([{**TEST_TOOL_SPEC, "name": "create_team"}], contributions=())
 
 
 def test_builtin_tool_id_resolves_current_factory_and_preserves_stable_config() -> None:

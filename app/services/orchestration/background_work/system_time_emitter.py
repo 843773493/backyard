@@ -57,7 +57,7 @@ class SystemTimeEmitterHandler:
         message = BackgroundMessageDTO(
             message_id=f"{handle.task_id}:message:{index}",
             session_id=handle.session_id, thread_id=handle.thread_id,
-            agent_id=handle.agent_id, source_id=payload.source_id,
+            source_id=payload.source_id,
             kind=BackgroundMessageKind.normal, content=now.isoformat(timespec="seconds"),
             payload={"index": index + 1, "message_count": payload.message_count,
                      "interval_seconds": payload.interval_seconds}, timestamp=now,

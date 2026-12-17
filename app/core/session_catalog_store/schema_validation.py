@@ -75,8 +75,7 @@ def require_catalog_schema(
         node_columns & old_selection_columns != old_selection
         or (current >= 15 and "archived_at" not in node_columns)
         or (current >= 16 and "model_cache_affinity_id" not in creation_columns)
-        or not {"title_source", "session_kind",
-             "context_source_session_id", "generation_origin_json", "updated_at"}
+        or not {"title_source", "session_kind", "context_source_session_id", "updated_at"}
         <= node_columns
         or not {"title_source", "purpose", "session_metadata_json", "request_intent_json",
                 "graph_id", "graph_revision", "graph_schema_hash", "capability_profile_hash"}

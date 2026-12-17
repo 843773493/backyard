@@ -76,14 +76,14 @@ async function observeLocalRelease(scriptUrl, targetPlatform, scenario) {
   };
   // 最小完整构建输入；由真实指纹owner读取，不注入伪造的源码指纹。
   const sourceFiles = [
-    ["package.json", '{"version":"1.2.3"}\n'], ["bun.lock", "bun"], ["uv.lock", "uv"],
+    ["package.json", '{"version":"1.2.3"}\n'], ["LICENSE", "license"], ["bun.lock", "bun"], ["uv.lock", "uv"],
     ["pyproject.toml", "python"], ["app/example.py", "before\n"], ["configs/example.jsonc", "{}"],
     ["resources/example.txt", "resource"], ["src/clients/web/index.ts", "web"],
     ["src/clients/workbench/src/main.ts", "workbench"],
     ["src/shared/sseRuntimeValidators.js", "shared before\n"],
     ["plugins/example.ts", "service"], ["packages/ui/package.json", "{}"], ["packages/launcher/package.json", "{}"],
-    ["packaging/runtime/example.mjs", "runtime"], ["scripts/install/runtime-postinstall.mjs", "postinstall"],
-    [`packages/runtime-${targetPlatform}/package.json`, "{}"],
+    ["packages/process-runtime/AGENTS.md", "process runtime"], ["scripts/build-process-runtime.mjs", "build runtime"],
+    ["packaging/runtime/example.mjs", "runtime"], ["scripts/install/prepare-npm-runtime.mjs", "postinstall"],
     ["scripts/release/package-runtime.mjs", "build"],
     ["scripts/release/internal/package-product.mjs", "export {};\n"],
     ["scripts/release/source-policy.mjs", "export {};\n"],
@@ -119,11 +119,16 @@ async function observeLocalRelease(scriptUrl, targetPlatform, scenario) {
   const metadata = {
     platform: targetPlatform, version: command.version,
     source_fingerprint: computeBuildInputFingerprint({ projectRoot, targetPlatform }),
+    npm_components: [{
+      filename: `boxteam-runtime-${targetPlatform}-node-0.0.0-sha256.h${"a".repeat(64)}.tgz`,
+      sha256: createHash("sha256").update("component").digest("hex"),
+    }],
     install_tarballs: {
       launcher: { filename: path.basename(command.packageTarballs[0]), sha256: digests[0] },
       runtime: { filename: path.basename(command.packageTarballs[1]), sha256: digests[1] },
     },
   };
+  write(path.relative(projectRoot, path.join(path.dirname(command.packageTarballs[1]), metadata.npm_components[0].filename)), "component");
   const stale = structuredClone(metadata);
   if (scenario === "stale-platform") stale.platform = targetPlatform === "linux-x64" ? "windows-x64" : "linux-x64";
   if (scenario === "stale-version") stale.version = "0.0.0";

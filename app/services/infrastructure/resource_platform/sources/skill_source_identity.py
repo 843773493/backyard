@@ -13,6 +13,9 @@ from app.schemas.gateway.skill_sources import (
     PluginSkillSourceDTO,
 )
 
+CODEX_WORKSPACE_SKILL_ROOT = ".codex/skills"
+CODEX_WORKSPACE_SKILL_URI_PREFIX = "codex_"
+
 
 def plugin_skill_identity(gateway_id: str, source: PluginSkillSourceDTO) -> tuple[str, str, str]:
     """沿原 skills URI 注册确切包来源，不把安装路径或实例代际写入引用。"""

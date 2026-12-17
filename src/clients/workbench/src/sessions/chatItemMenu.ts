@@ -7,7 +7,7 @@ import { ThemeIcon } from '../../upstream/src/vs/base/common/themables.js';
 import { IContextMenuService, IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
-import type { ChatItemMenuAction, ChatItemMenuRequest, ChatHoverRow } from '../../../web/src/components/chat/itemContextMenu.js';
+import type { ChatItemMenuAction, ChatItemMenuRequest, ChatHoverRow, ChatHoverAction } from '../../../web/src/components/chat/itemContextMenu.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { errorSummary, isErrorReported } from '../../../web/src/utils/errorMessage.js';
 
@@ -17,7 +17,7 @@ export class ChatItemMenu extends Disposable {
   private readonly runner = this._register(new ActionRunner());
   private opened = false;
 
-  readonly bindHover = (element: HTMLElement, rows: () => readonly ChatHoverRow[], position?: 'side'): (() => void) => {
+  readonly bindHover = (element: HTMLElement, rows: () => readonly ChatHoverRow[], position?: 'side', action?: () => ChatHoverAction | undefined): (() => void) => {
     const binding = this.hover.setupDelayedHover(element, () => {
       const table = element.ownerDocument.createElement('table');
       if (position === 'side') table.style.maxWidth = '240px';
@@ -31,7 +31,12 @@ export class ChatItemMenu extends Disposable {
         cell.textContent = value; cell.style.whiteSpace = 'pre-line';
         cell.style.overflowWrap = 'anywhere';
       }
-      return { content: table, position: { hoverPosition: position === 'side' ? HoverPosition.RIGHT : HoverPosition.ABOVE } };
+      const link = action?.();
+      return { content: table, position: { hoverPosition: position === 'side' ? HoverPosition.RIGHT : HoverPosition.ABOVE },
+        ...(link ? { additionalClasses: ['boxteam-chat-request-hover'], actions: [{ label: link.label, commandId: 'boxteam.chat.openModelRequest',
+          run: () => { void link.run().catch(error => {
+            if (!isCancellationError(error) && !isErrorReported(error)) this.notifications.error(errorSummary(error));
+          }); } }], persistence: { hideOnHover: false }, trapFocus: true } : {}) };
     });
     return () => binding.dispose();
   };
@@ -40,7 +45,7 @@ export class ChatItemMenu extends Disposable {
     @IContextMenuService private readonly menus: IContextMenuService,
     @IContextViewService private readonly views: IContextViewService,
     @IHoverService private readonly hover: IHoverService,
-    @INotificationService notifications: INotificationService,
+    @INotificationService private readonly notifications: INotificationService,
   ) {
     super();
     // 菜单在动作开始时就销毁，错误订阅必须由宿主持有，直到异步动作结束。

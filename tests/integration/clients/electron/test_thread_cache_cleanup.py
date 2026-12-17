@@ -6,10 +6,10 @@ import asyncio
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
@@ -52,7 +52,7 @@ async def test_packaged_electron_cleanup_preserves_history_backups_and_split_vie
     result_path = artifacts / "thread-cache-cleanup.json"
     node = shutil.which("node")
     assert node is not None, "Playwright 原生 Electron inspector 驱动需要 Node"
-    command = [sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+    command = [*bounded_command_args(context.project_root),
         "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/thread_cache_cleanup.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:

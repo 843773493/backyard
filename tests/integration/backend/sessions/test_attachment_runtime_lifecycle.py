@@ -158,7 +158,7 @@ async def test_existing_uri_input_has_pin_before_accept_and_queue_survives_cold_
     directory = attachment_directory(store, aid)
     await case.tracker.close(session_id=sid)
     assert not directory.exists()
-    message = await container.message_service.create(sid, MessageCreateRequest(content="再次使用 URI", attachments=[ref]))
+    message = await container.message_service.prepare_user_input(sid, MessageCreateRequest(content="再次使用 URI", attachments=[ref]))
     with closing(store._open_control_store(sid)) as control:
         pin, = control.list_non_terminal_leases()
         assert pin.operation_identity.startswith("attref_") and pin.state == "active"
@@ -181,7 +181,7 @@ async def test_existing_uri_input_has_pin_before_accept_and_queue_survives_cold_
 async def test_never_resident_queued_upload_is_not_a_crash_orphan(startup_container) -> None:
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="首次排队"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(content="尚未执行", attachments=[upload(b"cold queued")]))
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="尚未执行", attachments=[upload(b"cold queued")]))
     accept_queued_message(container.message_service, message)
     tracker = ThreadResidencyTracker()
     store = container.attachment_blob_store
@@ -205,7 +205,7 @@ async def test_queued_input_retains_previous_runtime_then_old_release_cannot_det
     aid = parse_attachment_uri(ref.file_id, require_file=True).attachment_id
     assert aid is not None
     old_token = case.tracker.runtime_binding_token(case.tracker.snapshot(sid, tid).generation)
-    queued = await container.message_service.create(sid, MessageCreateRequest(content="使用此前的附件"))
+    queued = await container.message_service.prepare_user_input(sid, MessageCreateRequest(content="使用此前的附件"))
     accept_queued_message(container.message_service, queued)
     record, = container.checkpointer.execution_queue_snapshot(sid, tid).records
     await case.tracker.close(session_id=sid)
@@ -245,7 +245,7 @@ async def test_pin_to_queue_handoff_cannot_leave_a_false_unreferenced_window(
     aid = parse_attachment_uri(ref.file_id, require_file=True).attachment_id
     assert aid is not None
     token = case.tracker.runtime_binding_token(case.tracker.snapshot(sid, tid).generation)
-    message = await container.message_service.create(sid, MessageCreateRequest(content="下一条上传", attachments=[upload(b"next upload")]))
+    message = await container.message_service.prepare_user_input(sid, MessageCreateRequest(content="下一条上传", attachments=[upload(b"next upload")]))
     original = SessionControlStore.list_non_terminal_leases
     accepted = False
     loop = asyncio.get_running_loop()
@@ -300,7 +300,7 @@ async def test_uri_resubmission_waits_for_release_and_rebuilds_the_same_director
     retry = None
     try:
         await asyncio.wait_for(removing.wait(), timeout=10)
-        retry = asyncio.create_task(container.message_service.create(sid, MessageCreateRequest(content="回收竞争", attachments=[ref])))
+        retry = asyncio.create_task(container.message_service.prepare_user_input(sid, MessageCreateRequest(content="回收竞争", attachments=[ref])))
         await asyncio.sleep(0)
         assert not retry.done()
     finally:

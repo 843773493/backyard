@@ -2,7 +2,11 @@
 
 ### Requirement: 组件发布使用签名固定版本清单
 
-Windows x64 桌面安装版和 Linux x64 GNU npm 版 SHALL 由固定候选生成对应平台的不可变组件与签名版本清单。清单 MUST 绑定产品、版本、候选提交、平台、架构、必要 ABI、安装协议及组件身份、布局版本、相对安装范围、内容摘要、下载地址、归档大小与归档摘要。组件安装范围 MUST 无重叠且共同覆盖目标运行时所需程序资产。发布 SHALL 先提供组件和固定版本清单，再公布引用它们的安装入口。仍受支持的固定版本及其引用 MUST 保持可取得且内容不可覆写。
+Windows x64 桌面安装版以及 Windows x64 和 Linux x64 GNU 的 npm 版 SHALL 由固定候选生成对应平台的不可变组件与签名版本清单。清单 MUST 绑定产品、版本、候选提交、平台、架构、必要 ABI、安装协议及组件身份、布局版本、相对安装范围、内容摘要、下载地址、归档大小与归档摘要。组件安装范围 MUST 无重叠且共同覆盖目标运行时所需程序资产。发布 SHALL 先提供组件和固定版本清单，再公布引用它们的安装入口。仍受支持的固定版本及其引用 MUST 保持可取得且内容不可覆写。
+
+Node.js 和 Browser Manager 的 Chromium SHALL 分别作为可复用组件，签名清单 SHALL 冻结各自构建所用的版本或修订号，并绑定同一产品候选使用的兼容组件组合。相同来源版本的重构建仍 SHALL 按实际内容摘要与布局判断复用。
+
+Linux x64 GNU 启用渠道更新时，npm 平台包 SHALL 携带渠道名称、公钥和已签名渠道索引。发布方 SHALL 在组件及固定版本清单可获取后推进 npm 主包的 `latest` 标签。Launcher MUST 核对签名、目标、适用来源、有效期和发布序号，并沿安装范围保留防回放状态。固定版本 npm 安装仍可独立从平台包锁定的清单准备。
 
 #### Scenario: 两次构建的运行环境相同
 
@@ -14,9 +18,19 @@ Windows x64 桌面安装版和 Linux x64 GNU npm 版 SHALL 由固定候选生成
 - **WHEN** 重试发布发现同名固定组件或清单已存在
 - **THEN** 摘要一致时复用现有对象，发生内容冲突时停止发布并保持既有入口
 
+#### Scenario: 运行时资产单独升级
+
+- **WHEN** 新的产品候选只升级一种随包运行时及其必要的配套依赖
+- **THEN** 新清单锁定更新后的版本或修订号，继续引用其它未变化的组件归档，已发布的清单保持原有引用
+
+#### Scenario: npm 包版本保持不变时发布渠道新版
+
+- **WHEN** npm registry 的 `boxteam@latest` 指向本目标适用的新版，且相同 Node、Python 和 Chromium 的组件已在本地
+- **THEN** Launcher 使用签名索引确认精确目标，只传输变化组件并在既有安装范围发布完整运行时代，npm 包文件不参与自动更新
+
 ### Requirement: npm 只准备所选精确版本的缺失组件
 
-Linux x64 GNU 的 npm 平台包 SHALL 锁定精确版本清单摘要，并携带验证所需的可信公钥。运行时准备 MUST 核对该清单的签名、摘要、平台、版本、协议及本次使用的组件，并限制归档写入其声明的运行时范围。准备 SHALL 复用已验证且身份匹配的本地组件，在目标完整后原子发布。准备失败 SHALL 报告原因并保持已发布运行时代有效。npm 安装或更新 MUST NOT 停止运行中的 BoxTeam 实例或选择 npm 所选版本以外的版本。
+Windows x64 和 Linux x64 GNU 的 npm 平台包 SHALL 携带固定的签名清单、摘要、公钥和精确组件包依赖。组件包版本 SHALL 绑定归档 SHA-256，超过 64 MiB 的归档分成多个精确依赖，完整归档仍以原签名清单验证。npm SHALL 使用其 registry 与缓存发现和获取包。运行时准备 MUST 核对该清单的签名、摘要、平台、版本、协议及本次使用的组件，并限制归档写入其声明的运行时范围。准备 SHALL 复用已验证且身份匹配的本地组件，在目标完整后原子发布。准备失败 SHALL 报告原因并保持已发布运行时代有效。npm 安装或更新 MUST NOT 停止运行中的 BoxTeam 实例或选择 npm 所选版本以外的版本。
 
 #### Scenario: npm 更新只改了工作台
 
@@ -35,7 +49,7 @@ Linux x64 GNU 的 npm 平台包 SHALL 锁定精确版本清单摘要，并携带
 
 ### Requirement: npm 运行时代独立存放并有界回收
 
-Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存放在用户安装范围内，独立于 npm 目录，发布后保持不可变。回收 MUST 保护准备中、在用及切换恢复所需资产，并有界回收无引用资产。安装与回收 MUST 保留用户配置、凭据及业务数据。npm 包移除后 MUST 仍有明确的停止实例和清理安装资源的方式。
+Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存放在用户安装范围内，独立于 npm 目录，发布后保持不可变。回收 MUST 保护准备中、在用、已启用及切换恢复所需资产，并有界回收无引用资产。安装与回收 MUST 保留用户配置、凭据及业务数据。npm 包移除后 MUST 仍有明确的停止实例和清理安装资源的方式。
 
 #### Scenario: npm 卸载后回收
 
@@ -44,7 +58,18 @@ Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存放在用户安装
 
 ### Requirement: 公开发布使用对应渠道与独立授权
 
-公开发布 SHALL 使用明确授权的任务，核对产物的固定候选 SHA、版本、摘要及对应原生验收。已准备的直接下载安装产物和 SHA-256 SHALL 发布到同版本的 GitHub Release。npm 平台包及主包 SHALL 使用 npm registry 的发布身份。Windows 增量更新 SHALL 使用独立的签名组件渠道。隔离候选验证 MUST NOT 推进公开 Release、npm 版本或稳定更新渠道。
+公开发布 SHALL 使用明确授权的任务，核对固定候选 SHA、版本、摘要及对应原生验收。同一 GitHub Release SHALL 提供Windows 桌面完整安装包、SHA-256、正式签名索引、固定清单、执行器和组件归档。正式标签 SHALL 属于 `main` 历史。只有全部附件就绪后才设为 Latest。npm 组件包、平台包及主包 SHALL 使用 npm registry 的发布身份，组件和平台包齐备后再公布主包。隔离候选 MUST NOT 推进公开 Release、npm 版本或稳定更新渠道。
+
+#### Scenario: 下载期间 Latest 前移
+
+- **WHEN** 客户端已经验证旧的稳定索引，发布端随后把下一版本标记为 Latest
+- **THEN** 已发起的检查或下载仍从原标签取得签名版本清单及其组件，不改变来源身份和防降级规则
+
+#### Scenario: 内网镜像发现新版
+
+- **WHEN** 固定 release 工作区的镜像发现正式新版
+- **THEN** 校验 Windows 原签名索引、清单、组件、执行器以及完整包校验和，准备成功后共同切换可见入口
+- **AND** 镜像继续提供旧的固定组件，清理上一份完整安装包，不生成新的渠道、序号或签名
 
 #### Scenario: 从相同候选发布两个原生目标
 
@@ -78,7 +103,7 @@ Linux x64 GNU 的 npm 运行时 SHALL 提供与对应平台及 Playwright 兼容
 
 ### Requirement: 平台包选择
 
-每个版本 SHALL 只发布一个 `boxteam` 主包，并在本版本承诺目标的匹配平台包均可获得后公布。首批公开发行 SHALL 只声明 Linux x64 GNU 和 Windows x64。主包 SHALL 通过 npm 平台元数据从同版本依赖中选择对应平台包。Linux 平台包 SHALL 依照本规范的组件准备合同提供运行时，Windows npm 平台包沿用既有后台发行合同。Launcher MUST 核对实际 OS、CPU 和适用的 ABI，对不支持目标、匹配平台包缺失和运行时准备失败给出可区分的错误。
+每个版本 SHALL 只发布一个 `boxteam` 主包，并在本版本承诺目标的匹配平台包均可获得后公布。首批公开发行 SHALL 只声明 Linux x64 GNU 和 Windows x64。主包 SHALL 通过 npm 平台元数据从同版本依赖中选择对应平台包。两平台的 npm 包 SHALL 依照本规范的组件准备合同提供后台运行时。Launcher MUST 核对实际 OS、CPU 和适用的 ABI，对不支持目标、匹配平台包缺失和运行时准备失败给出可区分的错误。
 
 #### Scenario: 安装已发布的平台包
 
@@ -106,7 +131,7 @@ Linux x64 GNU 的 npm 运行时 SHALL 提供与对应平台及 Playwright 兼容
 
 ### Requirement: 可复现的本地与 CI 打包
 
-本地打包和 CI 打包 SHALL 调用同一构建入口。正式 Windows x64 和 Linux x64 GNU 产物 SHALL 在匹配目标的原生构建主机上生成，随包交付的 MCP stdio 插件也以该目标的 Python 和 ABI 构建。Windows x64 生成桌面完整离线 EXE、增量组件和后台 npm 平台包。Linux x64 GNU 生成 npm 组件和平台包。CI 跨平台构建 SHALL 使用相同的固定候选 SHA 和版本。本地构建 MUST 能独立完成，产物发布 MUST 由显式发布步骤触发。
+本地打包和 CI 打包 SHALL 调用同一构建入口。正式 Windows x64 和 Linux x64 GNU 产物 SHALL 在匹配目标的原生构建主机上生成，随包交付的 MCP stdio 插件也以该目标的 Python 和 ABI 构建。Windows x64 生成桌面完整离线 EXE、桌面增量组件、后台 npm 组件包和平台包。Linux x64 GNU 生成 npm 组件和平台包。CI 跨平台构建 SHALL 使用相同的固定候选 SHA 和版本。本地构建 MUST 能独立完成，产物发布 MUST 由显式发布步骤触发。
 
 #### Scenario: 本地构建包
 
@@ -120,7 +145,7 @@ Linux x64 GNU 的 npm 运行时 SHALL 提供与对应平台及 Playwright 兼容
 #### Scenario: 启动 npm 安装的服务
 
 - **WHEN** 用户通过由 npm 安装的 CLI 启动 BoxTeam
-- **THEN** CLI 从目标运行时代启动常驻 Launcher 和 Node 服务，诊断显示该代的 Node 版本
+- **THEN** CLI 使用目标运行时代提供的 Node 启动 Node 服务，Linux 常驻 Launcher 同样使用该代的 Node，诊断显示该代 Node 版本
 
 #### Scenario: 独立安装程序组装运行时
 

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.resources import files
@@ -12,7 +10,8 @@ from typing import Literal
 import commentjson
 import jsonschema
 
-from app.core.atomic_fs import fsync_directory
+from app.core.filesystem import atomic_write as publish_file
+from app.core.filesystem import atomic_write_private
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.plugin_versions import BUNDLED_PLUGIN_VERSION
 
@@ -29,24 +28,9 @@ class ConfigurationInstallation:
 
 
 def atomic_write(path: Path, content: bytes, mode: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise RuntimeError(f"拒绝覆盖符号链接: {path}")
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", dir=path.parent
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary_path.chmod(mode)
-        os.replace(temporary_path, path)
-        fsync_directory(path.parent)
-    finally:
-        if temporary_path.exists():
-            temporary_path.unlink()
+    publish_file(path, content, prepare_file=lambda candidate, _: candidate.chmod(mode))
 
 
 def resolve_config_resource_source(
@@ -216,7 +200,9 @@ def install_source_development_configuration(
     )
     env_path = config_root.expanduser().resolve() / ".env"
     if force or not env_path.exists():
-        atomic_write(env_path, source_env_path.read_bytes(), 0o600)
+        if env_path.is_symlink():
+            raise RuntimeError(f"拒绝覆盖符号链接: {env_path}")
+        atomic_write_private(env_path, source_env_path.read_bytes())
     return ConfigurationInstallation(
         config_paths=installation.config_paths,
         schema_paths=installation.schema_paths,

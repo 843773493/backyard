@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import replace
+from functools import cache
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -29,9 +31,7 @@ from app.core.user_identity import user_scope_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.network_proxy import capture_proxy_environment
 from app.schemas.internal_v2.config import ConfigSourceBaselineDTO
-from app.services.infrastructure.config import (
-    SHARED_USER_WORKSPACE_SOURCE_KEY,
-)
+from app.services.infrastructure.config.source_owner import shared_workspace_source_key
 from app.services.infrastructure.config.source_uri import (
     config_file_uri,
     inline_config_source_uri,
@@ -131,13 +131,22 @@ class ConfigSourceLayersMixin:
             paths[get_workspace_config_path(self._workspace_root).resolve()] = ("workspace_root_mutable_override", "workspace")
         return paths
 
-    def _source_identity(self, path: Path) -> tuple[str, ConfigSourceLayer]:
-        return self._source_locations().get(path, ("source_" + sha256(str(path).encode()).hexdigest(), "source"))
+    def _source_identity(
+        self, path: Path, *, locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
+    ) -> tuple[str, ConfigSourceLayer]:
+        if locations is None:
+            locations = self._source_locations()
+        if path in locations:
+            return locations[path]
+        return "source_" + sha256(str(path).encode()).hexdigest(), "source"
 
-    def _source_uri_for_path(self, path: Path, *, workspace_id: str | None = None) -> str:
-        if path == self._inline_config_path.resolve():
+    def _source_uri_for_path(
+        self, path: Path, *, workspace_id: str | None = None,
+        locations: Mapping[Path, tuple[str, ConfigSourceLayer]] | None = None,
+    ) -> str:
+        key, layer = self._source_identity(path, locations=locations)
+        if layer == "inline":
             return self._inline_source_uri()
-        key, layer = self._source_identity(path)
         workspace_id = workspace_id or self._source_owner_workspace_id
         if layer == "workspace" or self._workspace_root is not None and path.is_relative_to(self._workspace_root):
             if self._workspace_root is None:
@@ -151,29 +160,34 @@ class ConfigSourceLayersMixin:
         frozen_inline_uri: str | None = None,
         workspace_id: str | None = None,
         schema_path: Path | None = None,
+        entry: Path | None = None,
     ) -> ConfigGraph:
         schema = self._load_schema(schema_path)
-        entry = (get_workspace_config_path(self._workspace_root) if self._workspace_root is not None
-                 else self._get_workspace_local_config_path())
+        if entry is None:
+            entry = (get_workspace_config_path(self._workspace_root) if self._workspace_root is not None
+                     else self._get_workspace_local_config_path())
         known = self._source_locations()
         overrides = self._runtime_config_overrides if runtime_override is None else runtime_override
         inline_path = self._inline_config_path.resolve()
+        owner_id = workspace_id or self._source_owner_workspace_id or (
+            load_or_create_workspace_id(self._workspace_root) if self._workspace_root is not None else user_scope_id()
+        )
 
+        @cache
         def source_uri(path: Path) -> str:
             if frozen_inline_uri is not None and path == inline_path:
                 return frozen_inline_uri
-            return self._source_uri_for_path(path, workspace_id=workspace_id)
+            return self._source_uri_for_path(path, workspace_id=owner_id, locations=known)
 
         return ConfigGraph(
             domain="workspace", version=WORKSPACE_CONFIG_VERSION,
-            owner_id=workspace_id or self._source_owner_workspace_id or (load_or_create_workspace_id(self._workspace_root)
-                if self._workspace_root is not None else user_scope_id()),
+            owner_id=owner_id,
             entry=entry, aliases={"builtin:workspace": self._inline_config_path,
                 "user:workspace": self._get_workspace_config_path(),
                 "user:workspace_local": self._get_workspace_local_config_path()},
             settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": schema["$defs"]},
             options_schema={"$ref": "#/$defs/effectiveOptions", "$defs": schema["$defs"]},
-            source_uri=source_uri, source_key=lambda path: self._source_identity(path)[0],
+            source_uri=source_uri, source_key=lambda path: self._source_identity(path, locations=known)[0],
             authorize_source=lambda path: ".boxteam" not in path.parts or self._workspace_root is not None
                 and path.is_relative_to(self._workspace_root),
             registered_uris={source_uri(path): path for path in known},
@@ -223,11 +237,12 @@ class ConfigSourceLayersMixin:
                 return frozen_files[path]
             return read_stable_config_file(path)
 
-        paths = {key: path for path, (key, _) in self._source_locations().items()}
+        locations = self._source_locations()
+        paths = {key: path for path, (key, _) in locations.items()}
         current = getattr(self, "_candidate_source_graph", None)
         if current is not None:
             paths.update({current.source_keys[uri]: path for uri, path in current.source_locations.items()})
-        overrides = ({self._source_uri_for_path(paths[source_override[0]]): source_override[1]}
+        overrides = ({self._source_uri_for_path(paths[source_override[0]], locations=locations): source_override[1]}
                      if source_override is not None else None)
         graph = self._build_source_graph(document_overrides=overrides, read_source=read_source)
         self._candidate_source_graph = graph
@@ -236,16 +251,20 @@ class ConfigSourceLayersMixin:
             workspace = cast(Mapping[str, ConfigValue], scope.settings["workspace"])
             # 所有已配置消费者在发布前解析，暖读与历史恢复不延迟读取新文件。
             self.resolve_configured_models(graph, workspace)
+            # 声明所依赖的文件也进入同一份来源基线，包括被工作区覆盖的共享成员。
+            self._resolve_source_declarations(graph, validate=not operation_only)
         except Exception as error:
             if import_sources:
                 self._record_failed_source_read(graph, error)
             raise
         ordered = list(dict.fromkeys([node.location.path for node in scope.chain] + list(graph.dependencies)))
+        source_uris = {path: uri for uri, path in graph.source_locations.items()}
         details = []
         source_configs: dict[Path, dict[str, object]] = {}
         for precedence, path in enumerate(ordered):
-            uri = self._source_uri_for_path(path)
-            key, layer = self._source_identity(path)
+            uri = source_uris[path]
+            key = graph.source_keys[uri]
+            _, layer = self._source_identity(path, locations=locations)
             file = graph.dependencies[path]
             document = cast(dict[str, object], thaw(graph.source_documents[uri]))
             source_configs[path] = document
@@ -541,6 +560,10 @@ class ConfigSourceLayersMixin:
                 source_generation=source.source_generation, workspace_id=workspace_id, status=status,
                 layer_revision=source.layer_revision, layer_digest=source.layer_digest,
                 result=result, error=error)
+        if result in {"applied", "unchanged"} and service._workspace_state_store is not None:
+            with closing(service._workspace_state_store.connection()) as workspace:
+                workspace.execute("BEGIN")
+                owner.settle_superseded_deliveries(workspace, workspace_id)
 
     def _record_failed_source_read(self, graph: ConfigGraph, error: Exception) -> None:
         """无效文档不物化为可用配置，但实际共享来源的失败必须可查询。"""
@@ -561,13 +584,7 @@ class ConfigSourceLayersMixin:
         """沿原来源账本按实际文件身份汇总；工作区自行观察并提交，不由 Gateway 驱动。"""
         if self._source_owner is None or self._source_owner_workspace_id is None:
             return None
-        if source_key == "workspace_mutable_override":
-            return SHARED_USER_WORKSPACE_SOURCE_KEY
-        if source_key == "workspace_local_mutable_override":
-            return "workspace:user_local"
-        if source_key is not None and source_key.startswith("source_"):
-            return "workspace:" + source_key
-        return None
+        return shared_workspace_source_key(source_key)
 
     def _get_workspace_local_config_path(self) -> Path:
         if self._config_path is None:

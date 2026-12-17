@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessageChunk, ToolMessage
@@ -163,7 +162,7 @@ async def test_real_tool_callbacks_keep_execution_intervals_when_consumer_is_del
             agent=ToolAgent(), input_payload={}, config={}, session_id=SESSION_ID, thread_id=thread,
             job_id=accepted["job_id"], turn_id=accepted["turn_id"], agent_id="default",
             extension_skill_names_resolver=None, publish=publish,
-            session_changes_service=AsyncMock(), workspace_root=tmp_path,
+            workspace_root=tmp_path,
             message_stream_runtime=runtime,
         )
 

@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef } from "react";
 import { errorMessage } from "../../utils/errorMessage";
+import { isDefinitiveHttpRejection } from "../../api/http";
+import { queryMessageSubmission } from "../../api/session/sessionMessages";
 
 import {
-  clearPendingRequests as apiClearPendingRequests,
+  withdrawPendingRequests as apiWithdrawPendingRequests,
   reorderPendingRequests as apiReorderPendingRequests,
   listThreadPendingRequests as apiListThreadPendingRequests,
   removePendingRequest as apiRemovePendingRequest,
   updatePendingRequestPolicy as apiUpdatePendingRequestPolicy,
+  type PendingWithdrawalTarget,
 } from "../../pendingRequestsApi";
 import { cloneMaps } from "../../state/appStateMaps";
 import {
@@ -17,6 +20,7 @@ import type {
   PendingRequestList,
   Session,
 } from "../../types/backend";
+import type { RequireThreadAction } from "../session/useThreadActionAvailability";
 import type { SetAppState } from "../contentViewLoaderTypes";
 
 
@@ -25,19 +29,22 @@ export function usePendingRequestActions({
   currentSession,
   currentThreadId,
   currentSessionGatewayWorkspaceId,
-  currentSessionCacheKey,
+  currentThreadScopeKey,
+  requireThreadAction,
   setState,
 }: {
   apiPort: number;
   currentSession: Session | null;
   currentThreadId?: string;
   currentSessionGatewayWorkspaceId: string | null;
-  currentSessionCacheKey: string | null;
+  currentThreadScopeKey: string | null;
+  requireThreadAction?: RequireThreadAction;
   setState: SetAppState;
 }) {
   const orderRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => orderRequest.current?.abort(), [currentSessionCacheKey, currentThreadId]);
+  useEffect(() => () => orderRequest.current?.abort(), [currentThreadScopeKey, currentThreadId]);
   const requireTarget = useCallback(() => {
+    requireThreadAction?.("write");
     if (!currentSession) {
       throw new Error("当前没有可操作的会话");
     }
@@ -47,13 +54,14 @@ export function usePendingRequestActions({
       sessionId: currentSession.session_id,
       threadId,
       workspaceId: currentSessionGatewayWorkspaceId,
-      cacheKey: currentSessionCacheKey ?? currentSession.session_id,
+      cacheKey: currentThreadScopeKey ?? currentSession.session_id,
     };
   }, [
     currentSession,
     currentThreadId,
-    currentSessionCacheKey,
+    currentThreadScopeKey,
     currentSessionGatewayWorkspaceId,
+    requireThreadAction,
   ]);
 
   const replaceSnapshot = useCallback((
@@ -69,7 +77,7 @@ export function usePendingRequestActions({
       const next = cloneMaps(previous);
       writePendingSnapshot(
         next.pendingConversations,
-        next.activeJobIdsBySession,
+        next.activeJobIdsByThreadScope,
         snapshot,
         sessionCacheKey,
         next.pendingQueueVersions,
@@ -100,6 +108,7 @@ export function usePendingRequestActions({
       threadId: string;
     },
     request: () => Promise<PendingRequestList>,
+    confirmAfterLostResponse?: () => Promise<boolean>,
   ) => {
     try {
       const snapshot = await request();
@@ -114,6 +123,8 @@ export function usePendingRequestActions({
           target.cacheKey,
           target.threadId,
         );
+        if (confirmAfterLostResponse && !isDefinitiveHttpRejection(error)
+          && await confirmAfterLostResponse()) return;
       } catch (recoveryError) {
         const recoveryMessage = errorMessage(recoveryError);
         // 必须是同一个错误对象：上层按 HttpRequestError 与 status 判断语义。
@@ -126,8 +137,9 @@ export function usePendingRequestActions({
     }
   }, [refreshSnapshot, replaceSnapshot]);
 
-  const removePendingRequest = useCallback(async (messageId: string) => {
+  const removePendingRequest = useCallback(async (messageId: string, operationId?: string) => {
     const target = requireTarget();
+    const workspaceKey = target.workspaceId;
     await applyServerMutation(target, () =>
       apiRemovePendingRequest(
         apiPort,
@@ -135,19 +147,42 @@ export function usePendingRequestActions({
         messageId,
         target.workspaceId,
       ),
+      operationId && workspaceKey ? async () => {
+        const result = await queryMessageSubmission(apiPort, {
+          sessionId: target.sessionId, threadId: target.threadId, workspaceKey,
+        }, operationId);
+        return result.accepted?.message_id === messageId && result.accepted.disposition === "withdrawn";
+      } : undefined,
     );
   }, [apiPort, applyServerMutation, requireTarget]);
 
-  const clearPendingRequests = useCallback(async () => {
+  const withdrawPendingRequests = useCallback(async (targets: readonly PendingWithdrawalTarget[]) => {
     const target = requireTarget();
-    await applyServerMutation(target, () =>
-      apiClearPendingRequests(
-        apiPort,
-        target.sessionId,
-        target.workspaceId,
-        target.threadId,
-      ),
-    );
+    const { sessionId, threadId, workspaceId } = target;
+    const ids = targets.map(({ messageId }) => messageId);
+    let outcomes: Record<string, string> = {};
+    await applyServerMutation(target, async () => {
+      const result = await apiWithdrawPendingRequests(apiPort, sessionId, threadId, ids, workspaceId);
+      if (Object.keys(result.outcomes).length !== ids.length
+        || ids.some(id => !["withdrawn", "claimed", "not_pending"].includes(result.outcomes[id]))) {
+        throw new Error("排队消息撤回回执与请求目标不一致");
+      }
+      outcomes = result.outcomes;
+      return result.snapshot;
+    }, workspaceId ? async () => {
+      const receipts = await Promise.all(targets.map(async ({ messageId, operationId }) => {
+        if (!operationId) return [messageId, undefined] as const;
+        const { accepted } = await queryMessageSubmission(apiPort, { sessionId, threadId, workspaceKey: workspaceId }, operationId);
+        const disposition = accepted?.message_id === messageId ? accepted.disposition : undefined;
+        const outcome = disposition === "withdrawn" ? "withdrawn"
+          : disposition === "opened" || disposition === "applied" ? "claimed" : undefined;
+        return [messageId, outcome] as const;
+      }));
+      if (receipts.some(([, outcome]) => !outcome)) return false;
+      outcomes = Object.fromEntries(receipts) as Record<string, string>;
+      return true;
+    } : undefined);
+    return outcomes;
   }, [apiPort, applyServerMutation, requireTarget]);
 
   const updatePendingRequestPolicy = useCallback(async (
@@ -193,7 +228,7 @@ export function usePendingRequestActions({
   return {
     reorderPendingRequests,
     removePendingRequest,
-    clearPendingRequests,
+    withdrawPendingRequests,
     updatePendingRequestPolicy,
   };
 }

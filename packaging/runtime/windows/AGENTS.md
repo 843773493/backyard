@@ -16,7 +16,7 @@ Windows 后台便携包与安装器组装，以及其原生启动器。共享安
 
 - 唯一编排入口为 `buildWindowsDistribution`，由平台 builder 提供源码、staging、产物目录与命令执行函数。
 - runtime 与 Electron 安装器使用 `packaging/installers/windows.nsi`；模板、原生源码与组装实现纳入现有构建输入指纹。
-- NSIS 输入使用短物理路径；归档写完后才交付，成功与失败均释放本次短路径。
+- NSIS 输入使用短物理路径；归档写完后才交付。后台运行时构建清理自己创建的短路径，桌面入口提供的短路径由桌面入口在所有阶段结束后清理。
 - 不保留旧位置的转发脚本或模板副本。
 - 发行目录、便携 ZIP 与安装器统一使用 `boxteam-runtime-windows-x64-<版本>` 前缀；`distribution.test.mjs` 验证完整 staging，测试输入位于 `out/tests/packaging/runtime/windows/distribution/`，不放入共享 ZIP 测试。
 

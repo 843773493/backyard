@@ -25,7 +25,15 @@ from boxteam_plugin_sdk.logging_contract import (
     load_runtime_log_contract,
 )
 
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import (
+    atomic_write,
+    file_has_open_handles,
+    native_io_path,
+    open_append_for_security_check,
+    open_private_file,
+    require_private_file_access,
+    restrict_private_path_access,
+)
 from app.gateway.runtime.process_groups import (
     _capture_posix_group_leader_start_marker,
     _posix_group_is_alive,
@@ -57,14 +65,15 @@ class ProcessLogOwnership:
             if guard_path.is_symlink() or self.record_path.is_symlink():
                 raise RuntimeError("日志所有权文件不允许是符号链接")
             flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-            with os.fdopen(os.open(guard_path, flags, 0o600), "a+b") as stream:
-                restrict_private_path_access(guard_path, descriptor=stream.fileno())
+            with os.fdopen(os.open(native_io_path(guard_path), flags, 0o600), "a+b") as stream:
+                require_private_file_access(guard_path, descriptor=stream.fileno())
                 portalocker.lock(stream, portalocker.LOCK_EX | portalocker.LOCK_NB)
                 yield
 
     def read(self) -> dict[str, object] | None:
         try:
-            payload = json.loads(self.record_path.read_text(encoding="utf-8"))
+            with open_private_file(self.record_path) as stream:
+                payload = json.loads(stream.read().decode("utf-8"))
         except FileNotFoundError:
             return None
         if not isinstance(payload, dict) or payload.get("version") != 1:
@@ -81,16 +90,7 @@ class ProcessLogOwnership:
         return _previous_writer_is_alive(previous)
 
     def write(self, payload: dict[str, object]) -> None:
-        temporary = self.record_path.with_name(self.record_path.name + f".{uuid4().hex}.tmp")
-        try:
-            with temporary.open("x", encoding="utf-8") as stream:
-                restrict_private_path_access(temporary, descriptor=stream.fileno())
-                json.dump(payload, stream, ensure_ascii=False)
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(self.record_path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        atomic_write(self.record_path, json.dumps(payload, ensure_ascii=False), sync_directory=False)
 
     def _owned(self) -> dict[str, object]:
         payload = self.read()
@@ -105,7 +105,7 @@ class ProcessLogOwnership:
                 raise RuntimeError("进程日志不能重复交付子进程")
             self.write({**payload, "phase": "spawning"})
 
-    def bind_process(self, pid: int) -> None:
+    def bind_process(self, pid: int, *, supervisor_pid: int | None = None) -> None:
         with self.guard():
             payload = self._owned()
             if payload.get("phase") != "spawning":
@@ -114,8 +114,11 @@ class ProcessLogOwnership:
             marker = _capture_posix_group_leader_start_marker(pid) if os.name == "posix" else None
             if os.name == "posix" and marker is None:
                 raise RuntimeError("子进程已退出，无法确认日志写入组")
-            self.write({**payload, "phase": "process", "pid": pid,
-                        "created_at": process.create_time(), "group_start_marker": marker})
+            process_record = {**payload, "phase": "process", "pid": pid,
+                              "created_at": process.create_time(), "group_start_marker": marker}
+            if supervisor_pid is not None:
+                process_record["supervisor"] = {"pid": supervisor_pid, "created_at": psutil.Process(supervisor_pid).create_time()}
+            self.write(process_record)
 
     def confirm_service_process(
         self, pid: int, created_at: float, *, root_pid: int, root_created_at: float,
@@ -147,6 +150,10 @@ class ProcessLogOwnership:
                 raise RuntimeError("日志进程树身份记录不完整")
             return root_pid, float(root_created_at), float(writer_created_at)
 
+    def supervisor_identity(self) -> psutil.Process | None:
+        with self.guard():
+            return _process_for_identity(self._owned().get("supervisor"))
+
     def release(self) -> None:
         """只有原控制器或已核实整个进程组关闭的 owner 才可释放。"""
         with self.guard():
@@ -176,6 +183,8 @@ class ProcessLogFile(io.TextIOWrapper):
         self._constructed = True
 
     def begin_spawn(self) -> None:
+        if sys.platform != "win32":
+            portalocker.lock(self.descriptor, portalocker.LOCK_EX | portalocker.LOCK_NB)
         self.ownership.begin_spawn()
         self.child_started = True
 
@@ -195,22 +204,38 @@ class ProcessLogFile(io.TextIOWrapper):
             self.release_ownership()
 
 
+def _process_for_identity(record: object) -> psutil.Process | None:
+    if record is None:
+        return None
+    if not isinstance(record, dict) or type(record.get("pid")) is not int or not isinstance(record.get("created_at"), (int, float)):
+        raise RuntimeError("原生监督器身份记录不完整")
+    try:
+        process = psutil.Process(record["pid"])
+        return process if process.create_time() == record["created_at"] else None
+    except psutil.NoSuchProcess:
+        return None
+
+
 def _previous_writer_is_alive(payload: dict[str, object]) -> bool:
     phase = payload.get("phase")
-    if phase == "stream":
+    if phase in {"stream", "spawning"}:
         path = Path(str(payload["path"]))
         if runtime_log_path_identity(path) != (payload.get("device"), payload.get("inode")):
             raise RuntimeError("原日志文件身份已变化，拒绝轮转")
         if sys.platform == "win32":
-            return _windows_log_has_open_handles(path)
+            return file_has_open_handles(path)
         with path.open("r+b") as probe:
             try:
                 portalocker.lock(probe, portalocker.LOCK_EX | portalocker.LOCK_NB)
             except portalocker.exceptions.LockException:
                 return True
         return False
-    if phase == "spawning":
-        raise RuntimeError("日志交付曾中断，无法证明子进程是否仍持有描述符；拒绝轮转")
+    if (supervisor := _process_for_identity(payload.get("supervisor"))) is not None:
+        try:
+            if supervisor.status() not in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}:
+                return True
+        except psutil.NoSuchProcess:
+            pass
     pid = payload.get("pid")
     created_at = payload.get("created_at")
     if type(pid) is not int or not isinstance(created_at, (int, float)):
@@ -232,27 +257,8 @@ def _previous_writer_is_alive(payload: dict[str, object]) -> bool:
         raise RuntimeError("日志所有权阶段非法")
     if not alive and sys.platform == "win32":
         # Windows 根退出不代表后代排空；独占打开可核实是否仍有继承句柄。
-        return _windows_log_has_open_handles(Path(str(payload["path"])))
+        return file_has_open_handles(Path(str(payload["path"])))
     return True
-
-
-def _windows_log_has_open_handles(path: Path) -> bool:
-    if sys.platform == "win32":
-        import pywintypes
-        import win32file
-
-        try:
-            handle = win32file.CreateFile(
-                str(path), win32file.GENERIC_WRITE, 0, None,
-                win32file.OPEN_EXISTING, 0, None,
-            )
-        except pywintypes.error as error:
-            if error.winerror == 32:  # ERROR_SHARING_VIOLATION
-                return True
-            raise
-        handle.Close()
-        return False
-    raise RuntimeError("Windows 文件共享证明只能在目标平台执行")
 
 
 def _log_family_snapshot(files: set[Path]) -> dict[Path, tuple[int, int, int, int]]:
@@ -347,7 +353,9 @@ class ProcessLogStore:
                 total -= sum(item[2] for item in snapshot.values())
         return removed
 
-    def open(self, role: str, instance: str | int | None = None) -> ProcessLogFile:
+    def open(
+        self, role: str, instance: str | int | None = None, *, inherited_stream: bool = False,
+    ) -> ProcessLogFile:
         log_path = self.path_for(role, instance)
         file_name = log_path.name
         stage = "create_directory"
@@ -365,24 +373,39 @@ class ProcessLogStore:
                     raise RuntimeError("进程日志仍有活动写入者，拒绝重开或轮转")
                 stage = "rotate"
                 self._rotate_if_needed(log_path)
-                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-                if hasattr(os, "O_NOFOLLOW"):
-                    flags |= os.O_NOFOLLOW
+                flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
                 stage = "open"
-                descriptor = os.open(log_path, flags, 0o600)
                 try:
-                    stage = "file_permissions"
-                    restrict_private_path_access(log_path, descriptor=descriptor)
+                    descriptor = os.open(native_io_path(log_path), flags | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    descriptor = open_append_for_security_check(log_path)
+                    existing = True
+                else:
+                    existing = False
+                try:
+                    if existing:
+                        stage = "file_permissions"
+                        require_private_file_access(log_path, descriptor=descriptor)
                     device, inode = runtime_log_file_identity(descriptor)
                     sink = {"path": str(ownership.path), "owner_id": ownership.owner_id,
                             "role": role, "source": "gateway", "device": device, "inode": inode}
                     stage = "ownership_record"
-                    ownership.write({"version": 1, **sink, "phase": "controller",
-                                     "pid": os.getpid(), "created_at": psutil.Process().create_time()})
+                    if inherited_stream:
+                        # POSIX 的 flock 随打开描述继承；Windows 直接核对共享文件句柄。
+                        if sys.platform != "win32":
+                            portalocker.lock(descriptor, portalocker.LOCK_EX | portalocker.LOCK_NB)
+                        writer = {"phase": "stream"}
+                    else:
+                        writer = {"phase": "controller", "pid": os.getpid(),
+                                  "created_at": psutil.Process().create_time()}
+                    ownership.write({"version": 1, **sink, **writer})
                     return ProcessLogFile(descriptor, ownership, sink)
-                except BaseException:
-                    os.close(descriptor)
-                    ownership.discard()
+                except BaseException as error:
+                    try:
+                        os.close(descriptor)
+                        ownership.discard()
+                    except (OSError, RuntimeError) as cleanup_error:
+                        error.add_note(f"进程日志打开后收尾失败: {cleanup_error!r}")
                     raise
         except OSError as error:
             logger.exception("进程日志访问失败: root=%s log=%s stage=%s", self.root, file_name, stage)
@@ -399,6 +422,7 @@ class ProcessLogStore:
         path = self.path_for(role, instance).absolute()
         ownership = ProcessLogOwnership(path, sink["owner_id"])
         try:
+            restrict_private_path_access(path.parent, is_directory=True)
             with ownership.guard():
                 payload = ownership._owned()
                 if payload.get("phase") != "process" or payload.get("pid") != proof.get("pid"):
@@ -408,8 +432,9 @@ class ProcessLogStore:
                         raise RuntimeError(f"受管进程日志去向不匹配: field={key}")
                 if sink.get("path") != str(path) or not _previous_writer_is_alive(payload):
                     raise RuntimeError("受管进程日志写入者已变化")
-                if runtime_log_path_identity(path) != (sink.get("device"), sink.get("inode")):
-                    raise RuntimeError("受管进程日志文件已被替换")
+                with open_private_file(path) as stream:
+                    if runtime_log_file_identity(stream.fileno()) != (sink.get("device"), sink.get("inode")):
+                        raise RuntimeError("受管进程日志文件已被替换")
         except OSError as error:
             logger.exception("接管进程日志访问失败: role=%s path=%s", role, path)
             raise type(error)(error.errno, f"接管进程日志访问失败: role={role}, stage=adopt") from error

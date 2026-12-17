@@ -15,6 +15,7 @@ infrastructure/
 ├── events/                    有界事件 channel 与 typed 事件合同
 ├── file_transfers/            私有文件字节接收、验证和传输状态
 ├── gateway_search/            复用原 Gateway 连接的发现与联邦搜索传输
+├── message_stream_index/      消息流身份、过程回收与失败活动分页索引
 ├── mcp/                       MCP 连接、工具目录与 Agent 工具适配
 ├── persistent_tasks/          持久任务定义版本、运行账本与轻量事件
 ├── node_debug/                Node 调试运行时；按 breakpoint/config/process/session 分区
@@ -30,8 +31,8 @@ infrastructure/
 ├── workspace_state_store/     工作区 SQLite 状态库与迁移
 └── 根级模块（仍实际放在本层）
     ├── 外部服务客户端与资源租约
-    │   ├── browser_manager_client.py
-    │   └── terminal_manager_client.py
+    │   ├── browser_plugin_client.py
+    │   └── terminal_plugin_client.py
     ├── Gateway 通信客户端
     │   ├── gateway_client_common.py
     │   ├── gateway_communication_client.py
@@ -39,7 +40,6 @@ infrastructure/
     ├── 会话、队列与后台工作状态
     │   ├── message_stream_store.py
     │   ├── pending_queue_migration.py
-    │   ├── session_changes_store.py
     │   └── background_work_store.py
     ├── 工具结果与选择持久化
     │   ├── tool_output_store.py
@@ -49,7 +49,7 @@ infrastructure/
     ├── 前端 HTML 快照
     │   └── html_snapshot_store.py
     ├── 工作区文件与服务装配
-    │   ├── file_tree_shortcut_store.py  会话快捷目录快照与新会话的工作区默认值
+    │   ├── file_tree_shortcut_store.py  工作区与会话各自的文件夹收藏
     │   ├── workspace_file_watch_service.py
     │   └── workspace_service.py
     └── 其他基础设施
@@ -95,4 +95,5 @@ infrastructure/
 - 消息流派生快照及裁剪前快照共用每条流唯一的写入任务，写入期间合并为最新待写版本；不读回旧快照比较序号，不为每个触发点排队保留历史状态。逐事件 fsync 后，裁剪须等待该任务发布当前快照；提交取消也须等追加、快照与裁剪结算再释放流锁。冷恢复仍完整校验。
 - 消息流实时订阅队列只保存已提交事件，不携带持久化 checkpoint；慢订阅与溢出不能滞留多份历史正文快照，重同步仍从原快照入口取得独立状态。
 - 消息流启动恢复与普通冷读取必须共用完整恢复入口，不直接信任高水位快照或另行发布部分缓存；终态校验后立即卸载缓存，空日志保持无事件的原有语义。
+- 消息流过程完成精确终态和持久投影交接后进入回收候选。Workspace 每分钟经原目录索引分批触发回收。同一流锁串行化读取占用与过期发布。原文件清理期间持有 Session 删除流程等待的操作锁，普通写操作继续经原 Session 写准入。恢复与精确读取识别已过期记录，历史版本与失败摘要仍由原 owner 提供。
 - 消息流ID定位由原store统一验证：请求、索引、生成端及三个文件模板共用单一文件名约束；不得把路径或URI解释为ID，也不得将显式空值当成未提供而回退，保留既有合法不透明ID格式。

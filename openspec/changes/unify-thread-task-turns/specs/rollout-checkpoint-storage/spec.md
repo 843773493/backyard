@@ -96,17 +96,17 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 
 ### Requirement: Fork 存储归属与历史执行事实必须分离
 
-存储 SHALL 保留复制历史的 local ID、原正文、时间、owner scope 与 plan/request/content hash，以目标 catalog/资源根和冻结的 namespace binding 确定当前读取归属。完整 rollout 按一致磁盘快照保留原字节和 committed offset；view 前缀按所选成员及必需正文依赖读取，布局变化只重建必要目标 offset 索引，不重写记录。新请求属于目标当前身份，历史请求仍属于当时执行事实。该合同不得通过跳过 typed owner、revision、hash、length 校验实现。
+存储 SHALL 保留复制历史的 local ID、时间、owner scope、plan/request/content hash 和仍留存且属于复制范围的原正文，以目标 catalog/资源根和冻结的 namespace binding 确定当前读取归属。完整 rollout 按一致磁盘快照保留原字节和 committed offset；view 前缀按所选成员及必需正文依赖读取，布局变化只重建必要目标 offset 索引，不重写记录。新请求属于目标当前身份，历史请求仍属于当时执行事实。该合同不得通过跳过 typed owner、revision、hash、length 校验实现。
 
 fork 的范围、历史 local ID 保留、当前存储归属与历史执行 scope 分离、目标 URI、资源处理及不可恢复历史策略 MUST 具名消费 `checkpoint-context-branching/spec.md` 的 fork requirements；本 capability 不另设逐实体 remap、全量 hash 重算或仅 main-thread 的复制合同。
 
-正常 fork SHALL 复用原 storage owner 的当前格式闸门，只接受格式4及其登记的当前 SQLite 结构；SQLite 结构版本由原 owner 登记。旧格式1／2、未知版本或不匹配的结构在目标发布前明确拒绝并保留原件，不要求或调用已退出支持的 importer，不在 fork 中即时转换。新目标 main/child 的当前执行状态为空，导入历史不可 resume；后续新输入或 replay_as_new_turn 新建目标 Turn/root/acceptance/execution。历史 local acceptance key 只用于历史核验，不接受其作为新目标请求准入。
+正常 Fork 只接受格式4及当前 SQLite 结构。受支持旧 SQLite 的已冻结来源仅在未发布候选中由原 storage owner 升级，沿同一 Fork 恢复链发布。新目标 main/child 的当前执行状态为空，导入历史不可 resume；后续新输入或 replay_as_new_turn 新建目标 Turn/root/acceptance/execution。历史 local acceptance key 只用于历史核验，不接受其作为新目标请求准入。
 
 导入的 steer 输入及回执 SHALL 沿原 namespace binding 保留捕获时的历史状态与适用的首次封存关系，不进入目标当前操作幂等空间、活动 pending 快照或请求候选。启动时将 pending 结为 not_applied 的规则只适用于当前可运行 owner，不得改写 imported history；导入的 pending 只表示捕获时未应用，按原只读来源标识展示，不新增状态或伪造结算。完整快照及 view 前缀复制 SHALL 保留所选历史需要的引用依赖，依赖存在不授予执行或发送资格。
 
 #### Scenario: 磁盘快照不改写正文和业务 hash
 
-- **WHEN** 完整复制 source thread 的 JSONL、SQLite 和已封存 detail/request snapshot
+- **WHEN** 完整复制 source thread 的 JSONL、SQLite 和仍留存的 detail/request snapshot
 - **THEN** 历史原字节、local ID 和业务 hash 保持；读取按目标本地归属 binding 校验，不逐项分配新 ID、改写 sealed scope 或重新计算全部请求
 
 #### Scenario: view 前缀的索引落在目标文件

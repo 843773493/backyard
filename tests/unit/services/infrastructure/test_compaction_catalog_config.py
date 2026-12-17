@@ -21,7 +21,7 @@ def _config_service(tmp_path: Path, sources: list[dict[str, object]] | None) -> 
     config_path.write_text(
         json.dumps(
             {
-                "config_version": 6,
+                "config_version": 7,
                 "extends": "builtin:workspace",
                 "settings": {"workspace": {"runtime": runtime}},
             }

@@ -121,18 +121,6 @@ class ContextSourceControlOwnerMixin:
                 manager.restore_committed_baseline(state.source_id, lambda _revision, body=baseline: body)
             manager.observe(state.source_id, content, revision=state.latest_revision, rebuild=rebuild).require_tracked()
 
-    def receive_team_source_observation(self, session_id: str, thread_id: str, *, ledger_revision: int,
-                                       event_hash: str, payload_json: str) -> None:
-        with self._lock:
-            self._storage.checkpoints.receive_team_source_observation(session_id, thread_id, ledger_revision=ledger_revision,
-                                                          event_hash=event_hash, payload_json=payload_json)
-
-    def require_team_source_observation(self, session_id: str, thread_id: str, *, ledger_revision: int,
-                                       event_hash: str, payload_json: str) -> None:
-        with self._lock:
-            self._storage.checkpoints.require_team_source_observation(session_id, thread_id, ledger_revision=ledger_revision,
-                                                          event_hash=event_hash, payload_json=payload_json)
-
     def context_source_control_owner_available(
         self,
         owner: ContextSourceOwnerKey,

@@ -6,6 +6,7 @@ from enum import StrEnum
 class BrowserToolId(StrEnum):
     LIST_PAGE = "listBrowserPage"
     OPEN_PAGE = "openBrowserPage"
+    CLOSE = "closeBrowser"
     READ_PAGE = "readPage"
     NAVIGATE_PAGE = "navigatePage"
     CLICK_ELEMENT = "clickElement"
@@ -26,8 +27,6 @@ DEBUGGING_TOOL_NAMES = frozenset(
         "list_debug_runs",
         "select_debug_run",
         "create_debug_configuration",
-        "activate_debug_configuration",
-        "delete_debug_configuration",
         "start_debugging",
         "stop_debugging",
         "step_over",

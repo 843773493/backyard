@@ -79,7 +79,7 @@ def test_installed_builtin_agents_share_defaults_and_enforce_role_tools(
     )
     assert service.get_default_agent_id() == "default"
     assert service.development_test_tools_enabled() == (profile == "development")
-    assert {"start_debugging", "connections.manage", "send_channel_message"} <= service.resolve_agent_tool_policy("default").enabled_names
+    assert {"start_debugging", "connections.manage", "send_channel_message", "create_skill"} <= service.resolve_agent_tool_policy("default").enabled_names
     assert "edit_file" in service.resolve_agent_tool_policy("coder").enabled_names
 
     local_reads = {"read_file", "glob", "grep", "search_tools"}

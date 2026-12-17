@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
-from app.abstractions.terminal.resources import TerminalSnapshot
-from app.abstractions.workspace_resources import RetentionScope
+from app.abstractions.terminal.resources import (
+    IndependentTerminalCommand,
+    TerminalSnapshot,
+)
+from app.abstractions.workspace_resources import (
+    ResourceRequestNotDispatched,
+    RetentionScope,
+)
 from app.services.business.workspace_resources.facts import (
     observe_resource,
     resource_projection,
 )
 from app.services.business.workspace_resources.operations import (
+    OPERATION_ADMISSION_WAIT_SECONDS,
     ResourceOperations,
     resource_operation_dispatch,
 )
@@ -23,18 +31,22 @@ if TYPE_CHECKING:
 
 class TerminalOperations(ResourceOperations):
     _owner: TerminalResourceOwner
+    source_execution_id: str | None = None
 
     async def create_terminal(
         self, *, retention_scope: RetentionScope, title: str,
         agent_id: str | None = None, cwd: str | None = None,
         cols: int = 100, rows: int = 30,
+        independent: IndependentTerminalCommand | None = None,
     ) -> TerminalSnapshot:
         self._assert_open()
         if retention_scope not in {"thread", "workspace"}:
             raise ValueError(f"Terminal 保留范围无效: {retention_scope}")
+        if independent is not None and retention_scope != "workspace":
+            raise ResourceRequestNotDispatched("独立后台命令必须使用工作区保留范围")
         terminal = await self._owner._create(
             operation=self, retention_scope=retention_scope, title=title,
-            agent_id=agent_id, cwd=cwd, cols=cols, rows=rows,
+            agent_id=agent_id, cwd=cwd, cols=cols, rows=rows, independent=independent,
         )
         return terminal
 
@@ -48,8 +60,18 @@ class TerminalOperations(ResourceOperations):
             session_id=self._thread.session_id, thread_id=self._thread.thread_id,
         )
 
-    async def read_terminal(self, terminal_id: str) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.read_terminal(terminal_id))
+    async def read_terminal(
+        self, terminal_id: str, *,
+        observe_wait: Callable[[float], AbstractContextManager[None]] | None = None,
+    ) -> TerminalSnapshot:
+        transport = self._owner._transport
+        # 一次读取可在轮询窗口边界返回，准入和消费输出的请求各有原预算。
+        registration = (
+            observe_wait(OPERATION_ADMISSION_WAIT_SECONDS + transport.request_timeout_seconds)
+            if observe_wait is not None else nullcontext()
+        )
+        with registration:
+            return await self._call(terminal_id, lambda: transport.read_terminal(terminal_id))
 
     async def write_terminal(
         self, *, terminal_id: str, data: str, source: str = "agent", command: str | None = None,
@@ -59,20 +81,18 @@ class TerminalOperations(ResourceOperations):
         ))
 
     async def mark_terminal_backgrounded(self, terminal_id: str) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.mark_terminal_backgrounded(terminal_id))
+        return await self._call(terminal_id, lambda: self._owner._transport.mark_terminal_backgrounded(
+            terminal_id, source_execution_id=self.source_execution_id,
+        ))
 
     async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> TerminalSnapshot:
         async with self._resource(terminal_id) as record:
-            result = await self._call_locked(record, lambda: self._owner._transport.claim_terminal_completion_notification(
+            return await self._call_locked(record, lambda: self._owner._transport.claim_terminal_completion_notification(
                 terminal_id, completion_event_id=completion_event_id,
                 command_start_sequence=command_start_sequence,
             ))
-            origin = self._owner._leases.get(terminal_id)
-            if origin is not None and origin.created_by_turn_id is not None:
-                result["source_turn_id"] = origin.created_by_turn_id
-            return result
 
     async def finish_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
@@ -100,10 +120,10 @@ class TerminalOperations(ResourceOperations):
             if record.retention_scope == "workspace":
                 return await self._call_locked(record, lambda: self._owner._transport.get_resource(terminal_id))
             if record.source_thread != self._thread:
-                raise ValueError("只有来源 Thread 能回收临时命令执行")
+                raise ResourceRequestNotDispatched("只有来源 Thread 能回收临时命令执行")
             if any(lease.lease_id != self._lease_refs[terminal_id]
                    for lease in self._owner._leases.leases_for_resource(terminal_id)):
-                raise ValueError("临时命令仍有其它 operation lease，不能回收")
+                raise ResourceRequestNotDispatched("临时命令仍有其它 operation lease，不能回收")
             record.thread_associations = []
             return await self._owner._stop_or_delete(record, delete=True, lease_id=self._lease_refs[terminal_id])
 

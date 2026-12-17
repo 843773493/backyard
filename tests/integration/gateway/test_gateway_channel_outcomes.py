@@ -13,7 +13,9 @@ import psutil
 import pytest
 
 from app.core.resource_uri import thread_resource_uri
-from app.services.business.session_context_query.resources import session_resource_uri
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_uri,
+)
 from app.testing.model_stream import (
     StreamFrame,
     build_cassette,

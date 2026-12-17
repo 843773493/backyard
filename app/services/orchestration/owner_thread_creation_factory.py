@@ -29,8 +29,13 @@ from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.collaboration_fanout import (
     CollaborationFanoutRecord,
 )
+from app.core.session_control_thread_catalog.search import read_thread_name_page
 from app.core.session_lifecycle_gate import NavigationTopologyGate
 from app.core.thread_creation import ThreadCreationService
+from app.services.infrastructure.rollout_context.fork.numbering import (
+    allocate_fork_title,
+    next_fork_number,
+)
 
 __all__ = ["OwnerThreadCreationFactory"]
 
@@ -75,35 +80,66 @@ class OwnerThreadCreationFactory:
             control.bind_collaboration_publication(callback, publication_lock)
 
     @contextmanager
+    def open_session_control(self, session_id: str, read_only: bool = False) -> Iterator[SessionControlStore]:
+        """已发布 Session 共用同一控制连接与协作通知。"""
+        control_path = self._require_catalog_resolver().resolve_session_control_path(session_id)
+        with closing(SessionControlStore(control_path, read_only=read_only)) as control:
+            if not read_only:
+                self._controls.add(control)
+            try:
+                if not read_only and self._collaboration_publication is not None:
+                    control.bind_collaboration_publication(self._collaboration_publication, self._collaboration_lock)
+                yield control
+            finally:
+                self._controls.discard(control)
+
+    @contextmanager
     def for_owner_session(
         self, session_id: str, *, read_only: bool = False,
         prepared_copy: SessionCreationRecord | None = None,
     ) -> Iterator[ThreadCreationService]:
         """连接覆盖本次查询或完整创建，成功、异常和取消都显式关闭。"""
         resolver = self._require_catalog_resolver()
-        session_dir = (self._session_dir_for(session_id) if prepared_copy is None
-                       else resolver.resolve_prepared_session_node(prepared_copy))
-        control_store = SessionControlStore(session_dir / CONTROL_DATABASE_NAME, read_only=read_only)
-        with closing(control_store):
-            if not read_only and prepared_copy is None:
-                self._controls.add(control_store)
-            try:
-                if not read_only and prepared_copy is None and self._collaboration_publication is not None:
-                    control_store.bind_collaboration_publication(self._collaboration_publication, self._collaboration_lock)
-                yield ThreadCreationService(
-                    store=resolver.catalog_store,
-                    control_store=control_store,
-                    sessions_root=self._sessions_root,
-                    workspace_id=self._workspace_id,
-                    compute_capability_profile_hash=compute_capability_profile_hash,
-                    gate=self._gate,
-                    prepared_owner=(prepared_copy, session_dir) if prepared_copy is not None else None,
-                )
-            finally:
-                self._controls.discard(control_store)
+        if prepared_copy is None:
+            prepared_owner = None
+            scope = self.open_session_control(session_id, read_only)
+        else:
+            session_dir = resolver.resolve_prepared_session_node(prepared_copy)
+            prepared_owner = (prepared_copy, session_dir)
+            scope = closing(SessionControlStore(session_dir / CONTROL_DATABASE_NAME, read_only=read_only))
+        with scope as control:
+            yield ThreadCreationService(
+                store=resolver.catalog_store,
+                control_store=control,
+                sessions_root=self._sessions_root,
+                workspace_id=self._workspace_id,
+                compute_capability_profile_hash=compute_capability_profile_hash,
+                gate=self._gate,
+                prepared_owner=prepared_owner,
+            )
 
     def validate_owner_thread(self, session_id: str, thread_id: str) -> None:
         self._require_catalog_resolver().resolve_thread_node(session_id, thread_id)
+
+    def branch_labels(
+        self, session_id: str, thread_id: str, *, operation_key: str | None = None, reset: bool = False,
+    ) -> tuple[str, str, str]:
+        """从同一个来源 Thread 预览或分配分支名。"""
+        resolver = self._require_catalog_resolver()
+        thread_node = resolver.resolve_thread_node(session_id, thread_id)
+        node = resolver.catalog_store.get_node(session_id)
+        with self.open_session_control(session_id, read_only=True) as control, control.read_transaction():
+            selection = control.get_thread_selection(thread_id)
+            rows, _ = read_thread_name_page(
+                control.connection, after_thread_id=None, limit=1, scope="all",
+                only_thread_ids=(thread_id,), main_title=node.display_name,
+            )
+        source_title = rows[0].title or thread_id
+        title = (
+            f"{source_title}-{next_fork_number(thread_node)}" if operation_key is None
+            else allocate_fork_title(thread_node, operation_key, source_title, reset=reset)
+        )
+        return source_title, title, selection.agent_id
 
     def _require_catalog_resolver(self) -> SessionCatalogPathResolver:
         """child thread 唯一入口的 resolver 模式校验（fail closed）。"""
@@ -114,13 +150,3 @@ class OwnerThreadCreationFactory:
                 f"sessions_root={self._sessions_root}"
             )
         return self._resolver
-
-    def _session_dir_for(self, session_id: str) -> Path:
-        node = self._require_catalog_resolver().catalog_store.get_node(session_id)
-        locator = node.storage_relative_locator
-        if locator is None:
-            raise RuntimeError(
-                "owner session 节点缺 storage_relative_locator（catalog 被"
-                f"外部改动，fail closed）: session_id={session_id!r}"
-            )
-        return self._sessions_root / locator[len("sessions/"):]

@@ -11,7 +11,7 @@ import type { ComposerContextType } from "../app/appContext";
 export interface ComposerStateProjectionInput
   extends Omit<ComposerContextType, "state" | "getLatestAssistantContent"> {
   state: AppState;
-  currentSessionCacheKey: string | null;
+  currentThreadScopeKey: string | null;
   latestStateRef: MutableRefObject<AppState>;
 }
 
@@ -25,14 +25,14 @@ export interface ComposerStateProjection {
  * 同时提供读取最近一条非空助手正文的入口。 */
 export function useComposerStateProjection({
   state,
-  currentSessionCacheKey,
+  currentThreadScopeKey,
   latestStateRef,
   setStatus, sendMessage, refreshTurnHistory, compactSession, refreshGoal, updateGoal, clearGoal,
   switchAgent, switchModelPlan, switchContentView,
   createSession, renameSession, updateUiSettings,
 }: ComposerStateProjectionInput): ComposerStateProjection {
   const composerStateRef = useRef<ComposerStateSnapshot | null>(null);
-  const selectedComposerState = selectComposerState(state, currentSessionCacheKey);
+  const selectedComposerState = selectComposerState(state, currentThreadScopeKey);
   const composerState = reuseComposerStateSnapshot(
     composerStateRef.current,
     selectedComposerState,
@@ -43,9 +43,9 @@ export function useComposerStateProjection({
   const getLatestAssistantContent = useCallback((): string | null => {
     const latest = latestStateRef.current;
     if (!latest.currentSession) return null;
-    const scopeKey = currentSessionCacheKey;
+    const scopeKey = currentThreadScopeKey;
     const timeline = scopeKey
-      ? latest.turnTimelinesBySession.get(scopeKey)
+      ? latest.turnTimelinesByThreadScope.get(scopeKey)
       : null;
     if (timeline) {
       for (let index = timeline.orderedTurnIds.length - 1; index >= 0; index -= 1) {
@@ -62,7 +62,7 @@ export function useComposerStateProjection({
       }
     }
     return null;
-  }, [currentSessionCacheKey, latestStateRef]);
+  }, [currentThreadScopeKey, latestStateRef]);
 
   const composerValue = useMemo<ComposerContextType>(() => ({
     state: composerState,

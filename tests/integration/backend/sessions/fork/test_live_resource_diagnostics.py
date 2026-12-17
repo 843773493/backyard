@@ -48,7 +48,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 async def test_public_fork_native_failure_preserves_live_resource_facts(
     production_fork_container: AppContainer,
     fork_execution_source: SessionDTO,
-    fork_diagnostic_sink: tuple[Path, list[BaseException]] | None,
+    fork_diagnostic_sink: tuple[Path, list[str]] | None,
     live_resource_transport_factory,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -140,10 +140,10 @@ async def test_public_fork_native_failure_preserves_live_resource_facts(
                 assert target in record.thread_associations and owner._leases.leases_for_resource(rid) == []
                 assert "stage=fork_live_settlement" in live["reason"] and "error=RuntimeError" in live["reason"]
             if fork_diagnostic_sink is None:
-                assert any(item.exc_info and item.exc_info[1] is errors[0] for item in caplog.records)
+                assert any(str(loop) in item.getMessage() for item in caplog.records)
             else:
                 blocked, logged = fork_diagnostic_sink
-                assert logged == [errors[0]] * (2 if fault == "dispatched" else 1)
+                assert len([message for message in logged if str(loop) in message]) == (2 if fault == "dispatched" else 1)
                 assert str(blocked) in "\n".join(errors[0].__notes__)
                 assert "diagnostic_sink_error=NotADirectoryError" in live["reason"]
             armed = False

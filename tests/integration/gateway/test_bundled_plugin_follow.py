@@ -60,6 +60,7 @@ def test_bundled_upgrade_switches_only_following_binding(upgrade_home, unused_tc
     source = root / ".boxteam/workspace.jsonc"
     previous_identity = None
     previous_process: psutil.Process | None = None
+    previous_exact_instance: str | None = None
     saved_source = None
     for label in ("original", "updated"):
         artifacts = context.artifacts_dir / label
@@ -102,7 +103,8 @@ def test_bundled_upgrade_switches_only_following_binding(upgrade_home, unused_tc
                 slot = slots["probe.bundled"]
                 binding, instance = slot["binding"], slot["instance"]
                 assert binding["package_version"] == instance["package_version"] == version
-                assert slots["probe.exact"]["instance"]["package_version"] == "1.0.0"
+                # 未固定的内置精确绑定默认跟随当前清单，配置来源不被改写。
+                assert slots["probe.exact"]["instance"]["package_version"] == version
                 assert slots["probe.pinned"]["binding"]["package_version"] == "1.0.0"
                 assert slots["probe.pinned"].get("instance") is None
                 workspace_id = binding["workspace_id"]
@@ -119,29 +121,19 @@ def test_bundled_upgrade_switches_only_following_binding(upgrade_home, unused_tc
                 if previous_identity is not None:
                     assert previous_identity == (identity, workspace_id)
                     assert source.read_bytes() == saved_source
-                    # 无来源的旧精确绑定从管理入口明确切换，不能由重启猜测其意图。
-                    next(item for item in raw if item["package_id"] == "probe.exact")["package_version"] = "@bundled"
-                    edit = {
-                        "gateway_id": identity, "workspace_id": workspace_id, "source_key": source_key,
-                        "jsonc": json.dumps(settings), "base_file_digest": source_document["file_digest"],
-                        "base_layer_revision": source_document["layer_revision"],
-                        "base_layer_digest": source_document["layer_digest"],
-                        "expected_active_revision": source_document["active_revision"],
-                        "expected_active_digest": source_document["active_digest"],
-                        "idempotency_key": "follow-current-bundled",
-                    }
-                    client.post(f"{source_url}/preflight", json=edit).raise_for_status()
-                    client.put(source_url, json=edit).raise_for_status()
-                    deadline = time.monotonic() + 15
-                    while True:
-                        state = client.post("/api/gateway/service-plugins/status", json={"gateway_id": identity}).raise_for_status().json()["data"]
-                        switched = next(item for item in state["plugins"] if item["binding"]["package_id"] == "probe.exact")
-                        if switched["state"] == "ready" and switched["instance"]["package_version"] == version:
-                            break
-                        assert time.monotonic() < deadline, state
-                        time.sleep(0.15)
-                    assert switched["instance"]["instance_id"] != slots["probe.exact"]["instance"]["instance_id"]
-                    (artifacts / "plugin-status-after-opt-in.json").write_text(json.dumps(state), encoding="utf-8")
+                    # 未固定的内置精确绑定自动跟随新制品；配置来源保留用户写入的确切版本，
+                    # 只有 `pinned` 才能阻止跟随。
+                    exact_entry = next(item for item in raw if item["package_id"] == "probe.exact")
+                    assert exact_entry["package_version"] == "@bundled"
+                    assert exact_entry.get("pinned") is not True
+                    pinned_entry = next(item for item in raw if item["package_id"] == "probe.pinned")
+                    assert pinned_entry["package_version"] == "1.0.0"
+                    effective = {item["package_id"]: item["package_version"]
+                                 for item in source_document["effective"]["plugins"]["runtime"]["entries"]}
+                    assert effective["probe.exact"] == version
+                    assert effective["probe.pinned"] == "1.0.0"
+                    assert slots["probe.exact"]["instance"]["instance_id"] != previous_exact_instance
+                previous_exact_instance = slots["probe.exact"]["instance"]["instance_id"]
                 previous_identity = (identity, workspace_id)
                 previous_process = psutil.Process(instance["process_id"])
                 saved_source = source.read_bytes()

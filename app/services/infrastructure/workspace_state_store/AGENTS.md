@@ -24,6 +24,7 @@ workspace_state_store/
     ├── 024.sql          原 pending 候选附来源编辑幂等 intent
     ├── 026.sql          Goal 同步命令的最小原身份回执
     ├── 027.sql          原 MCP 连接操作的有界安全原因
+    ├── 028.sql          下线会话生成动作：运行账本与会话索引只保留持久任务动作
     └── legacy_config/   仅供一次性旧表迁移的 SQL
 ```
 

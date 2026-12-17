@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, get_args
 
 from app.agents.provider_api_mode import ApiProtocol
-from configs.inheritance.merge import SettingsMerger
-from configs.inheritance.values import FieldOrigin, freeze, thaw
+from app.domain.reasoning_effort import REASONING_EFFORTS
+
+# 认证与本地传输只属于连接本身，不进入 request hash；其余真实语义参数
+# （含 model_kwargs 展开的 temperature/max_tokens/extra_body 等）必须参与。
+WIRE_EXCLUDED_KEYS = frozenset(
+    {
+        "api_key",
+        "api_base",
+        "organization",
+        "extra_headers",
+        "timeout",
+        # LiteLLM 内部路由键：真实 HTTP body 中不存在，归 profile，不进 wire。
+        "custom_llm_provider",
+        "base_model",
+    }
+)
 
 # 这些字段由连接、封存正文或执行生命周期持有，不是模型采样参数。
 CONFIGURATION_OWNED_PARAMETERS = frozenset({
@@ -19,20 +33,32 @@ CONFIGURATION_OWNED_PARAMETERS = frozenset({
     "prompt", "client", "async_client", "litellm_session_id",
 })
 
+OUTPUT_LENGTH_PARAMETERS = frozenset({"max_tokens", "max_output_tokens", "max_completion_tokens"})
+
+
+def request_parameter_key(key: str, *, protocol: ApiProtocol) -> str:
+    if protocol == "responses":
+        return "max_output_tokens" if key in OUTPUT_LENGTH_PARAMETERS else key
+    return "max_tokens" if key == "max_output_tokens" else key
+
+
+REQUEST_PARAMETER_PROTOCOL_ALIASES = {
+    protocol: {key: wire_key for key in sorted(OUTPUT_LENGTH_PARAMETERS)
+               if (wire_key := request_parameter_key(key, protocol=protocol)) != key}
+    for protocol in get_args(ApiProtocol)
+}
+
 
 def normalize_request_parameters(
     parameters: Mapping[str, Any], *, protocol: ApiProtocol,
 ) -> dict[str, Any]:
     """同一层先映射已有输出长度别名，再检查歧义；null 留给最终合并。"""
-    aliases = (
-        {"max_tokens": "max_output_tokens"}
-        if protocol == "responses" else {"max_output_tokens": "max_tokens"}
-    )
     result: dict[str, Any] = {}
     for key, value in parameters.items():
-        canonical = aliases.get(key, key)
+        canonical = request_parameter_key(key, protocol=protocol)
         if canonical in result:
-            raise ValueError(f"请求参数别名重复: {key} 与 {canonical}")
+            previous = next(name for name in parameters if request_parameter_key(name, protocol=protocol) == canonical)
+            raise ValueError(f"请求参数别名重复: {previous} 与 {key}")
         result[canonical] = value
     return result
 
@@ -47,19 +73,24 @@ def output_token_reservation(parameters: Mapping[str, object], *, protocol: ApiP
     return configured[0] if configured else None
 
 
+def merge_request_parameter_layers(
+    *layers: Mapping[str, Any], protocol: ApiProtocol,
+) -> dict[str, Any]:
+    """按最终协议的参数身份逐层替换，保留显式 null。"""
+    result: dict[str, Any] = {}
+    for layer in layers:
+        result.update(normalize_request_parameters(layer, protocol=protocol))
+    return result
+
+
 def merge_request_parameters(
     *layers: Mapping[str, Any], protocol: ApiProtocol,
 ) -> dict[str, Any]:
-    """临时参数子节点复用配置合并；完成逻辑键覆盖后才按叶子协议映射并省略 null。"""
-    merger = SettingsMerger({
-        "x-key-aliases": {"max_tokens": "max_output_tokens"},
-        "additionalProperties": {"x-merge": "replace"},
-    })
-    result, origins = freeze({}), None
-    for index, layer in enumerate(layers):
-        result, origins = merger.merge(result, freeze(layer),
-            origin=FieldOrigin(f"request:{index}", "", ()), inherited_origins=origins)
-    values = normalize_request_parameters(thaw(result), protocol=protocol)
+    """按同一最终协议合并所有层，发送时省略 null。"""
+    values = merge_request_parameter_layers(*layers, protocol=protocol)
+    validate_semantic_parameters(values)
+    validate_extra_body(values, protocol=protocol)
+    output_token_reservation(values, protocol=protocol)
     return {key: value for key, value in values.items() if value is not None}
 
 
@@ -83,6 +114,7 @@ def validate_configured_parameters(parameters: Mapping[str, Any]) -> None:
     forbidden = sorted(parameters.keys() & CONFIGURATION_OWNED_PARAMETERS)
     if forbidden:
         raise ValueError("request_options.parameters 不允许覆盖: " + ", ".join(forbidden))
+    validate_semantic_parameters(parameters)
     extra = parameters.get("extra_body")
     if extra is not None and not isinstance(extra, Mapping):
         raise TypeError("request_options.parameters.extra_body 必须是对象")
@@ -90,6 +122,23 @@ def validate_configured_parameters(parameters: Mapping[str, Any]) -> None:
         forbidden = sorted(extra.keys() & CONFIGURATION_OWNED_PARAMETERS)
         if forbidden:
             raise ValueError("request_options.parameters.extra_body 不允许覆盖: " + ", ".join(forbidden))
+
+
+def validate_semantic_parameters(parameters: Mapping[str, Any]) -> None:
+    """统一语义参数只允许一个思考强度键；协议专属字段不得与它并存。"""
+    effort = parameters.get("reasoning_effort")
+    if effort is None:
+        return
+    if not isinstance(effort, str) or effort not in REASONING_EFFORTS:
+        raise ValueError(
+            "request_options.parameters.reasoning_effort 必须是以下之一: "
+            + ", ".join(REASONING_EFFORTS)
+        )
+    conflicts = sorted(key for key in ("reasoning", "thinking") if parameters.get(key) is not None)
+    if conflicts:
+        raise ValueError(
+            "reasoning_effort 不能与协议专属思考参数同时配置: " + ", ".join(conflicts)
+        )
 
 
 def formal_request_parameter_names(protocol: ApiProtocol) -> set[str]:
@@ -100,7 +149,10 @@ def formal_request_parameter_names(protocol: ApiProtocol) -> set[str]:
     litellm = _import_litellm()
 
     if protocol == "responses":
-        return set(litellm.types.llms.openai.ResponsesAPIRequestParams.__annotations__)
+        # LangChain 在 LiteLLM 之前消费的 Responses 编码参数。
+        return set(litellm.types.llms.openai.ResponsesAPIRequestParams.__annotations__) | {
+            "reasoning_effort", "verbosity", "response_format", "strict", "text_format",
+        }
     return set(litellm.OPENAI_CHAT_COMPLETION_PARAMS)
 
 
@@ -112,7 +164,7 @@ def validate_extra_body(parameters: Mapping[str, Any], *, protocol: ApiProtocol)
     if not isinstance(extra, Mapping):
         raise TypeError("request_options.parameters.extra_body 必须是对象")
     formal = formal_request_parameter_names(protocol)
-    conflicts = sorted(extra.keys() & (formal | CONFIGURATION_OWNED_PARAMETERS | parameters.keys()))
+    conflicts = sorted(extra.keys() & (formal | CONFIGURATION_OWNED_PARAMETERS | OUTPUT_LENGTH_PARAMETERS | parameters.keys()))
     if conflicts:
         raise ValueError(
             "request_options.parameters.extra_body 重复正式参数，请改用 parameters: "

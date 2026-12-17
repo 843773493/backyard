@@ -244,6 +244,10 @@ async def test_interrupt_paused_execution_continues_queued_input(communication_c
             assert connection.execute("SELECT outcome FROM executions WHERE job_id=?", (first["job_id"],)).fetchone() == ("cancelled",)
         idle = (await case.client.get("/api/v1/jobs/control", params=query)).json()["data"]
         assert idle["state"] == "idle" and not idle["can_resume"]
+        initial_wire = case.request(first_call)
+        successor_wire = case.request(queued_call)
+        assert successor_wire["messages"][:len(initial_wire["messages"])] == initial_wire["messages"]
+        assert successor_wire["tools"] == initial_wire["tools"]
         assert [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"] == [first_call, queued_call]
     finally:
         control.release(first_call, "model.response_ready")
@@ -357,6 +361,10 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
                                        json={"action": "pause", "expected_execution_id": original})
         assert paused.status_code == 200, paused.text
         queued = await _send(case, session, "之后处理的输入")
+        stream_url = f"/api/v1/sessions/{session}/turns/{first['turn_id']}/message-stream/snapshot"
+        stream_query = {"thread_id": first["thread_id"]}
+        original_stream = (await case.client.get(stream_url, params=stream_query)).raise_for_status().json()["data"]
+        assert original_stream["stream_status"] == "open"
         if graceful:
             for endpoint in ("/api/v1/runtime/drain", "/api/v1/runtime/drain/force"):
                 shutdown = await case.client.post(endpoint)
@@ -366,6 +374,17 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         assert recovered.status_code == 200, recovered.text
         state = recovered.json()["data"]
         assert (state["state"], state["execution_id"], state["job_id"], state["can_resume"]) == ("paused", original, None, True)
+        recovered_stream_response = (await case.client.get(stream_url, params=stream_query)).raise_for_status()
+        recovered_stream = recovered_stream_response.json()["data"]
+        assert recovered_stream["turn_stream_id"] == original_stream["turn_stream_id"]
+        if graceful:
+            assert recovered_stream["stream_status"] in {"failed", "interrupted"}
+        else:
+            assert recovered_stream["stream_status"] == "failed"
+            assert recovered_stream["terminal_outcome"] == "execution_lost"
+            assert recovered_stream["terminal_commit_id"] > 0
+            assert recovered_stream["failure"]["code"] == "execution_lost"
+            assert recovered_stream["failure"]["message"]
         pending = await case.client.get(f"/api/v1/sessions/{session}/pending-requests")
         assert [(row["message_id"], row["job_id"]) for row in pending.json()["data"]["requests"]] == [
             (queued["message_id"], None),
@@ -397,14 +416,22 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
             assert [row[2] for row in executions[1:]] == ["completed", "completed"]
             assert connection.execute("SELECT COUNT(*) FROM turn_acceptances").fetchone() == (2,)
             assert connection.execute("SELECT COUNT(*) FROM execution_queue_pause").fetchone() == (0,)
-        wire = json.dumps(case.request(continued_call)["messages"], ensure_ascii=False)
+        initial_wire = case.request(first_call)
+        resumed_wire = case.request(continued_call)
+        assert resumed_wire["messages"][:len(initial_wire["messages"])] == initial_wire["messages"]
+        assert resumed_wire["tools"] == initial_wire["tools"]
+        wire = json.dumps(resumed_wire["messages"], ensure_ascii=False)
         assert original in wire and "保存上下文后等待继续" in wire
         assert "之后处理的输入" not in wire and "不能注入后继执行" not in wire
         assert [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"] == [first_call, continued_call, queued_call]
         await case.hard_restart()
         idle = (await case.client.get("/api/v1/jobs/control", params=query)).json()["data"]
         assert idle["state"] == "idle" and not idle["can_resume"]
-        case.record("durable-pause", {"recovered": state, "executions": executions, "idle_after_second_restart": idle})
+        case.record("durable-pause", {
+            "recovered": state, "executions": executions, "idle_after_second_restart": idle,
+            "stream_before": original_stream, "stream_after": recovered_stream,
+            "stream_request_id": recovered_stream_response.headers["X-Request-ID"],
+        })
     finally:
         control.release(first_call, "model.response_ready")
         control.release(continued_call, "model.response_ready")

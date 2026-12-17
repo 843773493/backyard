@@ -903,7 +903,7 @@ class TestSealedTypedFieldConsumption:
         conn = sqlite3.connect(database_path)
         try:
             old_rows = conn.execute(
-                "SELECT * FROM assembly_item_refs WHERE assembly_id=? AND ref_id=?",
+                "SELECT * FROM context_assembly_selections WHERE assembly_id=? AND ref_id=?",
                 (first_snapshot.assembly_id, old_ref.ref_id),
             ).fetchall()
         finally:
@@ -951,11 +951,11 @@ class TestSealedTypedFieldConsumption:
         conn = sqlite3.connect(database_path)
         try:
             after_old_rows = conn.execute(
-                "SELECT * FROM assembly_item_refs WHERE assembly_id=? AND ref_id=?",
+                "SELECT * FROM context_assembly_selections WHERE assembly_id=? AND ref_id=?",
                 (first_snapshot.assembly_id, old_ref.ref_id),
             ).fetchall()
             new_rows = conn.execute(
-                "SELECT * FROM assembly_item_refs WHERE assembly_id=? AND ref_id=?",
+                "SELECT * FROM context_assembly_selections WHERE assembly_id=? AND ref_id=?",
                 (rebound_snapshot.assembly_id, new_ref.ref_id),
             ).fetchall()
         finally:

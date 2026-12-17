@@ -32,7 +32,6 @@ from app.core.session_control_store.background_work import (
 )
 from app.core.session_control_store.collaboration import (
     _COLLABORATION_LEDGER_TABLE_DDL,
-    _COLLABORATION_MEMBERS_TABLE_DDL,
 )
 from app.core.session_control_store.collaboration_fanout import COLLABORATION_STATE_DDL
 from app.core.session_control_store.copy_attachment_settlement import (
@@ -49,6 +48,10 @@ from app.core.session_control_store.fork_retention_release import (
 from app.core.session_control_store.thread_creation_record import (
     _IDX_THREAD_CREATION_DELEGATION_DDL,
     _THREAD_CREATION_RECORDS_TABLE_DDL,
+    SHARED_FORK_SOURCE_INDEX,
+)
+from app.core.session_control_thread_catalog.deletion import (
+    THREAD_DELETE_OPERATIONS_DDL,
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
     LIFECYCLE_FENCE_TABLE_DDL,
@@ -58,7 +61,7 @@ from app.core.session_control_thread_catalog.thread_catalog import (
 from app.core.session_control_thread_owner_binding.thread_owner_binding import (
     THREAD_OWNER_BINDINGS_TABLE_DDL,
 )
-from app.core.sqlite_state import load_sql
+from app.core.sqlite_state import _execute_migration_sql, load_sql
 
 from .migrations.v25_sqlite_to_v26_sqlite import add_collaboration_columns
 
@@ -78,15 +81,19 @@ class SchemaInitMixin:
             if current == 0:
                 for statement in THREAD_ARCHIVE_DDLS:
                     self._connection.execute(statement)
+                self._connection.execute(load_sql(
+                    "app.core.session_control_thread_catalog", "migrations/thread_catalog_revision_title.sql",
+                ))
+                _execute_migration_sql(self._connection, THREAD_DELETE_OPERATIONS_DDL)
             self._require_thread_catalog_graph_binding_columns()
             self._connection.execute(LIFECYCLE_FENCE_TABLE_DDL)
             self._connection.execute(_THREAD_CREATION_RECORDS_TABLE_DDL)
             self._connection.execute(_IDX_THREAD_CREATION_DELEGATION_DDL)
+            self._connection.execute(SHARED_FORK_SOURCE_INDEX)
             self._connection.execute(_COLLABORATION_LEDGER_TABLE_DDL)
             self._connection.execute(
                 load_sql(__package__, "migrations/seeds/collaboration_ledger.sql")
             )
-            self._connection.execute(_COLLABORATION_MEMBERS_TABLE_DDL)
             self._connection.execute(_THREAD_EXECUTION_INTENTS_TABLE_DDL)
             self._connection.execute(_IDX_THREAD_EXECUTION_INTENT_THREAD_DDL)
             self._connection.execute(_IDX_THREAD_EXECUTION_INTENT_STATE_DDL)

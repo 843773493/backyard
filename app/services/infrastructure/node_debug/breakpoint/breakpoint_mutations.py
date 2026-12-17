@@ -5,7 +5,7 @@ from pathlib import Path
 from app.core.path_utils import safe_join
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
-    NodeDebugBreakpointPatchRequest,
+    NodeDebugBreakpointEdits,
     NodeDebugSetBreakpointParams,
 )
 from app.services.infrastructure.node_debug.breakpoint.breakpoint_expressions import (
@@ -38,7 +38,7 @@ class NodeDebugBreakpointMutations:
     def patched(
         self,
         breakpoints: list[NodeDebugBreakpointDTO],
-        patch: NodeDebugBreakpointPatchRequest,
+        patch: NodeDebugBreakpointEdits,
         *,
         require_source_version: bool,
     ) -> list[NodeDebugBreakpointDTO]:
@@ -83,7 +83,7 @@ class NodeDebugBreakpointMutations:
         runtime: NodeDebugRuntime,
         desired: list[NodeDebugBreakpointDTO],
     ) -> None:
-        """运行只投影已提交方案；运行验证与重新定位不反写启动选项。"""
+        """同步运行的断点集合及 Inspector 验证状态。"""
         desired_by_id = {}
         for point in desired:
             if (point.relocation_status == "current" and point.path in runtime.loaded_source_digests

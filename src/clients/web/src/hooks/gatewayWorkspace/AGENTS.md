@@ -10,18 +10,17 @@ gatewayWorkspace/
 ├── useGatewayWorkspaceActivation.ts          激活切换、连接与失败回滚
 ├── useGatewayWorkspaceHierarchy.ts            Gateway 工作区父子层级
 ├── useGatewayWorkspaceMutations.ts             新建、重命名、删除与状态收敛
-├── useGatewayWorkspaceRuntimeLifecycle.ts      工作区进程与预览的运行生命周期
-├── useManagedBackendConfirmation.ts            整组 Backend 操作确认与成员合同
+├── useGatewayWorkspaceRuntimeLifecycle.ts      外接工作区探测与重连
 └── *.test.tsx                                   对应 hook 的行为和竞态测试
 ```
 
-按状态归属定位：改变当前选择及切换结果进入 `useGatewayWorkspaceActivation.ts`；改变 Gateway 导航树进入 `useGatewayWorkspaceHierarchy.ts`；改变工作区记录进入 `useGatewayWorkspaceMutations.ts`；改变托管 Backend 启停、重启及其完整成员确认进入 `useGatewayWorkspaceRuntimeLifecycle.ts` 或 `useManagedBackendConfirmation.ts`，前者负责运行期状态接线，后者负责用户确认与请求合同。纯粹从已获取的 Gateway 列表提取当前工作区字段时使用 `activeGatewayWorkspaceFields.ts`，不要把 JSX 展示和协议类型定义放进 hook 目录。
+按状态归属定位：改变当前选择及切换结果进入 `useGatewayWorkspaceActivation.ts`；改变 Gateway 导航树进入 `useGatewayWorkspaceHierarchy.ts`；改变工作区记录进入 `useGatewayWorkspaceMutations.ts`；托管 Backend 的启停、重启和确认由 Workbench 的 `workspace/managedBackendCommands.ts` 统一处理，不依赖导航挂载。纯粹从已获取的 Gateway 列表提取当前工作区字段时使用 `activeGatewayWorkspaceFields.ts`，不要把 JSX 展示和协议类型定义放进 hook 目录。
 
 # 可修改内容
 
 - Gateway 工作区激活、连接建立与失败回滚流程。
 - 工作区父子层级、重命名和删除等变更请求及其后的状态收敛。
-- 工作区运行时（进程/预览）生命周期副作用。
+- 外接工作区的探测和重连。
 - 与上述逻辑直接相关的 hook 测试。
 
 # 不可修改内容

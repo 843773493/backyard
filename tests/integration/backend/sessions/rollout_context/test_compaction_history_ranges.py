@@ -126,7 +126,8 @@ async def test_adopted_large_item_pages_read_bounded_original_bytes_and_protect_
     assert all(secret not in str(row) and signature not in str(row) and "原始约束0" not in str(row) for row in stored)
     offset = connection.execute("SELECT jsonl_offset FROM item_catalog WHERE item_id=?", (large.item_id,)).fetchone()[0]
     source_offset = connection.execute(
-        "SELECT source_offset FROM compaction_history_lines WHERE item_id=? AND line_ordinal=100", (large.item_id,),
+        "SELECT source_offset FROM compaction_history_lines WHERE checkpoint_ns='' AND line_start=? AND line_ordinal=100",
+        (start,),
     ).fetchone()[0]
     with source.open("r+b") as stream:
         stream.seek(offset + source_offset)
@@ -194,9 +195,12 @@ async def test_rewind_then_adopt_appends_only_new_original_ranges_and_pruning_pr
         assert plan.candidates
         saver.execute_pruning(thread, plan)
         assert saver._storage.compactions.read_history(session, thread) == after
-        # 模拟原 owner 已释放早段正文；位置索引继续存在，后段不能向前补位。
+        # 只注入一个缺失的原文 locator。真实删除会级联改变其他事实，无法单独验证缺失页。
         later_page = saver._storage.compactions.read_history(session, thread, line_offset=next_line, limit=200)
-        missing_row = connection.execute("SELECT * FROM item_catalog WHERE item_id=?", (ranges[0][0],)).fetchone()
+        columns = ",".join(row[1] for row in connection.execute("PRAGMA table_info(item_catalog)"))
+        missing_row = connection.execute(f"SELECT {columns} FROM item_catalog WHERE item_id=?", (ranges[0][0],)).fetchone()
+        connection.commit()
+        connection.execute("PRAGMA foreign_keys=OFF")
         try:
             connection.execute("DELETE FROM item_catalog WHERE item_id=?", (ranges[0][0],))
             connection.commit()
@@ -206,8 +210,11 @@ async def test_rewind_then_adopt_appends_only_new_original_ranges_and_pruning_pr
             assert later_page.startswith(f"{next_line}:")
             assert "回退后的新目标" in later_page
             assert connection.execute(
-                "SELECT item_id,line_start,line_count FROM compaction_history_ranges ORDER BY line_start LIMIT ?", (len(ranges),),
-            ).fetchall() == ranges
+                "SELECT line_start,line_count FROM compaction_history_ranges ORDER BY line_start LIMIT ?", (len(ranges),),
+            ).fetchall() == [row[1:] for row in ranges]
         finally:
-            connection.execute(f"INSERT INTO item_catalog VALUES ({','.join('?' for _ in missing_row)})", missing_row)
+            connection.execute(
+                f"INSERT INTO item_catalog({columns}) VALUES ({','.join('?' for _ in missing_row)})", missing_row,
+            )
             connection.commit()
+            connection.execute("PRAGMA foreign_keys=ON")

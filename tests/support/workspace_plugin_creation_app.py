@@ -44,8 +44,8 @@ if _cancel_identity:
     _create = managed_routes.create_direct_managed_workspace
     _identity = GatewayWorkspaceRegistry.resolve_local_workspace_identity
 
-    def cancel_after_real_identity(self, project_root, workspace_root, *, create_directory=False):
-        workspace_id = _identity(self, project_root, workspace_root, create_directory=create_directory)
+    def cancel_after_real_identity(self, project_root, workspace_root, *, create_directory=False, prepare_new=None):
+        workspace_id = _identity(self, project_root, workspace_root, create_directory=create_directory, prepare_new=prepare_new)
         owner = _creation_task.get()
         if create_directory and owner is not None and _gate.exists():
             # 实际身份入口已经完成；取消原请求任务，登记与intent结清仍由产品实现。

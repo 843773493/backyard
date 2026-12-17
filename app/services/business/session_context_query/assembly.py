@@ -16,9 +16,11 @@ from app.services.business.session_context_query.projection import (
     SessionContextReadSnapshot,
     project_record_items,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     ParsedSessionContextResource,
-    context_assembly_identity,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.values import (
+    validate_resource_identity,
 )
 from app.services.mapping.itemized.resource_activation import (
     project_sealed_resource_refs,
@@ -66,7 +68,7 @@ class SessionContextAssemblyQueryService:
             thread_id,
         )
         revision = (
-            "assemblies:"
+            "assemblies:v2:"
             + hashlib.sha256(
                 json.dumps(
                     sorted(snapshot.assembly_id for snapshot in snapshots)
@@ -79,10 +81,7 @@ class SessionContextAssemblyQueryService:
                 resource_identity=resource.resource_identity,
                 uri=resource.uri,
                 scope=resource.scope,
-                assembly_ref=context_assembly_identity(
-                    resource.resource_identity,
-                    snapshot.assembly_id,
-                ),
+                assembly_ref=validate_resource_identity(snapshot.assembly_id),
                 data={
                     "session_id": snapshot.session_id,
                     "assembly_id": snapshot.assembly_id,
@@ -111,26 +110,7 @@ class SessionContextAssemblyQueryService:
         if request.assembly_ref is None:
             raise ValueError("assembly 查询缺少 assembly_ref")
         thread_id = self._require_main_thread_id(session)
-        # assembly_ref 是不可逆身份，只枚举 ID 定位；无关历史正文留到对应读取时校验。
-        assembly_ids = await asyncio.to_thread(
-            self._assembly_source.list_context_assembly_ids,
-            session.session_id,
-            thread_id,
-        )
-        assembly_id = next(
-            (
-                candidate
-                for candidate in assembly_ids
-                if context_assembly_identity(
-                    resource.resource_identity,
-                    candidate,
-                )
-                == request.assembly_ref
-            ),
-            None,
-        )
-        if assembly_id is None:
-            raise KeyError(f"assembly_ref 不存在: {request.assembly_ref}")
+        assembly_id = request.assembly_ref
         # include 属于 projection 参数；不能用另一 include 的 cursor 跳过记录。
         include_hash = hashlib.sha256(
             json.dumps(sorted(set(request.include))).encode("utf-8")

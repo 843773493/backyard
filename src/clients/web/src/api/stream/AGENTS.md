@@ -13,12 +13,12 @@
 - `api/http.ts`（上级目录）：统一请求屏障（Gateway 本机凭据、重试、超时）与 JSON 解包。本包所有 HTTP 入口都基于它，不自带传输层。历史查询走 `requestJson`，常驻事件统一走 `realtime.ts`，有限请求流走 `requestGatewayResponse`。
 - `api/session/`（上级目录）：会话域 API。大多数模块提供一次性请求-响应操作；`sessionActivity.ts` 按会话领域拥有活动流 endpoint，通过 `realtime.ts` 消费结构化事件。本包负责共享连接及消息、Trace、工作区文件流客户端，不重复实现会话活动 endpoint。
 - `messageStreamSnapshot.ts`：本包内唯一负责**严格 DTO 校验**的模块——对快照帧逐字段校验（未知字段、非负整数、布尔、必填数组），与 `api/http.ts` 的统一请求屏障职责不同，不得把校验逻辑上移到 http。
-- 包内依赖：`sessionMessageStream.ts` 使用 `messageStreamSnapshot.ts` 校验事件和快照；`sessionTraceStream.ts`、`workspaceFileEvents.ts` 使用 `realtime.ts` 共享 Gateway WebSocket。测试可以跨这些客户端做集成断言。
-- `types/`、`sseClient`、`sseRuntimeSchemas`：协议类型与 SSE 运行时原语的权威来源，本包只消费。
+- `sessionMessageStream.ts` 使用 `messageStreamSnapshot.ts` 校验事件和快照。Turn 消息、Trace 与文件事件都通过 `realtime.ts` 接入共享 Gateway WebSocket。
+- 协议类型来自 `types/`。有限 HTTP SSE 复用 `sseClient` 的帧原语，结构化实时事件可直接复用 `sseRuntimeSchemas` 的领域载荷校验。
 
 # 可修改内容
 
-- 实时事件订阅的通道建立、帧解析、游标（`Last-Event-ID`）处理与专用游标失效错误。
+- 逻辑实时订阅、各领域的游标传递和专用游标失效错误。物理连接及帧处理归 `src/shared/realtime.js`。
 - 消息流快照与事件的严格 DTO 校验规则。
 - 工作区文件变更批次的校验与转发。
 - 本包内部的模块拆分与符号导出调整。
@@ -35,7 +35,7 @@
 - 请求失败与协议错误必须透明抛出，不得静默降级；410 游标失效映射为专用错误类型。
 - 同一旧连接的并发 401 按原凭据 Promise 身份合并刷新；迟到的拒绝不能撤销已经换好的新凭据连接。每次逻辑请求冻结一次请求工厂结果，错误归属不得再调用工厂取得不同路径或游标。
 - 同一目标工作区的 Terminal 观察共享一个无游标逻辑 source；视图各自取消，source 统一处理超时／错误，增减非最后一个视图不重建 source。迟到视图只补读自身，Trace、文件等独立游标仍保持各自 source；这些 source 共用页面到入口 Gateway 的物理连接。
-- Thread 的留言摘要同样通过页面共享 WebSocket订阅，保留精确 Session／Thread 归属与独立取消；不得每个编辑器另开留言 SSE，避免 HTTP/1.1 同源连接被占满，使普通请求排队超时。空闲心跳必须来自对应逻辑 source。
+- Thread 留言摘要通过页面共享 WebSocket 订阅，保留精确 Session／Thread 归属与独立取消。空闲心跳来自对应逻辑订阅。
 - 导入上级共享模块使用显式相对路径（如 `../http`、`../../types/backend`），包内互相引用使用同目录 `./`，禁止任何指向旧平铺路径的转发层。
 - 代码注释使用中文，专业术语除外。
 - 修改本目录后需要运行前端静态检查和 `bun run build`。

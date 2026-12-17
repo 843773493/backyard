@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
@@ -17,15 +18,19 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from app.abstractions.session_context import SessionContextAssemblySummary
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.history_loading import HistoryLoadingConfig
-from app.core.path_utils import get_session_path_resolver
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.mutation_intents import (
     MutationIntentOwner,
 )
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ProvenanceEdge
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+)
 from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
+    TranscriptContextNoticesDTO,
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
     TurnSummaryDTO,
@@ -39,12 +44,6 @@ from app.schemas.internal_v2.turn_search import (
 )
 from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
-)
-from app.services.infrastructure.node_debug.session.fork import (
-    NodeDebugWorkspaceForkConfig,
-)
-from app.services.infrastructure.node_debug.session.session_store import (
-    NodeDebugSessionStore,
 )
 from app.services.infrastructure.rollout_context.activation.lineage import (
     ActivationLineageBodyStore,
@@ -114,11 +113,17 @@ from app.services.infrastructure.rollout_context.checkpoint.runtime.langgraph_ap
 from app.services.infrastructure.rollout_context.checkpoint.writer import (
     RolloutAppendWriter,
 )
+from app.services.infrastructure.rollout_context.execution.thread_notices import (
+    ThreadNoticeStore,
+)
 from app.services.infrastructure.rollout_context.execution.user_questions import (
     UserQuestionStore,
 )
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    FrozenResourceContextFamily,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
@@ -134,6 +139,7 @@ from app.services.infrastructure.rollout_history.message_search import (
 )
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.agent_memory.store import MemoryView
     from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 
 
@@ -172,14 +178,15 @@ class RolloutCheckpointSaver(
         context_reader: RolloutContextReader | None = None,
         history_reader: RolloutHistoryReader | None = None,
         detail_store: ContextPlanDetailStore | None = None,
-        node_debug_store: NodeDebugSessionStore | None = None,
-        node_debug_workspace_config: Callable[[], NodeDebugWorkspaceForkConfig]
-        | None = None,
         attachment_store: AttachmentBlobStore | None = None,
+        frozen_context_sources: tuple[FrozenResourceContextFamily, ...] = (),
+        read_memory_view: Callable[[], MemoryView] | None = None,
     ) -> None:
         super().__init__(serde=serde)
         self._serde = serde or JsonPlusSerializer()
         self._attachment_store = attachment_store
+        self.frozen_context_sources = frozen_context_sources
+        self.read_memory_view = read_memory_view
         self._storage = storage or RolloutContextStore(
             sessions_dir,
             serde=self._serde,
@@ -191,6 +198,7 @@ class RolloutCheckpointSaver(
             storage=self._storage,
         )
         self.user_questions = UserQuestionStore(self._storage.storage)
+        self.thread_notices = ThreadNoticeStore(self._storage.storage, self._storage.executions)
         self._context_reader = context_reader or RolloutContextReader(self._storage)
         # 历史 DTO 读取器属于 Saver 内部实现，业务层只依赖本类。
         if history_reader is None:
@@ -205,9 +213,6 @@ class RolloutCheckpointSaver(
         )
         self._resource_activation_store = ResourceActivationStore(
             self._storage, ActivationLineageBodyStore(self._storage, self._detail_store),
-        )
-        self._node_debug_store = node_debug_store or NodeDebugSessionStore(
-            get_session_path_resolver(Path(sessions_dir).resolve())
         )
         self._context_plan_composers: dict[
             tuple[str, str, str], ContextPlanComposer
@@ -229,7 +234,7 @@ class RolloutCheckpointSaver(
         # LangChain 的 model-start event 才会给出真实 model_call_id。按
         # session/namespace/execution 暂存已 sealed plan，event 到达后只消费同一
         # assembly；这不是第二份事实，SQLite snapshot 才是权威。
-        self._prepared_dispatches: dict[
+        self._pending_sealed_dispatches: dict[
             tuple[str, str, str, str], list[dict[str, object]]
         ] = {}
         # SessionThread mutation intent 的 per-owner facade 注册表；saver 是多
@@ -243,14 +248,11 @@ class RolloutCheckpointSaver(
         fork_source = CheckpointForkSource(
             checkpoint=self, storage=self._storage, context_reader=self._context_reader,
             attachment_store=attachment_store,
-            node_debug_store=self._node_debug_store,
-            node_debug_workspace_config=node_debug_workspace_config,
         )
         self.forks = CheckpointForkOwner(
             storage=self._storage, source=fork_source,
             copy=CheckpointForkCopy(
                 checkpoint=self, source=fork_source, storage=self._storage,
-                context_reader=self._context_reader,
             ),
             recovery=CheckpointForkRecovery(storage=self._storage, source=fork_source),
         )
@@ -337,33 +339,6 @@ class RolloutCheckpointSaver(
             checkpoint_ns=self.context_owner_namespace(checkpoint_ns),
         )
 
-
-    def list_context_assembly_ids(
-        self,
-        session_id: str,
-        thread_id: str,
-        *,
-        turn_id: str | None = None,
-    ) -> tuple[str, ...]:
-        """由 Saver 提供已提交 assembly 身份，避免定位时恢复全部历史正文。"""
-        return self._storage.assemblies.list_context_assembly_ids(
-            session_id, thread_id, turn_id=turn_id,
-        )
-
-    def list_context_assemblies(
-        self,
-        session_id: str,
-        thread_id: str,
-        *,
-        turn_id: str | None = None,
-    ) -> tuple[ContextAssemblySnapshot, ...]:
-        """由 Saver 提供已提交 assembly 列表。"""
-        return self._storage.assemblies.list_context_assemblies(
-            session_id,
-            thread_id,
-            turn_id=turn_id,
-        )
-
     def list_context_assembly_summaries(
         self, session_id: str, thread_id: str,
     ) -> tuple[SessionContextAssemblySummary, ...]:
@@ -405,6 +380,43 @@ class RolloutCheckpointSaver(
 
     def transcript_history_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
         return self._history_reader.transcript_version(session_id, thread_id)
+
+    def transcript_tool_anchors(
+        self, session_id: str, thread_id: str, items: Sequence[CanonicalItemRecord],
+        *, checkpoint_ns: str,
+    ) -> dict[str, object] | None:
+        """只为已提交且被实际来源 view 选中的工具 Item 发布定位。"""
+        tools = {
+            item.item_id: {"item_id": item.item_id, "tool_call_id": item.tool_call_id,
+                           "is_result": item.semantic_kind == "tool_result"}
+            for item in items
+            if item.status == "completed" and item.tool_call_id is not None
+        }
+        if not tools:
+            return None
+        with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
+            view_id = self._context_reader.active_view_id(snapshot)
+            selected = snapshot.connection.execute(
+                "SELECT requested.value FROM json_each(?) requested "
+                "CROSS JOIN context_membership_item_ids item ON item.item_id=requested.value "
+                "CROSS JOIN context_view_item_blocks ref USING(block_id) "
+                "WHERE ref.view_id=? AND item.visible=1 AND item.context_selected=1",
+                (json.dumps(tuple(tools)), view_id),
+            )
+            anchors = [tools[item_id] for (item_id,) in selected]
+            if not anchors:
+                return None
+            return {"view_id": view_id, "view_revision": snapshot.manifest.history_view_revision,
+                    "items": anchors}
+
+    def transcript_context_notices(
+        self, session_id: str, thread_id: str, *, execution_id: str,
+        turn_id: str, turn_stream_id: str, event_seq: int, model_call_id: str, recovery: bool,
+    ) -> TranscriptContextNoticesDTO | None:
+        return self._history_reader.transcript_context_notices(
+            session_id, thread_id, execution_id=execution_id, turn_id=turn_id, turn_stream_id=turn_stream_id,
+            event_seq=event_seq, model_call_id=model_call_id, recovery=recovery,
+        )
 
     def mark_turn_terminal_status(
         self,
@@ -462,7 +474,9 @@ class RolloutCheckpointSaver(
     ) -> str | None:
         return self._storage.storage.committed_tool_result_id(session_id, thread_id, model_call_id, tool_call_id)
 
-    def inspect_history_item(self, session_id: str, thread_id: str, request: ThreadItemInspectionRequest) -> ThreadItemInspectionDTO:
+    def inspect_history_item(
+        self, session_id: str, thread_id: str, request: ThreadItemInspectionRequest,
+    ) -> tuple[ThreadItemInspectionDTO, str]:
         return self._history_reader.inspect_item(session_id, thread_id, request)
 
     def list_history_tool_results(self, session_id: str, thread_id: str, *, after: int = 0,
@@ -476,6 +490,19 @@ class RolloutCheckpointSaver(
         *, budget: MessageSearchBudget | None = None,
     ) -> TurnMessageSearchResultsDTO:
         return self._history_reader.search_messages(session_id, thread_id, request, budget=budget)
+
+    def read_history_evidence(
+        self, session_id: str, thread_id: str, request: HistoryEvidenceRequest,
+    ) -> HistoryEvidencePage:
+        return self._history_reader.read_evidence(session_id, thread_id, request)
+
+    def check_history_evidence_boundary(self, session_id: str, thread_id: str, boundary: str) -> None:
+        self._history_reader.check_evidence_boundary(session_id, thread_id, boundary)
+
+    def missing_history_evidence(
+        self, session_id: str, thread_id: str, refs: tuple[tuple[str, str], ...],
+    ) -> tuple[tuple[str, str], ...]:
+        return self._history_reader.missing_evidence(session_id, thread_id, refs)
 
     def get_next_version(self, current: str | None, channel: None) -> str:
         if current is None:

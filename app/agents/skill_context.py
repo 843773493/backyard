@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Any, NotRequired
 
 from langchain.agents.middleware import AgentMiddleware
@@ -20,7 +20,7 @@ from app.agents.instruction_producers import (
 from app.agents.middleware_prompts import SKILLS_SYSTEM_PROMPT
 from app.agents.skill_catalog import PublishedSkillCatalog
 from app.domain.itemized.hashing import sha256_jcs
-from app.services.business.resource_derivations.skill_frontmatter import (
+from app.domain.skill_frontmatter import (
     parse_skill_frontmatter,
 )
 from app.services.infrastructure.resource_platform.registry.context_source_reactor import (
@@ -39,6 +39,10 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     PublishedContextSourceRevision,
 )
+
+
+def _format_skills_list(entries: Iterable[tuple[str, str]]) -> str:
+    return "\n".join(f"- **{name}**: {description}" for name, description in entries) or "(No skills available yet.)"
 
 
 class WorkspaceSkillsState(AgentState):
@@ -115,20 +119,6 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
                     raise RuntimeError("tracked-source-unavailable: 原来源不在冻结 Skill facets: " + descriptor.source_id)
                 frozen.append(PublishedContextSourceRevision(descriptor.source_id, binding.activation_revision, binding.body))
         return tuple(frozen)
-
-    def _format_skills_list(self, skills: list[dict[str, Any]]) -> str:
-        if not skills:
-            return "(No skills available yet.)"
-
-        lines: list[str] = []
-        for skill in skills:
-            name = skill.get("name")
-            description = skill.get("description")
-            if not isinstance(name, str) or not isinstance(description, str):
-                raise TypeError("Skill metadata 必须包含 name/description")
-            lines.append(f"- **{name}**: {description}")
-            lines.append("  -> 匹配后调用 `skill_load(name=\"...\")` 激活正文")
-        return "\n".join(lines)
 
     def _register_catalog_sources(self) -> None:
         if self._context_source_manager is None:
@@ -226,9 +216,7 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
         ):
             return
         content = self.system_prompt_template.format(
-            skills_list=self._format_skills_list([
-                entry.metadata_view() for entry in self._catalog.entries
-            ]),
+            skills_list=_format_skills_list((entry.name, entry.description) for entry in self._catalog.entries),
         )
         _register_skill_catalog_prompt(
             self._context_source_manager, content=content, catalog_revision=self._catalog.catalog_revision,
@@ -319,11 +307,14 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
         return None
 
 
+_SKILL_CATALOG_SOURCE_ID = "instruction:skill-catalog"
+
+
 def _register_skill_catalog_prompt(manager: ContextSourceManager, *, content: str, catalog_revision: str) -> None:
     # 冻结目录仍绑定精确的 Skill 正文；只有模型看见的目录文字决定提示版本。
     register_instruction_producer(manager, InstructionProducerSpec(
-        producer_id="R05", source_id="instruction:skill-catalog", source_kind="skill_catalog_metadata",
-        name="Skill catalog", root_placement="root_eligible", content=content,
+        producer_id="R05", source_id=_SKILL_CATALOG_SOURCE_ID, source_kind="skill_catalog_metadata",
+        name="Skill catalog", root_placement="root_eligible", policy_key="skill_catalog", content=content,
         revision=sha256_jcs({"content": content}),
         update_binding=InstructionUpdateBinding("skill_catalog", catalog_revision, "resource_activation"),
     ))
@@ -338,14 +329,10 @@ def install_frozen_skill_catalog(
     manager.register_skill_catalog(snapshot)
     manager.restore_frozen_skill_selections(pending_catalog)
     manager.observe_frozen_tracked_skills()
-    if not include_instructions or (not snapshot.entries and not any(
-        descriptor.source_id == "instruction:skill-catalog" for descriptor in manager.descriptors()
-    )):
+    # 回退或换代后仍由原 owner 重绑已登记来源，当前 ToolSet 决定该提示是否进入请求。
+    if not manager.has_source(_SKILL_CATALOG_SOURCE_ID) and (not include_instructions or not snapshot.entries):
         return
-    lines = "\n".join(
-        f'- **{binding.name}**: {binding.description}\n  -> 匹配后调用 `skill_load(name="...")` 激活正文'
-        for binding in snapshot.entries.values()
-    ) or "(No skills available yet.)"
+    lines = _format_skills_list((binding.name, binding.description) for binding in snapshot.entries.values())
     _register_skill_catalog_prompt(
         manager, content=SKILLS_SYSTEM_PROMPT.format(skills_list=lines), catalog_revision=snapshot.catalog_revision,
     )

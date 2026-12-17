@@ -40,9 +40,18 @@ function assertResourceThreadAssociation(value: unknown): asserts value is Resou
   }
 }
 
+export function currentThreadAttachOption(resource: WorkspaceResourceDTO, thread: ResourceThreadRef | null) {
+  if (!thread) return "unavailable";
+  if (resource.thread_associations.some(ref => ref.session_id === thread.session_id && ref.thread_id === thread.thread_id)) {
+    return "associated";
+  }
+  return resource.available_actions.includes("attach") && (resource.retention_scope === "workspace"
+    || resource.source_thread?.session_id === thread.session_id && resource.source_thread.thread_id === thread.thread_id)
+    ? "available" : "unavailable";
+}
 
 // 只生成行展示，不另存 owner 生命周期事实。
-export function workspaceResourceDisplay(resource: WorkspaceResourceDTO): ResourceDisplay {
+export function workspaceResourceDisplay(resource: WorkspaceResourceDTO): ResourceDisplay<"stop" | "delete"> {
   if (resource.kind !== "browser" && resource.kind !== "terminal") throw new Error("资源类型不支持连接展示");
   const { recent_activity: _activity, ...metadata } = resource.metadata ?? {};
   return {
@@ -50,8 +59,7 @@ export function workspaceResourceDisplay(resource: WorkspaceResourceDTO): Resour
     session_id: resource.source_thread?.session_id,
     name: typeof resource.metadata?.title === "string" ? resource.metadata.title : resource.resource_id,
     status: resource.status, created_at: resource.created_at, updated_at: resource.updated_at,
-    available_actions: resource.available_actions.flatMap((action) =>
-      action === "stop" ? ["cancel" as const] : action === "delete" ? ["delete" as const] : []),
+    available_actions: resource.available_actions.filter(action => action === "stop" || action === "delete"),
     metadata: { ...resource, metadata: undefined, ...metadata },
   };
 }

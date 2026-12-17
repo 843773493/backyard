@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -33,6 +32,7 @@ class DirectoryPreparation:
     resume: asyncio.Event = field(default_factory=asyncio.Event)
     release: Event = field(default_factory=Event)
     writer_threads: list[int] = field(default_factory=list)
+    settled: list[str] = field(default_factory=list)
     intercepted: bool = False
     uri: str = field(default_factory=lambda: resource_display_uri(
         scope="workspace", scope_id=WORKSPACE_ID, kind="attachments", tail_segments=(ATTACHMENT_ID,),
@@ -50,6 +50,10 @@ class DirectoryPreparation:
             self.entered.set()
             await self.resume.wait()
 
+    async def settle_working_directory(self, reference: str) -> None:
+        assert reference == self.uri
+        self.settled.append(reference)
+
 
 @pytest.fixture
 def terminal_owner(tmp_path: Path) -> TerminalOwnerFixture:
@@ -60,32 +64,39 @@ def terminal_owner(tmp_path: Path) -> TerminalOwnerFixture:
 async def preparation(
     terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[DirectoryPreparation]:
-    """真实 owner/账本写入，仅替换目录准入端口并在原原子发布点设置故障。"""
+    """保留真实 owner，在记录发布和 SQLite 账本提交入口注入故障。"""
     prepared = DirectoryPreparation()
     owner = terminal_owner.owner
     owner._working_directories = prepared
     loop, replace = asyncio.get_running_loop(), Path.replace
+    database = terminal_owner.leases._database
+    assert database is not None
+    commit = database.commit
+
+    def hold_write() -> None:
+        prepared.intercepted = True
+        prepared.writer_threads.append(get_ident())
+        loop.call_soon_threadsafe(prepared.entered.set)
+        assert prepared.release.wait(5), "测试未释放原目录准备写入"
+        if prepared.failure is not None:
+            raise prepared.failure
 
     def publishing(source: Path, target: Path) -> Path:
-        selected = False
-        if not prepared.intercepted and prepared.stage in {"reference", "register", "acquire"}:
-            if target == owner._store.path and prepared.stage == "reference":
-                selected = prepared.uri in source.read_text()
-            elif target == terminal_owner.leases._state_path:
-                payload = json.loads(source.read_text())
-                registered = any(record["resource_id"] == ATTACHMENT_ID for record in payload["records"])
-                acquired = any(lease["resource_id"] == ATTACHMENT_ID for lease in payload["leases"])
-                selected = registered and (acquired if prepared.stage == "acquire" else not acquired)
-        if selected:
-            prepared.intercepted = True
-            prepared.writer_threads.append(get_ident())
-            loop.call_soon_threadsafe(prepared.entered.set)
-            assert prepared.release.wait(5), "测试未释放原目录准备写入"
-            if prepared.failure is not None:
-                raise prepared.failure
+        if (not prepared.intercepted and prepared.stage == "reference"
+                and target == owner._store.path and prepared.uri in source.read_text()):
+            hold_write()
         return replace(source, target)
 
+    def committing(*, records, leases) -> None:
+        if not prepared.intercepted and (
+            prepared.stage == "register" and any(record.resource_id == ATTACHMENT_ID for record in records)
+            or prepared.stage == "acquire" and any(lease.resource_id == ATTACHMENT_ID for lease in leases)
+        ):
+            hold_write()
+        commit(records=records, leases=leases)
+
     monkeypatch.setattr(Path, "replace", publishing)
+    monkeypatch.setattr(database, "commit", committing)
     try:
         yield prepared
     finally:
@@ -123,6 +134,7 @@ async def test_pre_dispatch_failure_closes_original_intent_without_native_creati
             holder_id="prepare-holder", operation_id="prepare-original",
         )
     assert caught.value is preparation.failure or caught.value.__cause__ is preparation.failure
+    assert preparation.settled == ([preparation.uri] if stage in {"register", "acquire"} else [])
     rid, = terminal_owner.owner._store.ids()
     assert_unstarted_closed(terminal_owner, rid)
     cold = terminal_owner.restart()
@@ -183,6 +195,8 @@ async def test_interrupted_preparation_keeps_original_lock_and_never_dispatches_
             await closing
             assert not operation._lease_refs and not operation._pending_resources
             assert_unstarted_closed(terminal_owner, rid)
+            interrupted_before_reference = stage == "admission" and ending == "cancel"
+            assert preparation.settled == ([] if interrupted_before_reference else [preparation.uri])
         finally:
             preparation.release.set()
             preparation.resume.set()

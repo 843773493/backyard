@@ -17,6 +17,10 @@ Gateway 已拥有完整可恢复的进程合同。Backend 已有以工作区 UUI
 5. 分别测量「登记可见」和「业务可用」，使用实际入口，记录与冷启动基线的差异。现有事件 owner 继续报告状态。普通健康读取验证目标身份和进程 generation，不将包含未提交成员的瞬时挂载摘要用于判断已发布成员的健康；完整集合验证保留在挂载回执、进程级启动和接管等权威边界。
 6. 本窗口在目标排空前释放目标观察；Gateway 只有在原代理已结算上游读取、关闭响应之后才归还路由引用。订阅取消和连接关闭交错时仍由同一个代理 owner 收尾，不在 Backend 绕过活跃请求检查。
 
+7. **业务目录检查归 Workspace 生命周期。** Gateway 核验登记根、工作区身份、进程代次与成员范围，继续从原 Workspace CLI 取得身份和换代前的准备结果。挂载所需的 `.boxteam` 目录条件由 Workspace 在冷启动及在线挂载的同一入口校验。Gateway 向子进程交付原挂载清单，由 Workspace 绑定身份。停止或移除现有成员沿既有准入、持久化与排空流程处理；停机登记移除继续只读核对原身份。实际关闭中的持久化或资源释放失败仍沿原结果结算。 [Gateway 换代](../../../app/gateway/runtime/group_actions.py) · [Workspace 挂载入口](../../../app/core/mounted_workspaces.py)
+8. **列表健康观察与配置状态各走原入口。** 登记、入站访问目录和运行诊断仅消费所需控制面和健康字段。移除列表健康成功后继续读取各 Workspace `/config/reload-status` 的分支。确需配置应用状态的调用按选定工作区及原路由读取既有 Workspace 配置入口。实现时核对 `config_reload` 的在用消费者及已发布合同，迁齐消费者后处理目录中的旧投影。 [配置附带读取](../../../app/gateway/registry/dtos.py#L171) · [入站目录](../../../app/gateway/routes/workspaces_managed.py#L111) · [运行诊断](../../../app/gateway/diagnostics.py#L442)
+9. **已发布 Backend 的路由退役由原进程 owner 结算。** 列表返回当前登记、探测结果和可定位的错误，探测异常与陈旧响应不写 `owner.error` 或持久登记。由持有进程及 generation 的原生命周期入口核实整组故障，确认后沿原 registry 一次发布，撤销受影响成员的原租约。及时报告探测异常，保留真实进程退出或确证身份不符时的退役和恢复机制。复用已有生命周期任务和健康入口。 [列表中的故障提交](../../../app/gateway/registry/dtos.py#L281) · [登记与租约发布](../../../app/gateway/registry/runtime.py#L352)
+
 ## Risks / Trade-offs
 
 - 进程级故障涉及全部承载成员，但 B 的挂载/排空失败不得导致 A 重启。

@@ -79,8 +79,8 @@ async def test_failure_publishes_facts_and_preserves_recovery(
         return []
 
     # 此片不创建终端或浏览器；只替代两个辅助服务的清单响应，保留真实 owner/聚合/投影。
-    monkeypatch.setattr(container_module.TerminalManagerClient, "list_resources", no_native_resources)
-    monkeypatch.setattr(container_module.BrowserManagerClient, "list_resources", no_native_resources)
+    monkeypatch.setattr(container_module.TerminalPluginClient, "list_resources", no_native_resources)
+    monkeypatch.setattr(container_module.BrowserPluginClient, "list_resources", no_native_resources)
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
         owner, peer = mounted_case.containers

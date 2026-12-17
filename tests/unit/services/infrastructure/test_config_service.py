@@ -7,6 +7,7 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from typing import NoReturn
 
 import httpx
@@ -15,15 +16,19 @@ import pytest
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from watchfiles import Change
 
-import app.services.infrastructure.config_service.config_reload as config_reload_module
 import app.services.infrastructure.config_service.config_source_layers as config_source_layers_module
+import app.services.infrastructure.config_service.config_workspace_plugins as workspace_plugins_module
 from app.agents.policy import ToolMetadata
 from app.core.config_sources import read_stable_config_file
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import get_workspace_config_path
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.gateway.service_plugin import PluginBinding, PluginBindingUi
-from app.schemas.internal_v2.config import ConfigSourceEditRequest, ConfigUpdateRequest
+from app.schemas.internal_v2.config import (
+    ConfigPendingHealthProofRequest,
+    ConfigSourceEditRequest,
+    ConfigUpdateRequest,
+)
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config import ConfigRestartRequiredError
 from app.services.infrastructure.config.contracts import ConfigPublication
@@ -138,10 +143,11 @@ async def test_plugin_refresh_uses_bound_gateway_address(
         requests.append(request)
         return httpx.Response(200, json={"code": 0, "data": {"workspace_id": "12345678-1234-5678-1234-567812345678", "state": "waiting", "service_ui": []}, "request_id": request.headers["X-Request-ID"]})
 
-    client_type = httpx.AsyncClient
-    monkeypatch.setattr(config_reload_module.httpx, "AsyncClient", lambda **kwargs:
-                        client_type(**kwargs, transport=httpx.MockTransport(handle)))
-    monkeypatch.setattr(config_reload_module, "get_gateway_local_token", lambda: "test-token")
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(workspace_plugins_module, "httpx", SimpleNamespace(
+        AsyncClient=lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs),
+    ))
+    monkeypatch.setattr(workspace_plugins_module, "get_gateway_local_token", lambda: "test-token")
     await service._notify_gateway_workspace_plugins(workspace_id="12345678-1234-5678-1234-567812345678", candidate_id="candidate-test")
     assert len(requests) == 1
     assert str(requests[0].url) == (
@@ -434,6 +440,22 @@ def test_gateway_skill_update_policy_defaults_to_events_and_reports_current_scop
     assert not decision.policy_missing and decision.policy == "immediate_read" and decision.activation_scope == "current"
 
 
+def test_team_contribution_defaults_to_enabled_and_changes_require_restart(tmp_path: Path) -> None:
+    from app.services.infrastructure.config.policy import workspace_config_policy
+
+    config = _base_config()
+    config_path = _write_workspace_config(tmp_path, config)
+    assert ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path).is_team_contribution_enabled()
+
+    config["settings"]["workspace"]["runtime"] = {"team": {"enabled": False}}
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert not ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path).is_team_contribution_enabled()
+
+    decision, = workspace_config_policy().classify(("/runtime/team/enabled",))
+    assert not decision.policy_missing
+    assert decision.policy == decision.activation_scope == "restart_workspace"
+
+
 def test_private_http_sources_load_through_effective_workspace_config(tmp_path: Path) -> None:
     from app.services.infrastructure.config.policy import workspace_config_policy
 
@@ -485,17 +507,6 @@ def test_config_reads_agent_run_timeout(tmp_path: Path) -> None:
     assert service.get_agent_run_timeout_seconds() == 12.5
 
 
-def test_config_reads_agent_run_mode(tmp_path: Path) -> None:
-    config = _base_config()
-    config["settings"]["workspace"]["runtime"] = {"agent": {"run": {"mode": "team"}}}
-    service = ConfigService(
-        config_dir=Path.cwd() / "configs",
-        config_path=_write_workspace_config(tmp_path, config),
-    )
-
-    assert service.get_agent_run_mode() == "team"
-
-
 @pytest.mark.parametrize("grouping", [None, "aggregate", "separate"])
 def test_source_message_grouping_uses_workspace_layers(tmp_path: Path, grouping: str | None) -> None:
     config = _base_config()
@@ -518,16 +529,16 @@ def test_source_message_grouping_rejects_unknown_mode(tmp_path: Path) -> None:
         service.validate_workspace_config()
 
 
-def test_config_rejects_unknown_agent_run_mode(tmp_path: Path) -> None:
+def test_config_rejects_removed_agent_run_mode(tmp_path: Path) -> None:
     config = _base_config()
-    config["settings"]["workspace"]["runtime"] = {"agent": {"run": {"mode": "unexpected"}}}
+    config["settings"]["workspace"]["runtime"] = {"agent": {"run": {"mode": "team"}}}
     service = ConfigService(
         config_dir=Path.cwd() / "configs",
         config_path=_write_workspace_config(tmp_path, config),
     )
 
     with pytest.raises(ValueError, match="配置节点校验失败"):
-        service.get_agent_run_mode()
+        service.validate_workspace_config()
 
 
 def test_config_rejects_provider_without_api_key_or_oauth(tmp_path: Path):
@@ -1169,14 +1180,14 @@ def test_discovered_mcp_tools_reject_unknown_configured_tool(tmp_path: Path) -> 
 def test_config_loading_fails_on_delegation_dependency_conflict(tmp_path: Path):
     config = _base_config()
     config["settings"]["workspace"]["agents"]["default"]["tools"] = {
-        "denylist": ["send_message_to_session"],
+        "denylist": ["send_message_to_thread"],
     }
     config_path = _write_workspace_config(tmp_path, config)
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
 
     with pytest.raises(
         ValueError,
-        match="create_team_member, task 依赖 send_message_to_session",
+        match="task 依赖 send_message_to_thread",
     ):
         service.list_agents()
 
@@ -1398,7 +1409,21 @@ def test_agent_runtime_omits_unspecified_generation_parameters(
     assert "temperature" not in runtime
     assert "top_p" not in runtime
     assert "max_output_tokens" not in runtime
+    assert "reasoning_effort" not in runtime
     assert runtime["require_delegated_report"] is False
+
+
+def test_agent_reasoning_effort_is_part_of_frozen_runtime_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEST_API_KEY", "test-key")
+    config = _base_config()
+    config["settings"]["workspace"]["agents"]["default"]["model"] = {"reasoning_effort": "high"}
+    config_path = _write_workspace_config(tmp_path, config)
+    service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
+
+    assert service.get_agent_runtime_config("default")["reasoning_effort"] == "high"
 
 
 @pytest.fixture
@@ -2073,14 +2098,14 @@ async def test_plugin_binding_candidate_is_validated_after_pending_and_before_pu
         )
 
     monkeypatch.setattr(
-        config_reload_module.httpx,
+        workspace_plugins_module.httpx,
         "AsyncClient",
         lambda **kwargs: original_client(
             **kwargs,
             transport=httpx.MockTransport(respond),
         ),
     )
-    monkeypatch.setattr(config_reload_module, "get_gateway_local_token", lambda: "local-token")
+    monkeypatch.setattr(workspace_plugins_module, "get_gateway_local_token", lambda: "local-token")
     try:
         active = store.get_active_config_snapshot("workspace")
         assert active is not None
@@ -3013,10 +3038,9 @@ async def test_workspace_pending_restart_resolves_with_matching_proof(
         pending = store.get_pending_config_candidate(config_domain="workspace")
         assert pending is not None
         assert pending.candidate_ref is not None
-        proof = service._pending_restart.build_pending_restart_health_proof(
-            candidate_ref=pending.candidate_ref,
-            pending=pending,
-        )
+        proof = service._pending_restart.build_pending_restart_health_proof(pending)
+        original_proof = ConfigPendingHealthProofRequest.model_validate(proof)
+        assert not service.managed_restart_committed(candidate_ref=pending.candidate_ref, proof=original_proof)
         claims_during_cleanup = []
 
         def observe_claim_during_cleanup(_released: object) -> None:
@@ -3032,6 +3056,11 @@ async def test_workspace_pending_restart_resolves_with_matching_proof(
         )
 
         assert len(claims_during_cleanup) == 1
+        assert service.managed_restart_committed(candidate_ref=pending.candidate_ref, proof=original_proof)
+        assert not service.managed_restart_committed(
+            candidate_ref=pending.candidate_ref,
+            proof=original_proof.model_copy(update={"generation_id": "other-generation"}),
+        )
         assert claims_during_cleanup[0] is not None
         assert store.get_config_apply_claim(config_domain="workspace") is None
         active = store.get_active_config_snapshot("workspace")
@@ -3089,10 +3118,7 @@ async def test_workspace_recovery_pending_requires_matching_proof_before_resolve
         assert failed is not None
         assert failed.state == "recovery_required"
 
-        proof = service._pending_restart.build_pending_restart_health_proof(
-            candidate_ref=pending.candidate_ref,
-            pending=failed,
-        )
+        proof = service._pending_restart.build_pending_restart_health_proof(failed)
         wrong_proof = {**proof, "candidate_digest": "wrong"}
         with pytest.raises(ConfigConflictError, match="health proof"):
             service.resolve_pending_restart(
@@ -3153,6 +3179,7 @@ async def test_workspace_pending_discard_requires_active_and_source_baseline(
         assert pending is not None
         assert active is not None
         assert pending.candidate_ref is not None
+        retired_proof = service._pending_restart.build_pending_restart_health_proof(pending)
 
         with pytest.raises(ConfigConflictError, match="安全 active"):
             service.discard_pending_restart(
@@ -3183,6 +3210,17 @@ async def test_workspace_pending_discard_requires_active_and_source_baseline(
             expected_active_digest=active.effective_digest,
         )
         assert len(store.list_config_events(config_domain="workspace")) == 2
+
+        config["settings"]["workspace"]["mcp"]["supervision"]["sealed_call_timeout_seconds"] = 2100
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        with pytest.raises(ConfigRestartRequiredError):
+            await service.reload(candidate_applier=require_restart)
+        replacement = store.get_pending_config_candidate(config_domain="workspace")
+        assert replacement is not None and replacement.candidate_ref != pending.candidate_ref
+        with pytest.raises(ConfigConflictError, match="当前不允许启动|只允许 pending_restart"):
+            service.resolve_pending_restart(candidate_ref=pending.candidate_ref, health_proof=retired_proof)
+        assert store.get_pending_config_candidate(config_domain="workspace") == replacement
+        assert store.get_active_config_snapshot("workspace") == active
     finally:
         store.close()
 

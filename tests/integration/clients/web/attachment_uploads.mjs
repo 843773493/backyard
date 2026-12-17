@@ -67,14 +67,9 @@ try {
   const readAttachment = fileId => context.request.get(
     new URL(`/api/v1/sessions/${fixture.sessionId}/attachments/content?${new URLSearchParams({ file_id: fileId })}`,
       process.env.BOXTEAM_BROWSER_BASE_URL).href, { headers: ownerHeaders });
-  const selectFile = async (name = "source.txt", buffer = bytes, { mimeType = "text/plain", observeProgress = false } = {}) => {
+  const selectFile = async (name = "source.txt", buffer = bytes, { mimeType = "text/plain" } = {}) => {
     const uploaded = uploadResponse();
     await composer.locator("input.composer-file-input").setInputFiles({ name, mimeType, buffer });
-    if (observeProgress) {
-      await expect(composer.locator('[role="progressbar"]:not([aria-valuenow="0"], [aria-valuenow="100"])')).toBeVisible();
-      await expect(composer.locator(".composer-attachments .attachment-file-icon")).toHaveCount(0);
-      await composer.screenshot({ path: join(screenshotDir, "composer-attachment-upload-progress.png") });
-    }
     const response = await uploaded;
     assert.equal(response.status(), 200, await response.text());
     const body = await response.json();
@@ -99,10 +94,11 @@ try {
     const panel = targetPage.locator(".boxteam-file-transfers");
     await expect(panel).toBeVisible();
     if (all) {
-      const selector = targetPage.getByRole("toolbar", { name: "文件传输操作" }).locator("select.monaco-select-box")
-        .filter({ has: targetPage.locator("option").filter({ hasText: /^全部可访问工作区$/ }) });
-      await selector.selectOption({ label: "全部可访问工作区" }, { timeout: 20_000 });
-      await expect(selector.locator("option:checked")).toHaveText("全部可访问工作区");
+      const selector = targetPage.getByRole("toolbar", { name: "文件传输操作" }).locator('[data-scope-command$=".product.transferScope"]');
+      await selector.click();
+      await targetPage.locator(".boxteam-search-dropdown .search-dropdown-fixed")
+        .getByRole("option", { name: "全部可访问工作区", exact: true }).click();
+      await expect(selector).toHaveText("全部可访问工作区");
     }
     return panel;
   };
@@ -129,18 +125,32 @@ try {
 
   result.stage = "first-upload";
   const longName = "部署检查清单-预发布环境验证及异常回滚指引.txt";
-  const network = await context.newCDPSession(page);
-  await network.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 512 * 1024 });
-  const firstUpload = selectFile(longName, Buffer.concat(Array(92000).fill(bytes)), { observeProgress: true });
+  const firstPayload = Buffer.concat([Buffer.alloc(1024 * 1024, 65), Buffer.alloc(1024 * 1024, 66)]);
+  const chunkRoute = /\/api\/v1\/workspace\/files\/transfers\/op_[^/]+\/parts\/0\/chunk$/;
+  const nextChunk = Promise.withResolvers();
+  let chunks = 0;
+  await page.route(chunkRoute, async route => {
+    if (++chunks === 2) await nextChunk.promise;
+    await route.continue();
+  });
+  const firstUpload = selectFile(longName, firstPayload);
   void firstUpload.catch(() => {});
-  const observedRow = observer.locator(".transfer-row").filter({ hasText: longName });
-  await expect(observedRow.getByRole("progressbar")).toBeVisible({ timeout: 10_000 });
-  await expect(panel.locator(".transfer-row").filter({ hasText: longName }).getByRole("progressbar")).toBeVisible();
-  result.stage = "observer-recovery";
-  await observerSockets.at(-1).close({ code: 1012, reason: "验收断线恢复" });
-  await expect.poll(() => observerSockets.length).toBeGreaterThan(1);
-  await expect(observedRow).toBeVisible();
-  await observerPage.close();
+  try {
+    const observedRow = observer.locator(".transfer-row").filter({ hasText: longName });
+    await expect(observedRow.getByRole("progressbar")).toBeVisible({ timeout: 10_000 });
+    await expect(panel.locator(".transfer-row").filter({ hasText: longName }).getByRole("progressbar")).toBeVisible();
+    await expect(composer.locator('[role="progressbar"]:not([aria-valuenow="0"], [aria-valuenow="100"])')).toBeVisible();
+    await expect(composer.locator(".composer-attachments .attachment-file-icon")).toHaveCount(0);
+    await composer.screenshot({ path: join(screenshotDir, "composer-attachment-upload-progress.png") });
+    result.stage = "observer-recovery";
+    await observerSockets.at(-1).close({ code: 1012, reason: "验收断线恢复" });
+    await expect.poll(() => observerSockets.length).toBeGreaterThan(1);
+    await expect(observedRow).toBeVisible();
+    await observerPage.close();
+  } finally {
+    nextChunk.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
   result.stage = "first-upload-completion";
   const first = await firstUpload;
   await expect(panel.locator(".transfer-row").filter({ hasText: longName })).toContainText("已完成");
@@ -149,8 +159,6 @@ try {
   assert.deepEqual(transferRequests.slice(beforeIdle), [], "稳定空闲不发送业务 HTTP");
   result.transferRequests = transferRequests;
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closePanel"));
-  await network.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await network.detach();
   const fileCard = composer.locator(".composer-attachment").filter({ hasText: longName });
   const fileBounds = await fileCard.boundingBox();
   assert.equal(fileBounds.width, fileBounds.height);
@@ -212,6 +220,8 @@ try {
   await expect(thread.getByText("附件已通过独立上传进入消息。", { exact: true })).toBeVisible({ timeout: 30_000 });
   const firstTurn = (await sent.json()).data.turn_id;
   const later = await selectFile("later.txt");
+  // 回复可见早于调度收尾，等待主按钮恢复为发送再点击。
+  await expect(thread.locator("#interruptButton")).toHaveCount(0, { timeout: 15_000 });
   const composerInput = thread.getByTestId("composer-input");
   await composerInput.fill("这部分稍后会从上下文回退");
   const secondSend = messageResponse();
@@ -302,7 +312,9 @@ try {
   await expect(thread.locator("footer.composer .composer-agent-label")).toHaveText("Code Reviewer");
   const planChange = selectionResponse();
   await form.locator(".composer-model-pill").click();
-  await page.locator(".action-widget .monaco-list-row").filter({ hasText: "历史审查方案" }).click();
+  await page.locator(".boxteam-search-dropdown").getByRole("option").filter({
+    has: page.getByText("历史审查方案", { exact: true }),
+  }).click();
   const planResponse = await planChange;
   assert.equal(planResponse.status(), 200, await planResponse.text());
   const changedSelection = (await planResponse.json()).data;

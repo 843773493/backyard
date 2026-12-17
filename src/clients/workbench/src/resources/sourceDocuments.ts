@@ -1,5 +1,5 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey } from "../../../web/src/api/workspaceIdentity.js";
+import { workspaceFileRequestKey } from "../workspace/workspaceFiles.js";
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { basename } from '../../upstream/src/vs/base/common/resources.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
@@ -54,13 +54,10 @@ export class SourceDocuments extends Disposable implements ITextModelContentProv
       gatewayId = current;
     });
     try {
-      const target = await gateway.resolveWorkspaceTarget(source, controller.signal);
-      controller.signal.throwIfAborted();
-      if (target.status !== 'ready') throw new Error(t('workbench.source.workspaceUnavailable', target.status));
       const result = await gateway.request<ResourceNavigationResultDTO>('/api/v1/resources/navigation', {
         signal: controller.signal, method: 'POST', body: JSON.stringify({ uri: source.uri, operation: 'read', read_format: 'auto',
           max_bytes: 33554432, max_response_bytes: 50331648 }),
-      }, gatewayWorkspaceKey(target));
+      }, workspaceFileRequestKey(source, resource));
       controller.signal.throwIfAborted();
       if (!result.node || result.node.uri !== source.uri || result.node.resource_shape !== 'file') throw new Error(t('workbench.source.responseMismatch'));
       if (result.truncated) throw new Error(t('workbench.source.truncated', result.truncation_reason));

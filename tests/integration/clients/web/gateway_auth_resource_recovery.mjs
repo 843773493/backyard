@@ -47,10 +47,9 @@ async function verifyNavigationDiagnostic(thread) {
   try {
     await page.locator('.pane-header').filter({ has: page.locator('h3.title').filter({ hasText: /^会话$/ }) }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: '刷新资源树', exact: true }).click();
-    const alert = page.getByRole("alert").filter({ hasText: "无法加载工作区列表" });
-    await expect(alert).toBeVisible();
-    await alert.getByRole("button", { name: "查看日志", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "无法加载工作区列表", exact: true });
+    await page.locator(".navigation-problems .panel-feedback-toggle").click();
+    await page.locator(".panel-feedback-details").getByRole("button", { name: "查看日志", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "无法加载工作区列表", exact: true }).filter({ has: page.locator("pre") });
     await expect(dialog).toBeVisible();
     await expect(dialog.locator("pre")).toContainText(detail);
     await expect(dialog.locator("script")).toHaveCount(0);
@@ -65,7 +64,9 @@ async function verifyNavigationDiagnostic(thread) {
     page.off("request", observe);
   }
   const recovered = page.waitForResponse(response => matches(new URL(response.url())) && response.request().method() === "GET");
-  await page.getByRole("button", { name: "重新加载工作区列表", exact: true }).click();
+  const retry = page.locator(".panel-feedback-details").getByRole("button", { name: "重试", exact: true });
+  if (!await retry.isVisible()) await page.locator(".navigation-problems .panel-feedback-toggle").click();
+  await retry.click();
   const response = await recovered;
   expect(response.status()).toBe(200);
   const payload = await response.json();

@@ -289,6 +289,13 @@ export declare type FederatedSearchBranchDTO = Message<"boxteam.search.v1.Federa
    * @generated from field: repeated boxteam.workspace.v2.SearchDiagnosticDTO diagnostics = 13;
    */
   diagnostics: SearchDiagnosticDTO[];
+
+  /**
+   * 原查询 owner 已拒绝续点，只能从该分支首屏重新查询。
+   *
+   * @generated from field: optional bool requery = 14;
+   */
+  requery?: boolean | undefined;
 };
 
 /**

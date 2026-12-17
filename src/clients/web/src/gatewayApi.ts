@@ -1,10 +1,11 @@
-import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget } from "./api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey, type GatewayRequestTarget, type GatewayWorkspaceRequestTarget } from "./api/workspaceIdentity";
 import { consumeRealtimeSubscription } from './api/stream/realtime';
 import { defineRealtimeEvent } from "../../../shared/realtime.js";
 import type { GatewayDiagnosticLog } from './types/backend';
+import type { GatewayMaintenancePauseResult, GatewayMaintenanceStatus, GatewayMaintenanceUnit } from './types/maintenance';
 import { validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
-import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
+import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, UpdateReverseGatewayAccessRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
 import type {
   AddManagedGatewayWorkspaceRequest,
   AddRemoteGatewayConnectionRequest,
@@ -38,16 +39,19 @@ import type {
 } from "./types/backend";
 import {
   DEFAULT_API_REQUEST_TIMEOUT_MS,
+  gatewayWorkspaceRequestHeaders,
   HttpRequestError,
   LIFECYCLE_REQUEST_TIMEOUT_MS,
   normalizePageResult,
+  onGatewayTokenInvalidated,
   requestJson,
   unwrapApiData,
   workspaceHeader,
 } from "./api/http";
 
-function gatewayWorkspacePath(workspaceKey: string): string {
-  return `/api/gateway/workspaces/${encodeURIComponent(workspaceOwnerFromKey(workspaceKey).workspaceId)}`;
+function gatewayWorkspacePath(workspace: string | GatewayWorkspaceRequestTarget): string {
+  const id = typeof workspace === "string" ? workspaceOwnerFromKey(workspace).workspaceId : workspace.workspace_id;
+  return `/api/gateway/workspaces/${encodeURIComponent(id)}`;
 }
 
 export async function getGatewayHealth(port: number, options: { signal?: AbortSignal } = {}): Promise<GatewayHealth> {
@@ -66,19 +70,72 @@ export async function listGatewayManagementTargets(port: number, signal?: AbortS
   ));
 }
 
-export async function watchGatewayManagementTargets(port: number, onSnapshot: (data: GatewayManagementDirectoryDTO) => void, signal: AbortSignal): Promise<void> {
-  await consumeRealtimeSubscription(port, () => ({ path: '/api/gateway/management/gateways/events' }), {
-    signal, events: { snapshot: defineRealtimeEvent(data => {
-      const value = data as GatewayManagementDirectoryDTO;
-      if (!validateGatewayManagementDirectoryDTO(value)) throw new Error(t('gateway.connections.invalidDirectory'));
-      return value;
-    }, onSnapshot) },
+interface ManagementDirectoryObserver {
+  snapshot(data: GatewayManagementDirectoryDTO): void;
+  close(error?: unknown): void;
+}
+interface ManagementDirectoryWatch {
+  controller: AbortController;
+  observers: Set<ManagementDirectoryObserver>;
+  latest?: GatewayManagementDirectoryDTO;
+}
+const managementDirectoryWatches = new Map<number, ManagementDirectoryWatch>();
+
+export function watchGatewayManagementTargets(port: number, onSnapshot: (data: GatewayManagementDirectoryDTO) => void, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  let watch = managementDirectoryWatches.get(port);
+  if (!watch) {
+    const shared: ManagementDirectoryWatch = { controller: new AbortController(), observers: new Set() };
+    managementDirectoryWatches.set(port, shared);
+    const release = onGatewayTokenInvalidated(port, () => { shared.latest = undefined; });
+    const finish = (error?: unknown) => {
+      release();
+      if (managementDirectoryWatches.get(port) === shared) managementDirectoryWatches.delete(port);
+      for (const observer of shared.observers) observer.close(error);
+    };
+    void consumeRealtimeSubscription(port, () => ({ path: '/api/gateway/management/gateways/events' }), {
+      signal: shared.controller.signal, events: { snapshot: defineRealtimeEvent(data => {
+        if (!validateGatewayManagementDirectoryDTO(data)) throw new Error(t('gateway.connections.invalidDirectory'));
+        return data as GatewayManagementDirectoryDTO;
+      }, next => {
+        shared.latest = next;
+        for (const observer of shared.observers) observer.snapshot(next);
+      }) },
+    }).then(() => finish(), finish);
+    watch = shared;
+  }
+  const shared = watch;
+  return new Promise((resolve, reject) => {
+    const abort = () => observer.close();
+    const observer: ManagementDirectoryObserver = {
+      snapshot: data => { try { onSnapshot(data); } catch (error) { observer.close(error); } },
+      close: error => {
+        signal.removeEventListener('abort', abort);
+        shared.observers.delete(observer);
+        if (!shared.observers.size && managementDirectoryWatches.get(port) === shared) {
+          managementDirectoryWatches.delete(port);
+          shared.controller.abort();
+        }
+        if (error === undefined) resolve(); else reject(error);
+      },
+    };
+    shared.observers.add(observer);
+    signal.addEventListener('abort', abort, { once: true });
+    if (shared.latest) observer.snapshot(shared.latest);
   });
 }
 
 export async function updateRemoteGatewayConnection(port: number, id: string, payload: UpdateRemoteGatewayRequest): Promise<GatewayManagementDirectoryDTO> {
   return unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(port,
     `/api/gateway/remote-gateways/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS }));
+}
+
+export async function updateReverseGatewayAccess(port: number, id: string, expectedRevision: string, allowed: boolean, signal: AbortSignal): Promise<GatewayManagementDirectoryDTO> {
+  const payload: UpdateReverseGatewayAccessRequest = { expected_revision: expectedRevision, allowed };
+  return unwrapApiData(await requestJson<APIResponse<GatewayManagementDirectoryDTO>>(port,
+    `/api/gateway/remote-gateways/${encodeURIComponent(id)}/reverse-access`, {
+      method: 'PUT', body: JSON.stringify(payload), signal,
+    }));
 }
 
 export async function testRemoteGatewayConnection(port: number, payload: RemoteGatewayTestRequest, signal: AbortSignal): Promise<RemoteGatewayTestResultDTO> {
@@ -196,6 +253,64 @@ export async function getGatewayDiagnostics(
       { headers: target ? { "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
           ...(target.workspace_id ? { "X-BoxTeam-Workspace-Id": target.workspace_id } : {}) } : {},
         timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS, signal: options.signal },
+    ),
+  );
+}
+
+export async function setGatewayMaintenancePaused(
+  port: number,
+  paused: boolean,
+  options: { target?: GatewayRequestTarget; signal?: AbortSignal } = {},
+): Promise<GatewayMaintenancePauseResult> {
+  return await postMaintenanceAction(port, "/api/gateway/maintenance/pause", { paused }, options);
+}
+
+export async function retryGatewayMaintenanceUnit(
+  port: number,
+  ownerId: string,
+  options: { target?: GatewayRequestTarget; signal?: AbortSignal } = {},
+): Promise<GatewayMaintenanceUnit> {
+  return await postMaintenanceAction(port, "/api/gateway/maintenance/retry", { owner_id: ownerId }, options);
+}
+
+async function postMaintenanceAction<Result>(
+  port: number,
+  path: string,
+  body: Record<string, unknown>,
+  options: { target?: GatewayRequestTarget; signal?: AbortSignal },
+): Promise<Result> {
+  const target = options.target;
+  return unwrapApiData(
+    await requestJson<APIResponse<Result>>(port, path, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: target ? {
+        "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
+        ...(target.workspace_id ? { "X-BoxTeam-Workspace-Id": target.workspace_id } : {}),
+      } : {},
+      timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
+      signal: options.signal,
+    }),
+  );
+}
+
+export async function getGatewayMaintenanceStatus(
+  port: number,
+  options: { target?: GatewayRequestTarget; signal?: AbortSignal } = {},
+): Promise<GatewayMaintenanceStatus> {
+  const target = options.target;
+  return unwrapApiData(
+    await requestJson<APIResponse<GatewayMaintenanceStatus>>(
+      port,
+      "/api/gateway/maintenance/status",
+      {
+        headers: target ? {
+          "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
+          ...(target.workspace_id ? { "X-BoxTeam-Workspace-Id": target.workspace_id } : {}),
+        } : {},
+        timeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
+        signal: options.signal,
+      },
     ),
   );
 }
@@ -582,58 +697,58 @@ export async function removeRemoteGatewayConnection(port: number, gatewayConnect
   ));
 }
 
-export async function safeRestartManagedGatewayWorkspaceBackend(
+export async function safeRestartManagedBackend(
   port: number,
-  workspaceId: string,
+  target: GatewayWorkspaceRequestTarget,
   groupRequest?: GatewayRuntimeGroupRequest,
 ): Promise<GatewayRuntimeRestartResult> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayRuntimeRestartResult>>(
       port,
-      `${gatewayWorkspacePath(workspaceId)}/runtime/restart-safe`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      `${gatewayWorkspacePath(target)}/runtime/restart-safe`,
+      { headers: gatewayWorkspaceRequestHeaders(target), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
     ),
   );
 }
 
-export async function startManagedGatewayWorkspaceBackend(
+export async function loadManagedWorkspace(
   port: number,
-  workspaceId: string,
+  target: GatewayWorkspaceRequestTarget,
   groupRequest?: GatewayRuntimeGroupRequest,
 ): Promise<GatewayRuntimeStateResult> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayRuntimeStateResult>>(
       port,
-      `${gatewayWorkspacePath(workspaceId)}/runtime/start`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      `${gatewayWorkspacePath(target)}/runtime/start`,
+      { headers: gatewayWorkspaceRequestHeaders(target), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
     ),
   );
 }
 
-export async function stopManagedGatewayWorkspaceBackend(
+export async function unloadManagedWorkspace(
   port: number,
-  workspaceId: string,
+  target: GatewayWorkspaceRequestTarget,
   groupRequest?: GatewayRuntimeGroupRequest,
 ): Promise<GatewayRuntimeStateResult> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayRuntimeStateResult>>(
       port,
-      `${gatewayWorkspacePath(workspaceId)}/runtime/stop`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      `${gatewayWorkspacePath(target)}/runtime/stop`,
+      { headers: gatewayWorkspaceRequestHeaders(target), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
     ),
   );
 }
 
-export async function forceRestartManagedGatewayWorkspaceBackend(
+export async function forceRestartManagedBackend(
   port: number,
-  workspaceId: string,
+  target: GatewayWorkspaceRequestTarget,
   groupRequest?: GatewayRuntimeGroupRequest,
 ): Promise<GatewayRuntimeRestartResult> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayRuntimeRestartResult>>(
       port,
-      `${gatewayWorkspacePath(workspaceId)}/runtime/restart-force`,
-      { headers: workspaceHeader(workspaceId), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
+      `${gatewayWorkspacePath(target)}/runtime/restart-force`,
+      { headers: gatewayWorkspaceRequestHeaders(target), method: "POST", body: groupRequest === undefined ? undefined : JSON.stringify(groupRequest), timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS },
     ),
   );
 }

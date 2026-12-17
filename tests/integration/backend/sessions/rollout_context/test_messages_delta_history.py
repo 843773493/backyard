@@ -115,6 +115,14 @@ async def test_product_event_stream_commits_scheduler_before_tool_effect(channel
             await asyncio.wait_for(task, timeout=10)
     assert entered.is_set()
     assert observations == [(("tools",), [user.id, "carrier"])]
+    with saver._storage.storage.read_connection(admission.session_id, admission.thread_id) as connection:
+        assert connection.execute(
+            "SELECT current.context_view_id=parent.context_view_id "
+            "FROM branches branch JOIN checkpoints head ON head.checkpoint_id=branch.head_checkpoint_id "
+            "JOIN checkpoint_channels current ON current.checkpoint_id=head.checkpoint_id AND current.channel_name='messages' "
+            "JOIN checkpoint_channels parent ON parent.checkpoint_id=head.parent_checkpoint_id AND parent.channel_name='messages' "
+            "WHERE branch.status='active'",
+        ).fetchone() == (1,)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -133,18 +141,13 @@ async def test_message_delta_cold_graph_and_business_reader_match(channel_owner,
         actual = await graph.ainvoke({"messages": [user]}, config) if asynchronous else graph.invoke({"messages": [user]}, config)
         frozen = saver.get_tuple(config)
         fixed = saver.get_tuple(frozen.config)
-        if mutation == "overwrite":
-            # 官方 Overwrite 强制建立新基准，不受常规更新计数限制。
-            assert isinstance(fixed.checkpoint["channel_values"]["messages"], _DeltaSnapshot)
-        else:
-            assert "messages" not in fixed.checkpoint["channel_values"]
+        assert isinstance(fixed.checkpoint["channel_values"]["messages"], _DeltaSnapshot)
         cold_saver = RolloutCheckpointSaver(sessions)
         cold_graph = _graph(cold_saver, values[mutation])
         restored = await cold_graph.aget_state(frozen.config) if asynchronous else cold_graph.get_state(frozen.config)
         expected = [(message.id, message.content) for message in actual["messages"]]
         assert [(message.id, message.content) for message in restored.values["messages"]] == expected
         assert [(message.id, message.content) for message in checkpoint_messages(cold_saver, fixed)] == expected
-
         assert [(message.id, message.content) for message in await acheckpoint_messages(cold_saver, fixed)] == expected
         checkpoints = list(saver.list(config))
         assert any(isinstance(item.checkpoint["channel_values"].get("messages"), _DeltaSnapshot) for item in checkpoints)
@@ -329,22 +332,35 @@ async def test_compaction_candidate_message_baseline_keeps_other_channel_replay_
         ]
 
 
-@pytest.mark.parametrize("corruption", ["missing-parent", "versioned-root"])
-def test_delta_corruption_fails_for_frozen_latest_and_history_reads(channel_owner, corruption):
+def test_frozen_messages_use_local_selection_and_require_its_owner(channel_owner):
     saver, admission, user, sessions = channel_owner
     config = build_checkpoint_config(admission.thread_id)
     with _execution_scope(admission):
         _graph(saver, [AIMessage(id="second", content="第二步")]).invoke({"messages": [user]}, config)
         frozen = saver.get_tuple(config).config
+        checkpoint_id = frozen["configurable"]["checkpoint_id"]
         index = saver._storage.storage.root(admission.session_id, thread_id=admission.thread_id) / "index.sqlite"
-        with sqlite3.connect(index) as connection:
-            if corruption == "missing-parent":
-                connection.execute("UPDATE checkpoints SET parent_checkpoint_id='missing' WHERE checkpoint_id=?", (frozen["configurable"]["checkpoint_id"],))
-            else:
-                connection.execute("UPDATE checkpoints SET parent_checkpoint_id=NULL WHERE checkpoint_id=?", (frozen["configurable"]["checkpoint_id"],))
+        owner = saver._storage.checkpoints
+        assert owner.retire_settled_checkpoint_runtime(admission.session_id, admission.thread_id) == 0
+        saver.converge_execution(
+            admission.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
+            execution_id=admission.execution_id, outcome="cancelled", turn_status="cancelled",
+        )
+        assert owner.retire_settled_checkpoint_runtime(admission.session_id, admission.thread_id) > 0
+        assert owner.retire_settled_checkpoint_runtime(admission.session_id, admission.thread_id) == 0
         cold = RolloutCheckpointSaver(sessions)
+        history = cold.get_delta_channel_history(config=frozen, channels=["messages"])
+        assert history["messages"]["writes"] == []
+        assert [message.id for message in history["messages"]["seed"].value] == [user.id, "first", "second"]
+        with sqlite3.connect(index) as connection:
+            connection.execute(
+                "UPDATE checkpoint_channel_bindings SET view_sequence=NULL "
+                "WHERE checkpoint_sequence=(SELECT control_sequence FROM checkpoints WHERE checkpoint_id=?) "
+                "AND channel_name='messages'",
+                (checkpoint_id,),
+            )
         for selector in (config, frozen):
-            with pytest.raises(RuntimeError, match="缺少已引用的祖先|缺少基准"):
+            with pytest.raises(RuntimeError, match="checkpoint messages view 指针非法"):
                 cold.get_tuple(selector)
-        with pytest.raises(RuntimeError, match="缺少已引用的祖先|缺少基准"):
+        with pytest.raises(RuntimeError, match="checkpoint messages view 指针非法"):
             cold.get_delta_channel_history(config=frozen, channels=["messages"])

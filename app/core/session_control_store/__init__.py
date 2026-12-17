@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.identifier import validate_thread_id as validate_thread_id
 from app.core.session_control_communication_ledger.communication_ledger import (
     CommunicationInboxRecord,
@@ -49,12 +49,6 @@ from app.core.session_control_primitives import (
 from app.core.session_control_store._schema import SchemaInitMixin
 from app.core.session_control_store.background_mailbox import BackgroundMailboxMixin
 from app.core.session_control_store.background_work import BackgroundWorkMixin
-from app.core.session_control_store.collaboration import (
-    CollaborationMember as CollaborationMember,
-)
-from app.core.session_control_store.collaboration import (
-    CollaborationMemberInput as CollaborationMemberInput,
-)
 from app.core.session_control_store.collaboration import (
     CollaborationMixin,
 )
@@ -94,11 +88,11 @@ from app.core.session_control_thread_owner_binding.thread_owner_binding import (
 from app.core.sqlite_state import (
     SQLITE_BUSY_TIMEOUT_MS,
     sqlite_file_uri,
+    sqlite_transaction,
     validate_sqlite_path_budget,
 )
 
 __all__ = [
-    "CollaborationMemberInput",
     "CommunicationInboxRecord",
     "CommunicationOutboxRecord",
     "SessionControlSchemaVersionError",
@@ -165,7 +159,7 @@ class SessionControlStore(
         "boxteam.contract-files:_schema.py",
         "boxteam.contract-files:migrations/*.sql",
         "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
-    ] = 27
+    ] = 33
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):
@@ -176,6 +170,7 @@ class SessionControlStore(
         self._collaboration_publication: Callable[[CollaborationFanoutRecord], None] | None = None
         self._publication_lock = threading.RLock()
         self._closed = True
+        self._rollback_failure: BaseException | None = None
         stage = "resolve"
         try:
             self.database_path = database_path.expanduser().resolve()
@@ -222,12 +217,18 @@ class SessionControlStore(
 
     def close(self) -> None:
         """关闭底层连接；重复 close 是幂等 no-op。"""
-        if self._closed:
-            return
-        self._connection.close()
-        self._closed = True
+        with self._publication_lock:
+            if self._closed:
+                return
+            self._connection.close()
+            self._closed = True
 
     def _ensure_open(self) -> None:
+        if self._rollback_failure is not None:
+            raise RuntimeError(_store_failure(
+                self.database_path, "rollback", "session control store 回滚失败，已关闭业务访问",
+                self._rollback_failure,
+            )) from self._rollback_failure
         if self._closed:
             raise RuntimeError(_store_failure(self.database_path, "access", "session control store 已关闭"))
 
@@ -311,48 +312,52 @@ class SessionControlStore(
             raise RuntimeError(_store_failure(self.database_path, "BEGIN IMMEDIATE", reason, error)) from error
 
     @contextmanager
-    def _write_transaction(self, *, notify: bool = True) -> Iterator[sqlite3.Connection]:
-        """单个写事务：BEGIN IMMEDIATE 内先验证后写入。
-
-        正常退出（含事务体内 ``return``）一律 COMMIT，任何异常（包括
-        COMMIT 失败）ROLLBACK 后原样抛出——模式对齐
-        ``session_catalog_store.write_transaction``，
-        吸取 R14 审查 M1 教训：禁止在打开事务内裸 ``return`` 造成事务
-        泄漏（本类既有方法以「先判态后写入 + 成功路径末尾 COMMIT」的
-        手写模式保持不变；8.5-A 新增方法统一走本 CM）。
-        """
-        # 不变量与锁冲突翻译统一在 _begin_immediate 内（单点实现）。
+    def _write_transaction(
+        self, *, notify: bool = True, on_publication_error: Callable[[Exception], None] | None = None,
+    ) -> Iterator[sqlite3.Connection]:
+        """在同一发布锁内结算写事务并通知已提交的协作记录。"""
         with self._publication_lock:
-            self._begin_immediate()
-            self._collaboration_notifications.clear()
-            try:
-                yield self._connection
-                self._connection.execute("COMMIT")
-                if notify:
-                    self._notify_committed()
-            except BaseException as error:
-                self._collaboration_notifications.clear()
+            with sqlite_transaction(
+                self._connection, begin=self._begin_immediate,
+                isolate_connection=self._isolate_failed_connection,
+            ) as connection:
                 try:
-                    if self._connection.in_transaction:
-                        self._connection.execute("ROLLBACK")
-                except BaseException as rollback_error:  # noqa: BLE001 - 回滚失败不能覆盖原异常
-                    error.add_note(
-                        "session control 写事务回滚失败；原始事务异常仍优先保留: "
-                        f"{rollback_error!r}"
-                    )
-                    try:
-                        self.close()
-                    except BaseException as close_error:  # noqa: BLE001 - 关闭失败也只作为诊断附加
-                        error.add_note(
-                            "session control 关闭失败；原始事务异常仍优先保留: "
-                            f"{close_error!r}"
-                        )
-                raise
-            revisions = tuple(self._collaboration_notifications)
-            self._collaboration_notifications.clear()
-            if self._collaboration_publication is not None:
-                for revision in revisions:
+                    yield connection
+                    revisions = tuple(self._collaboration_notifications)
+                finally:
+                    self._collaboration_notifications.clear()
+            try:
+                self._publish_committed(revisions, notify=notify)
+            except Exception as error:
+                if on_publication_error is None:
+                    raise
+                on_publication_error(error)
+
+    def _publish_committed(self, revisions: tuple[int, ...], *, notify: bool) -> None:
+        failure: BaseException | None = None
+        if notify:
+            try:
+                self._notify_committed()
+            except BaseException as error:  # noqa: BLE001 — 观察失败后仍交付已提交协作记录。
+                error.add_note("Session control 已提交，提交后观察通知失败")
+                failure = error
+        if self._collaboration_publication is not None:
+            for revision in revisions:
+                try:
                     self._collaboration_publication(self.get_collaboration_fanout(revision))
+                except BaseException as error:  # noqa: BLE001 — 保留首错并继续通知其余已提交记录。
+                    stage = f"Session control 已提交，协作发布失败: revision={revision}"
+                    if failure is None:
+                        error.add_note(stage)
+                        failure = error
+                    else:
+                        failure.add_note(f"{stage}: {error!r}")
+        if failure is not None:
+            raise failure
+
+    def _isolate_failed_connection(self, rollback_error: BaseException) -> None:
+        self._rollback_failure = rollback_error
+        self.close()
 
     @contextmanager
     def read_transaction(self) -> Iterator[sqlite3.Connection]:
@@ -363,27 +368,11 @@ class SessionControlStore(
                 raise RuntimeError(_store_failure(self.database_path, "BEGIN DEFERRED",
                     "session control 读事务嵌套：read_transaction 不可重入",
                 ))
-            self._connection.execute("BEGIN DEFERRED")
-            try:
-                yield self._connection
-                self._connection.execute("COMMIT")
-            except BaseException as error:
-                try:
-                    if self._connection.in_transaction:
-                        self._connection.execute("ROLLBACK")
-                except BaseException as rollback_error:  # noqa: BLE001 - 保留原始事务异常。
-                    error.add_note(
-                        "session control 读事务回滚失败；原始事务异常仍优先保留: "
-                        f"{rollback_error!r}"
-                    )
-                    try:
-                        self.close()
-                    except BaseException as close_error:  # noqa: BLE001 - 关闭失败只附加诊断。
-                        error.add_note(
-                            "session control 关闭失败；原始事务异常仍优先保留: "
-                            f"{close_error!r}"
-                        )
-                raise
+            with sqlite_transaction(
+                self._connection, begin=lambda: self._connection.execute("BEGIN DEFERRED"),
+                isolate_connection=self._isolate_failed_connection,
+            ) as connection:
+                yield connection
 
     def _connect(self) -> None:
         self._connection = sqlite3.connect(

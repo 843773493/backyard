@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { AttachmentRef } from "../../../../../src/clients/web/src/types/backend";
 import MessageAttachments from "../../../../../src/clients/web/src/components/chat/turn/MessageAttachments";
 import WorkspaceAttachmentPreview from "../../../../../src/clients/web/src/components/workspace/preview/WorkspaceAttachmentPreview";
-import WorkspaceAuxiliaryPanel from "../../../../../src/clients/web/src/components/workspace/WorkspaceAuxiliaryPanel";
+import SessionResourcePanel from "../../../../../src/clients/web/src/components/workspace/SessionResourcePanel";
 import { gatewayWorkspaceKey } from "../../../../../src/clients/web/src/api/workspaceIdentity";
 import "../../../../harness/js/workbench-locale";
 
@@ -56,7 +56,7 @@ function StructuredUserMessageAttachmentsHarness(): React.ReactNode {
           onOpenAttachment={setSelected}
         />
       </section>
-      <WorkspaceAuxiliaryPanel
+      <SessionResourcePanel
         visible
         flexRatio={1}
         tab="files"
@@ -65,14 +65,7 @@ function StructuredUserMessageAttachmentsHarness(): React.ReactNode {
         workspaceFileTreeReady={false}
         workspaceName="附件集成测试工作区"
         sessionId="session-test"
-        sessionTitle="结构化附件测试会话"
         activeFilePath={null}
-        sessionChangesets={[]}
-        selectedChangesetId={null}
-        activeChangeset={null}
-        sessionChangesLoading={false}
-        sessionChangesError={null}
-        sessionChangesLoadedAt={null}
         searchOpen={false}
         collapseVersion={0}
         expandedFileTreePaths={[]}
@@ -91,10 +84,6 @@ function StructuredUserMessageAttachmentsHarness(): React.ReactNode {
         taskPanel={null}
         onToggleSearch={() => undefined}
         onCollapseAll={() => undefined}
-        onSelectSessionChangeset={() => undefined}
-        onRefreshSessionChanges={() => undefined}
-        onOpenSessionChangeFile={() => undefined}
-        onReviewSessionChangeFile={async () => undefined}
         onOpenFile={() => undefined}
         onStatusChange={() => undefined}
       />

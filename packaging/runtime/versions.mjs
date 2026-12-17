@@ -17,13 +17,6 @@ if (
 
 export const BOXTEAM_VERSION = projectPackage.version;
 
-export const BOXTEAM_GITHUB_REPOSITORY =
-  "843773493/vscode-graph-agent-opencode";
-
-export const RUNTIME_DOWNLOADER_DEPENDENCIES = Object.freeze({
-  tar: "7.5.22",
-});
-
 export const PYTHON_RUNTIME = Object.freeze({
   version: "3.12.13",
   release: "20260510",

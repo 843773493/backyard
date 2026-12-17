@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -14,6 +14,7 @@ from pydantic import (
     TypeAdapter,
     model_validator,
 )
+from typing_extensions import TypeAliasType
 
 from app.schemas.canonical_params import (
     CanonicalGatewayId,
@@ -74,6 +75,13 @@ class ChannelProviderIdentity(_ChannelValue):
         return self.package_id, self.plugin_id, self.provider_id
 
 
+class ChannelCredentialField(_ChannelValue):
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=64)
+    label: str = Field(min_length=1, max_length=120)
+    required: bool
+    secret: bool
+
+
 class ChannelProviderDTO(_ChannelValue):
     identity: ChannelProviderIdentity
     name: str = Field(min_length=1)
@@ -81,6 +89,7 @@ class ChannelProviderDTO(_ChannelValue):
     contract_version: int = Field(gt=0)
     registration_methods: list[Literal["qr", "credentials"]] = Field(min_length=1)
     capabilities: list[ChannelTriggerKind] = Field(min_length=1)
+    credential_fields: list[ChannelCredentialField] = Field(default_factory=list)
     runtime_state: ProviderRuntimeState
     instance_id: str | None = Field(default=None, min_length=1)
     registration_id: str | None = Field(default=None, min_length=1)
@@ -207,6 +216,11 @@ class ChannelSnapshotDTO(_ChannelValue):
     flows: list[ChannelRegistrationFlowDTO]
 
 
+class ChannelRegistrationReceiptDTO(_ChannelValue):
+    flow_id: str = Field(min_length=1)
+    snapshot: ChannelSnapshotDTO
+
+
 class ChannelSnapshotRequest(_ChannelValue):
     target: ChannelGatewayTarget
 
@@ -217,9 +231,16 @@ class ChannelConfigMutation(_ChannelValue):
     operation_id: str = Field(min_length=1, max_length=200)
 
 
-class ChannelCredentials(_ChannelValue):
-    app_id: str = Field(min_length=1)
-    app_secret: SecretStr | None = Field(default=None, repr=False)
+ChannelCredentials = TypeAliasType(
+    "ChannelCredentials", dict[str, Annotated[SecretStr, Field(min_length=1)]]
+)
+
+
+def check_channel_credentials(fields: list[ChannelCredentialField], keys: set[str]) -> None:
+    allowed = {field.key for field in fields}
+    required = {field.key for field in fields if field.required}
+    if keys - allowed or required - keys:
+        raise ValueError("通道凭据输入缺少必填字段或包含未声明字段")
 
 
 class ChannelNetworkProxy(_ChannelValue):
@@ -232,7 +253,7 @@ class ChannelRegistrationFlowRequest(_ChannelValue):
     provider: ChannelProviderIdentity | None = None
     flow_id: str | None = Field(default=None, min_length=1)
     registration_method: Literal["qr", "credentials"] | None = None
-    credentials: ChannelCredentials | None = None
+    credentials: ChannelCredentials | None = Field(default=None, repr=False)
     network_proxy: ChannelNetworkProxy | None = None
     config: ChannelConfigMutation | None = None
     account_id: str | None = Field(default=None, min_length=1)
@@ -244,10 +265,12 @@ class ChannelRegistrationFlowRequest(_ChannelValue):
                 raise ValueError("begin 必须提供 provider／registration_method，且不能提供 flow_id／config")
             if self.registration_method == "credentials" and self.credentials is None:
                 raise ValueError("credentials 注册必须提供应用凭据")
+            if self.registration_method == "qr" and self.credentials:
+                raise ValueError("扫码注册不接受手工凭据")
         else:
             if self.flow_id is None:
                 raise ValueError(f"{self.action} 必须提供 flow_id")
-            if self.credentials is not None or self.network_proxy is not None or self.registration_method is not None:
+            if self.credentials or self.network_proxy is not None or self.registration_method is not None:
                 raise ValueError(f"{self.action} 不接受新的注册凭据、代理或方法")
             if self.action == "save" and self.config is None:
                 raise ValueError("save 必须提供配置 CAS")
@@ -290,6 +313,7 @@ class ChannelProviderRegistration(_ChannelValue):
     registration_id: str = Field(min_length=1)
     registration_methods: list[Literal["qr", "credentials"]] = Field(min_length=1)
     capabilities: list[ChannelTriggerKind] = Field(min_length=1)
+    credential_fields: list[ChannelCredentialField] = Field(default_factory=list)
     text_limits: ChannelTextLimits
 
 
@@ -314,14 +338,14 @@ class ChannelRegistrationFlowCallRequest(_ChannelValue):
     action: Literal["begin", "poll", "cancel", "confirm"]
     flow_id: str = Field(min_length=1)
     registration_method: Literal["qr", "credentials"] | None = None
-    credentials: ChannelCredentials | None = None
+    credentials: ChannelCredentials | None = Field(default=None, repr=False)
     network_proxy: ChannelNetworkProxy | None = None
 
 
 class ChannelRegistrationMaterial(_ChannelValue):
     account: ChannelRegistrationCandidateDTO
     parameters: dict[str, JsonValue]
-    credentials: ChannelCredentials
+    credentials: ChannelCredentials = Field(repr=False)
 
 
 class ChannelRegistrationFlowCallResult(_ChannelValue):
@@ -338,7 +362,7 @@ class ChannelRuntimeAccountConfiguration(_ChannelValue):
     registration_method: Literal["qr", "credentials"]
     connect_enabled: bool
     parameters: dict[str, JsonValue]
-    credentials: ChannelCredentials
+    credentials: ChannelCredentials = Field(repr=False)
 
 
 class ChannelAccountRuntimeStatus(_ChannelValue):

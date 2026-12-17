@@ -7,12 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from typing import cast
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -71,11 +71,8 @@ async def test_real_child_tool_result_quick_access_locates_original_tool_row(
     result_path = context.artifacts_dir / "tool-results-browser.json"
     screenshot_path = context.artifacts_dir / "tool-results-browser.png"
     command = ["node", "tests/integration/clients/web/quick_access/resources/tool_results.mjs"]
-    supervisor = context.project_root / "app/runtime" / (
-        "windows_job.py" if sys.platform == "win32" else "posix_job.py"
-    )
     supervised_command = [
-        sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+        *bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
         "--timeout-seconds", "180", "--", *command,
     ]
     try:

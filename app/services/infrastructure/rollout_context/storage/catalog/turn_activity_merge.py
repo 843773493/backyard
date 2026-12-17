@@ -7,6 +7,9 @@ from __future__ import annotations
 
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
+from app.services.infrastructure.rollout_context.storage.catalog.projections import (
+    unpack_projection_text,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.turn_projection_helpers import (
     _finalize_activity_projection,
     _json_object,
@@ -76,6 +79,7 @@ def _merge_activity_items(
         kind = ("content" if manifest.output_block_type is not None else "text") if semantic_kind == "assistant_output" else semantic_kind
         if semantic_kind == "reasoning":
             kind = strict_text(reasoning_kind, field=f"reasoning_blocks.kind:{item_id}")
+        content = unpack_projection_text(content)
         activity_item: dict[str, object] = {
             "item_id": item_id,
             "item_sequence": strict_non_negative_int(item_sequence, field="item_catalog.item_sequence"),
@@ -87,7 +91,7 @@ def _merge_activity_items(
             "carrier_type": manifest.output_block_type,
             "status": strict_text(item_status, field=f"item_catalog.status:{item_id}"),
             "created_at": strict_text(item_created_at, field=f"item_catalog.created_at:{item_id}"),
-            "text": strict_text(content, field=f"item_projections.content:{item_id}", allow_empty=True),
+            "text": content,
             "truncated": strict_non_negative_int(content_truncated, field="item_projections.content_truncated") == 1,
             "producer_ref": _json_object(producer_ref_json, field=f"item_catalog.producer_ref_json:{item_id}"),
             "model_call_id": model_call_id,

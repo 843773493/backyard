@@ -4,22 +4,18 @@ import React, { createContext, useContext } from "react";
 import type { TurnHistoryInclude } from "../../api/session/sessionTurnHistory";
 import type {
   AddManagedGatewayWorkspaceRequest,
-  AddRemoteGatewayConnectionRequest,
-  GatewayRuntimeRestartResult,
   GatewayRuntimeGroupRequest,
   AttachmentRef,
   MessageReplayRequest,
   ComposerDelivery,
   SessionResourceAction,
   SessionResourceKind,
-  SessionFileChange,
   Session,
   SessionCompactResult,
   SessionForkRequest,
   SessionForkResult,
   SessionGoal,
   SessionGoalUpdateRequest,
-  SessionChangesetList,
   WebUiSettings,
   WebUiSettingsUpdate,
 } from "../../types/backend";
@@ -27,9 +23,8 @@ import type {
   AppState,
   ConversationContentView,
 } from "../../types/frontend";
-import type { SessionViewStatePayload } from "../session/useSessionViewState";
 import type { ComposerStateSnapshot } from "../../state/composerState";
-import type { ModelPickerRequest } from "../../state/modelPicker";
+import type { ModelPickerRequest } from "../../state/modelPlanState";
 import type { SessionCreationOptions } from "../../api/session/sessions";
 import type {
   SessionCatalogOutboxRuntime,
@@ -49,7 +44,7 @@ export interface AppContextType {
     skillRefs?: string[],
   ) => Promise<void>;
   removePendingRequest: (messageId: string) => Promise<void>;
-  clearPendingRequests: () => Promise<void>;
+  withdrawPendingRequests: (targets: readonly import("../../pendingRequestsApi").PendingWithdrawalTarget[]) => Promise<Record<string, string>>;
   updatePendingRequestPolicy: (
     messageId: string,
     queueDispatchPolicy: ComposerDelivery,
@@ -118,6 +113,7 @@ export interface AppContextType {
     sessionId: string,
     title: string,
     workspaceId?: string | null,
+    expectedRevision?: number,
   ) => Promise<void>;
   deleteSession: (
     sessionId: string,
@@ -137,41 +133,16 @@ export interface AppContextType {
     resourceId: string,
     action: SessionResourceAction,
   ) => Promise<void>;
-  loadSessionChangesets: (sessionId: string) => Promise<SessionChangesetList>;
-  refreshSessionChanges: (
-    sessionId: string,
-    changesetId?: string | null,
-    options?: { refreshList?: boolean },
-  ) => Promise<void>;
-  reviewSessionChangeFile: (
-    file: SessionFileChange,
-    reviewed: boolean,
-  ) => Promise<void>;
   toggleAgentSessionsPanel: () => void;
-  toggleExpandDetails: (expand: boolean) => void;
   switchContentView: (view: ConversationContentView) => void;
   activateGatewayWorkspace: (
     workspaceId: string,
     preferredSessionId?: string | null,
   ) => Promise<void>;
-  refreshGatewayState: () => Promise<void>;
   reconnectGatewayWorkspace: (workspaceId: string) => Promise<void>;
-  safeRestartManagedGatewayWorkspaceBackend: (
-    workspaceId: string,
-    groupRequest?: GatewayRuntimeGroupRequest,
-  ) => Promise<GatewayRuntimeRestartResult>;
-  forceRestartManagedGatewayWorkspaceBackend: (
-    workspaceId: string,
-    groupRequest?: GatewayRuntimeGroupRequest,
-  ) => Promise<GatewayRuntimeRestartResult>;
-  startManagedGatewayWorkspaceBackend: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest) => Promise<void>;
-  stopManagedGatewayWorkspaceBackend: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest) => Promise<void>;
   probeExternalGatewayWorkspace: (workspaceId: string) => Promise<void>;
   addManagedGatewayWorkspace: (
     payload: AddManagedGatewayWorkspaceRequest,
-  ) => Promise<void>;
-  addRemoteGatewayConnection: (
-    payload: AddRemoteGatewayConnectionRequest,
   ) => Promise<void>;
   removeGatewayWorkspace: (workspaceId: string, groupRequest?: GatewayRuntimeGroupRequest, force?: boolean) => Promise<void>;
   renameGatewayWorkspace: (workspaceId: string, name: string) => Promise<string>;
@@ -186,7 +157,6 @@ export interface AppContextType {
   updateUiSettings: (
     input: WebUiSettingsUpdate | ((current: WebUiSettings) => WebUiSettingsUpdate),
   ) => Promise<void>;
-  saveSessionViewState: (payload: SessionViewStatePayload) => void;
 }
 
 type HotReloadContextStore = {
@@ -223,6 +193,7 @@ type ComposerContextActions = Pick<
 >;
 
 export interface ComposerContextType extends ComposerContextActions {
+  threadWrite?: { reason: string | null; require: () => void; submitReason: string | null; requireSubmit: () => void };
   state: ComposerStateSnapshot;
   getLatestAssistantContent: () => string | null;
   onPickModel?: (request: ModelPickerRequest) => Promise<void>;

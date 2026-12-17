@@ -5,11 +5,11 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
 from app.agents.custom_tools import CustomToolFactoryContext
-from app.core.trace_middleware import require_current_gateway_id
+from app.core.execution_identity import require_current_gateway_id
 from app.schemas.gateway.search import (
     GatewaySearchScopeRequest,
-    GatewaySearchWorkspaceOwnerDTO,
 )
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.search_federation import (
     FederatedSearchContinuationDTO,
     FederatedSearchEventDTO,

@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core import file_permissions
-from app.core.file_permissions import (
+from app.core.filesystem import _permissions as file_permissions
+from app.core.filesystem import (
+    open_private_file,
     require_private_file_access,
     restrict_private_path_access,
 )
@@ -27,11 +28,11 @@ def test_windows_acl_policy_uses_native_runtime(
 
     monkeypatch.setattr(file_permissions, "_is_windows", lambda: True)
     monkeypatch.setattr(
-        file_permissions.windows_fs,
+        file_permissions._windows,
         "private_acl_is_current",
         lambda _path, *, is_directory: False,
     )
-    monkeypatch.setattr(file_permissions.windows_fs, "set_private_acl", set_acl)
+    monkeypatch.setattr(file_permissions._windows, "set_private_acl", set_acl)
     target = tmp_path / "private path with spaces"
     if is_directory:
         target.mkdir()
@@ -64,8 +65,8 @@ def test_windows_acl_failure_preserves_native_error_and_target(
         writes.append(path)
         raise failure
 
-    monkeypatch.setattr(file_permissions.windows_fs, "private_acl_is_current", query)
-    monkeypatch.setattr(file_permissions.windows_fs, "set_private_acl", write)
+    monkeypatch.setattr(file_permissions._windows, "private_acl_is_current", query)
+    monkeypatch.setattr(file_permissions._windows, "set_private_acl", write)
 
     with pytest.raises(PermissionError, match="Access is denied") as error:
         restrict_private_path_access(target)
@@ -81,18 +82,23 @@ def test_windows_valid_acl_does_not_rewrite_permissions(
     target = tmp_path / "auth.json"
     target.write_text("secret", encoding="utf-8")
     monkeypatch.setattr(file_permissions, "_is_windows", lambda: True)
-    monkeypatch.setattr(
-        file_permissions.windows_fs,
-        "private_acl_is_current",
-        lambda _path, *, is_directory: True,
-    )
+    handles = []
+
+    def check_acl(_path: Path, *, is_directory: bool, descriptor: int) -> bool:
+        assert not is_directory
+        handles.append(descriptor)
+        return True
+
+    monkeypatch.setattr(file_permissions._windows, "private_acl_is_current", check_acl)
 
     def reject_acl_write(*_arguments: object, **_options: object) -> None:
         raise AssertionError("合规 ACL 不得重新写入")
 
-    monkeypatch.setattr(file_permissions.windows_fs, "set_private_acl", reject_acl_write)
+    monkeypatch.setattr(file_permissions._windows, "set_private_acl", reject_acl_write)
 
-    require_private_file_access(target)
+    with target.open("rb") as stream:
+        require_private_file_access(target, descriptor=stream.fileno())
+        assert handles == [stream.fileno()]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="仅 POSIX 支持这些 mode 位断言")
@@ -185,7 +191,12 @@ def test_windows_acl_limits_directory_file_and_inherited_file(tmp_path: Path) ->
         assert all(len(entry) == 6 for entry in entries), result.stdout
         return {(entry[5], entry[1], entry[2]) for entry in entries}
 
-    principals = {"OW", "SY", "BA"}
+    user = subprocess.check_output(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+        text=True, timeout=10,
+    ).strip()
+    principals = {{"S-1-5-18": "SY", "S-1-5-32-544": "BA"}.get(user, user), "SY", "BA"}
     assert read_acl_entries(directory) == {
         (principal, "OICI", "FA") for principal in principals
     }
@@ -209,21 +220,48 @@ def test_windows_acl_limits_directory_file_and_inherited_file(tmp_path: Path) ->
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 原生 DACL 查询")
-def test_windows_private_file_access_repairs_once_then_checks_in_process(
+def test_windows_private_read_checks_original_object_after_path_replacement(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    private_file = tmp_path / "private-auth.json"
-    private_file.write_text("secret", encoding="utf-8")
+    import ntsecuritycon
+    import win32security
 
-    require_private_file_access(private_file)
+    target = tmp_path / "auth.json"
+    target.write_bytes(b"public")
+    restrict_private_path_access(target)
+    security = win32security.GetNamedSecurityInfo(
+        str(target), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION,
+    )
+    acl = security.GetSecurityDescriptorDacl()
+    everyone = win32security.CreateWellKnownSid(win32security.WinWorldSid, None)
+    acl.AddAccessAllowedAce(win32security.ACL_REVISION, ntsecuritycon.FILE_GENERIC_READ, everyone)
+    win32security.SetNamedSecurityInfo(
+        str(target), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION,
+        None, None, acl, None,
+    )
+    replacement = tmp_path / "private.json"
+    replacement.write_bytes(b"secret")
+    restrict_private_path_access(replacement)
+    original = file_permissions._windows.private_acl_is_current
 
-    with monkeypatch.context() as context:
-        def reject_acl_write(*_arguments: object, **_options: object) -> None:
-            raise AssertionError("合规 ACL 检查不得重新写入")
+    def check_acl(path: Path, *, is_directory: bool, descriptor: int) -> bool:
+        # MoveFileEx 不允许覆盖仍打开的目标。先移走旧名字，再用新对象占据该名字。
+        target.rename(tmp_path / "old.json")
+        replacement.rename(target)
+        return original(path, is_directory=is_directory, descriptor=descriptor)
 
-        context.setattr(file_permissions.windows_fs, "set_private_acl", reject_acl_write)
-        require_private_file_access(private_file)
+    def reject_acl_write(*_arguments: object, **_options: object) -> None:
+        raise AssertionError("读取不得改写 ACL")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_permissions._windows, "private_acl_is_current", check_acl)
+        patch.setattr(file_permissions._windows, "set_private_acl", reject_acl_write)
+        with pytest.raises(PermissionError, match="仅对所有者开放"):
+            open_private_file(target)
+
+    with open_private_file(target) as stream:
+        assert stream.read() == b"secret"
 
 
 def test_readonly_cleanup_only_changes_the_selected_directory_and_direct_files(tmp_path: Path) -> None:

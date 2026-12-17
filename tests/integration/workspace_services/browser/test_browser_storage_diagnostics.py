@@ -14,7 +14,7 @@ import pytest
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
@@ -28,7 +28,7 @@ from tests.support.workspaces import prepare_default_test_workspace
 async def browser_service(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int,
     prepared_developer_tools_package: Path,
-) -> AsyncIterator[tuple[BrowserManagerClient, TestRunContext, Path, Path, DeveloperToolsGateway]]:
+) -> AsyncIterator[tuple[BrowserPluginClient, TestRunContext, Path, Path, DeveloperToolsGateway]]:
     with TestRunContext.from_test_file(Path(request.path)) as run:
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -46,7 +46,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 // 只在原Node日志writer制造真实ENOTDIR；不替换截图、fs存储或资源状态。
-if (path.basename(process.argv[1] || "") === "backend.js") {
+if (path.basename(process.argv[1] || "") === "entry.js") {
   const control = process.env.BOXTEAM_TEST_BROWSER_STORAGE_CONTROL;
   if (!control) throw new Error("Browser存储诊断测试缺少显式control");
   const write = process.stderr.write.bind(process.stderr);
@@ -69,14 +69,14 @@ if (path.basename(process.argv[1] || "") === "backend.js") {
             root, run.artifacts_dir, unused_tcp_port, home,
             plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
         ) as gateway:
-            yield BrowserManagerClient(workspace_id=load_or_create_workspace_id(root),
+            yield BrowserPluginClient(workspace_id=load_or_create_workspace_id(root),
                 config_service=ConfigService(workspace_root=root), gateway_url=gateway.gateway_url,
                 binding=gateway.binding), run, root, control, gateway
 
 
 @pytest.mark.parametrize("fail_sink", [False, True], ids=["healthy-log", "failed-log"])
 async def test_real_screenshot_storage_failure_keeps_operation_and_retry(
-    browser_service: tuple[BrowserManagerClient, TestRunContext, Path, Path, DeveloperToolsGateway], fail_sink: bool,
+    browser_service: tuple[BrowserPluginClient, TestRunContext, Path, Path, DeveloperToolsGateway], fail_sink: bool,
 ) -> None:
     client, run, root, control, gateway = browser_service
     browser_id = f"browser_{uuid4().hex}"

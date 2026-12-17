@@ -10,6 +10,7 @@ import platform
 import subprocess
 import sys
 import tarfile
+import time
 import tomllib
 import zipfile
 from email.parser import Parser
@@ -18,9 +19,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
 
 import commentjson
+from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
 from packaging.requirements import Requirement
 from packaging.utils import NormalizedName, canonicalize_name
 
+from app.core.env import get_project_root
 from app.schemas.gateway.service_plugin import PluginPackageTarget
 
 _VALIDATED_PACKAGES: set[tuple[str, tuple[str, ...]]] = set()
@@ -124,25 +127,32 @@ def _version_tuple(value: str) -> tuple[int, ...]:
 
 @cache
 def _node_runtime(executable: str) -> dict[str, str]:
-    result = subprocess.run(
+    return _read_runtime_metadata(
         [executable, "-p", "JSON.stringify({version:process.versions.node,abi:process.versions.modules})"],
-        capture_output=True, text=True, timeout=5, check=True,
+        runtime="Node",
     )
-    value = json.loads(result.stdout)
-    if not isinstance(value, dict) or not isinstance(value.get("version"), str) or not isinstance(value.get("abi"), str):
-        raise TypeError("目标 Node 返回了无效的运行时元数据")
-    return value
 
 
 @cache
 def _python_runtime(executable: Path) -> dict[str, str]:
-    result = subprocess.run(
+    return _read_runtime_metadata(
         [str(executable), "-c", "import json,sys; print(json.dumps({'version':sys.version.split()[0], 'abi':f'cp{sys.version_info.major}{sys.version_info.minor}'}))"],
-        capture_output=True, text=True, timeout=5, check=True,
+        runtime="Python",
     )
-    value = json.loads(result.stdout)
+
+
+def _read_runtime_metadata(command: list[str], *, runtime: str) -> dict[str, str]:
+    timeout = 5
+    deadline = time.monotonic() + timeout
+    process = spawn_owned_process(
+        process_supervisor_path(get_project_root()), command, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, startup_timeout=timeout,
+    )
+    code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()))
+    subprocess.CompletedProcess(command, code, stdout, stderr).check_returncode()
+    value = json.loads(stdout)
     if not isinstance(value, dict) or not isinstance(value.get("version"), str) or not isinstance(value.get("abi"), str):
-        raise TypeError("目标 Python 返回了无效的运行时元数据")
+        raise TypeError(f"目标 {runtime} 返回了无效的运行时元数据")
     return value
 
 

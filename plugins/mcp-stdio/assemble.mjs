@@ -32,7 +32,7 @@ function validateTarget(target, pythonExecutable) {
 }
 
 export async function buildMcpStdioDirectory(options) {
-  const { packageRoot = import.meta.dirname, cacheRoot, output, target, uvExecutable, pythonExecutable, sdk } = options;
+  const { packageRoot = import.meta.dirname, cacheRoot, output, target, uvExecutable, pythonExecutable, sdk, processBinding } = options;
   if (!path.isAbsolute(output) || existsSync(output)) throw new Error(`MCP 插件目录必须是未使用的绝对路径: ${output}`);
   const manifest = Bun.JSONC.parse(readFileSync(path.join(packageRoot, "plugin.jsonc"), "utf8"));
   manifest.version = options.packageVersion ?? manifest.version;
@@ -80,6 +80,7 @@ export async function buildMcpStdioDirectory(options) {
     const directory = path.join(stage, "package");
     cpSync(cache, directory, { recursive: true });
     for (const file of ["LICENSE", "bridge.py"]) cpSync(path.join(packageRoot, file), path.join(directory, file));
+    cpSync(processBinding, path.join(directory, "boxteam_process_runtime.py"));
     await Bun.write(path.join(directory, "plugin.jsonc"), JSON.stringify({ ...manifest, target: targetManifest }, null, 2) + "\n");
     renameSync(directory, output);
     return output;
@@ -88,7 +89,7 @@ export async function buildMcpStdioDirectory(options) {
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: Object.fromEntries(
-    ["out", "target-json", "sdk", "cache", "python", "uv", "sdk-version"].map(name => [name, { type: "string" }]),
+    ["out", "target-json", "sdk", "cache", "python", "uv", "sdk-version", "process-binding"].map(name => [name, { type: "string" }]),
   ) });
   const archive = path.resolve(values.sdk);
   await buildMcpStdioDirectory({
@@ -97,6 +98,7 @@ if (import.meta.main) {
     target: JSON.parse(values["target-json"]),
     pythonExecutable: path.resolve(values.python),
     uvExecutable: path.resolve(values.uv),
+    processBinding: path.resolve(values["process-binding"]),
     sdk: {
       archive,
       digest: createHash("sha256").update(readFileSync(archive)).digest("hex"),

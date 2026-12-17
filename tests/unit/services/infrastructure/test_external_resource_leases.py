@@ -30,20 +30,20 @@ def test_optional_lease_expiry_reads_legacy_rows_and_round_trips_deadline(tmp_pa
     path = tmp_path / "resources.sqlite"
     ledger = ExternalResourceLeaseLedger(state_path=path)
     ledger.register_external(resource_id="connection", kind="mcp_connection", lifetime_scope="workspace")
-    legacy = ledger.acquire_operation(resource_id="connection", turn_stream_id="holder", operation_id="legacy")
+    legacy = ledger.acquire_operation(resource_id="connection", holder_id="holder", operation_id="legacy")
     mutate_lease_payload(path, "leases", legacy.lease_id, lambda row: row.pop("expires_at"))
     cold = ExternalResourceLeaseLedger(state_path=path)
     retained = cold.get_lease(legacy.lease_id)
     assert retained is not None and retained.expires_at is None
     deadline = "2026-10-26T01:30:00+00:00"
     prepared = cold.acquire_operation(
-        resource_id="connection", turn_stream_id="prepared-holder", operation_id="prepared", expires_at=deadline,
+        resource_id="connection", holder_id="prepared-holder", operation_id="prepared", expires_at=deadline,
     )
     retained = ExternalResourceLeaseLedger(state_path=path).get_lease(prepared.lease_id)
     assert retained is not None and retained.expires_at == deadline
     before = path.read_bytes()
     with pytest.raises(RuntimeError, match="关联键不一致"):
-        cold.acquire_operation(resource_id="connection", turn_stream_id="prepared-holder", operation_id="prepared",
+        cold.acquire_operation(resource_id="connection", holder_id="prepared-holder", operation_id="prepared",
                                expires_at="2026-10-26T02:30:00+00:00")
     assert path.read_bytes() == before
 
@@ -56,7 +56,7 @@ def test_repeated_registration_preserves_identity_state_and_lease_without_writin
     path = tmp_path / "resources.sqlite"
     ledger = ExternalResourceLeaseLedger(state_path=path)
     ledger.register_external(resource_id="terminal", kind="terminal", lifetime_scope="thread", created_by_turn_id="original")
-    lease = ledger.acquire_operation(resource_id="terminal", turn_stream_id="holder", operation_id="original")
+    lease = ledger.acquire_operation(resource_id="terminal", holder_id="holder", operation_id="original")
     ledger.update_external_state("terminal", lifetime_scope="thread", status=status, unresolved_lease_id=lease.lease_id)
     if cold:
         ledger = ExternalResourceLeaseLedger(state_path=path)
@@ -87,7 +87,7 @@ def test_repeated_registration_preserves_identity_state_and_lease_without_writin
 async def ledger_change(request: pytest.FixtureRequest) -> tuple[str, Callable[[ExternalResourceLeaseLedger], Awaitable[object]]]:
     mutations: dict[str, Callable[[ExternalResourceLeaseLedger], object]] = {
         "register": lambda ledger: ledger.register_external(resource_id="new", kind="terminal", lifetime_scope="workspace"),
-        "acquire": lambda ledger: ledger.acquire_operation(resource_id="a", turn_stream_id="turn-new", operation_id="new", lease_id="new"),
+        "acquire": lambda ledger: ledger.acquire_operation(resource_id="a", holder_id="turn-new", operation_id="new", lease_id="new"),
         "release": lambda ledger: ledger.release("a1"),
         "settle": lambda ledger: ledger.settle("a1"),
         "turn": lambda ledger: ledger.release_turn_leases("turn-a"),
@@ -112,7 +112,7 @@ async def test_failed_lease_publication_keeps_live_and_cold_facts_until_same_ope
     for resource_id in ("a", "b"):
         ledger.register_external(resource_id=resource_id, kind="terminal", lifetime_scope="workspace")
     for lease_id, resource_id, holder in (("a1", "a", "turn-a"), ("a2", "a", "turn-a"), ("b1", "b", "turn-b")):
-        ledger.acquire_operation(resource_id=resource_id, turn_stream_id=holder, operation_id=lease_id, lease_id=lease_id)
+        ledger.acquire_operation(resource_id=resource_id, holder_id=holder, operation_id=lease_id, lease_id=lease_id)
 
     def view(owner: ExternalResourceLeaseLedger) -> tuple:
         return (tuple(owner.get(key) for key in ("a", "b", "new")),
@@ -178,13 +178,13 @@ def test_management_lease_can_occupy_unverified_resource_without_changing_origin
     path = tmp_path / "resources.sqlite"
     ledger = ExternalResourceLeaseLedger(state_path=path)
     ledger.register_external(resource_id="terminal_a", kind="terminal", lifetime_scope="workspace")
-    original = ledger.acquire_operation(resource_id="terminal_a", turn_stream_id="old", operation_id="old")
+    original = ledger.acquire_operation(resource_id="terminal_a", holder_id="old", operation_id="old")
     ledger.update_external_state("terminal_a", lifetime_scope="workspace", status=status, unresolved_lease_id=original.lease_id)
     retained = ledger.get_lease(original.lease_id)
     with pytest.raises(RuntimeError, match="不可获取 lease"):
-        ledger.acquire_operation(resource_id="terminal_a", turn_stream_id="ordinary", operation_id="ordinary", allow_stopped=True)
+        ledger.acquire_operation(resource_id="terminal_a", holder_id="ordinary", operation_id="ordinary", allow_stopped=True)
     management = ledger.acquire_operation(
-        resource_id="terminal_a", turn_stream_id="management", operation_id="stop", allow_unverified=True,
+        resource_id="terminal_a", holder_id="management", operation_id="stop", allow_unverified=True,
     )
     cold = ExternalResourceLeaseLedger(state_path=path)
     assert cold.get("terminal_a").status == status
@@ -202,10 +202,10 @@ async def test_external_state_retains_only_the_explicit_unresolved_operation(
     for resource_id in ("terminal_a", "terminal_b"):
         ledger.register_external(resource_id=resource_id, kind="terminal", lifetime_scope="workspace")
     for lease_id in ("pending", "released", "settled", "same-resource"):
-        ledger.acquire_operation(resource_id="terminal_a", turn_stream_id="turn-a", operation_id=lease_id, lease_id=lease_id)
+        ledger.acquire_operation(resource_id="terminal_a", holder_id="turn-a", operation_id=lease_id, lease_id=lease_id)
     ledger.release("released")
     await ledger.settle("settled")
-    ledger.acquire_operation(resource_id="terminal_b", turn_stream_id="turn-a", operation_id="other", lease_id="other")
+    ledger.acquire_operation(resource_id="terminal_b", holder_id="turn-a", operation_id="other", lease_id="other")
 
     ledger.update_external_state("terminal_a", lifetime_scope="workspace", status=status, unresolved_lease_id=unresolved_lease_id)
     ledger = ExternalResourceLeaseLedger(state_path=path)
@@ -358,7 +358,7 @@ async def test_event_unavailable_keeps_durable_truth_and_records_error(
         operation_id="op_1",
     )
     ledger.register_external(resource_id="browser_1", kind="browser_context", lifetime_scope="workspace")
-    ledger.acquire_operation(resource_id="browser_1", turn_stream_id="stream_2", operation_id="op_2")
+    ledger.acquire_operation(resource_id="browser_1", holder_id="stream_2", operation_id="op_2")
     with caplog.at_level(
         logging.ERROR, logger="app.services.infrastructure.external_resource_leases"
     ):
@@ -476,7 +476,7 @@ def test_external_resource_registration_requires_explicit_supported_kind(
     )
     lease = manager.acquire_operation(
         resource_id="browser_1",
-        turn_stream_id="stream_1",
+        holder_id="stream_1",
         operation_id="open_page",
     )
 
@@ -642,7 +642,7 @@ async def persisted_lease_ledger(tmp_path: Path) -> tuple[Path, ExternalResource
     ledger.register_external(resource_id="browser_b", kind="browser_context", lifetime_scope="thread")
     for status in ("active", "released", "settled", "reconcile_required"):
         ledger.acquire_operation(
-            resource_id="terminal_a", turn_stream_id="terminal_a", operation_id=status, lease_id=status,
+            resource_id="terminal_a", holder_id="terminal_a", operation_id=status, lease_id=status,
             holder_session_id="session_a", holder_thread_id="thread_a",
         )
         if status == "released":
@@ -653,7 +653,7 @@ async def persisted_lease_ledger(tmp_path: Path) -> tuple[Path, ExternalResource
             ledger.update_external_state(
                 "terminal_a", lifetime_scope="workspace", status="unknown", unresolved_lease_id=status,
             )
-    ledger.acquire_operation(resource_id="browser_b", turn_stream_id="browser_b", operation_id="peer", lease_id="peer")
+    ledger.acquire_operation(resource_id="browser_b", holder_id="browser_b", operation_id="peer", lease_id="peer")
     return path, ledger
 
 

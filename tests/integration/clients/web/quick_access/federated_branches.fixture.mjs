@@ -261,7 +261,7 @@ async function federatedBranchContract(mode, category, diagnostic) {
         }
       } finally { globalThis.setTimeout = schedule; }
       if (mode === 'cursor-change') {
-        const failure = { ...state(0, 'failed'), code: 'stale_message_search_cursor', error_owner: 'workspace_message_search', reason: 'catalog_revision', retryable: false };
+        const failure = { ...state(0, 'failed'), code: 'stale_message_search_cursor', error_owner: 'workspace_message_search', reason: 'catalog_revision', retryable: false, requery: true };
         send(next, 'branch', { branch: failure }); end(next, [failure]);
       } else if (mode !== 'client-deadline') { page(next, 0, 4, 'limited', mode === 'all-terminals-disconnect'); next.controller.close(); }
       await continuing;
@@ -307,7 +307,8 @@ async function federatedBranchContract(mode, category, diagnostic) {
       const continuation = branches[1].status.trigger();
       await until(() => connections.length === 2); const next = connections[1]; scope(next);
       const failure = { ...state(1, 'failed'), code: diagnostic.code, error_owner: diagnostic.owner, reason: diagnostic.reason,
-        http_status: diagnostic.status, cursor: limited.cursor, message: '原 owner 拒绝此续点 [执行](command:workbench.action.closeWindow) <b>诊断</b>' };
+        http_status: diagnostic.status, cursor: limited.cursor, retryable: false, requery: true,
+        message: '原 owner 拒绝此续点 [执行](command:workbench.action.closeWindow) <b>诊断</b>' };
       send(next, 'branch', { branch: failure }); end(next, [failure]); await continuation;
       const failureLabel = branches[1].status.label, failureDetail = branches[1].status.detail,
         retryTooltip = branches[1].status.buttons[0].tooltip;

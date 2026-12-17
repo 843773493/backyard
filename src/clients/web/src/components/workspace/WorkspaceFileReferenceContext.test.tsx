@@ -66,16 +66,18 @@ function installBackend(
         });
       }
       if (url.pathname === "/api/v1/workspace/files") {
-        listingPaths.push(url.searchParams.get("path") ?? "");
+        const path = url.searchParams.get("path") ?? "";
+        listingPaths.push(path);
+        const listed = path || workspaceRoot;
         return Response.json({
           code: 0,
           message: "ok",
           request_id: "req_files",
           data: {
-            path: workspaceRoot,
-            directory_key: { workspace_id: OWNER.workspaceId, scope: "workspace", root: workspaceRoot, path: workspaceRoot },
+            path: listed,
+            directory_key: { workspace_id: OWNER.workspaceId, scope: "workspace", root: workspaceRoot, path: listed },
             directory_revision: 1,
-            items: [
+            items: path ? [] : [
               { name: ".boxteam", path: `${workspaceRoot}/.boxteam`, kind: "directory", has_children: true },
               {
                 name: "broken.ts",
@@ -225,7 +227,7 @@ describe("文件引用固定目标与 URI 回执", () => {
     expect(result).toMatchObject({ status: "resolved", reference: { path: `${workspaceRoot}/broken.ts`,
       selection: { startLine: 4, endLine: 4, startColumn: 2 } } });
     expect(observed.contentPaths).toEqual(["broken.ts", `${workspaceRoot}/broken.ts`]);
-    expect(observed.listingPaths).toEqual([""]);
+    expect(observed.listingPaths).toEqual(["", `${workspaceRoot}/.boxteam`]);
     renderer.unmount();
   });
 
@@ -237,7 +239,7 @@ describe("文件引用固定目标与 URI 回执", () => {
     await copyReferenceUri("broken.ts:4:2");
     const uri = `${workspaceRoot}/broken.ts`;
     expect(observed.metadataPaths).toEqual(["broken.ts", uri]);
-    expect(observed.listingPaths).toEqual([""]);
+    expect(observed.listingPaths).toEqual(["", `${workspaceRoot}/.boxteam`]);
     expect(observed.referencePaths).toEqual([uri]);
     expect(observed.contentPaths).toEqual([]);
     expect(copied).toEqual([uri]);

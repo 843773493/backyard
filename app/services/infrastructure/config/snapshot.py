@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from app.core.config_sources import ConfigSource
+from app.core.history_loading import HistoryLoadingConfig
 from app.runtime.network_proxy import ProxyRoutes
 from configs.inheritance import ConfigGraph
 from configs.inheritance.values import ConfigValue, freeze, thaw
@@ -36,12 +37,21 @@ class ConfigSnapshot:
     origins_json: str = "[]"
     read_only: Mapping[str, ConfigValue] = field(init=False, repr=False, compare=False)
     effective_values: Mapping[str, ConfigValue] = field(init=False, repr=False, compare=False)
+    history_loading: HistoryLoadingConfig = field(init=False, repr=False, compare=False)
     network_revision: str = field(init=False)
 
     def __post_init__(self) -> None:
         """同一不可变快照只解析一次；模型暖读不复制整份工作区配置。"""
         payload = self.to_dict()
         object.__setattr__(self, "read_only", cast(Mapping[str, ConfigValue], freeze(payload)))
+        history = payload["session_history"]["loading"]
+        object.__setattr__(self, "history_loading", HistoryLoadingConfig(
+            initial_turns=history["initial"]["turns"],
+            initial_include=tuple(history["initial"]["include"]),
+            anchor_before_turns=history["anchor"]["before_turns"],
+            anchor_after_turns=history["anchor"]["after_turns"],
+            anchor_include=tuple(history["anchor"]["include"]),
+        ))
         def options(node):
             return {key: thaw(value) for key, value in node.settings.items()
                     if key in {"model_options", "network"}}

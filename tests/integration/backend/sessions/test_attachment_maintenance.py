@@ -13,8 +13,8 @@ from typing import BinaryIO
 import httpx
 import pytest
 
+from app import backend_lifecycle, main
 from app import container as container_module
-from app import main
 from app.container import AppContainer
 from app.core.path_utils import workspace_context
 from app.core.session_control_store import SessionControlStore
@@ -80,7 +80,7 @@ async def test_backend_maintenance_conflict_precedes_all_business_initialization
         calls.append("initialized")
         raise AssertionError("维护占用时不应触发业务初始化")
 
-    monkeypatch.setattr(main, "initialize_directories", unexpected_initialization)
+    monkeypatch.setattr(backend_lifecycle, "initialize_directories", unexpected_initialization)
     monkeypatch.setattr(container_module, "build_app_container", unexpected_initialization)
     with (
         AttachmentMaintenanceLock(roots[blocked_mount] / ".boxteam/attachments", exclusive=True),
@@ -126,7 +126,7 @@ async def test_upload_refuses_maintenance_before_creating_pin_or_ingest(
             AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True),
             pytest.raises(AttachmentMaintenanceBusyError),
         ):
-            await container.message_service.create(session.session_id, MessageCreateRequest(
+            await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
                 content="上传原件", attachments=[AttachmentRef(
                     file_id="inline:maintenance.txt", name="maintenance.txt", content_type="text/plain",
                     data_url="data:text/plain;base64,bWFpbnRlbmFuY2U=",
@@ -230,7 +230,7 @@ async def test_maintenance_native_release_keeps_close_owner_and_diagnostics_resp
                 await asyncio.sleep(0.001)
         owner = backend._close_owner
         assert owner is not None and not owner.done() and len(deadlines) == 1
-        assert all(workspace.closed for workspace in backend.workspaces)
+        assert all(workspace.closed for workspace in backend.workspaces.values())
         assert backend._steps[0][0] == "maintenance"
         assert len(attempts) == 1 and attempts[0] != event_loop_thread
         if interruption == "deadline":

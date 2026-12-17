@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from types import EllipsisType
 
+from app.domain.itemized.epoch.root_compilation import RETIRED_INSTRUCTION_SOURCE_IDS
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
         ContextSourceControlMutation,
         ContextSourceControlOperation,
@@ -27,6 +28,14 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.state i
 class SourceRegistryMixin:
         _sources: dict[str, SourceState]
         _source_ids_by_kind_and_name: dict[tuple[str, str], str]
+
+        def has_source(self, source_id: str) -> bool:
+            return source_id in self._sources
+
+        def tracked_source_ids(self, source_kind: str) -> tuple[str, ...]:
+            """包含冷恢复后尚未装回 descriptor 的已跟踪来源。"""
+            return tuple(source_id for source_id, state in self._sources.items()
+                         if state.source_kind == source_kind and state.tracked)
 
         def refresh_control_states(self) -> None:
             """初始化及新 activation 边界从唯一 owner 对齐已提交控制状态。
@@ -52,6 +61,8 @@ class SourceRegistryMixin:
                         f"source_id={stored.source_id}"
                     )
                 seen.add(stored.source_id)
+                if stored.source_id in RETIRED_INSTRUCTION_SOURCE_IDS:
+                    continue
                 old = self._sources.get(stored.source_id)
                 if old is not None and stored.state_revision <= old.persisted_state_revision:
                     if stored.state_revision != old.persisted_state_revision or stored.durable_fields() != old.persisted_fields:

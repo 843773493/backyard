@@ -7,8 +7,11 @@ import pytest
 from pydantic import ValidationError
 
 from app.abstractions.session_context import SessionContextRevisionChangedError
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
-from app.schemas.gateway.search import GatewaySearchWorkspaceOwnerDTO
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
+from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.gateway.workspaces import (
     GatewayConnectionKind,
     GatewayRemoteConnectionSummaryDTO,
@@ -28,15 +31,15 @@ from app.schemas.search_federation import (
 from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
     workspace_session_inventory_identity,
     workspace_session_inventory_uri,
-)
-from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
-    ResourceUriResolveError,
 )
 
 GATEWAY_ID = "gateway_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

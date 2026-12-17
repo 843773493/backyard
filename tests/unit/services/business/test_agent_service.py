@@ -37,7 +37,7 @@ async def test_generated_agents_display_same_effective_tools_as_policy(
             agent_config_service.resolve_agent_tool_policy(agent_id).enabled_names
         )
     assert "edit_file" not in agents["coder"].tools
-    assert "send_message_to_session" in agents["coder"].tools
+    assert "send_message_to_thread" in agents["coder"].tools
     assert set(DEFAULT_AGENT_TOOL_NAMES) <= set(agents["reviewer"].tools)
     assert set(DEFAULT_AGENT_TOOL_NAMES) <= set(agents["researcher"].tools)
 

@@ -76,33 +76,6 @@
             "max_concurrency": 8,
             "request_timeout_seconds": 30
           }
-        },
-        "session_history": {
-          "loading": {
-            "progressive": {
-              "initial": {
-                "turns": 5,
-                "include": [
-                  "user",
-                  "metadata",
-                  "thinking",
-                  "tool_summary",
-                  "final_response",
-                  "internal"
-                ]
-              },
-              "anchor": {
-                "before_turns": 3,
-                "after_turns": 3,
-                "include": [
-                  "user",
-                  "metadata",
-                  "final_response",
-                  "internal"
-                ]
-              }
-            }
-          }
         }
       },
       "runtime": {
@@ -116,12 +89,6 @@
               "connection_drain_timeout_seconds": 2
             }
           }
-        },
-        "workspace": {
-          "default_skill_groups": [
-            "gateway-context",
-            "web-search-fetch"
-          ]
         }
       }
     }

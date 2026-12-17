@@ -13,10 +13,11 @@ import regex
 from langchain_core.messages import ToolMessage
 
 from app.abstractions.resource_file_content import ResourceFileContent
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import mark_public_failure
+from app.core.filesystem import native_io_path
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import parse_session_artifact_uri, session_artifact_uri
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import read_workspace_id
 
 DEFAULT_MAX_OUTPUT_LINES = 2_000
@@ -44,6 +45,44 @@ class ToolOutputReference:
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalToolOutput:
+    """Canonical Item 指向的完整输出及其冻结制品坐标。"""
+
+    uri: str
+    byte_count: int
+    sha256: str
+
+    @classmethod
+    def from_payload(cls, payload: object) -> HistoricalToolOutput | None:
+        artifact = payload.get("artifact") if isinstance(payload, Mapping) else None
+        reference = artifact.get(TOOL_OUTPUT_ARTIFACT_KEY) if isinstance(artifact, Mapping) else None
+        if reference is None:
+            return None
+        if not isinstance(reference, Mapping):
+            raise TypeError("canonical 工具结果的完整输出引用格式无效")
+        uri, byte_count, digest = reference["read_path"], reference["byte_count"], reference["content_sha256"]
+        if type(byte_count) is not int or byte_count < 0:
+            raise ValueError("工具结果输出引用缺少有效字节量")
+        if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            raise ValueError("工具结果输出引用缺少有效内容摘要")
+        if not isinstance(uri, str):
+            raise TypeError("工具结果输出引用缺少资源 URI")
+        return cls(uri, byte_count, digest)
+
+    @property
+    def frozen_path(self) -> Path:
+        return Path("tool-results") / f"{self.sha256}.txt"
+
+    def local_filename(self, workspace_id: str, session_id: str) -> str | None:
+        parsed = parse_session_artifact_uri(self.uri, local_gateway_id=get_current_gateway_id())
+        if parsed.session_artifact_kind != "tool-results":
+            raise ValueError("工具结果输出引用必须指向工具产物")
+        if parsed.gateway_authority is None and parsed.scope_id == workspace_id and parsed.tail_segments[0] == session_id:
+            return parsed.tail_segments[2]
+        return None
 
 
 class ToolOutputStore:
@@ -172,13 +211,29 @@ class ToolOutputStore:
                 or parsed.tail_segments[:2] != (session_id, "tool-results")):
             error = PermissionError("工具结果引用不属于当前工作区会话")
             raise mark_public_failure(error, str(error))
+        return self._read_session_file(session_id, parsed.tail_segments[2], uri, max_bytes)
+
+    def _read_session_file(self, session_id: str, filename: str, uri: str, max_bytes: int) -> ResourceFileContent:
         try:
             session_node = self._path_resolver.resolve_session_node(session_id)
         except KeyError as error:
             raise FileNotFoundError(f"工具结果所属会话不存在: session_id={session_id}") from error
-        directory = session_node / "tool-results"
-        path = directory / parsed.tail_segments[2]
-        if directory.is_symlink() or path.is_symlink():
+        return self._read_path(session_node / "tool-results" / filename, uri, max_bytes)
+
+    def read_historical(
+        self, output: HistoricalToolOutput, *, session_id: str, rollout_root: Path,
+        frozen_copy: bool = False,
+    ) -> ResourceFileContent:
+        """读取当前历史 owner 保存的原件或冻结内容。"""
+        filename = None if frozen_copy else output.local_filename(read_workspace_id(self._workspace_root), session_id)
+        if filename is not None:
+            return self._read_session_file(session_id, filename, output.uri, output.byte_count)
+        return self._read_path(rollout_root / output.frozen_path, output.uri, output.byte_count)
+
+    @staticmethod
+    def _read_path(path: Path, uri: str, max_bytes: int) -> ResourceFileContent:
+        path = native_io_path(path)
+        if path.parent.is_symlink() or path.is_symlink():
             error = PermissionError("工具结果及其目录不能是符号链接")
             raise mark_public_failure(error, str(error))
         try:

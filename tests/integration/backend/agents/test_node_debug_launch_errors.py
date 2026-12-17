@@ -1,19 +1,29 @@
-"""真实 Gateway 启动失败、持久动作冷读与同一配置重试。"""
+"""真实 Gateway 临时启动失败、持久动作冷读与原请求重试。"""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
+import socket
 from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
 
 import commentjson
 import httpx
+import psutil
 import pytest
+from websockets.asyncio.client import connect
 
+from app.core.filesystem import native_io_path
 from app.core.path_utils import get_session_path_resolver
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
+)
+from tests.harness.python.developer_tools_process import (
+    start_developer_tools_plugin,
+    stop_developer_tools_plugin,
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
@@ -110,7 +120,6 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
         "name": "默认方案", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": [],
     }}
     source["$schema"] = "./workspace_schema.jsonc"
-    source["config_version"] = 5
     dummy_config = json.dumps(source, ensure_ascii=False, indent=2) + "\n"
     config_path.write_text(dummy_config, encoding="utf-8")
     Path(integration_workspace_config_path).write_text(dummy_config, encoding="utf-8")
@@ -127,6 +136,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
     gateway = start_gateway_process(
         workspace_root=gateway_root, default_backend_url=None, port=ports.port(1),
         boxteam_home=boxteam_home, artifacts_dir=context.artifacts_dir,
+        extra_env={"LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
         async with httpx.AsyncClient(
@@ -168,12 +178,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
             assert main.status_code == 200, main.text
             owner = {"session_id": session_id, "thread_id": main.json()["data"]["thread_id"]}
-            configured = await client.post("/api/v1/debug/node/configurations", json={
-                **owner, "name": "失败后重试原方案", "script_path": "entry.mjs",
-            })
-            assert configured.status_code == 200, configured.text
-            configuration_id = configured.json()["data"]["active_configuration_id"]
-            payload = {**owner, "path": "entry.mjs", "configuration_id": configuration_id,
+            payload = {**owner, "path": "entry.mjs",
                        "debugger_registration_id": registration_id}
             failed = await client.post("/api/v1/debug/node/start", json=payload)
             assert failed.status_code == 409, failed.text
@@ -187,31 +192,43 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             failures = [action for action in state["actions"] if action["action"] == "start_failed"]
             assert len(failures) == 1 and failures[0]["result"] == "error"
             assert failures[0]["message"] == failed.json()["detail"] == state["error_message"]
-            store = NodeDebugSessionStore(get_session_path_resolver(root / ".boxteam/sessions"))
-            manifest_bytes, manifest = store.read_manifest_payload(session_id, owner["thread_id"])
-            assert manifest_bytes is not None and manifest is not None
+            resolver = get_session_path_resolver(root / ".boxteam/sessions")
+            store = NodeDebugSessionStore(resolver)
+            manifest = store.read_manifest(session_id, owner["thread_id"])
+            assert manifest is not None
             assert [action.model_dump(mode="json") for action in manifest.actions if action.action == "start_failed"] == failures
             claim = store.read_launch_claim(session_id, owner["thread_id"])
             assert claim is not None and claim.phase == "settled" and claim.pid is None
             evidence["live"] = state_response.json()
             evidence["manifest"] = manifest.model_dump(mode="json")
-            (context.artifacts_dir / "failed-manifest.json").write_bytes(manifest_bytes)
+            manifest_path = resolver.resolve_thread_node(session_id, owner["thread_id"]) / "debug/node/manifest.json"
+            shutil.copyfile(native_io_path(manifest_path), context.artifacts_dir / "failed-manifest.json")
             executable = shutil.which("node")
             assert executable is not None
             await _set_node_executable(
                 client, gateway_id=gateway_id, workspace_id=workspace_id, executable=executable,
             )
+            workspaces = await client.get("/api/gateway/workspaces")
+            assert workspaces.status_code == 200, workspaces.text
+            target = next(
+                item for item in workspaces.json()["data"]["items"]
+                if item["gateway_id"] == gateway_id and item["workspace_id"] == workspace_id
+            )
             restart = await client.post(
                 f"/api/gateway/workspaces/{workspace_id}/runtime/restart-safe",
-                json=None,
+                json={"expected_backend_generation": target["backend_generation"],
+                      "expected_workspace_ids": target["affected_workspace_ids"]},
                 timeout=150,
             )
             assert restart.status_code == 200, restart.text
+            restarted = restart.json()["data"]
+            assert restarted["status"] == "restarted", restart.text
+            assert restarted["backend_generation"] != target["backend_generation"]
+            evidence["restart"] = restarted
             cold = await client.get("/api/v1/debug/node", params=owner)
             assert cold.status_code == 200, cold.text
             restored = cold.json()["data"]
             assert restored["status"] == "idle" and restored["pid"] is None
-            assert restored["active_configuration_id"] == configuration_id
             assert [action for action in restored["actions"] if action["action"] == "start_failed"] == failures
             evidence["cold"] = cold.json()
             contributions = await client.get(
@@ -228,8 +245,9 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             )
             assert retried.status_code == 200, retried.text
             assert retried.json()["data"]["status"] == "running"
-            assert retried.json()["data"]["active_configuration_id"] == configuration_id
             assert retried.json()["data"]["pid"] is not None
+            configurations = await client.get("/api/v1/debug/node/workspace/configurations")
+            assert configurations.status_code == 200 and configurations.json()["data"] == [], configurations.text
             evidence["retried"] = retried.json()
             stopped = await client.post("/api/v1/debug/node/action", json={**owner, "action": "stop"})
             assert stopped.status_code == 200, stopped.text
@@ -242,3 +260,74 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             )
     finally:
         close_gateway_process(gateway)
+
+
+@pytest.mark.asyncio
+async def test_debug_plugin_crash_releases_target_and_descendant_listener(
+    integration_workspace_root_path: str, prepared_developer_tools_package: Path,
+) -> None:
+    context = TestRunContext.from_test_file(Path(__file__)).prepare()
+    root = Path(integration_workspace_root_path)
+    (root / "descendant.mjs").write_text(
+        "import { createServer } from 'node:net';\n"
+        "import { renameSync, writeFileSync } from 'node:fs';\n"
+        "const server = createServer().listen(0, '127.0.0.1', () => {\n"
+        "  writeFileSync('descendant.pending', JSON.stringify({ pid: process.pid, port: server.address().port }));\n"
+        "  renameSync('descendant.pending', 'descendant.json');\n"
+        "});\n"
+        "setTimeout(() => server.close(), 30000).unref();\n",
+        encoding="utf-8",
+    )
+    (root / "entry.mjs").write_text(
+        "import { spawn } from 'node:child_process';\n"
+        "spawn(process.execPath, ['descendant.mjs'], { stdio: 'ignore' });\n"
+        "setTimeout(() => {}, 30000);\n",
+        encoding="utf-8",
+    )
+    port = integration_ports_for_file(Path(__file__)).port(2)
+    plugin = start_developer_tools_plugin(plugin_id="debugging", backend_port=port, workspace_root=str(root),
+        artifacts_dir=context.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
+    try:
+        async with connect(f"ws://127.0.0.1:{port}/debug-runtime", additional_headers=plugin.headers) as channel:
+            async def request(operation: str, payload: dict[str, object]) -> dict:
+                await channel.send(json.dumps({"type": "request", "version": 1, "run_id": "debug-owner-crash",
+                    "request_id": f"debug-{operation}", "operation_id": f"op-{operation}",
+                    "operation": operation, "payload": payload}))
+                async with asyncio.timeout(20):
+                    async for message in channel:
+                        frame = json.loads(message)
+                        if frame["type"] == "response":
+                            assert frame["ok"] and frame["operation_id"] == f"op-{operation}", frame
+                            return frame["result"]
+                raise AssertionError(f"Debug 控制通道在 {operation} 回执前结束")
+
+            launch = await request("launch", {"node_executable": "node", "script_path": str(root / "entry.mjs"),
+                "working_directory": str(root), "args": [], "inspector_host": "127.0.0.1", "inspector_port": 0,
+                "process_instance_id": "debug-owner-crash-instance"})
+            target_node = psutil.Process(launch["pid"])
+            supervisor = target_node.parent()
+            assert supervisor is not None and Path(supervisor.name()).stem == "supervise"
+            assert supervisor.ppid() == plugin.process.pid
+            await request("inspector.send", {"command_id": 1, "method": "Runtime.runIfWaitingForDebugger"})
+            ready = root / "descendant.json"
+            async with asyncio.timeout(5):
+                while not ready.exists():
+                    await asyncio.sleep(0.025)
+            child_info = json.loads(ready.read_text(encoding="utf-8"))
+            descendant = psutil.Process(child_info["pid"])
+            assert descendant.ppid() == target_node.pid
+            with socket.socket() as probe, pytest.raises(OSError):
+                probe.bind(("127.0.0.1", child_info["port"]))
+            # 强杀实际插件，确保终端口释放来自原生 owner 管道而非 JS 关闭回调。
+            started = perf_counter()
+            plugin.process.kill()
+            await asyncio.to_thread(plugin.process.wait, timeout=5)
+            _, alive = await asyncio.to_thread(psutil.wait_procs, [target_node, descendant], timeout=8)
+            assert not alive, alive
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", child_info["port"]))
+            (context.artifacts_dir / "owner-crash.json").write_text(json.dumps({"plugin_pid": plugin.process.pid,
+                "node_pid": target_node.pid, "descendant": child_info, "request_id": "debug-launch",
+                "rebind_ms": (perf_counter() - started) * 1000}) + "\n", encoding="utf-8")
+    finally:
+        stop_developer_tools_plugin(plugin)

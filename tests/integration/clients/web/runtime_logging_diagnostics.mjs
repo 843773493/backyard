@@ -30,12 +30,11 @@ try {
     return observed;
   });
   const applied = JSON.parse(await readFile(path.join(artifacts, "runtime-logging-reload.json"), "utf8"));
-  await page.keyboard.press("F1");
+  await page.getByRole("button", { name: "连接：本地", exact: true }).click();
   const quick = page.locator(".quick-input-widget:visible");
-  await quick.locator("input").first().fill(">日志与诊断");
   const [response] = await Promise.all([
     page.waitForResponse((item) => new URL(item.url()).pathname === "/api/gateway/diagnostics"),
-    quick.getByText("日志与诊断", { exact: true }).click(),
+    quick.getByRole("option", { name: /日志与诊断/ }).click(),
   ]);
   const diagnostics = (await response.json()).data;
   assert.equal(response.status(), 200);
@@ -44,11 +43,9 @@ try {
   assert.deepEqual(byInstance(diagnostics.processes), byInstance(applied.at(-1).diagnostics));
   const backends = diagnostics.processes.filter((process) => process.service === "backend");
   if (backends.length !== 1 || backends[0].workspace_ids.length !== 2) throw new Error("共享 Backend 未按实例去重");
-  const panel = page.getByTestId("gateway-diagnostics-panel").locator(".gateway-diagnostics-runtime").filter({
-    has: page.locator("summary", { hasText: "进程日志设置" }),
-  });
-  await panel.waitFor({ state: "visible" });
-  await panel.locator("summary").click();
+  const view = page.getByTestId("gateway-diagnostics-panel");
+  await view.getByRole("button", { name: "进程日志设置" }).click();
+  const panel = view.getByRole("region", { name: "进程日志设置" });
   for (const process of diagnostics.processes) {
     const state = process.state;
     const row = panel.locator(":scope > div").filter({ hasText: state.runtime_instance_id });

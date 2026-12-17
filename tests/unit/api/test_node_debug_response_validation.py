@@ -153,7 +153,7 @@ def test_business_rejection_keeps_original_status(
     response = client.request(method, BASE + suffix, params=OWNER if payload is None else None, json=payload)
     expected = 409 if operation == "apply_action" and isinstance(failure, ValueError) else configuration_status
     assert response.status_code == expected, response.text
-    detail = failure.readable_message() if isinstance(failure, ForbiddenError) else str(failure)
+    detail = str(failure)
     assert response.json() == {"detail": detail, "request_id": REQUEST_ID}
     assert response.headers["X-Request-ID"] == REQUEST_ID
     getattr(service, operation).assert_called_once()

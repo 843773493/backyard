@@ -191,9 +191,6 @@ export function createSessionCatalogOutboxTestRuntime(options: {
         + `${operation.error_code ?? "unknown"} ${operation.error_detail ?? ""}`.trim() + refreshError,
       );
     }
-    if (operation.settlement === "repair_required" || operation.settlement === "pending") {
-      throw new Error(`删除已提交但排空未完成: ${operation.error_detail ?? operation.settlement}`);
-    }
     return operation;
   };
 

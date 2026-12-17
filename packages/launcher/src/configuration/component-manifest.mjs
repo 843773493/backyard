@@ -1,11 +1,14 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const COMPONENT_PROTOCOL = 1;
+export const DEFAULT_COMPONENT_ORIGIN = "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/";
+const githubReleases = new URL("../../", DEFAULT_COMPONENT_ORIGIN);
 const digestPattern = /^[a-f0-9]{64}$/;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const componentIdPattern = /^[a-z][a-z0-9-]*$/;
 export const componentTargets = Object.freeze({
   "windows-x64": { os: "win32", arch: "x64", abi: "msvc", product: "desktop" },
+  "windows-npm-x64": { os: "win32", arch: "x64", abi: "msvc", product: "runtime" },
   "linux-x64": { os: "linux", arch: "x64", abi: "gnu", product: "runtime" },
   "macos-arm64": { os: "darwin", arch: "arm64", abi: "darwin", product: "runtime" },
   "macos-x64": { os: "darwin", arch: "x64", abi: "darwin", product: "runtime" },
@@ -18,7 +21,7 @@ export function sha256(bytes) {
 export function componentPath(value, target) {
   if (typeof value !== "string" || value.split("/").some((part) =>
     !part || part === "." || part === ".." || /[\x00-\x1f\\:]/.test(part) ||
-    (target === "windows-x64" && (/[<>|"*?]|[. ]$/.test(part) ||
+    (componentTargets[target]?.os === "win32" && (/[<>|"*?]|[. ]$/.test(part) ||
       /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))))) {
     throw new Error(`组件安装路径无效: ${String(value)}`);
   }
@@ -43,14 +46,43 @@ export function manifestObject(target, version, digest) {
   return `manifests/${target}/${version}/${digest}.json`;
 }
 
-export function componentOrigin(value) {
+export function componentChannelObject(target, channel, sequence) {
+  if ((target !== "windows-x64" && target !== "linux-x64") || typeof channel !== "string" || !/^[a-z][a-z0-9-]*$/.test(channel)) {
+    throw new Error(`组件更新渠道无效: ${target}/${channel}`);
+  }
+  if (sequence !== undefined && (!Number.isSafeInteger(sequence) || sequence < 1)) {
+    throw new Error("组件更新渠道序号无效");
+  }
+  // Windows 沿用安装包内的渠道地址。Linux 的同名渠道可以独立推进。
+  const root = target === "windows-x64" ? "channels" : `channels/${target}`;
+  return sequence === undefined ? `${root}/${channel}.json` : `${root}/${channel}/${sequence}.json`;
+}
+
+export function componentOrigin(value, { allowHttp = false } = {}) {
   const url = new URL(value);
   const loopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]";
-  if ((url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
+  if ((url.protocol !== "https:" && !((loopback || allowHttp) && url.protocol === "http:")) ||
       url.username || url.password || url.search || url.hash || !url.pathname.endsWith("/")) {
-    throw new Error("组件下载源必须是目录型 HTTPS 地址，隔离渠道可使用回环 HTTP");
+    throw new Error(allowHttp ? "更新地址必须是目录型 HTTP 或 HTTPS 地址，且不能带凭据、查询或片段"
+      : "组件下载源必须是目录型 HTTPS 地址，隔离渠道可使用回环 HTTP");
   }
   return url;
+}
+
+export function githubReleaseAssetName(object) {
+  return object.replaceAll("/", "--");
+}
+
+export function pinnedComponentOrigin(base, version) {
+  if (base.href !== DEFAULT_COMPONENT_ORIGIN) return base;
+  if (!versionPattern.test(version)) throw new Error("固定发行地址需要稳定版本号");
+  return new URL(`../../download/v${version}/`, base);
+}
+
+export function componentAssetUrl(base, object) {
+  const github = base.href === DEFAULT_COMPONENT_ORIGIN || (base.origin === githubReleases.origin &&
+    base.pathname.startsWith(githubReleases.pathname) && /^download\/v[\d.]+\/$/.test(base.pathname.slice(githubReleases.pathname.length)));
+  return new URL(github ? githubReleaseAssetName(object) : object, base);
 }
 
 export function compareReleaseVersions(left, right) {
@@ -72,6 +104,14 @@ export function readComponentManifest(manifest, target, version) {
       !/^[a-f0-9]{40}$/.test(manifest.commit) ||
       !Array.isArray(manifest.components) || !manifest.components.length) {
     throw new Error(`组件清单不适用: ${target}@${version}`);
+  }
+  const assets = manifest.runtime_assets;
+  if (assets !== undefined && (
+    typeof assets?.node?.version !== "string" || !versionPattern.test(assets.node.version) ||
+    typeof assets.node.abi !== "string" || !/^[1-9]\d*$/.test(assets.node.abi) ||
+    typeof assets.chromium?.revision !== "string" || !/^[1-9]\d*$/.test(assets.chromium.revision)
+  )) {
+    throw new Error(`组件清单运行时版本无效: ${target}@${version}`);
   }
   const ids = new Set();
   const paths = [];
@@ -126,19 +166,20 @@ export function readSignedObject(bytes, publicKey, expectedSha) {
   return { document: JSON.parse(payload.toString("utf8")), digest };
 }
 
-export function readWindowsChannel(bytes, { publicKey, channel, accepted, now = Date.now() }) {
+export function readComponentChannel(bytes, { target, publicKey, channel, accepted, now = Date.now() }) {
   const { document, digest } = readSignedObject(bytes, publicKey);
-  if (document.protocol !== COMPONENT_PROTOCOL || document.target !== "windows-x64" ||
-      document.product !== "desktop" || document.channel !== channel ||
+  componentChannelObject(target, channel);
+  if (document.protocol !== COMPONENT_PROTOCOL || document.target !== target ||
+      document.product !== componentTargets[target].product || document.channel !== channel ||
       !Number.isSafeInteger(document.sequence) || document.sequence <= 0 ||
       !Number.isFinite(Date.parse(document.expires_at)) || Date.parse(document.expires_at) <= now ||
       !Array.isArray(document.sources) || document.sources.length === 0 ||
       document.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))) {
-    throw new Error("Windows 更新渠道不适用或已过期");
+    throw new Error(`组件更新渠道不适用或已过期: ${target}/${channel}`);
   }
   if (accepted && (document.sequence < accepted.sequence ||
       (document.sequence === accepted.sequence && digest !== accepted.digest))) {
-    throw new Error("Windows 更新渠道序号已被替代");
+    throw new Error(`组件更新渠道序号已被替代: ${target}/${channel}`);
   }
   return { ...document, digest, manifest: manifestObject(document.target, document.version, document.manifest_sha256) };
 }

@@ -11,7 +11,6 @@ from app.core.resource_uri import parse_resource_uri
 from app.domain.session_catalog import (
     ForkCapturedPoint,
     ForkSourceCaptureRecord,
-    SessionGenerationOriginDTO,
     fork_source_capture_relative_locator,
 )
 from app.schemas.gateway.federation_targets import ForkGrantTarget
@@ -75,7 +74,6 @@ class SessionForkTransferRequest(BaseModel):
     cursor: int = Field(default=0, ge=0)
     file_name: str | None = None
     offset: int = Field(default=0, ge=0, description="分块起点，单位 bytes；相对 file_name 冻结文件")
-    generation_origin: SessionGenerationOriginDTO | None = None
     release_state: ForkExportReleaseState | None = None
 
     @property

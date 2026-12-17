@@ -31,7 +31,11 @@ from app.domain.itemized.plans.contributions import (
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+from app.domain.itemized.serde.assembly import parse_context_selection_entry
 from app.schemas.internal_v2.session_context import SessionContextResourceDTO
+from app.services.infrastructure.rollout_context.assembly.reader import (
+    read_committed_assembly_manifest,
+)
 from app.services.infrastructure.rollout_context.assembly.validation import (
     required_text,
 )
@@ -358,6 +362,7 @@ class ContextProjectionOwnerMixin:
             if ref.ref_type == "request_only" and ref.ref_id in selected_request_entries
         }
         with ExitStack() as reads:
+            fork_call_ids: list[str] = []
             for ref_id, ref in refs.items():
                 selection_entry = selected_request_entries[ref_id]
                 body_key = selection_entry.contribution_id or ref_id
@@ -441,6 +446,19 @@ class ContextProjectionOwnerMixin:
                     if contribution.source_binding is None or contribution.source_binding.summary_result_ref != DetailRef.from_dict(body["result_ref"]):
                         raise ValueError("summary-source-mismatch: 合并结果与 typed source binding 不一致")
                     self.validate_summary_result_source(session_id, thread_id, body, checkpoint_ns=checkpoint_ns)
+                if contribution is not None and contribution.contribution_kind == "fork_tool_receipt":
+                    if (not isinstance(body, Mapping) or set(body) != {"call_item_id"}
+                            or not isinstance(body["call_item_id"], str)):
+                        raise ValueError("source-mismatch: 分支工具回执缺少声明身份")
+                    fork_call_ids.append(body["call_item_id"])
+            if fork_call_ids:
+                if snapshot is None:
+                    snapshot = reads.enter_context(self._storage.storage.open_read_snapshot(
+                        session_id, thread_id, checkpoint_ns,
+                    ))
+                if (len(set(fork_call_ids)) != len(fork_call_ids)
+                        or self._context_reader.frozen_missing_tool_calls(snapshot, fork_call_ids) != set(fork_call_ids)):
+                    raise ValueError("source-mismatch: 分支工具回执没有唯一冻结依据")
         for contribution in plan.contributions:
             if not contribution.request_only:
                 continue
@@ -531,14 +549,12 @@ class ContextProjectionOwnerMixin:
                 (contribution_id, contribution_id, contribution_id, ref.ref_id),
             )
             for (assembly_id,) in candidates:
-                snapshot = self._storage.assemblies._read_context_assembly_connection(
-                    connection, session_id, thread_id, assembly_id=assembly_id,
-                    checkpoint_ns=checkpoint_ns,
-                )[0]
-                for entry in snapshot.selection:
-                    previous = entry.ref
-                    if not entry.included or previous.ref_type != "request_only":
+                manifest = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=assembly_id)
+                for raw in manifest["selection"]:
+                    if not raw["included"] or raw["ref"]["ref_type"] != "request_only":
                         continue
+                    entry = parse_context_selection_entry(raw)
+                    previous = entry.ref
                     matches = entry.contribution_id == contribution_id if contribution_id is not None else (
                         entry.contribution_id is None and (
                             previous.source_ref == ref.source_ref if ref.source_ref is not None
@@ -556,7 +572,7 @@ class ContextProjectionOwnerMixin:
                         continue
                     if not isinstance(entry.detail_ref, DetailRef):
                         raise DetailUnavailableError(f"detail-unavailable: recovered source 缺少 typed detail: {ref.ref_id}")
-                    entry.detail_ref.require_owner(snapshot.session_id, snapshot.thread_id, snapshot.assembly_id)
+                    entry.detail_ref.require_owner(manifest["session_id"], manifest["thread_id"], assembly_id)
                     record = self._request_source_record(
                         session_id, thread_id, checkpoint_ns, entry.detail_ref, ref,
                         snapshot=read_snapshot,

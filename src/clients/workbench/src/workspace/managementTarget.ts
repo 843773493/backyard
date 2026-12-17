@@ -75,11 +75,21 @@ export function managementGateway(scope: ManagementScope, explicitGatewayId?: st
   return { gateway_id: id, name: id === entry ? t('workbench.managementTarget.local') : id, connection_kind: id === entry ? 'local' : 'remote_gateway' };
 }
 
+function workspaceSelectionKey(entry: string, scope: ManagementScope, target: Pick<ManagementTarget, 'gateway_id' | 'gateway_connection_id'>): string {
+  return JSON.stringify([entry, scope, target.gateway_id, target.gateway_connection_id]);
+}
+
+export function panelManagementSelection(): { target: ManagementTarget; workspaceId?: string } {
+  const target = managementGateway('panel');
+  const entry = workspaceContext.getSnapshot().gatewayId!;
+  return { target, workspaceId: workspaceSelections.get(workspaceSelectionKey(entry, 'panel', target)) };
+}
+
 /** 只记住管理入口的展示选择，不读取导航 activeId，也不激活工作区。 */
 export function managementWorkspace(scope: ManagementScope, target: Pick<ManagementTarget, 'gateway_id' | 'gateway_connection_id'>, workspaceId?: string): GatewayWorkspace {
   const entry = workspaceContext.getSnapshot().gatewayId;
   if (!entry) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
-  const key = JSON.stringify([entry, scope, target.gateway_id, target.gateway_connection_id]);
+  const key = workspaceSelectionKey(entry, scope, target);
   const items = workspaceContext.getSnapshot().workspaces.filter(item => item.gateway_id === target.gateway_id);
   const id = workspaceId ?? workspaceSelections.get(key);
   const selected = id === undefined ? (scope === 'panel' ? items.find(item => item.system_default) : undefined) ?? items[0] : items.find(item => item.workspace_id === id);
@@ -99,7 +109,7 @@ export function selectManagementTarget(scope: ManagementScope, target: Managemen
   const entryGatewayId = workspaceContext.getSnapshot().gatewayId;
   if (!entryGatewayId) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
   if (workspaceId !== undefined) {
-    workspaceSelections.set(JSON.stringify([entryGatewayId, scope, target.gateway_id, target.gateway_connection_id]), workspaceId);
+    workspaceSelections.set(workspaceSelectionKey(entryGatewayId, scope, target), workspaceId);
   }
   selections.set(scope, { entryGatewayId, target: { ...target } });
   if (scope === 'extensions') { extensionManagementChanged.fire(); }

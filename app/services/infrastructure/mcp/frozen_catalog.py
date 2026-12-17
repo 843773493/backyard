@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from app.agents.model_tool_schema import model_tool_schema_validator
 from app.agents.policy.tool_capability import ToolMetadata
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.resource_activation import (
     ResourceActivationSnapshotRef,
+    ResourceMemberBinding,
     ResourceProvenanceRef,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
@@ -114,6 +116,70 @@ class FrozenToolDefinition(ToolDefinition):
         return payload
 
 
+def _restore_tool_definition(
+    snapshot: ResourceActivationSnapshotRef, parent: ResourceProvenanceRef,
+    member: ResourceMemberBinding, binding: ResourceProvenanceRef | None, lineage_id: str,
+    read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
+) -> FrozenToolDefinition:
+    # lineage_id 由 resource_id 派生，来源事实必须逐项相等。
+    if (binding is None or binding.members != (member,)
+            or binding.source_lineage_ref is None or parent.source_lineage_ref is None
+            or binding.source_lineage_ref.sources != parent.source_lineage_ref.sources
+            or binding.captured_registry_generation != parent.captured_registry_generation):
+        raise ExtensionCatalogUnavailableError(f"冻结完整定义与目录身份不一致: {member.member_id}")
+    payload = read_payload(snapshot, binding)
+    if (not isinstance(payload, Mapping)
+            or set(payload) not in ({"description", "input_schema", "kind", "group_id"},
+                                    {"description", "input_schema", "kind", "group_id", "skill_associations"})
+            or any(not isinstance(payload[key], str) for key in ("description", "kind", "group_id"))
+            or not isinstance(payload["input_schema"], dict) or sha256_jcs(payload) != binding.revision
+            or extension_schema_hash(payload["input_schema"]) != member.schema_hash):
+        raise ExtensionCatalogUnavailableError(f"冻结完整定义正文或 schema 身份无效: {member.member_id}")
+    associations = tuple(
+        SkillToolAssociation.from_dict(item) for item in payload.get("skill_associations", [])
+    )
+    if any(item.tool_id != member.member_id for item in associations):
+        raise ExtensionCatalogUnavailableError(f"冻结工具定义含其他 tool_id 的 Skill 关联: {member.member_id}")
+    model_tool_schema_validator(payload["input_schema"])
+    return FrozenToolDefinition(
+        metadata=ToolMetadata(member.member_id, member.member_kind, payload["kind"], payload["group_id"]),
+        schema_hash=member.schema_hash, server_id=member.server_id, provenance=binding,
+        description=payload["description"], _input_schema_json=canonical_json_bytes(payload["input_schema"]),
+        skill_associations=associations,
+        _resource_includes_skill_associations="skill_associations" in payload,
+        # TODO: 历史 v2 没有连接身份，只沿原合同恢复定义；v3 执行入口仍拒绝其 lineage。
+        readiness=member_readiness(member) if lineage_id == EXTENSION_CATALOG_SOURCE_ID else "ready",
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenExtensionDispatch:
+    """绑定与事件展示共用原 snapshot；定义正文只读取当前目标。"""
+
+    snapshot: ResourceActivationSnapshotRef
+    parent: ResourceProvenanceRef
+    dispatch: ExtensionDispatchBindingRef
+    _facets: Mapping[str, ResourceProvenanceRef] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_facets", MappingProxyType({
+            binding.resource_id: binding for binding in self.snapshot.bindings
+            if binding.resource_kind == "mcp_tool_catalog" and binding.facet == DEFINITION_FACET
+        }))
+
+    def skill_names(
+        self, tool_id: str, read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
+    ) -> tuple[str, ...]:
+        member = self.dispatch.binding_ref.find_member(tool_id)
+        if member is None:
+            return ()
+        definition = _restore_tool_definition(
+            self.snapshot, self.parent, member, self._facets.get(definition_resource_id(tool_id)),
+            EXTENSION_CATALOG_SOURCE_ID, read_payload,
+        )
+        return tuple(item.skill_name for item in definition.skill_associations if item.status == "available")
+
+
 @dataclass(frozen=True, slots=True)
 class FrozenToolCatalog:
     """冻结目录的定义视图；按 ID 选取时仍保留完整目录的 revision。"""
@@ -146,35 +212,8 @@ def restore_frozen_tool_catalog(
         # 准备只消费已发现的定义；完整搜索仍读取全部正文，不跨操作保留校验结果。
         if tool_ids is not None and member.member_id not in tool_ids:
             continue
-        binding = facets.get(definition_resource_id(member.member_id))
-        # lineage_id 由 resource_id 派生，来源事实必须逐项相等。
-        if (binding is None or binding.members != (member,)
-                or binding.source_lineage_ref is None or parent.source_lineage_ref is None
-                or binding.source_lineage_ref.sources != parent.source_lineage_ref.sources
-                or binding.captured_registry_generation != parent.captured_registry_generation):
-            raise ExtensionCatalogUnavailableError(f"冻结完整定义与目录身份不一致: {member.member_id}")
-        payload = read_payload(snapshot, binding)
-        if (not isinstance(payload, Mapping)
-                or set(payload) not in ({"description", "input_schema", "kind", "group_id"},
-                                        {"description", "input_schema", "kind", "group_id", "skill_associations"})
-                or any(not isinstance(payload[key], str) for key in ("description", "kind", "group_id"))
-                or not isinstance(payload["input_schema"], dict) or sha256_jcs(payload) != binding.revision
-                or extension_schema_hash(payload["input_schema"]) != member.schema_hash):
-            raise ExtensionCatalogUnavailableError(f"冻结完整定义正文或 schema 身份无效: {member.member_id}")
-        associations = tuple(
-            SkillToolAssociation.from_dict(item) for item in payload.get("skill_associations", [])
-        )
-        if any(item.tool_id != member.member_id for item in associations):
-            raise ExtensionCatalogUnavailableError(f"冻结工具定义含其他 tool_id 的 Skill 关联: {member.member_id}")
-        model_tool_schema_validator(payload["input_schema"])
-        definitions.append(FrozenToolDefinition(
-            metadata=ToolMetadata(member.member_id, member.member_kind, payload["kind"], payload["group_id"]),
-            schema_hash=member.schema_hash, server_id=member.server_id, provenance=binding,
-            description=payload["description"], _input_schema_json=canonical_json_bytes(payload["input_schema"]),
-            skill_associations=associations,
-            _resource_includes_skill_associations="skill_associations" in payload,
-            # TODO: 历史 v2 没有连接身份，只沿原合同恢复定义；v3 执行入口仍拒绝其 lineage。
-            readiness=member_readiness(member) if lineage_id == EXTENSION_CATALOG_SOURCE_ID else "ready",
+        definitions.append(_restore_tool_definition(
+            snapshot, parent, member, facets.get(definition_resource_id(member.member_id)), lineage_id, read_payload,
         ))
     associations_by_source = {
         (item.tool_id, item.skill_name, item.entry_identity): item for item in skill_associations

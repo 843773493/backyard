@@ -9,6 +9,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -210,9 +211,9 @@ async def test_management_view_is_the_same_goal_identity_and_retires_old_identit
     assert task.goal.goal_id == goal.goal_id and task.goal.objective == goal.objective
     assert not hasattr(task.goal, "accounted_jobs")
     assert task.configuration is None and task.lifecycle == task.phase == "active"
-    assert store.list() == [task] and store.list_automations() == []
+    assert store.list() == [task] and store.list_persistent_tasks() == []
     with pytest.raises(ValueError, match="会话 Goal 入口"):
-        store.get_automation(goal.goal_id)
+        store.get_persistent_task(goal.goal_id)
     edited = goal.model_copy(update={"status": GoalStatus.blocked, "objective": "明确阻塞", "revision": 10})
     store.goal_write(edited)
     updated = store.get(goal.goal_id)
@@ -327,7 +328,7 @@ async def test_goal_observer_recovers_failed_commit_notification_in_scope(goal_c
         def recovering(self, _task_id):
             return False
 
-    service = PersistentTaskService(runtime=Runtime(), sessions=SimpleNamespace(workspace_id=workspace.workspace_id))
+    service = PersistentTaskService(runtime=Runtime(), sessions=SimpleNamespace(workspace_id=workspace.workspace_id), history=Mock())
     snapshot = service.snapshot
 
     def record_read(session):

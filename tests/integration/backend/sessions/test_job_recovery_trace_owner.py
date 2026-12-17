@@ -1,4 +1,4 @@
-"""当前 Job writer 的持久 Trace 经冷读恢复时保持精确 Thread owner。"""
+"""冷启动从原执行准入及 claim 恢复，Trace 只负责诊断。"""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ from app.services.orchestration.owner_thread_creation_factory import (
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.support.trace_storage import inject_trace_record, trace_bytes
+from tests.support.workspaces import install_test_workspace_config
 from tests.unit.core.catalog_workspace_helper import (
     CatalogWorkspaceContext,
     build_catalog_workspace,
@@ -80,6 +81,11 @@ async def recovery_case(request: pytest.FixtureRequest) -> AsyncIterator[Recover
     if workspace.exists():
         shutil.rmtree(workspace)
     workspace.mkdir(parents=True)
+    install_test_workspace_config(
+        workspace_root=workspace,
+        config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
+    )
     artifacts = context.artifacts_dir / (
         f"{request.node.name}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}"
     )
@@ -147,6 +153,7 @@ async def recovery_case(request: pytest.FixtureRequest) -> AsyncIterator[Recover
                 session_id, message.content, thread_id=thread_id,
                 execution_binding=binding, message_id=message.message_id,
                 message_created_at=now.isoformat(),
+                message_metadata={"boxteam_model_plan_id": "default"},
             )
             started = await asyncio.wait_for(executor.started.get(), timeout=5)
             assert (started.session_id, started.thread_id, started.job_id) == (
@@ -259,7 +266,7 @@ async def test_current_job_trace_cold_runtime_rejects_live_exact_thread_holder(
         assert facts[thread_id]["executions"] == [
             (case.session_id, thread_id, job_id, "unknown")
         ]
-        assert [status for _, status in facts[thread_id]["turns"]] == ["open"]
+        assert [status for _, status in facts[thread_id]["turns"]] == ["active"]
         source_job = case.jobs._jobs[job_id]
         assert source_job.thread_id == thread_id and source_job.task is not None
         assert not source_job.task.done() and source_job.queue_claim is not None
@@ -275,7 +282,7 @@ async def test_current_job_trace_cold_runtime_rejects_live_exact_thread_holder(
     "created_main_started_child", "created_session_vs_trace", "duplicate_created_owner",
     "cross_trace_created_owner", "cross_trace_started_owner", "missing_created_thread",
 ])
-async def test_current_job_trace_owner_conflict_fails_before_recovery_writes(
+async def test_current_job_recovery_checks_live_claim_even_with_conflicting_trace(
     recovery_case: RecoveryCase, cold_container_factory: Callable[[], AppContainer], fault: str,
 ) -> None:
     case = recovery_case
@@ -332,12 +339,17 @@ async def test_current_job_trace_owner_conflict_fails_before_recovery_writes(
     traces_before = _trace_snapshot(case)
     facts_before = _execution_facts(case)
     cold = cold_container_factory()
-    expected_error = "Trace 事件协议无效" if fault == "missing_created_thread" else "owner"
-    with pytest.raises(RuntimeError, match=expected_error) as rejected:
+    with pytest.raises(RuntimeError, match="拒绝并存启动") as rejected:
         await cold.runtime_service.reconcile_stale_executions()
 
     if fault == "missing_created_thread":
-        assert "thread_id" in str(rejected.value.__cause__)
+        with pytest.raises(RuntimeError, match="Trace 事件协议无效") as diagnostic:
+            cold.trace_event_store.read_events(target_session_id)
+        assert "thread_id" in str(diagnostic.value.__cause__)
+    elif not fault.startswith("cross_trace"):
+        trace = cold.trace_event_store
+        with pytest.raises(RuntimeError, match="归属"):
+            trace.event_threads(target_session_id, trace.read_events(target_session_id))
     assert _trace_snapshot(case) == traces_before
     assert _execution_facts(case) == facts_before
     assert await cold.job_service.drain_blockers() == []

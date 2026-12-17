@@ -24,6 +24,7 @@ from tests.integration.backend.sessions.rollout_context.test_agent_production_co
     factory_context,
     registry_db,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["factory_context", "registry_db"]
 
@@ -34,7 +35,7 @@ async def test_model_source_observation_does_not_read_before_preparation_owns_lo
 ) -> None:
     saver, session, thread, _connection, _selection, manager, captured, _tools, dispatch, _files = factory_context
     middleware = next(item for item in captured["middleware"] if isinstance(item, WorkspaceSkillsMiddleware))
-    old_assemblies = saver.list_context_assemblies(session, thread)
+    old_assemblies = read_retained_request_snapshots(saver._storage, session, thread)
     pending = manager.prepare_pending()
     path = saver._storage.storage.root(session, thread_id=thread).parent / ".rollout.write.lock"
     entered, release, read_attempted = (asyncio.Event() for _ in range(3))
@@ -73,7 +74,7 @@ async def test_model_source_observation_does_not_read_before_preparation_owns_lo
         await holder
         if preparation is not None:
             await asyncio.gather(preparation, return_exceptions=True)
-    assemblies = saver.list_context_assemblies(session, thread)
+    assemblies = read_retained_request_snapshots(saver._storage, session, thread)
     assert len(assemblies) == len(old_assemblies) + 1
     assert tuple(assembly.to_dict() for assembly in assemblies[:-1]) == tuple(
         assembly.to_dict() for assembly in old_assemblies
@@ -142,7 +143,7 @@ async def test_async_provider_preparation_waits_for_writer_without_blocking_its_
             if preparation is not None:
                 await asyncio.gather(preparation, return_exceptions=True)
             reset_current_execution_resource_activation(token)
-    assemblies = saver.list_context_assemblies(session, thread)
+    assemblies = read_retained_request_snapshots(saver._storage, session, thread)
     assert len(assemblies) == 1
     assert prepared["snapshot"] == assemblies[0]
     assert prepared["snapshot"].execution_id == admission.execution_id

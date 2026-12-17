@@ -1,0 +1,166 @@
+import { t } from "../../../../shared/core/i18n/index.js";
+import type { ReactNode } from "react";
+import type { WorkspaceFileNode } from "../../types/backend";
+import WorkspaceFileTreeWithFavorites from "./fileTree/WorkspaceFileTreeWithFavorites";
+
+export type SessionResourceTab = "files" | "tasks" | "connections" | "threads" | "teams" | "debug";
+
+interface SessionResourcePanelProps {
+  visible: boolean;
+  flexRatio: number;
+  tab: SessionResourceTab;
+  apiPort: number;
+  workspaceId: string | null;
+  workspaceFileTreeReady: boolean;
+  workspaceName: string;
+  sessionId: string;
+  extensionWindow?: boolean;
+  activeFilePath: string | null;
+  searchOpen: boolean;
+  collapseVersion: number;
+  settingsVersion?: number;
+  expandedFileTreePaths: string[];
+  onExpandedFileTreePathsChange: (paths: string[]) => void;
+  resourcePanel: ReactNode;
+  threadPanel: ReactNode;
+  teamPanel: ReactNode;
+  attachmentPreview: ReactNode;
+  runtimePreview: ReactNode;
+  debugPanel: ReactNode;
+  taskPanel: ReactNode;
+  onToggleSearch: () => void;
+  onCollapseAll: () => void;
+  onOpenFile: (node: WorkspaceFileNode) => void;
+  showFileTreeMenu?: import("./fileTree/WorkspaceFileTreeContextMenu").ShowFileTreeMenu;
+  registerFileDropTarget?: (element: HTMLElement) => () => void;
+  onStatusChange: (message: string) => void;
+}
+
+export default function SessionResourcePanel({
+  visible,
+  flexRatio,
+  tab,
+  apiPort,
+  workspaceId,
+  workspaceFileTreeReady,
+  workspaceName,
+  sessionId,
+  extensionWindow = false,
+  activeFilePath,
+  searchOpen,
+  collapseVersion,
+  settingsVersion = 0,
+  expandedFileTreePaths,
+  onExpandedFileTreePathsChange,
+  resourcePanel,
+  threadPanel,
+  teamPanel,
+  attachmentPreview,
+  runtimePreview,
+  debugPanel,
+  taskPanel,
+  onToggleSearch,
+  onCollapseAll,
+  onOpenFile,
+  showFileTreeMenu,
+  registerFileDropTarget,
+  onStatusChange,
+}: SessionResourcePanelProps) {
+  return (
+    <aside
+      className={`auxiliary-panel${visible ? "" : " preserve-mounted-hidden"}`}
+      hidden={!visible}
+      style={{ flexBasis: 0, flexGrow: flexRatio }}
+      data-bt-surface="workspace"
+    >
+      <div
+        className={`auxiliary-view-body auxiliary-files-body${
+          tab === "files" ? "" : " preserve-mounted-hidden"
+        }`}
+        hidden={tab !== "files"}
+        data-bt-surface="layout"
+      >
+          <div className="auxiliary-files-toolbar" aria-label={t("workspace.auxiliary.fileActions")}>
+            <button
+              type="button"
+              className={`auxiliary-icon-button${searchOpen ? " active" : ""}`}
+              title={t("workspace.auxiliary.searchFiles")}
+              aria-label={t("workspace.auxiliary.searchFiles")}
+              onClick={onToggleSearch}
+            >
+              <span className="auxiliary-action-icon search" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="auxiliary-icon-button"
+              title={t("workspace.auxiliary.collapseAll")}
+              aria-label={t("workspace.auxiliary.collapseAll")}
+              onClick={onCollapseAll}
+            >
+              <span className="codicon codicon-collapse-all auxiliary-action-icon" aria-hidden="true" />
+            </button>
+          </div>
+          {attachmentPreview}
+          <WorkspaceFileTreeWithFavorites
+            key={JSON.stringify([workspaceId, sessionId])}
+            active={workspaceFileTreeReady && visible && tab === "files"}
+            apiPort={apiPort}
+            workspaceId={workspaceId}
+            workspaceName={workspaceName}
+            sessionId={sessionId}
+            activeFilePath={activeFilePath}
+            searchOpen={searchOpen}
+            collapseVersion={collapseVersion}
+            settingsVersion={settingsVersion}
+            expandedPaths={expandedFileTreePaths}
+            onExpandedPathsChange={onExpandedFileTreePathsChange}
+            onCloseSearch={onToggleSearch}
+            onOpenFile={onOpenFile}
+            showFileTreeMenu={showFileTreeMenu}
+            registerFileDropTarget={registerFileDropTarget}
+            onStatusChange={onStatusChange}
+          />
+      </div>
+      <div
+        className={`auxiliary-view-body auxiliary-resources-body${extensionWindow ? " extension-window-body" : ""}${runtimePreview ? " has-runtime-preview" : ""}${
+          tab === "connections" ? "" : " preserve-mounted-hidden"
+        }`}
+        hidden={tab !== "connections"}
+        data-extension-region={extensionWindow ? "workspace" : undefined}
+        data-bt-surface="layout"
+      >
+        {runtimePreview}
+        {resourcePanel}
+      </div>
+      <div
+        className={`auxiliary-view-body auxiliary-threads-body${tab === "threads" ? "" : " preserve-mounted-hidden"}`}
+        hidden={tab !== "threads"}
+        data-bt-surface="layout"
+        role="tabpanel"
+        aria-label={t("workspace.editor.threads")}
+      >
+        {threadPanel}
+      </div>
+      {tab === "teams" && <div className="auxiliary-view-body auxiliary-teams-body" data-bt-surface="layout"
+        role="tabpanel" aria-label={t("teams.title")}>
+        {teamPanel}
+      </div>}
+      <div
+        className={`auxiliary-view-body auxiliary-tasks-body${tab === "tasks" ? "" : " preserve-mounted-hidden"}`}
+        hidden={tab !== "tasks"}
+        data-bt-surface="layout"
+        role="tabpanel"
+        aria-label={t("workspace.auxiliary.tasks")}
+      >
+        {tab === "tasks" ? taskPanel : null}
+      </div>
+      <div
+        className={`auxiliary-view-body auxiliary-debug-body${tab === "debug" ? "" : " preserve-mounted-hidden"}`}
+        hidden={tab !== "debug"}
+        data-bt-surface="layout"
+      >
+        {debugPanel}
+      </div>
+    </aside>
+  );
+}

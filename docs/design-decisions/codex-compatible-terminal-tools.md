@@ -761,7 +761,7 @@ GET    /api/terminal-events/stream
 }
 ```
 
-Python `TerminalManagerClient` 不再直接读取状态文件作为活动状态查询主路径。活动查询、上限判断和控制操作必须通过 Terminal Manager API；状态文件只用于 Terminal Manager 自身恢复和只读诊断。
+Python `TerminalPluginClient` 不再直接读取状态文件作为活动状态查询主路径。活动查询、上限判断和控制操作必须通过 Terminal Manager API；状态文件只用于 Terminal Manager 自身恢复和只读诊断。
 
 ---
 

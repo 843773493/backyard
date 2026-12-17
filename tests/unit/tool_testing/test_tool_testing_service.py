@@ -30,13 +30,15 @@ class _TwoModelConfigService(SingleProviderRuntimeConfig):
     def resolve_agent_id(self, agent_id: str | None) -> str:
         return "coder" if agent_id is None else agent_id
 
-    def get_agent_runtime_config(self, agent_id: str) -> dict[str, Any]:
+    def list_llm_models(self) -> list[dict[str, Any]]:
+        return [
+            {"provider_id": "shared", "model_id": "model_a", "model": "model-a", "api_key": "secret-a"},
+            {"provider_id": "shared", "model_id": "model_b", "model": "model-b", "api_key": "secret-b"},
+        ]
+
+    def get_agent_request_parameters(self, agent_id: str) -> dict[str, Any]:
         assert agent_id == "coder"
         return {
-            "models": [
-                {"provider_id": "shared", "model_id": "model_a", "model": "model-a", "api_key": "secret-a"},
-                {"provider_id": "shared", "model_id": "model_b", "model": "model-b", "api_key": "secret-b"},
-            ],
             "temperature": 0.2,
             "top_p": 1,
             "max_output_tokens": 1000,
@@ -69,9 +71,12 @@ async def test_tool_test_resolves_omitted_agent_but_preserves_explicit_id(
         def resolve_agent_id(self, candidate: str | None) -> str:
             return "coder" if candidate is None else candidate
 
-        def get_agent_runtime_config(self, resolved: str) -> dict[str, Any]:
+        def get_agent_request_parameters(self, resolved: str) -> dict[str, Any]:
             self.runtime_agent_ids.append(resolved)
-            return {"models": []}
+            return {}
+
+        def list_llm_models(self) -> list[dict[str, Any]]:
+            return []
 
     config_service = ConfigServiceStub()
     service = ToolTestService(
@@ -82,7 +87,7 @@ async def test_tool_test_resolves_omitted_agent_but_preserves_explicit_id(
         asset_root=tmp_path / "assets",
     )
 
-    with pytest.raises(ValueError, match="当前 Agent 不允许的模型"):
+    with pytest.raises(ValueError, match="配置目录中不存在该模型"):
         await service.start(
             tool_name="apply_patch",
             request=ToolTestStartRequest(agent_id=agent_id, model_refs=[ModelReferenceDTO(provider_id="shared", model_id="model_a")]),
@@ -207,7 +212,7 @@ async def test_tool_test_uses_public_schema_and_injects_runtime_only_at_executio
     assert model.bound_parameters is not None
     assert model.bound_parameters["properties"] == expected_parameters
     request_path = (
-        store.case_dir(case.tool_name, ModelReferenceDTO(provider_id="provider_only", model_id="general"), case.case_id) / "request.json"
+        store.attempt_dir(case.tool_name, result.run_id, result.attempts[0].attempt_id) / "request.json"
     )
     request_payload = json.loads(request_path.read_text(encoding="utf-8"))
     assert request_payload["tool"]["parameters"]["properties"] == expected_parameters
@@ -354,9 +359,9 @@ async def test_tool_tests_run_models_concurrently_and_each_model_serially(
     )
 
     def build_model(
-        *, provider: dict[str, Any], runtime_config: dict[str, Any]
+        *, provider: dict[str, Any], request_overrides: dict[str, Any]
     ) -> _ConcurrentApplyPatchModel:
-        assert runtime_config["temperature"] == 0.2
+        assert request_overrides["temperature"] == 0.2
         provider_id = str(provider["model_id"])
         model_builds[provider_id] += 1
         return _ConcurrentApplyPatchModel(provider_id, concurrency)
@@ -409,11 +414,11 @@ async def test_tool_tests_run_models_concurrently_and_each_model_serially(
     assert redacted_provider_count == 2
     assert read_run_calls <= 1
     assert (store.tool_dir("apply_patch") / "run.json").is_file()
-    case_dir = store.case_dir(
-        "apply_patch",
-        ModelReferenceDTO(provider_id="shared", model_id="model_a"),
-        "apply_patch_update_single_file",
+    stored_attempt = next(
+        attempt for attempt in result.attempts
+        if attempt.model_ref.model_id == "model_a" and attempt.case_id == "apply_patch_update_single_file"
     )
+    case_dir = store.attempt_dir("apply_patch", result.run_id, stored_attempt.attempt_id)
     assert (case_dir / "request.json").is_file()
     assert (case_dir / "response.json").is_file()
     assert (case_dir / "result.json").is_file()
@@ -518,10 +523,10 @@ async def test_failed_model_construction_is_retried_on_next_attempt(
     model_builds = 0
 
     def build_model(
-        *, provider: dict[str, Any], runtime_config: dict[str, Any]
+        *, provider: dict[str, Any], request_overrides: dict[str, Any]
     ) -> _ConcurrentApplyPatchModel:
         nonlocal model_builds
-        assert runtime_config["temperature"] == 0.2
+        assert request_overrides["temperature"] == 0.2
         model_builds += 1
         if model_builds == 1:
             raise RuntimeError("模型客户端暂时不可用")

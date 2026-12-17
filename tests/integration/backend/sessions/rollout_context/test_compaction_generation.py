@@ -26,7 +26,10 @@ from app.agents.summarization.generation import CompactionGenerator, SummaryCall
 from app.agents.summarization.state import SummaryGenerationError
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.path_utils import get_session_catalog_components
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_thread_context import session_thread_owner_scope
@@ -61,6 +64,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     DetailUnavailableError,
+)
+from app.services.infrastructure.rollout_context.runtime.summary_compiler import (
+    summary_result_contribution,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.background_work.compaction import CompactionTaskHandler
@@ -125,7 +131,7 @@ async def compaction_runtime_case(generation_case):
                   "models": [recipe]}
     preparations = []
 
-    async def prepare_frozen_model_plan(frozen):
+    async def prepare_frozen_model_plan_binding(frozen):
         preparations.append(dict(frozen))
         assert frozen == model_plan
         return frozen, {}
@@ -140,7 +146,7 @@ async def compaction_runtime_case(generation_case):
     catalog = get_session_catalog_components(saver._storage.storage.sessions_dir)
     config = SimpleNamespace(
         model_cooldowns=ModelCooldowns(),
-        prepare_frozen_model_plan=prepare_frozen_model_plan,
+        prepare_frozen_model_plan_binding=prepare_frozen_model_plan_binding,
         expand_llm_model=expand_llm_model, use_llm_credentials=nullcontext,
         get_snapshot=lambda: recipe,
         use_snapshot=lambda snapshot: nullcontext(snapshot),
@@ -234,14 +240,16 @@ async def test_required_summary_stays_readable_after_retention_until_original_gc
 
 
 @pytest.mark.asyncio
-async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_retained_input_grows(
+async def test_runtime_reuses_background_summary_and_allows_one_tighter_foreground_successor(
     generation_case, compaction_runtime_case, monkeypatch,
 ):
     import json
 
     from app.domain.itemized.serialization import normalize_wire_request
+    from app.testing.model_stream import chat_completion_frames
+    from app.testing.model_stream.protocols import OpenAIChatCompletionsCodec
 
-    saver, session, thread, connection, _model, controller, _activation, _freeze = generation_case
+    saver, session, thread, connection, model, controller, _activation, _freeze = generation_case
     runtime, registry, handler, recipe, _preparations = compaction_runtime_case
     owner = MutationIntentOwner(session, thread)
     item_ids = runtime.source_item_ids(owner)
@@ -251,12 +259,19 @@ async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_r
         "retained_input_tokens": 500,
     }
     controller.ensure_installed()
-    dispatch = controller.transport.handle_async_request
     requests = []
+    replies = ("保留此前约定和原始事实，继续遵守已经确定的旧约束。", "保留旧约束。")
+    codec = OpenAIChatCompletionsCodec()
 
-    async def capture(request, **kwargs):
+    async def capture(request, **_kwargs):
+        reply = replies[len(requests)]
         requests.append(json.loads(request.content))
-        return await dispatch(request, **kwargs)
+        frames = chat_completion_frames(
+            response_id=f"retained-summary-{len(requests)}", model=model.model_name,
+            deltas=({"role": "assistant", "content": reply},), finish_reason="stop",
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content=b"".join(codec.encode(frame) for frame in frames))
 
     monkeypatch.setattr(controller.transport, "handle_async_request", capture)
     async with asyncio.timeout(30):
@@ -269,8 +284,8 @@ async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_r
         persisted = cold._storage.compactions.read_task_input(session, thread, ref, checkpoint_ns=namespace)
         wire = cold.read_context_for_dispatch(
             result.dispatch_ref,
-            wire_profile=responses_wire_profile(_model) if result.dispatch_ref.target_format == "responses" else chat_wire_profile(_model),
-            wire_params=responses_wire_params(_model, kwargs={}) if result.dispatch_ref.target_format == "responses" else chat_wire_params(_model, stop=None, kwargs={}, stream=True),
+            wire_profile=responses_wire_profile(model) if result.dispatch_ref.target_format == "responses" else chat_wire_profile(model),
+            wire_params=responses_wire_params(model, kwargs={}) if result.dispatch_ref.target_format == "responses" else chat_wire_params(model, stop=None, kwargs={}, stream=True),
         )["snapshot"].request_hash_preimage
     frozen_target = {**target, "output_policies": {}}
     assert persisted.target_constraint == frozen_target
@@ -289,7 +304,7 @@ async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_r
         target_constraint={**target, "retained_input_tokens": 1000},
     )
     assert reused.task_id == handle.task_id
-    assert len(registry.list_summaries(session, include_history=True)) == 1 and controller.transport.hit_counts == {0: 1}
+    assert len(registry.list_summaries(session, include_history=True)) == len(requests) == 1
     assert connection.execute("SELECT COUNT(*) FROM context_compaction_candidates WHERE discarded_reason IS NULL").fetchone() == (1,)
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         assert cold._storage.compactions.read_task_input(
@@ -298,6 +313,31 @@ async def test_runtime_freezes_real_summary_target_and_reuses_same_range_after_r
             ref,
             checkpoint_ns=namespace,
         ).target_constraint == frozen_target
+
+    async with asyncio.timeout(30):
+        successor = await runtime.request(
+            owner, agent_id="default", item_ids=item_ids, model_plan=recipe, foreground=True,
+            predecessor_candidate_id=frozen.candidate_id,
+            target_constraint={**target, "retained_input_tokens": 1000},
+        )
+        assert successor is not None and successor.task_id != handle.task_id
+        tighter, tighter_result = await runtime.wait(successor)
+        while registry.get_handle(session, successor.task_id).status in {"pending", "running"}:
+            await asyncio.sleep(0.01)
+    assert tighter.predecessor.candidate_id == frozen.candidate_id
+    assert tighter.refs == frozen.refs
+    assert tighter_result.text == replies[1]
+    assert tighter.target_constraint_hash != frozen.target_constraint_hash
+    assert len(requests) == 2
+    assert "soft allowance of 4500 input tokens" in requests[-1]["messages"][-1]["content"]
+
+    exhausted = await runtime.request(
+        owner, agent_id="default", item_ids=item_ids, model_plan=recipe, foreground=True,
+        predecessor_candidate_id=tighter.candidate_id,
+        target_constraint={**target, "retained_input_tokens": 1500},
+    )
+    assert exhausted is None
+    assert len(registry.list_summaries(session, include_history=True)) == 2
 
 
 @pytest.mark.asyncio
@@ -500,9 +540,9 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
     service = SessionStopService(sessions=sessions,
         jobs=SimpleNamespace(run_session_control_operation=run_control, stop_session_jobs=AsyncMock()),
         interrupt=SimpleNamespace(), resources=SessionResourceProviderRegistry((provider,)),
-        debug=SimpleNamespace(drain_session=AsyncMock()), policy=policies.__getitem__,
+        policy=policies.__getitem__,
         drain_collaboration=AsyncMock(), pause_goal=AsyncMock(), close_runtime=AsyncMock(), holders=(),
-        advancement_changed=lambda: None, pause_automations=AsyncMock(), resume_execution=AsyncMock())
+        advancement_changed=lambda: None, pause_persistent_tasks=AsyncMock(), resume_execution=AsyncMock())
     try:
         if entry == "stop":
             result = await service.stop(session)
@@ -611,11 +651,11 @@ async def test_explicit_manual_retry_schedules_real_work_without_resetting_ordin
                                    tool_call_id="manual-retry", store=None, tools=middleware.tools)
 
         async def invoke_manual():
-            token = set_current_model_plan(recipe)
+            token = set_current_model_plan_binding(recipe)
             try:
                 command = await middleware.tools[0].coroutine(tool_runtime)
             finally:
-                reset_current_model_plan(token)
+                reset_current_model_plan_binding(token)
             content = command.update["messages"][0].content
             return content.split("task_id=", 1)[1].split("。", 1)[0]
 
@@ -813,6 +853,16 @@ async def test_real_three_chunk_generation_merges_all_sources_and_cold_ready_wit
         selected_summaries = [entry for entry in payload["snapshot"].selection
                               if entry.included and entry.ref.ref_type == "request_only" and entry.ref.semantic_kind == "extension"]
         assert len(selected_summaries) >= 3
+        # 已发布摘要持有独立结果，不能继续钉住旧请求和全部摘要块。
+        for job_id in ("registry-job", "job-0", "job-1", "job-2"):
+            assert cold._storage.executions.mark_job_terminal_status(
+                session_id=session, thread_id=thread, job_id=job_id, status="cancelled",
+            )
+        assert cold.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) == 4
+        with pytest.raises(KeyError, match="context-request-expired"):
+            cold.get_context_assembly(session, thread, assembly_id=result.dispatch_ref.assembly_id)
+        assert cold._storage.compactions.read_result(session, thread, candidate.candidate_id) == result
+        cold.validate_summary_result_source(session, thread, summary_result_contribution(result).body, checkpoint_ns="")
     # ready 优先：重复确认任务不产生新模型请求。
     assert await CompactionGenerator(saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),), activation=activation).generate(candidate, budget=budget) == result
     assert budget.calls_used == 4 and controller.transport.hit_counts == {0: 4}
@@ -988,9 +1038,16 @@ async def test_successor_uses_frozen_summary_and_atomically_replaces_either_real
         current_view = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchone()[0]
         applied = saver.adopt_candidate(config, ApplyCompactionCandidateIntent(second, current_view))
         assert [message.id for message in checkpoint_messages(saver, applied)] == ["summary-successor"]
+        summary, = saver.read_canonical_items(session, thread, item_ids=("item-summary-successor",))
+        direct_sources = tuple(relation.target_id for relation in summary.provenance_relations)
+        replaced = tuple(ref.ref_id for ref in refs) if predecessor_application == "never" else (
+            f"item-summary-{first.candidate_id}", refs[-1].ref_id,
+        )
+        assert direct_sources == (*replaced, *(ref.ref_id for ref in second_result.output_refs))
         context_state = await MessageService(main_thread_resolver=lambda _session: thread, checkpointer=saver).get_agent_context_state(session, thread)
         assert context_state["raw_message_count"] == len(original_items)
         assert len(context_state["records"]) == 1
+        assert candidates.retire_settled(session, thread, active_task_ids=(second.task_id,)) == 0
         assert candidates.predecessor_result(second) == first_result
         history = candidates.read_history(session, thread)
         assert "原始约束0" in history and "后段明确取消旧计划" in history
@@ -1012,6 +1069,9 @@ async def test_successor_uses_frozen_summary_and_atomically_replaces_either_real
             assert not {first_result.result_ref, second_result.result_ref}.intersection(removed)
             assert cold._storage.compactions.read_result(session, thread, second.candidate_id) == second_result
             assert cold._storage.compactions.predecessor_result(second) == first_result
+            assert cold._storage.compactions.read_history(session, thread) == history
+            assert cold._storage.compactions.retire_settled(session, thread, active_task_ids=()) == 1
+            assert cold._storage.compactions.read_result(session, thread, second.candidate_id) == second_result
             assert cold._storage.compactions.read_history(session, thread) == history
 
 

@@ -2,6 +2,18 @@
 const MAX_TERMINAL_BUFFER_BYTES = 256 * 1024;
 const MAX_TERMINAL_OUTPUT_EVENT_BYTES = 64 * 1024;
 
+export function incompleteUtf8TailLength(bytes) {
+  for (let length = 1; length <= Math.min(3, bytes.length); length += 1) {
+    const byte = bytes[bytes.length - length];
+    if ((byte & 0xc0) === 0x80) continue;
+    const width = byte >= 0xf0 && byte <= 0xf4 ? 4
+      : byte >= 0xe0 && byte < 0xf0 ? 3
+      : byte >= 0xc2 && byte < 0xe0 ? 2 : 1;
+    return width > length ? length : 0;
+  }
+  return 0;
+}
+
 export function trimTerminalBuffer(value) {
   if (value.length <= MAX_TERMINAL_BUFFER_BYTES
     && Buffer.byteLength(value, "utf8") <= MAX_TERMINAL_BUFFER_BYTES) {

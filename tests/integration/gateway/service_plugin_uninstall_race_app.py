@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from starlette.responses import JSONResponse
 
 from app.gateway.lifespan import lifespan as gateway_lifespan
+from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
     ResourceNavigation,
@@ -36,8 +37,8 @@ async def _lifespan(application: FastAPI) -> AsyncIterator[dict[str, Callable[[]
         coordinator = application.state.workspace_plugin_bindings
         read_references = coordinator.read_references
 
-        async def paused_read_references():
-            references = await read_references()
+        async def paused_read_references(versions: list[PluginCleanupVersion]):
+            references = await read_references(versions)
             if gate.armed.is_set():
                 gate.references_read.set()
                 await gate.release_uninstall.wait()

@@ -87,7 +87,7 @@ async def test_prepare_and_verify_via_cli_preserve_product_history_and_pending_i
     ledger_path = case.workspace / ".boxteam/resources.sqlite"
     ledger = ExternalResourceLeaseLedger(state_path=ledger_path)
     ledger.register_external(resource_id="stopped-terminal", kind="terminal", lifetime_scope="workspace")
-    lease = ledger.acquire_operation(resource_id="stopped-terminal", turn_stream_id="turn", operation_id="operation")
+    lease = ledger.acquire_operation(resource_id="stopped-terminal", holder_id="turn", operation_id="operation")
     ledger.release(lease.lease_id)
     ledger.update_external_state("stopped-terminal", lifetime_scope="workspace", status="stopped")
     original_ledger = read_lease_snapshot(ledger_path)

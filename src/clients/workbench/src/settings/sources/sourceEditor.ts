@@ -85,7 +85,19 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     this.changed.fire(resource);
     await this.storage.flush();
   }
+  isSaving(resource: URI): boolean { return !!this.edit(resource).saving; }
   pendingSubmission(resource: URI): string | undefined { return this.edit(resource).submission?.key; }
+  async inspectPlanModels(resource: URI, planId: string, jsonc: string | undefined, signal?: AbortSignal) {
+    const edit = this.edit(resource);
+    if (jsonc === undefined) return edit.owner.inspectPlanModels(edit.sourceKey, planId, undefined, signal);
+    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
+    return edit.owner.inspectPlanModels(edit.sourceKey, planId, edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), signal);
+  }
+  prepareDefinitionCopy(resource: URI, jsonc: string, providerId: string, modelId: string | undefined, name: string, signal: AbortSignal) {
+    const edit = this.edit(resource);
+    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
+    return edit.owner.prepareDefinitionCopy(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), providerId, modelId, name, signal);
+  }
   async preflight(resource: URI, jsonc: string, signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     const edit = this.edit(resource);
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
@@ -322,6 +334,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (edit.saving) throw new Error(t('configuration.entities.saveInProgress'));
     edit.saving = true;
     try {
+      this.changed.fire(resource);
       if (edit.submission) {
         const original = await this.query(resource);
         if (edit.submission) throw new Error(t('settings.editor.originalSaveUnknown', edit.submission.key));
@@ -372,7 +385,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       if (model === this.models.getModel(resource) && version === model?.getVersionId()) this.clearValidation(resource);
       edit.baseline = sourceBaseline(saved);
       this.reportSavedSource(saved, { unchanged });
-    } finally { edit.saving = false; }
+    } finally { edit.saving = false; this.changed.fire(resource); }
   }
   async rebase(resource: URI): Promise<void> {
     const edit = this.edit(resource);

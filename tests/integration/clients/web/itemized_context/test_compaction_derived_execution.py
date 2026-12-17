@@ -9,7 +9,6 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -17,6 +16,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_store import SessionControlStore
@@ -92,8 +92,7 @@ async def test_compaction_and_derived_scope_through_real_workbench(
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "产品纵切需要真实 Chromium"
     result_path = context.artifacts_dir / "browser-result.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "300", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "300", "--",
                "node", "tests/integration/clients/web/itemized_context/compaction_derived_execution.mjs"]
     (context.artifacts_dir / "process-owner.json").write_text(json.dumps({
         "workspace": str(workspace), "home": str(chat_backend_boxteam_home), "gateway_pid": gateway.process.pid,

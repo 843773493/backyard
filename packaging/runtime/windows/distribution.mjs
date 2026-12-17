@@ -5,12 +5,20 @@ import { createZipArchive } from "../../archives/zip.mjs";
 import { compileWindowsInstaller } from "../../installers/windows-package.mjs";
 
 export async function buildWindowsDistribution(options) {
-  const { standaloneArchive, packageRoot, packageStageRoot } = await stageStandalonePackage(options);
+  const { standaloneRoot, standaloneStage, projectRoot } = options;
+  // NSIS 无法读取超过 Windows MAX_PATH 的递归输入。
+  const stage = standaloneStage ?? mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"));
+  const directory = `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`;
+  const packageRoot = path.join(stage, directory);
+  const standaloneArchive = path.join(standaloneRoot, directory + ".zip");
   try {
+    stageStandalonePackage({ ...options, packageRoot });
+    mkdirSync(standaloneRoot, { recursive: true });
+    await createZipArchive(packageRoot, standaloneArchive);
     const installerArchive = await buildWindowsInstaller({ ...options, packageRoot });
     return { standaloneArchive, installerArchive };
   } finally {
-    rmSync(packageStageRoot, { recursive: true, force: true });
+    if (!standaloneStage) rmSync(stage, { recursive: true, force: true });
   }
 }
 
@@ -53,50 +61,30 @@ function writeStandaloneLauncherScripts(packageRoot) {
   );
 }
 
-async function stageStandalonePackage({ projectRoot, runtimePackageRoot, launcherPackageRoot, standaloneRoot, stageRoot, run }) {
-  const standaloneDirectoryName = `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`;
-  // NSIS 无法读取超过 Windows MAX_PATH 的递归输入，独立包直接生成到短的物理临时目录。
-  const physicalProjectRoot = realpathSync.native(projectRoot);
-  const packageStageRoot = mkdtempSync(path.join(path.parse(physicalProjectRoot).root, "bt-"));
-  const packageRoot = path.join(packageStageRoot, standaloneDirectoryName);
+function stageStandalonePackage({ projectRoot, runtimePackageRoot, launcherPackageRoot, packageRoot, stageRoot, run }) {
   const runtimeRoot = path.join(packageRoot, "runtime");
   const launcherRoot = path.join(packageRoot, "launcher");
-  const standaloneArchive = path.join(
-    standaloneRoot,
-    `${standaloneDirectoryName}.zip`,
+  cpSync(runtimePackageRoot, runtimeRoot, { recursive: true });
+
+  const npmManifest = JSON.parse(
+    readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"),
   );
-  try {
-    rmSync(packageRoot, { recursive: true, force: true });
-    rmSync(standaloneArchive, { force: true });
-    mkdirSync(standaloneRoot, { recursive: true });
-    cpSync(runtimePackageRoot, runtimeRoot, { recursive: true });
-
-    const npmManifest = JSON.parse(
-      readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"),
-    );
-    writeFileSync(path.join(runtimeRoot, "runtime-manifest.json"),
-      `${JSON.stringify({ ...npmManifest, distribution: "standalone" }, null, 2)}\n`);
-    cpSync(launcherPackageRoot, launcherRoot, { recursive: true });
-    // 便携版已有内置 runtime，仅安装 Launcher 依赖及其 Windows 原生预构建。
-    const launcherManifestPath = path.join(launcherRoot, "package.json");
-    const launcherManifest = JSON.parse(readFileSync(launcherManifestPath, "utf8"));
-    delete launcherManifest.optionalDependencies;
-    writeFileSync(launcherManifestPath, `${JSON.stringify(launcherManifest, null, 2)}\n`);
-    run("bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"], { cwd: launcherRoot });
-    // Windows 从原生扩展所在目录查找其 MSVC 依赖，沿用固定 Python 发行包内的 x64 DLL。
-    cpSync(path.join(runtimeRoot, "python", "vcruntime140.dll"),
-      path.join(launcherRoot, "node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"));
-    const windowsLauncher = buildWindowsLauncher({ projectRoot, stageRoot, run });
-    cpSync(windowsLauncher, path.join(packageRoot, "BoxTeam.exe"));
-    cpSync(windowsLauncher, path.join(packageRoot, "BoxTeamDoctor.exe"));
-    writeStandaloneLauncherScripts(packageRoot);
-
-    await createZipArchive(packageRoot, standaloneArchive);
-    return { standaloneArchive, packageRoot, packageStageRoot };
-  } catch (error) {
-    rmSync(packageStageRoot, { recursive: true, force: true });
-    throw error;
-  }
+  writeFileSync(path.join(runtimeRoot, "runtime-manifest.json"),
+    `${JSON.stringify({ ...npmManifest, distribution: "standalone" }, null, 2)}\n`);
+  cpSync(launcherPackageRoot, launcherRoot, { recursive: true });
+  // 便携版已有内置 runtime，仅安装 Launcher 依赖及其 Windows 原生预构建。
+  const launcherManifestPath = path.join(launcherRoot, "package.json");
+  const launcherManifest = JSON.parse(readFileSync(launcherManifestPath, "utf8"));
+  delete launcherManifest.optionalDependencies;
+  writeFileSync(launcherManifestPath, `${JSON.stringify(launcherManifest, null, 2)}\n`);
+  run("bun", ["install", "--production", "--ignore-scripts", "--os", "win32", "--cpu", "x64"], { cwd: launcherRoot });
+  // Windows 从原生扩展所在目录查找其 MSVC 依赖，沿用固定 Python 发行包内的 x64 DLL。
+  cpSync(path.join(runtimeRoot, "python", "vcruntime140.dll"),
+    path.join(launcherRoot, "node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"));
+  const windowsLauncher = buildWindowsLauncher({ projectRoot, stageRoot, run });
+  cpSync(windowsLauncher, path.join(packageRoot, "BoxTeam.exe"));
+  cpSync(windowsLauncher, path.join(packageRoot, "BoxTeamDoctor.exe"));
+  writeStandaloneLauncherScripts(packageRoot);
 }
 
 function buildWindowsLauncher({ projectRoot, stageRoot, run }) {

@@ -55,17 +55,14 @@ def qualify_text_transfer(transfer: TextMutationTransferDTO, command: TextMutati
     if receipt.target is not None and qualify(receipt.target) != command.target:
         raise ValueError("文本修改响应改变请求目标")
     files = tuple(item.model_copy(update={"path": qualify(item.path)}) for item in receipt.files)
-    snapshots = tuple(item.model_copy(update={"uri": qualify(item.uri)}) for item in transfer.snapshots)
     actual = {item.path for item in files}
-    observed = {item.uri for item in snapshots}
-    if (len(actual) != len(files) or not actual.issubset(expected)
-            or len(observed) != len(snapshots) or not observed.issubset(expected)):
+    if len(actual) != len(files) or not actual.issubset(expected):
         raise ValueError("文本修改逐路径回执越出声明")
-    if receipt.effect in {"completed", "partial"} and (actual != expected or observed != set(expected)):
-        raise ValueError("文本修改已发布响应缺少完整的声明或目标观察")
+    if receipt.effect in {"completed", "partial"} and actual != expected:
+        raise ValueError("文本修改已发布响应缺少完整的逐路径回执")
     if receipt.status == "success" and (receipt.effect != "completed" or any(item.state != "published" for item in files)):
         raise ValueError("文本修改成功响应没有逐文件确认发布")
-    return transfer.model_copy(update={"receipt": receipt.model_copy(update={"target": command.target, "files": files}), "snapshots": snapshots})
+    return transfer.model_copy(update={"receipt": receipt.model_copy(update={"target": command.target, "files": files})})
 
 
 def unconfirmed_text_mutation(command: TextMutation, error: BaseException) -> dict[str, object]:

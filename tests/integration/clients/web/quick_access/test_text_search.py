@@ -60,6 +60,21 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
     (workspace / "quick-scope.txt").write_text("diskword quickscope\n", encoding="utf-8")
     (workspace / "watch-contract.txt").write_text("watch initial\n", encoding="utf-8")
     (other / "quick-scope.txt").write_text("foreign-disk quickscope\n", encoding="utf-8")
+    (workspace / "native-host-save.txt").write_text("source A unchanged\n", encoding="utf-8")
+    (other / "native-host-save.txt").write_text("source B before save\n", encoding="utf-8")
+    for target, ignore_files in ((workspace, False), (other, True)):
+        settings = target / ".vscode/settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(json.dumps({"search.useIgnoreFiles": ignore_files}), encoding="utf-8")
+    (other / "legacy.code-search").write_text(
+        "# Query: quickscope\n# Excluding: *.code-search\n# Flags: IgnoreExcludeSettings\n"
+        "\n1 result - 1 file\n\nquick-scope.txt:\n  1: legacy-display-only\n",
+        encoding="utf-8",
+    )
+    for name, scope in (("unknown", '{"version":99,"kind":"native"}'), ("broken", "{broken")):
+        (other / f"{name}.code-search").write_text(
+            f"# Query: malformed-history\n# BoxTeamScope: {scope}\n\nold results", encoding="utf-8",
+        )
     (workspace / "quickdiscover-file.txt").write_text("discover A line one\nabcdef\n", encoding="utf-8")
     (other / "quickdiscover-file.txt").write_text("discover B line one\nuvwxyz\n", encoding="utf-8")
     (workspace / "mode-scope.txt").write_text("mode scope A quickmodeword\n", encoding="utf-8")
@@ -118,6 +133,15 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
         assert receipt["editorViewScope"] is True
         assert receipt["editorSplitScopes"] is True
         assert receipt["editorSavedScope"] is True
+        assert receipt["nativeProjectsRejected"] is True
+        assert receipt["splitNativeSave"]["requestId"]
+        assert len(receipt["workspaceSwitches"]) == 4
+        assert all(sample["requestId"] for sample in receipt["workspaceSwitches"])
+        assert (workspace / "native-host-save.txt").read_text(encoding="utf-8") == "source A unchanged\n"
+        assert (other.with_name("B-relocated") / "native-host-save.txt").read_text(encoding="utf-8") == "source B after save\n"
+        assert not (other / "native-host-save.txt").exists()
+        assert not (workspace / "saved-A.code-search").exists()
+        assert not list(workspaces.rglob("*.code-workspace"))
         assert receipt["editorReloadScopes"] is True
         assert receipt["editorDefinitionOwner"] is True
         assert receipt["editorLegacyScope"] is True

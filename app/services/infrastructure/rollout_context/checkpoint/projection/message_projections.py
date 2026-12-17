@@ -22,6 +22,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.message_groups 
 from app.services.infrastructure.rollout_context.storage.catalog.message_revisions import (
     validate_message_revision_source,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.projections import (
+    pack_projection_text,
+)
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text as _json,
 )
@@ -243,16 +246,17 @@ class RolloutMessageProjectionMixin:
     @staticmethod
     def _insert_reasoning_projection(connection: sqlite3.Connection, row: Mapping[str, object]) -> None:
         """每个 canonical 思考来源只保存一行安全视图，不依赖消息是否存在。"""
+        reasoning, summary = row["reasoning_text"], row["summary_text"]
         connection.execute(
             "INSERT INTO reasoning_blocks(item_id, kind, carrier_type, reasoning_text, "
             "summary_text, reasoning_truncated, summary_truncated, signature_present, encrypted_length, encrypted_hash, "
             "projection_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3)",
             (
                 row["item_id"], row["kind"], row["carrier_type"],
-                row["reasoning_text"][:_VISIBLE_TEXT_LIMIT] if row["reasoning_text"] is not None else None,
-                row["summary_text"][:_VISIBLE_TEXT_LIMIT] if row["summary_text"] is not None else None,
-                int(row["reasoning_text"] is not None and len(row["reasoning_text"]) > _VISIBLE_TEXT_LIMIT),
-                int(row["summary_text"] is not None and len(row["summary_text"]) > _VISIBLE_TEXT_LIMIT),
+                pack_projection_text(reasoning[:_VISIBLE_TEXT_LIMIT]) if reasoning is not None else None,
+                pack_projection_text(summary[:_VISIBLE_TEXT_LIMIT]) if summary is not None else None,
+                int(reasoning is not None and len(reasoning) > _VISIBLE_TEXT_LIMIT),
+                int(summary is not None and len(summary) > _VISIBLE_TEXT_LIMIT),
                 int(row["signature_present"]), row["encrypted_length"], row["encrypted_hash"],
             ),
         )
@@ -266,12 +270,7 @@ class RolloutMessageProjectionMixin:
         *,
         canonical_items: Sequence[CanonicalItemRecord],
     ) -> None:
-        """写入消息派生视图，``timestamp`` 用于该投影的 ``updated_at``。
-
-        时间沿用上游消息投影：普通 writer 传本次 ``_now``/timestamp，fork
-        的 ``copy_items`` 传源 ``source_messages`` 行的 ``row[5]``，保留原
-        消息投影时间，不重新取复制提交时刻。
-        """
+        """写入定位标志和工具配对；工具完成时间沿用该消息的提交时刻。"""
         codec = self._storage._codec()
         visible = codec.visible_text(value)
         data = value.get("data")
@@ -286,26 +285,9 @@ class RolloutMessageProjectionMixin:
             self._insert_reasoning_projection(connection, row)
         message_type = value.get("type")
         connection.execute(
-            "INSERT INTO message_projections(message_sequence, text_preview, visible_text, "
-            "visible_text_length, visible_text_truncated, has_reasoning, "
-            "has_encrypted_reasoning, has_tool_calls, phase, projection_version, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 3, ?)",
-            (
-                sequence,
-                visible[:512],
-                visible,
-                len(visible),
-                len(visible) >= _VISIBLE_TEXT_LIMIT,
-                bool(reasoning),
-                any(row["encrypted_length"] is not None or row["kind"] == "reasoning_encrypted" for row in reasoning),
-                bool(calls),
-                "tool_request"
-                if calls
-                else "assistant_text"
-                if message_type == "ai"
-                else None,
-                timestamp,
-            ),
+            "INSERT INTO message_projections(message_sequence, has_visible_text, "
+            "visible_text_truncated, has_tool_calls) VALUES (?, ?, ?, ?)",
+            (sequence, bool(visible.strip()), len(visible) >= _VISIBLE_TEXT_LIMIT, bool(calls)),
         )
         for call_index, call in enumerate(calls):
             call_id = call.get("id") or call.get("tool_call_id")

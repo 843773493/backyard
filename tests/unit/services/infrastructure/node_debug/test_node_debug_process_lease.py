@@ -39,7 +39,7 @@ async def test_plugin_run_claim_owns_lease_until_plugin_exit_is_confirmed(
             session_id=session_id,
             thread_id=thread_id,
             run_id="op_debug_lease_test",
-            configuration_id="dbgcfg_" + "1" * 32,
+            configuration_id=None,
             debugger_binding=binding,
             script_path="entry.mjs",
             args=[],
@@ -53,7 +53,7 @@ async def test_plugin_run_claim_owns_lease_until_plugin_exit_is_confirmed(
         runtime = NodeDebugRuntime(
             session_id=session_id,
             thread_id=thread_id,
-            configuration_id=claim.configuration_id,
+            configuration_id=None,
             run_id=claim.run_id,
             debugger_binding=binding,
             workspace_root=workspace.workspace_root,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -11,50 +11,50 @@ from boxteam.gateway.v2 import channels_pb2
 
 from app.gateway.channels.runtime import (
     ChannelPluginRuntimeBridge,
-    _EventObservation,
+    _ChannelInstance,
     _normalize_protojson,
 )
-from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime, PluginSlot
+from app.gateway.runtime.service_plugins.runtime import (
+    GatewayPluginRuntime,
+    PluginRuntimeView,
+    PluginSlot,
+)
 from app.schemas.gateway.channels import (
     ChannelProviderRegistration,
     ChannelRuntimeEventDTO,
 )
-from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.service_plugin import PluginBinding, PluginInstanceStatus
 
 GATEWAY_ID = "gateway_00000000000040008000000000000001"
 
 
-def _slot() -> PluginSlot:
-    slot = PluginSlot(
-        binding=PluginBinding(
-            package_id="proof.channel-fixture",
-            package_version="1.0.0",
-            plugin_id="fixture",
-            enabled=True,
-        ),
-        revision="revision",
-        declaration=None,
-        gateway_id=GATEWAY_ID,
-        package_digest=None,
-    )
-    slot.base_url = "http://plugin.test"
-    slot.token = "token"
-    slot.state = "ready"
-    slot.receipt = MagicMock(instance_id="instance")
-    slot.channel_registrations = {
+@pytest.fixture
+def instance() -> PluginRuntimeView:
+    binding = PluginBinding(package_id="proof.channel-fixture", package_version="1.0.0",
+        plugin_id="fixture", enabled=True)
+    return PluginSlot(
+        binding=binding, gateway_id=GATEWAY_ID, revision="configuration", declaration=None,
+        package_digest=None, base_url="http://plugin.test", token="token", state="ready",
+        receipt=PluginInstanceStatus.model_validate({
+            **binding.model_dump(exclude={"enabled"}), "gateway_id": GATEWAY_ID, "instance_scope": "gateway",
+            "instance_id": "instance", "management_protocol_version": 1, "extension_contract_version": 1,
+            "status": "ready", "process_id": 1,
+        }),
+    ).runtime_view()
+
+
+@pytest.fixture
+def registrations() -> dict[str, ChannelProviderRegistration]:
+    return {
         "fixture.mock": ChannelProviderRegistration.model_validate({
             "provider_id": "fixture.mock",
             "service_id": "fixture",
             "registration_id": "registration",
             "registration_methods": ["credentials"],
             "capabilities": ["direct_text"],
-            "text_limits": {
-                "max_segment_characters": 128,
-            },
+            "text_limits": {"max_segment_characters": 128},
         }),
     }
-    slot.channel_configuration_revision = "configuration"
-    return slot
 
 
 def _bridge(
@@ -62,7 +62,7 @@ def _bridge(
     *,
     preserve_for_handoff: bool,
 ) -> tuple[ChannelPluginRuntimeBridge, AsyncMock]:
-    runtime = MagicMock(spec=GatewayPluginRuntime)
+    runtime = GatewayPluginRuntime.__new__(GatewayPluginRuntime)
     runtime.client = client
     runtime_change = AsyncMock()
     bridge = ChannelPluginRuntimeBridge(
@@ -115,6 +115,8 @@ def test_protojson_normalization_restores_uint64_and_default_bools() -> None:
 @pytest.mark.parametrize("preserve_for_handoff", [False, True])
 async def test_event_stream_eof_only_fails_live_runtime(
     preserve_for_handoff: bool,
+    instance: PluginRuntimeView,
+    registrations: dict[str, ChannelProviderRegistration],
 ) -> None:
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(
         200,
@@ -125,18 +127,18 @@ async def test_event_stream_eof_only_fails_live_runtime(
             client,
             preserve_for_handoff=preserve_for_handoff,
         )
-        slot = _slot()
         ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
-        await bridge._consume_events(slot, ready)
+        task = asyncio.create_task(bridge._consume_events(instance, ready))
+        bridge._instances["instance"] = _ChannelInstance(registrations, task, "configuration")
+        await task
 
     if preserve_for_handoff:
-        assert slot.channel_registrations
-        assert slot.channel_configuration_revision == "configuration"
+        assert bridge.registrations(instance) == registrations
+        assert bridge._instances["instance"].configuration_revision == "configuration"
         runtime_change.assert_not_awaited()
     else:
-        assert slot.channel_registrations == {}
-        assert slot.channel_configuration_revision is None
+        assert not bridge.registrations(instance)
         runtime_change.assert_awaited_once()
         assert "事件流失败" in runtime_change.await_args.args[1]
 
@@ -148,7 +150,9 @@ class _BlockingStream(httpx.AsyncByteStream):
 
 
 @pytest.mark.asyncio
-async def test_close_is_idempotent_and_only_releases_observation() -> None:
+async def test_close_is_idempotent_and_only_releases_observation(
+    instance: PluginRuntimeView, registrations: dict[str, ChannelProviderRegistration],
+) -> None:
     stream = _BlockingStream()
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(
         200,
@@ -156,16 +160,14 @@ async def test_close_is_idempotent_and_only_releases_observation() -> None:
         stream=stream,
     ))) as client:
         bridge, runtime_change = _bridge(client, preserve_for_handoff=False)
-        slot = _slot()
         ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        task = asyncio.create_task(bridge._consume_events(slot, ready))
-        bridge._observations[id(slot)] = _EventObservation(task=task, ready=ready)
+        task = asyncio.create_task(bridge._consume_events(instance, ready))
+        bridge._instances["instance"] = _ChannelInstance(registrations, task, "configuration")
         await ready
 
         await bridge.close()
         await bridge.close()
 
     assert task.cancelled()
-    assert slot.channel_registrations
-    assert slot.channel_configuration_revision == "configuration"
+    assert not bridge.registrations(instance)
     runtime_change.assert_not_awaited()

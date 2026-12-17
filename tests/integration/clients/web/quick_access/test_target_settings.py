@@ -7,14 +7,15 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import commentjson
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -30,8 +31,9 @@ from tests.support.workspaces import (
 
 
 @pytest.fixture(autouse=True)
-def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
 
 
 async def test_default_agent_source_command_preserves_owner_and_source(
@@ -48,8 +50,7 @@ async def test_default_agent_source_command_preserves_owner_and_source(
     install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
                                   schema_path=context.project_root / "configs/workspace_schema.jsonc")
     result_path = context.artifacts_dir / "target-settings.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
                "node", "tests/integration/clients/web/quick_access/target_settings.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
@@ -69,7 +70,7 @@ async def test_default_agent_source_command_preserves_owner_and_source(
     assert result["readonlyWithoutWrite"]
     assert result["enteredAgentFormAndEditedDraft"] and result["savedToFrozenOwner"]
     assert result["unknownSaveResolvedByOriginalKey"]
-    assert result["savedPendingShown"] and result["pendingDiscarded"]
+    assert result["appliedStatusShown"]
     assert result["forbiddenWrites"] == []
     text = (workspace / ".boxteam/workspace.jsonc").read_text()
     assert text.startswith("// 原来源注释：经来源 API 保存\n")

@@ -35,3 +35,7 @@
 | `test_runtime_source_pipeline.py::test_execution_steer_waits_for_entire_tool_batch`；`test_tool_protocol_boundary.py::test_parallel_tools_keep_exact_safe_cutoffs_and_neighbors` | 现有整批测试在实请求只数结果和检查 steer 文本，单元测试只查合法切点。用既有整批屏障加强真实请求的调用 ID／结果 ID、先后及 steer 位置断言；中间态不发新请求，取消不应用旧 steer。对照一次活动恢复取得的共用成员与封存、实请求顺序，不要求 Graph raw channel 包含 Provider 专用来源。已有完整／不完整闭合、拒绝不改旧 view 的用例原样保留，并与 4.3 共用打断场景的证据。 |
 | `rollout_context/test_derived_execution_preparation.py::test_public_freeze_selects_ready_once_and_preserves_prefix_tail_and_concurrent_retry` | 现有测试阻止“受理后追加”，未覆盖“受理前，父较新的 seal 已有晚于所选切点的来源”。用真实来源 writer 和派生提交覆盖一个显式旧范围；核对晚到 delta／事件正文未进入 wire，合法来源仍按顺序，原派生输入、root／ToolSet 的可复用部分及父主状态不被改写。 |
 | `fork/test_compacted_prefix.py::test_compacted_prefix_keeps_effective_and_display_orders` 及既有候选／采用和 Fork I/O 用例 | 现有真实压缩＋Fork 主要验证普通问答和摘要。用一组可辨识来源扩展：候选覆盖外的有效提醒在采用后首请求仍按原位置出现，覆盖和上一 seal 不变；用同一历史的有界 Fork 验证范围内已生效来源可继承，未生效控制和切点外来源不进目标首请求。断言身份、实际位置和资格，不仅对照同一 SQL 的成员集合；复用既有非全量正文读取证明，不重跑整套 Fork 模式矩阵。 |
+
+## 5. 请求阶段命名
+
+- [x] 5.1 迁齐内存准备／原 seal 复用、已封存待派发 payload 和草稿预期 revision 的内部名称及调用方。复用封存冲突与原 seal 重试用例，核对同一次请求的草稿、封存、领取和实际派发依据继续各自成立。

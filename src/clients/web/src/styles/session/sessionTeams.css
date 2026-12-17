@@ -1,0 +1,85 @@
+.session-team-panel {
+  position: relative;
+  color: var(--bt-text-primary);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.session-team-panel :is(.team-toolbar, header, .team-member, .team-open, .team-task > summary, .team-picker) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.session-team-panel :is(.team-toolbar, header, .team-picker) { flex-wrap: wrap; }
+.session-team-panel:has(> .panel-corner-feedback) .team-toolbar { padding-inline-end: 34px; }
+.session-team-panel .team-toolbar { padding-block: 2px 10px; }
+.session-team-panel .team-toolbar p { margin: 8px 0; flex: auto; }
+.session-team-panel header {
+  padding: 12px 0 6px;
+  border-top: var(--bt-surface-border);
+  margin-top: 10px;
+}
+.session-team-panel header:first-child { margin-top: 0; }
+.session-team-panel header strong { font-weight: 600; }
+.session-team-panel header > button { margin-inline-start: auto; }
+.session-team-panel small {
+  color: var(--bt-text-muted);
+  font-size: var(--bt-font-size-small);
+}
+.session-team-panel .team-control {
+  flex: 1 1 8em;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 6px;
+  border: 1px solid var(--bt-input-border, var(--bt-panel-border));
+  border-radius: 4px;
+  background: var(--bt-input-background);
+  color: var(--bt-input-foreground);
+  font: inherit;
+}
+.session-team-panel .team-picker { flex-basis: 100%; padding: 6px 0; }
+.session-team-panel :is(.team-member, .team-task > summary) {
+  min-height: 32px;
+  border-radius: 4px;
+  padding-inline: 4px;
+}
+.session-team-panel .team-member { gap: 2px; }
+.session-team-panel .team-open {
+  flex: 1;
+  padding: 5px 2px;
+  font: inherit;
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.session-team-panel :is(.team-open, .team-task > summary) > span:nth-child(2),
+.session-team-panel .team-open small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-team-panel :is(.team-open, .team-task > summary) > span:nth-child(2) { flex: 1; }
+.session-team-panel .team-open small { max-width: 40%; }
+.session-team-panel :is(.team-member, .team-task > summary):hover { background: var(--bt-hover-background); }
+.session-team-panel :focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
+.session-team-panel summary { cursor: pointer; }
+.session-team-panel .team-task[open] > summary > .codicon { transform: rotate(90deg); }
+.session-team-panel .team-task .team-open > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.session-team-panel .team-task[open] > summary > span:nth-child(2),
+.session-team-panel .team-task[open] .team-open > span { white-space: normal; }
+.session-team-panel [data-team-task-status="failed"] summary small { color: var(--bt-status-danger); }
+.session-team-panel [data-team-task-status="completed"] summary small { color: var(--bt-status-success); }
+.session-team-panel .team-detail {
+  margin: 4px 0 10px 12px;
+  padding-inline-start: 10px;
+  border-inline-start: var(--bt-surface-border);
+  line-height: 1.6;
+}
+.session-team-panel .team-detail p { white-space: pre-wrap; margin-block: 6px; }
+.session-team-panel .team-history { margin-bottom: 12px; }
+.session-team-panel .team-history ul { padding-inline-start: 16px; }
+@container (max-width: 210px) {
+  .session-team-panel .team-open small { display: none; }
+}

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,7 +68,8 @@ class Runtime:
 
 class PortForwardManager:
     def __init__(self, *, registry: GatewayWorkspaceRegistry, storage_path: Path,
-                 log_dir: Path, process_starter: ProcessStarter = start_ssh_port_forward_process) -> None:
+                 log_dir: Path, process_starter: ProcessStarter = start_ssh_port_forward_process,
+                 wait_for_previous_owner: Callable[[], Awaitable[None]] | None = None) -> None:
         self._registry = registry
         self._storage_path = storage_path
         self._log_dir = log_dir
@@ -84,7 +85,17 @@ class PortForwardManager:
         self._scan_hosts: set[str] = set()
         self._sampler: asyncio.Task[None] | None = None
         self._processes: dict[Endpoint, PortForwardProcessDTO] = {}
-        payload = read_json_object(storage_path, default={"schema_version": _SCHEMA_VERSION, "items": []})
+        self._wait_for_previous_owner = wait_for_previous_owner
+        self._restoration: asyncio.Future[None] | None = (
+            asyncio.get_running_loop().create_future() if wait_for_previous_owner is not None else None
+        )
+        if self._restoration is None:
+            self._load_definitions()
+        else:
+            self._restoration.add_done_callback(lambda result: None if result.cancelled() else result.exception())
+
+    def _load_definitions(self) -> None:
+        payload = read_json_object(self._storage_path, default={"schema_version": _SCHEMA_VERSION, "items": []})
         if payload.get("schema_version") != _SCHEMA_VERSION:
             raise ValueError("端口转发规则版本不匹配，请显式转换旧工作区规则；原文件未修改")
         for item in payload["items"]:
@@ -95,16 +106,46 @@ class PortForwardManager:
             self._definitions[definition.forward_id] = definition
 
     async def restore(self) -> None:
-        async with self._lock:
-            semaphore = asyncio.Semaphore(8)
-            async def restore_one(definition: Definition) -> None:
-                async with semaphore:
-                    await self._start(definition)
-            await asyncio.gather(*(restore_one(item) for item in self._definitions.values() if item.enabled))
+        try:
+            async with self._lock:
+                if self._wait_for_previous_owner is not None:
+                    # Launcher 最多等待 120 秒关闭旧 Gateway，超出后明确报告交接失败。
+                    async with asyncio.timeout(130):
+                        await self._wait_for_previous_owner()
+                    self._load_definitions()
+                semaphore = asyncio.Semaphore(8)
+
+                async def restore_one(definition: Definition) -> None:
+                    async with semaphore:
+                        await self._start(definition)
+
+                async with asyncio.TaskGroup() as group:
+                    for definition in self._definitions.values():
+                        if definition.enabled:
+                            group.create_task(restore_one(definition))
+        except asyncio.CancelledError:
+            if self._restoration is not None:
+                self._restoration.cancel()
+            raise
+        except Exception as error:
+            if self._restoration is not None:
+                self._restoration.set_exception(error)
+            raise
+        else:
+            if self._restoration is not None:
+                self._restoration.set_result(None)
+
+    async def _wait_for_restoration(self) -> None:
+        if self._restoration is not None:
+            await asyncio.shield(self._restoration)
 
     def assert_healthy(self) -> None:
         """确认恢复已结算；单条规则失败由面板展示，不阻断 Gateway 管理入口。"""
 
+        if self._restoration is not None:
+            if not self._restoration.done():
+                return  # 候选可接管 Gateway 监听，转发由前代持有至退出。
+            self._restoration.result()
         errors: list[str] = []
         for definition in self._definitions.values():
             if not definition.enabled:
@@ -144,9 +185,10 @@ class PortForwardManager:
             generation=generation,
             state="healthy",
             details={
-                "defined_forward_count": len(self._definitions),
-                "active_forward_count": active_count,
                 "runtime_generation": self._runtime_generation,
+                **({"forward_restore": "waiting_for_previous_owner"}
+                   if self._restoration is not None and not self._restoration.done()
+                   else {"defined_forward_count": len(self._definitions), "active_forward_count": active_count}),
             },
             fencing_token_digest=fencing_token_digest,
         )
@@ -186,6 +228,7 @@ class PortForwardManager:
         self._runtime_generation = previous_generation
 
     async def list(self) -> list[PortForwardDTO]:
+        await self._wait_for_restoration()
         # 快照不等待 SSH 握手或其它规则启停；状态由同一事件循环写入。
         return [self._dto(item) for item in self._definitions.values()]
 
@@ -277,6 +320,7 @@ class PortForwardManager:
             self._sampler = None
 
     async def create(self, payload: CreatePortForwardRequest) -> PortForwardDTO:
+        await self._wait_for_restoration()
         async with self._lock:
             await self._validate_hosts(payload)
             self._assert_listener_available(payload)
@@ -290,6 +334,7 @@ class PortForwardManager:
             return self._dto(definition)
 
     async def update(self, forward_id: str, payload: CreatePortForwardRequest) -> PortForwardDTO:
+        await self._wait_for_restoration()
         async with self._lock:
             previous = self._owned(forward_id)
             await self._validate_hosts(payload)
@@ -305,6 +350,7 @@ class PortForwardManager:
             return self._dto(definition)
 
     async def set_running(self, forward_id: str, enabled: bool) -> PortForwardDTO:
+        await self._wait_for_restoration()
         async with self._lock:
             definition = self._owned(forward_id)
             await self._stop(forward_id)
@@ -318,6 +364,7 @@ class PortForwardManager:
             return self._dto(definition)
 
     async def delete(self, forward_id: str) -> None:
+        await self._wait_for_restoration()
         async with self._lock:
             self._owned(forward_id)
             await self._stop(forward_id)
@@ -328,6 +375,7 @@ class PortForwardManager:
 
     async def disconnect_host(self, host_id: str) -> None:
         """停用或删除连接时回收其隧道；保留规则供用户编辑。"""
+        await self._wait_for_restoration()
         async with self._lock:
             for definition in self._definitions.values():
                 if host_id in {definition.listener.host_id, definition.destination.host_id}:
@@ -338,6 +386,8 @@ class PortForwardManager:
 
     async def close(self) -> None:
         async with self._lock:
+            if self._restoration is not None and not self._restoration.done():
+                self._restoration.cancel()
             if self._sampler is not None:
                 self._sampler.cancel()
                 await asyncio.gather(self._sampler, return_exceptions=True)

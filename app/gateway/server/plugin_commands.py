@@ -21,12 +21,13 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from app.core.async_channel import run_channel
-from app.gateway.auth import GatewayAuthContext, verify_gateway_access
-from app.gateway.federation.policy import (
-    Capability,
+from app.gateway.auth import (
+    GatewayAuthContext,
     federation_capability_allowed,
     require_federation_capability,
+    verify_gateway_access,
 )
+from app.gateway.federation.policy import Capability
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
@@ -34,7 +35,7 @@ from app.gateway.proxy_upstream import (
     forward_realtime_body,
     send_upstream_request,
 )
-from app.gateway.runtime.service_plugins.runtime import PluginSlot
+from app.gateway.runtime.service_plugins.runtime import PluginCommandEndpoint
 from app.gateway.server.service_plugin_proxy import (
     _ServiceResponse,
     _ServiceRoute,
@@ -63,33 +64,35 @@ Auth = Annotated[GatewayAuthContext, Depends(verify_gateway_access)]
 
 
 @contextmanager
-def command_route(request: Request, payload: PluginCommandInstanceRequest, auth: GatewayAuthContext,
-                  operation: str) -> Iterator[tuple[_ServiceRoute, PluginSlot | None]]:
+def command_target(
+    request: Request, payload: PluginCommandInstanceRequest, auth: GatewayAuthContext,
+) -> Iterator[_ServiceRoute | PluginBinding]:
+    authorize_command(request, auth)
     with plugin_gateway_route(request, payload, auth) as remote:
         if remote is not None:
-            yield replace(remote, instance_id=payload.instance_id), None
+            yield replace(remote, instance_id=payload.instance_id)
             return
         if payload.workspace_id is not None:
             target = request.app.state.registry.resolve((payload.gateway_id, payload.workspace_id))
             if target.connection_kind != "local":
                 raise LookupError("插件命令不属于原生工作区")
-        owner = request.app.state.service_plugins
-        binding = PluginBinding(package_id=payload.package_id, package_version=payload.package_version,
+        yield PluginBinding(package_id=payload.package_id, package_version=payload.package_version,
             plugin_id=payload.plugin_id, workspace_id=payload.workspace_id, enabled=True)
-        slot = owner.slots.get(owner.key(binding))
-        if slot is None or not slot.binding.same_execution(binding):
-            raise LookupError("插件绑定不可用或版本已切换")
-        if (slot.describe()["state"] != "ready" or slot.receipt is None or slot.stopped.is_set()
-            or slot.receipt.instance_id != payload.instance_id):
-            raise LookupError("原插件实例尚未就绪或已失效；命令不会启动或改投实例")
-        if isinstance(payload, PluginCommandCancelRequest):
-            registered = slot.commands.get(payload.command_id)
-            if registered is None or registered.registration_id != payload.registration_id:
-                raise LookupError("原具名命令注册已失效")
-        assert slot.base_url is not None and slot.token is not None
-        yield _ServiceRoute(httpx.URL(slot.base_url + "/internal/plugin/commands" + operation),
-            {"X-Local-Token": slot.token, "X-Request-ID": get_request_id(request)},
-            slot.stopped, payload.instance_id, payload.gateway_id), slot
+
+
+@contextmanager
+def command_route(request: Request, payload: PluginCommandCancelRequest, auth: GatewayAuthContext,
+                  *, cancel: bool) -> Iterator[tuple[_ServiceRoute, PluginCommandEndpoint | None]]:
+    with command_target(request, payload, auth) as target:
+        if isinstance(target, _ServiceRoute):
+            yield target, None
+            return
+        endpoint = request.app.state.service_plugins.command_endpoint(
+            target, instance_id=payload.instance_id, command_id=payload.command_id,
+            registration_id=payload.registration_id, request_id=get_request_id(request), cancel=cancel,
+        )
+        yield _ServiceRoute(endpoint.url, endpoint.headers, endpoint.stopped,
+            payload.instance_id, payload.gateway_id), endpoint
 
 
 def _contribution_access(request: Request, payload: PluginContributionTarget, auth: GatewayAuthContext) -> None:
@@ -215,14 +218,11 @@ async def publication_events(payload: PluginContributionTarget, request: Request
                 references.close()
 
 
-def capabilities(request: Request, auth: GatewayAuthContext, slot: PluginSlot | None,
-                 command_id: str | None = None) -> tuple[Capability, ...]:
+def authorize_command(request: Request, auth: GatewayAuthContext,
+                      endpoint: PluginCommandEndpoint | None = None) -> tuple[Capability, ...]:
     required: tuple[Capability, ...] = ("send", "read")
-    if slot is not None and command_id is not None:
-        assert slot.declaration is not None
-        command = next(item for item in slot.declaration.contributes.commands if item.id == command_id)
-        # 包发布已拒绝未知权限；每次执行及策略变更只核原业务能力。
-        required = tuple(dict.fromkeys((*required, *cast(list[Capability], command.required_capabilities))))
+    if endpoint is not None:
+        required = tuple(dict.fromkeys((*required, *endpoint.required_capabilities)))
     for capability in required:
         require_federation_capability(request, auth, capability)
     return required
@@ -258,15 +258,15 @@ class _CommandBody(UpstreamResponseBody):
 async def registrations(payload: PluginCommandInstanceRequest, request: Request,
                         auth: Auth) -> APIResponse[PluginCommandRegistrationsDTO]:
     try:
-        with command_route(request, payload, auth, "") as (route, slot):
-            capabilities(request, auth, slot)
-            if slot is not None:
-                data = PluginCommandRegistrationsDTO(instance_id=payload.instance_id, commands=list(slot.commands.values()))
+        with command_target(request, payload, auth) as target:
+            owner = request.app.state.service_plugins
+            if isinstance(target, PluginBinding):
+                data = owner.command_registrations(target, payload.instance_id)
             else:
                 body = payload.model_dump(mode="json", exclude={"gateway_connection_id"})
-                response = await request.app.state.service_plugins.client.post(route.url, json=body, headers=route.headers)
+                response = await owner.client.post(target.url, json=body, headers=target.headers)
                 response.raise_for_status()
-                if route.stopped.is_set():
+                if target.stopped.is_set():
                     raise LookupError("原命令路由已退役")
                 envelope = APIResponse[PluginCommandRegistrationsDTO].model_validate(response.json())
                 if envelope.request_id != get_request_id(request):
@@ -276,7 +276,7 @@ async def registrations(payload: PluginCommandInstanceRequest, request: Request,
                     raise ValueError("远端没有返回命令注册")
                 if data.instance_id != payload.instance_id:
                     raise ValueError("远端命令注册不属于原实例")
-            capabilities(request, auth, slot)
+            authorize_command(request, auth)
             return APIResponse(data=data, request_id=get_request_id(request))
     except LookupError as error:
         raise HTTPException(409, str(error)) from error
@@ -292,8 +292,8 @@ async def registrations(payload: PluginCommandInstanceRequest, request: Request,
 async def cancel(payload: PluginCommandCancelRequest, request: Request,
                  auth: Auth) -> APIResponse[PluginCommandCancelDTO]:
     try:
-        with command_route(request, payload, auth, "/cancel") as (route, slot):
-            capabilities(request, auth, slot, payload.command_id)
+        with command_route(request, payload, auth, cancel=True) as (route, endpoint):
+            authorize_command(request, auth, endpoint)
             body = payload.model_dump(mode="json", exclude={"gateway_connection_id"})
             response = await request.app.state.service_plugins.client.post(route.url, json=body, headers=route.headers)
             response.raise_for_status()
@@ -310,7 +310,7 @@ async def cancel(payload: PluginCommandCancelRequest, request: Request,
                 raise ValueError("远端没有返回命令取消回执")
             if (data.instance_id, data.call_id) != (payload.instance_id, payload.call_id):
                 raise ValueError("取消回执不属于原调用")
-            capabilities(request, auth, slot, payload.command_id)
+            authorize_command(request, auth, endpoint)
             return APIResponse(data=data, request_id=get_request_id(request))
     except LookupError as error:
         raise HTTPException(409, str(error)) from error
@@ -329,16 +329,16 @@ async def cancel(payload: PluginCommandCancelRequest, request: Request,
             "x-ndjson-item": {"$ref": "#/components/schemas/PluginCommandEventDTO"}}}}})
 async def call(payload: PluginCommandCallRequest, request: Request, auth: Auth) -> _ServiceResponse:
     deadline = asyncio.get_running_loop().time() + payload.remaining_ms / 1000
-    routes = command_route(request, payload, auth, "/call")
+    routes = command_route(request, payload, auth, cancel=False)
     body: _CommandBody | None = None
     handed_off = False
     try:
-        route, slot = routes.__enter__()
-        required = capabilities(request, auth, slot, payload.command_id)
+        route, endpoint = routes.__enter__()
+        required = authorize_command(request, auth, endpoint)
         validator = None
-        if slot is not None:
-            arguments_validator, validator = slot.command_validators[payload.command_id]
-            arguments_validator.validate(payload.arguments)
+        if endpoint is not None:
+            endpoint.arguments_validator.validate(payload.arguments)
+            validator = endpoint.result_validator
         remaining_ms = int((deadline - asyncio.get_running_loop().time()) * 1000)
         if remaining_ms <= 0:
             raise TimeoutError("命令在准入期间已到期限")
@@ -361,7 +361,7 @@ async def call(payload: PluginCommandCallRequest, request: Request, auth: Auth) 
         if response.is_error:
             await response.aread()
             raise HTTPException(response.status_code, response.json().get("detail"))
-        capabilities(request, auth, slot, payload.command_id)
+        authorize_command(request, auth, endpoint)
         result = _ServiceResponse(body, request=request, auth=auth, route=route, response=response, capabilities=required)
         result.body_iterator = body.events(payload, get_request_id(request), deadline, validator)
         handed_off = True

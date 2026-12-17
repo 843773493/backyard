@@ -94,6 +94,13 @@ def apply_event(
         next_state = _copy_entity_state(state, "blocks", "block_id", payload.get("block_id"))
     elif event_type in {"tool_call", "tool_call.delta", "tool_call.completed"}:
         next_state = _copy_entity_state(state, "tool_calls", "tool_call_id", payload.get("tool_call_id"))
+    elif event_type == "tool.items_committed":
+        next_state = dict(state)
+        anchors_by_call = _tool_item_anchors(payload)
+        next_state["tool_calls"] = [
+            {**call, **anchors} if (anchors := anchors_by_call.get(call["tool_call_id"])) else call
+            for call in state.get("tool_calls", ())
+        ]
     else:
         next_state = _clone_json_tree(dict(source_state))
     if event_type == "stream.opened":
@@ -117,6 +124,11 @@ def apply_event(
                 "status": "running",
             },
         )
+    elif event_type == "model.usage":
+        for call in next_state.get("model_calls", []):
+            if call["model_call_id"] == payload["model_call_id"]:
+                call["usage"] = payload["usage"]
+                break
     elif event_type in {"model.completed", "model.failed"}:
         next_state["agent_loop_status"] = "validating"
         _upsert_model_call(
@@ -337,6 +349,15 @@ def apply_event(
     return next_state
 
 
+def _tool_item_anchors(payload: Mapping[str, Any]) -> dict[str, dict[str, object]]:
+    view = {"view_id": payload["view_id"], "view_revision": payload["view_revision"]}
+    anchors: dict[str, dict[str, object]] = {}
+    for item in payload["items"]:
+        field = "result_anchor" if item["is_result"] else "arguments_anchor"
+        anchors.setdefault(item["tool_call_id"], {})[field] = {**view, "item_id": item["item_id"]}
+    return anchors
+
+
 def _upsert_tool_call(
     state: dict[str, Any],
     payload: Mapping[str, Any],
@@ -486,7 +507,7 @@ def _mark_event_lifecycle(
         "activity.completed",
         "activity.failed",
     }
-    if event_type in {"model.started", "model.completed", "model.failed"}:
+    if event_type in {"model.started", "model.usage", "model.completed", "model.failed"}:
         collection = "model_calls"
     elif event_type in {"block.started", "block.delta", "block.completed"}:
         collection = "blocks"

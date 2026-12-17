@@ -78,6 +78,10 @@ export interface TerminalSession {
   workspace_id: string;
   cwd_relative: string;
   transport_owner_revision: number;
+  /**
+   * OS 报告的 32 位进程退出码按无符号原值上报，Windows NTSTATUS（如 0xC000013A）不折算；
+   * 未知退出码（例如隔离 PTY Worker 异常终止）不伪造数值，以缺省表示。
+   */
   exit_code?: number | undefined;
   last_command_exit_code?: number | undefined;
   command_start_sequence?: number | undefined;

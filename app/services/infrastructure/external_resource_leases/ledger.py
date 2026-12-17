@@ -197,7 +197,7 @@ class ExternalResourceLeaseLedger:
         self,
         *,
         resource_id: str,
-        turn_stream_id: str,
+        holder_id: str,
         operation_id: str,
         lease_id: str | None = None,
         holder_session_id: str | None = None,
@@ -207,10 +207,10 @@ class ExternalResourceLeaseLedger:
         expires_at: str | None = None,
     ) -> ResourceLease:
         """为一次 Tool/Activity 操作取得 lease；不自动重放操作。"""
-        resolved_lease_id = lease_id or f"{turn_stream_id}:{operation_id}:{resource_id}"
+        resolved_lease_id = lease_id or f"{holder_id}:{operation_id}:{resource_id}"
         return self.acquire(
             resource_id=resource_id,
-            turn_stream_id=turn_stream_id,
+            turn_stream_id=holder_id,
             lease_id=resolved_lease_id,
             operation_id=operation_id,
             holder_session_id=holder_session_id,
@@ -220,7 +220,7 @@ class ExternalResourceLeaseLedger:
             expires_at=expires_at,
         )
 
-    def mark_operation_dispatched(self, lease_id: str) -> None:
+    def record_operation_dispatch_intent(self, lease_id: str) -> None:
         """先持久保护本次派发；回执未核实前，普通收尾不能释放占用。"""
         with self._write_lock:
             lease = self._leases.get(lease_id)
@@ -230,7 +230,7 @@ class ExternalResourceLeaseLedger:
                 raise RuntimeError(f"原 operation 尚未核实或已结束，拒绝再次派发: lease_id={lease_id} status={lease.status}")
             self._commit(leases=(replace(lease, status="dispatching", updated_at=self._now()),))
 
-    def finish_operation_dispatch(self, lease_id: str, *, release: bool = False) -> None:
+    def finish_operation_dispatch(self, lease_id: str, *, release_lease: bool = False) -> None:
         """核实回执后恢复连续占用；已完成的独立操作直接原子释放。"""
         with self._write_lock:
             lease = self._leases.get(lease_id)
@@ -238,7 +238,7 @@ class ExternalResourceLeaseLedger:
                 raise KeyError(f"资源 lease 不存在: lease_id={lease_id}")
             if lease.status != "dispatching":
                 raise RuntimeError(f"operation 缺少本次待核实派发: lease_id={lease_id} status={lease.status}")
-            self._commit(leases=(replace(lease, status="released" if release else "active", updated_at=self._now()),))
+            self._commit(leases=(replace(lease, status="released" if release_lease else "active", updated_at=self._now()),))
 
     def release(self, lease_id: str) -> ResourceLease:
         with self._write_lock:

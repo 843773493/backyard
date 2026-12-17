@@ -25,6 +25,9 @@ from tests.support.api_waiters import wait_for_job_done
 from tests.support.fork_deadline import ForkDeadlineRegistry
 from tests.support.mcp.authorization import authorize, task_resource
 from tests.support.mcp.authorization import (
+    discovery_plan as discovery_plan,  # noqa: PLC0414 - pytest fixture
+)
+from tests.support.mcp.authorization import (
     wait_mount as wait_mount,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.mcp.authorization import (
@@ -44,6 +47,7 @@ from tests.support.mcp.product_control import (
 )
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.processes.workspace import start_backend_process, terminate_process
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.fixture
@@ -115,7 +119,7 @@ async def test_authorization_continues_without_new_user_turn(
         inherited_turns = 0
         if child:
             with RolloutCheckpointSaver(resolver.sessions_root) as saver:
-                inherited = {item.assembly_id: item.request_hash for item in saver.list_context_assemblies(session, thread)}
+                inherited = {item.assembly_id: item.request_hash for item in read_retained_request_snapshots(saver._storage, session, thread)}
             with closing(sqlite3.connect(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite")) as database:
                 inherited_turns = database.execute("SELECT count(*) FROM turns").fetchone()[0]
         call_ids = wait_plan(replay, session, thread, "授权完成后检查 secure 的完整定义，再调用 probe 核实连接。")
@@ -149,7 +153,7 @@ async def test_authorization_continues_without_new_user_turn(
         result = next(message for message in original["messages"] if message["role"] == "tool")
         assert result["tool_call_id"] == "debug-e2e-call-0"
         wait = json.loads(result["content"])["wait"]
-        assert wait["task_id"] == task_id and wait["queue_dispatch_policy"] == "after_execution"
+        assert wait["task_id"] == task_id and wait["delivery"] == "next_model_boundary_or_follow_up"
         if fault is not None:
             replay.control.arm(task_id, fault)
         callback = await authorize(client, secure, operation_id)
@@ -197,13 +201,13 @@ async def test_authorization_continues_without_new_user_turn(
             follow_up, = database.execute("SELECT turn_id FROM turn_acceptances WHERE task_trigger='follow_up'").fetchall()
             assert executions[1][1:3] == ("turn", follow_up[0])
             assert database.execute("SELECT count(*) FROM turns").fetchone()[0] == inherited_turns + 2
-            assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 1
+            assert database.execute("SELECT count(*) FROM execution_queue WHERE result_batch IS NOT NULL").fetchone()[0] == 1
         if fault != "mcp.wait.dispatcher_accepted":
             await wait_for_job_done(client, executions[1][3], max_attempts=100)
         records = [json.loads((replay.artifacts / f"{identity}.json").read_text())["request"] for identity in call_ids]
         saver = RolloutCheckpointSaver(resolver.sessions_root)
         assert saver.runtime_execution_outcome(session, thread, executions[1][0]) == "completed"
-        all_assemblies = saver.list_context_assemblies(session, thread)
+        all_assemblies = read_retained_request_snapshots(saver._storage, session, thread)
         assert {item.assembly_id: item.request_hash for item in all_assemblies if item.assembly_id in inherited} == inherited
         assemblies = [item for item in all_assemblies if item.assembly_id not in inherited]
         assert len(assemblies) == len(records)
@@ -230,9 +234,69 @@ async def test_authorization_continues_without_new_user_turn(
             assert len({event["pid"] for event in compiled}) == 2, "child 必须在原进程和新进程各自真实编译"
             with closing(sqlite3.connect(resolver.resolve_thread_node(session, main_thread) / "rollout/index.sqlite")) as database:
                 assert database.execute("SELECT count(*) FROM executions").fetchone()[0] == 1
-                assert database.execute("SELECT count(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
+                assert database.execute("SELECT count(*) FROM execution_queue WHERE result_batch IS NOT NULL").fetchone()[0] == 0
         raw = json.dumps(records)
         assert all(secret not in raw for secret in (secure.access_token, secure.refresh_token, callback["code"], callback["state"]))
+
+
+async def test_current_agent_reads_original_thread_mailbox_after_backend_restart(
+    product_case, oauth_endpoint_factory, http_schema_endpoint_factory, wait_mount, idle_child, discovery_plan,
+):
+    backends = []
+    async with (
+        oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling,
+        product_case(secure, sibling, startup_mount=wait_mount, backend_processes=backends) as (client, replay, case),
+    ):
+        session = await create_session(client, "Thread 信箱换 Agent")
+        main = (await client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+        child = await idle_child(client, replay, session, main)
+        messages = f"/api/v1/sessions/{session}/threads/{child}/messages"
+        calls = discovery_plan(replay, session, child, [
+            ("emit_system_time_messages", {"interval_seconds": 0.01, "message_count": 1, "source_id": "original-clock"}),
+            ("invoke_extension_tool", {"tool_name": "connections.manage", "arguments": {"request": {
+                "operation": "connect", "server_id": "secure", "continuation": "授权后由原 Agent 继续。",
+            }}}),
+        ], key="original-thread-mailbox")
+        operation = software_tool_operation_id("mcp_connect", session, child, str(UUID(calls[1])), "debug-e2e-call-1")
+        task = mcp_wait_task_id(session, child, operation)
+        accepted = await client.post(messages, json=with_message_run_operation_id({
+            "message": {"content": "发送时间消息并登记授权等待。"}, "run": {"agent_id": "default"},
+        }))
+        await wait_for_job_done(client, accepted.raise_for_status().json()["data"]["job_id"], max_attempts=120)
+        await task_resource(client, session, task, "running")
+
+        for thread in (main, child):
+            selection = f"/api/v1/sessions/{session}/threads/{thread}/selection"
+            before = (await client.get(selection)).raise_for_status().json()["data"]
+            updated = await client.patch(selection, json={"expected_revision": before["revision"], "agent_id": "coder"})
+            assert updated.raise_for_status().json()["data"]["agent_id"] == "coder"
+        await authorize(client, secure, operation)
+        result = await task_resource(client, session, task, "completed")
+        assert result["metadata"]["result"]["delivery"] == "agent_changed"
+
+        backend = backends[0]
+        await asyncio.to_thread(terminate_process, backend.process, force=True)
+        backends.append(await asyncio.to_thread(
+            start_backend_process, workspace_root=str(case.mount.workspace_root), port=backend.port,
+            log_name="mcp-mailbox-agent-changed", asgi_app="tests.support.e2e_control.backend_app:app",
+            boxteam_home=case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
+            refresh_user_configuration=False, startup_mount=wait_mount,
+            env_overrides={**replay.environment, "BOXTEAM_GATEWAY_URL": str(client.base_url).rstrip("/")},
+        ))
+
+        for label, thread, expected in (("main", main, set()), ("child", child, {"original-clock", task})):
+            calls = discovery_plan(replay, session, thread, [
+                ("collect_background_messages", {"timeout_seconds": 1}),
+            ], key=f"read-mailbox-{label}")
+            accepted = await client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages", json=with_message_run_operation_id({
+                "message": {"content": "读取这个 Thread 的信箱。"}, "run": {"agent_id": "coder"},
+            }))
+            await wait_for_job_done(client, accepted.raise_for_status().json()["data"]["job_id"], max_attempts=120)
+            wire = json.loads((replay.artifacts / f"{calls[-1]}.json").read_text())["request"]
+            batch = json.loads(next(message["content"] for message in reversed(wire["messages"]) if message["role"] == "tool"))
+            assert batch["thread_id"] == thread
+            assert {message["source_id"] for message in batch["messages"]} == expected
+            assert all(message["session_id"] == session and message["thread_id"] == thread for message in batch["messages"])
 
 
 async def test_cancelling_one_thread_wait_preserves_other_waiter_and_shared_connection(

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from app.core.filesystem import validate_portable_path_component
 from app.core.identifier import create_uuid_hex
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_store import SessionCreationRecord
@@ -72,6 +73,7 @@ class ContextPlanDetailStore:
         ref = DetailRef(
             session_id, thread_id, assembly_id, "detail-" + create_uuid_hex()
         )
+        validate_portable_path_component(ref.assembly_id)
         _manifest_bool(required, field="required")
         _manifest_bool(sensitive, field="sensitive")
         _manifest_non_negative_int(retention_days, field="retention_days")
@@ -228,12 +230,14 @@ class ContextPlanDetailStore:
         thread_id: str,
         expired_before: datetime,
         allowed_refs: Iterable[DetailRef],
+        retired_refs: frozenset[DetailRef] = frozenset(),
     ) -> tuple[DetailRef, ...]:
         return self._removal.gc(
             session_id=session_id,
             thread_id=thread_id,
             expired_before=expired_before,
             allowed_refs=allowed_refs,
+            retired_refs=retired_refs,
         )
 
 

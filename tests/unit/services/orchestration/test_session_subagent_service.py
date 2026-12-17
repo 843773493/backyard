@@ -12,7 +12,14 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
-from app.core.job_context import reset_current_model_plan, set_current_model_plan
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store import (
@@ -20,10 +27,9 @@ from app.core.session_catalog_store import (
 )
 from app.core.session_creation import SessionCreationService
 from app.core.session_lifecycle_gate import NavigationTopologyGate
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.session import SessionDTO
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     session_resource_identity,
     session_resource_uri,
 )
@@ -51,11 +57,11 @@ def agent_plans() -> dict[str, str]:
 
 @pytest.fixture(autouse=True)
 def frozen_parent_plan():
-    token = set_current_model_plan({"model_plan_id": "parent-frozen-plan"})
+    token = set_current_model_plan_binding({"model_plan_id": "parent-frozen-plan"})
     try:
         yield
     finally:
-        reset_current_model_plan(token)
+        reset_current_model_plan_binding(token)
 
 
 def _resolve_plan(plans: dict[str, str], agent_id: str) -> str:
@@ -108,7 +114,6 @@ async def parent_session(
         session_metadata={
             "kind": "normal",
             "delegation": None,
-            "generation_origin": None,
             "current_agent_id": "default",
             "current_model_plan_id": "default",
             "context_source_session_id": None,
@@ -176,12 +181,21 @@ def jobs() -> Mock:
 
 
 @pytest.fixture
+def validate_model_plan() -> AsyncMock:
+    """委派前的模型方案预检：默认放行，由用例注入不可用结论。"""
+    return AsyncMock(return_value=None)
+
+
+@pytest.fixture
 def session_subagent_service(
     agent_plans: dict[str, str],
+    workspace_id: str,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     jobs: Mock,
+    validate_model_plan: AsyncMock,
 ) -> SessionSubagentService:
     return SessionSubagentService(
+        workspace_id=workspace_id,
         context_forks=Mock(),
         resolve_default_model_plan=lambda agent_id: _resolve_plan(agent_plans, agent_id),
         thread_creation_factory=owner_thread_creation_factory,
@@ -190,6 +204,7 @@ def session_subagent_service(
         bind_owner=lambda session_id: _bind_initial_execution_for_test(
             owner_thread_creation_factory, session_id
         ),
+        validate_model_plan=validate_model_plan,
     )
 
 
@@ -259,7 +274,7 @@ async def test_delegate_creates_durable_child_thread_with_bound_intent(
     )
     assert node_count == 1
 
-    # owner control store：child row + published member + bound intent。
+    # 普通委派发布 child row 和 bound intent。
     with owner_thread_creation_factory.for_owner_session(
         parent_session.session_id
     ) as thread_owner:
@@ -268,11 +283,10 @@ async def test_delegate_creates_durable_child_thread_with_bound_intent(
         assert [row.thread_id for row in rows] == [accepted.child_thread_id]
         selection = control.get_thread_selection(accepted.child_thread_id)
         assert (selection.agent_id, selection.model_plan_id) == ("default", "parent-frozen-plan")
-        member = control.get_collaboration_member(accepted.delegation_id)
-        assert member.state == "published"
-        assert member.child_thread_id == accepted.child_thread_id
-        assert member.role == "delegated_subagent"
-        assert member.subagent_type == "general-purpose"
+        assert not control.list_team_memberships()
+        assert (rows[0].delegation_id, rows[0].subagent_type, rows[0].title) == (
+            accepted.delegation_id, "general-purpose", "认证审查员",
+        )
         intent = control.get_initial_execution_intent(accepted.admission_idempotency_key)
         assert intent.state == "bound"
         assert intent.execution_binding_id == accepted.execution_binding_id
@@ -299,19 +313,29 @@ async def test_delegate_same_tool_call_retry_converges(
     parent_session: SessionDTO,
     session_subagent_service: SessionSubagentService,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
+    session_catalog_store: SessionCatalogStore,
 ) -> None:
     first = await _delegate_from_parent_session(
-        session_subagent_service, parent_session
+        session_subagent_service, parent_session, title=None,
     )
+    _, fork_title, _ = owner_thread_creation_factory.branch_labels(
+        parent_session.session_id, parent_session.thread_id, operation_key="user-fork",
+    )
+    assert fork_title == "父会话-2"
+    session_catalog_store.rename_node(parent_session.session_id, "改名后的父会话")
     again = await _delegate_from_parent_session(
-        session_subagent_service, parent_session
+        session_subagent_service, parent_session, title=None,
     )
 
     assert again == first
+    _, preview_title, _ = owner_thread_creation_factory.branch_labels(parent_session.session_id, parent_session.thread_id)
+    assert preview_title == "改名后的父会话-3"
     with owner_thread_creation_factory.for_owner_session(
         parent_session.session_id
     ) as thread_owner:
         record = thread_owner.control_store.get_thread_creation_record(first.delegation_id)
+        (child,) = thread_owner.control_store.list_child_thread_rows()
+        assert child.title == "父会话-1"
     assert json.loads(record.task_seed)["request_id"] is None
     assert frozen_thread_seed(record).request_id is None
 
@@ -437,17 +461,20 @@ async def test_delegate_binding_failure_preserves_published_pending_intent(
     parent_session: SessionDTO,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     jobs: Mock,
+    validate_model_plan: AsyncMock,
 ) -> None:
     async def fail_binding(_session_id: str) -> None:
         raise RuntimeError("真实绑定失败")
 
     service = SessionSubagentService(
+        workspace_id=parent_session.workspace_id,
         context_forks=Mock(),
         resolve_default_model_plan=lambda agent_id: _resolve_plan(agent_plans, agent_id),
         thread_creation_factory=owner_thread_creation_factory,
         jobs=jobs,
         initial_execution_binder=_RecordingBinder(),
         bind_owner=fail_binding,
+        validate_model_plan=validate_model_plan,
     )
     with pytest.raises(RuntimeError, match="真实绑定失败"):
         await _delegate_from_parent_session(service, parent_session)
@@ -511,12 +538,33 @@ async def test_delegate_explicit_agent_reuses_first_default_and_rejects_changed_
 
 
 @pytest.mark.asyncio
+async def test_delegate_rejects_agent_whose_model_plan_is_unavailable_before_side_effects(
+    parent_session: SessionDTO,
+    session_subagent_service: SessionSubagentService,
+    owner_thread_creation_factory: OwnerThreadCreationFactory,
+    validate_model_plan: AsyncMock,
+) -> None:
+    """显式切换 Agent 前先按执行期同一段判定预检；不可用即拒绝派发、不回退父方案。"""
+    validate_model_plan.side_effect = ValueError(
+        "Agent reviewer 的模型方案 review 当前不可用: 环境变量 OPENCODE_ZEN_API_KEY 未设置"
+    )
+    with pytest.raises(ValueError, match="当前不可用"):
+        await _delegate_from_parent_session(session_subagent_service, parent_session, agent_id="reviewer")
+    validate_model_plan.assert_awaited_once_with("reviewer", "review")
+    with owner_thread_creation_factory.for_owner_session(parent_session.session_id) as thread_owner:
+        control = thread_owner.control_store
+        assert list(control.list_child_thread_rows()) == []
+        assert list(control.list_initial_execution_intents()) == []
+
+
+@pytest.mark.asyncio
 async def test_delegate_without_real_binder_fails_closed_before_side_effects(
     agent_plans: dict[str, str],
     parent_session: SessionDTO,
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     session_catalog_store: SessionCatalogStore,
     jobs: Mock,
+    validate_model_plan: AsyncMock,
 ) -> None:
     """生产未装配真实 binder 时必须在任何持久化副作用前 fail closed。
 
@@ -526,6 +574,7 @@ async def test_delegate_without_real_binder_fails_closed_before_side_effects(
     创建任何 thread_catalog child row / admission intent。
     """
     service = SessionSubagentService(
+        workspace_id=parent_session.workspace_id,
         context_forks=Mock(),
         resolve_default_model_plan=lambda agent_id: _resolve_plan(agent_plans, agent_id),
         thread_creation_factory=owner_thread_creation_factory,
@@ -534,6 +583,7 @@ async def test_delegate_without_real_binder_fails_closed_before_side_effects(
         bind_owner=lambda session_id: _bind_initial_execution_for_test(
             owner_thread_creation_factory, session_id
         ),
+        validate_model_plan=validate_model_plan,
     )
 
     with pytest.raises(SessionSubagentUnavailableError) as raised:

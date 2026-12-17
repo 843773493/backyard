@@ -12,12 +12,6 @@ from dataclasses import dataclass
 from typing import Protocol
 
 
-class FederationCatalogPort(Protocol):
-    """受控 cold catalog 查询面；只读本地工作区会话目录，不物化 runtime。"""
-
-    async def local_session_workspaces(self, session_id: str) -> tuple[str, ...]: ...
-
-
 class FederationSpokeDirectoryPort(Protocol):
     """hub 持有的 active spoke 目录：只暴露稳定 gateway 身份与连接身份。"""
 
@@ -25,11 +19,11 @@ class FederationSpokeDirectoryPort(Protocol):
 
 
 class FederationSessionMainPort(Protocol):
-    """target 侧权威 main thread 解析面（由工作区权威 catalog 提供）。"""
+    """发现 Session 和转交精确目标操作的工作区端口。"""
 
-    async def resolve_main_thread(
-        self, *, gateway_id: str, workspace_id: str, session_id: str
-    ) -> str: ...
+    async def discover_local_sessions(
+        self, *, gateway_id: str, session_id: str, workspace_id: str | None,
+    ) -> dict[str, str]: ...
 
     async def execute(self, *, operation: str, target: dict[str, object], body: dict[str, object], origin: str, timeout: float) -> dict[str, object]: ...
 
@@ -56,7 +50,6 @@ def new_origin_nonce() -> str:
 
 
 __all__ = [
-    "FederationCatalogPort",
     "FederationSessionMainPort",
     "FederationSpoke",
     "FederationSpokeDirectoryPort",

@@ -31,8 +31,14 @@
 
 #### Scenario: Agent 显式选择持久范围创建资源
 
-- **WHEN** 用户明确要求持久化，或 Agent 工具调用显式指定 `retention_scope=workspace`
+- **WHEN** Agent 工具调用显式指定 `retention_scope=workspace`
 - **THEN** owner 创建 `workspace` 范围资源并关联来源 Thread；后续 Thread unload 不会删除该资源
+
+#### Scenario: 在选定工作区创建用户资源
+
+- **WHEN** 用户从主窗口底部面板选择本地或联邦工作区并创建工作区级终端或普通浏览器
+- **THEN** 客户端使用同一工作区资源创建协议，选定目标的 owner 创建并返回完整资源；没有该工作区的当前 Thread 时省略来源，资源初始无 Thread 关联，可在之后显式关联
+- **AND** 临时资源创建仍须提供目标工作区的有效来源；普通浏览器继续使用独立资料，与工作区的持久 Chromium 资料入口各自管理
 
 ### Requirement: 工作区持久记录按字段职责引用资源
 
@@ -191,7 +197,7 @@ Thread runtime unload（包括连续30分钟闲置获准的idle unload）或 Thr
 
 ### Requirement: 工作区资源 API 提供权威查询和生命周期操作
 
-Workspace backend MUST 在 `/api/v1/resources` 提供工作区级资源列表和详情查询，以及资源持久化、Thread attach/detach、显式 stop 和 delete 操作。列表 MUST 支持按资源类型、保留范围、当前 Thread 关联和不可变来源 `(session_id, thread_id)` 过滤；查询来源 Thread 时也 MUST 返回仍在 30 分钟宽限期内的临时孤儿资源。列表 MUST 能查询没有任何 Thread 关联的 Workspace 资源。写操作 MUST 由领域 owner 执行并返回完整权威结果；失败时返回具体错误且不返回虚假的成功状态。此 API MUST 通过 Workspace Gateway 透明代理，Gateway 不得直接读写工作区 `.boxteam/` 业务数据。
+Workspace backend MUST 在 `/api/v1/resources` 提供工作区级资源列表和详情查询，以及资源持久化、Thread attach/detach、显式 stop 和 delete 操作。终端和浏览器的创建请求仅在显式使用 `retention_scope=workspace` 且未指定 `thread_id` 时 MAY 省略 `session_id`。提供 Session 时，owner MUST 验证来源归属；省略 Thread 时解析该 Session 的主 Thread。列表 MUST 支持按资源类型、保留范围、当前 Thread 关联和不可变来源 `(session_id, thread_id)` 过滤；查询来源 Thread 时也 MUST 返回仍在 30 分钟宽限期内的临时孤儿资源。列表 MUST 能查询没有任何 Thread 关联的 Workspace 资源。写操作 MUST 由领域 owner 执行并返回完整权威结果；失败时返回具体错误且不返回虚假的成功状态。此 API MUST 通过 Workspace Gateway 透明代理，Gateway 不得直接读写工作区 `.boxteam/` 业务数据。
 
 `available_actions` SHALL 表示 owner 按已核实生命周期状态与当前持久 Thread 关联筛选的候选用户动作。有 Thread 关联的资源 MUST NOT 包含 `delete`；未知或不允许操作的过渡状态 MUST NOT 提供虚假的动作。该列表不承诺提交时没有 operation lease 或版本竞争；执行入口 MUST 继续校验 `expected_revision`、实时关联和 lease，拒绝时保持原有错误与零副作用合同。客户端 MUST 消费该 owner 投影，不另行推导第二套动作事实。
 

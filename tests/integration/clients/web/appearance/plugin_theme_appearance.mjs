@@ -5,9 +5,9 @@ import { parse as parseJsonc, modify, applyEdits } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
-import { openSessionThreads } from '../../../../support/workbench/session-navigation.mjs';
+import { openSessionTeams } from '../../../../support/workbench/session-navigation.mjs';
 import { pluginScopeSelector, selectPluginScope } from '../../../../support/workbench/service_plugin_controls.mjs';
-import { readSavedSettings } from '../../../../support/workbench/settings.mjs';
+import { chooseConfigurationScope, readSavedSettings } from '../../../../support/workbench/settings.mjs';
 import { previewComposerFrame } from '../composer_frame.mjs';
 
 const input = JSON.parse(process.env.BOXTEAM_THEME_UI_FIXTURE);
@@ -169,16 +169,17 @@ const capturePluginSurfaces = async () => {
   const plugins = page.locator('.service-plugin-packages-view');
   const scope = pluginScopeSelector(page);
   await scope.click();
-  const dropdown = page.locator('.monaco-select-box-dropdown-container:visible');
-  const focused = dropdown.locator('.monaco-list-row.focused');
-  await expect(focused).toBeVisible();
-  const ordinary = await colorsAt(dropdown.locator('.monaco-list-row:not(.focused, .option-disabled)').first());
-  const measurements = result.pluginSurfaces = { ordinary };
-  await dropdown.getByRole('option', { name: ordinary.text, exact: true }).hover();
-  await expect(focused).toHaveText(ordinary.text);
-  measurements.hover = await colorsAt(focused);
-  await page.keyboard.press('Home');
-  measurements.focused = await colorsAt(focused);
+  const dropdown = page.locator('.boxteam-search-dropdown');
+  const option = dropdown.getByRole('option').first();
+  await expect(option).toBeVisible();
+  const measurements = result.pluginSurfaces = { ordinary: await colorsAt(option) };
+  await option.hover();
+  measurements.hover = await colorsAt(option);
+  await page.mouse.move(0, 0);
+  await expect(dropdown.getByRole('listbox')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(option).toHaveClass(/is-active/);
+  measurements.focused = await colorsAt(option);
   await page.screenshot({ path: path.join(input.artifacts, 'light-plugin-scope-open.png') });
   await page.keyboard.press('Escape');
   await expect(dropdown).toBeHidden();
@@ -774,7 +775,14 @@ try {
   await expect.poll(workbenchBackground).toContain(valleyUrl);
   await page.screenshot({ path: path.join(input.artifacts, 'theme-applied-from-plugin-list.png') });
   const openAppearance = () => page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.open'));
-  const themePicker = page.locator('.settings-editor:visible').getByRole('combobox', { name: /^(选择插件主题|Select Plugin Theme)$/ });
+  const themePicker = page.locator('.settings-editor:visible').getByRole('button', { name: selectThemeLabel });
+  const choosePluginTheme = async name => {
+    await themePicker.click();
+    const dropdown = page.locator('.boxteam-search-dropdown');
+    await expect(dropdown.locator('.search-dropdown-fixed').getByRole('option'))
+      .toHaveText(/^(关闭插件主题|Disable Plugin Theme)$/);
+    await dropdown.locator('.search-dropdown-label').and(dropdown.getByText(name, { exact: true })).click();
+  };
   const closeThemeSettings = async () => {
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeModalEditor'));
     await expect(themePicker).toBeHidden();
@@ -787,7 +795,7 @@ try {
   await expect(themePicker).toBeHidden();
   await openAppearance();
   await expect(settingsSearch).toContainText('editor.fontSize');
-  await themePicker.selectOption({ label: '雪山湖泊 · Alpine Lake' });
+  await choosePluginTheme('雪山湖泊 · Alpine Lake');
   await expect(root).toHaveClass(/boxteam-theme-composer-ornament/);
   await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
   await closeThemeSettings();
@@ -813,10 +821,9 @@ try {
   await page.screenshot({ path: path.join(input.artifacts, 'clear-plugin-details.png') });
   await openAppearance();
   const settingsPage = page.locator('.settings-editor.boxteam-settings:visible');
-  const sourceRange = settingsPage.locator('.settings-category-context select').nth(1);
-  await sourceRange.click();
-  await page.locator('.select-box-dropdown-list-container:visible').getByText('home', { exact: true }).click();
-  await expect.poll(() => sourceRange.evaluate(select => select.selectedOptions[0]?.textContent)).toBe('home');
+  const sourceRange = settingsPage.getByRole('button', { name: '配置范围', exact: true });
+  await chooseConfigurationScope(page, sourceRange, 'home');
+  await expect(sourceRange).toHaveText('home');
   await settingsPage.locator('.settings-toc-container').getByText('Agent 管理', { exact: true }).click();
   const agentSearch = settingsPage.getByRole('searchbox', { name: '搜索 Agent…' });
   await expect(agentSearch).toBeVisible();
@@ -873,9 +880,9 @@ try {
     const appearance = page.locator('.appearance-settings:visible');
     await appearance.getByRole('button', { name: '关闭背景', exact: true }).click();
     await expect(root).toHaveCSS('background-image', 'none');
-    await expect(themePicker.locator('option:checked')).toHaveText('雪山湖泊 · Alpine Lake');
-    await themePicker.selectOption({ label: '雪峰溪谷 · Snowy Valley' });
-    await expect(themePicker.locator('option:checked')).toHaveText('雪峰溪谷 · Snowy Valley');
+    await expect(themePicker).toHaveText('雪山湖泊 · Alpine Lake');
+    await choosePluginTheme('雪峰溪谷 · Snowy Valley');
+    await expect(themePicker).toHaveText('雪峰溪谷 · Snowy Valley');
     await expect(root).toHaveCSS('background-image', 'none');
     await appearance.getByRole('button', { name: '跟随主题', exact: true }).click();
     await expect.poll(workbenchBackground).toContain(valleyUrl);
@@ -907,8 +914,8 @@ try {
     await selectPluginScope(page, 'gateway');
     await themeRow.locator('.name').dblclick();
     await openAppearance();
-    await expect.poll(() => themePicker.evaluate(select => select.selectedOptions[0]?.textContent)).toBe('雪峰溪谷 · Snowy Valley');
-    await themePicker.selectOption({ label: '雪山湖泊 · Alpine Lake' });
+    await expect(themePicker).toHaveText('雪峰溪谷 · Snowy Valley');
+    await choosePluginTheme('雪山湖泊 · Alpine Lake');
     await expect(root).toHaveCSS('background-image', /\/alpine-lake\/alpine-lake\/background/);
     await expect(themeRow.locator('[data-plugin-runtime-value]')).toHaveText(/当前主题|Current Theme/);
     await expect(independent.locator('.monaco-workbench')).not.toHaveClass(/boxteam-plugin-theme/);
@@ -997,12 +1004,12 @@ try {
   assert(installedTexture.requestId && unlisted.requestId);
   result.textures = { package: texturePaths, selected: await paintedTexture(), requestId: installedTexture.requestId, rejectedRequestId: unlisted.requestId };
   await checkpoint('team-button-texture');
-  const threads = await openSessionThreads(page, { workspaceId: created.owner.workspace_id, sessionId: result.sessionId });
-  const newTeam = threads.getByRole('button', { name: '新建团队', exact: true });
+  const teams = await openSessionTeams(page, { workspaceId: created.owner.workspace_id, sessionId: result.sessionId });
+  const newTeam = teams.getByRole('button', { name: '新建团队', exact: true });
   await expect.poll(() => newTeam.evaluate(node => getComputedStyle(node, '::after').borderImageSource)).toContain(textureUrl);
   await newTeam.click();
   const teamName = '主题验收团队';
-  await threads.getByRole('textbox', { name: '团队名称', exact: true }).fill(teamName);
+  await teams.getByRole('textbox', { name: '团队名称', exact: true }).fill(teamName);
   const teamCreated = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === `/api/v1/sessions/${result.sessionId}/teams`);
   await newTeam.click();
@@ -1010,8 +1017,8 @@ try {
   const teamResult = await teamResponse.json();
   assert.equal(teamResponse.status(), 201, JSON.stringify(teamResult));
   assert.equal(teamResult.request_id, teamResponse.headers()['x-request-id']);
-  const teamCard = threads.locator(`[data-team-id="${teamResult.data.team_id}"]`);
-  await expect(teamCard.getByText(teamName, { exact: true })).toBeVisible();
+  await expect(teams.locator(`[data-team-id="${teamResult.data.team_id}"]`)).toBeVisible();
+  await expect(teams.getByRole('button', { name: '选择团队' })).toHaveText(teamName);
   result.textures.teamCreated = { name: teamName, requestId: teamResult.request_id };
   await checkpoint('texture-accessibility');
   const contrastAssetRequests = () => [...new Set(result.responses.filter(response => response.requestId)
@@ -1086,11 +1093,11 @@ try {
   await expect(page.locator('.appearance-background-heading [aria-live]')).toHaveText('自定义图片');
   await expect(root).toHaveCSS('background-image', /\/ui-assets\//);
   await page.screenshot({ path: path.join(input.artifacts, 'appearance-background-library.png') });
-  await expect(themePicker.locator('option:checked')).toHaveText('雪山湖泊 · Alpine Lake');
-  await themePicker.selectOption({ label: '雪峰溪谷 · Snowy Valley' });
-  await expect(themePicker.locator('option:checked')).toHaveText('雪峰溪谷 · Snowy Valley');
+  await expect(themePicker).toHaveText('雪山湖泊 · Alpine Lake');
+  await choosePluginTheme('雪峰溪谷 · Snowy Valley');
+  await expect(themePicker).toHaveText('雪峰溪谷 · Snowy Valley');
   await expect(root).toHaveCSS('background-image', /\/ui-assets\//);
-  await themePicker.selectOption({ label: '雪山湖泊 · Alpine Lake' });
+  await choosePluginTheme('雪山湖泊 · Alpine Lake');
   await page.locator('.appearance-settings:visible').getByRole('button', { name: '跟随主题', exact: true }).click();
   await expect(imported).toBeVisible();
   const imageActions = imported.getByRole('button', { name: `图片操作：${path.basename(input.userImage)}`, exact: true });
@@ -1179,8 +1186,8 @@ try {
   await page.getByRole('menuitem', { name: /已安装版本|Installed Versions/ }).click({ delay: 160 });
   const versionsPicker = page.locator('.quick-input-widget');
   await expect(versionsPicker).toBeVisible();
-  await versionsPicker.locator('input').fill(input.initialVersion);
-  await page.keyboard.press('Enter');
+  await versionsPicker.getByText('历史内置版本…', { exact: true }).click();
+  await versionsPicker.locator('.monaco-list-row').filter({ hasText: input.initialVersion }).click();
   const retiredDetails = page.locator('.service-plugin-editor[data-package-id="boxteam.alpine-lake"]');
   await expect(retiredDetails).toBeVisible();
   await expect(retiredDetails.locator('[data-plugin-runtime-value]')).toHaveText(/未选用主题|Theme Not Selected/);

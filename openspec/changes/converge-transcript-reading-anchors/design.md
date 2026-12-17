@@ -72,7 +72,7 @@
 | `src/clients/web/src/components/chat/transcriptItems.ts` | 让行投影提供身份、部位归属和有界读法／祖先；替换分散在控制器的行／slot 推断。核对独立执行分段、活动组、steer、工具回执合行、上下文和用户根。 |
 | `src/clients/web/src/components/chat/transcriptGeometry.ts`、`useTranscriptVirtualScroller.ts`、`useTranscriptNavigation.ts` | DOM 只处理可见范围、节点几何和真实挂载；同一入口应用保存规则，导航消费解析结果。移除等价的本地 slot 白名单、DOM 存在性推断和重复 fallback；保持 Virtuoso、原持久写入与失败出口。 |
 | `components/panels/ChatPanel.tsx`，及 `components/chat/` 下的 `turn/{TurnActivitySummary.tsx,ChatTurnUserActions.tsx,responseStatusParts.tsx}`、`ToolRow.tsx`、`ContextNotice.tsx`、`InternalExecutionTranscriptItem.tsx` | 核对所有现有 `nodeAttributes`、折叠成员和显式目标生产方。只迁移不符合共用合同的调用，不按组件逐个抄写规则。 |
-| `hooks/sessionTurnHistory/page.ts`、`hooks/session/browserSessionViews.ts`、Workbench `sessions/{chatView.tsx,threadPane.ts}` | 核对真实读取与视图记录入口；仅在需要传递正确目标或意图时改接线。保持 backend API、取消、Workbench 原生 history／storage，不新增第二个入口。 |
+| `hooks/sessionTurnHistory/page.ts`、Workbench `sessions/{chatView.tsx,threadPane.ts}` | 核对真实读取与视图记录入口；仅在需要传递正确目标或意图时改接线。保持 backend API、取消、Workbench 原生 history／storage，不新增第二个入口。 |
 
 随实现同步局部开发指引，不新建总结文档：
 

@@ -2,7 +2,10 @@ import '../../../../harness/js/workbench-locale.ts';
 import { WorkspaceQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/quickAccess.js';
 import { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/threadInput.js';
 import { ThreadPane } from '../../../../../src/clients/workbench/src/sessions/threadPane.js';
-import { InMemoryStorageService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/storage/common/storage.js';
+import { ILogService, NullLogService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/log/common/log.js';
+import { IMcpService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
+import { WorkspaceMcpService } from '../../../../../src/clients/workbench/src/mcp/service.js';
 import { NotificationService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/services/notification/common/notificationService.js';
 import { FileService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/files/common/fileService.js';
 import { FileOperationError, FileOperationResult } from '../../../../../src/clients/workbench/upstream/src/vs/platform/files/common/files.js';
@@ -22,8 +25,6 @@ import { workspaceFileUri } from '../../../../../src/clients/workbench/src/works
 import { HelpQuickAccessProvider } from '../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/browser/helpQuickAccess.js';
 import { Registry } from '../../../../../src/clients/workbench/upstream/src/vs/platform/registry/common/platform.js';
 import { Extensions } from '../../../../../src/clients/workbench/upstream/src/vs/platform/quickinput/common/quickAccess.js';
-import { WorkspaceSymbolsQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/symbolsQuickAccess.js';
-import { WorkspaceSymbolProviderRegistry } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/search/common/search.js';
 import { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/http.js';
 import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { runSearchAction } from '../../../../../src/clients/workbench/src/search/quickAccess/quickAccessInvocation.js';
@@ -93,6 +94,20 @@ export async function configurationSaveFailureContract() {
   } finally { service.dispose(); storage.dispose(); }
 }
 
+function chatSurfaceServices(storage) {
+  const log = new NullLogService();
+  const mcp = new WorkspaceMcpService({}, {}, {}, log);
+  const services = new Map([[IStorageService, storage], [ILogService, log], [IMcpService, mcp]]);
+  return {
+    createInstance: () => ({ dispose() {}, hide() {} }),
+    invokeFunction: callback => callback({ get(id) {
+      if (!services.has(id)) throw new Error(`装具未声明服务 ${id}`);
+      return services.get(id);
+    } }),
+    dispose() { mcp.dispose(); log.dispose(); },
+  };
+}
+
 /** 真实恢复入口与具名阅读控制器；原生恢复不得成为主动展示切换。 */
 export function viewportRestoreContract(ready) {
   class Surface extends ChatSurface { render() {} }
@@ -100,8 +115,8 @@ export function viewportRestoreContract(ready) {
   const moves = [], shows = [], reasons = [];
   const controller = { capture: () => undefined, navigate: (position, preview) => moves.push({ position, preview }),
     showConversation: preview => shows.push(preview ?? false), cancel() {} };
-  const instantiation = { createInstance: () => ({ dispose() {}, hide() {} }),
-    invokeFunction: callback => callback({ get: () => ({ error() {} }) }) };
+  const storage = new InMemoryStorageService();
+  const instantiation = chatSurfaceServices(storage);
   const surface = new Surface(container, {}, {}, true, () => {}, {}, {}, [], instantiation, 7, async () => {}, reason => reasons.push(reason));
   const location = { kind: 'viewport', position: { reading_anchor: null, follow_latest: true } };
   try {
@@ -111,7 +126,7 @@ export function viewportRestoreContract(ready) {
     const restored = { moves: [...moves], shows: [...shows], location: surface.getLocation() };
     surface.revealLocation(location);
     return { restored, moves, shows, reasons };
-  } finally { surface.dispose(); container.remove(); }
+  } finally { surface.dispose(); instantiation.dispose(); storage.dispose(); container.remove(); }
 }
 
 /** 实际 Pane setInput／clearInput 和原 memento；仅路由解析及宿主服务为具名边界。 */
@@ -123,13 +138,13 @@ export async function threadViewStateContract() {
     getValue: (_resource, key) => key === 'workbench.editor.restoreViewState' ? restore : false };
   const group = { id: 21, contains: () => true }, otherGroup = { id: 22, contains: () => true };
   const groups = { getGroup: id => [group, otherGroup].find(item => item.id === id) };
-  const instantiation = { createInstance: () => ({ dispose() {}, hide() {} }),
-    invokeFunction: callback => callback({ get: () => ({ error() {} }) }) };
+  const instantiation = chatSurfaceServices(storage);
+  const contextKeys = { createScoped: () => ({ createKey() {}, dispose() {} }) };
   class Input extends ThreadInput { async resolveOwner() { return { owner: this.owner, workspaces: [] }; } }
   class Pane extends ThreadPane { mount(parent) { this.createEditor(parent); } }
   const makeInput = () => new Input({ gatewayId: 'gateway-a', workspaceId: 'workspace-a',
     workspaceKey: '', sessionId: 'state-session', threadId: 'state-thread', title: '原生视图态' });
-  const makePane = selectedGroup => new Pane(selectedGroup, {}, theme, storage, configuration, {}, {}, groups, instantiation, {}, {}, {});
+  const makePane = selectedGroup => new Pane(selectedGroup, {}, theme, storage, configuration, {}, {}, contextKeys, groups, instantiation, {}, {}, {}, {});
   const container = document.body.appendChild(document.createElement('div'));
   const pane = makePane(group), other = makePane(otherGroup), inputs = [makeInput(), makeInput(), makeInput()];
   pane.mount(container); other.mount(container.appendChild(document.createElement('div')));
@@ -162,7 +177,7 @@ export async function threadViewStateContract() {
       existingWithRestoreDisabled, explicit: pane.getViewState().threadLocation, reasons };
   } finally {
     listener.dispose(); pane.dispose(); other.dispose();
-    for (const input of inputs) input.dispose(); storage.dispose(); container.remove();
+    for (const input of inputs) input.dispose(); instantiation.dispose(); storage.dispose(); container.remove();
   }
 }
 
@@ -175,7 +190,8 @@ export function loadingPreviewRestoreContract(accept) {
   const controller = { capture: () => original, capturePresentation: () => () => events.push('presentation'),
     navigate: (position, preview) => moves.push({ position, preview }), cancel: () => events.push('cancel'),
     showConversation: preview => events.push(preview ? 'preview-presentation' : 'conversation') };
-  const instantiation = { createInstance: () => ({ dispose() {}, hide() {} }), invokeFunction: callback => callback({ get: () => ({ error() {} }) }) };
+  const storage = new InMemoryStorageService();
+  const instantiation = chatSurfaceServices(storage);
   const surface = new Surface(container, {}, {}, true, () => {}, {}, {}, [], instantiation, 7, async () => {}, () => events.push('selection'));
   try {
     surface.onViewportReady(controller);
@@ -193,7 +209,7 @@ export function loadingPreviewRestoreContract(accept) {
     const observed = { afterCancel, events: [...events], moves };
     surface.onCloseNavigation();
     return { ...observed, closedLocation: surface.getLocation() };
-  } finally { surface.dispose(); container.remove(); }
+  } finally { surface.dispose(); instantiation.dispose(); storage.dispose(); container.remove(); }
 }
 
 /** 原非文本 Provider 的分页更新，不替代真实 Thread 页面接线验收。 */
@@ -516,88 +532,6 @@ export function selectContract() {
   } finally { f.dispose(); }
 }
 
-export async function symbolContract() {
-  const calls = [], queried = Promise.withResolvers();
-  const registration = WorkspaceSymbolProviderRegistry.register({ provideWorkspaceSymbols(query) { calls.push(query); queried.resolve(); return []; } });
-  const provider = new WorkspaceSymbolsQuickAccess({}, {}, {}, { getValue: () => ({}) }, {}, {},
-    { getWorkspace: () => ({ folders: ['workspace-a', 'workspace-b'].map(workspaceId => ({ uri: workspaceFileUri({ ...owner, workspaceId },
-      `boxteam://workspace/${workspaceId}/resources/files/root`, `boxteam://workspace/${workspaceId}/resources/files/root`) })) }) }, { activeGroup: { id: 7 } });
-  const changes = new Emitter(), accepts = new Emitter(), itemButtons = new Emitter(), token = new CancellationTokenSource();
-  const picker = { value: '#needle', items: [], activeItems: [], selectedItems: [], keyMods: { alt: false, ctrlCmd: false },
-    onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerItemButton: Event.None, onDidTriggerSeparatorButton: Event.None };
-  const lifetime = [];
-  try {
-    lifetime.push(provider.provide(picker, token.token, { searchOwner: owner }));
-    // 原全局查询有 200ms debounce；等待越过该边界，不能在它尚未执行时宣称未查询。
-    await new Promise(resolve => setTimeout(resolve, 250));
-    const scopedLabel = picker.items[0].label;
-    lifetime.pop().dispose();
-    lifetime.push(provider.provide(picker, token.token, { searchOwnerError: '原 Gateway 身份失效' }));
-    await new Promise(resolve => setTimeout(resolve, 250));
-    const errorLabel = picker.items[0].label;
-    lifetime.pop().dispose();
-    lifetime.push(provider.provide(picker, token.token, { searchOwners: [owner, { ...owner, workspaceId: 'workspace-c' }] }));
-    await new Promise(resolve => setTimeout(resolve, 250));
-    const multiLabel = picker.items[0].label, multiPlaceholder = picker.placeholder;
-    const scopedCalls = [...calls];
-    lifetime.pop().dispose();
-    lifetime.push(provider.provide(picker, token.token));
-    await queried.promise;
-    return { scopedLabel, errorLabel, multiLabel, multiPlaceholder, scopedCalls, nativeCalls: calls };
-  } finally {
-    token.dispose(true);
-    lifetime.forEach(item => item.dispose());
-    provider.dispose(); registration.dispose(); changes.dispose(); accepts.dispose(); itemButtons.dispose();
-  }
-}
-
-/** 运行转换后的上游聚合器与真实 Quick Access Provider，替身仅控制注册的 Provider。 */
-export async function symbolProviderFailuresContract(mode) {
-  const calls = [], changes = new Emitter(), accepts = new Emitter(), cancellation = new CancellationTokenSource();
-  let releaseLate;
-  const providers = mode.startsWith('partial') ? [
-    { provideWorkspaceSymbols(query) { calls.push({ provider: 'success', query }); return [{ name: 'NeedleSymbol', kind: 5,
-      location: { uri: uri('symbol-owner.ts'), range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 2 } } }]; } },
-    { provideWorkspaceSymbols(query) { calls.push({ provider: 'failure', query });
-      if (mode === 'partial-sync') throw new Error('provider-sync-owner-A');
-      return Promise.reject(new Error('provider-async-owner-A')); } },
-  ] : mode.startsWith('full') ? [0, 1].map(index => ({ provideWorkspaceSymbols(query) {
-    calls.push({ provider: `failure-${index}`, query });
-    if (mode === 'full-sync') throw new Error(`provider-sync-owner-${index}`);
-    return Promise.reject(new Error(`provider-async-owner-${index}`));
-  } })) : [{ provideWorkspaceSymbols(query) {
-    calls.push({ provider: 'late', query });
-    return new Promise((_, reject) => { releaseLate = () => reject(new Error('late-provider-rejection')); });
-  } }];
-  const registrations = providers.map(provider => WorkspaceSymbolProviderRegistry.register(provider));
-  const provider = new WorkspaceSymbolsQuickAccess({ getUriLabel: () => 'symbol-owner.ts' }, {}, {}, { getValue: () => ({}) }, {}, {},
-    { getWorkspace: () => ({ folders: ['workspace-a', 'workspace-b'].map(workspaceId => ({ uri: workspaceFileUri({ ...owner, workspaceId },
-      `boxteam://workspace/${workspaceId}/resources/files/root`, `boxteam://workspace/${workspaceId}/resources/files/root`) })) }) }, { activeGroup: { id: 7 } });
-  const picker = { value: '#needle', items: [], activeItems: [], selectedItems: [], keyMods: { alt: false, ctrlCmd: false },
-    onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerItemButton: Event.None, onDidTriggerSeparatorButton: Event.None };
-  let lifetime;
-  try {
-    lifetime = provider.provide(picker, cancellation.token, { searchOwners: [
-      { ...owner, gatewayId: owner.gatewayId, workspaceId: 'workspace-a' },
-      { ...owner, gatewayId: owner.gatewayId, workspaceId: 'workspace-b' },
-    ] });
-    if (mode === 'cancel-late') {
-      await new Promise(resolve => setTimeout(resolve, 250));
-      const beforeDispose = picker.items.map(item => item.label);
-      lifetime.dispose();
-      const afterDispose = picker.items.map(item => item.label);
-      releaseLate();
-      await new Promise(resolve => setTimeout(resolve, 0));
-      return { calls, beforeDispose, afterDispose, afterLate: picker.items.map(item => item.label), busy: picker.busy };
-    }
-    await new Promise(resolve => setTimeout(resolve, 250));
-    return { calls, items: picker.items.map(item => ({ label: item.label, description: item.description })), busy: picker.busy };
-  } finally {
-    lifetime?.dispose(); cancellation.dispose(true); provider.dispose(); changes.dispose(); accepts.dispose();
-    registrations.forEach(registration => registration.dispose());
-  }
-}
-
 export function helpContract() {
   const registry = Registry.as(Extensions.Quickaccess), registrations = [], accepts = new Emitter(), changes = new Emitter();
   const shows = [], handleAccept = () => {}, options = { searchOwner: owner, handleAccept, includeHelp: true };
@@ -618,88 +552,6 @@ export function helpContract() {
   } finally {
     lifetime.dispose(); cancellation.dispose(true); accepts.dispose(); changes.dispose();
     for (const registration of registrations) registration.dispose();
-  }
-}
-
-
-/** 真实符号 Provider、异步 resolve 与原 finder 共用同一发起组。 */
-export async function symbolGroupContract(mode) {
-  const before = workspaceContext.getSnapshot();
-  workspaceContext.publish({ ...before, gatewayId: owner.gatewayId });
-  const unscoped = mode.startsWith('unscoped-');
-  const action = unscoped ? mode.slice('unscoped-'.length) : mode;
-  const invalidated = action.endsWith('-after-hide');
-  const button = action === 'button' || action === 'button-cancel';
-  const sequence = [], errors = [], attached = [];
-  let sourceClosed = false, actionToken;
-  const { findGroup } = await import('../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorGroupFinder.js');
-  const { IEditorGroupsService } = await import('../../../../../src/clients/workbench/upstream/src/vs/workbench/services/editor/common/editorGroupsService.js');
-  const source = { id: 7, editors: [], isLocked: !unscoped }, other = { id: 9, editors: [], isLocked: false };
-  const neighbor = { id: 8, editors: [], isLocked: action === 'side', isActive: () => false };
-  const created = { id: 10, editors: [], isLocked: false };
-  const groups = { activeGroup: other, getGroup: id => [source, other, neighbor, created].find(group => group.id === id && (!sourceClosed || group !== source)),
-    getGroups: () => [other, source, neighbor], findGroup: (_location, from) => {
-      if (from !== source) throw new Error('符号侧开丢失发起组');
-      return neighbor;
-    }, addGroup: from => {
-      if (from !== source) throw new Error('符号建组丢失发起组');
-      return created;
-    } };
-  const opened = [], opening = Promise.withResolvers(), resolving = Promise.withResolvers(), resolved = Promise.withResolvers();
-  const configuration = { getValue: key => key === undefined ? { workbench: { editor: { enablePreview: true, enablePreviewFromQuickOpen: true } } }
-    : key === 'workbench.editor.useModal' ? 'off' : key === 'workbench.editor.openSideBySideDirection' ? 'right' : false };
-  const symbol = { name: 'group-symbol', kind: 1, location: { uri: uri('symbol.ts') } };
-  const registration = WorkspaceSymbolProviderRegistry.register({ provideWorkspaceSymbols: () => [symbol],
-    resolveWorkspaceSymbol: async (_symbol, token) => { actionToken = token; resolving.resolve(); await resolved.promise; return symbol; } });
-  const provider = new WorkspaceSymbolsQuickAccess({ getUriLabel: () => 'symbol.ts' }, {}, {
-    openEditor: async (input, preferred) => {
-      const [target, activation] = await findGroup({ get: service => service === IEditorGroupsService ? groups : configuration }, input, preferred);
-      opened.push({ target: target.id, activation, sourceGroup: input.options.sourceGroup }); sequence.push("open"); opening.resolve();
-    },
-  }, configuration, {}, { lastFocusedWidget: { attachmentModel: { addContext: entry => attached.push(entry) } } },
-  { getWorkspace: () => ({ folders: [{ uri: uri('') }] }) }, groups);
-  const changes = new Emitter(), accepts = new Emitter(), itemButtons = new Emitter(), token = new CancellationTokenSource();
-  const picker = { value: '#group', items: [], activeItems: [], selectedItems: [], keyMods: { alt: action !== 'open' && action !== 'attach-shift', ctrlCmd: false, shift: action === 'attach-shift' },
-    onDidChangeValue: changes.event, onDidAccept: accepts.event, onDidTriggerItemButton: itemButtons.event, onDidTriggerSeparatorButton: Event.None,
-    hide() { sequence.push("hide"); if (!this.selectedItems.length) token.cancel(); lifetime.dispose(); } };
-  const options = { searchGroup: source.id, ...(unscoped ? {} : { searchOwners: [owner] }) };
-  const lifetime = provider.provide(picker, token.token, options);
-  try {
-    for (let index = 0; index < 100 && !picker.items.some(item => item.symbol); index++) await new Promise(resolve => setTimeout(resolve, 10));
-    const pick = picker.items.find(item => item.symbol);
-    if (!pick) throw new Error('原符号 Provider 未生成候选');
-    picker.activeItems = [pick];
-    let accepted;
-    if (invalidated) {
-      picker.selectedItems = [pick]; picker.hide();
-      // 原 Picker 的隐藏顺序已由事件合同覆盖；此处捕获真实接受 Promise 的明确拒绝。
-      accepted = runSearchAction(options, () => pick.accept({ ...picker.keyMods }, { inBackground: false })).catch(error => errors.push(String(error)));
-    } else if (button) itemButtons.fire({ item: pick, button: pick.buttons[0] });
-    else { picker.selectedItems = [pick]; accepts.fire({ inBackground: action === 'background-side' }); }
-    if (action === 'attach-shift') return { opened, sequence, attached: attached.map(entry => ({ kind: entry.kind, name: entry.name })) };
-    await resolving.promise;
-    groups.activeGroup = other;
-    if (action === 'attach-alt-hide') {
-      picker.hide();
-      await new Promise(resolve => setTimeout(resolve, 0));
-      if (actionToken.isCancellationRequested) throw new Error('原 attach fallback 提前释放确认动作');
-    }
-    if (action === 'button-cancel') picker.hide();
-    if (action === 'identity-after-hide') invalidateGatewayToken(0);
-    if (action === 'gateway-after-hide') {
-      workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: 'gateway-transient' });
-      workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: owner.gatewayId });
-    }
-    if (action === 'group-closed-after-hide') sourceClosed = true;
-    resolved.resolve();
-    if (invalidated) await accepted;
-    else if (action !== 'button-cancel') await opening.promise;
-    await new Promise(resolve => setTimeout(resolve, 0));
-    if (invalidated) return { opened, sequence, errors, actionTokenCancelled: actionToken.isCancellationRequested };
-    return button || action === 'attach-alt-hide' ? { opened, sequence } : opened;
-  } finally {
-    resolved.resolve(); lifetime.dispose(); token.dispose(true); provider.dispose(); registration.dispose(); changes.dispose(); accepts.dispose(); itemButtons.dispose();
-    workspaceContext.publish(before);
   }
 }
 

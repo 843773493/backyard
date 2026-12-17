@@ -1,5 +1,6 @@
+import { workspaceFileRequestKey } from '../workspace/workspaceFiles.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
-import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
+import { workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { t } from '../../../shared/core/i18n/index.js';
@@ -87,12 +88,11 @@ export class ItemDocuments extends Disposable implements IFileSystemProviderWith
       gatewayId = current;
     });
     try {
-      const target = await gateway.resolveWorkspaceTarget({ gatewayId: resource.authority, workspaceId }, reading);
+      const target = workspaceRequestTargetFromKey(workspaceFileRequestKey({ gatewayId: resource.authority, workspaceId }, resource));
       reading.throwIfAborted();
-      if (target.status !== 'ready') throw new Error(`Item 所属工作区不可用：${target.status}`);
       const result = await gateway.request<ThreadItemInspectionDTO>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/items/inspect`,
         { signal: reading, method: 'POST', body: JSON.stringify(context
-          ? { content_ref: context.reference, operation: 'content' } : { item_id: itemId, operation: 'content' }) }, gatewayWorkspaceKey(target));
+          ? { content_ref: context.reference, operation: 'content' } : { item_id: itemId, operation: 'content' }) }, target);
       reading.throwIfAborted();
       if (!context && result.location?.item_id !== itemId) throw new Error('Item 内容响应身份不一致');
       return { result, index: Number(index), sourceUpdate: context?.reference.kind === 'sealed_contribution'

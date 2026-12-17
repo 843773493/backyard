@@ -5,21 +5,13 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
-from app.abstractions.session_changes import (
-    ObservedFileEdit,
-    StoredFileEdit,
-)
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.agents.tool_result_text import declared_tool_payload_status
-from app.services.infrastructure.workspace_files.text_journal import (
-    load_text_mutation_snapshots,
-)
 from app.services.orchestration.event_stream.contracts import ToolEventDisplayContext
 
 FILE_EDIT_TOOL_NAMES = {"write_file", "edit_file", "apply_patch"}
@@ -91,66 +83,18 @@ def tool_message_from_output(
     )
 
 
-def text_mutation_has_file_effects(result_text: str) -> bool:
-    result = json.loads(result_text)
-    if not isinstance(result, Mapping):
-        return False
-    files = result.get("files", [])
-    return isinstance(files, list) and any(isinstance(item, Mapping) and item.get("state") in {"published", "unknown"} for item in files)
-
-
-def stored_edit_payload(record: StoredFileEdit) -> dict[str, object]:
-    return {
-        "edit_id": record.edit_id,
-        "file_path": record.file_path,
-        "kind": record.kind,
-        "additions": record.additions,
-        "deletions": record.deletions,
-    }
-
-
-def file_edits_from_text_mutation_result(
-    *,
-    result_text: str,
-    workspace_root: Path,
-) -> list[ObservedFileEdit]:
-    edits: list[ObservedFileEdit] = []
-    result = json.loads(result_text)
-    changed = {item["path"] for item in result["files"] if item["state"] in {"published", "unknown"}}
-    for raw_snapshot in load_text_mutation_snapshots(
-        result_text,
-        workspace_root=workspace_root,
-    ):
-        if raw_snapshot.get("uri") not in changed:
-            continue
-        file_path = raw_snapshot.get("uri")
-        before_exists = raw_snapshot.get("before_exists")
-        before_content = raw_snapshot.get("before_content")
-        after_exists = raw_snapshot.get("after_exists")
-        after_content = raw_snapshot.get("after_content")
-        if not isinstance(file_path, str):
-            raise TypeError("文本修改 journal 快照缺少 uri")
-        if not isinstance(before_exists, bool):
-            raise TypeError(f"文本修改 journal 快照 {file_path} 缺少 before_exists")
-        if not isinstance(before_content, str):
-            raise TypeError(f"文本修改 journal 快照 {file_path} 缺少 before_content")
-        if after_exists is None and after_content is None:
-            # 工具回执已披露未知效果；没有可核实的后件时不能从本机猜造 diff。
-            if raw_snapshot.get("after_error"):
-                continue
-            raise RuntimeError(f"文本修改 journal 快照 {file_path} 缺少后件或观察错误")
-        if not isinstance(after_exists, bool) or not isinstance(after_content, str):
-            raise TypeError(f"文本修改 journal 快照 {file_path} 的后件无效")
-        edits.append(
-            ObservedFileEdit(
-                file_path=file_path,
-                before_exists=before_exists,
-                before_content=before_content,
-                after_exists=after_exists,
-                after_content=after_content,
-            )
-        )
-    return edits
+def published_file_paths(tool_name: str, result_text: str) -> list[str]:
+    if tool_name not in FILE_EDIT_TOOL_NAMES:
+        return []
+    try:
+        result = json.loads(result_text)
+    except json.JSONDecodeError:
+        # 工具输入校验失败等框架回执不携带文件效果。
+        return []
+    return [
+        item["path"] for item in result.get("files", [])
+        if item["state"] == "published"
+    ] if isinstance(result, dict) else []
 
 
 def build_tool_display_context(

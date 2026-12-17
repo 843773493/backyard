@@ -1,17 +1,22 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, cast
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, TypeVar, cast
+
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.backend_identity import validate_backend_id
 from app.core.path_utils import get_gateway_root
 from app.core.workspace_identity import validate_workspace_id
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.runtime.managed_backend import ManagedBackendOwner
+from app.gateway.runtime.managed_backend import (
+    ManagedBackendOwner,
+    ManagedBackendUnavailableError,
+)
 from app.gateway.service_types import GatewayServiceName
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 
@@ -24,6 +29,50 @@ from .core import (
 
 if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
+
+_QueryResult = TypeVar("_QueryResult")
+
+
+class WorkspaceQueryRouteInvalidated(LookupError):
+    """原查询路由已失效，本次查询不得再派发。"""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceQueryRoute:
+    base_url: str
+    lease: WorkspaceRouteLease
+    headers: dict[str, str] = field(repr=False)
+
+    @property
+    def connection_id(self) -> str | None:
+        return self.lease.remote.connection_id if self.lease.remote is not None else None
+
+    @property
+    def read_scope(self) -> tuple[str, str | None, str, frozenset[tuple[str, str]]]:
+        return (self.lease.token, self.connection_id, self.base_url,
+                frozenset((key, value) for key, value in self.headers.items() if key != "X-Request-ID"))
+
+    def require_active(self) -> None:
+        if self.lease.invalidated.is_set():
+            raise WorkspaceQueryRouteInvalidated("查询期间目标路由失效，请重试原目标")
+
+    async def read(self, operation: Callable[[], Coroutine[Any, Any, _QueryResult]]) -> _QueryResult:
+        self.require_active()
+        request = asyncio.create_task(operation())
+        invalidated = asyncio.create_task(self.lease.invalidated.wait())
+
+        async def settle() -> None:
+            for task in (request, invalidated):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(request, invalidated, return_exceptions=True)
+
+        try:
+            await asyncio.wait((request, invalidated), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            await run_cleanup_shielded(settle, propagate_cancel=True)
+        self.require_active()
+        return request.result()
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +91,47 @@ class BackendManagementRoute:
 
 
 class RegistryRoutesMixin:
+    @contextmanager
+    def native_directory_query_route(
+        self, workspace_id: str | None, *, request_id: str,
+    ) -> Iterator[WorkspaceQueryRoute]:
+        """原生目录沿显式同机路由读取。无显式路由时按稳定身份选可用服务。"""
+        candidates = (self.resolve((self.gateway_id, workspace_id)),) if workspace_id is not None else sorted(
+            self.targets(), key=lambda target: target.workspace_id,
+        )
+        with ExitStack() as references:
+            for target in candidates:
+                if target.connection_kind != "local" or target.gateway_id != self.gateway_id:
+                    continue
+                try:
+                    route = references.enter_context(self.workspace_query_route(target, request_id=request_id))
+                except (LookupError, ManagedBackendUnavailableError) as error:
+                    if workspace_id is not None:
+                        raise LookupError(str(error)) from error
+                    continue
+                yield route
+                return
+        raise LookupError("原生目录没有可用的同机文件服务")
+
+    @contextmanager
+    def workspace_query_route(
+        self, target: WorkspaceTarget, *, request_id: str, gateway_connection_id: str | None = None,
+    ) -> Iterator[WorkspaceQueryRoute]:
+        """一次准入冻结有限查询的连接、地址和凭据，直到读取和取消收尾均已完成。"""
+        if self.resolve(target.key) is not target:
+            raise LookupError("工作区登记已更换")
+        base_url = self.resolve_service_url(target.key, "workspace_api", gateway_connection_id=gateway_connection_id)
+        lease = self.acquire_route_reference(target.key, streaming=False, gateway_connection_id=gateway_connection_id)
+        try:
+            if lease.remote is not None:
+                base_url = lease.remote.base_url
+                gateway_connection_id = lease.remote.connection_id
+            headers = self.target_request_headers(target, gateway_connection_id=gateway_connection_id)
+            headers.update({"X-BoxTeam-Gateway-Id": self.gateway_id, "X-Request-ID": request_id})
+            yield WorkspaceQueryRoute(base_url.rstrip("/"), lease, headers)
+        finally:
+            self.release_route_reference(lease, streaming=False)
+
     def remote_gateway_route_identity(self, connection_id: str) -> tuple[object, object]:
         registry = cast("GatewayWorkspaceRegistry", self)
         connection = registry.remote_gateway_connection(connection_id)
@@ -103,7 +193,7 @@ class RegistryRoutesMixin:
                         allow_starting and owner.starting_contract is not None
                     ):
                         raise LookupError("Backend 完整组正在切换管理路由")
-                    owner.assert_healthy()
+                    registry.assert_backend_route_healthy(owner)
                 # 启动合同已绑定新进程，旧连接错误需等健康验证后才清除；不能阻断认证配置交接。
                 starting = allow_starting and owner is not None and owner.starting_contract is not None
                 if not base_url or (not starting and any(member.connection_error is not None for member in selected_members)):
@@ -298,10 +388,12 @@ class RegistryRoutesMixin:
         self,
         workspace_id: WorkspaceSelector,
         service: GatewayServiceName,
+        *,
+        gateway_connection_id: str | None = None,
     ) -> str:
         target = self.resolve(workspace_id)
         if target.connection_kind == "remote_gateway":
-            connection_id = self.remote_connection_for_target(target).connection_id
+            connection_id = self.remote_connection_for_target(target, connection_id=gateway_connection_id).connection_id
             gateway_url = self.remote_gateway_url(connection_id)
             if service not in target.remote_service_names:
                 raise LookupError(
@@ -327,7 +419,7 @@ class RegistryRoutesMixin:
                 raise RuntimeError("managed target 缺少唯一完整 Backend owner")
             if owner.sealed_member == target.workspace_id or (owner.lock.locked() and owner.editing_member is None):
                 raise LookupError(f"Backend 完整组正在切换路由: workspace_id={workspace_id}")
-            owner.assert_healthy()
+            self.assert_backend_route_healthy(owner)
             if service == "workspace_api":
                 return owner.contract.backend_url
         service_url = runtime.service_urls.get(service)

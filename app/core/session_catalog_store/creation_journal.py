@@ -520,16 +520,11 @@ class CreationJournalMixin:
                     )
             # 冻结 intent 只在首次发布时初始化 nodes；后续读取与业务更新不回读 journal。
             metadata = json.loads(row["session_metadata_json"])
-            origin = metadata["generation_origin"]
             node = self.create_session_node(
                 session_id, workspace_id, parent_node_id, display_name,
                 created_at, locator, main_thread_id, title_source,
                 session_kind=metadata["kind"],
                 context_source_session_id=metadata["context_source_session_id"],
-                generation_origin_json=(
-                    json.dumps(origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-                    if origin is not None else None
-                ),
                 connection=connection,
                 workspace_copy=expected_purpose == "workspace_copy",
             )

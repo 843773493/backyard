@@ -7,6 +7,7 @@ export const settingsEditorSourcePaths = [
   'src/vs/workbench/services/preferences/browser/preferencesService.ts',
   'src/vs/workbench/contrib/preferences/browser/settingsLayout.ts',
   'src/vs/workbench/contrib/files/browser/editors/fileEditorHandler.ts',
+  'src/vs/workbench/contrib/preferences/browser/tocTree.ts',
 ];
 function section(source, start, end, replacement, replaceOnce) {
   const from = source.indexOf(start), to = source.indexOf(end, from + start.length);
@@ -20,6 +21,19 @@ export function transformSettingsEditor(root, path, contents, replaceOnce) {
   const editor = JSON.stringify(resolve(root, 'src/settings/sources/editor.js'));
   const scope = JSON.stringify(resolve(root, 'src/settings/scope.js'));
   const sourceEditor = JSON.stringify(resolve(root, 'src/settings/sources/sourceEditor.js'));
+  if (path === paths[6]) {
+    contents = `import { settingsCategory } from ${JSON.stringify(resolve(root, 'src/settings/categories.js'))};
+import { t } from ${JSON.stringify(resolve(root, '../shared/core/i18n/index.js'))};
+` + contents;
+    contents = replaceOnce(contents, 'return 22;', 'return 28;');
+    return section(contents, '\t\ttemplate.labelElement.textContent = label;', '\n\t\tif (count)', `    const category = settingsCategory(element.id);
+    DOM.clearNode(template.labelElement);
+    if (category) DOM.append(template.labelElement, $('.codicon.codicon-' + category.icon, { 'aria-hidden': 'true' }));
+    DOM.append(template.labelElement, $('span')).textContent = label;
+    template.elementDisposables.add(this._hoverService.setupDelayedHover(template.labelElement,
+      { content: category ? label + ' · ' + t('settings.index.' + category.id) : label }));
+`, replaceOnce);
+  }
   if (path === paths[5]) {
     contents = replaceOnce(contents, '@IFileService private readonly fileService: IFileService\n',
       '@IFileService private readonly fileService: IFileService,\n\t\t@IInstantiationService private readonly instantiationService: IInstantiationService\n');
@@ -67,7 +81,7 @@ import { t } from ${i18n};
   private settingsLocation: TargetSettingsLocation | undefined;
   get location(): TargetSettingsLocation | undefined { return this.settingsLocation; }
   private settingsModel: Settings2EditorModel | undefined;
-  private readonly sources = new Map<IInstantiationService, Map<string, { source: SourceSettings; model: Settings2EditorModel }>>();
+  private readonly sources = new Map<IInstantiationService, Map<string, { source: SourceSettings; model: Settings2EditorModel; lifetime: DisposableStore }>>();
   private readonly paneLifetimes = new WeakMap<IInstantiationService, DisposableStore>();
   private readonly recoveryPane = this._register(new MutableDisposable<DisposableStore>());
   private readonly writers = new Map<number, { currentSource(): SourceSettings | undefined; pending(): boolean; save(): Promise<void>; revert(): Promise<void> }>();
@@ -103,14 +117,15 @@ import { t } from ${i18n};
     const bindings = this.sources.get(services), lifetime = this.paneLifetimes.get(services);
     if (!bindings || !lifetime || lifetime.isDisposed) throw new CancellationError();
     let binding = location ? bindings.get(settingsEditorIdentity(location)) : undefined;
-    if (location && !binding) {
+    if (location && (!binding || binding.source.location.gateway_connection_id !== location.gateway_connection_id)) {
       const preparation = new DisposableStore();
       try {
         const child = await prepareSettingsPane(services, location, document, preparation, token);
         if (token.isCancellationRequested || lifetime.isDisposed || this.isDisposed()) throw new CancellationError();
         const source = child.invokeFunction(accessor => accessor.get(ITargetSettingsContext)).target!;
         const model = preparation.add(source.createModel(child));
-        binding = { source, model };
+        if (binding) lifetime.delete(binding.lifetime);
+        binding = { source, model, lifetime: preparation };
         bindings.set(settingsEditorIdentity(location), binding);
         preparation.add(source.onDidChange(() => this.notifySettingsDirty()));
         lifetime.add(preparation);
@@ -191,12 +206,7 @@ import { t } from ${i18n};
 `, replaceOnce);
   }
   if (path === paths[3]) {
-    contents = `import { isDefaultWorkbenchWorkspace, isPlaceholderFolder } from ${JSON.stringify(resolve(root, 'src/workspace/filesystem.js'))};\n` + contents;
     contents = replaceOnce(contents, 'new SettingsEditor2Input(this)', 'new SettingsEditor2Input(undefined, undefined, this, this.instantiationService)');
-    contents = replaceOnce(contents, 'return workspace.configuration || workspace.folders[0].toResource(FOLDER_SETTINGS_PATH);',
-      'return isDefaultWorkbenchWorkspace(workspace) ? null : workspace.configuration || workspace.folders[0].toResource(FOLDER_SETTINGS_PATH);');
-    contents = replaceOnce(contents, 'return folder ? folder.toResource(FOLDER_SETTINGS_PATH) : null;',
-      'return folder && !isPlaceholderFolder(folder.uri) ? folder.toResource(FOLDER_SETTINGS_PATH) : null;');
     contents = replaceOnce(contents, 'return Promise.reject(null);', 'return Promise.resolve(undefined);');
   }
   if (path === paths[1]) {
@@ -220,7 +230,7 @@ import { t } from ${i18n};
     contents = `import { t } from ${JSON.stringify(resolve(root, '../shared/core/i18n/index.js'))};
 import { ITargetSettingsContext, type TargetSettingsLocation } from ${scope};
 import type { SourceDocument } from ${JSON.stringify(resolve(root, 'src/settings/sources/sourceOwner.js'))};
-import { settingsHistoryLocation } from ${editor};
+import { settingsHistoryLocation, type SettingsSourceSelection } from ${editor};
 import { SettingsContextHeader } from ${JSON.stringify(resolve(root, 'src/settings/header.js'))};
 import { ConfigurationEntityView, type DefinitionEditorOptions } from ${JSON.stringify(resolve(root, 'src/settings/models/entities.js'))};
 import { SettingsCategoryNavigation } from ${JSON.stringify(resolve(root, 'src/settings/navigation.js'))};
@@ -285,7 +295,7 @@ export class SettingsEditor2 extends EditorPane {`);
         this.rootElement.classList.toggle('boxteam-settings-management', active);
         if (!active && wasActive) this.refreshTree();
         if (this.dimension) this.layoutSplitView(this.dimension);
-      }, target => this.settingsNavigation.openGatewayConfiguration(target),
+      },
       () => {
         const options: ISettingsEditorOptions & DefinitionEditorOptions = {
           settingsCategory: 'client', settingsSection: 'appearance', revealAppearance: 'images',
@@ -428,7 +438,7 @@ export class SettingsEditor2 extends EditorPane {`);
     this.rootElement.classList.toggle('boxteam-business-settings', business);
     this.rootElement.classList.toggle('boxteam-settings-appearance', !business && isAppearanceSection(this.settingsSection));
     this.rootElement.classList.toggle('boxteam-settings-pick-scope', pickScope);
-    this.scopePrompt.textContent = t(unsupported ? 'settings.category.unsupportedScope' : 'settings.category.chooseWorkspace');
+    if (pickScope) this.settingsNavigation.renderScopePrompt(this.scopePrompt);
     this.refreshTOCTree();
     this.updateSettingsCategoryFilter();
     if (this.searchingSettings) return;
@@ -623,11 +633,13 @@ export class SettingsEditor2 extends EditorPane {`);
     @INotificationService private readonly notificationService: INotificationService,
     @IEditorService private readonly editorService: IEditorService,`);
     contents = replaceOnce(contents, 'const model = await this.input.resolve();', `
-    const definition = options as (ISettingsEditorOptions & DefinitionEditorOptions) | undefined;
-    const explicit = definition?.settingsCategory || definition?.definitionKind || options?.revealSetting || options?.query !== undefined;
+    const definition = options as (ISettingsEditorOptions & DefinitionEditorOptions & SettingsSourceSelection) | undefined;
+    const selectedSource = definition?.settingsSource;
+    const explicit = selectedSource || definition?.settingsCategory || definition?.definitionKind || options?.revealSetting || options?.query !== undefined;
     const restored = explicit ? undefined : (options?.viewState ?? this.editorMemento.loadEditorState(...this.settingsViewSlot(input.resource))) as ISettingsEditor2State | undefined;
-    if (restored?.settingsLocation) {
-      await input.selectSource(this.instantiationService, restored.settingsLocation, undefined, token);
+    const location = selectedSource?.location ?? restored?.settingsLocation;
+    if (location) {
+      await input.selectSource(this.instantiationService, location, selectedSource?.document, token);
       this.settingsNavigation.rememberSource();
     }
     this.updateSettingsSourceHeader(restored?.sourceExpanded);

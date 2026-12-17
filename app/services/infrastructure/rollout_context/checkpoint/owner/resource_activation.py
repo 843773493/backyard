@@ -24,9 +24,9 @@ from app.services.infrastructure.mcp.extension_catalog import (
     MCP_TOOL_CATALOG_RESOURCE_ID,
     ExtensionCatalogBindingError,
     ExtensionCatalogUnavailableError,
-    ExtensionDispatchBindingRef,
 )
 from app.services.infrastructure.mcp.frozen_catalog import (
+    FrozenExtensionDispatch,
     FrozenToolCatalog,
     restore_frozen_extension_dispatch,
     restore_frozen_tool_catalog,
@@ -75,10 +75,6 @@ class _ActivationBinding:
         connection: sqlite3.Connection,
         *,
         assembly_id: str,
-        plan_id: str,
-        plan_hash: str,
-        request_hash: str,
-        selection_manifest_hash: str,
     ) -> None:
         self._store.persist_snapshot(
             connection,
@@ -89,10 +85,6 @@ class _ActivationBinding:
             connection,
             snapshot=self._snapshot,
             assembly_id=assembly_id,
-            plan_id=plan_id,
-            plan_hash=plan_hash,
-            request_hash=request_hash,
-            selection_manifest_hash=selection_manifest_hash,
         )
 
 
@@ -124,19 +116,18 @@ class ResourceActivationOwnerMixin:
         """tool_call 只按 canonical assistant provenance 定位原 model-call/assembly。"""
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
         try:
-            assembly = self.load_tool_call_context_assembly(
+            manifest = self._read_tool_call_context_manifest(
                 session_id, thread_id=thread_id, tool_call_id=tool_call_id,
                 model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
             )
         except RuntimeError as error:
             raise ExtensionCatalogUnavailableError(str(error)) from error
         snapshot = self.load_sealed_resource_activation(
-            session_id, thread_id=thread_id, assembly_id=assembly.assembly_id,
-            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
+            session_id, thread_id=thread_id, assembly_id=manifest["assembly_id"],
+            plan_hash=manifest["plan_hash"], request_hash=manifest["request_hash"],
             checkpoint_ns=checkpoint_ns,
         )
-        assert assembly.model_call_id is not None
-        return snapshot, assembly.model_call_id
+        return snapshot, manifest["model_call_id"]
 
     def load_tool_call_skill_catalog(
         self, session_id: str, *, thread_id: str, tool_call_id: str, skill_name: str,
@@ -190,11 +181,16 @@ class ResourceActivationOwnerMixin:
     def resolve_extension_dispatch_for_tool_call(
         self, session_id: str, *, thread_id: str, tool_call_id: str,
         model_call_id: str | None = None, checkpoint_ns: str = "",
-    ) -> ExtensionDispatchBindingRef:
+    ) -> FrozenExtensionDispatch:
         snapshot, model_call_id = self.load_tool_call_resource_activation(
             session_id, thread_id=thread_id, tool_call_id=tool_call_id,
             model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
         )
+        return self.extension_dispatch(snapshot, model_call_id, checkpoint_ns=checkpoint_ns)
+
+    def extension_dispatch(
+        self, snapshot: ResourceActivationSnapshotRef, model_call_id: str, *, checkpoint_ns: str = "",
+    ) -> FrozenExtensionDispatch:
         parents = tuple(
             binding for binding in snapshot.bindings
             if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID
@@ -202,13 +198,15 @@ class ResourceActivationOwnerMixin:
         if len(parents) != 1:
             raise ExtensionCatalogUnavailableError("tool_call sealed snapshot 缺少唯一 MCP parent")
         binding = parents[0]
-        return restore_frozen_extension_dispatch(
+        dispatch = restore_frozen_extension_dispatch(
             snapshot=snapshot, binding=binding,
             payload=self.read_resource_activation_payload(
-                snapshot, binding, storage_owner=(session_id, thread_id), checkpoint_ns=checkpoint_ns,
+                snapshot, binding, storage_owner=(snapshot.owner_session_id, snapshot.owner_thread_id),
+                checkpoint_ns=checkpoint_ns,
             ),
             model_call_id=model_call_id,
         )
+        return FrozenExtensionDispatch(snapshot, binding, dispatch)
 
     def require_provider_resource_activation(
         self,
@@ -403,9 +401,11 @@ class ResourceActivationOwnerMixin:
             self._storage.storage._require_current_rollout_format(connection)
             self._activation_store().require_schema(connection)
             row = connection.execute(
-                "SELECT session_id, thread_id, activation_snapshot_id, "
-                "bindings_hash, activation_provenance_hash "
-                "FROM resource_activation_assembly_bindings WHERE assembly_id = ?",
+                "SELECT binding.session_id,binding.thread_id,binding.activation_snapshot_id,"
+                "snapshot.bindings_hash,snapshot.activation_provenance_hash "
+                "FROM resource_activation_assembly_bindings binding "
+                "JOIN resource_activation_snapshot_headers snapshot USING(session_id,thread_id,activation_snapshot_id) "
+                "WHERE binding.assembly_id=?",
                 (assembly_id,),
             ).fetchone()
         if row is None:

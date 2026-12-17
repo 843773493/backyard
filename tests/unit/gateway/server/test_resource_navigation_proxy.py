@@ -363,19 +363,43 @@ async def test_navigation_path_selects_registered_target_without_selection_heade
     assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
 
 
-async def test_native_directory_navigation_selects_same_machine_independent_of_active(navigation_proxy) -> None:
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_native_directory_navigation_selects_same_machine_independent_of_active(navigation_proxy, explicit: bool) -> None:
     client, registry, forwarded = navigation_proxy
     before = registry._capture_registry_state()
     uri = f"boxteam://gateway/{registry.gateway_id}/resources/files/01900000000070008000000000000001"
-    response = await client.post("/api/v1/resources/navigation", json={"uri": uri, "operation": "list"},
+    endpoint = f"/api/v1/workspaces/{OTHER_WORKSPACE_ID}/resources/navigation" if explicit else "/api/v1/resources/navigation"
+    response = await client.post(endpoint, json={"uri": uri, "operation": "list"},
                                  headers={"X-BoxTeam-Workspace-Id": OTHER_WORKSPACE_ID})
     assert response.status_code == 200, response.text
-    assert response.json()["data"]["selected"] == "original.test"
+    assert response.json()["data"]["selected"] == ("active.test" if explicit else "original.test")
     assert len(forwarded) == 1
     assert json.loads(forwarded[0].content)["uri"] == uri
-    assert forwarded[0].headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert forwarded[0].headers["X-BoxTeam-Workspace-Id"] == (OTHER_WORKSPACE_ID if explicit else WORKSPACE_ID)
     assert registry.active_workspace == (registry.gateway_id, OTHER_WORKSPACE_ID)
     assert registry._capture_registry_state() == before
+
+
+async def test_native_directory_navigation_rejects_a_reply_from_an_invalidated_route(
+    navigation_proxy, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, registry, forwarded = navigation_proxy
+    from app.gateway.server import workspace_proxy
+
+    send = workspace_proxy.send_upstream_request
+
+    async def invalidate_after_send(*args, **kwargs):
+        response = await send(*args, **kwargs)
+        registry.invalidate_route(WORKSPACE_ID)
+        return response
+
+    monkeypatch.setattr(workspace_proxy, "send_upstream_request", invalidate_after_send)
+    uri = f"boxteam://gateway/{registry.gateway_id}/resources/files/01900000000070008000000000000001"
+    response = await client.post(f"/api/v1/workspaces/{WORKSPACE_ID}/resources/navigation",
+                                 json={"uri": uri, "operation": "list"})
+    assert response.status_code == 503, response.text
+    assert len(forwarded) == 1 and forwarded[0].url.host == "original.test"
+    assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
 
 
 @pytest.mark.parametrize("remote", [False, True])

@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.performance.record import stage
 from tests.harness.python.run_context import TestRunContext
@@ -55,9 +55,8 @@ def shared_web_workbench_build(integration_test_gate: None) -> WorkbenchBuild:
     artifacts.mkdir(parents=True, exist_ok=True)
     assets = context.runtime_root_for_node("shared-workbench-build") / "dist"
     command = ["bun", "run", "build", "--outdir", str(assets)]
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
     supervised_command = [
-        sys.executable, str(supervisor),
+        *bounded_command_args(context.project_root),
         "--memory-limit-kb", str(WORKBENCH_BUILD_MEMORY_LIMIT_KB),
         "--timeout-seconds", str(WORKBENCH_BUILD_TIMEOUT_SECONDS), "--", *command,
     ]

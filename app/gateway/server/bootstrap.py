@@ -163,7 +163,7 @@ async def _restore_managed_local_runtimes(
                     member for member in owner.contract.members if member.workspace_id not in unavailable
                 )) if unavailable.keys() < ids else owner.contract
                 reusable = {member_id: registry.managed_runtime(member_id) for member_id in ids if registry.has_runtime(member_id)}
-                contract, runtimes = await start_managed_backend_runtime(
+                startup = await start_managed_backend_runtime(
                     owner=owner, registry=registry, project_root=get_project_root(), log_dir=get_runtime_log_root(),
                     reusable_runtimes=reusable, mount_contract=restoring,
                     preferred_backend_port=_default_backend_port() if bootstrap_id in ids else None,
@@ -171,10 +171,10 @@ async def _restore_managed_local_runtimes(
                     health_request_timeout_seconds=resolved.gateway_process_health_request_timeout_seconds,
                     health_poll_interval_seconds=resolved.gateway_process_health_poll_interval_seconds,
                     connection_drain_timeout_seconds=resolved.gateway_process_connection_drain_timeout_seconds,
-                    default_skill_groups=resolved.default_workspace_skill_groups,
                     preserve_adopted_processes_on_failure=preserve_existing_managed_runtimes,
                 )
-                registry.publish_backend_runtime(owner, contract, runtimes, unavailable_members=unavailable)
+                contract = startup.contract
+                registry.publish_backend_runtime(owner, contract, startup.runtimes, unavailable_members=unavailable)
             except Exception as error:
                 if contract is not None and owner.contract is contract:
                     raise
@@ -217,7 +217,7 @@ async def create_registry(
     )
     try:
         persisted_default = registry.local_default_workspace()
-        persisted_active_workspace = registry.active_workspace
+        persisted_active_workspace_key = registry.active_workspace
         missing = await asyncio.to_thread(
             registry.validate_local_root_bindings, get_project_root(), allow_missing=True,
         )
@@ -248,7 +248,7 @@ async def create_registry(
         return await _complete_registry_startup(
             resolved_gateway_config=resolved_gateway_config,
             registry=registry,
-            persisted_active_workspace=persisted_active_workspace,
+            persisted_active_workspace_key=persisted_active_workspace_key,
             default_workspace_id=persisted_default.workspace_id,
             preserve_existing_managed_runtimes=preserve_existing_managed_runtimes,
         )
@@ -295,11 +295,11 @@ async def _complete_registry_startup(
     *,
     resolved_gateway_config: GatewayConfig,
     registry: GatewayWorkspaceRegistry,
-    persisted_active_workspace: WorkspaceKey | None,
+    persisted_active_workspace_key: WorkspaceKey | None,
     default_workspace_id: str,
     preserve_existing_managed_runtimes: bool,
 ) -> GatewayWorkspaceRegistry:
-    configured_active_workspace: WorkspaceKey | None = None
+    configured_active_workspace_key: WorkspaceKey | None = None
     configured_connections = {
         (item.connection_id or build_remote_gateway_connection_id(
             host=item.host,
@@ -333,7 +333,7 @@ async def _complete_registry_startup(
     }
     for target in registry.targets():
         if set(target.remote_gateway_connection_ids) & configured_active_connection_ids:
-            configured_active_workspace = target.key
+            configured_active_workspace_key = target.key
             break
 
     for connection in registry.remote_gateway_connections():
@@ -363,36 +363,36 @@ async def _complete_registry_startup(
                 if connection.connection_id in target.remote_gateway_connection_ids:
                     registry.mark_connection_error(target.key, message)
 
-    requested_active_workspace_id = (
-        configured_active_workspace
-        or persisted_active_workspace
+    requested_active_workspace_key = (
+        configured_active_workspace_key
+        or persisted_active_workspace_key
         or (registry.gateway_id, default_workspace_id)
     )
-    if requested_active_workspace_id and registry.has_target(
-        requested_active_workspace_id
+    if requested_active_workspace_key and registry.has_target(
+        requested_active_workspace_key
     ):
-        requested_target = registry.resolve(requested_active_workspace_id)
+        requested_target = registry.resolve(requested_active_workspace_key)
         if (
             requested_target.connection_kind == "local"
             and requested_target.managed
-            and not registry.has_runtime(requested_active_workspace_id)
+            and not registry.has_runtime(requested_active_workspace_key)
         ):
             if requested_target.desired_running:
                 # 托管工作区会在 Gateway 就绪后异步恢复；保留用户上次选择的
                 # 工作区，避免冷启动时把会话树切回默认工作区。
-                registry.activate(requested_active_workspace_id)
+                registry.activate(requested_active_workspace_key)
             else:
                 # 上次激活的托管工作区已被标记为不期望运行，启动时无法恢复它，
                 # 必须回退到默认工作区；该回退用户可见，不能静默发生。
                 registry.activate(default_workspace_id)
                 logger.warning(
                     "Gateway 启动时上次激活的托管工作区不期望运行，已回退到默认工作区: "
-                    "requested_workspace_id=%s, fallback_workspace_id=%s",
-                    requested_active_workspace_id,
+                    "requested_workspace_key=%s, fallback_workspace_id=%s",
+                    requested_active_workspace_key,
                     default_workspace_id,
                 )
         else:
-            registry.activate(requested_active_workspace_id)
+            registry.activate(requested_active_workspace_key)
     elif default_workspace_id:
         registry.activate(default_workspace_id)
     return registry

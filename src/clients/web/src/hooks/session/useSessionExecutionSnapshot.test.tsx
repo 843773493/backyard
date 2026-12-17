@@ -21,13 +21,13 @@ const key = JSON.stringify([workspace, "session", "child"]);
 const readState = () => state;
 const refreshTurnInputs = async () => undefined;
 function Probe({ active = true, timeline, onRefresh = refreshTurnInputs }: { active?: boolean; timeline?: SessionTurnTimeline; onRefresh?: (turnId: string) => Promise<void> }) {
-  const [view, setState] = useState<AppState>(() => ({ ...cloneMaps(INITIAL_APP_STATE), turnTimelinesBySession: new Map(timeline ? [[key, timeline]] : []), currentSessionWorkspaceId: workspace,
+  const [view, setState] = useState<AppState>(() => ({ ...cloneMaps(INITIAL_APP_STATE), turnTimelinesByThreadScope: new Map(timeline ? [[key, timeline]] : []), currentSessionWorkspaceId: workspace,
     currentSession: { session_id: "session", thread_id: "main", workspace_id: "workspace-one", resource_identity: "session:one", uri: "boxteam://workspace/workspace-one/resources/session/session-one", scope: "workspace", title: "会话",
       archived_at: undefined,
       created_at: "2026-11-15T00:00:00Z", updated_at: "2026-11-15T00:00:00Z" } }));
   state = view;
   controller = useSessionExecutionSnapshot({ active, apiPort: 8111, currentSessionId: "session", currentThreadId: "child",
-    currentSessionCacheKey: key, currentWorkspaceId: workspace, setState, readState, refreshTurnInputs: onRefresh });
+    currentThreadScopeKey: key, currentWorkspaceId: workspace, setState, readState, refreshTurnInputs: onRefresh });
   return null;
 }
 afterEach(() => { act(() => renderer?.unmount()); renderer = undefined; restoreGatewayTestEnvironment(); });
@@ -54,10 +54,10 @@ test("执行摘要消费实时队列；显式确认才补读，停用仅释放�
     return apiSuccessResponse(snapshot);
   });
   await act(async () => { renderer = create(<Probe />); });
-  await until(() => state.activeJobIdsBySession.get(key) === "job-child");
+  await until(() => state.activeJobIdsByThreadScope.get(key) === "job-child");
   expect(requests).toEqual(["/api/v1/jobs/control/events"]);
   await act(async () => { stream.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "pending", id: null, data: { ...snapshot, active_job_id: null, snapshot_version: 2 } }) + "\n")); });
-  await until(() => !state.activeJobIdsBySession.has(key));
+  await until(() => !state.activeJobIdsByThreadScope.has(key));
   expect(requests).toHaveLength(1);
   snapshot.snapshot_version = 3;
   await act(async () => { await controller.confirmExecutionSnapshot(); });
@@ -65,7 +65,7 @@ test("执行摘要消费实时队列；显式确认才补读，停用仅释放�
   await act(async () => { renderer!.update(<Probe active={false} />); });
   await until(() => cancelled === 1);
   await act(async () => { renderer!.update(<Probe />); });
-  await until(() => state.activeJobIdsBySession.get(key) === "job-child");
+  await until(() => state.activeJobIdsByThreadScope.get(key) === "job-child");
   expect(requests.filter(path => path.endsWith('/control/events'))).toHaveLength(2);
 });
 
@@ -99,7 +99,7 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
     publish("steer", { ...first, status: "pending", revision: 7 });
     publish("steer", second);
   });
-  expect(state.turnTimelinesBySession.get(key)?.turnsById.turn.user_messages?.map(input => input.steer?.status))
+  expect(state.turnTimelinesByThreadScope.get(key)?.turnsById.turn.user_messages?.map(input => input.steer?.status))
     .toEqual(["applied", "applied"]);
   const running = { session_id: "session", thread_id: "child", execution_id: "execution",
     job_id: "job", turn_id: "turn", state: "running", advancement_paused: false, can_resume: false,
@@ -107,7 +107,7 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
   await act(async () => publish("control", running));
   await until(() => refreshes.includes("turn"));
   expect(state.sessionExecutionSyncError).toBeNull();
-  expect(state.turnTimelinesBySession.get(key)?.turnsById.turn).toMatchObject({ final_response: "已展开正文" });
+  expect(state.turnTimelinesByThreadScope.get(key)?.turnsById.turn).toMatchObject({ final_response: "已展开正文" });
   expect(state.pendingConversations.get(key)?.[0]).toMatchObject({ turnId: "turn", executionId: "execution" });
   await act(async () => publish("control", { ...running, steer_revision: 12 }));
   await until(() => refreshes.length === 2);
@@ -120,6 +120,6 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
   });
   await until(() => state.pendingQueueVersions.get(key)?.get("child") === 13);
   expect(state.sessionExecutionSyncError).toBeNull();
-  expect(state.activeJobIdsBySession.has(key)).toBe(false);
+  expect(state.activeJobIdsByThreadScope.has(key)).toBe(false);
   expect(refreshes).toEqual(["turn", "turn"]);
 });

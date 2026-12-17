@@ -67,13 +67,14 @@ try {
     await openDetails(modelNode(id));
   };
   const inspect = async node => {
-    const response = page.waitForResponse(value => {
+    // 配置字段刚刚改变时，自动准备的旧请求可能在收到响应头后取消。
+    const finished = page.waitForEvent('requestfinished', value => {
       const resource = new URL(value.url()).pathname;
-      return value.request().method() === 'GET' && resource === '/api/v1/config/llm/inspection'
-        || value.request().method() === 'POST' && resource.includes('/config/sources/') && resource.endsWith('/preflight');
+      return value.method() === 'GET' && resource === '/api/v1/config/llm/inspection'
+        || value.method() === 'POST' && resource.includes('/config/sources/') && resource.endsWith('/preflight');
     });
     await node.getByRole('button', { name: '预检并查看最终选项', exact: true }).click();
-    const receipt = await response;
+    const receipt = await (await finished).response();
     const body = await receipt.json();
     assert.equal(body.request_id, receipt.headers()['x-request-id']);
     result.inspections.push({ status: receipt.status(), requestId: body.request_id,
@@ -151,6 +152,7 @@ try {
     await parent.fill('#/profiles/missing-parent');
     const badParent = await inspect(modelNode('default'));
     assert(badParent.status >= 400, '无效 extends 必须明确拒绝');
+    await expect(parent).toBeEnabled();
     await parent.fill(validParent);
     await inspectOkay(modelNode('default'));
     assert.equal(result.writes.length, 1, '引用错误与修正不能隐式保存');
@@ -161,7 +163,11 @@ try {
     const quick = page.locator('.quick-input-widget');
     await expect(quick).toBeVisible();
     await quick.locator('input').first().fill('节点持久化副本');
+    const preparation = page.waitForResponse(value => value.request().method() === 'POST'
+      && new URL(value.url()).pathname === sourceUrl + '/definition-copy');
     await quick.locator('input').first().press('Enter');
+    const prepared = await preparation;
+    assert.equal(prepared.status(), 200, await prepared.text());
     await expect(article).not.toHaveAttribute('data-definition-id', 'primary');
     result.copyId = await article.getAttribute('data-definition-id');
     await openDetails(article.locator('.configuration-provider-connection'));

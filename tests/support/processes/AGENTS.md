@@ -17,7 +17,7 @@ processes/
 
 - 测试拥有的 Workspace、Gateway 和辅助子进程生命周期。
 - 端口占用检查、健康探针以及进程输出句柄归属。
-- Windows Job Object 保护统一消费 `app/runtime/windows_job.py`，不在测试目录保留另一实现。
+- Windows Job Object 保护复用 `packages/process-runtime/`。
 
 ## 不可修改内容
 
@@ -29,7 +29,7 @@ processes/
 
 - `scope.py` 只登记和回收进程句柄；进程创建者显式移交句柄与清理动作。
 - 登记与关闭在同一锁下移交归属，清理不持锁；关闭后迟到的启动线程必须在登记入口回收自己的新句柄并报错。Backend/Gateway创建成功后、等待就绪前登记，不能等异步等待方接回结果后才登记。
-- `app/runtime/windows_job.py` 在挂起根进程时先绑定 Job Object；矩阵 runner 和 Windows 目标套件共用同一套进程树资源限制与退出回收。
+- 矩阵 runner 和 Windows 目标套件在创建根进程时原子加入 Job Object，共用原生运行时的进程树内存限额与退出核实。
 - `workspace.py` 与 `gateway.py` 分别拥有对应运行面的启动参数和就绪合同。
 - 创建进程前检查端口并准备日志；创建失败关闭日志，成功后由句柄接管。
 - Windows 停止前枚举本测试拥有的子进程；`terminate` 不执行服务清理，停止根进程后必须回收已持有的子树并等待退出，超时明确报错。硬退出／重启统一使用 `terminate_process(force=True)`，不能直接 kill 启动器后复用端口；POSIX 保持原单进程信号语义。装具回收不代表产品已完成优雅关闭。

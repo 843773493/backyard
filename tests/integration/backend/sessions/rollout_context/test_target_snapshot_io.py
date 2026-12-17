@@ -11,8 +11,9 @@ from fastapi import FastAPI
 
 from app.api import sessions
 from app.core.checkpoint_config import build_checkpoint_config
+from app.core.execution_identity import get_current_gateway_id
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import TraceMiddleware, get_current_gateway_id
+from app.core.trace_middleware import TraceMiddleware
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     checkpoint_messages,
@@ -32,6 +33,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
     fork_gateway_request_context,
     production_fork_container,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.unit.services.infrastructure.rollout_context.test_target_publication_io import (
     publication_fault,
 )
@@ -61,7 +63,7 @@ async def test_public_fork_target_failure_keeps_history_and_can_retry(
         assert checkpoint is not None
         messages = checkpoint_messages(context.saver, checkpoint)
         assert messages
-    assemblies = context.saver._storage.assemblies.list_context_assemblies(source.session_id, source.thread_id)
+    assemblies = read_retained_request_snapshots(context.saver._storage, source.session_id, source.thread_id)
     assert assemblies
     visible = {item.session_id for item in (await container.session_service.list()).items}
     copy, sync = snapshot_copy.stage_captured_rollout, snapshot_copy._fsync_tree

@@ -7,15 +7,23 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 
 from app.api import message_stream as message_stream_api
 from app.api import messages as messages_api
 from app.api import sessions as sessions_api
 from app.core.exceptions import NotFoundError
 from app.schemas.internal_v2.message import MessageReplayRequest
-from app.schemas.internal_v2.session_changes import SessionFileReviewRequest
+from app.services.infrastructure.message_stream_store import (
+    MessageStreamExpiredError,
+    MessageStreamMissingProcessError,
+    MessageStreamRead,
+)
 
 MISSING = "ses_019c1ef767ab76f28d14b4197977b6c3"
 CATALOG_KEY_ERROR = KeyError(f"会话目录节点不存在: {MISSING}")
@@ -26,14 +34,62 @@ class _MissingSessionStore:
     """MessageStreamStore 只实现本测试触及的入口，均按会话缺失失败。"""
 
     async def open_existing(
-        self, *, session_id: str, thread_id: str, turn_id: str, turn_stream_id=None, execution_id=None
+        self, *, session_id: str, thread_id: str, turn_id: str, turn_stream_id=None, execution_id=None, read_scope=None
     ):
         raise CATALOG_KEY_ERROR
+
+    async def admit_public_read(self, session_id, thread_id, read, *, admission):
+        async with admission:
+            raise AssertionError("已退出的目录不得登记读取")
+
+
+@pytest.fixture
+def finite_message_stream_api():
+    app = FastAPI()
+    app.include_router(message_stream_api.router)
+    app.dependency_overrides.update({
+        message_stream_api.verify_local_token: lambda: "local",
+        message_stream_api.get_request_id: lambda: "request",
+        message_stream_api._message_stream_thread: lambda: "thr_00000000400070008000000000000002",
+        message_stream_api.get_job_service: lambda: None,
+    })
+    return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/events", "/snapshot"])
+async def test_finite_stream_distinguishes_expiry_before_headers_from_lost_files(finite_message_stream_api, suffix):
+    source = "strm_archived"
+    path = f"/sessions/{MISSING}/turns/turn_x/message-stream{suffix}"
+
+    async def open_expired(**_kwargs):
+        raise MessageStreamExpiredError(source)
+
+    async def open_lost(**_kwargs):
+        raise MessageStreamMissingProcessError("保留期内原件缺失")
+
+    transport = httpx.ASGITransport(app=finite_message_stream_api, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://workspace") as client:
+        overrides = finite_message_stream_api.dependency_overrides
+        overrides[message_stream_api.get_message_stream_store] = lambda: SimpleNamespace(open_existing=open_expired)
+        expired = await client.get(path, params={"turn_stream_id": source})
+        assert expired.status_code == 410
+        assert expired.headers["content-type"] == "application/json"
+        assert expired.json()["detail"]["code"] == "message_stream_expired"
+        assert expired.json()["detail"]["turn_stream_id"] == source
+        overrides[message_stream_api.get_message_stream_store] = lambda: SimpleNamespace(open_existing=open_lost)
+        missing = await client.get(path, params={"turn_stream_id": source})
+        assert missing.status_code == 500
 
 
 class _MissingSessionService:
     async def resolve_thread(self, session_id: str, thread_id: str):
         raise CATALOG_KEY_ERROR
+
+    @asynccontextmanager
+    async def session_read_admission(self, session_id: str):
+        await self.resolve_thread(session_id, "thr_missing")
+        yield
 
     async def ensure_trace_cursor(self, session_id: str, after_event_id, *, thread_id=None) -> None:
         raise NOT_FOUND
@@ -45,17 +101,6 @@ class _MissingSessionService:
 class _StubConfigService:
     def get_trace_stream_heartbeat_interval_seconds(self) -> float:
         raise AssertionError("会话缺失时不得读取心跳配置")
-
-
-class _MissingChangesService:
-    async def set_file_reviewed(
-        self,
-        *,
-        session_id: str,
-        file_path: str,
-        reviewed: bool,
-    ):
-        raise NOT_FOUND
 
 
 class _MissingReplayService:
@@ -77,6 +122,7 @@ async def test_thread_transcript_maps_missing_session_to_404() -> None:
             service=_MissingSessionService(),
             history=None,
             store=_MissingSessionStore(),
+            read_scope=MessageStreamRead(),
         )
 
     assert captured.value.status_code == 404
@@ -90,6 +136,7 @@ async def test_stream_message_events_maps_missing_session_to_404() -> None:
             MISSING,
             "turn_x",
             _request_stub(),
+            MessageStreamRead(),
             turn_stream_id=None,
             thread_id="thr_00000000400070008000000000000002",
             after_seq=None,
@@ -109,6 +156,7 @@ async def test_message_stream_snapshot_maps_missing_session_to_404() -> None:
         await message_stream_api.get_message_stream_snapshot(
             MISSING,
             "turn_x",
+            MessageStreamRead(),
             turn_stream_id=None,
             thread_id="thr_00000000400070008000000000000002",
             _="local",
@@ -126,6 +174,8 @@ async def test_list_message_stream_events_maps_missing_session_to_404() -> None:
         await message_stream_api.list_message_stream_events(
             MISSING,
             "turn_x",
+            MessageStreamRead(),
+            execution_id=None,
             turn_stream_id=None,
             thread_id="thr_00000000400070008000000000000002",
             after_seq=0,
@@ -149,22 +199,6 @@ async def test_trace_stream_maps_missing_session_to_404() -> None:
             _="local",
             session_service=_MissingSessionService(),
             config_service=_StubConfigService(),
-        )
-
-    assert captured.value.status_code == 404
-    assert captured.value.detail == f"Session {MISSING} not found"
-
-
-@pytest.mark.asyncio
-async def test_review_changeset_file_maps_missing_session_to_404() -> None:
-    with pytest.raises(HTTPException) as captured:
-        await sessions_api.review_session_changeset_file(
-            MISSING,
-            "cs_x",
-            SessionFileReviewRequest(file_path="/a.txt", reviewed=True),
-            _="local",
-            request_id="req",
-            session_changes_service=_MissingChangesService(),
         )
 
     assert captured.value.status_code == 404

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from app.services.infrastructure.config.state import changed_json_paths
+
 ConfigActivationPolicy = Literal[
     "immediate_read",
     "next_job",
@@ -171,6 +173,14 @@ class ConfigPolicyRegistry:
             if decision.policy == restart_policy
         )
 
+    def changed_paths(self, previous: object, candidate: object) -> tuple[str, ...]:
+        """没有显式策略的对象增删按实际字段判断；显式登记的对象边界保持不变。"""
+        return changed_json_paths(
+            previous,
+            candidate,
+            expand_object=lambda path: self.classify((path,))[0].policy_missing,
+        )
+
     def activation_scope_for(self, paths: tuple[str, ...]) -> str:
         """返回整个候选的生效范围；混合范围必须显式暴露给调用方。"""
 
@@ -255,7 +265,10 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
         rules=(
             ConfigPolicyRule("/network", "next_job", "next_job"),
             ConfigPolicyRule("/network/**", "next_job", "next_job"),
+            ConfigPolicyRule("/runtime/workspace/git/realtime_worktrees", "immediate_read", "current"),
+            ConfigPolicyRule("/runtime/workspace/git/realtime_worktrees/**", "immediate_read", "current"),
             ConfigPolicyRule("/runtime/session_stop/**", "immediate_read", "current"),
+            ConfigPolicyRule("/runtime/team/**", "restart_workspace", "restart_workspace"),
             ConfigPolicyRule("/runtime/browser/recording_max_bytes", "immediate_read", "current"),
             ConfigPolicyRule("/ui/default_model", "next_session", "next_session"),
             ConfigPolicyRule("/ui/default_orchestration", "next_session", "next_session"),
@@ -268,13 +281,14 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule("/llm/providers/**", "next_job", "next_job"),
             ConfigPolicyRule("/llm/model_plans", "next_job", "next_job"),
             ConfigPolicyRule("/llm/model_plans/**", "next_job", "next_job"),
+            ConfigPolicyRule("/llm/tasks", "next_job", "next_job"),
+            ConfigPolicyRule("/llm/tasks/**", "next_job", "next_job"),
             ConfigPolicyRule("/default_agent", "next_session", "next_session"),
             ConfigPolicyRule("/agents", "next_job", "next_job"),
             ConfigPolicyRule("/agents/**", "next_job", "next_job"),
             ConfigPolicyRule(
                 "/runtime/agent/run/timeout_seconds", "next_job", "next_job"
             ),
-            ConfigPolicyRule("/runtime/agent/run/mode", "next_session", "next_session"),
             ConfigPolicyRule("/runtime/gateway/connection/**", "next_job", "next_job"),
             ConfigPolicyRule(
                 "/runtime/compaction/catalog/trusted_sources",
@@ -291,6 +305,8 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
             ConfigPolicyRule("/context/compaction", "next_job", "next_job"),
             ConfigPolicyRule("/context/compaction/**", "next_job", "next_job"),
             ConfigPolicyRule("/context/source_messages/grouping", "immediate_read", "current"),
+            ConfigPolicyRule("/session_history/loading/**", "immediate_read", "current"),
+            ConfigPolicyRule("/resources/skill_sources/bundled_groups", "next_job", "next_job"),
             ConfigPolicyRule("/resources/skill_sources/gateway_updates/**", "immediate_read", "current"),
             ConfigPolicyRule("/resources/skill_sources/sources", "immediate_read", "current"),
             ConfigPolicyRule("/resources/skill_sources/sources/**", "immediate_read", "current"),

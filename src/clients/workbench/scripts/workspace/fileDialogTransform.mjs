@@ -228,6 +228,22 @@ export function transformFileDialog(root, path, source, replaceOnce) {
       }
     }`);
   contents = replaceOnce(contents, originalUpdate, update);
+  contents = `import { workspaceFileDialogResource } from ${JSON.stringify(join(root, 'src/workspace/workspaceFiles.js'))};\n` + contents;
+  contents = replaceOnce(contents, '\tprivate async createBackItem(currFolder: URI): Promise<FileQuickPickItem | undefined> {', `
+	private scopedResource(resource: URI): URI {
+		return workspaceFileDialogResource(this.options.defaultUri, resource);
+	}
+
+	private async createBackItem(currFolder: URI): Promise<FileQuickPickItem | undefined> {
+		if (currFolder.scheme === 'boxteam-file' && currFolder.path.replace(/\\/$/, '').split('/').length === 3) return undefined;`);
+  for (const [method, resource] of [
+    ['stat', 'valueUri'], ['stat', 'inputUriDirname'], ['stat', 'resources.dirname(uri)'], ['stat', 'uri'],
+    ['stat', 'parent'], ['createFolder', 'uri'], ['resolve', 'newFolder'], ['resolve', 'currentFolder'], ['exists', 'parentFolder'],
+  ]) {
+    contents = replaceOnce(contents, `this.fileService.${method}(${resource})`, `this.fileService.${method}(this.scopedResource(${resource}))`);
+  }
+  contents = replaceOnce(contents, 'return Array.isArray(result) ? result[0] : result;',
+    'const resource = Array.isArray(result) ? result[0] : result;\nreturn resource && this.scopedResource(resource);');
   contents = replaceOnce(contents, '\t\tconst backDir = await this.createBackItem(currentFolder);', '\t\tconst backDir = await this.createBackItem(currentFolder);\n    if (token.isCancellationRequested || this._store.isDisposed) return [];');
   contents = replaceOnce(contents, `\t\t} catch (e) {
 \t\t\t// ignore

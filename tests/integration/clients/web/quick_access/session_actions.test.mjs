@@ -126,6 +126,6 @@ for (const mode of ['thread-fork', 'thread-recent-fork']) test(`${mode} 同名�
     sessionId: 'same-session', source: { threadId: 'same-child-2' },
   } }]);
   const target = result.candidates.find(item => item.resource.includes(`gateway_${'b'.repeat(32)}`));
-  expect(target.buttons).toEqual(['在侧边打开', ...(mode === 'thread-recent-fork' ? ['从最近打开中移除'] : []), '复制资源 URI', '创建上下文分支']);
+  expect(target.buttons).toEqual(['在侧边打开', ...(mode === 'thread-recent-fork' ? ['从最近打开中移除'] : []), '复制资源链接', '创建上下文分支']);
   expect(result.calls).toEqual(['hide']);
 });

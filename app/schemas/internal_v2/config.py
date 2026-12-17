@@ -242,6 +242,13 @@ class ConfigModelInspectionDTO(ConfigOptionsInspectionDTO):
     model: str
 
 
+class ConfigPlanModelOptionsDTO(BaseModel):
+    model_ref: ModelReferenceDTO
+    protocol: Literal["chat_completions", "responses", "anthropic_messages"]
+    parameters: dict[str, object]
+    parameter_sources: dict[str, str]
+
+
 class ConfigProviderInspectionDTO(ConfigOptionsInspectionDTO):
     provider_id: str
 
@@ -267,18 +274,39 @@ class ConfigSourcePreflightDTO(BaseModel):
     active_provider_options: ConfigProviderInspectionDTO | None = None
 
 
+class ConfigDefinitionCopyEditDTO(BaseModel):
+    path: list[str]
+    value: dict[str, object]
+
+
+class ConfigDefinitionCopyDTO(BaseModel):
+    provider_id: str
+    model_id: str | None = None
+    edits: list[ConfigDefinitionCopyEditDTO]
+
+
+class ConfigRestartCandidateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    candidate_ref: str
+    pending_revision: int
+    target_generation: str
+    state: Literal["pending_restart", "recovery_required"]
+
+
+class ConfigRestartPreparationDTO(BaseModel):
+    candidate: ConfigRestartCandidateDTO | None
+
+
 class ConfigStartupContractDTO(BaseModel):
     """Workspace 启动 pending 所需的元数据；不返回候选 payload。"""
 
-    config_domain: Literal["workspace"] = "workspace"
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     candidate_ref: str
-    candidate_id: str
-    pending_revision: int
-    candidate_digest: str
-    effective_digest: str
     target_generation: str
-    fencing_token: str
-    secret_binding_digest: str
+    fencing_token: str = Field(repr=False)
+    expected_proof: ConfigPendingHealthProofRequest
 
 
 class ConfigRestartFailureRequest(BaseModel):
@@ -302,6 +330,10 @@ class ConfigPendingHealthProofRequest(BaseModel):
     secret_binding_digest: str = Field(min_length=1)
     generation_id: str = Field(min_length=1)
     fencing_token_digest: str = Field(min_length=1)
+
+
+class ConfigRestartReceiptDTO(BaseModel):
+    committed: bool
 
 
 class ConfigPendingDiscardRequest(BaseModel):

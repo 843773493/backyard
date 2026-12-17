@@ -8,6 +8,7 @@ from copy import deepcopy
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
+from langgraph.checkpoint.serde.types import _DeltaSnapshot
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Overwrite
 
@@ -92,7 +93,12 @@ async def test_unpublished_write_survives_restart_then_publishes_lossless_refere
             reopened.put_writes(root, [("messages", [answer.model_copy(update={"content": "不同正文"})])], "task", "model")
         assert _pending_row(index) == published
         history = await reopened.aget_delta_channel_history(config=child, channels=["messages"]) if asynchronous else reopened.get_delta_channel_history(config=child, channels=["messages"])
-        assert history["messages"]["writes"] == [("task", "messages", [answer])]
+        assert history["messages"]["writes"] == []
+        seed = history["messages"]["seed"]
+        messages = seed.value if isinstance(seed, _DeltaSnapshot) else seed
+        assert [(message.id, message.content) for message in messages] == [
+            (message.id, message.content) for message in (user, answer)
+        ]
 
 
 @pytest.mark.parametrize("shape", ["remove", "clear", "overwrite", "reset", "empty", "tuple"])

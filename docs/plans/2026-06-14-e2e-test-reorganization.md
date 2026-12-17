@@ -1,5 +1,7 @@
 # E2E 测试目录整理计划
 
+> **历史计划。** 下文记录早期测试文件迁移。当前层级与 fixture 归属见[测试目录规范](../../tests/AGENTS.md)，运行约定见[测试与验证](../architecture/testing-and-verification.md)。
+
 ## 当前文件分析
 
 | 现有文件 | 核心场景 | 目标文件 |

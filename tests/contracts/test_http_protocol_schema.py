@@ -49,7 +49,6 @@ from app.schemas.internal_v2.text_mutation import (
     CreateText,
     TextMutationReceiptDTO,
     TextMutationRequest,
-    TextMutationSnapshotDTO,
 )
 from app.schemas.internal_v2.tool import ToolSelectionPatchRequest
 from app.schemas.internal_v2.tool_test import ToolTestStartRequest
@@ -294,10 +293,8 @@ def test_execution_http_routes_check_actual_job_and_goal_roots(http_openapi: Jso
                 body = response.get("content", {}).get("application/json")
                 if status.startswith("2") and body is not None:
                     pending.append(body["schema"])
-    # 派发快照由真实消息接受回执嵌套暴露，并非独立 HTTP 回包。
-    pending.append(schemas["MessageRunAccepted"]["properties"]["dispatch"])
     roots = _public_roots(http_openapi, pending)
-    assert roots == {"JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO", "JobDispatchSnapshotDTO",
+    assert roots == {"JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO",
                      "SessionGoalSetRequest", "SessionGoalClearRequest",
                      "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO"}
     assert roots <= HTTP_JSON_DESCRIPTORS.keys(), f"执行入口缺少 proto 结构校验: {sorted(roots - HTTP_JSON_DESCRIPTORS.keys())}"
@@ -373,7 +370,6 @@ def test_session_http_routes_check_create_update_list_detail_and_information_roo
     ("SessionCreateRequest", "folder_id", {"type": "integer"}),
     ("ThreadSelectionUpdateRequest", "agent_id", {"type": "integer"}),
     ("SessionDTO", "created_at", {"type": "integer"}),
-    ("SessionGenerationOriginDTO", "generator_id", {"type": "integer"}),
     ("SessionInformationResourceSummaryDTO", "active", {"type": "object"}),
     ("SessionInformationResourceDTO", "updated_at", {"type": "integer"}),
     ("SessionInformationRelationsDTO", "child_ids", {"type": "object"}),
@@ -501,7 +497,7 @@ def test_persistent_task_http_routes_check_definition_control_run_and_import_roo
     roots = _public_roots(http_openapi, pending)
     assert roots == {
         "PersistentTaskCreateRequest", "PersistentTaskUpdateRequest", "PersistentTaskControlRequest",
-        "PersistentTaskCheckRequest", "PersistentTaskNotificationRequest", "SessionGeneratorImportRequest",
+        "PersistentTaskCheckRequest", "PersistentTaskNotificationRequest",
         "PersistentTaskDTO", "PersistentTaskListDTO", "PersistentTaskRunDTO",
         "PersistentTaskRunListDTO", "PersistentTaskRunDetailDTO",
     }
@@ -514,11 +510,9 @@ def test_persistent_task_http_routes_check_definition_control_run_and_import_roo
     ("PersistentTaskDTO", "application_type", {"type": "integer"}),
     ("TaskTriggerDTO", "interval_seconds", {"type": "string"}),
     ("RuntimeSourceActionDTO", "target_uri", {"type": "integer"}),
-    ("SessionGenerationActionDTO", "generation", {"type": "string"}),
     ("TaskInputConsumptionDTO", "request_hash", {"type": "integer"}),
     ("TaskRuntimeStatusDTO", "recovering_tasks", {"type": "string"}),
     ("TaskScriptCheckDTO", "command", {"type": "object"}),
-    ("SessionGeneratorImportRequest", "workspace_ids", {"type": "array", "items": {}}),
 ])
 def test_persistent_task_http_schema_rejects_definition_union_run_and_import_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
@@ -610,12 +604,11 @@ def test_text_mutation_http_route_checks_actual_command_and_transfer_roots(http_
     ("CreateText", "content", {"type": "integer"}),
     ("EditText", "replace_all", {"type": "string"}),
     ("PatchText", "input", {"type": "integer"}),
-    ("TextMutationTransferDTO", "snapshots", {"type": "object"}),
+    ("TextMutationTransferDTO", "receipt", {"type": "string"}),
     ("TextMutationReceiptDTO", "retryable", {"type": "integer"}),
     ("TextMutationFileDTO", "exists", {"type": "string"}),
-    ("TextMutationSnapshotDTO", "after_exists", {"type": "string"}),
 ])
-def test_text_mutation_http_schema_rejects_command_map_receipt_and_snapshot_drift(
+def test_text_mutation_http_schema_rejects_command_map_and_receipt_drift(
     http_openapi: JsonSchemaValue, model: str, field: str, shape: JsonSchemaValue,
 ) -> None:
     http_openapi["components"]["schemas"][model]["properties"][field] = shape
@@ -649,11 +642,7 @@ def test_text_mutation_structure_checks_preserve_command_uri_and_postcondition_r
         TextMutationReceiptDTO(status="success", effect="completed", target="/etc/hosts")
     with pytest.raises(ValidationError, match="retryable"):
         TextMutationReceiptDTO.model_validate({"status": "error", "effect": "unknown", "retryable": True})
-    with pytest.raises(ValidationError, match="缺少可核后件"):
-        TextMutationSnapshotDTO(uri=uri, before_exists=True, before_content="正文")
-    snapshot = TextMutationSnapshotDTO(uri=uri, before_exists=True, before_content="/etc/hosts",
-                                       after_exists=False, after_content="")
-    assert snapshot.before_content == "/etc/hosts" and snapshot.after_exists is False
+
 
 
 @pytest.mark.parametrize(("model", "field", "shape"), [
@@ -751,11 +740,11 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "SessionForkRequest", "SessionForkResultDTO", "ForkSourceCaptureDTO", "SessionForkOwnerReference",
     "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
     "ThreadSelectionDTO", "ThreadSelectionUpdateRequest",
-    "SessionGenerationOriginDTO", "SessionInformationResourceDTO",
+    "SessionInformationResourceDTO",
     "McpToolDTO", "ToolTestAttemptDTO",
-    "PersistentTaskCreateRequest", "TaskInputConsumptionDTO", "TaskActionDTO", "SessionGeneratorImportRequest",
+    "PersistentTaskCreateRequest", "TaskInputConsumptionDTO", "TaskActionDTO",
     "TextMutationRequest", "CreateText", "EditText", "PatchText",
-    "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO", "TextMutationSnapshotDTO",
+    "TextMutationTransferDTO", "TextMutationReceiptDTO", "TextMutationFileDTO",
     "SessionContextReadRequest", "SessionContextResourceDTO", "SessionContextProvenanceRefDTO",
     "SessionContextSearchMatchDTO", "SessionSkillUntrackResultDTO",
     "AgentDTO", "ConfiguredModelDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",

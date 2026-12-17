@@ -104,10 +104,10 @@ async def test_gc_removes_unreferenced_historical_detail_from_target_node_only(
         )
 
         expired_before = datetime.now(UTC) + timedelta(days=2)
-        candidates = target_saver._storage.assemblies.list_expired_context_plan_details(
+        candidates = target_saver._storage.assemblies.context_detail_gc_candidates(
             target_session_id, target_thread_id, expired_before=expired_before,
         )
-        assert candidates == (record.detail_ref,)
+        assert candidates == {record.detail_ref: False}
         assert target_saver.gc_context_plan_details(
             target_session_id, target_thread_id, expired_before=expired_before,
         ) == (record.detail_ref,)
@@ -263,7 +263,7 @@ async def test_complete_mixed_members_survive_five_real_persistence_paths(
             )
             placeholders = ",".join("?" for _ in protected_keys)
         # 以未来 GC cutoff 取得原 manifest 一致的候选，不篡改不可变正文的到期字段。
-        candidates = restarted._storage.assemblies.list_expired_context_plan_details(
+        candidates = restarted._storage.assemblies.context_detail_gc_candidates(
             target_session_id, target_thread,
             expired_before=datetime.now(UTC) + timedelta(days=31),
         )
@@ -332,8 +332,8 @@ async def test_checkpoint_restore_preserves_frozen_mcp_parent_and_members(
         assembly_id=assembly.assembly_id,
     )
     # 使用真实 prepare 投影出的 accepted root，不能构造第二份用户输入。
-    user = next(message for message in prepared["messages"] if isinstance(message, HumanMessage))
-    assert "item-" + user.id == accepted["root_input_item_id"]
+    user, = [message for message in prepared["messages"] if isinstance(message, HumanMessage)
+             and "item-" + message.id == accepted["root_input_item_id"]]
     checkpoint = empty_checkpoint()
     checkpoint["id"] = "members-checkpoint"
     checkpoint["channel_values"] = {"messages": [user]}
@@ -451,7 +451,7 @@ async def test_checkpoint_restore_preserves_frozen_mcp_parent_and_members(
             assert isinstance(rewound_messages[0], HumanMessage)
             assert target_codec.to_dict(rewound_messages[0]) == restored_projection
 
-    # rewind 提交后重新创建 Saver，后继只消费 control 里已提交的精确引用。
+    # rewind 提交后重新创建 Saver，按原封存身份冷读 MCP 资源绑定。
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         with closing(sqlite3.connect(cold._storage.storage.index_path(
             target_session, "", thread_id=target_thread,
@@ -462,26 +462,17 @@ async def test_checkpoint_restore_preserves_frozen_mcp_parent_and_members(
         assert len(control_rows) == 1
         control = json.loads(control_rows[0][0])
         assert control["source_checkpoint_id"] == restored_checkpoint.checkpoint["id"]
-        assert control["resource_activation_refs"] == [{
-            "assembly_id": assembly.assembly_id,
-            "turn_id": frozen.turn_id,
-            "activation_snapshot_id": frozen.activation_snapshot_id,
-            "plan_hash": assembly.plan_hash,
-            "request_hash": assembly.request_hash,
-            "bindings_hash": frozen.bindings_hash,
-            "activation_provenance_hash": frozen.activation_provenance_hash,
-        }]
-        ref = control["resource_activation_refs"][0]
+        assert "resource_activation_refs" not in control
         restored = cold.load_sealed_resource_activation(
-            target_session, thread_id=target_thread, assembly_id=ref["assembly_id"],
-            plan_hash=ref["plan_hash"], request_hash=ref["request_hash"],
+            target_session, thread_id=target_thread, assembly_id=assembly.assembly_id,
+            plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
         )
-        assert restored.activation_snapshot_id == ref["activation_snapshot_id"]
+        assert restored.activation_snapshot_id == frozen.activation_snapshot_id
         assert (restored.owner_session_id, restored.owner_thread_id) == (session, thread)
         assert restored.to_dict() == frozen.to_dict()
         assert restored.parent.to_dict() == frozen.parent.to_dict()
-        assert restored.bindings_hash == ref["bindings_hash"] == frozen.bindings_hash
-        assert restored.activation_provenance_hash == ref["activation_provenance_hash"]
+        assert restored.bindings_hash == frozen.bindings_hash
+        assert restored.activation_provenance_hash == frozen.activation_provenance_hash
         assert lineage_manifest(restored) == lineage_manifest(frozen)
         restored_parent = next(
             binding for binding in restored.bindings

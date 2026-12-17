@@ -6,16 +6,24 @@ import asyncio
 import json
 import sqlite3
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 from typing import Literal
 
 import pytest
 
+from app.agents import agent_factory, tool_set_producer
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import thread_resource_uri
+from app.domain.itemized.epoch.prefix_epoch import EpochReason
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
+from app.domain.itemized.hashing import sha256_jcs
+from app.domain.persistent_task_storage import STORED_TASK_TRIGGER
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from tests.harness.performance.report import distribution
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     ModelReplayCase,
     RestartRuntimeSourceCase,
@@ -211,7 +219,74 @@ async def test_context_only_task_is_saved_once_and_real_user_consumes_it(source_
         proof["execution_id"], proof["model_call_id"], proof["assembly_id"], proof["request_hash"],
     )]
     assert consumed["execution_outcome"] is None
-    case.write_actual("context-only-task", {"task": task, "run": actual, "request": case.request(call)})
+    samples = []
+    for _ in range(21):
+        started = perf_counter()
+        observed = await case.client.get(endpoint)
+        envelope = observed.json()
+        elapsed_ms = (perf_counter() - started) * 1000
+        assert observed.status_code == 200 and envelope["data"] == consumed
+        assert observed.headers["X-Request-ID"] == envelope["request_id"]
+        samples.append({"elapsed_ms": elapsed_ms, "response_bytes": len(observed.content),
+                        "request_id": envelope["request_id"]})
+    warm = distribution([sample["elapsed_ms"] for sample in samples[1:]])
+    case.write_actual("context-only-task", {
+        "task": task, "run": actual, "request": case.request(call),
+        "detail_first": samples[0], "detail_warm": samples[1:], "detail_distribution": warm,
+    })
+    assert warm["p95_ms"] <= 500 and warm["max_ms"] <= 1500, warm
+
+
+@pytest.mark.asyncio
+async def test_published_reminder_is_read_at_next_tool_boundary_of_same_execution(
+    source_case: RuntimeSourceCase,
+) -> None:
+    case = source_case
+    session_id, thread_id, target = await _target(case)
+    task = await _create(case, _configuration(target))
+    held = _tool_reply("read_file", {"path": "README.md"}, "hold-reminder-tool")
+    parallel = _tool_reply("read_file", {"path": "README.md"}, "parallel-reminder-tool")
+    parallel["tool_calls"][0]["index"] = 1
+    first, follow_up, final = await case.plan(session_id, [
+        {"tool_calls": [*held["tool_calls"], *parallel["tool_calls"]]},
+        _tool_reply("read_file", {"path": "README.md"}, "after-reminder-tool"),
+        {"content": "已读取服务就绪提醒。"},
+    ])
+    hold = first + ":tool-call:hold-reminder-tool"
+    phase = "canonical.tool_result.before_commit"
+    case.control.arm(hold, phase)
+    try:
+        accepted = await _send(case, session_id, "执行工具后继续。")
+        await asyncio.to_thread(case.control.acknowledged, hold, phase, 25)
+        run = await _check(case, task)
+        delivered = await _run(case, task, run)
+        assert delivered["delivery"]["state"] == "saved"
+        assert delivered["delivery"]["job_id"] is None
+        endpoint = f"{ROOT}/{task['task_id']}/runs/{run['run_id']}"
+        before = (await case.client.get(endpoint)).raise_for_status().json()["data"]
+        assert before["consumption"] is None
+        original = case.request(first)["messages"]
+        assert "task-original-private" not in _wire_text(original)
+    finally:
+        case.control.release(hold, phase)
+    await _job(case, accepted["job_id"])
+    messages = case.request(follow_up)["messages"]
+    assert _wire_text(messages).count("task-original-private") == 1
+    tools = {message["tool_call_id"]: i for i, message in enumerate(messages) if message["role"] == "tool"}
+    reminder_index = next(i for i, message in enumerate(messages) if "task-original-private" in _wire_text(message))
+    assert tools.keys() == {"hold-reminder-tool", "parallel-reminder-tool"}
+    assert reminder_index > max(tools.values())
+    final_messages = case.request(final)["messages"]
+    assert final_messages[:len(messages)] == messages
+    assert _wire_text(final_messages).count("task-original-private") == 1
+    assert case.request(first)["messages"] == original
+    proof = (await case.client.get(endpoint)).raise_for_status().json()["data"]["consumption"]
+    assert case.sql(session_id, thread_id, "SELECT execution_id,job_id FROM executions") == [
+        (proof["execution_id"], accepted["job_id"]),
+    ]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(0,)]
+    case.write_actual("reminder-at-tool-boundary", {"before": before, "consumption": proof, "first": original, "following": messages})
 
 
 @pytest.mark.asyncio
@@ -283,7 +358,7 @@ async def test_after_delivery_task_runs_accepted_work_after_automatic_completion
     configuration = _configuration(target, "context_and_run")
     configuration["policies"]["completion"] = "after_delivery"
     task = await _create(case, configuration)
-    tool_call_id = "automation-read"
+    tool_call_id = "task-read"
     user_call, task_call, task_result_call, following_call = await case.plan(session_id, [
         {"content": "用户工作完成"},
         _tool_reply("read_file", {"path": "README.md"}, tool_call_id),
@@ -399,9 +474,9 @@ async def test_busy_task_queues_without_fake_user_turn_and_cancels_unstarted_wor
     assert detail["consumption"] is None
     assert detail["execution_outcome"] == "cancelled"
     assert case.call_count(session_id, thread_id) == 1
-    automation_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger='automation'")
+    task_turn, = case.sql(session_id, thread_id, "SELECT turn_id FROM turn_acceptances WHERE task_trigger=?", (STORED_TASK_TRIGGER,))
     assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id FROM executions ORDER BY created_at") == [
-        ("turn", user["turn_id"]), ("turn", automation_turn[0]),
+        ("turn", user["turn_id"]), ("turn", task_turn[0]),
     ]
     notice_id, = case.sql(session_id, thread_id,
         "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='task_input'", (delivery["execution_id"],))[0]
@@ -590,7 +665,7 @@ async def test_worker_failures_are_visible_and_shutdown_retrieves_the_failure(
     case = source_case
     runtime = case.container.persistent_task_runtime
     await runtime.stop()
-    original = runtime.store.list_automations
+    original = runtime.store.list_persistent_tasks
 
     def broken_store():
         raise RuntimeError("task-storage-fault")
@@ -598,7 +673,7 @@ async def test_worker_failures_are_visible_and_shutdown_retrieves_the_failure(
     try:
         if stage == "running":
             await runtime.start()
-        monkeypatch.setattr(runtime.store, "list_automations", broken_store)
+        monkeypatch.setattr(runtime.store, "list_persistent_tasks", broken_store)
         if stage == "initialization":
             with pytest.raises(RuntimeError, match="task-storage-fault"):
                 await runtime.start()
@@ -613,7 +688,7 @@ async def test_worker_failures_are_visible_and_shutdown_retrieves_the_failure(
         assert response.status_code == 500, response.text
         assert "后台运行失败（RuntimeError）" in response.text
         assert "task-storage-fault" not in response.text
-        monkeypatch.setattr(runtime.store, "list_automations", original)
+        monkeypatch.setattr(runtime.store, "list_persistent_tasks", original)
         snapshot = (await case.client.get(ROOT)).json()["data"]
         assert snapshot["runtime"]["state"] == "failed"
         assert "原始诊断日志" in snapshot["runtime"]["error"]
@@ -622,7 +697,7 @@ async def test_worker_failures_are_visible_and_shutdown_retrieves_the_failure(
             await runtime.stop()
         assert runtime._worker is None and runtime._inflight == {}
     finally:
-        monkeypatch.setattr(runtime.store, "list_automations", original)
+        monkeypatch.setattr(runtime.store, "list_persistent_tasks", original)
         if runtime._worker is not None:
             with pytest.raises(RuntimeError, match="task-storage-fault"):
                 await runtime.stop()
@@ -745,6 +820,7 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     assert case.sql(session_id, thread_id, "SELECT execution_origin,turn_id,outcome FROM executions") == [("turn", goal_turn[0], "completed")]
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
     assert case.call_count(session_id, thread_id) == 3 and len(case.requests()) == 3
+    system_root = case.request(first_call)["input"][0]
     for call in (first_call, second_call, third_call):
         root, = case.sql(session_id, thread_id,
             "SELECT item.turn_id,item.wire_role,item.execution_id FROM context_assemblies assembly "
@@ -753,6 +829,16 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
             "WHERE assembly.model_call_id=? AND selected.included=1 AND item.semantic_kind='task_input'", (call,))
         assert root[:2] == (goal_turn[0], "user") and root[2]
         native = case.request(call)["input"]
+        assert native[0] == system_root and system_root["role"] == "system"
+        sources = [
+            (entry["role"], block)
+            for entry in native if entry.get("role") in {"system", "user"}
+            for part in entry["content"] if part.get("text", "").startswith("<context_sources ")
+            for block in parse_source_blocks(part["text"])
+            if block.source_identity == "instruction:persistent-tasks"
+        ]
+        (role, policy), = sources
+        assert role == "system" and policy.root_placement == "root_eligible"
         task_position, = [index for index, entry in enumerate(native)
                           if "本轮由任务运行时启动" in _wire_text(entry)]
         assert native[task_position]["role"] == root[1]
@@ -771,6 +857,76 @@ async def test_goal_activation_keeps_request_identity_and_completes_through_the_
     # 显式验证 worker 排空，而不是把测试函数结束误记为生命周期完成。
     await asyncio.wait_for(case.container.persistent_task_runtime.stop(), 5)
     assert case.container.persistent_task_runtime._worker is None
+
+
+async def test_persistent_task_policy_retires_legacy_goal_prompt_at_toolset_boundary(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    session, thread, _ = await _target(case)
+    register = agent_factory.register_instruction_producer
+    policy_keys = tool_set_producer.build_toolset_policy_keys
+    old_id = "instruction:goal-control"
+    source_id = "instruction:persistent-tasks"
+
+    def register_legacy(manager, spec):
+        if spec.source_id == source_id:
+            revision = sha256_jcs({"content": spec.content})
+            spec = replace(spec, source_id=old_id, source_kind="goal_control_policy", name="Goal 控制规则",
+                           root_placement="tail_only", policy_key=None, revision=revision,
+                           update_binding=replace(spec.update_binding, publication_revision=revision))
+        register(manager, spec)
+
+    def policy_frames(call, identity=source_id):
+        return [
+            (message["role"], block)
+            for message in case.request(call)["messages"]
+            if message["role"] in {"system", "user"} and message["content"].startswith("<context_sources ")
+            for block in parse_source_blocks(message["content"])
+            if block.source_identity == identity
+        ]
+
+    def assembly(call):
+        (assembly_id,), = case.sql(session, thread, "SELECT assembly_id FROM context_assemblies WHERE model_call_id=?", (call,))
+        return case.container.checkpointer.get_context_assembly(session, thread, assembly_id=assembly_id)
+
+    with monkeypatch.context() as old_release:
+        old_release.setattr(agent_factory, "register_instruction_producer", register_legacy)
+        old_release.setattr(tool_set_producer, "build_toolset_policy_keys", lambda names, **_: policy_keys(names))
+        old_call, = await case.plan(session, [{"content": "旧版正常结束"}], thread_id=thread)
+        await _job(case, (await _send(case, session, "旧版用户消息"))["job_id"])
+    (role, old_policy), = policy_frames(old_call, old_id)
+    assert role == "user" and old_policy.root_placement == "tail_only"
+    old_seal = assembly(old_call).to_dict()
+    await case.container.agent_execution_service._residency_tracker.close(session_id=session)
+
+    original_body = old_policy.body
+    updated_body = original_body + "\nR12 软件规则更新验收。"
+    for index, (prompt, body) in enumerate((
+        ("换版后的用户正文", original_body), ("同一前缀继续", original_body), ("规则升级后续发", updated_body),
+    )):
+        if index == 2:
+            await case.container.agent_execution_service._residency_tracker.close(session_id=session)
+            monkeypatch.setattr(agent_factory, "PERSISTENT_TASK_SYSTEM_PROMPT", body)
+        call, = await case.plan(session, [{"content": "新版正常结束"}], thread_id=thread)
+        await _job(case, (await _send(case, session, prompt))["job_id"])
+        (role, policy), = policy_frames(call)
+        assert not policy_frames(call, old_id)
+        assert role == "system" and policy.root_placement == "root_eligible"
+        assert policy.revision != old_policy.revision and policy.body == body
+        messages = case.request(call)["messages"]
+        assert messages[-1] == {"role": "user", "content": prompt}
+        assert case.request(old_call)["tools"] == case.request(call)["tools"]
+        binding = assembly(call).seal_binding
+        assert binding.prefix.state.epoch.reason == EpochReason.TOOLSET_CHANGED
+        if index == 0:
+            new_root = messages[0]
+            new_epoch = binding.prefix.state.epoch
+        elif index == 1:
+            assert messages[0] == new_root and binding.prefix.state.epoch == new_epoch
+        else:
+            assert binding.prefix.state.epoch.ordinal == new_epoch.ordinal + 1
+    assert assembly(old_call).to_dict() == old_seal
 
 
 @pytest.mark.asyncio
@@ -888,7 +1044,7 @@ async def test_goal_budget_only_closes_the_original_turn(source_case: RuntimeSou
 @pytest.mark.parametrize("source_case", [
     {"model_protocol": "responses", "fallback_protocol": "chat_completions"},
 ], indirect=True)
-async def test_automation_task_root_survives_cross_protocol_fallback(source_case: RuntimeSourceCase) -> None:
+async def test_persistent_task_root_survives_cross_protocol_fallback(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id, thread_id, target = await _target(case)
     task = await _create(case, _configuration(target, "context_and_run"))
@@ -913,11 +1069,11 @@ async def test_automation_task_root_survives_cross_protocol_fallback(source_case
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"model_protocol": "responses"}], indirect=True)
-async def test_missing_native_task_body_does_not_dispatch(source_case: RuntimeSourceCase, monkeypatch) -> None:
+async def test_missing_native_task_body_does_not_dispatch(source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services.infrastructure.rollout_context.provider import native_request
 
     case = source_case
-    _session_id, _thread_id, target = await _target(case)
+    session_id, thread_id, target = await _target(case)
     task = await _create(case, _configuration(target, "context_and_run"))
     project = native_request.project_runtime_notice_content
 
@@ -929,6 +1085,35 @@ async def test_missing_native_task_body_does_not_dispatch(source_case: RuntimeSo
     run = await _run(case, task, await _check(case, task))
     job = await _job(case, run["delivery"]["job_id"], "failed")
     assert "native task_input 缺少模型正文" in job["error_message"]
+    endpoint = f"{ROOT}/{task['task_id']}/runs/{run['run_id']}"
+    response = await case.client.get(endpoint)
+    assert response.status_code == 200, response.text
+    detail = response.json()["data"]
+    assert detail["execution_outcome"] == "failed" and detail["consumption"] is None
+    assert "task-original-private" in detail["action_content"]
+
+    store = case.container.persistent_task_service._store
+    read_run = store.run
+
+    def mismatched_execution(task_id: str, run_id: str):
+        original = read_run(task_id, run_id)
+        return original.model_copy(update={"delivery": original.delivery.model_copy(update={"execution_id": "other"})})
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store, "run", mismatched_execution)
+        rejected = await case.client.get(endpoint)
+        assert rejected.status_code == 500 and "任务绑定执行与原投递准入不一致" in rejected.json()["message"]
+        assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"]
+
+    # 删除末条投递会破坏提交边界，详情入口必须报告损坏且不补造正文。
+    item_id = run["delivery"]["item_id"]
+    index = case.container.checkpointer._storage.storage.root(session_id, thread_id=thread_id) / "index.sqlite"
+    with sqlite3.connect(index) as connection:
+        connection.execute("DELETE FROM item_catalog WHERE item_id = ?", (item_id,))
+    missing = await case.client.get(endpoint)
+    assert missing.status_code == 500 and "database_meta 与 item catalog 末尾边界不一致" in missing.json()["message"]
+    assert missing.headers["X-Request-ID"] == missing.json()["request_id"]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM item_catalog WHERE item_id = ?", (item_id,)) == [(0,)]
     assert case.requests() == []
 
 
@@ -977,31 +1162,31 @@ async def test_model_manages_the_same_goal_as_the_session_api(source_case: Runti
     assert (await case.client.get(path)).json()["data"]["goal"] is None
 
 
-async def test_model_manages_only_automation_targeting_its_thread(source_case: RuntimeSourceCase) -> None:
+async def test_model_manages_only_persistent_task_targeting_its_thread(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id, thread_id, target = await _target(case)
     _, _, other_target = await _target(case)
     foreign = await _create(case, _configuration(other_target), "foreign-target")
     task = await _create(case, _configuration(target), "current-target")
-    config = {**_configuration(target), "name": "已更新的自动化"}
+    config = {**_configuration(target), "name": "已更新的持久任务"}
     calls = await case.plan(session_id, [
-        _tool_reply("manage_task", {"kind": "automation", "action": "list"}, "call_task_list"),
+        _tool_reply("manage_task", {"kind": "persistent_task", "action": "list"}, "call_task_list"),
         _tool_reply("manage_task", {
-            "kind": "automation", "action": "delete", "task_id": foreign["task_id"],
+            "kind": "persistent_task", "action": "delete", "task_id": foreign["task_id"],
             "expected_revision": foreign["revision"],
         }, "call_task_foreign"),
         _tool_reply("manage_task", {
-            "kind": "automation", "action": "edit", "task_id": task["task_id"],
+            "kind": "persistent_task", "action": "edit", "task_id": task["task_id"],
             "expected_revision": task["revision"], "configuration": config,
         }, "call_task_edit"),
         _tool_reply("manage_task", {
-            "kind": "automation", "action": "create", "configuration": {
-                **_configuration(target), "name": "由模型创建的自动化",
+            "kind": "persistent_task", "action": "create", "configuration": {
+                **_configuration(target), "name": "由模型创建的持久任务",
             },
         }, "call_task_create"),
-        {"content": "已更新本 Thread 的自动化。"},
+        {"content": "已更新本 Thread 的持久任务。"},
     ], thread_id=thread_id)
-    job = (await _send(case, session_id, "更新本线程的自动化名称。"))["job_id"]
+    job = (await _send(case, session_id, "更新本线程的持久任务名称。"))["job_id"]
     await _job(case, job)
     listed = case.tool_result(f"{calls[0]}:tool-call:call_task_list")
     assert listed["thread_uri"] == target
@@ -1010,11 +1195,11 @@ async def test_model_manages_only_automation_targeting_its_thread(source_case: R
     assert (await case.client.get(f"{ROOT}/{foreign['task_id']}")).json()["data"]["lifecycle"] == "active"
     assert (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]["configuration"]["name"] == config["name"]
     created = case.tool_result(f"{calls[3]}:tool-call:call_task_create")
-    assert (await case.client.get(f"{ROOT}/{created['task_id']}")).json()["data"]["configuration"]["name"] == "由模型创建的自动化"
+    assert (await case.client.get(f"{ROOT}/{created['task_id']}")).json()["data"]["configuration"]["name"] == "由模型创建的持久任务"
 
 
 @pytest.mark.asyncio
-async def test_session_archival_serializes_with_messages_and_automation(restart_source_case: RestartRuntimeSourceCase) -> None:
+async def test_session_archival_serializes_with_messages_and_persistent_task(restart_source_case: RestartRuntimeSourceCase) -> None:
     from uuid import uuid4
 
     from httpx import Request
@@ -1060,7 +1245,7 @@ async def test_session_archival_serializes_with_messages_and_automation(restart_
         for path, data in (
             ("/resources/terminals", {}),
             ("/resources/browsers", {"thread_id": thread_id}),
-            ("/debug/node/configurations", {"thread_id": thread_id, "name": "归档调试准入"}),
+            ("/debug/node/action", {"thread_id": thread_id, "action": "stop"}),
         ):
             response = await case.client.post(f"/api/v1{path}", json={"session_id": session_id, **data})
             assert response.status_code == 409 and response.json()["detail"]["code"] == code, response.text

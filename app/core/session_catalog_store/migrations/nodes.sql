@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     main_thread_id TEXT,
     session_kind TEXT CHECK (session_kind IN ('normal', 'context_fork')),
     context_source_session_id TEXT,
+    -- TODO(会话生成下线): 该列已无读写方，待 catalog v18 迁移连同 revision trigger 一并移除。
     generation_origin_json TEXT CHECK (generation_origin_json IS NULL OR json_valid(generation_origin_json)),
     updated_at TEXT,
     CHECK (

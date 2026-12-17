@@ -8,15 +8,14 @@ import shutil
 import sqlite3
 from collections.abc import Callable
 from contextlib import ExitStack, closing
+from copy import deepcopy
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 from uuid import uuid4
 
 import jsonschema
 import portalocker
-import psutil
 
-from app.core.atomic_fs import fsync_directory
 from app.core.config_migration_guard import (
     config_migration_marker,
     require_settled_config_migration,
@@ -26,8 +25,11 @@ from app.core.config_sources import (
     config_revision,
     read_stable_config_file,
 )
+from app.core.filesystem import fsync_directory
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.config.recovery import live_gateway_generations
+from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
 from app.services.infrastructure.config.state import (
     restore_environment_secret_references,
 )
@@ -43,9 +45,13 @@ from configs.maintenance.runtime_logging_storage import (
     migrate_database,
     migrated_active_payload,
     migrated_payload,
+    prepare_workspace_v7_snapshot,
     replace_configuration_rows,
 )
 from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import prepare_v6_snapshot
+from configs.migrations.gateway.v6_sqlite_to_v6_sqlite import (
+    migrate_gateway_v6_baseline,
+)
 from configs.migrations.workspace.v3_sqlite_to_v4_sqlite import prepare_v4_snapshot
 from configs.runtime import (
     merge_json_objects,
@@ -106,11 +112,9 @@ def _lock_databases(paths: list[Path], stack: ExitStack) -> dict[Path, sqlite3.C
         connection.execute("BEGIN IMMEDIATE")
         stack.callback(connection.rollback)
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name='gateway_runtime_generation'").fetchone():
-            for row in connection.execute(
-                "SELECT process_id FROM gateway_runtime_generation WHERE state NOT IN ('closed','failed') AND process_id IS NOT NULL"
-            ):
-                if psutil.pid_exists(int(row[0])):
-                    raise RuntimeError(f"Gateway 换代进程仍存活，必须先停止服务再迁移: pid={row[0]}")
+            live = live_gateway_generations(connection)
+            if live:
+                raise RuntimeError(f"Gateway 换代进程仍存活，必须先停止服务再迁移: {live}")
         connections[path] = connection
     return connections
 
@@ -160,12 +164,12 @@ def validate_runtime_logging_plan(
                 jsonschema.validate(candidate, schemas["gateway"])
             except jsonschema.ValidationError as error:
                 raise ValueError(f"配置验证失败: Gateway 来源层={item.identity}") from error
-    for path, payload in files.items():
-        if path.name.startswith("gateway"):
+    for item in plan.inputs:
+        if item.kind == "file" and item.domain == "gateway" and item.path in files:
             try:
-                jsonschema.validate(payload, schemas["gateway"])
+                jsonschema.validate(files[item.path], schemas["gateway"])
             except jsonschema.ValidationError as error:
-                raise ValueError(f"配置验证失败: Gateway 来源文件={path}") from error
+                raise ValueError(f"配置验证失败: Gateway 来源文件={item.path}") from error
     for item in plan.inputs:
         if item.kind != "file" or item.domain != "gateway" or item.payload is None or item.config_version == 6:
             continue
@@ -227,12 +231,25 @@ def validate_runtime_logging_plan(
         if item.kind in {"active", "pending"} and item.payload is not None:
             if item.path in workspace_upgrades or item.path in gateway_upgrades:
                 continue
-            candidate = migrated_active_payload(item.payload, item.domain, plan)
+            if item.domain == "workspace" and item.config_version == 6:
+                prepare_workspace_v7_snapshot(
+                    plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
+                )
+                continue
+            candidate = migrated_active_payload(item.payload, item.domain, plan, baseline=item.source_baseline or {})
             if item.domain == "workspace":
                 candidate = cast(dict[str, object], restore_environment_secret_references(candidate))
                 validate_config_payload(candidate, schema=schemas["workspace"])
             else:
                 validate_config_payload(candidate, schema=schemas["gateway"])
+                if item.retires_gateway_defaults:
+                    baseline = migrate_gateway_v6_baseline(
+                        deepcopy(item.source_baseline or {}), project_root=project_root,
+                        transfer_legacy_skills=plan.transfer_legacy_skills,
+                    )
+                    for detail in baseline.values():
+                        if isinstance(detail, dict) and isinstance(document := detail.get("document"), dict):
+                            validate_config_document_payload(document, schema=schemas["gateway"])
 
 
 def _prepare(
@@ -268,17 +285,20 @@ def _prepare(
         assets.append({"kind": "file", "path": str(item.path), "before": str(before), "after": str(after),
                        "before_digest": original.digest, "after_digest": _digest(after)})
     for index, (path, connection) in enumerate(connections.items()):
-        domain: ConfigDomain = next(domain for domain, database in plan.databases if database == path)
         before, after = migration_root / f"db-{index}.before.sqlite", migration_root / f"db-{index}.after.sqlite"
         _backup_database(path, before)
         atomic_write(after, before.read_bytes(), 0o600)
         with closing(_connection(after)) as target:
             target.execute("BEGIN IMMEDIATE")
-            migrate_database(
-                target, domain=domain, source_path=path, plan=plan, file_digests=digests,
-                connection_entries=connection_entries,
-                project_root=project_root,
-            )
+            if path == home / "config/workspace-source.sqlite":
+                WorkspaceSourceOwner.apply_superseded_deliveries(target, plan.source_settlements)
+            else:
+                domain: ConfigDomain = next(domain for domain, database in plan.databases if database == path)
+                migrate_database(
+                    target, domain=domain, source_path=path, plan=plan, file_digests=digests,
+                    connection_entries=connection_entries,
+                    project_root=project_root,
+                )
             target.commit()
             after_digest = _database_digest(target)
         assets.append({"kind": "database", "path": str(path), "before": str(before), "after": str(after),
@@ -294,7 +314,7 @@ def _prepare(
     return {"state": "prepared", "workspaces": [str(path) for path in workspaces], "assets": assets,
             "backup_root": str(migration_root), "settings": plan.settings,
             "guards": list(dict.fromkeys([str(item.path) for item in plan.inputs if item.kind == "file"] + [str(path) for _, path in plan.databases])),
-            "databases": [str(path) for _, path in plan.databases],
+            "databases": list(dict.fromkeys([str(path) for _, path in plan.databases] + [str(path) for path in connections])),
             "format_notice": "改动的 JSONC 已格式化；原始字节和 SQLite 原件保存在 backup_root。"}
 
 
@@ -372,10 +392,11 @@ def commit_runtime_logging_migration(
         portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
         stack.callback(portalocker.unlock, handle)
         source_owner = home / "config/workspace-source.sqlite"
+        shared_connection = None
         if source_owner.exists():
-            connection = stack.enter_context(closing(_connection(source_owner)))
-            connection.execute("BEGIN IMMEDIATE")
-            stack.callback(connection.rollback)
+            shared_connection = stack.enter_context(closing(_connection(source_owner)))
+            shared_connection.execute("BEGIN IMMEDIATE")
+            stack.callback(shared_connection.rollback)
         journal = cast(MigrationJournal, json.loads(journal_path.read_text(encoding="utf-8"))) if journal_path.exists() else None
         if restore or journal is not None and journal["state"] not in {"completed", "restored"}:
             if journal is None:
@@ -388,7 +409,9 @@ def commit_runtime_logging_migration(
             ):
                 raise ValueError("中断迁移不能更换日志选择；先继续或 --restore 原计划")
             paths = [Path(path) for path in journal["databases"]]
-            connections = _lock_databases(paths, stack)
+            connections = _lock_databases([path for path in paths if path != source_owner], stack)
+            if source_owner in paths and shared_connection is not None:
+                connections[source_owner] = shared_connection
         else:
             plan = preview_runtime_logging_migration(
                 boxteam_home=home, workspaces=workspaces, level=level, pretty=pretty,
@@ -405,6 +428,10 @@ def commit_runtime_logging_migration(
             )
             if locked != plan:
                 raise RuntimeError("取得 owner 锁前配置状态已变化，请重新预览")
+            if plan.source_settlements:
+                if shared_connection is None:
+                    raise RuntimeError("共享 Workspace 来源在迁移前发生变化，请重新预览")
+                connections[source_owner] = shared_connection
             journal = _prepare(home=home, plan=plan, workspaces=workspaces, connections=connections, project_root=project_root)
             if all(asset["before_digest"] == asset["after_digest"] for asset in journal["assets"]):
                 shutil.rmtree(str(journal["backup_root"]))

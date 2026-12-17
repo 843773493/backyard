@@ -95,9 +95,29 @@ def _ensure_reply_direction(
 class ReadsMixin:
     """通信 ledger 只读路径:取行 helper 与状态索引/单条读取方法族。"""
 
+    def local_result_operations_for_job(self, job_id: str) -> tuple[str, ...]:
+        """按目标 Job 的收件索引定位同 Session 的原结果发送操作。"""
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT outgoing.send_operation_id FROM communication_inbox incoming "
+            "JOIN communication_outbox outgoing USING (communication_id) "
+            "WHERE incoming.job_id=? AND incoming.kind='result' "
+            "AND outgoing.session_id=outgoing.target_session_id "
+            "AND outgoing.source_workspace_id=outgoing.target_workspace_id "
+            "AND outgoing.source_gateway_id=outgoing.target_gateway_id "
+            "ORDER BY incoming.acceptance_sequence",
+            (job_id,),
+        )
+        return tuple(row[0] for row in rows)
+
     def get_communication_outbox(self, send_operation_id: str) -> CommunicationOutboxRecord | None:
         self._ensure_open()
         row = _fetch_outbox_row_by_operation(self._connection, send_operation_id)
+        return None if row is None else _communication_outbox_from_row(row)
+
+    def find_communication_outbox_by_id(self, communication_id: str) -> CommunicationOutboxRecord | None:
+        self._ensure_open()
+        row = _fetch_outbox_row_by_communication(self._connection, communication_id)
         return None if row is None else _communication_outbox_from_row(row)
 
     def list_pending_communication_outboxes(self) -> tuple[CommunicationOutboxRecord, ...]:
@@ -113,6 +133,7 @@ class ReadsMixin:
         rows = self._connection.execute(
             f"SELECT {_COMMUNICATION_INBOX_COLUMNS} "
             "FROM communication_inbox WHERE state = 'target_accepted' "
+            "AND json_extract(collaboration_json, '$.mailbox') IS NOT 1 "
             "ORDER BY created_at, communication_id"
         ).fetchall()
         return tuple(_communication_inbox_from_row(row) for row in rows)
@@ -131,12 +152,20 @@ class ReadsMixin:
             )
         return _communication_inbox_from_row(row)
 
+    def pending_thread_communication_ids(self, thread_id: str) -> tuple[str, ...]:
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT communication_id FROM communication_inbox WHERE state='target_accepted' AND target_thread_id=? "
+            "ORDER BY created_at,communication_id", (thread_id,),
+        )
+        return tuple(row[0] for row in rows)
+
     def get_communication_receipt(self, communication_id: str) -> sqlite3.Row:
         """与原 inbox 同源；不为查询读取正文、幂等预像或错误详情。"""
         self._ensure_open()
         row = self._connection.execute(
             "SELECT communication_id,source_gateway_id,source_workspace_id,source_session_id,source_thread_id,"
-            "target_thread_id,kind,state,admission_id,job_id,execution_id,turn_id,terminal_outcome,collaboration_json "
+            "target_thread_id,kind,state,admission_id,job_id,execution_id,turn_id,terminal_outcome,collaboration_json,updated_at "
             "FROM communication_inbox WHERE communication_id=?", (communication_id,),
         ).fetchone()
         if row is None:

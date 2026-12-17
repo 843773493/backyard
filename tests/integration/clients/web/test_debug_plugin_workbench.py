@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
+from xml.etree import ElementTree
 from zipfile import ZIP_STORED, ZipFile
 
 import commentjson
 import psutil
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -67,8 +69,10 @@ def _native_collaboration_interactions() -> dict[str, list[dict[str, object]]]:
         "thread": _model_interactions([
             ("search_tools", {"tool_ids": ["start_debugging"], "limit": 10}),
             _extension_call("start_debugging", fileFullPath="debug-ui.mjs", workingDirectory=".",
-                debugConfigurationId="THREAD_CONFIGURATION_REFERENCE"),
+                breakpoints=[{"path": "debug-ui.mjs", "line": 2}]),
         ], prefix="debug-native-thread"),
+        "afterStop": _model_interactions([], prefix="debug-native-after-stop"),
+        "unchanged": _model_interactions([], prefix="debug-native-unchanged"),
     }
 
 
@@ -147,6 +151,13 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         "const state = { counter: 1 };\nstate.counter += 2;\nstate.counter += 3;\nconsole.log('debug-result', state.counter);\nsetInterval(() => {}, 1000);\n",
         encoding="utf-8",
     )
+    legacy_launch = workspace / ".vscode" / "launch.json"
+    legacy_document = json.dumps({"version": "0.2.0", "configurations": [
+        {"name": "Legacy launch file sentinel", "type": "node", "request": "launch", "program": "debug-ui.mjs"},
+    ]})
+    if scenario == "native-ux":
+        legacy_launch.parent.mkdir(exist_ok=True)
+        legacy_launch.write_text(legacy_document, encoding="utf-8")
     sibling_workspace = prepare_test_workspace(workspace_root=workspace / "sibling",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", template_items=())
     install_test_workspace_config(workspace_root=sibling_workspace,
@@ -178,8 +189,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         asgi_app="tests.support.e2e_control.gateway_app:app",
         extra_env={**debug_model.environment, "BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
     try:
-        supervisor = context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-        command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
+        command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
             "bun", "tests/integration/clients/web/debug_plugin_workbench.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = subprocess.run(command, cwd=context.project_root, timeout=195, check=False, capture_output=True, text=True,
@@ -187,6 +197,8 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
                     "BOXTEAM_DEBUG_UI_INPUT": json.dumps({"baseUrl": base_url, "artifacts": str(context.artifacts_dir),
                         "modelInteractions": _model_interactions(), "upgradedPackage": str(upgraded_archive),
                         "scenario": scenario,
+                        "cdpPort": integration_ports_for_file(Path(request.node.path)).port(21)
+                        if scenario == "native-ux" else None,
                         "collaborationInteractions": _native_collaboration_interactions(),
                         "installedVersion": prepared_developer_tools_package.name,
                         "siblingWorkspace": str(sibling_workspace)})})
@@ -197,10 +209,12 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         receipt = json.loads((context.artifacts_dir / "debug-ui.json").read_text(encoding="utf-8"))
         assert receipt["phase"] == "complete" and receipt["pageErrors"] == []
         if scenario == "native-ux":
+            assert legacy_launch.read_text(encoding="utf-8") == legacy_document
             stages = receipt["ux"]["stages"]
             stopped = next(stage for stage in stages if stage["step"] == "显式停止后核对终态")
             assert any(stage["step"] == "删除后禁止写入，显式重新选择恢复" for stage in stages)
             assert stages[-1]["step"] == "配置切换后旧条件断点草稿不得改写新配置"
+            assert receipt["ux"]["largeList"]["pinAfterReload"]
             claim = json.loads((workspace / ".boxteam/debug/node/launch-claims"
                 / f"{stopped['configurationId']}.json").read_text(encoding="utf-8"))
             assert claim["run_id"] == stopped["runId"] and claim["phase"] == "settled"
@@ -212,6 +226,23 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
             assert receipt["nativeCollaboration"]["retainedAfterWindowClosed"]
             assert receipt["nativeCollaboration"]["concurrentWorkspaceRun"]
             assert not psutil.pid_exists(receipt["nativeCollaboration"]["threadPid"])
+            captures = receipt["manualControlModelCalls"]
+
+            def debug_notices(call_id: str) -> list[str]:
+                captured = json.loads((debug_model.artifacts / f"{call_id}.json").read_text(encoding="utf-8"))
+                return [
+                    notice for message in captured["request"]["messages"] if isinstance(message.get("content"), str)
+                    for notice in re.findall(r"<system_reminder>.*?</system_reminder>", message["content"], re.DOTALL)
+                    if "node_debug_human_control" in notice
+                ]
+
+            assert all(not debug_notices(call_id) for call_id in captures["otherOwner"])
+            first_notices = debug_notices(captures["afterStop"])
+            assert len(first_notices) == 1
+            assert json.loads(ElementTree.fromstring(first_notices[0]).findtext("control_context") or "") == {
+                "source": "node_debug_human_control", "action": "stop", "outcome": "success",
+            }
+            assert debug_notices(captures["unchanged"]) == first_notices
             claim = json.loads((workspace / ".boxteam/debug/node/launch-claims"
                 / f"{receipt['workspaceRun']['configurationId']}.json").read_text(encoding="utf-8"))
             assert claim["run_id"] == receipt["workspaceRun"]["runId"] and claim["phase"] == "settled"

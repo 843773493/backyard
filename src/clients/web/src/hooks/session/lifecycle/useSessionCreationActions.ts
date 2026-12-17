@@ -1,5 +1,5 @@
 import { t } from '../../../../../shared/core/i18n/index.js';
-import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceRequestTargetFromKey } from "../../../api/workspaceIdentity";
 import { useCallback } from "react";
 import {
   createSession as apiCreateSession,
@@ -89,7 +89,7 @@ export function useSessionCreationActions(context: SessionLifecycleContext) {
             Object.assign(next, resetAgentStateFields(next));
           }
           appendFrontendEvent(
-            next.eventQueuesBySession,
+            next.eventQueuesByThreadScope,
             session.session_id,
             "session_created",
             t('navigation.sessions.create'),
@@ -163,7 +163,7 @@ export function useSessionCreationActions(context: SessionLifecycleContext) {
           const refreshed = await apiListSessions(apiPort, workspaceId);
           setState((prev) => {
             const next = cloneMaps(prev);
-            next.sessionsByWorkspace.set(workspaceId, refreshed.items);
+            next.sessionsByWorkspace.set(gatewayWorkspaceKey(workspaceRequestTargetFromKey(workspaceId)), refreshed.items);
             if (prev.activeGatewayWorkspaceId === workspaceId) {
               next.sessions = refreshed.items;
             }

@@ -74,7 +74,7 @@ async def test_message_skill_is_frozen_after_attachments_without_changing_visibl
     assert choice.name == "review" and choice.description == "Review changes"
     request = MessageCreateRequest(content="Review this", attachments=[AttachmentRef(file_id="report.txt")],
         skill_selection=MessageSkillSelection(skill_refs=[choice.id]))
-    prepared = await messages.create(session, request)
+    prepared = await messages.prepare_user_input(session, request)
     accept_queued_message(messages, prepared)
     thread = prepared.thread_id
     [item] = saver.read_canonical_items(session, thread)
@@ -94,10 +94,10 @@ async def test_message_skill_is_frozen_after_attachments_without_changing_visibl
 
     skill.write_text("---\nname: review\ndescription: Review changes\n---\nchanged skill body", encoding="utf-8")
     files.reconcile()
-    replay = await messages.create(session, request, retained_skill_content=blocks)
-    removed = await messages.create(session, request.model_copy(update={"skill_selection": MessageSkillSelection()}),
+    replay = await messages.prepare_user_input(session, request, retained_skill_content=blocks)
+    removed = await messages.prepare_user_input(session, request.model_copy(update={"skill_selection": MessageSkillSelection()}),
                                     retained_skill_content=blocks)
-    fresh = await messages.create(session, request)
+    fresh = await messages.prepare_user_input(session, request)
     assert replay._skill_blocks == (blocks[-1],)
     assert not removed._skill_blocks
     assert "changed skill body" in fresh._skill_blocks[0]["text"]
@@ -671,7 +671,7 @@ async def test_message_service_rejects_non_user_new_turn():
 
     service = MessageService(main_thread_resolver=_unexpected_resolution)
     with pytest.raises(ValueError, match="role 必须为 user"):
-        await service.create(
+        await service.prepare_user_input(
             "sess_invalid_role",
             MessageCreateRequest(
                 role=MessageRole.system,

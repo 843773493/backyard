@@ -630,7 +630,7 @@ async def test_guidance_seal_rejects_invalid_receipt_or_body_atomically(
 
     monkeypatch.setattr(seal_preparation, "compile_prefix_context", corrupt_preparation)
     if invalid == "missing_receipt":
-        with pytest.raises(ItemSchemaError, match="guidance applied revision"):
+        with pytest.raises(ItemSchemaError, match="缺少冻结 CSM delta 的 applied 回执"):
             prepare_tool_context("guidance-guard-invalid:" + invalid)
     else:
         with pytest.raises(ValueError, match="source-mismatch: source 来源块与 sealed 正文或绑定不一致"):
@@ -638,8 +638,11 @@ async def test_guidance_seal_rejects_invalid_receipt_or_body_atomically(
     assert tuple(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                  for table in ("context_assemblies", "context_assembly_selections", "resource_activation_assembly_bindings")) == counts
     assert canonical_json_bytes(saver.get_context_assembly(session, thread, assembly_id=original.assembly_id).to_dict()) == original_bytes
-    assert connection.execute("SELECT COUNT(*) FROM context_source_control_states WHERE source_id=?",
-                              (MCP_GUIDANCE_SOURCE_ID,)).fetchone() == (0,)
+    assert connection.execute(
+        "SELECT tracking_status,latest_visible_committed_revision FROM context_source_control_states WHERE source_id=?",
+        (MCP_GUIDANCE_SOURCE_ID,),
+    ).fetchone() == ("tracked", next(binding.revision for binding in _activation.bindings
+                                    if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID))
 
 
 @pytest.mark.parametrize("boundary", ["model_call", "turn"])

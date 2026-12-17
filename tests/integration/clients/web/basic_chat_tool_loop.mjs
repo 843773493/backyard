@@ -197,7 +197,7 @@ async function verifyPreviewTabs(page, owner) {
     lateNavigationPreservedActiveTab: true };
 }
 
-async function verifyClipboardFailure(page, owner, composer) {
+async function verifyClipboardFailure(page, owner, composer, codeBlock) {
   const detail = "fixture-clipboard-operation-rejected";
   const draft = "右键操作失败后保留的聊天草稿";
   await composer.fill(draft);
@@ -236,14 +236,27 @@ async function verifyClipboardFailure(page, owner, composer) {
     await expect(notice).toContainText(`复制会话 ID 失败 (${workspaceSelectionKey(owner)}/${owner.sessionId})`);
     const counts = await page.evaluate(() => ({ ...globalThis.clipboardFailureFixture.counts }));
     expect(counts).toEqual({ write: 1, fallback: 1 });
+    const copy = codeBlock.getByRole("button", { name: "复制代码", exact: true });
+    const height = await codeBlock.evaluate(block => block.offsetHeight);
+    await copy.click();
+    const copyError = page.getByRole("alert").filter({ hasText: /复制代码失败/ });
+    await expect(copyError).toContainText(detail);
+    await expect(codeBlock.getByRole("alert")).toHaveCount(0);
+    expect(await codeBlock.evaluate(block => block.offsetHeight)).toBe(height);
+    await page.keyboard.press("Escape");
+    await expect(copyError).toHaveCount(0);
     await page.evaluate(() => globalThis.clipboardFailureFixture.acceptDiagnostic());
+    await copy.click();
+    await expect.poll(() => page.evaluate(() => globalThis.clipboardFailureFixture.diagnostic?.trimEnd())).toBe("echo BoxTeam");
+    await expect(copy.locator(".codicon-check")).toBeVisible();
+    expect(await codeBlock.evaluate(block => block.offsetHeight)).toBe(height);
     await notice.hover();
     await notice.getByRole("button", { name: /^(?:More Actions|更多操作)/ }).click();
     await page.getByRole("menuitem", { name: "复制安全诊断", exact: true }).click();
     await expect.poll(() => page.evaluate(() => globalThis.clipboardFailureFixture.diagnostic)).toContain(message);
     await expect(composer).toHaveValue(draft);
     await composer.fill("");
-    return { boundary: "浏览器Clipboard API及兼容复制为显式拒绝替身，无业务HTTP替身",
+    return { boundary: "浏览器Clipboard API及兼容复制为显式拒绝替身，无业务HTTP替身", codeBlockHeight: height,
       gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, sessionId: owner.sessionId,
       message, counts, errorVisible: true, draftPreserved: true };
   } finally {
@@ -426,10 +439,10 @@ async function verifyNativeFileEditor(page, owner) {
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
   await main.getByRole("tab", { name: "文件", exact: true }).click();
   // 根按钮本身承载 title，避免查询另一个工作区或文件系统根。
-  const rootRow = main.getByTitle(listing.path, { exact: true }).and(main.locator("button.root"));
+  const rootRow = main.locator("[data-file-uri=" + JSON.stringify(listing.path) + "]").and(main.locator("button.root"));
   await expect(rootRow).toBeVisible();
   if (await rootRow.getAttribute("aria-expanded") !== "true") await rootRow.click();
-  const row = main.getByTitle(file.path, { exact: true }).and(main.locator("button.files-tree-item"));
+  const row = main.locator("[data-file-uri=" + JSON.stringify(file.path) + "]").and(main.locator("button.files-tree-item"));
   const tabs = group.locator(".tabs-container .tab");
   const before = await tabs.count();
   await row.click();
@@ -437,7 +450,6 @@ async function verifyNativeFileEditor(page, owner) {
   await expect(tabs).toHaveCount(before);
   await main.getByRole("button", { name: "返回文件树", exact: true }).click();
   await row.click({ button: "right" });
-  await main.getByRole("menuitem", { name: "VS Code", exact: true }).click();
   // 原版 Menu 延迟 100ms 安装 mouseup，防止打开菜单的那次点击误触动作。
   await page.getByRole("menuitem", { name: "在编辑器中打开", exact: true }).click({ delay: 120 });
   await expect(tabs).toHaveCount(before + 1);
@@ -476,7 +488,7 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
   const draft = "编辑失败后仍保留的下一条草稿";
   const edited = "被拒绝的编辑内容，不能进入后端历史";
   const detail = "上下文窗口已失效，无法回放（显式 HTTP 拒绝装具）";
-  const replayPath = `/api/v1/sessions/${owner.sessionId}/messages/${messageId}/replay`;
+  const replayPath = `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/turns/${turnId}/replay`;
   const bootstrapPath = `/api/v1/sessions/${owner.sessionId}/bootstrap`;
   const before = (await api(page, `${bootstrapPath}?thread_id=${owner.threadId}`, { headers })).data;
   const interceptions = [];
@@ -488,6 +500,7 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
     expect(request.headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
     expect(request.postDataJSON()).toEqual({
       action: "edit_and_continue", content: edited, acknowledge_context_only: true,
+      operation_id: expect.stringMatching(/^op_/),
       attachment_selection: { attachments: [] },
       selection_revision: before.thread_selection.revision,
     });
@@ -503,9 +516,12 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
     await turn.locator(".chat-user-bubble").click({ button: "right" });
     // 原生菜单保留 100ms 的防误触窗口，鼠标松开须晚于此窗口。
     await page.getByRole("menuitem", { name: "编辑并从此处继续", exact: true }).click({ delay: 120 });
-    const edit = turn.getByRole("textbox", { name: "编辑用户消息", exact: true });
+    const form = turn.locator(".chat-request-edit-form");
+    const edit = form.getByRole("textbox", { name: "编辑用户消息", exact: true });
+    const submit = form.getByRole("button", { name: "编辑并从此处继续", exact: true });
     await expect(edit).toHaveValue(userMessage);
     await edit.fill(edited);
+    const editor = await edit.elementHandle();
     const recovery = page.waitForResponse(response => {
       const request = response.request();
       const url = new URL(request.url());
@@ -514,7 +530,7 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
         && hasWorkspaceOwner(request, owner) && response.status() === 200;
     }, { timeout: 30_000 });
     const [response] = await Promise.all([
-      recovery, turn.getByRole("button", { name: "编辑并从此处继续", exact: true }).click(),
+      recovery, submit.click(),
     ]);
     const refreshed = await response.json();
     expect(response.headers()["x-request-id"]).toBe(refreshed.request_id);
@@ -523,12 +539,17 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
     expect(refreshed.data.session.workspace_id).toBe(owner.workspaceId);
     expect(refreshed.data.thread_id).toBe(owner.threadId);
     expect(refreshed.data.latest_turn.turn_id).toBe(turnId);
+    expect(refreshed.data.latest_turn.source_view_revision).toBe(before.latest_turn.source_view_revision);
     expect(refreshed.data.projection_epoch).toBe(before.projection_epoch);
     expect(refreshed.data.active_job_id ?? null).toBeNull();
-    await expect(turn.getByRole("alert")).toContainText(detail);
+    await expect(form.getByRole("alert")).toContainText(detail);
+    await expect(turn.locator(".chat-assistant-content").getByRole("alert")).toHaveCount(0);
     await expect(turn.getByText(expectedFinalText, { exact: true })).toBeVisible();
     await expect(edit).toHaveValue(edited);
+    expect(await edit.evaluate((element, originalEditor) => element === originalEditor, editor)).toBe(true);
+    await editor.dispose();
     await expect(edit).toBeEnabled();
+    await expect(submit).toBeEnabled();
     await expect(composer).toHaveValue(draft);
     await expect(composer).toBeEnabled();
     await expect(thread.locator(webSelectors.sendButton)).toBeEnabled();
@@ -679,6 +700,9 @@ try {
   await thread.waitFor({ state: "visible", timeout: 30_000 });
   const composer = thread.locator(webSelectors.composer);
   await composer.waitFor({ state: "visible", timeout: 30_000 });
+  const composerToolbar = thread.locator(".sessions-chat-config-toolbar");
+  await expect(composerToolbar.locator(".composer-model-pill")).toBeVisible();
+  await expect(composerToolbar.getByRole("button", { name: /^(思考强度|Reasoning effort)/ })).toHaveCount(0);
   const catalogRow = target => target.getByTestId(`catalog-node-${workspaceSelectionKey(owner)}-${sessionId}`);
   const tabLabel = target => target.locator(`.tabs-container .tab[data-resource-name="${threadId}"] .tab-label`);
   const threadTitle = target => target.locator(`section.boxteam-thread[data-thread-id="${threadId}"] .native-thread-picker .button-label`);
@@ -692,9 +716,6 @@ try {
   const tabs = await verifyPreviewTabs(page, owner);
   await observer.checkpoint("tabs.after_switches");
   result.tabs = tabs;
-
-  result.phase = "navigation-clipboard-failure";
-  result.clipboardFailure = await verifyClipboardFailure(page, owner, composer);
 
   // 持有真实第二次模型响应：过程已运行，终态尚未提交。
   heldFinalCall = modelCallIds[1];
@@ -875,6 +896,8 @@ try {
   } finally {
     await historyContext.close();
   }
+  result.phase = "clipboard-failure";
+  result.clipboardFailure = await verifyClipboardFailure(page, owner, composer, turn.locator(".chat-code-block").filter({ hasText: "echo BoxTeam" }));
   result.phase = "replay-failure";
   result.replayFailure = await verifyReplayFailure(page, owner, turnId, accepted.message_id, accepted.job_id);
   result.phase = "parallel-threads";

@@ -18,7 +18,7 @@ import { TextSearchCompleteMessageType, type ISearchComplete } from '../../../up
 import { errorDiagnostic, errorMessage, errorSummary } from '../../../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../../../shared/core/failurePresentation.js';
 import { copyTextToClipboard } from '../../../../web/src/utils/clipboard.js';
-import { WorkspaceSearchBranchError, workspaceSearchBranchErrors } from '../fileProvider.js';
+import { WorkspaceSearchBranchError, workspaceSearchBranchErrors, withdrawSearchHits } from '../fileProvider.js';
 import { SearchWorkspaceContext } from '../scope.js';
 import { bindSearchInvocation, captureSearchOwner, loadSearchRoots, type SearchInvocationOptions } from '../target.js';
 
@@ -63,7 +63,8 @@ class ScopedTextSearch extends TextSearchQuickAccess {
           const branch = failure.error instanceof WorkspaceSearchBranchError ? failure.error : undefined;
           items.push({ ...searchFailure(failure.error)[0],
             detail: failure.retryFailure === undefined ? undefined : escapeIcons(errorSummary(failure.retryFailure)),
-            buttons: [...(branch?.retry && !failure.retryFailure && !retrying ? [{ iconClass: ThemeIcon.asClassName(Codicon.refresh), tooltip: t('quickAccess.files.retry') }] : []),
+            buttons: [...(branch?.retry && !failure.retryFailure && !retrying ? [{ iconClass: ThemeIcon.asClassName(Codicon.refresh),
+              tooltip: t(branch.cause.branch!.requery ? 'quickAccess.requeryCategory' : 'quickAccess.files.retry') }] : []),
               { iconClass: ThemeIcon.asClassName(Codicon.copy), tooltip: t('shell.copyDiagnostic') }],
             trigger: async (index = 0) => {
               if (index === (branch?.retry && !failure.retryFailure && !retrying ? 1 : 0)) {
@@ -84,6 +85,7 @@ class ScopedTextSearch extends TextSearchQuickAccess {
                 if (!current()) return TriggerAction.NO_ACTION;
                 const branches = workspaceSearchBranchErrors(error);
                 if (branches) {
+                  withdrawSearchHits(model.searchResult, branches);
                   failures.splice(failures.indexOf(failure), 1, ...branches.map(error => ({ error })));
                   for (const branch of branches) addMessages(branch);
                 } else failure.retryFailure = error;

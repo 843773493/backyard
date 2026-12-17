@@ -1,4 +1,5 @@
 from boxteam.common.v1 import tool_ui_pb2 as _tool_ui_pb2
+from boxteam.gateway.v2 import channels_pb2 as _channels_pb2
 from google.protobuf import struct_pb2 as _struct_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf import descriptor as _descriptor
@@ -153,34 +154,38 @@ class PluginDebuggerContribution(_message.Message):
     def __init__(self, type: _Optional[str] = ..., label: _Optional[str] = ..., configuration_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., service_id: _Optional[str] = ..., dap_version: _Optional[int] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class PluginChannelContribution(_message.Message):
-    __slots__ = ("id", "name", "service_id", "contract_version", "registration_methods", "capabilities")
+    __slots__ = ("id", "name", "service_id", "contract_version", "registration_methods", "capabilities", "credential_fields")
     ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
     CONTRACT_VERSION_FIELD_NUMBER: _ClassVar[int]
     REGISTRATION_METHODS_FIELD_NUMBER: _ClassVar[int]
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    CREDENTIAL_FIELDS_FIELD_NUMBER: _ClassVar[int]
     id: str
     name: str
     service_id: str
     contract_version: int
     registration_methods: _containers.RepeatedScalarFieldContainer[str]
     capabilities: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
+    credential_fields: _containers.RepeatedCompositeFieldContainer[_channels_pb2.ChannelCredentialField]
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., credential_fields: _Optional[_Iterable[_Union[_channels_pb2.ChannelCredentialField, _Mapping]]] = ...) -> None: ...
 
 class PluginChannelDescriptor(_message.Message):
-    __slots__ = ("id", "service_id", "contract_version", "registration_methods", "capabilities")
+    __slots__ = ("id", "service_id", "contract_version", "registration_methods", "capabilities", "credential_fields")
     ID_FIELD_NUMBER: _ClassVar[int]
     SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
     CONTRACT_VERSION_FIELD_NUMBER: _ClassVar[int]
     REGISTRATION_METHODS_FIELD_NUMBER: _ClassVar[int]
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    CREDENTIAL_FIELDS_FIELD_NUMBER: _ClassVar[int]
     id: str
     service_id: str
     contract_version: int
     registration_methods: _containers.RepeatedScalarFieldContainer[str]
     capabilities: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, id: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
+    credential_fields: _containers.RepeatedCompositeFieldContainer[_channels_pb2.ChannelCredentialField]
+    def __init__(self, id: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., credential_fields: _Optional[_Iterable[_Union[_channels_pb2.ChannelCredentialField, _Mapping]]] = ...) -> None: ...
 
 class PluginThemeScene(_message.Message):
     __slots__ = ("path",)

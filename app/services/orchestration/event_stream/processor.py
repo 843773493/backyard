@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +11,6 @@ from langchain_core.messages import AIMessageChunk, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.types import Command, StateSnapshot
 
-from app.abstractions.session_changes import (
-    SessionChangesRecorderProtocol,
-    StoredFileEdit,
-)
 from app.agents.model_capability_routing import MODEL_FAILED_CUSTOM_EVENT
 from app.agents.model_tool_schema import filter_tool_event_injected_arguments
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
@@ -36,6 +32,7 @@ from app.core.turn_execution_scope import (
     set_current_turn_execution_scope,
 )
 from app.schemas.event import ModelTokenUsagePayload
+from app.schemas.internal_v2.communication import ThreadMessageToolReceipt
 from app.services.infrastructure.tool_output_store import (
     ToolOutputStore,
     extract_tool_output_reference,
@@ -67,18 +64,16 @@ from app.services.orchestration.event_stream.reader import (
     resolve_event_timeouts,
 )
 from app.services.orchestration.event_stream.tool_events import (
-    FILE_EDIT_TOOL_NAMES,
     SUBAGENT_TOOL_NAMES,
     activity_result_detail,
     build_tool_display_context,
-    file_edits_from_text_mutation_result,
     normalize_tool_args,
+    published_file_paths,
     resource_activity_binding_from_metadata,
-    stored_edit_payload,
-    text_mutation_has_file_effects,
     tool_message_from_output,
 )
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.tool_calls import ToolCallbackBinding
 
 
 def _field_value(value: object, field_name: str) -> object | None:
@@ -117,9 +112,8 @@ async def process_agent_event_stream(
     job_id: str,
     turn_id: str | None,
     agent_id: str,
-    extension_skill_names_resolver: Callable[[str, str], Sequence[str]] | None,
+    extension_skill_names_resolver: Callable[[ToolCallbackBinding, str], Awaitable[tuple[str, ...]]] | None,
     publish: Callable[[str, dict[str, Any]], Awaitable[None]],
-    session_changes_service: SessionChangesRecorderProtocol,
     workspace_root: Path,
     message_stream_runtime: MessageStreamRuntime | None = None,
     cancellation_signal: CancellationSignal | None = None,
@@ -466,7 +460,12 @@ async def process_agent_event_stream(
                     if not model_run_id:
                         raise RuntimeError("带 usage_metadata 的模型流事件缺少 run_id")
                     track_model_run(model_run_id)
+                    previous_usage = model_usage_by_run_id.get(model_run_id)
                     model_usage_by_run_id[model_run_id] = chunk_token_usage
+                    if message_stream_runtime is not None and previous_usage != chunk_token_usage:
+                        await message_stream_runtime.update_model_usage(
+                            model_run_id, chunk_token_usage.model_dump(exclude_none=True),
+                        )
                 chunk_message = _field_value(chunk, "message")
                 if chunk_message is not None:
                     content = _field_value(chunk_message, "content") or ""
@@ -480,12 +479,21 @@ async def process_agent_event_stream(
             if event_type == "on_chat_model_end" and is_chat_model_run_name(name):
                 model_run_id = event_run_id(event)
                 boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                accepted_items = None
                 if boundary is not None and boundary.model_call_id == model_run_id:
-                    if not await asyncio.shield(boundary.decision):
+                    accepted_items = await asyncio.shield(boundary.decision)
+                    if accepted_items is None:
                         continue
                 else:
                     boundary = None
                 output_message = _model_output_message(data.get("output"))
+                output_usage = stream_chunk_token_usage(output_message)
+                if output_usage is not None and model_usage_by_run_id.get(model_run_id) != output_usage:
+                    model_usage_by_run_id[model_run_id] = output_usage
+                    if message_stream_runtime is not None:
+                        await message_stream_runtime.update_model_usage(
+                            model_run_id, output_usage.model_dump(exclude_none=True),
+                        )
                 original_id = _field_value(output_message, "id")
                 final_message_id = original_id if isinstance(original_id, str) and original_id else None
                 end_blocks = normalize_end_output_content(
@@ -558,7 +566,7 @@ async def process_agent_event_stream(
                         )
                     record_model_content_parts([part])
                 if message_stream_runtime is not None:
-                    await message_stream_runtime.finish_model()
+                    await message_stream_runtime.finish_model(accepted_items=accepted_items)
                 await close_model_scope(model_run_id)
                 if boundary is not None:
                     boundary.settled.set_result(None)
@@ -608,6 +616,7 @@ async def process_agent_event_stream(
                 tool_contexts_by_run_id[run_id] = display_context
                 tool_attempt_id = run_id
                 message_stream_tool_call_id: str | None = None
+                callback_binding = None
                 if message_stream_runtime is not None:
                     callback_binding = await message_stream_runtime.tool_binding_for_callback(run_id)
                     message_stream_tool_call_id = callback_binding.tool_call_id
@@ -619,10 +628,8 @@ async def process_agent_event_stream(
                 skill_names: tuple[str, ...] = ()
                 if (display_context.invocation_tool_name == EXTENSION_TOOL_INVOKER_NAME
                         and extension_skill_names_resolver is not None
-                        and message_stream_tool_call_id is not None):
-                    skill_names = tuple(await asyncio.to_thread(
-                        extension_skill_names_resolver, message_stream_tool_call_id, display_context.tool_name,
-                    ))
+                        and callback_binding is not None):
+                    skill_names = await extension_skill_names_resolver(callback_binding, display_context.tool_name)
                 skill_names_by_run_id[run_id] = skill_names
                 interrupt_state = SessionInterruptState.start_tool(
                     session_id, thread_id=thread_id,
@@ -776,33 +783,15 @@ async def process_agent_event_stream(
                         SuccessfulToolCall(
                             tool_name=display_context.tool_name,
                             tool_args=dict(display_context.tool_args),
+                            communication_receipt=(
+                                ThreadMessageToolReceipt.model_validate_json(raw_result_text)
+                                if display_context.tool_name == "send_message_to_thread"
+                                and display_context.invocation_tool_name is None else None
+                            ),
                         )
                     )
                 if display_context.invocation_tool_name == EXTENSION_TOOL_INVOKER_NAME:
                     completed_custom_tool_names.append(display_context.tool_name)
-                stored_edits: list[StoredFileEdit] = []
-                if (
-                    run_id
-                    and display_context.tool_name in FILE_EDIT_TOOL_NAMES
-                    and (
-                        effective_tool_status == "success"
-                        or text_mutation_has_file_effects(raw_result_text)
-                    )
-                ):
-                    for observed_edit in file_edits_from_text_mutation_result(
-                        result_text=raw_result_text,
-                        workspace_root=workspace_root,
-                    ):
-                        stored_edit = await session_changes_service.record_tool_file_edit(
-                            session_id=session_id,
-                            turn_id=turn_id,
-                            tool_call_id=tool_call_id,
-                            execution_id=run_id,
-                            tool_name=display_context.tool_name,
-                            edit=observed_edit,
-                        )
-                        if stored_edit is not None:
-                            stored_edits.append(stored_edit)
                 tool_attempt_id = message_stream_tool_attempt_ids_by_run_id.get(run_id, run_id)
                 payload = {
                     "part_id": tool_attempt_id,
@@ -821,16 +810,10 @@ async def process_agent_event_stream(
                     payload["invocation_tool_name"] = display_context.invocation_tool_name
                 if skill_names:
                     payload["skill_names"] = skill_names
-                if stored_edits:
-                    payload["file_edits"] = [
-                        stored_edit_payload(stored_edit) for stored_edit in stored_edits
-                    ]
-                    if len(stored_edits) == 1:
-                        payload["file_edit"] = stored_edit_payload(stored_edits[0])
-                await publish(
-                    EventType.TOOL_CALL_END,
-                    payload,
-                )
+                if display_context.invocation_tool_name is None:
+                    file_paths = published_file_paths(display_context.tool_name, raw_result_text)
+                    if file_paths:
+                        payload["file_edits"] = [{"file_path": path} for path in file_paths]
                 if message_stream_runtime is not None:
                     message_stream_tool_call_id = (
                         message_stream_tool_call_ids_by_run_id.pop(
@@ -854,6 +837,8 @@ async def process_agent_event_stream(
                         artifact=output.artifact,
                         error=result_text if effective_tool_status == "error" else None,
                     )
+                # 等待工具结果的消费者收到完成事件后必须能读取已提交的原回执。
+                await publish(EventType.TOOL_CALL_END, payload)
                 await close_tool_callback(run_id, display_context, result_text, failed=effective_tool_status == "error")
 
     finally:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -50,6 +51,25 @@ async def test_explicit_plugin_restart_invalidates_old_instance_without_automati
     }}}}, "restart-plugin-connect")
     old_catalog = await _catalog(case)
     old_instance = previous["instance"]
+    response = await case.client.get("/api/gateway/diagnostics",
+        params={"workspace_id": case.workspace_id, "include_tail": False})
+    response.raise_for_status()
+    envelope = response.json()
+    assert envelope["request_id"] == response.headers["X-Request-ID"]
+    observation, = [item for item in envelope["data"]["plugin_observations"]
+                    if item["instance"]["instance_id"] == old_instance["instance_id"]]
+    assert observation["error"] is None, observation
+    assert observation["observation"]["instance_id"] == old_instance["instance_id"]
+    assert observation["observation"]["applied_revision"]
+    response = await case.client.post("/api/gateway/service-plugins/commands/publications", json={
+        "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
+    })
+    response.raise_for_status()
+    assert all(publication["instance_id"] != old_instance["instance_id"]
+               for publication in response.json()["data"]["publications"])
+    (artifacts / "mcp-runtime-observation.json").write_text(json.dumps({
+        "request_id": envelope["request_id"], **observation,
+    }, indent=2), encoding="utf-8")
     process = psutil.Process(old_instance["process_id"])
     processes = [process, *process.children(recursive=True)]
     response = await case.client.post("/api/gateway/service-plugins/restart", json={

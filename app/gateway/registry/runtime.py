@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -14,10 +15,12 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeHealthProof
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
+    ManagedBackendExitedError,
     ManagedBackendOwner,
 )
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.runtime.workspace_process import (
+    find_backend_workspace_id,
     resolve_backend_workspace_id,
     resolve_backend_workspace_ids,
 )
@@ -87,6 +90,7 @@ class RegistryRuntimeMixin:
 
     def resolve_local_workspace_identity(
         self, project_root: Path, workspace_root: Path, *, create_directory: bool = False,
+        prepare_new: Callable[[], None] | None = None,
     ) -> str:
         """登记过的原生根只读核验；只有新根允许原身份入口初始化。"""
         registry = cast("GatewayWorkspaceRegistry", self)
@@ -95,9 +99,16 @@ class RegistryRuntimeMixin:
             target for target in registry.targets()
             if target.connection_kind == "local" and Path(cast(str, target.root_path)).resolve() == root
         ]
-        if not bindings and create_directory:
-            root.mkdir(parents=True, exist_ok=True)
-        workspace_id = resolve_backend_workspace_id(project_root, root, initialize=not bindings)
+        workspace_id = None
+        if not bindings and prepare_new is not None:
+            if root.is_dir():
+                workspace_id = find_backend_workspace_id(project_root, root)
+            if workspace_id is None:
+                prepare_new()
+        if workspace_id is None:
+            if not bindings and create_directory:
+                root.mkdir(parents=True, exist_ok=True)
+            workspace_id = resolve_backend_workspace_id(project_root, root, initialize=not bindings)
         for target in bindings:
             if target.workspace_id != workspace_id:
                 raise WorkspaceIdentityConflictError(
@@ -348,6 +359,18 @@ class RegistryRuntimeMixin:
                         owner.unpublished_runtimes.pop(workspace_id)
                 for workspace_id in affected:
                     self.invalidate_route(workspace_id)
+
+    def assert_backend_route_healthy(self, owner: ManagedBackendOwner) -> None:
+        """运行路由只能为当前、已公布且确证退出的进程结算故障。"""
+        try:
+            owner.assert_healthy()
+        except ManagedBackendExitedError as error:
+            if (
+                owner.starting_contract is None and not owner.lock.locked()
+                and self._backend_owners.get(owner.contract.owner_id) is owner
+            ):
+                self.mark_backend_error(owner, failure_detail(error, stage="backend_exit", label="受管 Backend 退出"))
+            raise
 
     def mark_backend_error(self, owner: ManagedBackendOwner, error: str) -> None:
         staged_targets = dict(self._targets)
@@ -666,13 +689,12 @@ class RegistryRuntimeMixin:
         failed_backend_members: set[str] = set()
         for backend_owner in self._backend_owners.values():
             try:
-                # 未发布候选不属于可移交合同，必须先关闭 Backend，再回收其辅助服务。
-                if not backend_owner.unpublished_runtimes and (
-                    preserve_workspace_backends or (detach_adopted_managed_processes and backend_owner.adopted)
+                # 候选可能已接管旧 Backend，但未发布成员。只释放旧句柄，并清理候选自己的辅助服务。
+                if (detach_adopted_managed_processes and backend_owner.adopted) or (
+                    preserve_workspace_backends and not backend_owner.unpublished_runtimes
                 ):
                     backend_owner.detach()
-                else:
-                    backend_owner.close()
+                backend_owner.close()
             except Exception as error:  # noqa: BLE001 — 完整回收后汇总，各失败 owner 保留依赖供重试。
                 failed_backend_members.update(backend_owner.contract.workspace_ids)
                 errors.append(f"{backend_owner.contract.owner_id}: {error}")

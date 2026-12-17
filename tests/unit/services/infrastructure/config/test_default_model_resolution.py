@@ -10,7 +10,7 @@ def test_default_model_resolution_rejects_missing_agent_instead_of_using_first_p
         graph_provider=lambda: graph,
         schema_provider=lambda: workspace_config_schema,
     )
-    graph = model_graph_factory({"config_version": 6, "settings": {"workspace": {
+    graph = model_graph_factory({"config_version": 7, "settings": {"workspace": {
         "default_agent": "default",
         "agents": {},
         "llm": {"providers": {"first": {"models": {"general": {"model": "first-provider-model"}}}}},

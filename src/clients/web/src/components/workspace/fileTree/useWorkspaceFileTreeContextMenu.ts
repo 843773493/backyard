@@ -1,31 +1,21 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import {
-  addSessionFileTreeShortcut,
-  applyFileTreeShortcutToWorkspace,
   createWorkspaceFileDownloadRequest,
-  decodeFileTreePath,
-  getSessionFileTreeSettings,
-  removeSessionFileTreeShortcut,
+  getWorkspaceFileDisplayPath,
   revealWorkspaceFileEntry,
-  type WorkspaceFileLocation,
 } from "../../../api";
 import type {
-  FileTreeShortcut,
-  SessionFileTreeSettings,
   WorkspaceDirectoryRevision,
   WorkspaceDirectoryKey,
   WorkspaceFileList,
   WorkspaceFileNode,
 } from "../../../types/backend";
 import { errorMessage } from "../../../utils/errorMessage";
-import {
-  copyTextToClipboard,
-  readFilePathTextFromClipboard,
-  readFilePathTextFromClipboardData,
-} from "../../../utils/clipboard";
+import { copyTextToClipboardFromPromise } from "../../../utils/clipboard";
+import { resourceFileRootUri } from "../../../utils/workspaceFileReferences";
+import { matchFileClipboard, finishFileMove, readFileClipboard, writeFileClipboard } from "./fileClipboard";
 import { filesFromClipboardData, getFileTransferHost } from "../../../utils/fileTransferHost";
-import { workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
 import { serverFileSourceOwner } from "../../../api/workspaceFileTransfers";
 import { parentFileTreePath, parseClipboardFilePaths } from "./workspaceFileTreePaths";
 import { useWorkspaceFileOperations, type PendingFileCreation } from "./useWorkspaceFileOperations";
@@ -36,16 +26,9 @@ export interface FileTreeContextMenuTarget {
   label: string;
   kind: WorkspaceFileNode["kind"];
   shortcutSource: "session" | "workspace" | null;
-  x: number;
-  y: number;
+  source: HTMLElement;
+  anchor: HTMLElement | { x: number; y: number };
   createdByOperationId?: string;
-}
-
-export interface WorkspaceClipboardEntry {
-  location: WorkspaceFileLocation;
-  uri: string;
-  label: string;
-  workspaceId: string | null;
 }
 
 /** 右键目标归属目录：目录自身即目标，文件/软链接取其父目录。 */
@@ -53,98 +36,65 @@ export function contextTargetDirectory(target: FileTreeContextMenuTarget): strin
   return target.kind === "directory" ? target.treePath : parentFileTreePath(target.treePath);
 }
 
+export function canChangeEntry(target: FileTreeContextMenuTarget) {
+  return resourceFileRootUri(target.uri)?.includes("/resources/files/")
+    && parentFileTreePath(target.treePath) !== target.treePath
+    && !target.shortcutSource && !target.createdByOperationId && (target.kind === "file" || target.kind === "directory");
+}
+
 export interface WorkspaceFileTreeContextMenuOptions {
   port: number;
   workspaceId: string | null;
-  sessionId: string;
   referenceForTreePath: (treePath: string) => string;
   reconcileDirectories: (directories: readonly WorkspaceDirectoryRevision[], forcePath?: string) => Promise<void>;
   acceptSnapshots: (snapshots: readonly WorkspaceFileList[], forcePath?: string) => void;
   directoryVersion: (path: string) => { key: WorkspaceDirectoryKey; revision: number } | null;
   onCommitted: (directoryPath: string) => void;
   loadDirectory: (path: string, force?: boolean, append?: boolean) => Promise<boolean>;
-  acceptFileTreeSettings: (result: SessionFileTreeSettings) => void;
   onStatusChange: (text: string) => void;
 }
 
 export interface WorkspaceFileTreeContextMenuApi {
   contextMenu: FileTreeContextMenuTarget | null;
-  copiedEntry: WorkspaceClipboardEntry | null;
   actionError: string | null;
   pendingCreations: PendingFileCreation[];
   clearActionError: () => void;
-  closeContextMenu: () => void;
-  openContextMenu: (
-    event: ReactMouseEvent,
-    treePath: string,
-    label: string,
-    kind: WorkspaceFileNode["kind"],
-    shortcutSource?: "session" | "workspace" | null,
-    createdByOperationId?: string,
-  ) => void;
+  closeContextMenu: (target: FileTreeContextMenuTarget) => void;
+  rowProps: (treePath: string, label: string, kind: WorkspaceFileNode["kind"],
+    shortcutSource?: FileTreeContextMenuTarget["shortcutSource"], createdByOperationId?: string) => React.HTMLAttributes<HTMLElement>;
   runContextAction: (failurePrefix: string, action: () => Promise<unknown>) => void;
-  /** 与 runContextAction 的区别：只把失败写进状态栏，不弹动作错误横幅。 */
-  runStatusAction: (failurePrefix: string, action: () => Promise<unknown>) => void;
   onStatusChange: (text: string) => void;
   requestUpload: (target: FileTreeContextMenuTarget) => void;
   uploadInputRef: RefObject<HTMLInputElement>;
   handleUploadInput: (files: readonly File[]) => void;
   dropFiles: (treePath: string, files: readonly File[]) => void;
-  createEntry: (target: FileTreeContextMenuTarget, kind: "file" | "directory") => Promise<void>;
-  pasteEntries: (target: FileTreeContextMenuTarget, clipboardText?: string) => Promise<void>;
-  copyEntryToClipboard: (target: FileTreeContextMenuTarget) => Promise<void>;
-  copyPathToClipboard: (target: FileTreeContextMenuTarget) => Promise<void>;
+  createEntry: (target: FileTreeContextMenuTarget, kind: "file" | "directory", name: string) => Promise<void>;
+  pasteEntries: (target: FileTreeContextMenuTarget, data?: DataTransfer | null) => Promise<void>;
+  copyEntryToClipboard: (target: FileTreeContextMenuTarget, cut?: boolean) => Promise<void>;
+  changeEntry: (target: FileTreeContextMenuTarget, name?: string) => Promise<void>;
+  copyPathToClipboard: (target: FileTreeContextMenuTarget, format: "absolute" | "relative") => Promise<void>;
   downloadEntry: (target: FileTreeContextMenuTarget) => Promise<void>;
   revealEntry: (target: FileTreeContextMenuTarget) => Promise<void>;
   refreshTargetDirectory: (target: FileTreeContextMenuTarget) => Promise<void>;
-  addShortcut: (treePath: string, label: string) => Promise<void>;
-  addShortcutAndDefault: (treePath: string, label: string) => Promise<void>;
-  removeShortcut: (path: string) => Promise<void>;
-  removeShortcutAndDefault: (shortcut: FileTreeShortcut) => Promise<void>;
-  toggleDefaultShortcut: (shortcut: FileTreeShortcut, isDefault: boolean) => Promise<void>;
-}
-
-export async function runCurrentAndDefaultShortcutMutation(
-  updateCurrentSession: () => Promise<SessionFileTreeSettings>,
-  updateWorkspaceDefault: () => Promise<SessionFileTreeSettings>,
-  recoverAuthoritativeState: () => Promise<void>,
-): Promise<SessionFileTreeSettings> {
-  try {
-    await updateCurrentSession();
-    return await updateWorkspaceDefault();
-  } catch (mutationError) {
-    try {
-      await recoverAuthoritativeState();
-    } catch (recoveryError) {
-      throw new AggregateError(
-        [mutationError, recoveryError],
-        t("fileTree.shortcut.mutationAndRecoveryFailed"),
-      );
-    }
-    throw mutationError;
-  }
 }
 
 /**
  * 文件树右键菜单的唯一所有者：菜单目标与位置、剪贴板条目、动作错误横幅，
- * 以及所有菜单触发的文件操作与快捷路径动作。菜单渲染由
+ * 以及所有通用文件操作。菜单渲染由
  * WorkspaceFileTreeContextMenu 组件承担，两者共享这里的 API。
  */
 export function useWorkspaceFileTreeContextMenu({
   port,
   workspaceId,
-  sessionId,
   referenceForTreePath,
   reconcileDirectories,
   acceptSnapshots,
   directoryVersion,
   onCommitted,
   loadDirectory,
-  acceptFileTreeSettings,
   onStatusChange,
 }: WorkspaceFileTreeContextMenuOptions): WorkspaceFileTreeContextMenuApi {
   const [contextMenu, setContextMenu] = useState<FileTreeContextMenuTarget | null>(null);
-  const [copiedEntry, setCopiedEntry] = useState<WorkspaceClipboardEntry | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const uploadTargetRef = useRef<FileTreeContextMenuTarget | null>(null);
@@ -155,49 +105,34 @@ export function useWorkspaceFileTreeContextMenu({
   const operations = useWorkspaceFileOperations({ port, workspaceId, reconcileDirectories, acceptSnapshots, directoryVersion, onCommitted, onStatusChange,
     onError: reportActionError });
 
-  const openContextMenu = (
-    event: ReactMouseEvent,
-    treePath: string,
-    label: string,
-    kind: WorkspaceFileNode["kind"],
-    shortcutSource: "session" | "workspace" | null = null,
-    createdByOperationId?: string,
-  ) => {
-    event.preventDefault();
-    setContextMenu({
-      treePath,
-      uri: referenceForTreePath(treePath),
-      label,
-      kind,
-      shortcutSource,
-      x: event.clientX,
-      y: event.clientY,
-      createdByOperationId,
-    });
-  };
-
   const createEntry = async (
     target: FileTreeContextMenuTarget,
     kind: "file" | "directory",
+    name: string,
   ) => {
-    const name = window.prompt(kind === "file" ? t("fileTree.create.fileName") : t("fileTree.create.directoryName"));
-    if (name === null) {
-      return;
-    }
     const directoryPath = contextTargetDirectory(target);
     await operations.submit(directoryPath, { kind: "create", name, entryKind: kind }, target.createdByOperationId);
   };
 
   const pasteEntries = async (
     target: FileTreeContextMenuTarget,
-    clipboardText?: string,
+    data?: DataTransfer | null,
   ) => {
     const directoryPath = contextTargetDirectory(target);
-    const sourcePaths = parseClipboardFilePaths(
-      clipboardText ?? await readFilePathTextFromClipboard(),
-    );
+    const { text, html } = await readFileClipboard(data);
+    const sourcePaths = parseClipboardFilePaths(text);
+    const copiedEntry = matchFileClipboard(text, html);
     try {
       const source = sourcePaths.length === 1 ? sourcePaths[0] : null;
+      if (source && copiedEntry?.cut && source === copiedEntry.uri) {
+        if (copiedEntry.workspaceId !== workspaceId) throw new Error(t("fileTree.paste.crossWorkspaceMove"));
+        if (target.createdByOperationId) throw new Error(t("fileTree.relocation.existingDestination"));
+        const sourcePath = copiedEntry.location.path;
+        if (parentFileTreePath(sourcePath) === directoryPath) return;
+        await operations.submit(directoryPath, { kind: "move", sourcePath, name: copiedEntry.label });
+        finishFileMove(copiedEntry.cut);
+        return;
+      }
       const sourceOwner = source && serverFileSourceOwner(source);
       if (source && sourceOwner && sourceOwner !== workspaceId) {
         await operations.submit(directoryPath, { kind: "serverTransfer", source }, target.createdByOperationId);
@@ -209,7 +144,7 @@ export function useWorkspaceFileTreeContextMenu({
         && sourcePaths[0] === copiedEntry.uri
       ) {
         if (copiedEntry.workspaceId !== workspaceId) {
-          throw new Error(t("fileTree.paste.crossWorkspaceUnsupported"));
+          throw new Error(t("fileTree.paste.crossWorkspaceCopy"));
         }
         await operations.submit(directoryPath, { kind: "copy", sourcePath: copiedEntry.location.path,
           sourceScope: copiedEntry.location.scope }, target.createdByOperationId);
@@ -237,24 +172,22 @@ export function useWorkspaceFileTreeContextMenu({
     }
   };
 
-  const copyEntryToClipboard = async (target: FileTreeContextMenuTarget) => {
-    const uri = workspaceId && target.uri.startsWith("boxteam://workspace/")
-      && target.uri.includes("/resources/files/root/")
-      ? `boxteam://${workspaceOwnerFromKey(workspaceId).gatewayId}/${target.uri.slice("boxteam://".length)}`
-      : target.uri;
-    setCopiedEntry({
-      location: decodeFileTreePath(target.treePath),
-      uri,
-      label: target.label,
-      workspaceId,
-    });
-    await copyTextToClipboard(uri);
-    onStatusChange(t("fileTree.status.fileCopied", uri));
+  const changeEntry = async (target: FileTreeContextMenuTarget, name?: string) => {
+    if (name === target.label) return;
+    await operations.submit(parentFileTreePath(target.treePath), name === undefined
+      ? { kind: "delete", sourcePath: target.uri }
+      : { kind: "move", sourcePath: target.uri, name });
   };
 
-  const copyPathToClipboard = async (target: FileTreeContextMenuTarget) => {
-    await copyTextToClipboard(target.uri);
-    onStatusChange(t("fileTree.status.pathCopied", target.uri));
+  const copyEntryToClipboard = async (target: FileTreeContextMenuTarget, cut = false) => {
+    await writeFileClipboard(target, workspaceId, cut);
+    onStatusChange(t(cut ? "fileTree.relocation.cutReady" : "fileTree.status.fileCopied", target.label));
+  };
+
+  const copyPathToClipboard: WorkspaceFileTreeContextMenuApi["copyPathToClipboard"] = async (target, format) => {
+    const text = getWorkspaceFileDisplayPath(port, workspaceId, target.uri, format === "relative");
+    await copyTextToClipboardFromPromise(text);
+    onStatusChange(t("fileTree.status.pathCopied", await text));
   };
 
   const downloadEntry = async (target: FileTreeContextMenuTarget) => {
@@ -279,80 +212,6 @@ export function useWorkspaceFileTreeContextMenu({
     onStatusChange(t("fileTree.status.directoryRefreshed", referenceForTreePath(directoryPath)));
   };
 
-  const addShortcut = async (treePath: string, label: string) => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.addRequiresSession"));
-    }
-    const result = await addSessionFileTreeShortcut(
-      port,
-      sessionId,
-      { path: referenceForTreePath(treePath), label },
-      workspaceId,
-    );
-    acceptFileTreeSettings(result);
-    onStatusChange(t("fileTree.shortcut.sessionAdded", label));
-  };
-
-  const refreshShortcutSettings = async () => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.refreshRequiresSession"));
-    }
-    acceptFileTreeSettings(await getSessionFileTreeSettings(port, sessionId, workspaceId));
-  };
-
-  const addAbsoluteShortcutAndDefault = async (path: string, label: string) => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.addDefaultRequiresSession"));
-    }
-    const result = await runCurrentAndDefaultShortcutMutation(
-      () => addSessionFileTreeShortcut(port, sessionId, { path, label }, workspaceId),
-      () => applyFileTreeShortcutToWorkspace(port, sessionId, path, label, workspaceId),
-      refreshShortcutSettings,
-    );
-    acceptFileTreeSettings(result);
-    onStatusChange(t("fileTree.shortcut.addedCurrentAndDefault", label));
-  };
-
-  const addShortcutAndDefault = async (treePath: string, label: string) => {
-    await addAbsoluteShortcutAndDefault(referenceForTreePath(treePath), label);
-  };
-
-  const removeShortcutAndDefault = async (shortcut: FileTreeShortcut) => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.removeDefaultRequiresSession"));
-    }
-    const result = await runCurrentAndDefaultShortcutMutation(
-      () => removeSessionFileTreeShortcut(port, sessionId, shortcut.path, "session", workspaceId),
-      () => removeSessionFileTreeShortcut(port, sessionId, shortcut.path, "workspace", workspaceId),
-      refreshShortcutSettings,
-    );
-    acceptFileTreeSettings(result);
-    onStatusChange(t("fileTree.shortcut.removedCurrentAndDefault", shortcut.path));
-  };
-
-  const removeShortcut = async (path: string) => {
-    if (!sessionId) {
-      throw new Error(t("fileTree.shortcut.removeRequiresSession"));
-    }
-    const result = await removeSessionFileTreeShortcut(
-      port,
-      sessionId,
-      path,
-      "session",
-      workspaceId,
-    );
-    acceptFileTreeSettings(result);
-    onStatusChange(t("fileTree.shortcut.sessionRemoved", path));
-  };
-
-  const toggleDefaultShortcut = async (shortcut: FileTreeShortcut, isDefault: boolean) => {
-    if (isDefault) {
-      await removeShortcutAndDefault(shortcut);
-      return;
-    }
-    await addAbsoluteShortcutAndDefault(shortcut.path, shortcut.label);
-  };
-
   const requestUpload = (target: FileTreeContextMenuTarget) => {
     uploadTargetRef.current = target;
     uploadInputRef.current?.click();
@@ -375,55 +234,65 @@ export function useWorkspaceFileTreeContextMenu({
     });
   };
 
+  const paste = (target: FileTreeContextMenuTarget, event: ClipboardEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const files = filesFromClipboardData(event.clipboardData);
+    runContextAction(t(files.length ? "fileTree.menu.uploadLocal" : "fileTree.menu.pasteFailed"),
+      () => files.length ? uploadEntries(target, files) : pasteEntries(target, event.clipboardData));
+  };
+
+  const copyOrCut = (target: FileTreeContextMenuTarget, event: KeyboardEvent) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    const key = event.key.toLowerCase();
+    if (key !== "c" && key !== "x") return;
+    if (parentFileTreePath(target.treePath) === target.treePath || (key === "x" && !canChangeEntry(target))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    runContextAction(t("fileTree.menu.copyFileFailed"), () => copyEntryToClipboard(target, key === "x"));
+  };
+
+  const rowProps: WorkspaceFileTreeContextMenuApi["rowProps"] = (treePath, label, kind, shortcutSource = null, createdByOperationId) => {
+    const target = (source: HTMLElement): FileTreeContextMenuTarget => ({
+      treePath, label, kind, shortcutSource, createdByOperationId, source, anchor: source, uri: referenceForTreePath(treePath),
+    });
+    return {
+      onContextMenu(event) {
+        event.preventDefault();
+        event.stopPropagation();
+        setContextMenu({ ...target(event.currentTarget), anchor: { x: event.pageX, y: event.pageY } });
+      },
+      onKeyDown(event) {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          event.preventDefault();
+          event.stopPropagation();
+          setContextMenu(target(event.currentTarget));
+        } else copyOrCut(target(event.currentTarget), event.nativeEvent);
+      },
+      onPaste(event) {
+        if (event.target === event.currentTarget) paste(target(event.currentTarget), event.nativeEvent);
+      },
+    };
+  };
+
   useEffect(() => {
-    if (!contextMenu) {
-      return;
-    }
+    if (!contextMenu) return;
+    const view = contextMenu.source.ownerDocument.defaultView!;
+    const editable = (event: Event) => (event.composedPath()[0] as Element)?.closest?.("input, textarea, [contenteditable=true]");
     const handlePaste = (event: ClipboardEvent) => {
-      event.preventDefault();
-      const target = contextMenu;
-      setContextMenu(null);
-      setActionError(null);
-      const files = filesFromClipboardData(event.clipboardData);
-      if (files.length > 0) {
-        void uploadEntries(target, files).catch((error: unknown) => {
-          reportActionError(t("fileTree.status.uploadFailed", errorMessage(error)));
-        });
-        return;
-      }
-      let clipboardText: string;
-      try {
-        clipboardText = readFilePathTextFromClipboardData(event.clipboardData);
-      } catch (error) {
-        reportActionError(t("fileTree.status.pasteFailed", errorMessage(error)));
-        return;
-      }
-      void pasteEntries(target, clipboardText).catch((error: unknown) => {
-        reportActionError(t("fileTree.status.pasteFailed", errorMessage(error)));
-      });
+      if (!event.defaultPrevented && !editable(event)) paste(contextMenu, event);
     };
-    const handleCopyShortcut = (event: KeyboardEvent) => {
-      if (
-        !(event.ctrlKey || event.metaKey)
-        || event.key.toLowerCase() !== "c"
-        || parentFileTreePath(contextMenu.treePath) === contextMenu.treePath
-      ) {
-        return;
-      }
-      event.preventDefault();
-      const target = contextMenu;
-      setContextMenu(null);
-      void copyEntryToClipboard(target).catch((error: unknown) => {
-        onStatusChange(t("fileTree.status.copyFileFailed", errorMessage(error)));
-      });
+    const handleKey = (event: KeyboardEvent) => {
+      if (!event.defaultPrevented && !editable(event)) copyOrCut(contextMenu, event);
     };
-    window.addEventListener("paste", handlePaste);
-    window.addEventListener("keydown", handleCopyShortcut);
+    view.addEventListener("paste", handlePaste);
+    view.addEventListener("keydown", handleKey);
     return () => {
-      window.removeEventListener("paste", handlePaste);
-      window.removeEventListener("keydown", handleCopyShortcut);
+      view.removeEventListener("paste", handlePaste);
+      view.removeEventListener("keydown", handleKey);
     };
-  }, [contextMenu, copiedEntry, reportActionError]);
+  }, [contextMenu, reportActionError]);
 
   const runContextAction = useCallback((failurePrefix: string, action: () => Promise<unknown>) => {
     setContextMenu(null);
@@ -433,22 +302,14 @@ export function useWorkspaceFileTreeContextMenu({
     });
   }, [reportActionError]);
 
-  const runStatusAction = useCallback((failurePrefix: string, action: () => Promise<unknown>) => {
-    void action().catch((error: unknown) => {
-      onStatusChange(t("fileTree.status.actionFailed", failurePrefix, errorMessage(error)));
-    });
-  }, [onStatusChange]);
-
   return {
     pendingCreations: operations.pendingCreations,
     contextMenu,
-    copiedEntry,
     actionError,
     clearActionError: () => setActionError(null),
-    closeContextMenu: () => setContextMenu(null),
-    openContextMenu,
+    closeContextMenu: target => setContextMenu(current => current === target ? null : current),
+    rowProps,
     runContextAction,
-    runStatusAction,
     onStatusChange,
     requestUpload,
     uploadInputRef,
@@ -457,14 +318,10 @@ export function useWorkspaceFileTreeContextMenu({
     createEntry,
     pasteEntries,
     copyEntryToClipboard,
+    changeEntry,
     copyPathToClipboard,
     downloadEntry,
     revealEntry,
     refreshTargetDirectory,
-    addShortcut,
-    addShortcutAndDefault,
-    removeShortcut,
-    removeShortcutAndDefault,
-    toggleDefaultShortcut,
   };
 }

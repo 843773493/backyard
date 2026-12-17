@@ -20,8 +20,11 @@ from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
     start_workspace_skill_catalog_publication,
 )
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.path_utils import get_boxteam_home
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.services.business.resource_derivations.skills import SkillFacetLoader
@@ -78,7 +81,6 @@ def layered_workspace(
 ) -> Path:
     """构造 workspace 与 gateway 两层同名/异名 Skill 的隔离环境。"""
     monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
     _write_skill(
         tmp_path / "boxteam-home" / "skills",
         "shared",
@@ -134,7 +136,6 @@ def _build(
 async def test_background_catalog_publications_keep_their_frozen_gateway_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("BOXTEAM_DEFAULT_SKILL_GROUPS", raising=False)
     gateway_b = "gateway_fedcba9876543210fedcba9876543210"
     roots = {FAKE_GATEWAY_ID: tmp_path / "home-a/skills", gateway_b: tmp_path / "home-b/skills"}
     for gateway_id, root in roots.items():
@@ -228,7 +229,7 @@ def test_catalog_publishes_unique_entry_with_fixed_priority(
 
 
 def test_inline_gateway_workspace_priority_and_cross_workspace_availability(tmp_path, monkeypatch):
-    from app.core.trace_middleware import (
+    from app.core.execution_identity import (
         reset_current_gateway_id,
         set_current_gateway_id,
     )
@@ -308,6 +309,22 @@ def test_catalog_revision_is_immutable_and_registry_cas_is_idempotent(
         assert isinstance(metadata, ResourceSnapshot)
         assert metadata.available
         assert registry.publish(metadata) is metadata
+
+
+def test_workspace_codex_skill_is_shadowed_without_merging_source_identities(
+    layered_workspace: Path, file_registry: WorkspaceFileResourceRegistry,
+) -> None:
+    _write_skill(layered_workspace / ".codex/skills", "shared", "Codex 同名", "codex body\n")
+    _write_skill(layered_workspace / ".codex/skills", "codex-only", "Codex 独有", "codex-only body\n")
+    registry = ResourceRegistry()
+    catalog = _build(layered_workspace, registry, file_registry)
+    by_name = {entry.name: entry for entry in catalog.entries}
+    assert (by_name["shared"].description, by_name["codex-only"].layer) == ("Workspace 版本", "workspace")
+    assert catalog.activation_bodies["codex-only"] == "codex-only body\n"
+    codex = next(source for source in catalog.sources if source.name == "shared" and source.codex_frontmatter)
+    assert codex.entry_identity != by_name["shared"].entry_identity
+    assert codex.display_uri.endswith("/skills/codex_shared/SKILL.md")
+    assert registry.snapshot(f"{codex.entry_identity}:activation").payload == {"body": "codex body\n"}
 
 
 def test_catalog_binding_payload_contains_registry_owned_refs(

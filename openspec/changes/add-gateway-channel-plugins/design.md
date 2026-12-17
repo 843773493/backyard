@@ -30,6 +30,8 @@
 
 Gateway 通过原 API 提交和读取 Workspace 数据，不直接访问 `.boxteam/`。外部正文作为用户输入；平台／聊天／发送者沿原 CSM 封装，软件发送规则与外部展示数据分开。平台身份不取得安装、配置或审批权限。模型 response_mode 和原工作台历史保持原合同，改变的是对外发送由模型工具显式触发。
 
+新绑或改绑时，通道 owner 向原 Backend 请求精确 Thread 定位结果。未给 Thread ID 时沿用原 main Thread 入口；已给 Thread ID 时复用 Session owner 的精确 `resolve_thread` 及原目标准入，回执只需确认归属。移除将一轮历史读取当作存在性检查的调用。Gateway 继续持有聊天绑定、管理准入、期望 revision 和提交。 [通道目标解析](../../../app/gateway/channels/workspace.py#L69) · [Session 精确解析](../../../app/services/business/session_service.py#L478)
+
 | 数据 | 唯一保存位置与边界 |
 | --- | --- |
 | 插件版本／enabled、账号期望和非秘密参数 | 原 Gateway 配置域插件参数容器，沿 JSONC 来源链、CAS、active／pending |
@@ -100,14 +102,14 @@ QQ 有真实入站来源时传原 `msg_id`，并将 `segment.source_sequence` �
 
 | 中断或限制 | 处理 |
 | --- | --- |
-| 转发前已确认 Workspace 不可用，或原入口明确拒绝 | 未接收；恢复后用户重新发送，不积压执行正文 |
-| 已转发但接收响应丢失 | 查询保留的精确 operation；仍无法确认为 unknown，不新建操作 |
+| 已确认请求没有发出，或原准入入口确认未接收 | 未接收；恢复后用户重新发送，不积压执行正文 |
+| 提交已发出，但响应断开或错误响应未确认接收结果 | 查询原 Workspace／Thread 的精确 operation；已提交则消费原回执，仍无法确认为 unknown，不新建操作 |
 | 当前接口明确限流、拒绝或本次工具调用超时 | 停止本次剩余发送，按已确认段返回 failed／partial，正文保留原工具历史 |
 | 任一已开始段 unknown，含重启后无确认 | 返回 unknown 及已确认段，不自动重发／续发 |
 | 精确执行恢复后再次请求同一保留的工具操作 | 已结清返回原结果，在途复用可用原协调等待；无法协调或等候超时返回 unknown，不替存活原执行者结清；未开始的有效调用仅沿原工具恢复合同执行 |
 | 执行被取消、失败、空回复或模型漏调发送工具 | 原工作台如实显示，没有自动最终转发或后台补发 |
 
-普通成功路径直接使用平台 API 回执，不增加已读查询或轮询；恢复不扫描历史、重建操作或重放发送。不同调用可持续向当前 Thread 的所选绑定聊天发送，单次发送 unknown 不得自动重发；它不构成该聊天后续独立进展消息的统一额度扣减或永久禁发。Gateway 记录只保存最小关联，不提供离线 inbox／outbox，也不承诺外部 exactly-once。
+Workspace 已接收和后续调度分开。通道桥直接结算匹配的接收回执或明确的未接收结果，移除已发请求仅凭 `4xx` 判定未接收的分支。普通成功路径直接使用平台 API 回执，不增加已读查询或轮询；恢复不扫描历史、重建操作或重放发送。不同调用可持续向当前 Thread 的所选绑定聊天发送，单次发送 unknown 不得自动重发；它不构成该聊天后续独立进展消息的统一额度扣减或永久禁发。Gateway 记录只保存最小关联，不提供离线 inbox／outbox，也不承诺外部 exactly-once。 [通道桥接](../../../app/gateway/channels/workspace.py#L125) · [原消息接收与派发](../../../app/services/orchestration/session_messages.py#L224)
 
 图片、文件等能力按 provider 的端到端实测声明。已支持内容复用原 Workspace 附件／资源入口与 URI；没有合适出口时明确限制，不对外发布本机路径／私有 URL 或另建公网文件服务。不支持的输入明确说明原因，不伪装空文本成功。
 

@@ -74,9 +74,8 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
     )
     control = run.artifacts_dir / "control"
     control.mkdir(parents=True, exist_ok=True)
-    for marker in ["late-native-identity", "drop-stop-proof"]:
-        (control / marker).touch()
-    (control / "mode").write_text("late-native-identity")
+    (control / "drop-stop-proof").touch()
+    (control / "mode").write_text("stop-receipt")
     home = run.boxteam_home_for_node(request.node.nodeid)
     monkeypatch.setenv("BOXTEAM_HOME", str(home))
     async with (
@@ -91,7 +90,7 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
         # 由本例管理请求独占核实，不让周期 steering 提前消费原生终态。
         await container.terminal_completion_notification_service.shutdown()
         owner, store, leases = container.terminal_resource_owner, container.attachment_blob_store, container.external_resource_leases
-        message = await container.message_service.create(session_id, MessageCreateRequest(
+        message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
             content="启动待核实目录", attachments=[upload(b"original-before-unverified-startup")],
         ))
         ref, = message.attachments

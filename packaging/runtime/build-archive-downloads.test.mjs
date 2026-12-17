@@ -36,12 +36,13 @@ async function observeBuildDownloads(scriptUrl, mode, overrideRoots, scenario, r
     ["plugins/input.mjs", "export {};\n"],
     ["packages/ui/package.json", "{}"],
     ["packages/launcher/package.json", '{"name":"boxteam","version":"fixture"}\n'],
+    ["packages/process-runtime/src/linux/supervise.c", "/* supervisor fixture */\n"],
     ["packaging/runtime/node-package.json", "{}\n"],
-    [`packages/runtime-${mode === "linux" ? "linux-x64" : "windows-x64"}/package.json`, "{}\n"],
     ["scripts/release/package-runtime.mjs", "export {};\n"],
     ["scripts/release/internal/package-product.mjs", "export {};\n"],
     ["scripts/release/source-policy.mjs", "export {};\n"],
-    ["scripts/install/runtime-postinstall.mjs", "export {};\n"],
+    ["scripts/install/prepare-npm-runtime.mjs", "export {};\n"],
+    ["scripts/build-process-runtime.mjs", "export {};\n"],
   ]) {
     const file = path.join(projectRoot, relative);
     mkdirSync(path.dirname(file), { recursive: true });
@@ -173,7 +174,7 @@ with tarfile.open(node_archive, 'w:gz') as output:
     assert.deepEqual(calls, [], "Linux --cross 必须在构建快照、下载与解包前拒绝");
     assert.equal(readFileSync(buildResultPath, "utf8"), "stale success\n", "拒绝模式不能改写旧构建metadata");
     for (const directory of [
-      ...["stage", "tarballs", "release-assets", "standalone", "installer"]
+      ...["stage", "tarballs", "component-release", "standalone", "installer"]
         .map((name) => path.join(projectRoot, "out/packaging", target, name)),
       defaultDownloadRoot,
       pythonDownloadRoot,
@@ -214,7 +215,7 @@ with tarfile.open(node_archive, 'w:gz') as output:
   expected.push(["extract", { file: archivePath, cwd: runtimePackageRoot, strict: true }]);
   if (mode === "linux" && scenario === "valid") {
     expected.push(["linux-node", defaultDownloadRoot]);
-    expected.push(["extract", { file: nodeArchivePath, cwd: path.join(runtimePackageRoot, "node"), strip: 1, strict: true }, ["node-v22.17.0-linux-x64/bin/node", "node-v22.17.0-linux-x64/LICENSE"]]);
+    expected.push(["extract", { file: nodeArchivePath, cwd: path.join(runtimePackageRoot, "node"), strip: 1, strict: true }, ["node-v22.17.0-linux-x64/bin/node", "node-v22.17.0-linux-x64/LICENSE", "node-v22.17.0-linux-x64/lib/node_modules/npm"]]);
   }
   // VM数组属于另一realm，序列化后核对实际下载顺序、目录和首次解包参数。
   assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(1))), expected);

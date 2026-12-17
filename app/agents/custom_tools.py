@@ -20,7 +20,7 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
-from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
+from app.abstractions.team import TeamCoordinationProtocol
 from app.agents.model_tool_schema import (
     export_model_tool_json_schema,
     get_model_tool_schema,
@@ -29,11 +29,18 @@ from app.agents.policy import ParsedCustomToolSpec
 from app.agents.tool_invocation_context import ToolInvocationContext
 
 if TYPE_CHECKING:
+    from deepagents.middleware.permissions import FilesystemPermission
+
+    from app.services.business.agent_memory_service import AgentMemoryService
     from app.services.business.browser_resources.owner import BrowserResourceOwner
+    from app.services.business.session_turn_history import SessionTurnHistoryService
     from app.services.business.terminal_resources.owner import TerminalResourceOwner
     from app.services.infrastructure.gateway_channel_client import GatewayChannelClient
     from app.services.infrastructure.mcp.connection_service import McpConnectionService
     from app.services.infrastructure.node_debug.service import NodeDebugService
+    from app.services.infrastructure.workspace_files.text_owner import (
+        WorkspaceTextMutationOwner,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,16 +55,20 @@ class CustomToolFactoryContext:
     job_service: JobServiceProtocol | None
     session_context_query_service: SessionContextQueryProtocol
     workspace_session_context_client: WorkspaceSessionContextClientProtocol
-    session_orchestrator: SessionMessageOrchestratorProtocol
     config_service: CustomToolConfigProtocol
     terminal_resource_owner: TerminalResourceOwner
     browser_resource_owner: BrowserResourceOwner
     invocation_context: ToolInvocationContext
     session_communication_service: SessionCommunicationProtocol | None = None
+    team_service: TeamCoordinationProtocol | None = None
+    agent_memory_service: AgentMemoryService | None = None
+    session_turn_history_service: SessionTurnHistoryService | None = None
     gateway_channel_client: GatewayChannelClient | None = None
     tool_options: Mapping[str, object] = field(default_factory=dict)
     node_debug_service: NodeDebugService | None = None
     mcp_connection_service: McpConnectionService | None = None
+    text_mutations: WorkspaceTextMutationOwner | None = None
+    filesystem_permissions: list[FilesystemPermission] | None = None
 
 
 class CustomToolFactory(Protocol):

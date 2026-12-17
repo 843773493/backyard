@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
+from app.core.config_migration_guard import require_settled_config_migration
+from app.core.filesystem import native_io_path
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import (
     load_sql,
@@ -14,12 +17,26 @@ from app.core.sqlite_state import (
     utc_now_text,
     validate_sqlite_path_budget,
 )
+from app.services.infrastructure.config.diagnostics import (
+    config_source_projection,
+    inspect_config_database,
+)
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
     ConfigSourceJournalRecord,
 )
 
 SHARED_USER_WORKSPACE_SOURCE_KEY = "workspace:user"
+
+
+def shared_workspace_source_key(layer_key: str | None) -> str | None:
+    if layer_key == "workspace_mutable_override":
+        return SHARED_USER_WORKSPACE_SOURCE_KEY
+    if layer_key == "workspace_local_mutable_override":
+        return "workspace:user_local"
+    if layer_key is not None and layer_key.startswith("source_"):
+        return "workspace:" + layer_key
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +69,17 @@ class WorkspaceSourceOwner:
         {"applied", "superseded", "conflict", "failed", "blocked"}
     )
 
+    @staticmethod
+    def _has_uri_schema(connection: sqlite3.Connection) -> bool:
+        columns = tuple(row[1] for row in connection.execute("PRAGMA table_info(config_source_journal)"))
+        return "uri" in columns and "source_path" not in columns
+
+    @classmethod
+    def inspect_configuration(cls, path: Path) -> dict[str, object]:
+        return inspect_config_database(
+            path, partial(config_source_projection, include_fanout=True), recognize=cls._has_uri_schema,
+        )
+
     def __init__(self, *, path: Path) -> None:
         self.path = path.expanduser().resolve()
         validate_sqlite_path_budget(self.path)
@@ -59,6 +87,7 @@ class WorkspaceSourceOwner:
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
+        require_settled_config_migration(self.path)
         connection = sqlite3.connect(
             sqlite_file_uri(self.path), uri=True,
             timeout=5,
@@ -80,8 +109,7 @@ class WorkspaceSourceOwner:
     def _initialize(self) -> None:
         with closing(sqlite3.connect(sqlite_file_uri(self.path), uri=True, timeout=5)) as connection:
             connection.execute("BEGIN")
-            columns = tuple(row[1] for row in connection.execute("PRAGMA table_info(config_source_journal)"))
-            if "uri" in columns and "source_path" not in columns:
+            if self._has_uri_schema(connection):
                 return
             if connection.execute("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone():
                 raise ConfigConflictError(
@@ -336,15 +364,15 @@ class WorkspaceSourceOwner:
                 raise ConfigConflictError("source owner fanout journal 不存在")
             existing = connection.execute(
                 """
-                SELECT status FROM config_source_fanout
+                SELECT status, result FROM config_source_fanout
                 WHERE source_key = ? AND source_generation = ? AND workspace_id = ?
                 """,
                 (source_key, source_generation, workspace_id),
             ).fetchone()
             if (
                 existing is not None
-                and str(existing[0]) in self._TERMINAL_FANOUT_STATUSES
-                and str(existing[0]) != status
+                and ((existing[0] in self._TERMINAL_FANOUT_STATUSES and existing[0] != status)
+                     or (existing[0] == "applying" and existing[1] == "restart_required" and status == "superseded"))
             ):
                 # 旧 generation 的冲突/失败结果属于不可覆盖的证据；后续
                 # generation 追赶时只补齐缺失记录，不能把它伪装成成功。
@@ -407,6 +435,72 @@ class WorkspaceSourceOwner:
         if record is None:
             raise RuntimeError("source owner fanout 提交后无法读取")
         return record
+
+    @staticmethod
+    def plan_superseded_deliveries(
+        connection: sqlite3.Connection, workspace: sqlite3.Connection, workspace_id: str,
+    ) -> tuple[tuple[str, int, str], ...]:
+        """只结算已被同一 Workspace 的 active 与已应用回执共同取代的失败或待重启投递。"""
+        active = workspace.execute(
+            "SELECT source_baseline_json FROM config_active_snapshot WHERE config_domain='workspace' AND state='active'"
+        ).fetchone()
+        if active is None:
+            return ()
+        pending = [json.loads(row[0]) for row in workspace.execute(
+            "SELECT source_baseline_json FROM config_pending_candidate WHERE config_domain='workspace' "
+            "AND state NOT IN ('active','discarded','rejected')"
+        )]
+        settlements = []
+        for layer_key, detail in json.loads(active[0]).items():
+            source_key = shared_workspace_source_key(layer_key)
+            if source_key is None or not isinstance(detail, dict) or type(generation := detail.get("source_generation")) is not int:
+                continue
+            protected = {layer["source_generation"] for candidate in pending
+                         if isinstance(layer := candidate.get(layer_key), dict) and "source_generation" in layer}
+            for (older,) in connection.execute(
+                """
+                SELECT old.source_generation
+                FROM config_source_fanout AS old
+                JOIN config_source_journal AS journal
+                  ON journal.source_key=old.source_key AND journal.source_generation=old.source_generation
+                JOIN config_source_fanout AS applied
+                  ON applied.source_key=old.source_key AND applied.workspace_id=old.workspace_id
+                 AND applied.source_generation=? AND applied.status='applied'
+                JOIN config_source_journal AS active_source
+                  ON active_source.source_key=applied.source_key AND active_source.source_generation=applied.source_generation
+                WHERE old.source_key=? AND old.workspace_id=? AND old.source_generation < applied.source_generation
+                  AND (old.status='applying' AND old.result='restart_required'
+                       OR old.status='failed' AND old.result='failed')
+                  AND old.layer_digest IS journal.layer_digest
+                  AND applied.layer_revision=? AND applied.layer_digest IS ?
+                  AND applied.layer_digest IS active_source.layer_digest AND active_source.presence=?
+                ORDER BY old.source_generation
+                """,
+                (generation, source_key, workspace_id, detail.get("layer_revision"),
+                 detail.get("layer_digest"), detail.get("presence")),
+            ):
+                if older not in protected:
+                    settlements.append((source_key, older, workspace_id))
+        return tuple(settlements)
+
+    @staticmethod
+    def apply_superseded_deliveries(
+        connection: sqlite3.Connection, settlements: tuple[tuple[str, int, str], ...],
+    ) -> None:
+        result = connection.executemany(
+            "UPDATE config_source_fanout SET status='superseded',result=CASE WHEN status='failed' THEN result ELSE 'superseded' END,"
+            "updated_at=CASE WHEN status='failed' THEN updated_at ELSE ? END "
+            "WHERE source_key=? AND source_generation=? AND workspace_id=? "
+            "AND (status='applying' AND result='restart_required' OR status='failed' AND result='failed')",
+            [(utc_now_text(), key, generation, workspace_id) for key, generation, workspace_id in settlements],
+        )
+        if result.rowcount != len(settlements):
+            raise ConfigConflictError("待结算配置来源已变化")
+
+    def settle_superseded_deliveries(self, workspace: sqlite3.Connection, workspace_id: str) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self.apply_superseded_deliveries(connection, self.plan_superseded_deliveries(connection, workspace, workspace_id))
 
     def list_fanout(self, *, source_generation: int, source_key: str = SHARED_USER_WORKSPACE_SOURCE_KEY) -> tuple[SourceFanoutRecord, ...]:
         """历史消费者缺本代报告时明确未知；不据 Gateway 登记补造待应用成员。"""

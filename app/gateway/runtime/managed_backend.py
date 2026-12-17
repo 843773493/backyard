@@ -64,6 +64,14 @@ class ManagedBackendContract:
         }
 
 
+class ManagedBackendUnavailableError(RuntimeError):
+    """当前 Backend 无法接受工作区请求。"""
+
+
+class ManagedBackendExitedError(ManagedBackendUnavailableError):
+    """原进程句柄已经确认服务进程退出。"""
+
+
 class ManagedBackendOwner:
     """成员 runtime 只引用本对象；停止后保留最近公布合同供整组恢复。"""
 
@@ -84,9 +92,13 @@ class ManagedBackendOwner:
 
     def assert_healthy(self) -> None:
         if self.error is not None:
-            raise RuntimeError(self.error)
-        if self.process is None or not self.process.is_alive():
-            raise RuntimeError(f"managed Backend 未运行: owner={self.contract.owner_id}")
+            raise ManagedBackendUnavailableError(self.error)
+        if self.process is None:
+            raise ManagedBackendUnavailableError(f"managed Backend 未运行: owner={self.contract.owner_id}")
+        if not self.process.is_alive():
+            raise ManagedBackendExitedError(
+                f"managed Backend 进程已退出: owner={self.contract.owner_id}, generation={self.contract.generation}"
+            )
 
     def set_process(self, process: ManagedProcessHandle, *, adopted: bool = False) -> None:
         if self.process is not None:
@@ -95,11 +107,13 @@ class ManagedBackendOwner:
         self.adopted = adopted
         self.error = None
 
-    def close(self, *, timeout_seconds: float = 8) -> None:
+    def close(self, *, timeout_seconds: float = 8, for_start: bool = False) -> None:
         # 本期限等待整个进程退出；不能用仅供HTTP连接排空的期限替代。
         # 失败时保留同一句柄与全部辅助服务，下一次仍从这个关闭边界重试。
         if self.process is not None:
-            self.process.close(timeout_seconds=timeout_seconds)
+            # 显式启动只需核实原组退出，不把原关闭结果改写为成功。
+            if not (for_start and self.process.release_if_exited()):
+                self.process.close(timeout_seconds=timeout_seconds)
             self.process = None
             self.adopted = False
         self.unsettled_mount = None

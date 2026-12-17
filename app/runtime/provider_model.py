@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
@@ -12,28 +12,39 @@ import httpx
 
 from app.agents.provider_api_mode import ProviderApiMode, parse_provider_api_mode
 from app.agents.providers.request_parameters import (
+    merge_request_parameters,
     normalize_request_headers,
     normalize_request_parameters,
     output_token_reservation,
     validate_configured_parameters,
-    validate_extra_body,
 )
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import (
     execution_failure_message,
     public_failure_message,
     report_failure,
 )
 from app.core.path_utils import get_workspace_id
-from app.core.trace_middleware import get_current_gateway_id
 from app.domain.context_compaction import ModelCapacity
 from app.domain.itemized.identity.model_source import ModelSource
 
 if TYPE_CHECKING:
+    from langchain_core.messages import BaseMessage
+
     from app.agents.sealed_assembly_dispatch import ProviderInvocationPurpose
     from app.services.infrastructure.compaction_policy.models import EndpointIdentity
 
 
 PROVIDER_REQUEST_OPTION_KEYS = {"parameters", "default_headers"}
+
+
+def encode_responses_payload(
+    messages: Sequence[BaseMessage], parameters: dict[str, Any],
+) -> dict[str, Any]:
+    """只在构造 Responses 请求时加载官方编码器，不在按其他协议执行或读取配置时预载。"""
+    from langchain_openai.chat_models.base import _construct_responses_api_payload
+
+    return _construct_responses_api_payload(messages, parameters)
 
 
 def provider_model_capacity(
@@ -92,7 +103,7 @@ def validate_provider_configuration(
 
 def build_model_from_provider(
     provider: dict[str, Any],
-    runtime_config: dict[str, Any],
+    request_overrides: Mapping[str, Any],
     *,
     prompt_cache_key: str | None = None,
     invocation_purpose: ProviderInvocationPurpose = "agent",
@@ -102,43 +113,49 @@ def build_model_from_provider(
     if isinstance(provider.get("api_key"), str) and provider["api_key"].startswith(("secret:", "${")):
         raise ValueError("模型凭据引用尚未解析，不能把引用作为 API Key 发送")
     api_mode, request_options = validate_provider_configuration(provider)
-    validate_extra_body(request_options["parameters"], protocol=api_mode.protocol)
-    authentication = provider.get("credential_source")
-    chatgpt_auth_directory = None
+    from app.runtime.litellm_runtime import validate_reasoning_effort_supported
+
+    parameters = merge_request_parameters(
+        request_options["parameters"],
+        request_overrides,
+        protocol=api_mode.protocol,
+    )
+    chatgpt_account = None
     if provider["custom_llm_provider"] == "chatgpt":
         from app.runtime.chatgpt_auth import (
-            configure_litellm_chatgpt_auth_directory,
+            bind_chatgpt_account,
             ensure_litellm_chatgpt_model_capabilities,
-            prepare_chatgpt_oauth,
         )
 
-        chatgpt_auth_directory = configure_litellm_chatgpt_auth_directory()
-        credential = prepare_chatgpt_oauth(chatgpt_auth_directory, routes=provider["auth_proxy_routes"])
-        authentication = f"oauth:chatgpt:{credential.account_id}" if credential.account_id else None
+        chatgpt_account = bind_chatgpt_account(routes=provider["auth_proxy_routes"])
         ensure_litellm_chatgpt_model_capabilities(provider["model"])
 
+    validate_reasoning_effort_supported(
+        model=provider["model"], custom_llm_provider=provider["custom_llm_provider"], parameters=parameters,
+    )
     if api_mode.protocol == "responses":
         from app.agents.providers.openai_responses import build_openai_responses_model
 
         model = build_openai_responses_model(
             provider=provider,
-            runtime_config=runtime_config,
-            request_options=request_options,
+            request_parameters=parameters,
+            extra_headers=request_options["default_headers"],
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
-            chatgpt_auth_directory=chatgpt_auth_directory,
+            chatgpt_account=chatgpt_account,
         )
     else:
         from app.agents.providers.litellm_chat import build_litellm_chat_model
 
         model = build_litellm_chat_model(
             provider=provider,
-            runtime_config=runtime_config,
-            request_options=request_options,
+            request_parameters=parameters,
+            extra_headers=request_options["default_headers"],
             prompt_cache_key=prompt_cache_key,
             invocation_purpose=invocation_purpose,
         )
-    model.cooldown_identity = provider_cooldown_identity(provider, api_mode, authentication)
+    authentication = _authentication_identity(provider, chatgpt_account.account_id if chatgpt_account else None)
+    model.cooldown_identity = _cooldown_identity(provider, api_mode, authentication)
     source_gateway = gateway_id or get_current_gateway_id()
     if source_gateway and authentication and provider.get("endpoint"):
         endpoint = httpx.URL(provider["endpoint"])
@@ -167,7 +184,26 @@ def build_model_from_provider(
     return model
 
 
-def provider_cooldown_identity(
+def _authentication_identity(provider: Mapping[str, Any], account_id: str | None) -> str | None:
+    if provider["custom_llm_provider"] == "chatgpt":
+        return f"oauth:chatgpt:{account_id}" if account_id else None
+    return provider.get("credential_source")
+
+
+def read_candidate_cooldown_identities(providers: Sequence[dict[str, Any]]) -> list[str] | None:
+    """读取与正式模型相同的身份；认证未知时交正式装配处理。"""
+    account_id = None
+    if any(provider["custom_llm_provider"] == "chatgpt" for provider in providers):
+        from app.runtime.chatgpt_auth import read_ready_chatgpt_account
+
+        account_id = read_ready_chatgpt_account()
+        if account_id is None:
+            return None
+    return [_cooldown_identity(provider, validate_provider_configuration(provider)[0],
+                               _authentication_identity(provider, account_id)) for provider in providers]
+
+
+def _cooldown_identity(
     provider: Mapping[str, Any], api_mode: ProviderApiMode, authentication: str | None,
 ) -> str:
     proxy = provider.get("proxy_routes")

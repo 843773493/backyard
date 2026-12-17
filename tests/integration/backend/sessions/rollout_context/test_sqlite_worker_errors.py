@@ -13,14 +13,19 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from boxteam_process_runtime import OwnedProcess
 from fastapi import FastAPI
 
 from app.api import sessions
 from app.core.checkpoint_config import build_checkpoint_config
+from app.core.execution_identity import get_current_gateway_id
 from app.core.session_thread_context import session_thread_owner_scope
-from app.core.trace_middleware import TraceMiddleware, get_current_gateway_id
+from app.core.trace_middleware import TraceMiddleware
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint import fork_source
+from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
+    acheckpoint_messages,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -39,6 +44,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
     fork_gateway_request_context,
     production_fork_container,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ['fork_execution_message', 'fork_execution_source', 'fork_gateway_request_context', 'production_fork_container']
 
@@ -58,11 +64,12 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
     canonical = (node / 'rollout/rollout.jsonl').read_bytes()
     with session_thread_owner_scope(MutationIntentOwner(source.session_id, source.thread_id), langgraph_thread_id=source.thread_id):
         checkpoint = context.saver.get_tuple(build_checkpoint_config(source.thread_id))
-    assert checkpoint is not None
-    assemblies = context.saver._storage.assemblies.list_context_assemblies(source.session_id, source.thread_id)
+        assert checkpoint is not None
+        source_messages = await acheckpoint_messages(context.saver, checkpoint)
+    assemblies = read_retained_request_snapshots(context.saver._storage, source.session_id, source.thread_id)
     assert assemblies
     visible = {item.session_id for item in (await container.session_service.list()).items}
-    run = subprocess.run
+    spawn, capture = worker.spawn_owned_process, OwnedProcess.capture
     failures = []
     private_errors = []
     capture_roots = []
@@ -76,7 +83,7 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
             'capture_mkdir': (Path, 'mkdir', root),
             'acl_runtime': (source_snapshot, 'restrict_private_path_access', root),
             'lock_copy': (shutil, 'copy2', node / '.rollout.write.lock'),
-            'rollout_copy': (shutil, 'copytree', node / 'rollout'),
+            'rollout_copy': (shutil, 'copystat', node / 'rollout'),
             'sqlite_snapshot': (Path, 'is_file', root / 'rollout/index.sqlite'),
             'jsonl_open': (Path, 'open', root / 'rollout/rollout.jsonl'),
             'control_read': (Path, 'open', root / 'session-control.sqlite'),
@@ -88,21 +95,9 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
         def denied(value, *args, **kw):
             selected = Path(value) == path and not io_errors
             if fault in {'jsonl_open', 'control_read'}:
-                selected = selected and bool(args) and args[0] == ('r+b' if fault == 'jsonl_open' else 'rb')
+                selected = selected and bool(args) and args[0] == ('xb' if fault == 'jsonl_open' else 'rb')
             if selected:
                 native = RuntimeError(f'原生 ACL 运行拒绝 {path}') if fault == 'acl_runtime' else PermissionError(errno.EACCES, f'原生捕获拒绝 {path}', str(path))
-                if fault == 'rollout_copy':
-                    copy = shutil.copy2
-
-                    def deny_copy(source, target):
-                        if Path(source) == node / 'rollout/rollout.jsonl':
-                            io_errors.append(native)
-                            io_paths.append(path)
-                            raise native
-                        return copy(source, target)
-
-                    # 真实 copytree 汇总原生复制失败，不能用假的 Error 回执替代。
-                    return real(value, *args, **kw, copy_function=deny_copy)
                 io_errors.append(native)
                 io_paths.append(path)
                 if fault == 'acl_runtime':
@@ -114,22 +109,25 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
             patch.setattr(owner, operation, denied)
             return capture_snapshot(storage, **kwargs)
 
-    def inject(command, **kwargs):
-        if command[-1] == worker._COPY_SCRIPT:
-            payload = json.loads(kwargs['input'])
-            if payload['rollout_lock_held'] and not failures and fault in {'child_exit', 'spawn', 'combined', 'capture_cleanup'}:
-                private = Path(payload['private'])
-                assert Path(payload['source']) == node / 'rollout'
-                failures.append(private)
-                capture_roots.append(Path(payload['destination']).parent)
-                if fault == 'spawn':
-                    raise PermissionError(errno.EACCES, f'原生启动拒绝 {private}', str(private))
-                if fault == 'combined':
-                    (private / 'index.sqlite').mkdir()
-                    return run(command, **kwargs)
-                # 删除空私有目录后仍启动真实解释器，由真实 copyfile 产生原生 stderr。
+    def inject_spawn(executable, command, **kwargs):
+        if fault == 'spawn' and not failures:
+            failures.append(executable)
+            raise PermissionError(errno.EACCES, f'原生启动拒绝 {executable}', str(executable))
+        return spawn(executable, command, **kwargs)
+
+    def inject_capture_input(process, **kwargs):
+        payload = json.loads(kwargs['stdin'])
+        if payload['rollout_lock_held'] and not failures and fault in {'child_exit', 'combined', 'capture_cleanup'}:
+            private = Path(payload['private'])
+            assert Path(payload['source']) == node / 'rollout'
+            failures.append(private)
+            capture_roots.append(Path(payload['destination']).parent)
+            if fault == 'combined':
+                (private / 'index.sqlite').mkdir()
+            else:
+                # 真实解释器读取输入后由 copyfile 产生原生 stderr。
                 private.rmdir()
-        return run(command, **kwargs)
+        return capture(process, **kwargs)
 
     # 在 TemporaryDirectory 实际绑定的删除函数处注入故障。
     mkdir, rmtree = os.mkdir, tempfile._rmtree
@@ -162,7 +160,9 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://workspace',
                                  headers={'X-BoxTeam-Gateway-Id': get_current_gateway_id()}) as client:
         with monkeypatch.context() as patch:
-            patch.setattr(worker.subprocess, 'run', inject)
+            patch.setattr(worker, 'spawn_owned_process', inject_spawn)
+            if fault in {'child_exit', 'combined', 'capture_cleanup'}:
+                patch.setattr(OwnedProcess, 'capture', inject_capture_input)
             if fault in CAPTURE_IO_FAULTS:
                 patch.setattr(fork_source, 'capture_fork_rollout_snapshot', inject_capture)
             if fault in {'private_create', 'private_cleanup', 'combined'}:
@@ -176,7 +176,9 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
             assert len(io_errors) == 1
             diagnosed = io_paths[0]
         else:
-            assert len(failures) == 1 and not failures[0].exists()
+            assert len(failures) == 1
+            if fault != 'spawn':
+                assert not failures[0].exists()
             diagnosed = failures[0]
         stage = {'private_create': 'sqlite_private_create', 'private_cleanup': 'sqlite_private_cleanup',
                  'combined': 'sqlite_private_cleanup', 'capture_cleanup': 'cleanup',
@@ -211,8 +213,20 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
             sid, tid = target['session']['session_id'], target['thread_id']
             with session_thread_owner_scope(MutationIntentOwner(sid, tid), langgraph_thread_id=tid):
                 restored = cold.get_tuple(build_checkpoint_config(tid, checkpoint_id=checkpoint.checkpoint['id']))
-            assert restored is not None
-            assert restored.checkpoint == checkpoint.checkpoint
+                assert restored is not None
+                restored_messages = await acheckpoint_messages(cold, restored)
+            # 原始 canonical 字节在下方独立核对；恢复入口可重建消息展示元数据。
+            assert [(message.type, message.content) for message in restored_messages] == [
+                (message.type, message.content) for message in source_messages
+            ]
+            # Delta checkpoint 可用祖先引用或本地基准保存 messages，其余通道仍应逐值一致。
+            source_values = dict(checkpoint.checkpoint['channel_values'])
+            restored_values = dict(restored.checkpoint['channel_values'])
+            source_values.pop('messages', None)
+            restored_values.pop('messages', None)
+            assert {**restored.checkpoint, 'channel_values': restored_values} == {
+                **checkpoint.checkpoint, 'channel_values': source_values,
+            }
             assert restored.metadata == checkpoint.metadata and restored.pending_writes == checkpoint.pending_writes
             for assembly in assemblies:
                 copied = cold._storage.assemblies.get_context_assembly(sid, tid, assembly_id=assembly.assembly_id)

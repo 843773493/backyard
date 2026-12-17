@@ -41,6 +41,10 @@ class TraceSearchError(ValueError):
     def detail(self) -> dict[str, str]:
         return {"owner": "trace_event_store", "code": self.code, "reason": self.reason, "message": str(self)}
 
+    @property
+    def cursor_rejected(self) -> bool:
+        return self.code != "stale_trace_reference"
+
 
 class TraceSearchPosition(BaseModel):
     model_config = ConfigDict(extra="forbid")

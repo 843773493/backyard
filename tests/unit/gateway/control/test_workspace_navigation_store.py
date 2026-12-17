@@ -142,6 +142,23 @@ def test_place_rejects_target_from_another_parent(tmp_path: Path) -> None:
         )
 
 
+def test_create_folder_appends_after_gapped_sibling_positions(tmp_path: Path) -> None:
+    store = WorkspaceNavigationStore(storage_path=tmp_path / "workspace-tree.json")
+    targets = tuple(_target(workspace_id) for workspace_id in WORKSPACES)
+    store.list_tree(targets)
+    # 工作区注册表丢失中间目标后，剩余兄弟位置带空洞：[0, 2, 3]。
+    remaining = store.list_tree((targets[0], targets[2]))
+    assert [node.position for node in remaining.nodes] == [0, 2]
+
+    created = store.create_folder(WorkspaceFolderCreateRequest(name="追加目录"), targets)
+    root_nodes = [node for node in created.nodes if node.parent_node_id is None]
+    folder = next(node for node in created.nodes if node.kind == "workspace_folder")
+    assert root_nodes[-1] is folder
+    assert folder.position == max(
+        node.position for node in root_nodes if node.node_id != folder.node_id
+    ) + 1
+
+
 def test_only_sibling_folders_compete_for_a_name(tmp_path: Path) -> None:
     store = WorkspaceNavigationStore(storage_path=tmp_path / "workspace-tree.json")
     targets = tuple(_target(workspace_id) for workspace_id in WORKSPACES[:2])

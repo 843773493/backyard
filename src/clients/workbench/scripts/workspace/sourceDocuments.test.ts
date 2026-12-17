@@ -4,11 +4,13 @@ import type { ITextModel } from '../../upstream/src/vs/editor/common/model.js';
 import type { ILanguageService, ILanguageSelection } from '../../upstream/src/vs/editor/common/languages/language.js';
 import type { IModelService } from '../../upstream/src/vs/editor/common/services/model.js';
 import type { ITextModelService, ITextModelContentProvider } from '../../upstream/src/vs/editor/common/services/resolverService.js';
-import { gateway, type WorkspaceTarget } from '../../src/workspace/agentApi.js';
+import { gateway } from '../../src/workspace/agentApi.js';
 import { SourceDocuments, sourceDocumentUri, sourceDocumentSource } from '../../src/resources/sourceDocuments.js';
 import { ResourceOpener } from '../../src/resources/resourceOpener.js';
 import { workspaceContext } from '../../src/workspace/workspaceContext.js';
-import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
+import { bindWorkspaceFileConnection } from '../../src/workspace/workspaceFiles.js';
+import { captureSearchOwner } from '../../src/search/target.js';
+import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import type { IOpenerService } from '../../upstream/src/vs/platform/opener/common/opener.js';
 import { SIDE_GROUP } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
@@ -17,10 +19,6 @@ import type { IEditorGroupsService } from '../../upstream/src/vs/workbench/servi
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 
 const owner = { gatewayId: 'gateway-source', workspaceId: 'workspace-source' };
-const readyTarget: WorkspaceTarget = { gateway_id: owner.gatewayId, workspace_id: owner.workspaceId,
-  name: '来源', backend_url: 'http://source.invalid', connection_kind: 'local', status: 'ready',
-  active: false, managed: true, removable: true, system_default: false, services: {},
-  checked_at: '2026-11-05T00:00:00Z', affected_workspace_ids: [], remote_gateways: [] };
 const uri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/skills/skill-a/中文%20%25.md`;
 const resource = sourceDocumentUri(owner, uri);
 const result = { node: { uri, resource_shape: 'file' }, content: '# 原来源', content_encoding: 'utf-8', media_type: 'text', truncated: false };
@@ -55,26 +53,28 @@ describe('只读来源文档的原内容 Provider', () => {
   });
 
   for (const source of sources) {
-    test(`${source.name} 只向重新解析的 ready owner 发一次原导航读取，完整正文进入同一个模型`, async () => {
-      const resource = sourceDocumentUri(owner, source.uri), fixture = setup(resource);
-      const resolve = spyOn(gateway, 'resolveWorkspaceTarget').mockResolvedValue(readyTarget);
+    test(`${source.name} 的读取和编辑器发起的下一步使用同一显式连接`, async () => {
+      const route = { ...owner, gatewayConnectionId: 'connection-2' };
+      const resource = bindWorkspaceFileConnection(sourceDocumentUri(owner, source.uri), route.gatewayConnectionId);
+      const fixture = setup(resource);
+      const resolve = spyOn(gateway, 'resolveWorkspaceTarget');
       const request = spyOn(gateway, 'request').mockResolvedValue({ ...result, node: { ...result.node, uri: source.uri } });
       try {
         expect(await fixture.read()).toBe(fixture.model);
-        const expectedSource = { ...owner, uri: source.uri };
-        expect(resolve.mock.calls[0][0]).toEqual(expectedSource);
+        expect(resolve).not.toHaveBeenCalled();
         expect(request.mock.calls).toHaveLength(1);
         expect(request.mock.calls[0][0]).toBe('/api/v1/resources/navigation');
-        expect(request.mock.calls[0][2]).toBe(gatewayWorkspaceKey(owner));
+        expect(request.mock.calls[0][2]).toBe(workspaceRequestKey(route));
         expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ uri: source.uri, operation: 'read', read_format: 'auto' });
         expect(fixture.created).toEqual([{ content: '# 原来源', uri: resource }]);
-      } finally { fixture.documents.dispose(); resolve.mockRestore(); request.mockRestore(); }
+        const editors = { activeEditor: { resource } } as IEditorService;
+        expect(captureSearchOwner(editors)).toEqual(route);
+      } finally { bindWorkspaceFileConnection(resource); fixture.documents.dispose(); resolve.mockRestore(); request.mockRestore(); }
     });
   }
 
   test('截断／非文本／错误归属不伪装为完整来源模型', async () => {
     const fixture = setup();
-    const resolve = spyOn(gateway, 'resolveWorkspaceTarget').mockResolvedValue(readyTarget);
     const request = spyOn(gateway, 'request');
     try {
       for (const [response, error] of [
@@ -87,18 +87,19 @@ describe('只读来源文档的原内容 Provider', () => {
         await expect(fixture.read()).rejects.toThrow(error);
       }
       expect(fixture.created).toEqual([]);
-    } finally { fixture.documents.dispose(); resolve.mockRestore(); request.mockRestore(); }
+    } finally { fixture.documents.dispose(); request.mockRestore(); }
   });
 
-  test('停止的工作区不读取、不自动启动、不产生模型', async () => {
+  test('Gateway 拒绝读取不可用工作区时保留原错误，不产生模型或改投', async () => {
     const fixture = setup();
-    const resolve = spyOn(gateway, 'resolveWorkspaceTarget').mockResolvedValue({ ...readyTarget, status: 'offline', runtime_action: 'start_managed_backend' });
-    const request = spyOn(gateway, 'request');
+    const originalError = new Error('所选 Gateway 连接当前不可用');
+    const request = spyOn(gateway, 'request').mockRejectedValue(originalError);
     try {
-      await expect(fixture.read()).rejects.toThrow('请明确启动或连接');
-      expect(request).not.toHaveBeenCalled();
+      await expect(fixture.read()).rejects.toBe(originalError);
+      expect(request.mock.calls.map(([path, , selection]) => [path, selection]))
+        .toEqual([['/api/v1/resources/navigation', gatewayWorkspaceKey(owner)]]);
       expect(fixture.created).toEqual([]);
-    } finally { fixture.documents.dispose(); resolve.mockRestore(); request.mockRestore(); }
+    } finally { fixture.documents.dispose(); request.mockRestore(); }
   });
 });
 
@@ -110,7 +111,7 @@ describe('来源打开沿原模型引用核验', () => {
         scope: 'workspace', scope_id: owner.workspaceId, kind: source.kind });
       const resolve = spyOn(gateway, 'resolveWorkspaceTarget');
       const dispose = mock(() => {}), addGroup = mock(() => ({ id: 8 }));
-      const openEditor = mock(async () => { if (scenario === 'open-failure') throw new Error('打开失败'); });
+      const openEditor = mock(async (_input: { resource: URI }) => { if (scenario === 'open-failure') throw new Error('打开失败'); });
       const createModelReference = mock(async (target: URI) => {
         expect(sourceDocumentSource(target)).toEqual({ ...owner, uri: source.uri });
         if (scenario === 'read-failure') throw new Error('读取失败');
@@ -137,7 +138,8 @@ describe('来源打开沿原模型引用核验', () => {
         expect(dispose).toHaveBeenCalledTimes(scenario === 'read-failure' ? 0 : 1);
         if (scenario !== 'read-failure') {
           expect(getGroup).toHaveBeenCalledWith(7);
-          expect(openEditor).toHaveBeenCalledWith({ resource: sourceDocumentUri(owner, source.uri),
+          expect(openEditor.mock.calls[0][0].resource.toString()).toBe(sourceDocumentUri(owner, source.uri).toString());
+          expect(openEditor).toHaveBeenCalledWith({ resource: expect.any(URI),
             description: `${owner.workspaceId} · ${source.kind}`, options: { ...options.editorOptions, sourceGroup: 7 } }, SIDE_GROUP);
         }
       } finally { opener.dispose(); snapshot.mockRestore(); request.mockRestore(); resolve.mockRestore(); }

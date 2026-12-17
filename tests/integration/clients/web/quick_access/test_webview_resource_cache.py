@@ -7,11 +7,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -43,8 +43,7 @@ async def test_original_markdown_webview_revalidates_css_and_font(
     runtime = context.runtime_root_for_node(request.node.nodeid)
     result_path = context.artifacts_dir / "webview-cache.json"
     command = ["node", "tests/integration/clients/web/quick_access/webview_resource_cache.mjs"]
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    protected = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304",
+    protected = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                  "--timeout-seconds", "150", "--", *command]
     with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
         process = await asyncio.to_thread(subprocess.run, protected, cwd=context.project_root,

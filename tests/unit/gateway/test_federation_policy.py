@@ -53,7 +53,7 @@ from app.schemas.gateway.federation_targets import (
     ResourceNavigationGrantTarget,
     TextMutationGrantTarget,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
@@ -204,7 +204,7 @@ def wait_request(grant_request: dict[str, object]) -> dict[str, object]:
     return {
         **{key: value for key, value in grant_request.items() if key != "session_id"},
         "operation": "wait",
-        "target": {key: value for key, value in target.items() if key != "thread_id"},
+        "target": target,
         "body": {
             "observation_id": "obs_policy",
             "source_call_id": "cop_policy",
@@ -415,8 +415,9 @@ def test_grant_rejects_changed_request_preimage(
 def test_required_wait_grant_lifetime_covers_timeout_and_skew() -> None:
     assert required_wait_grant_lifetime(effective_timeout_seconds=60) == 65.0
     assert required_wait_grant_lifetime(effective_timeout_seconds=300) == 305.0
+    assert required_wait_grant_lifetime(effective_timeout_seconds=0) == 5.0
     with pytest.raises(ValueError):
-        required_wait_grant_lifetime(effective_timeout_seconds=0)
+        required_wait_grant_lifetime(effective_timeout_seconds=-1)
 
 
 def test_transit_limit_constant_is_documented() -> None:
@@ -611,7 +612,7 @@ def read_only_fork_relay() -> FederationRpcService:
         policy_store=FederationPolicyStore(initial={
             "default_effect": "deny", "rules": [{"capability": "read", "effect": "allow"}],
         }),
-        control_store=Mock(), signing_key=Mock(), catalog=Mock(),
+        control_store=Mock(), signing_key=Mock(),
         session_main=Mock(execute=AsyncMock(side_effect=AssertionError("未获 fork 权限不得访问业务 owner"))),
         credential_store=Mock(),
     )

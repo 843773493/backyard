@@ -15,10 +15,10 @@ from app.prompting.factory import PromptSection, internal_message_factory
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from tests.integration.backend.sessions.rollout_context.test_schema4_crash_reader import (
+from tests.integration.backend.sessions.rollout_context.test_crash_reader import (
     ReaderCase,
 )
-from tests.integration.backend.sessions.rollout_context.test_schema4_crash_reader import (
+from tests.integration.backend.sessions.rollout_context.test_crash_reader import (
     reader_case as reader_case,  # noqa: PLC0414
 )
 

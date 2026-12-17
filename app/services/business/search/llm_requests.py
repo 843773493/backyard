@@ -8,13 +8,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.resource_uri import resource_display_uri
+from app.core.search_deadline import SearchDeadline
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.llm_request_log import (
     WorkspaceLLMRequestLogMatchDTO,
     WorkspaceLLMRequestLogSearchResultsDTO,
 )
 from app.schemas.internal_v2.search import WorkspaceSearchRequest
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
 from app.services.business.session_navigation.read_service import (
     SessionCatalogReadService,
 )
@@ -45,7 +45,7 @@ async def search_workspace_llm_requests(
     catalog: SessionCatalogReadService, sessions: SessionService, logs: LLMRequestLogReader,
     request: WorkspaceSearchRequest, *, gateway_id: str,
 ) -> WorkspaceLLMRequestLogSearchResultsDTO:
-    admission = NameSearchBudget.create(request.deadline_at)
+    admission = SearchDeadline.create(request.deadline_at)
     snapshot = await catalog.export_index(check=admission.check)
     state = _Cursor(gateway_id=gateway_id, workspace_id=sessions.workspace_id,
                     query=request.query, catalog_revision=snapshot.catalog_revision)

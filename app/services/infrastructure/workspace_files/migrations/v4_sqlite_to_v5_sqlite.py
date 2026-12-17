@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import portalocker
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.sqlite_state import backup_sqlite_for_upgrade, load_sql
 

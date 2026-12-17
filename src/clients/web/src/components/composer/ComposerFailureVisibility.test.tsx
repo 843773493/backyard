@@ -17,7 +17,8 @@ import Composer from "./Composer";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import { installComposerTestGlobals } from "./composerTestFixtures";
 import type { ComposerTasks } from "./ComposerTaskList";
-import type { ModelPickerRequest } from "../../state/modelPicker";
+import type { ModelPickerRequest } from "../../state/modelPlanState";
+import { conversation } from "../chat/turn/chatTurnTestFixtures";
 
 const WORKSPACE_ID = gatewayWorkspaceKey({ gateway_id: "gateway", workspace_id: "workspace" });
 const SESSION_ID = "session";
@@ -64,8 +65,8 @@ function appState(agents: Agent[]): AppState {
     },
     agents,
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
     currentGoal: null,
     currentGoalSessionId: null,
     goalLoading: false,
@@ -97,7 +98,8 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
 }
 
 function mountComposer(state: AppState, actions: Actions, report: (message: string) => void = () => {}, tasks?: ComposerTasks,
-  pick: (request: ModelPickerRequest) => Promise<void> = async request => request.onSelect("alternate")): ReactTestRenderer {
+  pick: (request: ModelPickerRequest) => Promise<void> = async request => request.onSelect("alternate"),
+  props?: React.ComponentProps<typeof Composer>): ReactTestRenderer {
   let renderer: ReactTestRenderer | undefined;
   function Boundary({ children }: { children: React.ReactNode }) {
     const ref = useRef<ComposerStateSnapshot | null>(null);
@@ -116,7 +118,7 @@ function mountComposer(state: AppState, actions: Actions, report: (message: stri
     renderer = create(
       <ComposerDiagnosticsContext.Provider value={report}><WarmConfirmProvider>
         <Boundary>
-          <Composer status={tasks ? { conversations: [], timeline: null, active: true, tasks } : undefined} />
+          <Composer status={tasks ? { conversations: [], timeline: null, active: true, tasks } : undefined} {...props} />
         </Boundary>
       </WarmConfirmProvider></ComposerDiagnosticsContext.Provider>,
     );
@@ -147,6 +149,44 @@ afterEach(() => {
 const executionMocks: Array<() => void> = [];
 
 describe("Composer 切换类动作失败必须可见", () => {
+  test("重启中止的最新一轮只从系统提示确认重试", async () => {
+    installComposerEnvironment();
+    const state = appState([agent("default")]);
+    const previous = { ...conversation("error"), turnId: "earlier", turnFailure: {
+      code: "execution_lost", message: "上一次服务重启", details: {},
+    } };
+    const stopped = { ...conversation("error", "session_interrupted"), turnStatus: "cancelled" as const };
+    stopped.events[0].payload = { phase: "process_exit" };
+    const calls: unknown[][] = [];
+    const renderer = mountComposer(state, baseActions(), undefined, undefined, undefined, {
+      status: { conversations: [previous, stopped], timeline: null, active: true },
+      onReplayTurn: async (...args) => { calls.push(args); if (calls.length === 1) throw new Error("重试请求未受理"); },
+    });
+    try {
+      const panel = () => renderer.root.findByProps({ "data-status-panel": "system" });
+      expect(panel().props.hidden).toBe(true);
+      act(() => renderer.root.findByProps({ "data-status-section": "system" }).props.onClick());
+      const retry = panel().findAllByType("button").filter(node => node.children.includes("重试本轮"));
+      expect(retry).toHaveLength(1);
+      expect(panel().findAllByType("p").some(node => node.children.includes("本轮已停止，不能续接。已生成的内容和工作区修改仍保留。"))).toBe(true);
+      act(() => retry[0].props.onClick());
+      expect(calls).toEqual([]);
+      const submit = async () => act(async () => {
+        renderer.root.findByType("form").props.onSubmit({ preventDefault() {} });
+      });
+      await submit();
+      expect(renderer.root.findAllByProps({ role: "alert" }).some(node => node.children.includes("重试请求未受理"))).toBe(true);
+      await submit();
+      expect(calls).toEqual([
+        [stopped.turnId, "retry_failed"],
+        [stopped.turnId, "retry_failed"],
+      ]);
+      expect(renderer.root.findAllByType("dialog")).toHaveLength(0);
+    } finally {
+      act(() => renderer.unmount());
+    }
+  });
+
   test("执行同步失败在状态栏可见，原始诊断仍进入输出", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
@@ -159,7 +199,7 @@ describe("Composer 切换类动作失败必须可见", () => {
     act(() => renderer.unmount());
   });
 
-  test("当前 Goal 在统一持续任务列表中展示，不再增加独立 Goal 入口", () => {
+  test("当前会话目标 在统一持续任务列表中展示，不再增加独立 Goal 入口", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
     state.currentGoal = {
@@ -304,7 +344,7 @@ describe("Composer 切换类动作失败必须可见", () => {
   test("暂停控制失败不产生未处理 rejection 且界面可见", async () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
-    state.activeJobIdsBySession.set(SCOPE_KEY, "job_running");
+    state.activeJobIdsByThreadScope.set(SCOPE_KEY, "job_running");
     const snapshot = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
       state: "running" as const, advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 };
     const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, _session, _thread, listener) => {

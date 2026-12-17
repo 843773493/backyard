@@ -32,7 +32,7 @@ describe("会话资源树拖放决策", () => {
     });
   });
 
-  test("工作区文件夹可形成多层虚拟目录", () => {
+  test("工作区分组可形成多层虚拟目录", () => {
     expect(decideSessionResourceDrop(
       {
         kind: "workspace_folder",
@@ -54,7 +54,7 @@ describe("会话资源树拖放决策", () => {
     });
   });
 
-  test("嵌套工作区文件夹可拖回导航根", () => {
+  test("嵌套工作区分组可拖回导航根", () => {
     expect(decideSessionResourceDrop(
       {
         kind: "workspace_folder",
@@ -117,7 +117,7 @@ describe("会话资源树拖放决策", () => {
       { kind: "session_folder", nodeId: "ses_folder_b", workspaceId: "gw_b" },
     )).toEqual({
       allowed: false,
-      reason: "会话和会话文件夹不能拖到其他工作区",
+      reason: "会话和会话分组不能拖到其他工作区",
     });
   });
 
@@ -129,7 +129,7 @@ describe("会话资源树拖放决策", () => {
     expect(workspaceDropZoneForPointer(140, 100, 40)).toBe("after");
   });
 
-  test("工作区文件夹可插入工作区之前", () => {
+  test("工作区分组可插入工作区之前", () => {
     expect(decideSessionResourceDrop(
       {
         kind: "workspace_folder",
@@ -182,7 +182,7 @@ describe("会话资源树拖放决策", () => {
     });
   });
 
-  test("工作区文件夹不能插入子工作区列表", () => {
+  test("工作区分组不能插入子工作区列表", () => {
     expect(decideSessionResourceDrop(
       {
         kind: "workspace_folder",
@@ -199,7 +199,7 @@ describe("会话资源树拖放决策", () => {
       "before",
     )).toEqual({
       allowed: false,
-      reason: "工作区文件夹不能插入子工作区列表",
+      reason: "工作区分组不能插入子工作区列表",
     });
   });
 });
@@ -217,7 +217,7 @@ describe("会话资源拖放拒绝契约", () => {
     reason: string;
   }> = [
     {
-      name: "工作区文件夹拖到工作区行中间时拒绝",
+      name: "工作区分组拖到工作区行中间时拒绝",
       source: { kind: "workspace_folder", nodeId: "gwn_src", parentNodeId: null },
       target: {
         kind: "workspace",
@@ -226,19 +226,19 @@ describe("会话资源拖放拒绝契约", () => {
         navigationParentNodeId: null,
         parentWorkspaceId: null,
       },
-      reason: "工作区文件夹不能放入工作区",
+      reason: "工作区分组不能放入工作区",
     },
     {
-      name: "工作区文件夹拖到会话节点时拒绝",
+      name: "工作区分组拖到会话节点时拒绝",
       source: { kind: "workspace_folder", nodeId: "gwn_src", parentNodeId: null },
       target: { kind: "session", nodeId: "cnode_1", sessionId: "ses_1", workspaceId: "gw_1" },
-      reason: "工作区文件夹只能放入或插入工作区文件夹层级",
+      reason: "工作区分组只能放入或插入工作区分组层级",
     },
     {
-      name: "工作区文件夹拖到自身时拒绝",
+      name: "工作区分组拖到自身时拒绝",
       source: { kind: "workspace_folder", nodeId: "gwn_same", parentNodeId: null },
       target: { kind: "workspace_folder", nodeId: "gwn_same", parentNodeId: null },
-      reason: "工作区文件夹不能放入自身",
+      reason: "工作区分组不能放入自身",
     },
     {
       name: "工作区拖到自身时拒绝成为自己的子工作区",
@@ -268,7 +268,7 @@ describe("会话资源拖放拒绝契约", () => {
         parentNodeId: null,
       },
       target: { kind: "session", nodeId: "cnode_1", sessionId: "ses_1", workspaceId: "gw_a" },
-      reason: "工作区只能放入父工作区或工作区文件夹",
+      reason: "工作区只能放入父工作区或工作区分组",
     },
     {
       name: "会话拖到导航根时拒绝",

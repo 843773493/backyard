@@ -1,6 +1,6 @@
+import { workspaceLabels } from '../../../web/src/components/workspace/workspaceOptions.js';
 import { getActiveElement, isHTMLElement } from '../../upstream/src/vs/base/browser/dom.js';
 import { AnchorAlignment } from '../../upstream/src/vs/base/browser/ui/contextview/contextview.js';
-import { toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { ThemeIcon } from '../../upstream/src/vs/base/common/themables.js';
@@ -9,7 +9,8 @@ import { MenuId, MenuRegistry, MenuItemAction } from '../../upstream/src/vs/plat
 import { IActionViewItemService } from '../../upstream/src/vs/platform/actions/browser/actionViewItemService.js';
 import { MenuEntryActionViewItem } from '../../upstream/src/vs/platform/actions/browser/menuEntryActionViewItem.js';
 import { ContextKeyExpr } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
-import { IContextMenuService, IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
+import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
@@ -17,6 +18,8 @@ import type { PanelToolbarControl } from '../../../web/src/components/panels/bot
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { createManagementTargetLifecycle, listManagementTargets, managementGateway, managementWorkspace,
   managementTargetDisplayName, onDidChangePanelManagementTarget, selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
+import { gatewayDiagnosticsWorkspaceScoped, gatewayServicePanels } from './gatewayServiceScope.js';
+import { SearchDropdown } from '../controls/searchDropdown.js';
 import './panelToolbar.css';
 
 const changed = new Emitter<string>();
@@ -34,15 +37,19 @@ export function releasePanelToolbar(owner: object): void {
 const selectTargetCommand = 'boxteam.panel.selectTarget';
 const selectWorkspaceCommand = 'boxteam.panel.selectWorkspace';
 // 原生窗口、插件等通道有明确来源，不为它们增加与当前内容无关的范围选择。
-const scopeWhen = ContextKeyExpr.or(
-  ...['terminal', 'boxteam.browser', 'boxteam.automation', 'boxteam.mcp']
+const workspaceScopeWhen = ContextKeyExpr.or(
+  ...['terminal', 'boxteam.browser', 'boxteam.persistentTasks', 'boxteam.mcp', gatewayServicePanels.runtime]
     .map(id => ContextKeyExpr.equals('activePanel', id)),
+  ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics), gatewayDiagnosticsWorkspaceScoped),
   ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', 'workbench.panel.output'),
     ContextKeyExpr.equals('boxteamOutputWorkspaceScoped', true)),
 );
+const targetScopeWhen = ContextKeyExpr.or(workspaceScopeWhen, ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics));
 
 /** 鼠标和键盘均由原生动作运行器执行，触发按钮同时是菜单锚点。 */
 class ScopeActionViewItem extends MenuEntryActionViewItem {
+  onLabelRendered?: (label: HTMLElement) => void;
+
   override onClick(event: MouseEvent): Promise<void> {
     if (this.action.enabled) this.focus();
     return super.onClick(event);
@@ -53,13 +60,14 @@ class ScopeActionViewItem extends MenuEntryActionViewItem {
     if (!this.label) return;
     this.label.classList.add('boxteam-panel-scope');
     this.label.dataset.scopeCommand = this.action.id;
-    this.label.setAttribute('aria-haspopup', 'menu');
+    this.label.setAttribute('aria-haspopup', 'listbox');
     this.label.setAttribute('aria-expanded', 'false');
     const icon = document.createElement('span');
-    icon.className = `scope-icon codicon codicon-${this.action.id === selectWorkspaceCommand ? 'folder' : 'remote'}`;
+    icon.className = `scope-icon codicon codicon-${this.action.id === selectTargetCommand ? 'remote' : this.action.id.endsWith('.product.terminal') ? 'terminal' : 'folder'}`;
     const text = document.createElement('span'); text.className = 'scope-label'; text.textContent = this.action.label;
     const arrow = document.createElement('span'); arrow.className = 'codicon codicon-chevron-down';
     this.label.replaceChildren(icon, text, arrow);
+    this.onLabelRendered?.(this.label);
   }
 }
 
@@ -67,14 +75,19 @@ class ScopeActionViewItem extends MenuEntryActionViewItem {
 class PanelToolbar extends Disposable {
   private readonly scopeMenu = this._register(new DisposableStore());
   private readonly scopePicker = this._register(new MutableDisposable<DisposableStore>());
+  private readonly scopeDropdown: SearchDropdown;
+  private readonly productDropdown: SearchDropdown;
+  private productDropdownOwner?: { viewId: string; controlId: string };
   private readonly productMenus = new Map<string, { owner: object; signature: string; menu: DisposableStore }>();
   private scopeSignature = '';
   constructor(
-    @IContextMenuService private readonly menus: IContextMenuService,
-    @IContextViewService private readonly contextView: IContextViewService,
-    @IActionViewItemService actionViews: IActionViewItemService,
+    @ILayoutService layout: ILayoutService,
+    @INotificationService private readonly notifications: INotificationService,
+    @IActionViewItemService private readonly actionViews: IActionViewItemService,
   ) {
     super();
+    this.scopeDropdown = this._register(new SearchDropdown(layout));
+    this.productDropdown = this._register(new SearchDropdown(layout));
     this._register(changed.event(viewId => this.updateProduct(viewId)));
     this._register({ dispose: () => { for (const item of this.productMenus.values()) item.menu.dispose(); this.productMenus.clear(); } });
     this._register(onDidChangePanelManagementTarget(() => this.updateScope()));
@@ -96,7 +109,7 @@ class PanelToolbar extends Disposable {
     const focused = getActiveElement();
     const anchor = isHTMLElement(focused) && focused.dataset.scopeCommand === id ? focused : undefined;
     if (anchor?.getAttribute('aria-expanded') === 'true') {
-      this.contextView.hideContextView(true);
+      this.scopeDropdown.close();
       return;
     }
     const lifetime = createManagementTargetLifecycle(t('workbench.managementTarget.accessChanged'));
@@ -111,31 +124,18 @@ class PanelToolbar extends Disposable {
         : this.workspaceChoices(target);
       if (picker.isDisposed || anchor && (!anchor.isConnected || getActiveElement() !== anchor)) return;
       lifetime.check();
-      const actions = choices.map(choice => {
-        const label = choices.some(other => other !== choice && other.label === choice.label)
-          ? `${choice.label} · ${choice.detail}` : choice.label;
-        return toAction({
-          id, label: label.replaceAll('&', '&&'), checked: choice.checked,
-          run: () => {
-            if (picker.isDisposed) return;
-            try { lifetime.check(); choice.select(); } finally { release(); }
-          },
-        });
-      });
-      anchor?.setAttribute('aria-expanded', 'true');
-      const closeOnCancel = picker.add(lifetime.token.onCancellationRequested(() => this.contextView.hideContextView(true)));
-      const selected = actions.findIndex(action => action.checked);
-      this.menus.showContextMenu({
-        getAnchor: () => anchor ?? { x: window.innerWidth / 2, y: 40 },
-        getActions: () => actions,
-        autoSelectItem: selected < 0 ? true : selected,
-        anchorAlignment: AnchorAlignment.RIGHT,
-        getCheckedActionsRepresentation: () => 'radio',
-        onHide: didCancel => {
-          closeOnCancel.dispose();
-          anchor?.setAttribute('aria-expanded', 'false');
-          // 系统菜单可能在窗口回焦后才执行选中项，由选项释放访问范围。
-          if (didCancel) release();
+      const targetPicker = id === selectTargetCommand;
+      picker.add(lifetime.token.onCancellationRequested(() => this.scopeDropdown.close()));
+      this.scopeDropdown.toggle(anchor ?? { x: window.innerWidth / 2, y: 40 }, {
+        label: t(targetPicker ? 'workbench.panel.selectTarget' : 'workbench.panel.selectWorkspace'),
+        searchLabel: t(targetPicker ? 'workbench.managementTarget.search' : 'workbench.workspace.search'),
+        align: AnchorAlignment.RIGHT, items: choices,
+        selected: choices.find(choice => choice.checked)?.id,
+        onHide: didSelect => { if (!didSelect) release(); },
+        onSelect: choice => {
+          try { lifetime.check(); choice.select(); }
+          catch (error) { this.notifications.error(error); }
+          finally { release(); }
         },
       });
       shown = true;
@@ -153,7 +153,8 @@ class PanelToolbar extends Disposable {
     const targets = await listManagementTargets(signal);
     if (!targets.length) throw new Error(t('gateway.connections.invalidDirectory'));
     return targets.map(target => ({
-      label: managementTargetDisplayName(target), detail: target.gateway_connection_id ?? target.gateway_id,
+      id: JSON.stringify([target.gateway_id, target.gateway_connection_id]),
+      label: managementTargetDisplayName(target), description: target.connection_error ?? target.gateway_connection_id,
       checked: sameTarget(target, current),
       select: () => selectManagementTarget('panel', target),
     }));
@@ -164,8 +165,10 @@ class PanelToolbar extends Disposable {
     if (!items.length) throw new Error(t('plugins.noWorkspaces'));
     let selected: string | undefined;
     try { selected = managementWorkspace('panel', target).workspace_id; } catch { /* 允许替换已移除的工作区。 */ }
+    const label = workspaceLabels(items);
     return items.map(item => ({
-      label: item.name, detail: item.workspace_id, checked: selected === item.workspace_id,
+      id: item.workspace_id, label: label(item),
+      checked: selected === item.workspace_id,
       select: () => {
         if (!sameTarget(managementGateway('panel'), target)) throw new Error(t('workbench.panel.ownerChanged'));
         managementWorkspace('panel', target, item.workspace_id);
@@ -179,28 +182,38 @@ class PanelToolbar extends Disposable {
     const target = managementGateway('panel');
     let workspace;
     try { workspace = managementWorkspace('panel', target); } catch { /* 内容区显示范围错误，标题保留选择入口。 */ }
-    const targetLabel = managementTargetDisplayName(target), workspaceLabel = workspace?.name ?? t('workbench.panel.workspace');
-    const available = snapshot.workspaces.some(item => item.gateway_id === target.gateway_id);
+    const targetLabel = managementTargetDisplayName(target);
+    const items = snapshot.workspaces.filter(item => item.gateway_id === target.gateway_id);
+    const workspaceLabel = workspace ? workspaceLabels(items)(workspace) : t('workbench.panel.workspace');
+    const available = items.length > 0;
     const signature = JSON.stringify([target, workspace?.workspace_id, workspaceLabel, available]);
     if (signature === this.scopeSignature) return;
+    this.scopeDropdown.close();
     this.scopeSignature = signature; this.scopeMenu.clear();
     this.scopeMenu.add(MenuRegistry.appendMenuItem(MenuId.PanelTitle, {
       command: { id: selectTargetCommand, title: targetLabel,
-        tooltip: `${t('workbench.panel.selectTarget')} · ${targetLabel} / ${workspaceLabel}` }, when: scopeWhen, group: 'navigation', order: -2,
+        tooltip: `${t('workbench.panel.selectTarget')} · ${targetLabel}` }, when: targetScopeWhen, group: 'navigation', order: -2,
     }));
     this.scopeMenu.add(MenuRegistry.appendMenuItem(MenuId.PanelTitle, {
       command: { id: selectWorkspaceCommand, title: workspaceLabel,
         tooltip: `${t('workbench.panel.selectWorkspace')} · ${workspaceLabel}\n${workspace?.workspace_id ?? ''}`,
-        precondition: available ? undefined : ContextKeyExpr.false() }, when: scopeWhen, group: 'navigation', order: -1,
+        precondition: available ? undefined : ContextKeyExpr.false() }, when: workspaceScopeWhen, group: 'navigation', order: -1,
     }));
   }
 
   private updateProduct(viewId: string): void {
     const current = products.get(viewId);
-    // 函数由原产品持有；只有菜单结构／状态变化才重建原生动作。
-    const signature = JSON.stringify(current?.controls);
+    // 搜索选项在弹出时从原产品读取；运行状态更新不重建未变化的原生按钮。
+    const signature = JSON.stringify(current?.controls.map(control => control.kind === 'select' && control.search
+      ? [control.id, control.label, control.primary, control.disabled]
+      : control));
     const previous = this.productMenus.get(viewId);
     if (current && previous?.owner === current.owner && signature === previous.signature) return;
+    const open = this.productDropdownOwner;
+    if (open?.viewId === viewId && (current?.owner !== previous?.owner || !current?.controls.some(control =>
+      control.id === open.controlId && control.kind === 'select' && control.search && !control.disabled))) {
+      this.productDropdown.close();
+    }
     previous?.menu.dispose(); this.productMenus.delete(viewId);
     if (!current) return;
     const productMenu = new DisposableStore();
@@ -210,7 +223,44 @@ class PanelToolbar extends Disposable {
       const activeControl = () => { const latest = products.get(viewId); return latest?.owner === current.owner ? latest.controls.find(item => item.id === control.id) : undefined; };
       const group = control.primary ? 'navigation' : '2_product';
       const when = ContextKeyExpr.equals('view', viewId);
-      if (control.kind === 'select' || control.alternatives?.length) {
+      if (control.kind === 'select' && control.search) {
+        productMenu.add(this.actionViews.register(MenuId.ViewTitle, id,
+          (action, options, instantiation) => {
+            if (!(action instanceof MenuItemAction)) return undefined;
+            const item = instantiation.createInstance(ScopeActionViewItem, action, options);
+            item.onLabelRendered = label => queueMicrotask(() => {
+              // 原工具栏先渲染动作，再把按钮插入 DOM。
+              if (label.isConnected && this.productDropdownOwner?.viewId === viewId && this.productDropdownOwner.controlId === control.id) {
+                this.productDropdown.replaceAnchor(label);
+              }
+            });
+            return item;
+          }));
+        productMenu.add(CommandsRegistry.registerCommand(id, () => {
+          const focused = getActiveElement();
+          const latest = activeControl();
+          if (latest?.kind !== 'select' || latest.disabled || !latest.search ||
+            !isHTMLElement(focused) || focused.dataset.scopeCommand !== id) return;
+          const items = latest.options.map(option => ({ id: option.value, label: option.label }));
+          const fixed = latest.search.fixed?.map(option => ({ id: option.value, label: option.label }));
+          this.productDropdown.toggle(focused, {
+            label: latest.label, searchLabel: latest.search.label, align: AnchorAlignment.RIGHT, items, fixed, selected: latest.value,
+            onHide: () => { this.productDropdownOwner = undefined; },
+            onSelect: ({ id: value }) => {
+              const owner = activeControl();
+              if (owner?.kind === 'select' && !owner.disabled &&
+                (owner.options.some(option => option.value === value) || owner.search?.fixed?.some(option => option.value === value))) {
+                owner.onChange(value);
+              }
+            },
+          });
+          if (focused.getAttribute('aria-expanded') === 'true') this.productDropdownOwner = { viewId, controlId: control.id };
+        }));
+        productMenu.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
+          command: { id, title: control.label, precondition: control.disabled ? ContextKeyExpr.false() : undefined },
+          when, group, order: index,
+        }));
+      } else if (control.kind === 'select' || control.alternatives?.length) {
         const submenu = MenuId.for(`${id}.choices`);
         productMenu.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
           submenu, title: control.label, isSelection: control.kind === 'select',
@@ -235,7 +285,7 @@ class PanelToolbar extends Disposable {
       } else {
         productMenu.add(CommandsRegistry.registerCommand(id, () => { const latest = activeControl(); if (latest?.kind === 'action' && !latest.disabled) return latest.run(); }));
         productMenu.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-          command: { id, title: control.label, icon: ThemeIcon.fromId(control.icon ?? 'gear'), precondition: control.disabled ? ContextKeyExpr.false() : undefined },
+          command: { id, title: control.label, tooltip: control.tooltip, icon: ThemeIcon.fromId(control.icon ?? 'gear'), precondition: control.disabled ? ContextKeyExpr.false() : undefined },
           when, group, order: index,
         }));
       }

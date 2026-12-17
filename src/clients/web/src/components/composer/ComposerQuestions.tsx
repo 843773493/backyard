@@ -1,3 +1,5 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import { ActionButton } from '../feedback/ActionButton.js';
 import { t } from "../../../../shared/core/i18n/index.js";
 import MarkdownContent from "../chat/MarkdownContent";
 import type { useUserQuestions } from "../../hooks/runtime/useUserQuestions";
@@ -15,9 +17,9 @@ export default function ComposerQuestions(questions: ReturnType<typeof useUserQu
         <MarkdownContent value={item.markdown} />
       </article>)}
     </div>
-    {questions.removeFailed ? <p role="alert" className="needs-attention">{t("composer.operationFailed")}</p> : null}
-    {questions.hasMore ? <button className="thread-status-link" type="button" disabled={questions.loading} onClick={() => void questions.loadMore()}>{t("composer.questions.more")}</button> : null}
+    {questions.removeFailed && <span className="feedback-corner"><PanelFeedback message={t("composer.operationFailed")} /></span>}
+    {questions.hasMore ? <ActionButton className="thread-status-link" busy={questions.loading} onClick={() => void questions.loadMore()} label={t("composer.questions.more")} /> : null}
     {!questions.loading && questions.count > 0 && !questions.items.length ? <button className="thread-status-link" type="button" onClick={questions.retry}>{t("composer.questions.retry")}</button> : null}
-    {questions.loading ? <span className="codicon codicon-loading codicon-modifier-spin" aria-label={t("composer.questions.loading")} /> : null}
+    {!questions.hasMore && questions.loading && !questions.items.length ? <span className="codicon codicon-loading codicon-modifier-spin" aria-label={t("composer.questions.loading")} /> : null}
   </div>;
 }

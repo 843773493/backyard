@@ -288,6 +288,7 @@ name = "boxteam"
 source = { virtual = "." }
 dependencies = [
     { name = "boxteam-plugin-sdk" },
+    { name = "boxteam-process-runtime" },
     { name = "cachetools" },
     { name = "cdifflib" },
     { name = "commentjson" },
@@ -330,6 +331,7 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "python-multipart" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
+    { name = "pyyaml" },
     { name = "readability-lxml" },
     { name = "referencing" },
     { name = "regex" },
@@ -350,6 +352,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "boxteam-plugin-sdk", editable = "sdk/python" },
+    { name = "boxteam-process-runtime", editable = "packages/process-runtime/bindings/python" },
     { name = "cachetools", specifier = ">=5.3.0" },
     { name = "cdifflib", specifier = ">=1.2.9,<2" },
     { name = "commentjson", specifier = ">=0.9.0" },
@@ -392,6 +395,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "python-multipart", specifier = ">=0.0.6" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
+    { name = "pyyaml", specifier = ">=6.0.3,<7" },
     { name = "readability-lxml", specifier = ">=0.9" },
     { name = "referencing", specifier = ">=0.28.4" },
     { name = "regex", specifier = ">=2026.5.9" },
@@ -407,7 +411,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "boxteam-plugin-sdk"
-version = "0.0.58"
+version = "0.0.61"
 source = { editable = "sdk/python" }
 dependencies = [
     { name = "fastapi" },
@@ -421,11 +425,26 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastapi", specifier = ">=0.109.0" },
+    { name = "fastapi", specifier = ">=0.118.0" },
     { name = "jsonschema", specifier = ">=4.21.0" },
     { name = "protobuf", specifier = ">=7.36.2,<8" },
     { name = "psutil", specifier = ">=5.9.0" },
     { name = "pydantic", specifier = ">=2.6.0" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
+]
+
+[[package]]
+name = "boxteam-process-runtime"
+version = "0.1.0"
+source = { editable = "packages/process-runtime/bindings/python" }
+dependencies = [
+    { name = "psutil" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "psutil", specifier = ">=5.9.0" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
 ]
 

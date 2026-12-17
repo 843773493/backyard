@@ -148,6 +148,7 @@ from tests.support.mcp.schema_server import (
 from tests.support.rollout.itemized_projection import (
     register_projection_draft,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -242,7 +243,7 @@ async def test_media_tool_loop_preserves_actual_http_body_hash_and_cold_state(
     model_type = BoxteamLiteLLMChatModel if protocol == "chat_completions" else BoxteamOpenAIResponsesModel
     model = model_type(model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
                        custom_llm_provider="openai", streaming=True, max_retries=0,
-                       image_input_replay=True)
+                       image_input_replay=True, proxy_routes=ProxyRoutes(()))
     agent = create_dispatch_agent(
         model, tools=[media_inspection_tool], checkpointer=saver,
         execution=dispatch_bridge(session_id=session, instruction="读取媒体", checkpointer=saver,
@@ -270,7 +271,7 @@ async def test_media_tool_loop_preserves_actual_http_body_hash_and_cold_state(
         assert "1 个图片媒体" in result["output"] and "1 个音频媒体" in result["output"]
         assert "https://example.invalid/report" in result["output"]
     with RolloutCheckpointSaver(sessions) as cold:
-        snapshots = cold.list_context_assemblies(session, thread)
+        snapshots = read_retained_request_snapshots(cold._storage, session, thread)
         for request in state.requests:
             matches = [snapshot for snapshot in snapshots
                        if snapshot.request_hash_preimage == normalize_wire_request(request["body"])]
@@ -294,6 +295,7 @@ async def test_native_dispatch_sends_sealed_selection_over_real_http(
         model="openai/gpt-4.1",
         api_key=state.api_key,
         api_base=endpoint,
+        proxy_routes=ProxyRoutes(()),
         custom_llm_provider="openai",
         streaming=True,
         max_retries=0,
@@ -324,7 +326,8 @@ async def test_native_dispatch_sends_sealed_selection_over_real_http(
     assert "native-http-result" in json.dumps(result["messages"][-1].content)
     assert read_sealed_assembly_dispatch(invocation_purpose="tool_test") is None
     assert len(state.requests) == 1
-    (snapshot,) = saver.list_context_assemblies(
+    (snapshot,) = read_retained_request_snapshots(
+        saver._storage,
         session_id, saver._storage.storage.main_thread_id(session_id)
     )
     with RolloutCheckpointSaver(sessions) as restarted:
@@ -409,6 +412,7 @@ async def test_concurrent_native_dispatch_does_not_share_context(
             model="openai/gpt-4.1",
             api_key=state.api_key,
             api_base=endpoint,
+            proxy_routes=ProxyRoutes(()),
             custom_llm_provider="openai",
             streaming=True,
             max_retries=0,
@@ -431,7 +435,8 @@ async def test_concurrent_native_dispatch_does_not_share_context(
     await asyncio.gather(dispatch(first_session), dispatch(second_session))
     assert len(state.requests) == 2
     for session_id in (first_session, second_session):
-        (snapshot,) = saver.list_context_assemblies(
+        (snapshot,) = read_retained_request_snapshots(
+            saver._storage,
             session_id, saver._storage.storage.main_thread_id(session_id)
         )
         expected = saver.project_context_plan_to_native(
@@ -493,7 +498,8 @@ async def test_native_http_tool_loop_replays_canonical_call_and_result(
     assert "native-http-result" in json.dumps(result["messages"][-1].content)
     assert len(state.requests) == 2
     with RolloutCheckpointSaver(sessions) as restarted:
-        snapshots = restarted.list_context_assemblies(
+        snapshots = read_retained_request_snapshots(
+            restarted._storage,
             session_id, restarted._storage.storage.main_thread_id(session_id)
         )
         assert len(snapshots) == 2
@@ -570,6 +576,7 @@ async def test_missing_saver_owner_fails_before_provider_http(
         model="openai/gpt-4.1",
         api_key=state.api_key,
         api_base=endpoint,
+        proxy_routes=ProxyRoutes(()),
         custom_llm_provider="openai",
         streaming=True,
         max_retries=0,
@@ -599,7 +606,8 @@ async def test_missing_saver_owner_fails_before_provider_http(
             )
     assert state.requests == []
     assert (
-        saver.list_context_assemblies(
+        read_retained_request_snapshots(
+            saver._storage,
             session_id, saver._storage.storage.main_thread_id(session_id)
         )
         == ()
@@ -617,6 +625,7 @@ async def test_provider_parameters_cannot_override_sealed_input(
         model="openai/gpt-4.1",
         api_key=state.api_key,
         api_base=endpoint,
+        proxy_routes=ProxyRoutes(()),
         custom_llm_provider="openai",
         streaming=True,
         max_retries=0,
@@ -682,11 +691,11 @@ async def test_new_seals_bind_effective_parameters_and_profile_over_real_http(
                 task_id=f"wire-profile-contract:{changed_field}:{ordinal}",
             )),
         )
-        prior_ids = {snapshot.assembly_id for snapshot in saver.list_context_assemblies(session_id, thread)}
+        prior_ids = {snapshot.assembly_id for snapshot in read_retained_request_snapshots(saver._storage, session_id, thread)}
         with dispatch_execution_scope(saver, session_id, turn_id):
             await bridge.aexecute(request)
         (snapshot,) = [
-            snapshot for snapshot in saver.list_context_assemblies(session_id, thread)
+            snapshot for snapshot in read_retained_request_snapshots(saver._storage, session_id, thread)
             if snapshot.assembly_id not in prior_ids
         ]
         snapshots.append(snapshot)
@@ -745,6 +754,7 @@ async def test_cold_dispatch_retry_reads_committed_owner_namespace_before_real_p
     model = BoxteamLiteLLMChatModel(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
+        proxy_routes=ProxyRoutes(()),
     )
     create_dispatch_agent(model, execution=bridge, checkpointer=saver)
     request = ModelRequest(
@@ -790,7 +800,7 @@ async def test_cold_dispatch_retry_reads_committed_owner_namespace_before_real_p
             else:
                 await bridge.aexecute(request)
 
-    (snapshot,) = saver.list_context_assemblies(session_id, thread)
+    (snapshot,) = read_retained_request_snapshots(saver._storage, session_id, thread)
     assert seen_owners
     assert set(seen_owners) == {(session_id, thread, owner_namespace, snapshot.assembly_id)}
     with RolloutCheckpointSaver(sessions) as restarted:
@@ -838,7 +848,7 @@ async def test_cross_protocol_fallback_keeps_frozen_context_through_tool_loop_an
     assert [request["path"] for request in state.requests] == [
         "/v1/responses", "/v1/chat/completions", "/v1/chat/completions",
     ]
-    snapshots = saver.list_context_assemblies(session_id, thread)
+    snapshots = read_retained_request_snapshots(saver._storage, session_id, thread)
     assert len(snapshots) == 3
     assert snapshots[0].seal_binding.prefix.state.epoch.reason == EpochReason.INITIAL
     assert [snapshot.seal_binding.prefix.state.epoch.ordinal for snapshot in snapshots] == [1, 2, 2]
@@ -866,7 +876,7 @@ async def test_cross_protocol_fallback_keeps_frozen_context_through_tool_loop_an
     assert snapshots[0].plan_hash == snapshots[1].plan_hash
     assert snapshots[0].request_hash != snapshots[1].request_hash
     with RolloutCheckpointSaver(sessions) as restarted:
-        assert restarted.list_context_assemblies(session_id, thread) == snapshots
+        assert read_retained_request_snapshots(restarted._storage, session_id, thread) == snapshots
         for snapshot in snapshots:
             assert restarted.get_context_assembly(session_id, thread, assembly_id=snapshot.assembly_id) == snapshot
     assert current_selected_provider() is None
@@ -896,11 +906,13 @@ async def test_profile_capability_is_bound_and_same_epoch_change_rejected_over_r
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
         image_input_replay=image_input_replay,
+        proxy_routes=ProxyRoutes(()),
     )
     changed_model = model_type(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
         image_input_replay=not image_input_replay,
+        proxy_routes=ProxyRoutes(()),
     )
     create_dispatch_agent(model, tools=[inspect_file], execution=bridge, checkpointer=saver)
 
@@ -915,7 +927,7 @@ async def test_profile_capability_is_bound_and_same_epoch_change_rejected_over_r
 
     with dispatch_execution_scope(saver, session_id, turn_id):
         await bridge.aexecute(request_for(model, 0))
-    (snapshot,) = saver.list_context_assemblies(session_id, thread)
+    (snapshot,) = read_retained_request_snapshots(saver._storage, session_id, thread)
     assert len(state.requests) == 1
     assert snapshot.provider_version == profile(model).identity()
     assert snapshot.request_hash_preimage == normalize_wire_request(state.requests[0]["body"])
@@ -938,7 +950,7 @@ async def test_profile_capability_is_bound_and_same_epoch_change_rejected_over_r
     ):
         await bridge.aexecute(request_for(changed_model, 1))
     assert len(state.requests) == 1
-    assert saver.list_context_assemblies(session_id, thread) == (snapshot,)
+    assert read_retained_request_snapshots(saver._storage, session_id, thread) == (snapshot,)
     assert read_sealed_assembly_dispatch(invocation_purpose="tool_test") is None
 
 
@@ -958,6 +970,7 @@ async def test_agent_without_dispatch_binding_fails_before_provider_http(
     model = model_type(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
+        proxy_routes=ProxyRoutes(()),
     )
     # 保留真实 Saver 与 admission；只漏装无状态 dispatch bridge。
     agent = create_agent(model, checkpointer=saver)
@@ -971,7 +984,7 @@ async def test_agent_without_dispatch_binding_fails_before_provider_http(
         else:
             await agent.ainvoke({"messages": []}, cast(RunnableConfig, build_checkpoint_config(thread)))
     assert state.requests == []
-    assert saver.list_context_assemblies(session_id, thread) == ()
+    assert read_retained_request_snapshots(saver._storage, session_id, thread) == ()
     assert read_sealed_assembly_dispatch(invocation_purpose="tool_test") is None
 
 
@@ -998,7 +1011,7 @@ async def test_provider_drift_after_committed_seal_fails_before_http(
     monkeypatch.setattr(case.bridge, "_ainvoke", change_then_send)
     with pytest.raises(ValueError, match="source-mismatch"):
         await case.dispatch("changed-after-seal")
-    assert len(case.saver.list_context_assemblies(case.session, case.thread)) == 1
+    assert len(read_retained_request_snapshots(case.saver._storage, case.session, case.thread)) == 1
     assert case.controller.transport.call_count == 0
 
 
@@ -1045,7 +1058,7 @@ def test_foreign_session_plan_is_rejected_without_io(
         str(path.relative_to(target)): path.read_bytes() if path.is_file() else None
         for path in target.rglob("*")
     }
-    source_assemblies = saver.list_context_assemblies(source_id, source_thread)
+    source_assemblies = read_retained_request_snapshots(saver._storage, source_id, source_thread)
     io_calls = []
 
     def reject_io(*args, **kwargs):
@@ -1112,7 +1125,7 @@ def test_foreign_session_plan_is_rejected_without_io(
     } == before
     assert io_calls == []
     assert not (target_thread_node / "rollout/index.sqlite").exists()
-    assert saver.list_context_assemblies(source_id, source_thread) == source_assemblies
+    assert read_retained_request_snapshots(saver._storage, source_id, source_thread) == source_assemblies
 
 
 @pytest.mark.asyncio
@@ -1196,6 +1209,7 @@ async def test_chat_rejects_unknown_overlay_before_assembly_and_provider_http(
     model = BoxteamLiteLLMChatModel(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
+        proxy_routes=ProxyRoutes(()),
     )
     agent = create_dispatch_agent(model, execution=bridge, checkpointer=saver)
     with dispatch_execution_scope(saver, session_id, turn_id), pytest.raises(
@@ -1203,7 +1217,7 @@ async def test_chat_rejects_unknown_overlay_before_assembly_and_provider_http(
     ):
         await agent.ainvoke({"messages": []}, cast(RunnableConfig, build_checkpoint_config(thread)))
     assert state.requests == []
-    assert saver.list_context_assemblies(session_id, thread) == ()
+    assert read_retained_request_snapshots(saver._storage, session_id, thread) == ()
     assert manager.prepare_pending() == pending
     assert saver.load_context_source_control_states(manager._owner) == control_before
     assert saver._storage.storage.jsonl_path(session_id).read_bytes() == canonical_before
@@ -1250,7 +1264,7 @@ async def test_new_process_restores_overlay_for_real_provider_http_dispatch(
         saver, session_id, turn_id, endpoint, state.api_key, target_format=target_format,
     )
     thread = saver._storage.storage.main_thread_id(session_id)
-    (first,) = saver.list_context_assemblies(session_id, thread)
+    (first,) = read_retained_request_snapshots(saver._storage, session_id, thread)
     restart_code = """import asyncio,sys
 from pathlib import Path
 from tests.support.session_catalog_owner import fixture_catalog_scope
@@ -1274,9 +1288,10 @@ print('restarted-dispatch-ok')
     model = BoxteamLiteLLMChatModel(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
+        proxy_routes=ProxyRoutes(()),
     )
     with RolloutCheckpointSaver(sessions) as restarted:
-        snapshots = restarted.list_context_assemblies(session_id, thread)
+        snapshots = read_retained_request_snapshots(restarted._storage, session_id, thread)
         (second,) = [snapshot for snapshot in snapshots if snapshot.assembly_id != first.assembly_id]
         assert second.history_view_revision > first.history_view_revision
         assert second.source_overlay_epoch == first.source_overlay_epoch
@@ -1385,7 +1400,8 @@ async def test_history_http_matches_inflight_dispatch_canonical_view(
         )
         try:
             assert await asyncio.to_thread(state.request_ready.wait, 20)
-            (snapshot,) = saver.list_context_assemblies(
+            (snapshot,) = read_retained_request_snapshots(
+                saver._storage,
                 session_id, saver._storage.storage.main_thread_id(session_id)
             )
             expected = saver.project_context_plan_to_history(
@@ -1436,7 +1452,8 @@ async def test_restart_rejects_corrupt_detail_owner_before_native_http(
     saver, session_id, turn_id, sessions = dispatch_saver
     state, endpoint = native_http_server
     await invoke_provider_dispatch(saver, session_id, turn_id, endpoint, state.api_key, target_format="responses")
-    (snapshot,) = saver.list_context_assemblies(
+    (snapshot,) = read_retained_request_snapshots(
+        saver._storage,
         session_id, saver._storage.storage.main_thread_id(session_id)
     )
     source = next(
@@ -1598,6 +1615,7 @@ async def test_structured_output_graph_seals_registered_tools_once_over_http(
         model=("openai/gpt-3.5-turbo" if strategy == "auto_tool" else "openai/gpt-4.1"),
         api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
+        proxy_routes=ProxyRoutes(()),
         profile={"structured_output": not uses_tool},
     )
     response_format = (
@@ -1618,7 +1636,7 @@ async def test_structured_output_graph_seals_registered_tools_once_over_http(
         result = await agent.ainvoke({"messages": []}, cast(RunnableConfig, build_checkpoint_config(thread)))
     assert result["structured_response"] == StructuredAnswer(answer="native-http-result")
     assert len(state.requests) == 1
-    (snapshot,) = saver.list_context_assemblies(session_id, thread)
+    (snapshot,) = read_retained_request_snapshots(saver._storage, session_id, thread)
     body = state.requests[0]["body"]
     assert snapshot.request_hash_preimage == normalize_wire_request(body)
     names = [item["name"] if target_format == "responses" else item["function"]["name"] for item in body["tools"]]
@@ -1661,6 +1679,7 @@ async def test_schema_named_credentials_and_timestamp_survive_real_provider_http
     model = model_type(
         model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
         custom_llm_provider="openai", streaming=True, max_retries=0,
+        proxy_routes=ProxyRoutes(()),
         profile={"structured_output": True},
     )
     bridge = dispatch_bridge(
@@ -1676,7 +1695,7 @@ async def test_schema_named_credentials_and_timestamp_survive_real_provider_http
         result = await agent.ainvoke({"messages": []}, cast(RunnableConfig, build_checkpoint_config(thread)))
     assert result["structured_response"] == {"answer": "native-http-result"}
     assert len(state.requests) == 1
-    (snapshot,) = saver.list_context_assemblies(session_id, thread)
+    (snapshot,) = read_retained_request_snapshots(saver._storage, session_id, thread)
     body = state.requests[0]["body"]
     assert snapshot.request_hash_preimage == normalize_wire_request(body)
     format_container = (
@@ -2067,7 +2086,7 @@ async def test_cold_dispatch_reference_reads_exact_payload_without_preparation(
                 first_payload["snapshot"].request_hash_preimage["tools"].clear()
         assert payload["snapshot"] == snapshot
         assert payload["execution_id"] == snapshot.execution_id
-        assert restarted._prepared_dispatches == {}
+        assert restarted._pending_sealed_dispatches == {}
         with (
             dispatch_execution_scope(restarted, case.session, case.turn),
             sealed_assembly_dispatch_scope(reference, payload["snapshot"], resource_refs=payload["resource_refs"], provider_params=payload["provider_params"]),
@@ -2105,13 +2124,13 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
     admission = current_execution_admission(langgraph_thread_id=case.thread)
     assert admission is not None
     consumed_ids = []
-    consume = case.saver.consume_prepared_context_for_dispatch
+    consume = case.saver.consume_pending_sealed_dispatch
 
     def consume_actual(*args, **kwargs):
         consumed_ids.append(kwargs["model_call_id"])
         return consume(*args, **kwargs)
 
-    monkeypatch.setattr(case.saver, "consume_prepared_context_for_dispatch", consume_actual)
+    monkeypatch.setattr(case.saver, "consume_pending_sealed_dispatch", consume_actual)
     adapter = StepModelCallAdapter(
         checkpointer=case.saver, session_id=case.session, thread_id=case.thread,
         job_id=admission.job_id, checkpoint_ns="",
@@ -2141,7 +2160,7 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
             call_id = callback_ids[0] if reject_retry_callback else str(run_id)
             execution_id = await adapter.register(call_id, len(references), case.model.model)
             assert execution_id == reference.execution_id
-            assert case.saver._prepared_dispatches == {}
+            assert case.saver._pending_sealed_dispatches == {}
 
         async def on_llm_error(self, error, *, run_id, **kwargs):
             outcomes.append((str(run_id), "failed"))
@@ -2165,7 +2184,7 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
         assert len(case.state.requests) == 1
         assert len(set(callback_ids)) == 2
         assert consumed_ids == [callback_ids[0], callback_ids[0]]
-        pending = [prepared for queue in case.saver._prepared_dispatches.values() for prepared in queue]
+        pending = [prepared for queue in case.saver._pending_sealed_dispatches.values() for prepared in queue]
         assert [prepared["dispatch_ref"] for prepared in pending] == [references[-1]]
         with case.saver._storage.storage._connect(case.thread, session_id=case.session, read_only=True) as connection:
             rows = connection.execute("SELECT model_call_id, outcome FROM model_calls").fetchall()
@@ -2197,7 +2216,7 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
          snapshot.execution_id, index + 1, outcomes[index][1])
         for index, call_id in enumerate(callback_ids)
     ]
-    assert case.saver.list_context_assemblies(case.session, case.thread) == (snapshot,)
+    assert read_retained_request_snapshots(case.saver._storage, case.session, case.thread) == (snapshot,)
 
 
 @pytest.mark.asyncio
@@ -2372,7 +2391,7 @@ async def test_real_preparation_worker_keeps_loop_and_admission_until_settled(
         assert not [lease for lease in control.list_non_terminal_leases() if lease.operation_kind == "context_control"]
         for operation in operations:
             assert control.find_lease_by_operation(f"context-control:{operation}").state == "completed"
-    assemblies = case.saver.list_context_assemblies(case.session, case.thread)
+    assemblies = read_retained_request_snapshots(case.saver._storage, case.session, case.thread)
     assert len(assemblies) == (0 if cancelled and stage not in {"seal_boundary", "commit"} else 1)
     for assembly in assemblies:
         assert "worker 结算后接受的队列输入" not in json.dumps(assembly.request_hash_preimage, ensure_ascii=False)
@@ -2617,7 +2636,7 @@ async def test_real_inflight_selection_change_keeps_sealed_retry_and_applies_nex
     in_flight = asyncio.create_task(case.dispatch("toolset-inflight-first"))
     try:
         assert await asyncio.to_thread(case.state.request_ready.wait, 10)
-        (first,) = case.saver.list_context_assemblies(case.session, case.thread)
+        (first,) = read_retained_request_snapshots(case.saver._storage, case.session, case.thread)
         before = _sealed_contract_rows(case)
         desired = _select_contract_tools(case, "inspect_folder")
         case.manager.observe(
@@ -2698,7 +2717,7 @@ async def test_real_control_switches_coalesce_and_each_call_can_open_an_epoch_in
     assert [entry.seal_binding.prefix.state.epoch.ordinal for entry in (first, second, third)] == [1, 2, 3]
     assert [entry.seal_binding.previous_assembly_id for entry in (second, third)] == [first.assembly_id, second.assembly_id]
     assert first.history_view_revision == second.history_view_revision == third.history_view_revision
-    assert case.saver.list_context_assemblies(case.session, case.thread) == (first, second, third)
+    assert read_retained_request_snapshots(case.saver._storage, case.session, case.thread) == (first, second, third)
     assert _sealed_contract_rows(case)[0] == before[0]
 
 
@@ -2807,7 +2826,7 @@ async def test_real_bridge_seal_transaction_failure_keeps_applied_and_retry_comm
     pending = case.manager.prepare_pending()
     with case.saver._storage.storage._connect(case.thread, "", session_id=case.session) as connection:
         connection.execute(
-            "CREATE TRIGGER refuse_toolset_refs BEFORE INSERT ON assembly_item_refs "
+            "CREATE TRIGGER refuse_toolset_refs BEFORE INSERT ON context_assembly_selection_uses "
             "BEGIN SELECT RAISE(ABORT, 'toolset-ref-seal-injected'); END"
         )
     with pytest.raises(sqlite3.IntegrityError, match="toolset-ref-seal-injected"):
@@ -2821,7 +2840,7 @@ async def test_real_bridge_seal_transaction_failure_keeps_applied_and_retry_comm
             "SELECT count(*) FROM context_assemblies WHERE status IN ('sealed','terminal')"
         ).fetchone()[0] == 1
         assert snapshot.connection.execute(
-            "SELECT count(*) FROM assembly_item_refs WHERE assembly_id <> ?", (first.assembly_id,),
+            "SELECT count(*) FROM context_assembly_selections WHERE assembly_id <> ?", (first.assembly_id,),
         ).fetchone()[0] == 0
         assert snapshot.connection.execute(
             "SELECT count(*) FROM storage_commits WHERE commit_kind = 'assembly_sealed' AND status = 'committed'"
@@ -2836,7 +2855,7 @@ async def test_real_bridge_seal_transaction_failure_keeps_applied_and_retry_comm
     assert _contract_wire_tool_names(case, case.request(changed)) == ("inspect_folder",)
     assert _sealed_contract_rows(case)[0] == before[0]
     assert _latest_contract_assembly(case).seal_binding == changed.seal_binding
-    assert case.saver.list_context_assemblies(case.session, case.thread) == (first, changed)
+    assert read_retained_request_snapshots(case.saver._storage, case.session, case.thread) == (first, changed)
     with case.saver._context_reader.open_snapshot(case.session, case.thread) as snapshot:
         assert snapshot.connection.execute(
             "SELECT count(*) FROM storage_commits WHERE commit_kind = 'assembly_sealed' AND status = 'committed'"
@@ -2992,7 +3011,7 @@ async def test_real_prepare_rejects_noncompleted_unknown_canonical_tool_result(
     assert error.value.code == "tool-protocol-boundary-conflict"
     assert counts == {"sources": 0, "rebuild": 0, "seal": 0}
     assert case.controller.transport.call_count == 1
-    assert case.saver.list_context_assemblies(case.session, case.thread) == (first,)
+    assert read_retained_request_snapshots(case.saver._storage, case.session, case.thread) == (first,)
     assert _sealed_contract_rows(case) == before
     assert _latest_contract_assembly(case).seal_binding == first.seal_binding
     assert _latest_contract_assembly(case).seal_binding.prefix == first.seal_binding.prefix

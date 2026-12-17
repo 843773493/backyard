@@ -1,4 +1,4 @@
-"""验证 Turn 与 standalone display 在同一 view 中的真实存储与分页行为。"""
+"""验证 Turn 与 standalone internal execution response 在同一 view 中的真实存储与分页行为。"""
 
 from __future__ import annotations
 
@@ -37,6 +37,9 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 from app.services.infrastructure.rollout_context.checkpoint.reader import (
     RolloutContextReader,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    add_turn_coordinate,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutReadSnapshot,
 )
@@ -65,27 +68,29 @@ _BRANCH_ID = "branch-001"
 
 def test_cold_execution_selector_is_exact_and_has_frozen_bounded_continuation(history_environment):
     environment = history_environment(turns=(), displays=tuple(
-        DisplaySpec(index, index * 10, execution_id="report-owner" if index % 2 else "sibling-report")
+        DisplaySpec(index, index * 10, execution_id="report-owner" if index % 2 else "sibling-report",
+                    is_response=True)
         for index in range(1, 521)
     ))
     page = environment.history_reader.load(
         environment.session_id, environment.thread_id,
-        TurnHistoryLoadRequest(execution_id="report-owner", include=["internal"]),
+        TurnHistoryLoadRequest(execution_id="report-owner", include=["internal", "text"]),
     )
     assert page.items == []
     assert len(page.internal_executions) == 1
     assert page.internal_executions[0].execution_id == "report-owner"
-    assert len(page.internal_executions[0].display_items) == 256
+    assert len(page.internal_executions[0].response_items) == 256
     assert page.has_before and page.before_cursor is not None
     following = environment.history_reader.load(
         environment.session_id, environment.thread_id,
-        TurnHistoryLoadRequest(direction="before", execution_id="report-owner", cursor=page.before_cursor),
+        TurnHistoryLoadRequest(direction="before", execution_id="report-owner",
+            cursor=page.before_cursor, include=["internal", "text"]),
     )
     assert following.items == []
-    assert len(following.internal_executions[0].display_items) == 4
+    assert len(following.internal_executions[0].response_items) == 4
     assert not following.has_before
-    ids = {part.item_id for part in page.internal_executions[0].display_items}
-    assert ids.isdisjoint(part.item_id for part in following.internal_executions[0].display_items)
+    ids = {part.id for part in page.internal_executions[0].response_items}
+    assert ids.isdisjoint(part.id for part in following.internal_executions[0].response_items)
     with pytest.raises(InvalidTurnCursorError, match="execution_id"):
         environment.history_reader.load(
             environment.session_id, environment.thread_id,
@@ -299,20 +304,13 @@ def _seed_rollout(
         view_id = str(branch_row[0])
         connection.execute(
             "INSERT INTO storage_commits "
-            "(commit_id, transaction_id, first_message_sequence, last_message_sequence, "
-            "jsonl_start_offset, jsonl_end_offset, first_control_sequence, "
-            "last_control_sequence, jsonl_fsync_at, status, created_at, committed_at, "
-            "commit_kind, commit_mode, jsonl_offset_before, jsonl_offset_after, "
-            "jsonl_record_count, subject_id, idempotency_key, outcome, metadata_json) "
-            "VALUES (1, 'fixture-transaction', NULL, NULL, 0, ?, NULL, NULL, ?, "
-            "'committed', ?, ?, 'item_convergence', 'item_bearing', 0, ?, ?, ?, "
+            "(commit_id, jsonl_start_offset, jsonl_end_offset, status, created_at, commit_kind, commit_mode, "
+            "jsonl_record_count, subject_id, idempotency_value, outcome, metadata_json) "
+            "VALUES (1, 0, ?, 'committed', ?, 'item_convergence', 'item_bearing', ?, ?, "
             "'fixture-items', NULL, '{}')",
             (
                 len(jsonl_bytes),
-                _UPDATED_AT,
                 _CREATED_AT,
-                _UPDATED_AT,
-                len(jsonl_bytes),
                 len(items),
                 items[0][0].item_id,
             ),
@@ -415,17 +413,8 @@ def _seed_rollout(
                     _UPDATED_AT,
                 ),
             )
-            connection.execute(
-                "INSERT INTO context_view_turns "
-                "(view_id, turn_id, logical_turn_ordinal, user_message_sequence, "
-                "root_input_item_id, fork_lineage_json) VALUES (?, ?, ?, ?, ?, '{}')",
-                (
-                    view_id,
-                    spec.turn_id,
-                    spec.ordinal,
-                    spec.item_sequence,
-                    root_item_id,
-                ),
+            add_turn_coordinate(
+                connection, view_id, (spec.turn_id, spec.ordinal, spec.item_sequence, None, root_item_id),
             )
 
         for execution_id in dict.fromkeys(_internal_execution_id(spec) for spec in displays):
@@ -557,11 +546,51 @@ def _display_specs(count: int) -> tuple[DisplaySpec, ...]:
     return tuple(DisplaySpec(sequence, sequence) for sequence in range(1, count + 1))
 
 
+def _response_specs(count: int) -> tuple[DisplaySpec, ...]:
+    return tuple(
+        DisplaySpec(sequence, sequence, is_response=True)
+        for sequence in range(1, count + 1)
+    )
+
+
 def _turn_specs(count: int) -> tuple[TurnSpec, ...]:
     return tuple(
         TurnSpec(f"job-{ordinal:04d}", ordinal, ordinal, ordinal)
         for ordinal in range(1, count + 1)
     )
+
+
+def test_turn_id_lookup_does_not_walk_unrequested_view_coordinates(history_environment):
+    environment = history_environment(turns=_turn_specs(2048), displays=())
+    with environment.open_snapshot() as snapshot:
+        # 两个稀疏定位只查相应坐标，扫描这份视图会在 SQLite 步数上限处失败。
+        snapshot.connection.set_progress_handler(lambda: 1, 1500)
+        try:
+            rows = environment.storage.storage.read_context_turn_ids(
+                snapshot, environment.view_id, ["job-2048", "absent", "job-0002"],
+            )
+        finally:
+            snapshot.connection.set_progress_handler(None, 0)
+    assert [(row[0], row[3]) for row in rows] == [("job-0002", 2), ("job-2048", 2048)]
+
+
+def test_sparse_internal_history_page_skips_normal_turns(history_environment):
+    # 一条内部活动位于 2048 条普通 Turn 之前。尾页在两个方向上都通过稀疏索引定位。
+    turns = tuple(TurnSpec(f"job-{ordinal:04d}", ordinal, ordinal + 1, ordinal + 1)
+                  for ordinal in range(1, 2049))
+    environment = history_environment(turns=turns, displays=(DisplaySpec(1, 1),))
+    with environment.open_snapshot() as snapshot:
+        snapshot.connection.set_progress_handler(lambda: 1, 5000)
+        try:
+            page = environment.storage.storage.read_internal_execution_history_page(
+                snapshot, environment.view_id, direction="before", anchor_logical_item_ordinal=2049,
+                lower_logical_item_ordinal=None, upper_logical_item_ordinal=2049,
+                snapshot_upper_logical_item_ordinal=2049, limit=1, outline=True,
+            )
+        finally:
+            snapshot.connection.set_progress_handler(None, 0)
+    assert [entry.item.item_id for entry in page.entries if entry.item is not None] == ["internal-item-1"]
+    assert not page.has_more
 
 
 def _load_history(
@@ -580,13 +609,15 @@ def _load_history(
     return page
 
 
-def _internal_display_identities(page: TurnHistoryPageDTO) -> list[tuple[int, int]]:
-    executions = page.internal_executions
-    return [
-        (part.item_sequence, part.logical_item_ordinal)
-        for execution in executions
-        for part in execution.display_items
-    ]
+def _internal_response_identities(page: TurnHistoryPageDTO) -> list[tuple[int, int]]:
+    """独立 internal execution 的响应 Item canonical 身份与当前 view 成员坐标。"""
+    identities: list[tuple[int, int]] = []
+    for execution in page.internal_executions:
+        for part in execution.response_items:
+            ordinal = part.source.logical_item_ordinal
+            assert ordinal is not None
+            identities.append((part.source.item_sequence, ordinal))
+    return identities
 
 
 def test_internal_history_page_enforces_256_item_limit_with_real_jsonl_reads(
@@ -652,21 +683,21 @@ def test_internal_history_page_at_256_item_boundary_has_no_more(
 def test_internal_only_history_pages_from_tail_to_head_without_gaps_or_duplicates(
     history_environment: Callable[..., HistoryEnvironment],
 ) -> None:
-    environment = history_environment(turns=(), displays=_display_specs(300))
+    environment = history_environment(turns=(), displays=_response_specs(300))
     tail = _load_history(
         environment,
-        TurnHistoryLoadRequest(direction="tail", include=["internal"]),
+        TurnHistoryLoadRequest(direction="tail", include=["internal", "text"]),
     )
     older = _load_history(
         environment,
         TurnHistoryLoadRequest(
             direction="before",
             cursor=tail.before_cursor,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
 
-    identities = _internal_display_identities(older) + _internal_display_identities(
+    identities = _internal_response_identities(older) + _internal_response_identities(
         tail
     )
     assert len(identities) == 300
@@ -684,13 +715,13 @@ def test_internal_history_keyset_follows_membership_ordinal_across_physical_reve
     environment = history_environment(
         turns=(),
         displays=tuple(
-            DisplaySpec(sequence, 300 - sequence)
+            DisplaySpec(sequence, 300 - sequence, is_response=True)
             for sequence in range(1, 301)
         ),
     )
     tail = _load_history(
         environment,
-        TurnHistoryLoadRequest(direction="tail", include=["internal"]),
+        TurnHistoryLoadRequest(direction="tail", include=["internal", "text"]),
     )
     cursor = RolloutHistoryReader._decode_cursor_payload(tail.before_cursor or "")
     older = _load_history(
@@ -698,19 +729,19 @@ def test_internal_history_keyset_follows_membership_ordinal_across_physical_reve
         TurnHistoryLoadRequest(
             direction="before",
             cursor=tail.before_cursor,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
 
     assert cursor["logical_item_ordinal"] == 44
     assert cursor["logical_item_read_upper_bound"] == 299
-    assert [ordinal for _sequence, ordinal in _internal_display_identities(older)] == list(
+    assert [ordinal for _sequence, ordinal in _internal_response_identities(older)] == list(
         range(44)
     )
-    assert [ordinal for _sequence, ordinal in _internal_display_identities(tail)] == list(
+    assert [ordinal for _sequence, ordinal in _internal_response_identities(tail)] == list(
         range(44, 300)
     )
-    identities = _internal_display_identities(older) + _internal_display_identities(tail)
+    identities = _internal_response_identities(older) + _internal_response_identities(tail)
     assert [ordinal for _sequence, ordinal in identities] == list(range(300))
     assert [sequence for sequence, _ordinal in identities] == list(range(300, 0, -1))
     assert tail.has_more is True
@@ -722,16 +753,16 @@ def test_internal_history_accepts_zero_membership_ordinal(
 ) -> None:
     environment = history_environment(
         turns=(),
-        displays=(DisplaySpec(1, 0),),
+        displays=(DisplaySpec(1, 0, is_response=True),),
     )
 
     page = _load_history(
         environment,
-        TurnHistoryLoadRequest(direction="tail", include=["internal"]),
+        TurnHistoryLoadRequest(direction="tail", include=["internal", "text"]),
     )
 
     assert "logical_item_ordinal" not in page.internal_executions[0].model_dump()
-    assert page.internal_executions[0].display_items[0].logical_item_ordinal == 0
+    assert page.internal_executions[0].response_items[0].source.logical_item_ordinal == 0
     assert page.before_cursor is None
 
 
@@ -750,7 +781,6 @@ def test_single_internal_execution_response_history_keeps_256_record_pages(
     )
     assert len(tail.internal_executions) == 1
     assert tail.internal_executions[0].execution_id == execution_id
-    assert tail.internal_executions[0].display_items == []
     assert len(tail.internal_executions[0].response_items) == 256
     assert tail.before_cursor is not None
     older = _load_history(
@@ -762,7 +792,6 @@ def test_single_internal_execution_response_history_keeps_256_record_pages(
         ),
     )
     assert len(older.internal_executions) == 1
-    assert len(older.internal_executions[0].display_items) == 1
     assert len(older.internal_executions[0].response_items) == 44
     sequences = sorted(
         part.source.item_sequence
@@ -780,12 +809,12 @@ def test_around_uses_gapped_turn_ordinals_and_dense_shared_view_coordinates(
 ) -> None:
     environment = history_environment(
         displays=(
-            DisplaySpec(2, 70),
-            DisplaySpec(3, 20),
-            DisplaySpec(5, 90),
-            DisplaySpec(6, 60),
-            DisplaySpec(7, 50),
-            DisplaySpec(9, 30),
+            DisplaySpec(2, 70, is_response=True),
+            DisplaySpec(3, 20, is_response=True),
+            DisplaySpec(5, 90, is_response=True),
+            DisplaySpec(6, 60, is_response=True),
+            DisplaySpec(7, 50, is_response=True),
+            DisplaySpec(9, 30, is_response=True),
         ),
     )
     page = _load_history(
@@ -795,13 +824,13 @@ def test_around_uses_gapped_turn_ordinals_and_dense_shared_view_coordinates(
             anchor_turn_id="job-0007",
             before_turns=1,
             after_turns=1,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
 
     assert [item.ordinal for item in page.items] == [2, 7, 13]
     assert [item.root_logical_item_ordinal for item in page.items] == [10, 40, 80]
-    assert _internal_display_identities(page) == [
+    assert _internal_response_identities(page) == [
         (3, 20),
         (9, 30),
         (7, 50),
@@ -815,10 +844,10 @@ def test_around_uses_gapped_turn_ordinals_and_dense_shared_view_coordinates(
         TurnHistoryLoadRequest(
             direction="after",
             cursor=page.after_cursor,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
-    assert _internal_display_identities(after_page) == [(5, 90)]
+    assert _internal_response_identities(after_page) == [(5, 90)]
 
 
 def test_around_before_internal_uses_full_view_snapshot_coordinate(
@@ -830,7 +859,7 @@ def test_around_before_internal_uses_full_view_snapshot_coordinate(
             TurnSpec("job-0007", 7, 3, 40),
             TurnSpec("job-0013", 13, 4, 80),
         ),
-        displays=(DisplaySpec(2, 5),),
+        displays=(DisplaySpec(2, 5, is_response=True),),
     )
     page = _load_history(
         environment,
@@ -839,12 +868,12 @@ def test_around_before_internal_uses_full_view_snapshot_coordinate(
             anchor_turn_id="job-0007",
             before_turns=1,
             after_turns=1,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
 
     assert [item.root_logical_item_ordinal for item in page.items] == [10, 40, 80]
-    assert _internal_display_identities(page) == []
+    assert _internal_response_identities(page) == []
     assert page.before_cursor is not None
     before_cursor = RolloutHistoryReader._decode_cursor_payload(page.before_cursor)
     assert before_cursor["turn_ordinal"] is None
@@ -856,12 +885,12 @@ def test_around_before_internal_uses_full_view_snapshot_coordinate(
         TurnHistoryLoadRequest(
             direction="before",
             cursor=page.before_cursor,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
 
     assert before_page.items == []
-    assert _internal_display_identities(before_page) == [(2, 5)]
+    assert _internal_response_identities(before_page) == [(2, 5)]
     assert before_page.has_before is False
     assert before_page.before_cursor is None
 
@@ -893,7 +922,7 @@ def test_around_without_internal_entries_keeps_full_view_item_fence(
     )
 
     assert bounds.upper_logical_item_ordinal == 80
-    assert _internal_display_identities(page) == []
+    assert _internal_response_identities(page) == []
     assert page.before_cursor is None
     assert page.after_cursor is None
 
@@ -908,11 +937,11 @@ def test_around_internal_continuations_have_no_gaps_or_duplicates(
             TurnSpec("job-0013", 13, 5, 80),
         ),
         displays=(
-            DisplaySpec(2, 5),
-            DisplaySpec(4, 25),
-            DisplaySpec(6, 50),
-            DisplaySpec(7, 90),
-            DisplaySpec(8, 110),
+            DisplaySpec(2, 5, is_response=True),
+            DisplaySpec(4, 25, is_response=True),
+            DisplaySpec(6, 50, is_response=True),
+            DisplaySpec(7, 90, is_response=True),
+            DisplaySpec(8, 110, is_response=True),
         ),
     )
     around_page = _load_history(
@@ -922,10 +951,10 @@ def test_around_internal_continuations_have_no_gaps_or_duplicates(
             anchor_turn_id="job-0007",
             before_turns=1,
             after_turns=1,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
-    assert _internal_display_identities(around_page) == [(4, 25), (6, 50)]
+    assert _internal_response_identities(around_page) == [(4, 25), (6, 50)]
     assert around_page.before_cursor is not None
     assert around_page.after_cursor is not None
 
@@ -934,7 +963,7 @@ def test_around_internal_continuations_have_no_gaps_or_duplicates(
         TurnHistoryLoadRequest(
             direction="before",
             cursor=around_page.before_cursor,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
     after_page = _load_history(
@@ -942,14 +971,14 @@ def test_around_internal_continuations_have_no_gaps_or_duplicates(
         TurnHistoryLoadRequest(
             direction="after",
             cursor=around_page.after_cursor,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
 
     identities = (
-        _internal_display_identities(before_page)
-        + _internal_display_identities(around_page)
-        + _internal_display_identities(after_page)
+        _internal_response_identities(before_page)
+        + _internal_response_identities(around_page)
+        + _internal_response_identities(after_page)
     )
     assert identities == [
         (2, 5),
@@ -1028,11 +1057,13 @@ def test_turn_lane_can_exhaust_before_internal_lane_and_continue(
     history_environment: Callable[..., HistoryEnvironment],
 ) -> None:
     turns = (TurnSpec("job-0001", 1, 1, 1),)
-    displays = tuple(DisplaySpec(sequence, sequence) for sequence in range(2, 259))
+    displays = tuple(
+        DisplaySpec(sequence, sequence, is_response=True) for sequence in range(2, 259)
+    )
     environment = history_environment(turns=turns, displays=displays)
     first = _load_history(
         environment,
-        TurnHistoryLoadRequest(direction="after", turns=1, include=["internal"]),
+        TurnHistoryLoadRequest(direction="after", turns=1, include=["internal", "text"]),
     )
     cursor = RolloutHistoryReader._decode_cursor_payload(first.after_cursor or "")
     second = _load_history(
@@ -1041,16 +1072,16 @@ def test_turn_lane_can_exhaust_before_internal_lane_and_continue(
             direction="after",
             cursor=first.after_cursor,
             turns=1,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
 
     assert [item.ordinal for item in first.items] == [1]
-    assert len(_internal_display_identities(first)) == 256
+    assert len(_internal_response_identities(first)) == 256
     assert cursor["turn_ordinal"] is None
     assert cursor["logical_item_ordinal"] == 257
     assert second.items == []
-    assert _internal_display_identities(second) == [(258, 258)]
+    assert _internal_response_identities(second) == [(258, 258)]
     assert second.has_more is False
     assert second.after_cursor is None
 
@@ -1059,11 +1090,11 @@ def test_internal_lane_can_exhaust_before_turn_lane_and_continue(
     history_environment: Callable[..., HistoryEnvironment],
 ) -> None:
     turns = _turn_specs(65)
-    displays = (DisplaySpec(66, 66),)
+    displays = (DisplaySpec(66, 66, is_response=True),)
     environment = history_environment(turns=turns, displays=displays)
     first = _load_history(
         environment,
-        TurnHistoryLoadRequest(direction="after", turns=64, include=["internal"]),
+        TurnHistoryLoadRequest(direction="after", turns=64, include=["internal", "text"]),
     )
     cursor = RolloutHistoryReader._decode_cursor_payload(first.after_cursor or "")
     second = _load_history(
@@ -1072,12 +1103,12 @@ def test_internal_lane_can_exhaust_before_turn_lane_and_continue(
             direction="after",
             cursor=first.after_cursor,
             turns=64,
-            include=["internal"],
+            include=["internal", "text"],
         ),
     )
 
     assert [item.ordinal for item in first.items] == list(range(1, 65))
-    assert _internal_display_identities(first) == [(66, 66)]
+    assert _internal_response_identities(first) == [(66, 66)]
     assert cursor["turn_ordinal"] == 64
     assert cursor["logical_item_ordinal"] is None
     assert [item.ordinal for item in second.items] == [65]

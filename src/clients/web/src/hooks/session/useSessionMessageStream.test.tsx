@@ -12,6 +12,7 @@ import type { AppState } from "../../types/frontend";
 import type { MessageStreamEvent, MessageStreamState } from "../../state/messageStream/index";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { applySessionListConvergence } from "../../state/session/sessions";
+import { useSessionControl } from "./useSessionDirectory";
 import { useChildThreadLoader } from "./useChildThreadLoader";
 import { useRequestLogLoader } from "../runtime/useRequestLogLoader";
 import type { ChildThreadList } from "../../types/backend";
@@ -49,15 +50,14 @@ afterEach(() => {
 /** 逐字复用的 AppState 镜像：会话级 map 全部给空值，用例只覆盖关心的字段。 */
 function minimalState(): AppState {
   return {
-    eventQueuesBySession: new Map(),
-    sessionTraceHistoryBySession: new Map(),
+    eventQueuesByThreadScope: new Map(),
+    sessionTraceHistoryByThreadScope: new Map(),
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    sessionViewStates: new Map(),
+    activeJobIdsByThreadScope: new Map(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
     sessionGatewayWorkspaceById: new Map(),
-    turnTimelinesBySession: new Map(),
+    turnTimelinesByThreadScope: new Map(),
     messageStreamsByTurnStream: new Map(),
   } as unknown as AppState;
 }
@@ -319,6 +319,55 @@ describe("useSessionMessageStream 有界重连", () => {
     expect(observe.signal.aborted).toBe(true);
   });
 
+  test("虚线帧单独到达不推进续点，断线后随正文重放一次并拒绝旧 epoch", async () => {
+    const port = 49_758, sessionId = "ses_marker_resume", turnId = "turn_marker_resume";
+    const threadId = "thr_00000000400070008000000000000002";
+    const streamName = "marker_resume", streamId = `strm_${streamName}`;
+    installGatewayTestWindow(port);
+    const opened = streamEvent(streamName, sessionId, turnId, 1, "stream.opened", { status: "open" });
+    const started = streamEvent(streamName, sessionId, turnId, 2, "model.started", { model_call_id: "call_resume", attempt: 1 });
+    const next = streamEvent(streamName, sessionId, turnId, 3, "model.started", { model_call_id: "call_next", attempt: 2 });
+    const position = JSON.stringify({ type: "event", event: "transcript.history_version", id: null, data: {
+      projection_epoch: 2, history_view_revision: 8, active_turn_stream_id: streamId,
+    } }) + "\n";
+    const marker = (seq: number, epoch: number, id: string) => JSON.stringify({
+      type: "event", event: "transcript.context_notices", id: null, data: {
+        turn_stream_id: streamId, turn_id: turnId, event_seq: seq, projection_epoch: epoch,
+        items: [{ id, projection: "summary", kind: "context_notice", source: { message_sequence: 1 },
+          context_anchor: "before_user_message", context_content_ref: { kind: "item", item_id: id } }],
+      },
+    }) + "\n";
+    const prefix = marker(2, 2, "reminder");
+    const requests: Array<string | null> = [];
+    installGatewayFetch(({ url }) => {
+      requests.push(new URL(url).searchParams.get("after_seq"));
+      if (requests.length === 1) {
+        return new Response(position + eventBlock(opened) + prefix, {
+          headers: { "content-type": "application/x-ndjson" },
+        });
+      }
+      return eventStreamResponse([position, prefix, eventBlock(started), prefix, eventBlock(started),
+        marker(3, 1, "hidden-after-rewind"), eventBlock(next)]);
+    });
+    const updates: MessageStreamState[] = [];
+    const errors: string[] = [];
+    const stop = observeTranscript(port, { sessionId, threadId, workspaceRequestKey: WORKSPACE_KEY }, {
+      update: state => updates.push(state),
+      failure: error => errors.push(error),
+    });
+    try {
+      const until = Date.now() + 4_000;
+      while (updates.at(-1)?.lastEventSeq !== 3 && !errors.length && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(errors).toEqual([]);
+      expect(requests).toEqual([null, "1"]);
+      expect(updates.filter(update => update.lastEventSeq === 1).every(update => !update.contextNotices)).toBe(true);
+      expect(updates.filter(update => update.lastEventSeq === 2)).toHaveLength(1);
+      expect(updates.at(-1)).toMatchObject({ lastEventSeq: 3, contextNotices: [{ id: "reminder" }] });
+    } finally { stop(); }
+  });
+
   test("同步探测卸载不发订阅，存活挂载在微任务中立即订阅", async () => {
     installGatewayTestWindow(49_760);
     const { Harness } = streamHarness({
@@ -348,14 +397,16 @@ describe("useSessionMessageStream 有界重连", () => {
     installGatewayTestWindow(49_760);
     const sessionId = "ses_reload_status";
     const threadId = "thr_00000000400070008000000000000002";
-    const sessionCacheKey = sessionScopeKey(WORKSPACE_KEY, sessionId);
+    const sessionCacheKey = JSON.stringify([WORKSPACE_KEY, sessionId, threadId]);
     const mirror = createAppStateMirror(minimalState());
     mirror.current().sessionsByWorkspace.set(WORKSPACE_KEY, [
       { session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>,
     ]);
     const signals: AbortSignal[] = [];
     spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
-      signals.push(options!.signal!);
+      signals.push(options.signal);
+      options.onEvent(streamEvent("strm_shared_scope", sessionId, "turn_shared_scope", 1, "stream.opened", {}));
+      options.onEvent(streamEvent("strm_shared_scope", sessionId, "turn_shared_scope", 2, "model.started", { model_call_id: "call_shared_scope" }));
       await new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), { once: true }));
     });
     function Harness({ reloadNonce }: { reloadNonce: number }) {
@@ -365,10 +416,12 @@ describe("useSessionMessageStream 有界重连", () => {
       return null;
     }
     let renderer!: ReactTestRenderer;
-    const releaseTab = observeTranscript(49_760, { sessionId, threadId, sessionCacheKey, workspaceId: WORKSPACE_KEY }, { newOutput: () => {} });
+    const releaseTab = observeTranscript(49_760, { sessionId, threadId, workspaceRequestKey: WORKSPACE_KEY }, { newOutput: () => {} });
     try {
       await act(async () => { renderer = create(<Harness reloadNonce={0} />); await new Promise(resolve => setTimeout(resolve, 150)); });
       expect(signals).toHaveLength(1);
+      expect(streamOf(mirror)?.sessionCacheKey).toBe(sessionCacheKey);
+      expect(streamOf(mirror)?.currentModelCallId).toBe("call_shared_scope");
       await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
       expect(signals).toHaveLength(2);
       expect(signals[0]!.aborted).toBe(true);
@@ -389,10 +442,10 @@ describe("useSessionMessageStream 有界重连", () => {
     const requests: WorkspaceOwner[] = [];
     let resolveSecond!: (response: Response) => void;
     installGatewayFetch(({ path, init }) => {
-      if (path.endsWith("/child-threads/events")) {
+      if (path.endsWith("/control/events")) {
         return new Response(new ReadableStream({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode('{"type":"event","event":"children_changed","id":null,"data":{"resource_ids":null}}\n'));
+            controller.enqueue(new TextEncoder().encode('{"type":"event","event":"session_changed","id":null,"data":{"resource_ids":null}}\n'));
           },
         }));
       }
@@ -401,14 +454,14 @@ describe("useSessionMessageStream 有界重连", () => {
       const owner = { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! };
       expect([OWNER, REMOTE_OWNER]).toContainEqual(owner);
       requests.push(owner);
-      const result: ChildThreadList = { parent_session_id: sessionId, teams: [], total: 1,
+      const result: ChildThreadList = { parent_session_id: sessionId, total: 1,
         items: [{ thread_id: "thr_child_a", archive_operation: undefined, created_at: "2026-10-14T00:00:00Z", status: "idle" }] };
       return owner.gatewayId === OWNER.gatewayId ? Response.json({ data: result, request_id: "req_child_a" })
         : new Promise((resolve) => { resolveSecond = resolve; });
     });
     const renders: Array<{ owner: string; threads: string[] }> = [];
     function Harness({ owner }: { owner: string }): React.ReactNode {
-      const snapshot = useChildThreadLoader({ apiPort: 49_761, workspaceId: owner, sessionId, enabled: true });
+      const snapshot = useChildThreadLoader(useSessionControl(49_761, owner, sessionId, true));
       renders.push({ owner, threads: snapshot.threads.map((thread) => thread.thread_id) });
       return null;
     }
@@ -419,7 +472,7 @@ describe("useSessionMessageStream 有界重连", () => {
     await act(async () => { renderer.update(<Harness owner={REMOTE_WORKSPACE_KEY} />); await Promise.resolve(); });
     expect(renders.filter((render) => render.owner === REMOTE_WORKSPACE_KEY).every((render) => render.threads.length === 0)).toBe(true);
     expect(requests).toEqual([OWNER, REMOTE_OWNER]);
-    resolveSecond(Response.json({ data: { parent_session_id: sessionId, items: [], teams: [], total: 0 }, request_id: "req_child_b" }));
+    resolveSecond(Response.json({ data: { parent_session_id: sessionId, items: [], total: 0 }, request_id: "req_child_b" }));
     await act(async () => { await Promise.resolve(); renderer.unmount(); });
   });
 
@@ -428,15 +481,15 @@ describe("useSessionMessageStream 有界重连", () => {
     const sessionId = "ses_same_owner";
     const turnId = "turn_same_owner";
     const mirror = createAppStateMirror(minimalState());
-    for (const workspaceId of ["gateway_a", "gateway_b"]) {
-      mirror.current().sessionsByWorkspace.set(workspaceId, [{ session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>]);
+    const workspaceKeys = [WORKSPACE_KEY, REMOTE_WORKSPACE_KEY];
+    for (const workspaceKey of workspaceKeys) {
+      mirror.current().sessionsByWorkspace.set(workspaceKey, [{ session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>]);
     }
     const targets: string[] = [];
     const streamSpy = spyOn(messageStreamApi, "streamThreadTranscript")
-      .mockImplementation(async (_port, _owner, options) => {
-        const workspaceId = _owner.workspaceId;
-        if (!workspaceId) throw new Error("消息流缺少冻结的 Gateway 目标");
-        targets.push(workspaceId);
+      .mockImplementation(async (_port, owner, options) => {
+        if (!owner.workspaceRequestKey) throw new Error("消息流缺少冻结的 Gateway 目标");
+        targets.push(owner.workspaceRequestKey);
         options?.onEvent?.(streamEvent("same_owner", sessionId, turnId, 1, "stream.snapshot", {
           snapshot_seq: 1, stream_status: "completed", agent_loop_status: "completed", current_attempt: 1,
           blocks: [], tool_executions: [], tool_calls: [], model_calls: [], activities: [], resource_refs: [],
@@ -449,12 +502,12 @@ describe("useSessionMessageStream 有界重连", () => {
       return null;
     }
     function Harness(): React.ReactNode {
-      return <><Stream workspaceId="gateway_a" /><Stream workspaceId="gateway_b" /></>;
+      return <><Stream workspaceId={WORKSPACE_KEY} /><Stream workspaceId={REMOTE_WORKSPACE_KEY} /></>;
     }
     const { unmount } = await renderHarness(Harness);
     try {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
-      expect(targets).toEqual(["gateway_a", "gateway_b"]);
+      expect(targets).toEqual(workspaceKeys);
       const streams = mirror.current().messageStreamsByTurnStream!;
       expect(streams.size).toBe(2);
       for (const workspaceId of targets) {
@@ -553,7 +606,7 @@ describe("useSessionMessageStream 首次连接", () => {
       mirror.setState((previous) => ({ ...previous,
         currentSession: { session_id: sessionId, thread_id: child } as NonNullable<AppState["currentSession"]>,
         currentSessionWorkspaceId: "workspace_thread", activeGatewayWorkspaceId: "workspace_thread", status: "child 正在运行",
-        activeJobIdsBySession: new Map([[scope, "another-job"]]),
+        activeJobIdsByThreadScope: new Map([[scope, "another-job"]]),
         pendingConversations: new Map([[scope, [{ conversationId: "same-message", displayMode: "live", sessionId,
           threadId: child, turnId, jobId: "child-job", executionId: "execution-child", userMessage: null, assistantMessages: [], events: [],
           status: "running", pending: true, source: "pending" }]]]),
@@ -563,10 +616,10 @@ describe("useSessionMessageStream 首次连接", () => {
         code: "old-failure", message: "main 的迟到失败", resumable: false,
       }), thread_id: main }); });
       expect(mirror.current()).toBe(before);
-      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("another-job");
+      expect(mirror.current().activeJobIdsByThreadScope.get(scope)).toBe("another-job");
       expect(mirror.current().pendingConversations.get(scope)?.[0]?.pending).toBe(true);
       await act(async () => { callbacks.get(child)!({ ...streamEvent("same", sessionId, turnId, 2, "stream.completed", {}), thread_id: child, job_id: "child-job" }); });
-      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("another-job");
+      expect(mirror.current().activeJobIdsByThreadScope.get(scope)).toBe("another-job");
       expect(mirror.current().pendingConversations.get(scope)?.[0]).toMatchObject({ jobId: "child-job", pending: false, status: "done" });
       expect(mirror.current().messageStreamsByTurnStream?.get(`${scope}::${child}::strm_same`)?.streamStatus).toBe("completed");
     } finally {
@@ -716,7 +769,7 @@ describe("useSessionMessageStream 首次连接", () => {
     );
 
     const initialState = minimalState();
-    initialState.activeJobIdsBySession.set(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"), "job_stream_open");
+    initialState.activeJobIdsByThreadScope.set(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"), "job_stream_open");
     initialState.pendingConversations.set(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"), [{
       conversationId: "msg_stream_open", threadId: "thr_00000000400070008000000000000002", displayMode: "live", sessionId: "ses_stream_open",
       userMessage: null, events: [], status: "running", jobId: "job_stream_open",
@@ -731,7 +784,7 @@ describe("useSessionMessageStream 首次连接", () => {
     });
     await runFor(Harness, 200);
 
-    expect(mirror.current().activeJobIdsBySession.has(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"))).toBe(false);
+    expect(mirror.current().activeJobIdsByThreadScope.has(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"))).toBe(false);
     expect(streamOf(mirror)?.streamStatus).toBe("completed");
   });
 
@@ -758,7 +811,7 @@ describe("useSessionMessageStream 首次连接", () => {
     initialState.activeGatewayWorkspaceId = oldWorkspaceId;
     initialState.status = "旧 owner 状态";
     initialState.sessionsByWorkspace.set(oldWorkspaceId, [{ session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>]);
-    initialState.activeJobIdsBySession.set(oldScope, "job_old_owner");
+    initialState.activeJobIdsByThreadScope.set(oldScope, "job_old_owner");
     initialState.pendingConversations.set(oldScope, [{
       conversationId: "msg_old_owner", threadId: "thr_00000000400070008000000000000002",
       displayMode: "live",
@@ -816,7 +869,7 @@ describe("useSessionMessageStream 首次连接", () => {
     });
 
     expect(latestState.status).toBe("新 owner 状态");
-    expect(latestState.activeJobIdsBySession.has(oldScope)).toBe(false);
+    expect(latestState.activeJobIdsByThreadScope.has(oldScope)).toBe(false);
     expect(latestState.pendingConversations.get(oldScope)?.[0]?.turnStatus).toBe("cancelled");
     act(() => renderer!.unmount());
     streamSpy.mockRestore();
@@ -993,7 +1046,7 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     initialState.currentSession = { session_id: "ses_cancel", thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>;
     initialState.currentSessionWorkspaceId = WORKSPACE_KEY;
     initialState.activeGatewayWorkspaceId = WORKSPACE_KEY;
-    initialState.activeJobIdsBySession.set(sessionScopeKey(WORKSPACE_KEY, "ses_cancel"), "job_cancel");
+    initialState.activeJobIdsByThreadScope.set(sessionScopeKey(WORKSPACE_KEY, "ses_cancel"), "job_cancel");
     initialState.pendingConversations.set(sessionScopeKey(WORKSPACE_KEY, "ses_cancel"), [
       {
         conversationId: "msg_cancel", threadId: "thr_00000000400070008000000000000002",

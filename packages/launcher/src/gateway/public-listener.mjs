@@ -127,10 +127,13 @@ function proxyGatewayUpgrade(request, clientSocket, clientHead, targetState) {
 
 export function createGatewayPublicListener({ host, port }) {
   let targetState = null;
+  const upgradedSockets = new Set();
   const server = createHttpServer((request, response) => {
     proxyHttpRequest(request, response, targetState);
   });
   server.on("upgrade", (request, clientSocket, clientHead) => {
+    upgradedSockets.add(clientSocket);
+    clientSocket.once("close", () => upgradedSockets.delete(clientSocket));
     proxyGatewayUpgrade(request, clientSocket, clientHead, targetState);
   });
   return {
@@ -163,7 +166,10 @@ export function createGatewayPublicListener({ host, port }) {
     async close() {
       retireTargetAgent(targetState?.agent ?? null);
       targetState = null;
-      await closeServer(server);
+      const closed = closeServer(server);
+      // 完整停机归还公开监听；不能让未应答 FIN 的客户端保留已升级连接。
+      for (const socket of upgradedSockets) socket.destroy();
+      await closed;
     },
   };
 }

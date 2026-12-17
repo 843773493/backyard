@@ -19,6 +19,7 @@ export function AppearanceSettingsPage({ gatewayId, settings, readingState, reve
   openJson(): void;
 }) {
   const [inventory, setInventory] = useState<PluginInventoryResultDTO>();
+  const [attempt, retryInventory] = useState(0);
   const [inventoryError, setInventoryError] = useState<unknown>();
   const root = useRef<HTMLDivElement>(null);
   const [advancedOpen, setAdvancedOpen] = useState(() => readingState?.expanded.includes('advanced') ?? false);
@@ -36,10 +37,11 @@ export function AppearanceSettingsPage({ gatewayId, settings, readingState, reve
   }, [readingState, reveal]);
   useEffect(() => {
     const controller = new AbortController();
+    setInventoryError(undefined);
     void watchPluginInventory({ gateway_id: gatewayId }, controller.signal, setInventory)
       .catch(cause => { if (!controller.signal.aborted) setInventoryError(cause); });
     return () => controller.abort();
-  }, [gatewayId]);
+  }, [gatewayId, attempt]);
   return <div ref={root} tabIndex={-1} className="appearance-settings" data-management-page="appearance">
     <section className="appearance-settings-group" aria-label={t('appearance.themeSection')}>
       <h3>{t('appearance.themeSection')}</h3>
@@ -52,7 +54,7 @@ export function AppearanceSettingsPage({ gatewayId, settings, readingState, reve
         <h4>{t('appearance.pluginThemes')}</h4>
         <p>{t('appearance.pluginThemeHelp')}</p>
         <PluginThemeSetting gatewayId={gatewayId} settings={settings}
-          inventory={inventory} error={inventoryError} onChange={selectTheme} />
+          inventory={inventory} error={inventoryError} retry={() => retryInventory(value => value + 1)} onChange={selectTheme} />
       </div>
     </section>
     <section className="appearance-settings-group" aria-label={t('appearance.backgroundSection')}>

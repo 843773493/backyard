@@ -7,7 +7,7 @@ import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 const task: PersistentTaskDTO = {
   task_id: "scheduled", workspace_id: "workspace", revision: 7, definition_revision: 2,
   tokens_used: 0, time_used_seconds: 0, sync_version: 7,
-  application_type: "automation", application_version: "1", configuration: {
+  application_type: "persistent_task", application_version: "1", configuration: {
     name: "检查服务是否上线", trigger: { type_id: "builtin.interval", version: "1", interval_seconds: 60, timezone: "UTC" },
     condition: { type_id: "builtin.script", version: "1", script: { command: ["node", "check.mjs"], timeout_seconds: 10, output_limit_bytes: 4096, memory_limit_mb: 128 } },
     context: { type_id: "builtin.literal", version: "1", content: "服务已上线" },

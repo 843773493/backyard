@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 import pytest
 
+from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.identifier import create_prefixed_id
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import (
@@ -12,6 +13,7 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.prompting import internal_message_factory
+from app.runtime import native_command
 from app.schemas.internal_v2.common import ControlAction, JobStatus
 from app.schemas.internal_v2.job import JobControlRequest
 from app.services.business.job.service import JobState
@@ -144,6 +146,50 @@ class _ProgressThenNeverFinishExecutor:
         raise AssertionError("不可达")
 
 
+class _ProgressingExecutor:
+    """持续报告可观察进展；空闲预算应按最后一次真实进展重新计时。"""
+
+    def __init__(self, *, interval: float = 0.01, duration: float = 0.3) -> None:
+        self.interval = interval
+        self.duration = duration
+
+    async def run(self, state: object) -> str:
+        reporter = getattr(state, "progress_reporter", None)
+        if not callable(reporter):
+            raise TypeError("Job runtime state 未提供 progress_reporter")
+        reporter("agent_start")
+        reporter("agent_loop_ready")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.duration
+        while loop.time() < deadline:
+            reporter("model")
+            await asyncio.sleep(self.interval)
+        return "progressing-ok"
+
+
+class _LifecycleOnlyExecutor:
+    """只重复生命周期通知，不产生可观察的模型或工具事件。"""
+
+    def __init__(self) -> None:
+        self.reports = 0
+        self.cancel_reason: str | None = None
+
+    async def run(self, state: object) -> str:
+        reporter = getattr(state, "progress_reporter", None)
+        if not callable(reporter):
+            raise TypeError("Job runtime state 未提供 progress_reporter")
+        try:
+            while True:
+                reporter("agent_start")
+                reporter("agent_loop_ready")
+                self.reports += 2
+                await asyncio.sleep(0.01)
+        except asyncio.CancelledError as error:
+            self.cancel_reason = str(error)
+            raise
+        raise AssertionError("不可达")
+
+
 class _ModelFinalizationExecutor:
     def __init__(self) -> None:
         self.started = asyncio.Event()
@@ -196,7 +242,7 @@ class _StaleStepFinalizationExecutor:
 
 class _RecordingTurnStatusWriter:
     def __init__(self) -> None:
-        self.calls: list[dict[str, str]] = []
+        self.calls: list[dict[str, object]] = []
 
     def mark_job_terminal_status(
         self,
@@ -214,6 +260,7 @@ class _RecordingTurnStatusWriter:
                 "thread_id": thread_id,
                 "job_id": job_id,
                 "status": status,
+                "failure": failure,
             }
         )
         return True
@@ -228,7 +275,7 @@ async def test_job_timeout_marks_job_terminal_and_releases_session(job_service_f
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=_NeverFinishExecutor(),
-        job_timeout_seconds=0.01,
+        job_idle_timeout_seconds=0.01,
         terminal_status_writer=writer,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -253,7 +300,7 @@ async def test_job_timeout_marks_job_terminal_and_releases_session(job_service_f
 
     assert job.status == JobStatus.timed_out
     assert job.error_message is not None
-    assert "总超时上限" in job.error_message
+    assert "没有真实进展" in job.error_message
     assert service._thread_current_job.get((session_id, job_fixture_thread_id(session_id))) is None
     failed_events = [
         event for event in bus.events if event.get("event_type") == EventType.JOB_FAILED
@@ -271,6 +318,7 @@ async def test_job_timeout_marks_job_terminal_and_releases_session(job_service_f
             "thread_id": job.thread_id,
             "job_id": job.job_id,
             "status": "timed_out",
+            "failure": {"code": "job_timeout", "message": "Job 连续 0.01 秒没有真实进展，已停止"},
         }
     ]
 
@@ -284,8 +332,8 @@ async def test_job_timeout_provider_is_read_for_each_new_job(job_service_factory
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=_NeverFinishExecutor(),
-        job_timeout_seconds=10.0,
-        job_timeout_seconds_provider=lambda: configured_timeout[0],
+        job_idle_timeout_seconds=10.0,
+        job_idle_timeout_seconds_provider=lambda: configured_timeout[0],
         execution_cancel_timeout_seconds=0.01,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -323,7 +371,7 @@ async def test_job_timeout_does_not_wait_for_uncooperative_executor(job_service_
     service = job_service_factory(
         job_event_bus=_RecordingBus(),
         job_executor=_CancellationResistantExecutor(),
-        job_timeout_seconds=0.01,
+        job_idle_timeout_seconds=0.01,
         execution_cancel_timeout_seconds=0.01,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -358,7 +406,7 @@ async def test_job_startup_timeout_closes_job_without_agent_start(job_service_fa
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=_NeverFinishExecutor(),
-        job_timeout_seconds=1.0,
+        job_idle_timeout_seconds=1.0,
         job_startup_timeout_seconds=0.01,
         terminal_status_writer=writer,
         session_lifecycle_guard=session_lifecycle_guard,
@@ -395,6 +443,7 @@ async def test_job_startup_timeout_closes_job_without_agent_start(job_service_fa
             "thread_id": job.thread_id,
             "job_id": job.job_id,
             "status": "timed_out",
+            "failure": {"code": "job_startup_timeout", "message": "Job 启动超过 0.01 秒，未进入 AgentLoop"},
         }
     ]
 
@@ -408,7 +457,7 @@ async def test_agent_start_does_not_mask_first_model_or_tool_startup_timeout(job
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
-        job_timeout_seconds=1.0,
+        job_idle_timeout_seconds=1.0,
         job_startup_timeout_seconds=0.01,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -487,7 +536,7 @@ async def test_agent_loop_ready_uses_event_watchdog_not_startup_watchdog(job_ser
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
-        job_timeout_seconds=0.02,
+        job_idle_timeout_seconds=0.02,
         job_startup_timeout_seconds=0.01,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -528,7 +577,7 @@ async def test_two_short_messages_start_and_converge_after_previous_turn(job_ser
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
-        job_timeout_seconds=0.2,
+        job_idle_timeout_seconds=0.2,
         job_startup_timeout_seconds=0.02,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -570,7 +619,7 @@ async def test_running_job_exposes_progress_and_current_step_before_executor_eve
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
-        job_timeout_seconds=2.0,
+        job_idle_timeout_seconds=2.0,
         session_lifecycle_guard=session_lifecycle_guard,
     )
     session_id = "session_job_progress"
@@ -616,7 +665,7 @@ async def test_tool_progress_refreshes_job_and_timeout_has_distinct_cancel_reaso
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
-        job_timeout_seconds=0.02,
+        job_idle_timeout_seconds=0.02,
         session_lifecycle_guard=session_lifecycle_guard,
     )
     session_id = "session_job_tool_progress"
@@ -653,13 +702,157 @@ async def test_tool_progress_refreshes_job_and_timeout_has_distinct_cancel_reaso
 
 
 @pytest.mark.asyncio
+async def test_real_progress_resets_idle_timeout(job_service_factory,
+    session_lifecycle_guard,
+) -> None:
+    bus = _RecordingBus()
+    service = job_service_factory(
+        job_event_bus=bus,
+        job_executor=_ProgressingExecutor(duration=0.3),
+        job_idle_timeout_seconds=0.1,
+        session_lifecycle_guard=session_lifecycle_guard,
+    )
+    session_id = "session_progressing_job"
+    job = JobState(
+        job_id="job_progressing",
+        session_id=session_id,
+        message="持续产生真实进展",
+        message_id="msg_progressing",
+        message_created_at="2026-09-01T00:00:00+00:00",
+        agent_id="default",
+        status=JobStatus.queued,
+        thread_id=job_fixture_thread_id(session_id),
+        execution_binding=_binding("job_progressing", "msg_progressing", {}),
+    )
+    service._jobs[job.job_id] = job
+    enqueue_job(service, job, "after_execution")
+
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert job.task is not None
+    await asyncio.wait_for(job.task, timeout=2.0)
+
+    assert (await service.get(job.job_id)).status == JobStatus.completed
+    assert not [
+        event for event in bus.events if event.get("event_type") == EventType.JOB_FAILED
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_notifications_do_not_reset_idle_timeout(job_service_factory,
+    session_lifecycle_guard,
+) -> None:
+    bus = _RecordingBus()
+    executor = _LifecycleOnlyExecutor()
+    service = job_service_factory(
+        job_event_bus=bus,
+        job_executor=executor,
+        job_idle_timeout_seconds=0.05,
+        session_lifecycle_guard=session_lifecycle_guard,
+    )
+    session_id = "session_lifecycle_only_job"
+    job = JobState(
+        job_id="job_lifecycle_only",
+        session_id=session_id,
+        message="空转的生命周期通知",
+        message_id="msg_lifecycle_only",
+        message_created_at="2026-09-01T00:00:00+00:00",
+        agent_id="default",
+        status=JobStatus.queued,
+        thread_id=job_fixture_thread_id(session_id),
+        execution_binding=_binding("job_lifecycle_only", "msg_lifecycle_only", {}),
+    )
+    service._jobs[job.job_id] = job
+    enqueue_job(service, job, "after_execution")
+
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert job.task is not None
+    await asyncio.wait_for(job.task, timeout=2.0)
+
+    assert executor.reports >= 4
+    assert executor.cancel_reason == "job_timeout"
+    assert job.status == JobStatus.timed_out
+
+
+@pytest.mark.asyncio
+async def test_idle_timeout_wait_extends_after_real_progress() -> None:
+    pause = ExecutionPause()
+    waiter = asyncio.create_task(
+        pause.sleep_until(lambda: pause.last_progress + 0.05)
+    )
+    try:
+        await asyncio.sleep(0.03)
+        assert not waiter.done()
+        pause.record_progress()
+        await asyncio.sleep(0.03)
+        assert not waiter.done(), "真实进展必须按新的起点重新计时"
+        await asyncio.wait_for(waiter, timeout=1.0)
+    finally:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_idle_timeout_wait_ignores_paused_time() -> None:
+    pause = ExecutionPause()
+    pause.request()
+    waiter = asyncio.create_task(
+        pause.sleep_until(lambda: pause.last_progress + 0.05)
+    )
+    try:
+        await asyncio.sleep(0.1)
+        assert not waiter.done(), "暂停期间不得消耗空闲预算"
+        pause.resume()
+        await asyncio.wait_for(waiter, timeout=1.0)
+    finally:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observe_wait", [False, True])
+async def test_native_command_only_reports_the_original_wait_budget_when_requested(
+    tmp_path, monkeypatch, observe_wait,
+) -> None:
+    pause = ExecutionPause()
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    reports: list[float] = []
+
+    async def guard(*args, wait_seconds: float, **kwargs):
+        assert reports == ([wait_seconds] if observe_wait else [])
+        started.set()
+        await finish.wait()
+        return native_command.NativeCommandResult(0, b"done", b"")
+
+    def register(wait_seconds: float):
+        reports.append(wait_seconds)
+        return pause.bounded_operation(wait_seconds)
+
+    monkeypatch.setattr(native_command, "_run_guard", guard)
+    with bind_execution_pause(pause):
+        operation = asyncio.create_task(native_command.run_native_command(
+            ["fixture"], workspace=tmp_path, stdin=b"", timeout_seconds=1,
+            observe_wait=register if observe_wait else None,
+        ))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert (pause.latest_operation_deadline is not None) == observe_wait
+        finish.set()
+        assert (await operation).stdout == b"done"
+        assert pause.latest_operation_deadline is None
+    finally:
+        finish.set()
+        await asyncio.gather(operation, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_pause_preserves_remaining_finalization_grace(
     job_service_factory, session_lifecycle_guard, boundary_executor,
 ) -> None:
     bus = _RecordingBus()
     service = job_service_factory(
         job_event_bus=bus, job_executor=boundary_executor,
-        job_timeout_seconds=0.02, job_finalization_grace_seconds=0.1,
+        job_idle_timeout_seconds=0.02, job_finalization_grace_seconds=0.1,
         session_lifecycle_guard=session_lifecycle_guard,
     )
     session_id = "session_paused_finalization_grace"
@@ -667,6 +860,7 @@ async def test_pause_preserves_remaining_finalization_grace(
     dispatch = await service.start_job(
         session_id, "暂停收尾窗口", thread_id=thread_id,
         message_id="msg_paused_finalization", message_created_at="2026-11-21T00:00:00+00:00",
+        message_metadata={"boxteam_model_plan_id": "default"},
     )
     job = service._jobs[dispatch.job_id]
     await boundary_executor.started.wait()
@@ -697,7 +891,7 @@ async def test_pause_preserves_remaining_finalization_grace(
 
 
 @pytest.mark.asyncio
-async def test_model_finalization_grace_preserves_response_after_total_budget(job_service_factory,
+async def test_model_finalization_grace_preserves_response_after_idle_timeout(job_service_factory,
     session_lifecycle_guard,
 ) -> None:
     bus = _RecordingBus()
@@ -705,7 +899,7 @@ async def test_model_finalization_grace_preserves_response_after_total_budget(jo
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
-        job_timeout_seconds=0.02,
+        job_idle_timeout_seconds=0.02,
         job_finalization_grace_seconds=0.1,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -739,15 +933,16 @@ async def test_model_finalization_grace_preserves_response_after_total_budget(jo
 
 
 @pytest.mark.asyncio
-async def test_tool_finalization_grace_preserves_result_after_total_budget(job_service_factory,
-    session_lifecycle_guard,
+@pytest.mark.parametrize("start_during_grace", [False, True])
+async def test_tool_finalization_grace_preserves_result_after_idle_timeout(job_service_factory,
+    session_lifecycle_guard, start_during_grace,
 ) -> None:
     bus = _RecordingBus()
     executor = _ToolFinalizationExecutor()
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
-        job_timeout_seconds=0.02,
+        job_idle_timeout_seconds=0.02,
         job_finalization_grace_seconds=0.1,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -768,11 +963,21 @@ async def test_tool_finalization_grace_preserves_result_after_total_budget(job_s
 
     assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
     await asyncio.wait_for(executor.started.wait(), timeout=0.1)
-    await asyncio.sleep(0.03)
-    executor.release.set()
-
     assert job.task is not None
-    await job.task
+    async with asyncio.timeout(2):
+        while job.current_step != "tool_finalizing":
+            await asyncio.sleep(0.005)
+        if start_during_grace:
+            # 调度器已给旧进展进入收尾，随后监督器才登记工具。
+            with job.execution_pause.bounded_operation(1):
+                await asyncio.sleep(0.15)
+                assert job.status == JobStatus.running
+                assert job.current_step == "tool:runPlaywrightCode"
+                executor.release.set()
+                await job.task
+        else:
+            executor.release.set()
+            await job.task
 
     assert (await service.get(job.job_id)).status == JobStatus.completed
     assert job.current_step is None
@@ -790,7 +995,7 @@ async def test_finalization_grace_does_not_require_fresh_step_projection(job_ser
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
-        job_timeout_seconds=0.02,
+        job_idle_timeout_seconds=0.02,
         job_finalization_grace_seconds=0.1,
         session_lifecycle_guard=session_lifecycle_guard,
     )
@@ -844,7 +1049,7 @@ async def test_failed_job_preserves_independent_terminal_notification(job_servic
         message_id="msg_parent_failed",
         message_created_at="2026-09-01T00:00:00+00:00",
         agent_id="default",
-        status=failure_status,
+        status=JobStatus.queued,
         queue_dispatch_policy="after_execution",
         queue_dispatch_boundary="idle",
         thread_id=job_fixture_thread_id(session_id),
@@ -887,9 +1092,7 @@ async def test_failed_job_preserves_independent_terminal_notification(job_servic
             user_job.job_id: user_job,
         }
     )
-    service._thread_current_job[(session_id, job_fixture_thread_id(session_id))] = parent.job_id
-    enqueue_job(service, user_job, "after_execution")
-    enqueue_job(service, followup, "after_execution")
+    enqueue_job(service, parent, "after_execution")
     started: list[str] = []
 
     def start_job_task(job: JobState) -> None:
@@ -897,6 +1100,12 @@ async def test_failed_job_preserves_independent_terminal_notification(job_servic
         job.task = None
 
     monkeypatch.setattr(service, "_start_job_task", start_job_task)
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=parent.thread_id)
+    assert started == [parent.job_id]
+    started.clear()
+    parent.status = failure_status
+    enqueue_job(service, user_job, "after_execution")
+    enqueue_job(service, followup, "after_execution")
 
     await service._dispatch_after_execution(parent)
 

@@ -8,6 +8,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import time
 from collections.abc import AsyncIterator
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, replace
@@ -21,12 +22,20 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
-from app.core.resource_uri import parse_resource_uri
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
+from app.core.resource_uri import parse_resource_uri, thread_resource_uri
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.domain.communication_observation import RemoteObservationError
-from app.protocol.federation import FEDERATION_TARGET_OWNER_REJECTED
+from app.protocol.federation import (
+    FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_TARGET_OWNER_REJECTED,
+    WAIT_RELAY_DEADLINE_HEADER,
+    WAIT_RELAY_MARGIN_SECONDS,
+)
 from app.schemas.internal_v2.communication import (
     CommunicationAcceptanceRequest,
     CommunicationObservationRequest,
@@ -38,10 +47,6 @@ from app.services.business.communication.addresses import (
 )
 from app.services.business.communication.admission import CommunicationPayload
 from app.services.business.communication.wait import WaitSelector, freeze_wait_deadline
-from app.services.business.session_context_query.resources import (
-    session_resource_identity,
-    session_resource_uri,
-)
 from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
 )
@@ -49,6 +54,10 @@ from app.services.business.session_service import SessionService
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_identity,
+    session_resource_uri,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.communication.inbox_admission_worker import (
@@ -130,7 +139,7 @@ class _Transport:
         target = GlobalThreadAddress(GATEWAY, self.sessions.workspace_id, session_id, thread)
         return ResolvedMainTargetBinding(session_id, thread, target)
 
-    async def operation(self, *, operation: str, target: GlobalThreadAddress, body: dict[str, object], timeout=None):
+    async def operation(self, *, operation: str, target: GlobalThreadAddress, body: dict[str, object], wait_budget_seconds=None):
         if self.denied:
             raise PermissionError("authorization_revoked")
         if operation in {"send", "reply"}:
@@ -178,10 +187,13 @@ class _Case:
         await self.workspace.resolver.delete_subtree(idempotency_key="observation-target-delete", root_node_id=self.target)
 
     async def send(self, operation_id: str, *, target: str | None = None):
+        target_session = target or self.target
+        target_thread = self.workspace.resolver.main_thread_id(target_session)
         return await self.service.send(
             session_id=self.source, thread_id=self.source_thread,
-            send_operation_id=operation_id, target_session_id=target or self.target,
-            target_workspace_id=None, payload=CommunicationPayload(content="原通信冻结输入"),
+            send_operation_id=operation_id,
+            target_thread_uri=thread_resource_uri(self.workspace.workspace_id, target_session, target_thread),
+            payload=CommunicationPayload(content="原通信冻结输入"),
         )
 
 
@@ -280,6 +292,11 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
 ) -> None:
     case, probe = admission_case
     entered, release = probe.arm("communication." + phase)
+    if phase == "target.accepted":
+        # 回执与领取并行。测试接受后、建立执行前删除时，先固定 worker 的领取边界。
+        _claimed, binding_release = probe.arm("communication.inbox.claimed")
+    else:
+        binding_release = release
     operation_id = "cop_delete_" + phase
     communication_id = "comm_" + hashlib.sha256(("communication\0" + operation_id).encode()).hexdigest()[:32]
     send = asyncio.create_task(case.send(operation_id))
@@ -297,6 +314,7 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
         async with case.sessions.session_write_admission(case.target):
             pytest.fail("deleting 不得准入新业务")
     release.set()
+    binding_release.set()
     receipt = await asyncio.wait_for(send, 5)
     await asyncio.wait_for(deleting, 5)
     isolated = case.workspace.resolver.resolve_operation_replay_node(case.target, now=case.clock.now)
@@ -342,7 +360,9 @@ async def test_source_receipt_and_target_delete_do_not_block_each_other(
     await asyncio.wait_for(inbox_entered.wait(), 5)
     await asyncio.wait_for(receipt_entered.wait(), 5)
     deletions = [asyncio.create_task(case.workspace.resolver.delete_subtree(
-        idempotency_key="simultaneous-" + session_id, root_node_id=session_id,
+        # 固定两个不同分片的操作身份，避免把删除锁的分片串行误判为通信互锁。
+        idempotency_key="simultaneous-source" if session_id == case.source else "simultaneous-target",
+        root_node_id=session_id,
     )) for session_id in sorted({case.source, target})]
     case.tasks.extend(deletions)
     for session_id in {case.source, target}:
@@ -507,7 +527,7 @@ async def test_real_delete_preserves_original_page_rejects_new_call_and_collects
 async def test_real_pending_wait_delete_terminalizes_before_isolation(lifecycle_case: _Case) -> None:
     case = lifecycle_case
     case.projection.executions = [{"job_id": "job_wait", "execution_id": "execution_wait", "turn_id": "turn_wait", "state": "running", "revision": "running"}]
-    task = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="wait_original", source_call_created_at=case.clock.now, target_session_id=case.target, selector=WaitSelector("job", "job_wait"), until="terminal", timeout_seconds=30))
+    task = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="wait_original", source_call_created_at=case.clock.now, target_thread_uri=thread_resource_uri(case.workspace.workspace_id, case.target, case.target_thread), selector=WaitSelector("job", "job_wait"), until="terminal", timeout_seconds=30))
     case.tasks.append(task)
     async with asyncio.timeout(5):
         while True:
@@ -573,15 +593,13 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
         direct = await backend.post(f"/api/v1/sessions/{target_id}/communication-observations", json=bad.model_dump(mode="json"))
     case.record("observation-direct-response", direct.json())
     assert direct.status_code == 409, direct.text
-    assert direct.json()["detail"] == {"code": "read-snapshot-invalid", "message": "read-snapshot-invalid", "detail": {}}
+    invalid = {"owner": "communication_observation", "code": "read-snapshot-invalid", "message": "read-snapshot-invalid", "detail": {}}
+    assert direct.json()["detail"] == invalid
     assert direct.headers["X-Request-ID"] == direct.json()["request_id"]
     relayed = await case.client.post("/api/gateway/federation/relay", json={**relay, "body": bad.model_dump(mode="json")})
     assert relayed.status_code == 409
     assert relayed.json()["detail"]["code"] == FEDERATION_TARGET_OWNER_REJECTED
-    assert relayed.json()["detail"]["detail"] == {
-        "owner": "communication_observation",
-        "code": "read-snapshot-invalid",
-    }
+    assert relayed.json()["detail"]["detail"] == {**invalid, "workspace_status": 409}
     assert relayed.headers["X-Request-ID"] == relayed.json()["request_id"]
     monkeypatch.setattr("app.services.infrastructure.gateway_communication_client.get_gateway_local_token", lambda: case.client.headers["X-Local-Token"])
     source_client = GatewayCommunicationClient(gateway_url=f"http://127.0.0.1:{case.gateway.port}", timeout_seconds=10)
@@ -624,26 +642,33 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
             json=missing_direct_request.model_dump(mode="json"),
         )
     assert missing_direct.status_code == 409, missing_direct.text
-    assert missing_direct.json()["detail"] == {
+    missing = {
+        "owner": "communication_observation",
         "code": "selector_not_found",
         "message": "selector_not_found",
         "detail": {},
     }
+    assert missing_direct.json()["detail"] == missing
     assert missing_direct.headers["X-Request-ID"] == missing_direct.json()["request_id"]
     missing_relay = {
         "operation": "wait",
         "target": missing_selector.model_dump(mode="json")["target"],
         "body": missing_selector.model_dump(mode="json"),
     }
+    expired_transport = await case.client.post(
+        "/api/gateway/federation/relay", json=missing_relay,
+        headers={WAIT_RELAY_DEADLINE_HEADER: str(time.time() - 1)},
+    )
+    assert expired_transport.status_code == 409, expired_transport.text
+    assert expired_transport.json()["detail"]["code"] == FEDERATION_DEADLINE_EXCEEDED
+    assert expired_transport.headers["X-Request-ID"] == expired_transport.json()["request_id"]
     missing_gateway = await case.client.post(
-        "/api/gateway/federation/relay", json=missing_relay
+        "/api/gateway/federation/relay", json=missing_relay,
+        headers={WAIT_RELAY_DEADLINE_HEADER: str(time.time() + WAIT_RELAY_MARGIN_SECONDS + 1)},
     )
     assert missing_gateway.status_code == 409, missing_gateway.text
     assert missing_gateway.json()["detail"]["code"] == FEDERATION_TARGET_OWNER_REJECTED
-    assert missing_gateway.json()["detail"]["detail"] == {
-        "owner": "communication_observation",
-        "code": "selector_not_found",
-    }
+    assert missing_gateway.json()["detail"]["detail"] == {**missing, "workspace_status": 409}
     assert missing_gateway.headers["X-Request-ID"] == missing_gateway.json()["request_id"]
     target_node = await case.session_node(target_id)
     expected_missing = {"error": {"code": "selector_not_found", "message": "selector_not_found", "detail": {}}}
@@ -659,7 +684,8 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
             lease = store.find_lease_by_operation(lease_identity)
             assert lease is not None and lease.state == "failed"
     missing_replay = await case.client.post(
-        "/api/gateway/federation/relay", json=missing_relay
+        "/api/gateway/federation/relay", json=missing_relay,
+        headers={WAIT_RELAY_DEADLINE_HEADER: str(time.time() + WAIT_RELAY_MARGIN_SECONDS)},
     )
     assert missing_replay.status_code == 409, missing_replay.text
     assert missing_replay.json()["detail"]["code"] == FEDERATION_TARGET_OWNER_REJECTED
@@ -672,6 +698,9 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
     assert mismatched.json()["detail"]["detail"] == {
         "owner": "communication_observation",
         "code": "read-snapshot-mismatch",
+        "message": "read-snapshot-mismatch",
+        "detail": {},
+        "workspace_status": 409,
     }
     expired = request.model_copy(update={"expires_at": now - timedelta(seconds=1)})
     expired_response = await case.client.post("/api/gateway/federation/relay", json={**relay, "body": expired.model_dump(mode="json")})
@@ -680,6 +709,9 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
     assert expired_response.json()["detail"]["detail"] == {
         "owner": "communication_observation",
         "code": "operation-retry-expired",
+        "message": "operation-retry-expired",
+        "detail": {},
+        "workspace_status": 409,
     }
     deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=target_id)
     assert deletion["state"] == "committed", deletion
@@ -692,6 +724,9 @@ async def test_real_http_cursor_errors_gateway_source_and_deleted_page(
     assert rejected.json()["detail"]["detail"] == {
         "owner": "communication_observation",
         "code": "target-deleted",
+        "message": "target-deleted",
+        "detail": {},
+        "workspace_status": 409,
     }
     case.record("observation-http-errors", {"direct": direct.json(), "gateway": relayed.json(), "missing_selector_direct": missing_direct.json(), "missing_selector_gateway": missing_gateway.json(), "missing_selector_replay": missing_replay.json(), "mismatch": mismatched.json(), "expired": expired_response.json(), "deleted": rejected.json()})
 
@@ -717,7 +752,7 @@ async def test_isolated_gc_respects_communication_window_and_original_binding(
             source_session_id=case.source, source_thread_id=case.source_thread,
             target_gateway_id=GATEWAY, target_workspace_id=case.workspace.workspace_id,
             target_thread_id=case.target_thread, kind="question", reply_to_communication_id=None,
-            payload_hash="a" * 64, content="原通信", queue_dispatch_policy="next_turn", request_id="req_gc_binding",
+            payload_hash="a" * 64, content="原通信", queue_dispatch_policy="after_execution", request_id="req_gc_binding",
         )
         store.claim_communication_inbox_admission(communication_id, claim_owner="gc-worker", claim_generation=1)
         store.mark_communication_inbox_execution_bound(communication_id, job_id="job_original", execution_id="execution_original", turn_id="turn_original", claim_owner="gc-worker", claim_generation=1)
@@ -760,7 +795,7 @@ async def test_real_gc_waits_for_live_expired_owner_without_busy_loop(
     case = lifecycle_case
     original_owner = case.service.observations
     case.projection.executions = [{"job_id": "job_live", "execution_id": "execution_live", "turn_id": "turn_live", "state": "running", "revision": "running"}]
-    task = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="live_expiry", source_call_created_at=case.clock.now, target_session_id=case.target, selector=WaitSelector("job", "job_live"), until="terminal", timeout_seconds=30))
+    task = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="live_expiry", source_call_created_at=case.clock.now, target_thread_uri=thread_resource_uri(case.workspace.workspace_id, case.target, case.target_thread), selector=WaitSelector("job", "job_live"), until="terminal", timeout_seconds=30))
     case.tasks.append(task)
     try:
         async with asyncio.timeout(3):
@@ -835,7 +870,7 @@ async def test_real_startup_recovers_expired_wait_with_original_deadline(
 ) -> None:
     case = lifecycle_case
     case.projection.executions = [{"job_id": "job_cold", "execution_id": "execution_cold", "turn_id": "turn_cold", "state": "running", "revision": "running"}]
-    pending = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="cold_expiry", source_call_created_at=case.clock.now, target_session_id=case.target, selector=WaitSelector("job", "job_cold"), until="terminal", timeout_seconds=30))
+    pending = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="cold_expiry", source_call_created_at=case.clock.now, target_thread_uri=thread_resource_uri(case.workspace.workspace_id, case.target, case.target_thread), selector=WaitSelector("job", "job_cold"), until="terminal", timeout_seconds=30))
     case.tasks.append(pending)
     async with asyncio.timeout(3):
         while True:

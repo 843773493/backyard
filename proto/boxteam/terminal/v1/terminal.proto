@@ -29,8 +29,10 @@ message TerminalSession {
   string workspace_id = 12;
   string cwd_relative = 13;
   uint64 transport_owner_revision = 14;
-  optional int32 exit_code = 15;
-  optional int32 last_command_exit_code = 16;
+  // OS 报告的 32 位进程退出码按无符号原值上报，Windows NTSTATUS（如 0xC000013A）不折算；
+  // 未知退出码（例如隔离 PTY Worker 异常终止）不伪造数值，以缺省表示。
+  optional uint32 exit_code = 15;
+  optional uint32 last_command_exit_code = 16;
   optional uint64 command_start_sequence = 17;
 }
 

@@ -24,10 +24,10 @@ interface SessionHookStateOverrides {
   gatewayWorkspaces?: { gateway_id: string; workspace_id: string; name: string }[];
   sessionsByWorkspace?: Map<string, Session[]>;
   sessionGatewayWorkspaceById?: Map<string, string>;
-  eventQueuesBySession?: Map<string, unknown>;
+  eventQueuesByThreadScope?: Map<string, unknown>;
   pendingConversations?: Map<string, unknown>;
   pendingQueueVersions?: Map<string, Map<string, number>>;
-  activeJobIdsBySession?: Map<string, string>;
+  activeJobIdsByThreadScope?: Map<string, string>;
   sessionAttachmentSummaries?: Map<string, unknown>;
 }
 
@@ -45,10 +45,10 @@ export function createSessionHookState(
     gatewayWorkspaces = [],
     sessionsByWorkspace = new Map([[workspaceId, sessions]]),
     sessionGatewayWorkspaceById = new Map(),
-    eventQueuesBySession = new Map(),
+    eventQueuesByThreadScope = new Map(),
     pendingConversations = new Map(),
     pendingQueueVersions = new Map(),
-    activeJobIdsBySession = new Map(),
+    activeJobIdsByThreadScope = new Map(),
     sessionAttachmentSummaries = new Map(),
   } = overrides;
   return {
@@ -57,10 +57,10 @@ export function createSessionHookState(
     sessionsByWorkspace,
     sessionGatewayWorkspaceById,
     sessionAttachmentSummaries,
-    eventQueuesBySession,
+    eventQueuesByThreadScope,
     pendingConversations,
     pendingQueueVersions,
-    activeJobIdsBySession,
+    activeJobIdsByThreadScope,
     activeGatewayWorkspaceId: workspaceId,
     currentSession,
     currentSessionWorkspaceId: workspaceId,

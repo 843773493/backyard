@@ -33,6 +33,7 @@ from tests.integration.clients.web.test_model_connection_probe import (
 )
 from tests.support.gateway_config import prepare_test_home
 from tests.support.paths import chromium_temporary_environment
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -44,10 +45,11 @@ from tests.support.processes.workspace import (
 )
 
 
+@pytest.mark.parametrize("scenario", ["picker", "member-parameters"])
 async def test_model_picker_uses_native_controls_and_backend_identity(
     request: pytest.FixtureRequest, catalog: Catalog, probe_web_assets: Path,
     probe_service_ports: tuple[int, int], integration_workspace_root_path: str,
-    integration_workspace_config_path: str,
+    integration_workspace_config_path: str, scenario: str,
 ) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace = Path(integration_workspace_root_path)
@@ -74,9 +76,17 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     home = context.boxteam_home_for_node(request.node.nodeid)
     prepare_test_home(home)
     user_source = home / "config/workspace.jsonc"
+    inherited_fallbacks = [{"provider_id": "primary", "model_id": name} for name in ("backup", "catalog-only")]
+    shared_llm = {"providers": providers}
+    if scenario == "member-parameters":
+        options["api_mode"] = {
+            "protocol": "responses", "supports_reasoning": {},
+            "model_info": {"supports_function_calling": True, "supports_reasoning": False},
+        }
+        shared_llm["model_plans"] = {"default": {"fallbacks": inherited_fallbacks}}
     user_source.write_text(json.dumps({
-        "config_version": 6, "extends": "builtin:workspace",
-        "settings": {"workspace": {"llm": {"providers": providers}}},
+        "config_version": 7, "extends": "builtin:workspace",
+        "settings": {"workspace": {"llm": shared_llm}},
         "profiles": {"catalog-base": {"extends": "context:workspace", "settings": {"model_options": options}}},
     }, ensure_ascii=False) + "\n", encoding="utf-8")
     original_user_source = user_source.read_bytes()
@@ -92,9 +102,18 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     }
     workspace_settings["llm"]["model_plans"] = {
         "default": {"name": "日常方案", "primary": {"provider_id": "primary", "model_id": "default"},
-                    "fallbacks": [{"provider_id": "primary", "model_id": "backup"}]},
+                    **({} if scenario == "member-parameters" else {"fallbacks": inherited_fallbacks[:1]})},
         "backup": {"name": "备用方案", "primary": {"provider_id": "primary", "model_id": "backup"}},
     }
+    if scenario == "picker":
+        workspace_settings["llm"]["model_plans"].update({
+            f"model-{index}": {"name": f"picker-model-{index}",
+                               "primary": {"provider_id": "primary", "model_id": f"model-{index % 7}"}}
+            for index in range(8)
+        })
+    if scenario == "member-parameters":
+        primary = workspace_settings["llm"]["model_plans"]["default"]["primary"]
+        primary["request_options"] = {"parameters": {"max_completion_tokens": 37}}
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{gateway_port}"
     source.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     original_source = source.read_bytes()
@@ -125,12 +144,14 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
             assert executable, "模型选择验收需要 Chromium"
             command = ["timeout", "180", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
                        "bun", "tests/integration/clients/web/model_picker.mjs"]
+            cdp_port = integration_ports_for_file(Path(request.node.path)).port("model-plan-contrast")
             with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
                 result = await asyncio.to_thread(subprocess.run, command, cwd=Path.cwd(), capture_output=True,
                     text=True, check=False, timeout=190, env=os.environ | temporary | {
                         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
                         "BOXTEAM_MODEL_PICKER_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
-                            "artifacts": str(context.artifacts_dir), "firstReads": first_reads}),
+                            "artifacts": str(context.artifacts_dir), "firstReads": first_reads, "scenario": scenario,
+                            "cdpPort": cdp_port}),
                     })
             (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout, encoding="utf-8")
             (context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr, encoding="utf-8")
@@ -138,12 +159,21 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
             assert result.returncode == 0, f"{result.stdout}\n{result.stderr}\n{context.artifacts_dir}"
             observed = json.loads((context.artifacts_dir / "result.json").read_text(encoding="utf-8"))
             assert observed["phase"] == "complete" and observed["pageErrors"] == []
-            assert len(observed["sessions"]) == 6
-            assert len(catalog.requests) == 42 and len(catalog.model_requests) == 21
-            assert [path for path, _ in catalog.requests] == ["/v1/models", "/v1/chat/completions"] * 21
-            assert all(body["model"] == "picker-backup" and body["stream"] is True for body in catalog.model_requests)
-            assert all(headers["Authorization"] == "Bearer fixture-model-key" for _, headers in catalog.requests)
-            assert source.read_bytes() == original_source, "展示偏好和会话选择不能修改模型配置来源"
+            if scenario == "member-parameters":
+                assert observed["memberParametersSaved"]
+                assert not catalog.requests
+                plan = workspace_settings["llm"]["model_plans"]["default"]
+                plan["primary"]["request_options"] = {"parameters": {"max_completion_tokens": 41}}
+                plan["fallbacks"] = inherited_fallbacks
+                plan["fallbacks"][0]["request_options"] = {"parameters": {"temperature": None}}
+                assert commentjson.loads(source.read_text(encoding="utf-8")) == config, "来源只应包含显式保存的成员参数"
+            else:
+                assert len(observed["sessions"]) == 6
+                assert len(catalog.requests) == 42 and len(catalog.model_requests) == 21
+                assert [path for path, _ in catalog.requests] == ["/v1/models", "/v1/chat/completions"] * 21
+                assert all(body["model"] == "picker-backup" and body["stream"] is True for body in catalog.model_requests)
+                assert all(headers["Authorization"] == "Bearer fixture-model-key" for _, headers in catalog.requests)
+                assert source.read_bytes() == original_source, "展示偏好和会话选择不能修改模型配置来源"
             assert user_source.read_bytes() == original_user_source
             assert all(sample["elapsedMs"] <= 3000 for sample in first_reads), first_reads
         finally:

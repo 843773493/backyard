@@ -173,10 +173,15 @@ async def test_healthy_intents_keep_original_cas_and_hash_after_node_changes(
     session = await container.session_service.create(SessionCreateRequest())
     await catalog.operations.start()
     try:
-        result = await catalog.auto_title_session(
-            session.session_id, expected_title=session.title, title="自动标题冻结意图",
+        operation_id = create_prefixed_id("op")
+        await catalog.enqueue_auto_title(
+            session.session_id, operation_id=operation_id, title="自动标题冻结意图",
+            expected_title=session.title, expected_revision=catalog.operations.node_revision(session.session_id),
+            fork_creation_key=None,
         )
-        assert result.session.title == "自动标题冻结意图"
+        receipt = await catalog.operations.await_terminal(operation_id, local_navigation_scope(catalog.workspace_id))
+        assert receipt.state == "committed"
+        assert (await container.session_service.get(session.session_id)).title == "自动标题冻结意图"
     finally:
         await catalog.operations.stop()
     created = await _committed_intent(container)
@@ -184,6 +189,7 @@ async def test_healthy_intents_keep_original_cas_and_hash_after_node_changes(
         catalog, "rename_node", target_node_id=created.result_node_id, name="后来更名",
     ))
     assert renamed.state == "committed"
+    await container.summarization_compactor.close()
     path, files = _close_and_files(container)
     before = _catalog_dump(path)
     restarted = _build_owned_container(container.workspace_root, monkeypatch, request)

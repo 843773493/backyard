@@ -1,5 +1,8 @@
-import { writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { appendFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../../support/e2e_control/browser_client.mjs';
@@ -7,24 +10,37 @@ import { planChatCalls, testControl } from '../../../../support/e2e_control/brow
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
 if (!artifacts) throw new Error('必须设置浏览器产物目录');
 const result = { phase: 'bootstrap', pageErrors: [], receipts: [], reads: [], opened: [], copied: [],
-  timings: [],
+  timings: [], historyReads: [], streamFrames: [],
   boundary: '真实 Workbench/Gateway/Backend；模型使用既有 model_stream 精确回放和上游响应屏障' };
-const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-  headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
-const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
+const profile = await mkdtemp(join(tmpdir(), 'context-markers-'));
+const context = await chromium.launchPersistentContext(profile, {
+  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--remote-debugging-port=0'],
+  viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'],
+});
 await context.tracing.start({ screenshots: true, snapshots: false, sources: false });
-const page = await context.newPage();
+const [page] = context.pages();
 page.on('pageerror', error => result.pageErrors.push(String(error)));
 page.on('request', request => {
-  if (new URL(request.url()).pathname.endsWith('/items/inspect')) result.reads.push(request.postDataJSON());
+  const path = new URL(request.url()).pathname;
+  if (path.endsWith('/items/inspect')) result.reads.push(request.postDataJSON());
+  if (path.endsWith('/history')) result.historyReads.push({ at: Date.now(), selection: request.postDataJSON() });
 });
-const gates = new Set();
+page.on('websocket', socket => {
+  if (!new URL(socket.url()).pathname.endsWith('/realtime')) return;
+  socket.on('framereceived', ({ payload }) => {
+    if (typeof payload !== 'string' || !/"(model\.started|transcript\.history_version|transcript\.context_notices|stream\.opened|stream\.snapshot)"/.test(payload)) return;
+    const frame = JSON.parse(payload);
+    result.streamFrames.push({ event: frame.event, id: frame.id, seq: frame.data?.event_seq, at: Date.now(), turnId: frame.data?.turn_id,
+      streamId: frame.data?.turn_stream_id ?? frame.data?.active_turn_stream_id, modelCallId: frame.data?.model_call_id });
+  });
+});
+const gates = new Map();
 try {
   await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
-  // 全新浏览器会在工作台恢复后打开欢迎页，先等这次编辑器切换完成。
-  await expect(page.locator('.gettingStartedContainer')).toBeVisible({ timeout: 30_000 });
+  // 欢迎页取决于工作台设置；用原生命令统一清理初始编辑器。
   await command('workbench.action.closeAllEditors');
   const api = async (path, init = {}) => {
     const receipt = await page.evaluate(async ({ path, init }) => {
@@ -87,6 +103,18 @@ try {
       const turn = element.closest('.chat-turn');
       const user = turn.querySelector('.chat-user-row');
       return !!user && !!(element.compareDocumentPosition(user) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })).toBe(true);
+  };
+  const afterUser = async part => {
+    const marker = markerElement(part);
+    await expect(marker).toBeVisible({ timeout: 3000 });
+    expect(await marker.evaluate(element => {
+      const turn = element.closest('.chat-turn');
+      const user = turn.querySelector('.chat-user-row');
+      const response = turn.querySelector('.chat-turn-activity');
+      const follows = (left, right) => left && right
+        && Boolean(left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return follows(user, element) && !response?.contains(element) && (!response || follows(element, response));
     })).toBe(true);
   };
   const markerLatency = async (part, budget) => {
@@ -163,8 +191,14 @@ try {
     { label: 'marker-first', text: '首轮等待中断。' }, { label: 'marker-second', text: '续发已完成。' },
     { label: 'marker-task', text: '这条任务输出在派发后被打断。' },
   ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
-  const arm = async id => { gates.add(id); await testControl({ action: 'arm', operation_id: id, phase: 'model.response_ready' }); };
-  const release = async id => { await testControl({ action: 'release', operation_id: id, phase: 'model.response_ready' }); gates.delete(id); };
+  const arm = async (id, phase = 'model.response_ready') => {
+    gates.set(`${id}:${phase}`, { operation_id: id, phase });
+    await testControl({ action: 'arm', operation_id: id, phase });
+  };
+  const release = async (id, phase = 'model.response_ready') => {
+    await testControl({ action: 'release', operation_id: id, phase });
+    gates.delete(`${id}:${phase}`);
+  };
   await arm(planned[0]); await arm(planned[1]);
   result.phase = 'first-dispatch';
   const first = await send('U1：检查初始上下文后停止');
@@ -172,10 +206,23 @@ try {
   const firstPage = await history(), initial = markers(firstPage);
   result.initial = initial;
   expect(initial.map(part => part.context_source_id)).toEqual(expect.arrayContaining([
-    'instruction:agent-instructions', 'mcp-tool-guidance:v1', 'agents:workspace',
+    'instruction:agent-instructions', 'mcp-tool-guidance:v1', 'agents:workspace', 'instruction:persistent-tasks',
   ]));
-  expect(initial.every(part => part.turn_id === first.turn_id && part.context_anchor === 'before_user_message')).toBe(true);
+  expect(initial.every(part => part.turn_id === first.turn_id)).toBe(true);
+  expect(initial.every(part => part.context_anchor === 'before_user_message')).toBe(true);
   await markerLatency(initial[0], 3000);
+  for (const source of ['instruction:persistent-tasks', 'mcp-tool-guidance:v1', 'agents:workspace']) {
+    expect(initial.find(part => part.context_source_id === source).context_source_tracking_at_seal).toBe('tracked');
+  }
+  const taskPolicy = initial.find(part => part.context_source_id === 'instruction:persistent-tasks');
+  await beforeUser(taskPolicy);
+  const initialMarker = markerElement(taskPolicy);
+  await initialMarker.locator('.chat-context-marker').click();
+  for (const name of ['持久任务说明', '扩展工具目录', '工作区指令']) {
+    const row = initialMarker.locator('.chat-context-source').filter({ hasText: name });
+    await expect(row.locator('.chat-source-detail')).toHaveText('CSM 跟踪');
+  }
+  await initialMarker.locator('.chat-context-marker').click();
   await verifyOrder(initial[0]);
   expect(result.reads).toHaveLength(0);
   await page.screenshot({ path: join(artifacts, '01-first-running.png') });
@@ -214,16 +261,71 @@ try {
       return response.request().method() === 'POST' && url.pathname === '/api/v1/jobs/control'
         && url.searchParams.get('thread_id') === session.thread_id && response.request().postDataJSON()?.action === 'interrupt';
     }),
-    page.getByRole('menuitem', { name: /^(打断|Interrupt)$/ }).click(),
+    acceptMenu(/^(打断|Interrupt)$/),
   ]);
   expect(interrupted.ok()).toBe(true);
   await expect.poll(async () => (await api(`/api/v1/jobs/${first.job_id}`, { headers })).status,
     { timeout: 30_000 }).toBe('cancelled');
   await release(planned[1]);
   await arm(planned[2]);
+  await arm(planned[2], 'model.before_dispatch');
+  await page.setViewportSize({ width: 1440, height: 600 });
+  await appendFile(process.env.BOXTEAM_BROWSER_MARKER_AGENTS_PATH, '\nCONTEXT_MARKER_AGENTS_UPDATE：用户输入后的实际来源增量。\n');
   result.phase = 'second-dispatch';
   const second = await send('U2：继续并查看这次恢复提示');
+  await testControl({ action: 'acknowledged', operation_id: planned[2], phase: 'model.before_dispatch' });
+  const secondTurn = surface().locator(`[data-turn-id="${second.turn_id}"]`);
+  const bubble = secondTurn.locator('.chat-user-bubble');
+  await expect(bubble).toBeInViewport();
+  await expect(secondTurn.locator('[data-context-marker]')).toHaveCount(0);
+  // 等发送/队列态的布局稳定，再逐帧观察派发导致的唯一一次前插。
+  await bubble.evaluate(async element => {
+    const scroller = element.closest('.chat-transcript');
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    for (let stable = 0, previous, attempts = 0; stable < 4; attempts++) {
+      if (attempts > 120) throw new Error('发送后的用户气泡未稳定');
+      await frame();
+      const top = element.getBoundingClientRect().top;
+      stable = top === previous ? stable + 1 : 0;
+      previous = top;
+    }
+    const turn = element.closest('.chat-turn');
+    const sample = () => ({ top: element.getBoundingClientRect().top, connected: element.isConnected,
+      scrollTop: scroller.scrollTop, maxScroll: scroller.scrollHeight - scroller.clientHeight,
+      turnHeight: turn.getBoundingClientRect().height, leading: !!turn.querySelector('[data-context-marker]') });
+    const baseline = sample();
+    const probe = { element, baseline, frames: [] };
+    if (baseline.maxScroll < 24) throw new Error('视口无足够滚动空间，不能证明前插补偿');
+    globalThis.markerInsertProbe = probe;
+    const measure = () => {
+      if (globalThis.markerInsertProbe !== probe || probe.frames.length >= 600) return;
+      probe.frames.push(sample());
+      requestAnimationFrame(measure);
+    };
+    requestAnimationFrame(measure);
+  });
+  const historyReadCount = result.historyReads.length;
+  await release(planned[2], 'model.before_dispatch');
   await testControl({ action: 'acknowledged', operation_id: planned[2], phase: 'model.response_ready' });
+  await expect(secondTurn.locator('.chat-context-notice').first()).toBeVisible();
+  const liveFrames = result.streamFrames.filter(frame => frame.turnId === second.turn_id);
+  const noticesFrame = liveFrames.findIndex(frame => frame.event === 'transcript.context_notices' && frame.streamId === liveFrames.find(item => item.modelCallId === planned[2])?.streamId);
+  expect(noticesFrame).toBeGreaterThanOrEqual(0);
+  expect(liveFrames[noticesFrame + 1]).toMatchObject({ event: 'model.started', seq: liveFrames[noticesFrame].seq, modelCallId: planned[2] });
+  result.insertionViewport = await bubble.evaluate(async element => {
+    for (let index = 0; index < 8; index++) await new Promise(resolve => requestAnimationFrame(resolve));
+    const probe = globalThis.markerInsertProbe;
+    delete globalThis.markerInsertProbe;
+    const changes = probe.frames.filter((frame, index) =>
+      JSON.stringify(frame) !== JSON.stringify(probe.frames[index - 1] ?? probe.baseline));
+    return { sameBubble: probe.element === element, baseline: probe.baseline, changes,
+      samples: probe.frames.length, connected: probe.frames.every(frame => frame.connected),
+      maxDelta: Math.max(...probe.frames.map(frame => Math.abs(frame.top - probe.baseline.top))) };
+  });
+  expect(result.insertionViewport).toMatchObject({ sameBubble: true, connected: true });
+  expect(result.insertionViewport.maxDelta).toBeLessThanOrEqual(2);
+  expect(result.historyReads.slice(historyReadCount).filter(({ selection }) =>
+    selection?.turn_ids?.includes(second.turn_id) && selection?.include?.includes('metadata'))).toHaveLength(0);
   const live = markers(await history());
   const reminders = live.filter(part => part.context_kind === 'checkpoint_reminder');
   expect(reminders.length).toBeGreaterThan(0);
@@ -231,12 +333,23 @@ try {
   expect(live.filter(part => part.turn_id === first.turn_id).map(part => part.id)).toEqual(initial.map(part => part.id));
   await markerLatency(reminders[0], 2000);
   await verifyOrder(initial[0], reminders[0], first.turn_id, second.turn_id);
+  const updated = live.find(part => part.turn_id === second.turn_id && part.context_source_id === 'agents:workspace');
+  expect(updated?.context_anchor).toBe('before_model_call');
+  expect(updated.context_model_call_id).toBe(reminders[0].context_model_call_id);
+  expect(updated.context_call_order).toBe(reminders[0].context_call_order);
+  expect(updated.context_plan_ordinal).toBeGreaterThan(reminders[0].context_plan_ordinal);
+  await afterUser(updated);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  result.updated = updated;
   await page.screenshot({ path: join(artifacts, '02-second-running.png') });
   await viewSource(reminders[0], live);
   await release(planned[2]);
   await expect.poll(async () => (await api(`/api/v1/jobs/${second.job_id}`, { headers })).status,
     { timeout: 30_000 }).toBe('completed');
   const frozen = markers(await history());
+  const settledUpdate = frozen.find(part => part.id === updated.id);
+  expect(settledUpdate.context_anchor_ordinal).toBe(updated.context_anchor_ordinal);
+  expect(settledUpdate.context_call_order).toBe(updated.context_call_order);
   const finalPage = await history();
   expect(finalPage.items.flatMap(turn => turn.response_items.filter(part => part.kind === 'tool_result').map(part => part.source.item_id)))
     .toEqual(result.toolResultIds);
@@ -244,6 +357,7 @@ try {
     const reads = result.reads.length;
     await expect(surface()).toBeVisible({ timeout: 30_000 });
     await verifyOrder(initial[0], reminders[0], first.turn_id, second.turn_id);
+    await afterUser(updated);
     expect(markers(await history())).toEqual(frozen);
     expect(result.reads).toHaveLength(reads);
     await page.screenshot({ path: join(artifacts, `${label}.png`) });
@@ -332,8 +446,19 @@ try {
   expect(result.reads).toHaveLength(readsBeforeTheme);
   await page.screenshot({ path: join(artifacts, '05-narrow-themed.png') });
   result.narrowThemeMenu = { width: 720, dark: await dark(), extraContentReads: 0 };
+  const [cdpPort] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+  const checkSourceContrast = async () => {
+    await expect(narrowSources).toBeVisible();
+    const { stdout, stderr } = await promisify(execFile)('bun', [
+      'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
+      '--selector', '.boxteam-react-surface >> .chat-context-source',
+    ], { timeout: 25_000 });
+    await writeFile(join(artifacts, `context-sources-contrast-${await dark() ? 'dark' : 'light'}.log`), stdout + stderr);
+  };
+  await checkSourceContrast();
   await command('workbench.action.toggleLightDarkThemes');
   await expect.poll(dark).toBe(originalDark);
+  await checkSourceContrast();
   await page.setViewportSize({ width: 1440, height: 1000 });
   result.phase = 'task-root';
   const taskText = '只有明确查看才读取的工作台任务正文';
@@ -356,21 +481,25 @@ try {
     expected_revision: task.revision, idempotency_key: 'marker-task-check', check_only: false,
   });
   await testControl({ action: 'acknowledged', operation_id: planned[3], phase: 'model.response_ready' });
+  const runPath = `${tasks}/${task.task_id}/runs/${run.run_id}`;
+  await expect.poll(async () => (await api(runPath, { headers })).run.phase).toBe('delivered');
+  const active = (await api(runPath, { headers })).run.delivery;
+  expect(active.state).toBe('accepted');
+  expect(active.item_id).toBeTruthy();
   const liveTaskPage = await history({ direction: 'tail', turns: 1 });
-  const taskMarkers = markers(liveTaskPage).filter(part => part.context_kind === 'task_input');
+  const taskMarkersIn = historyPage => markers(historyPage).filter(part => part.source.item_id === active.item_id);
+  const taskMarkers = taskMarkersIn(liveTaskPage);
   expect(taskMarkers).toHaveLength(1);
   const [taskMarker] = taskMarkers;
+  expect(taskMarker.context_kind).toBe('persistent_task');
+  expect(taskMarker.context_content_ref).toEqual({ kind: 'item', item_id: taskMarker.source.item_id });
   const taskTurn = surface().locator(`[data-turn-id="${taskMarker.turn_id}"]`);
   expect(JSON.stringify(liveTaskPage)).not.toContain(taskText);
   expect(taskMarker.context_before_item_id).toBe(taskMarker.source.item_id);
   await expect(markerElement(taskMarker)).toBeVisible();
   await expect(taskTurn.locator('.chat-user-row')).toHaveCount(0);
+  await expect(taskTurn.getByText('持久任务触发', { exact: true })).toBeVisible();
   expect(result.reads).toHaveLength(readsBeforeTask);
-  const runPath = `${tasks}/${task.task_id}/runs/${run.run_id}`;
-  await expect.poll(async () => (await api(runPath, { headers })).run.phase).toBe('delivered');
-  const detail = await api(runPath, { headers });
-  const active = detail.run.delivery;
-  expect(active.state).toBe('accepted');
   await post(`/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${session.thread_id}`, {
     action: 'interrupt', expected_execution_id: active.execution_id,
   });
@@ -378,13 +507,13 @@ try {
   await release(planned[3]);
   const checkTaskPage = async () => {
     const tail = await history({ direction: 'tail', turns: 1 });
-    expect(markers(tail).filter(part => part.context_kind === 'task_input')).toEqual(taskMarkers);
+    expect(taskMarkersIn(tail)).toEqual(taskMarkers);
     expect(tail.items[0].user_messages).toEqual([]);
     expect(tail.items[0].response_items.some(part => part.content?.includes('任务输出在派发后被打断'))).toBe(false);
     expect(tail.before_cursor).toBeTruthy();
     const older = await history({ direction: 'before', cursor: tail.before_cursor, turns: 1 });
     expect(older.items.map(turn => turn.turn_id)).toEqual([second.turn_id]);
-    expect(markers(older).filter(part => part.context_kind === 'task_input')).toEqual([]);
+    expect(taskMarkersIn(older)).toEqual([]);
     await expect(markerElement(taskMarker)).toHaveCount(1);
     await expect(markerElement(taskMarker)).toBeVisible();
     await expect(taskTurn.locator('.chat-user-row')).toHaveCount(0);
@@ -416,6 +545,33 @@ try {
   result.apiPerformance = { samples, p50Ms: percentile(0.5), p95Ms: percentile(0.95), maxMs: sorted.at(-1) };
   expect(result.apiPerformance.p95Ms).toBeLessThanOrEqual(500);
   expect(result.apiPerformance.maxMs).toBeLessThanOrEqual(1500);
+  result.phase = 'warm-composer-open';
+  const composer = surface().getByTestId('composer-input');
+  const openSamples = [];
+  for (let index = 0; index < 20; index++) {
+    await command('workbench.action.closeAllEditors');
+    await expect(surface()).toHaveCount(0);
+    const requestIds = [];
+    const observe = response => {
+      if (new URL(response.url()).pathname.startsWith(threadBase + '/')) {
+        const requestId = response.headers()['x-request-id'];
+        if (requestId) requestIds.push(requestId);
+      }
+    };
+    page.on('response', observe);
+    const started = performance.now();
+    try {
+      await command('_workbench.open', uri);
+      await expect(composer).toBeEditable({ timeout: 2000 });
+      openSamples.push({ elapsedMs: performance.now() - started, requestIds });
+    } finally {
+      page.off('response', observe);
+      result.composerOpenSamples = openSamples;
+    }
+  }
+  const openTimes = openSamples.map(sample => sample.elapsedMs).sort((a, b) => a - b);
+  result.composerOpenPerformance = { count: openTimes.length, p95Ms: openTimes[18], maxMs: openTimes.at(-1) };
+  expect(result.composerOpenPerformance.maxMs).toBeLessThanOrEqual(2000);
   result.markers = frozen;
   result.phase = 'complete';
 } catch (error) {
@@ -423,8 +579,8 @@ try {
   await page.screenshot({ path: join(artifacts, 'failure.png') });
   throw error;
 } finally {
-  for (const id of gates) await testControl({ action: 'release', operation_id: id, phase: 'model.response_ready' });
+  for (const gate of gates.values()) await testControl({ action: 'release', ...gate });
   await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
   await context.tracing.stop({ path: join(artifacts, 'browser-trace.zip') });
-  await browser.close();
+  await context.close();
 }

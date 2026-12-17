@@ -10,7 +10,8 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { IAnythingQuickAccessProviderRunOptions } from '../../upstream/src/vs/workbench/contrib/search/common/search.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { ATTACH_RESOURCE_URI, ATTACH_SOURCE_URIS, PASTE_SELECTED_CONTENT, resourceReference, supportsResourceReference, supportsChatResourceReference, type ResourceReferenceOwner } from '../resources/resourceActions.js';
+import { ATTACH_RESOURCE_URI, ATTACH_SOURCE_URIS, PASTE_SELECTED_CONTENT, resourceReference, supportsResourceReference, type ResourceReferenceOwner } from '../resources/resourceActions.js';
+import { gitComparisonScheme } from '../resources/gitComparisonDocuments.js';
 import { ThreadPane } from './threadPane.js';
 import { ThreadInput } from './threadInput.js';
 import type { SearchInvocationOptions } from '../search/target.js';
@@ -25,7 +26,7 @@ export interface ComposerResourceTarget {
 }
 
 const referenceContext = ContextKeyExpr.or(...['boxteam-file', 'boxteam-source'].map(scheme => ContextKeyExpr.equals('resourceScheme', scheme)));
-const contentContext = ContextKeyExpr.or(referenceContext, ContextKeyExpr.equals('resourceScheme', 'boxteam-change'));
+const contentContext = ContextKeyExpr.or(referenceContext, ContextKeyExpr.equals('resourceScheme', gitComparisonScheme));
 
 /** 接收者来自发起编辑器，或明确选择的可见 Thread；后续焦点不参与归属。 */
 async function appendToThread(accessor: ServicesAccessor, content: (assertRecipient: () => void) => Promise<string | undefined>, recipient?: ComposerResourceTarget | null): Promise<void> {
@@ -69,7 +70,7 @@ async function selectedReferences(selected: IQuickPickItem[] | undefined, assert
   if (!selected?.length) return;
   const sources = selected.map(pick => {
     const source = pick as IQuickPickItem & { resource?: URI; resourceOwner?: ResourceReferenceOwner };
-    if (!URI.isUri(source.resource) || !(supportsChatResourceReference(source.resource) || source.resource.scheme === 'boxteam' && source.resourceOwner)) {
+    if (!URI.isUri(source.resource) || !(supportsResourceReference(source.resource) || source.resource.scheme === 'boxteam' && source.resourceOwner)) {
       throw new Error(t('workbench.composer.sourceReferenceUnavailable'));
     }
     return { resource: source.resource, owner: source.resourceOwner };
@@ -77,7 +78,7 @@ async function selectedReferences(selected: IQuickPickItem[] | undefined, assert
   const references: string[] = [];
   for (const source of sources) {
     assertRecipient();
-    references.push(await resourceReference(source.resource, source.owner, 'chat'));
+    references.push(await resourceReference(source.resource, source.owner));
   }
   return references.join('\n');
 }
@@ -94,8 +95,8 @@ registerAction2(class AttachResourceReference extends Action2 {
     const editors = accessor.get(IEditorService), quick = accessor.get(IQuickInputService);
     const active = editors.activeEditor;
     const resource = supplied ?? EditorResourceAccessor.getCanonicalUri(active, { supportSideBySide: SideBySideEditor.PRIMARY });
-    if (resource && (supportsChatResourceReference(resource) || resource.scheme === 'boxteam' && sourceOwner) && (supplied || !(active instanceof ThreadInput))) {
-      await appendToThread(accessor, () => resourceReference(resource, sourceOwner, 'chat'), recipient);
+    if (resource && (supportsResourceReference(resource) || resource.scheme === 'boxteam' && sourceOwner) && (supplied || !(active instanceof ThreadInput))) {
+      await appendToThread(accessor, () => resourceReference(resource, sourceOwner), recipient);
       return;
     }
     if (supplied || !(active instanceof ThreadInput)) throw new Error(t('workbench.composer.referenceUnavailable'));
@@ -151,7 +152,9 @@ registerAction2(class PasteSelectedContent extends Action2 {
       ? (control.getOriginalEditor().hasTextFocus() ? control.getOriginalEditor() : control.getModifiedEditor())
       : getCodeEditor(control);
     const model = editor?.getModel(), selection = editor?.getSelection();
-    if (!model || !supportsResourceReference(model.uri) || !selection || selection.isEmpty()) throw new Error(t('workbench.composer.selectContentFirst'));
+    if (!model || (model.uri.scheme !== gitComparisonScheme && !supportsResourceReference(model.uri)) || !selection || selection.isEmpty()) {
+      throw new Error(t('workbench.composer.selectContentFirst'));
+    }
     // 在任何 Quick Input 及异步步骤前取得实际正文；来源后来变化不替换这份选择。
     const text = model.getValueInRange(selection);
     await appendToThread(accessor, async () => text);

@@ -129,8 +129,7 @@ async def search_tool_catalog(
         raise ValueError("工具搜索需要同一次原子选择快照解析的完整策略")
     policy_revision = sha256_jcs({name: asdict(policy) for name, policy in policies.items()})
     control_policy = policies.get("connections.manage")
-    control_discoverable = (control_policy is not None and control_policy.execution_enabled
-                           and not control_policy.model_visibility_locked)
+    control_discoverable = control_policy is not None and control_policy.model_discoverable
     snapshot_key = sha256_jcs({
         "schema": "tool-search-cursor:v1", "catalog": catalog.catalog_revision,
         "definitions": [[entry.metadata.tool_id, entry.provenance.revision, entry.readiness] for entry in catalog.definitions],
@@ -146,7 +145,7 @@ async def search_tool_catalog(
         for segment in re.findall(r"[\u3400-\u9fff]+", phrase):
             terms.update(segment[index:index + 2] for index in range(len(segment) - 1))
         ranked = [(entry, *_rank(entry, phrase, terms)) for entry in catalog.definitions
-                  if policies[entry.metadata.tool_id].execution_enabled and not policies[entry.metadata.tool_id].model_visibility_locked]
+                  if policies[entry.metadata.tool_id].model_discoverable]
         ranked.sort(key=lambda item: (-item[1], item[0].metadata.tool_id))
         candidates = [(entry.metadata.tool_id, reasons) for entry, score, reasons in ranked if score > 0]
     offset = _offset(cursor, snapshot_key, len(candidates))

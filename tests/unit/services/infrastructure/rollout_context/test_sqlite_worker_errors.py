@@ -13,9 +13,11 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
+from boxteam_process_runtime import OwnedProcess
 
 from app.core.sqlite_state import sqlite_file_uri
 from app.services.infrastructure.rollout_context.fork.full_copy import (
@@ -87,18 +89,18 @@ def test_real_worker_preserves_committed_bytes_and_rows(databases, held):
 
 def test_real_worker_failure_keeps_stderr_exit_and_source_and_retry(databases, monkeypatch, caplog, diagnostic_sink):
     before = databases.source_bytes()
-    run = subprocess.run
+    capture = OwnedProcess.capture
     missing = []
 
-    def remove_private(command, **kwargs):
-        request = json.loads(kwargs['input'])
+    def remove_private(process, **kwargs):
+        request = json.loads(kwargs['stdin'])
         path = Path(request['private'])
         path.rmdir()
         missing.append(path)
-        return run(command, **kwargs)
+        return capture(process, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(worker.subprocess, 'run', remove_private)
+        patch.setattr(OwnedProcess, 'capture', remove_private)
         with pytest.raises(RuntimeError) as caught:
             worker.copy_live_sqlite_snapshot(databases.source, databases.destination, rollout_lock_held=True)
     assert str(databases.source) not in str(caught.value) and str(databases.destination) not in str(caught.value)
@@ -123,7 +125,7 @@ def test_native_spawn_failure_keeps_errno_cause_and_private_cleanup(databases, m
         raise error
 
     with monkeypatch.context() as patch:
-        patch.setattr(worker.subprocess, 'run', fail)
+        patch.setattr(worker, 'spawn_owned_process', fail)
         with pytest.raises(PermissionError) as caught:
             worker.copy_live_sqlite_snapshot(databases.source, databases.destination)
     assert caught.value.__cause__ is error and caught.value.errno == errno.EACCES
@@ -139,11 +141,11 @@ def test_timeout_keeps_original_budget_and_diagnostics(databases, monkeypatch, c
                                        output=b'partial-output', stderr=str(databases.source).encode())
 
     def fail(*args, **kwargs):
-        assert kwargs['timeout'] == 30
+        assert 0 < kwargs['timeout'] <= 30
         raise native
 
     with monkeypatch.context() as patch:
-        patch.setattr(worker.subprocess, 'run', fail)
+        patch.setattr(worker, 'spawn_owned_process', lambda *args, **kwargs: SimpleNamespace(capture=fail))
         with pytest.raises(subprocess.TimeoutExpired) as caught:
             worker.copy_live_sqlite_snapshot(databases.source, databases.destination)
     assert caught.value.__cause__ is native and caught.value.timeout == 30
@@ -180,7 +182,7 @@ time.sleep(60)
 def test_private_directory_failure_keeps_native_cause_and_retry(databases, monkeypatch, caplog, fault):
     before = databases.source_bytes()
     # 在 TemporaryDirectory 实际绑定的删除函数处注入故障。
-    mkdir, rmtree, run = os.mkdir, tempfile._rmtree, subprocess.run
+    mkdir, rmtree, capture = os.mkdir, tempfile._rmtree, OwnedProcess.capture
     errors, private_dirs = [], []
 
     def denied(path, *args, **kwargs):
@@ -192,15 +194,15 @@ def test_private_directory_failure_keeps_native_cause_and_retry(databases, monke
             raise error
         return mkdir(path, *args, **kwargs) if fault == 'create' else rmtree(path, *args, **kwargs)
 
-    def block_copy(command, **kwargs):
-        private = Path(json.loads(kwargs['input'])['private'])
+    def block_copy(process, **kwargs):
+        private = Path(json.loads(kwargs['stdin'])['private'])
         (private / 'index.sqlite').mkdir()
-        return run(command, **kwargs)
+        return capture(process, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(os if fault == 'create' else tempfile, 'mkdir' if fault == 'create' else '_rmtree', denied)
         if fault == 'combined':
-            patch.setattr(worker.subprocess, 'run', block_copy)
+            patch.setattr(OwnedProcess, 'capture', block_copy)
         with pytest.raises(PermissionError) as caught:
             worker.copy_live_sqlite_snapshot(databases.source, databases.destination, rollout_lock_held=True)
     assert len(errors) == 1 and caught.value.__cause__ is errors[0]

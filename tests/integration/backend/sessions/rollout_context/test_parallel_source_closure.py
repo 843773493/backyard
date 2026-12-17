@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from datetime import datetime
 from functools import wraps
 
@@ -15,8 +14,7 @@ from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.resource_derivations.team import (
-    TEAM_RESOURCE_IDS,
-    TEAM_SOURCE_IDS,
+    team_facet_id,
 )
 from app.services.infrastructure.rollout_context.checkpoint.reader import (
     RolloutContextReader,
@@ -29,6 +27,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from configs.runtime import read_jsonc_object
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
     _session,
@@ -36,6 +35,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runner_case,
     runtime_case,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["runner_case", "runtime_case"]
 
@@ -48,9 +48,11 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     container, saver = case.runner.container, case.runner.saver
     # 使用正常配置发布入口选择 model_call 边界，不替换 coordinator 或来源 owner。
     config_path = case.runner.workspace / ".boxteam" / "workspace.jsonc"
-    config_path.write_text(json.dumps({"context": {"resource_activation": {
-        "overrides": {"team_state": "model_call"},
-    }}}), encoding="utf-8")
+    config = read_jsonc_object(config_path)
+    workspace = config["settings"]["workspace"]
+    activation = workspace.setdefault("context", {}).setdefault("resource_activation", {})
+    activation.setdefault("overrides", {})["team_state"] = "model_call"
+    config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
     assert await container.config_service.reload(idempotency_key="parallel-source-boundary")
     session, thread = await _session(case.runner)
     board = await container.team_service.create_team(
@@ -129,15 +131,16 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
         assert {state.name for state in skill_controls} == set(names)
         assert all(state.tracking_status == "tracked" and state.latest_revision is not None
                    and state.latest_visible_committed_revision is None for state in skill_controls)
-        original_assemblies = tuple(assembly.to_dict() for assembly in saver.list_context_assemblies(session, thread))
+        original_assemblies = tuple(assembly.to_dict() for assembly in read_retained_request_snapshots(saver._storage, session, thread))
         assert len(original_assemblies) == len(case.model_requests) == 1
         original_items = saver._storage.storage.read_items(session, thread)
         results = [item for item in original_items if item.semantic_kind == "tool_result"]
         assert len(results) == 1 and results[0].tool_call_id.endswith(":tool-call:" + provider_ids[1])
-        registry = case.resource_registries[0]
-        before_revision = registry.snapshot(TEAM_RESOURCE_IDS["tasks"]).revision
+        task_source_id = team_facet_id(board.team_id, thread, "tasks")
+        before_revision = next(snapshot.revision for snapshot in container.team_fanout_service.capture_sources(session, thread).snapshots
+                               if snapshot.resource_id == task_source_id)
         initial_frames = case.model_dispatches[0].snapshot.seal_binding.prefix.state.frames
-        assert any(ref.source_identity == TEAM_SOURCE_IDS["tasks"]
+        assert any(ref.source_identity == task_source_id
                    and ref.source_revision == before_revision for frame in initial_frames for ref in frame.item_refs)
 
         task = await container.team_service.assign_task(
@@ -146,18 +149,12 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
             phase="review", cycle=1, depends_on_task_ids=[], start_assignee=False,
         )
         await container.team_fanout_service.reconcile(session)
-        team_revision = registry.snapshot(TEAM_RESOURCE_IDS["tasks"]).revision
+        team_revision = next(snapshot.revision for snapshot in container.team_fanout_service.capture_sources(session, thread).snapshots
+                               if snapshot.resource_id == task_source_id)
         assert team_revision != before_revision
-        index = saver._storage.storage.index_path(session, "", thread_id=thread)
-        with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as connection:
-            observations = connection.execute(
-                "SELECT facet_hashes_json FROM team_source_observations WHERE session_id=? AND thread_id=? ORDER BY ledger_revision",
-                (session, thread),
-            ).fetchall()
-        assert any(json.loads(hashes)["tasks"] == team_revision for (hashes,) in observations)
         assert saver.load_context_source_control_states(owner) == controls
         assert manager.prepare_pending() == pending
-        assert tuple(assembly.to_dict() for assembly in saver.list_context_assemblies(session, thread)) == original_assemblies
+        assert tuple(assembly.to_dict() for assembly in read_retained_request_snapshots(saver._storage, session, thread)) == original_assemblies
         assert saver._storage.storage.read_items(session, thread) == original_items
         assert len(case.model_requests) == 1 and not job.task.done()
         release_first.set()
@@ -215,10 +212,16 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     assert all(part.tool_execution.execution_completed_at is not None for part in calls)
     final_snapshot = case.model_dispatches[-1].snapshot
     frames = final_snapshot.seal_binding.prefix.state.frames
-    assert any(ref.source_identity == TEAM_SOURCE_IDS["tasks"]
+    assert any(ref.source_identity == task_source_id
                and ref.source_revision == team_revision for frame in frames for ref in frame.item_refs)
     final_controls = saver.load_context_source_control_states(owner)
     final_skills = [state for state in final_controls if state.source_kind == "skill"]
+    team_tasks, = (state for state in final_controls if state.source_id == task_source_id)
+    assert team_tasks.tracking_status == "tracked"
+    assert team_tasks.latest_visible_committed_revision == team_tasks.latest_revision == team_revision
+    applied, = (receipt for receipt in final_snapshot.seal_binding.source_revisions
+                if receipt.source_id == team_tasks.source_id)
+    assert (applied.previous_revision, applied.revision) == (before_revision, team_revision)
     assert {state.name for state in final_skills} == set(names)
     for state in final_skills:
         assert state.latest_visible_committed_revision == state.latest_revision
@@ -226,4 +229,24 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
                    and ref.source_revision == state.latest_revision for frame in frames for ref in frame.item_refs)
     final_pending = manager.prepare_pending()
     assert final_pending is None or not any(delta.source_kind == "skill" for delta in final_pending.deltas)
+    assert read_retained_request_snapshots(saver._storage, session, thread)[0].to_dict() == original_assemblies[0]
+
+    frozen = saver.load_sealed_resource_activation(
+        session, thread_id=thread, assembly_id=final_snapshot.assembly_id,
+        plan_hash=final_snapshot.plan_hash, request_hash=final_snapshot.request_hash,
+    )
+    # 扩展目录还承载产品自带工具。此场景只要求没有 MCP 服务成员。
+    assert not any(member.member_kind == "mcp" for binding in frozen.bindings for member in binding.members)
+    await case.tracker.close(session_id=session)
+    assert case.compiled[0][2].state == "closed"
+    after_close = container.team_fanout_service.capture_sources(session, thread)
+    await container.team_service.assign_task(
+        requester_session_id=session, requester_thread_id=thread, team_id=board.team_id,
+        assignee_thread_id=thread, title="关闭运行代后发布任务", description="应只发布到现存的订阅",
+        phase="review", cycle=1, depends_on_task_ids=[], start_assignee=False,
+    )
+    await container.team_fanout_service.reconcile(session)
+    after_update = container.team_fanout_service.capture_sources(session, thread)
+    assert after_update != after_close
+    assert len(case.compiled) == 1
     assert saver.list_context_assemblies(session, thread)[0].to_dict() == original_assemblies[0]

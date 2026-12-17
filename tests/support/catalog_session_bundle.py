@@ -20,10 +20,7 @@ from app.core.session_catalog_store import (
 )
 from app.core.session_control_store import SessionControlStore, ThreadGraphBindingRecord
 from app.core.workspace_identity import load_or_create_workspace_id
-from app.domain.session_catalog import (
-    SessionGenerationOriginDTO,
-    SessionKind,
-)
+from app.domain.session_catalog import SessionKind
 from tests.support.canonical_id_at import thread_id_at, thread_id_for_name_at
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 
@@ -43,7 +40,6 @@ class CatalogSessionBundleSpec:
     current_model_plan_id: str = "default"
     session_kind: SessionKind = "normal"
     context_source_session_id: str | None = None
-    generation_origin: SessionGenerationOriginDTO | None = None
     updated_at: datetime | None = None
     graph_binding: ThreadGraphBindingRecord = TEST_THREAD_GRAPH_BINDING
 
@@ -133,11 +129,6 @@ def seed_catalog_session(spec: CatalogSessionBundleSpec) -> CatalogSessionBundle
                 main_thread_id,
                 session_kind=spec.session_kind,
                 context_source_session_id=spec.context_source_session_id,
-                generation_origin_json=(
-                    json.dumps(spec.generation_origin.model_dump(mode="json"),
-                               ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-                    if spec.generation_origin is not None else None
-                ),
                 updated_at=spec.updated_at,
             )
         else:

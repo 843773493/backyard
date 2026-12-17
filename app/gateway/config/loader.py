@@ -30,6 +30,7 @@ from app.services.infrastructure.config.source_uri import (
 )
 from app.services.infrastructure.config.state import (
     ConfigConflictError,
+    GatewayRestartIntentRecord,
     prepare_config_for_persistence,
 )
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
@@ -54,11 +55,9 @@ from .sources import _gateway_persisted_source_details
 from .values import (
     REQUIRED_GATEWAY_CONSUMER_HEALTH_IDS,
     GatewayConfig,
-    _history_loading_config,
     _nested_config_value,
     _positive_integer_config,
     _positive_number_config,
-    _skill_groups_config,
     _workspace_from_validated_config,
 )
 
@@ -72,6 +71,7 @@ def load_gateway_config(
     state_store: GatewayStateStore | None = None,
     persist_migrations: bool = True,
     startup: bool = False,
+    startup_restart: GatewayRestartIntentRecord | None = None,
     gateway_id: str | None = None,
     source_overrides: dict[str, dict[str, object]] | None = None,
     source_payloads: dict[str, dict[str, object]] | None = None,
@@ -125,15 +125,20 @@ def load_gateway_config(
     persisted_source_baseline: dict[str, object] | None = None
     documents = None
     if startup and state_store is not None:
-        candidate_ref = os.environ.get("BOXTEAM_CONFIG_CANDIDATE_REF")
+        if startup_restart is not None:
+            candidate_ref = startup_restart.candidate_ref
+            generation = startup_restart.target_generation
+            fencing_token = startup_restart.fencing_token
+        else:
+            candidate_ref = os.environ.get("BOXTEAM_CONFIG_CANDIDATE_REF")
+            generation = os.environ.get("BOXTEAM_CONFIG_GENERATION")
+            fencing_token = os.environ.get("BOXTEAM_CONFIG_FENCING_TOKEN")
         persisted_payload: dict[str, object] | None = None
         if candidate_ref:
             pending = state_store.load_gateway_pending_candidate(
                 candidate_ref=candidate_ref,
                 gateway_id=gateway_id,
             )
-            generation = os.environ.get("BOXTEAM_CONFIG_GENERATION")
-            fencing_token = os.environ.get("BOXTEAM_CONFIG_FENCING_TOKEN")
             if not generation or not fencing_token:
                 raise ConfigConflictError(
                     "Gateway pending 启动缺少 generation 或 fencing token"
@@ -265,12 +270,10 @@ def load_gateway_config(
             "connection_drain_timeout_seconds",
             default=2,
         ),
-        default_workspace_skill_groups=_skill_groups_config(raw_gateway_config),
         local_skill_updates=SourceUpdatePolicy.model_validate(
             _nested_config_value(raw_gateway_config, "resources", "skill_sources", "local_updates") or {}
         ),
         skill_sources=validate_skill_sources(_nested_config_value(raw_gateway_config, "resources", "skill_sources", "sources") or []),
-        history_loading=_history_loading_config(raw_gateway_config),
         revision=config_revision(raw_gateway_config),
         schema_path=resolved_schema_path,
         source_paths=tuple(source_paths),

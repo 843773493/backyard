@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -37,6 +38,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     read_local_scopes,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.integrity import (
+    encode_item_projection,
     read_catalog_body,
     validate_catalog_projection,
 )
@@ -69,7 +71,10 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_text,
 )
 
+FrozenForkItem = tuple[CanonicalItemRecord, tuple[str, str]]
+
 if TYPE_CHECKING:
+    from app.domain.session_catalog import SharedForkSegment
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutReadSnapshot,
     )
@@ -216,7 +221,7 @@ class RolloutItemsMixin:
         connection.execute(
             "INSERT INTO item_catalog(item_sequence, item_id, semantic_kind, "
             "payload_kind, status, turn_id, turn_scope, message_group_id, "
-            "wire_role, producer_ref_json, payload_length, source_revision, "
+            "wire_role, producer_ref_json, payload_length, source_revision_override, "
             "content_hash, jsonl_offset, jsonl_length, commit_id, "
             "searchable, created_at, projection_manifest_json, tool_call_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -232,7 +237,7 @@ class RolloutItemsMixin:
                 item.wire_role,
                 _json(item.producer_ref),
                 payload_length,
-                source_revision or f"canonical:{item.item_id}:{item.content_hash}",
+                source_revision,
                 item.content_hash,
                 jsonl_offset,
                 jsonl_length,
@@ -242,11 +247,11 @@ class RolloutItemsMixin:
                     in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT}
                 ),
                 item.created_at,
-                _json(item.projection_manifest()),
+                encode_item_projection(item),
                 item.tool_call_id,
             ),
         )
-        self._insert_item_projection(connection, item, commit_recorded_at)
+        self._insert_item_projection(connection, item, commit_recorded_at, jsonl_length=jsonl_length)
         self._insert_canonical_relations(connection, item)
         payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
         if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} and isinstance(payload, Mapping):
@@ -272,21 +277,24 @@ class RolloutItemsMixin:
         item: CanonicalItemRecord,
     ) -> None:
         """关系表只是 canonical tuple 的有序派生索引，不能独立发布关系。"""
+        owners: dict[tuple[str | None, str | None], int] = {}
+        rows = []
         for ordinal, relation in enumerate(item.provenance_relations):
-            connection.execute(
-                "INSERT INTO item_relations(relation_id, relation, canonical_item_id, "
-                "canonical_relation_ordinal, source_ref, target_ref, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    f"canonical-relation:{item.item_id}:{ordinal}",
-                    relation.relation,
-                    item.item_id,
-                    ordinal,
-                    item.item_id,
-                    _json(relation.to_dict()),
-                    item.created_at,
-                ),
-            )
+            target = relation.to_dict()
+            del target["relation"]
+            owner = {key: target.pop(key) for key in ("target_session_id", "target_thread_id") if key in target}
+            scope = (relation.target_session_id, relation.target_thread_id)
+            if owner and scope not in owners:
+                identity = _json(owner)
+                connection.execute(
+                    "INSERT INTO canonical_relation_owners(owner_json) VALUES (?) ON CONFLICT(owner_json) DO NOTHING",
+                    (identity,),
+                )
+                owners[scope], = connection.execute(
+                    "SELECT owner_id FROM canonical_relation_owners WHERE owner_json=?", (identity,),
+                ).fetchone()
+            rows.append((item.item_sequence, ordinal, relation.relation, _json(target), owners.get(scope)))
+        connection.executemany("INSERT INTO canonical_item_relations VALUES (?,?,?,?,?)", rows)
 
 
 
@@ -376,7 +384,7 @@ class RolloutItemsMixin:
         checkpoint_ns: str = "",
         snapshot: RolloutReadSnapshot | None = None,
     ) -> dict[tuple[str, str, str], CanonicalItemRecord]:
-        """按 ref 的精确线程读取；已捕获历史只消费目标本地冻结正文。
+        """按 ref 的精确线程读取，目标 ref 可解析至已发布 Fork 冻结段。
 
         read_items 仍是单物理 rollout 的 locator 原语；ContextRef 消费者
         只能从这里取得带身份的 registry，不能先压成一组裸 item ID。
@@ -384,7 +392,13 @@ class RolloutItemsMixin:
         references = tuple(refs)
         if any(not isinstance(ref, ContextRef) or ref.ref_type != "canonical_item" for ref in references):
             raise TypeError("canonical ref reader 只接受 canonical ContextRef")
-        with self.read_connection(session_id, thread_id, checkpoint_ns, snapshot=snapshot) as connection:
+        with (
+            self.open_read_snapshot(session_id, thread_id, checkpoint_ns)
+            if snapshot is None else nullcontext(snapshot)
+        ) as read:
+            if (read.session_id, read.thread_id, read.checkpoint_ns) != (session_id, thread_id, checkpoint_ns):
+                raise ValueError("read snapshot 与目标 rollout 不一致")
+            connection = self._snapshot_connection(read)
             owner = current_scope(connection)
             if owner != (session_id, thread_id):
                 raise ValueError("source-mismatch: canonical ref reader 物理 owner 不一致")
@@ -393,20 +407,79 @@ class RolloutItemsMixin:
                 groups.setdefault((ref.session_id, ref.thread_id), []).append(ref)
             result: dict[tuple[str, str, str], CanonicalItemRecord] = {}
             for scope, group in groups.items():
-                # binding 是已捕获历史的权威；本地缺失必须报错，不能在线回源。
+                # 独立副本的 binding 只授权目标本地已捕获的正文。
                 # 只核实际引用的冻结来源，当前 owner 不遍历无关的历史 binding。
                 local = scope == owner or scope in read_local_scopes(
                     connection, historical_scope_key=scope,
                 )
+                item_ids = dict.fromkeys(ref.ref_id for ref in group)
+                target_context = local and not checkpoint_ns
                 items = self.read_items(
                     *(owner if local else scope), checkpoint_ns=checkpoint_ns,
-                    item_ids=(ref.ref_id for ref in group),
-                    connection=connection if local else None,
+                    item_ids=item_ids,
+                    snapshot=read if local else None,
+                    require_all=not target_context,
                 )
                 by_id = {item.item_id: item for item in items}
+                if target_context and len(by_id) != len(item_ids):
+                    missing = tuple(item_id for item_id in item_ids if item_id not in by_id)
+                    by_id.update({
+                        item_id: item for item_id, (item, _) in
+                        self.read_shared_fork_items(session_id, thread_id, missing).items()
+                    })
                 for ref in group:
                     result[ref_identity(ref)] = by_id[ref.ref_id]
             return result
+
+    @staticmethod
+    def shared_fork_members(
+        snapshot: RolloutReadSnapshot, segment: SharedForkSegment, item_ids: set[str] | None,
+    ) -> list[tuple[str, str, str]]:
+        scope_sql = "" if item_ids is None else "AND member.item_id IN (SELECT value FROM json_each(?)) "
+        scope_params = () if item_ids is None else (_json(sorted(item_ids)),)
+        return snapshot.connection.execute(
+            "SELECT member.item_id,COALESCE(execution.session_id,?),COALESCE(execution.thread_id,?) "
+            "FROM context_view_items member JOIN item_catalog item USING(item_id) "
+            "LEFT JOIN executions execution ON execution.execution_id=item.execution_id "
+            "WHERE member.view_id=? AND member.visible=1 AND member.source_kind='canonical' "
+            "AND member.context_selected=1 AND member.context_ordinal<=? AND item.commit_id<=? "
+            + scope_sql + "ORDER BY member.context_ordinal",
+            (snapshot.session_id, segment.thread_id, segment.view_id,
+             segment.context_cutoff, segment.commit_cutoff, *scope_params),
+        ).fetchall()
+
+    def shared_fork_context_ids(self, session_id: str, thread_id: str, *, item_ids: set[str]) -> tuple[str, ...]:
+        """封存位置只核对指定成员的冻结顺序。"""
+        ids: list[str] = []
+        for segment in self.fork_history_segments(session_id, thread_id):
+            with self.open_frozen_fork_snapshot(session_id, segment) as (source, _head):
+                ids.extend(row[0] for row in self.shared_fork_members(source, segment, item_ids))
+        return tuple(ids)
+
+    def read_shared_fork_items(
+        self, session_id: str, thread_id: str, item_ids: tuple[str, ...] | None = None,
+    ) -> dict[str, FrozenForkItem]:
+        """在每段的同一冻结快照中定位并读取正文，完整选集按上下文顺序返回。"""
+        segments = self.fork_history_segments(session_id, thread_id)
+        remaining = set(item_ids) if item_ids is not None else None
+        items: dict[str, FrozenForkItem] = {}
+        for segment in segments if remaining is None else reversed(segments):
+            with self.open_frozen_fork_snapshot(session_id, segment) as (source, _head):
+                owners = {item_id: (owner_session, owner_thread) for item_id, owner_session, owner_thread
+                          in self.shared_fork_members(source, segment, remaining)}
+                if not owners:
+                    continue
+                bodies = {item.item_id: item for item in self.read_items(
+                    source.session_id, source.thread_id, item_ids=owners, snapshot=source,
+                )}
+                items.update((item_id, (bodies[item_id], owner)) for item_id, owner in owners.items())
+                if remaining is not None:
+                    remaining.difference_update(owners)
+                    if not remaining:
+                        break
+        if remaining:
+            raise KeyError("canonical item catalog 缺少请求的 item: " + ",".join(sorted(remaining)))
+        return items
 
     def read_items(
         self,
@@ -417,6 +490,8 @@ class RolloutItemsMixin:
         item_ids: Iterable[str] | None = None,
         snapshot: RolloutReadSnapshot | None = None,
         connection: sqlite3.Connection | None = None,
+        require_all: bool = True,
+        max_item_bytes: int | None = None,
     ) -> list[CanonicalItemRecord]:
         """在一致的 rollout 读边界内读取已提交 v2 item。
 
@@ -446,7 +521,7 @@ class RolloutItemsMixin:
                 rows = read_connection.execute(
                     query + "ORDER BY item.item_sequence", values,
                 ).fetchall()
-                if values:
+                if values and require_all:
                     found_ids = {
                         _strict_db_text(row[1], field="item_catalog.item_id")
                         for row in rows
@@ -460,22 +535,21 @@ class RolloutItemsMixin:
                             + ",".join(missing_ids)
                         )
                 relation_rows = read_connection.execute(
-                    "SELECT canonical_item_id, canonical_relation_ordinal, relation, source_ref, target_ref "
-                    "FROM item_relations WHERE canonical_item_id IS NOT NULL "
-                    + (f"AND canonical_item_id IN ({','.join('?' for _ in values)}) " if item_ids is not None else "")
-                    + "ORDER BY canonical_item_id, canonical_relation_ordinal",
-                    values if item_ids is not None else (),
+                    "SELECT item_sequence, relation_ordinal, relation, target_ref FROM canonical_item_relation_targets "
+                    + ("WHERE item_sequence IN (SELECT value FROM json_each(?)) " if item_ids is not None else "")
+                    + "ORDER BY item_sequence, relation_ordinal",
+                    (_json([row[0] for row in rows]),) if item_ids is not None else (),
                 ).fetchall()
-                relations_by_item: dict[str, list[tuple[object, ...]]] = {}
-                for owner, ordinal, relation, source, target in relation_rows:
+                relations_by_item: dict[int, list[tuple[object, ...]]] = {}
+                for owner, ordinal, relation, target in relation_rows:
                     relations_by_item.setdefault(owner, []).append(
-                        (ordinal, relation, source, target)
+                        (ordinal, relation, target)
                     )
                 validated_commits: set[int] = set()
                 validated_scopes: set[tuple[str, str]] = set()
                 result: list[CanonicalItemRecord] = []
                 # 快照已冻结并核验 thread locator；逐条搜索不再重复打开 catalog/control。
-                path = snapshot.thread_node / "rollout" / "rollout.jsonl" if snapshot is not None else self.jsonl_path(
+                path = snapshot.jsonl_path if snapshot is not None else self.jsonl_path(
                     session_id,
                     checkpoint_ns,
                     thread_id=thread_id,
@@ -523,6 +597,8 @@ class RolloutItemsMixin:
                             raise RuntimeError(
                                 f"item_catalog.jsonl_length 必须大于 0: {item_id}"
                             )
+                        if max_item_bytes is not None and length > max_item_bytes:
+                            raise RuntimeError(f"item JSONL locator 超过投影读取上限: {item_id}")
                         validate_catalog_read_boundary(
                             read_connection, boundary, item_id=item_id, offset=offset, length=length,
                             validated_commits=validated_commits, validated_scopes=validated_scopes,
@@ -541,7 +617,7 @@ class RolloutItemsMixin:
                             connection=read_connection,
                             projection_manifest_json=expected_projection_manifest,
                             tool_call_id=expected_tool_call_id,
-                            relation_rows=relations_by_item.get(item.item_id, ()),
+                            relation_rows=relations_by_item.get(item.item_sequence, ()),
                         )
                         result.append(item)
                 return result

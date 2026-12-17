@@ -28,6 +28,7 @@ from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 - 真实日志写入产生 ENOTDIR。
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
@@ -102,7 +103,7 @@ async def test_failed_diagnostic_preserves_execution_terminal_and_same_thread_su
     assert tool_result["tool_call_id"] == "failed-read" and tool_result["content"] == result.payload["content"]
     previous = messages[messages.index(tool_result) - 1]
     assert [call["id"] for call in previous["tool_calls"]] == ["failed-read"]
-    assemblies = case.container.checkpointer._storage.assemblies.list_context_assemblies(session_id, thread_id)
+    assemblies = read_retained_request_snapshots(case.container.checkpointer._storage, session_id, thread_id)
     assert {assembly.model_call_id for assembly in assemblies} == {first_call, second_call}
     for assembly in assemblies:
         assert (assembly.session_id, assembly.thread_id) == (session_id, thread_id)

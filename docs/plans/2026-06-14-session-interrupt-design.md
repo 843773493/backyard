@@ -1,5 +1,7 @@
 # 设计：Session 级用户打断与消息历史注入
 
+> **历史计划。** 当前对话、执行控制和上下文投递分别遵循 [Turn 消息合同](../../openspec/specs/turn-message-stream/spec.md)、[执行引导边界](../../openspec/changes/add-execution-steering-boundaries)和 [CSM 注入合同](../../openspec/specs/context-injection-lifecycle/spec.md)。
+
 ## 背景
 
 当前后端已有 `JobService.control(..., cancel)` 可以取消单个 Job，但缺少“用户主动打断当前会话”这一语义：

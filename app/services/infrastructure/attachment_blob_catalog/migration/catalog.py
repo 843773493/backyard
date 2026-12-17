@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from app.core.atomic_fs import atomic_write_bytes, fsync_directory, fsync_file
+from app.core.filesystem import atomic_write, fsync_directory, fsync_file
 from app.core.sqlite_state import sqlite_file_uri, validate_sqlite_path_budget
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.attachment_blob_catalog.directory_schema import (
@@ -267,7 +267,7 @@ def prepare_converted_catalog(directory: Path) -> dict[str, object]:
         else:
             if path.exists():
                 raise RuntimeError("目录 catalog 缺少持久准备记录，拒绝猜测归属")
-            atomic_write_bytes(journal_path, _json({**binding, "state": "preparing"}))
+            atomic_write(journal_path, _json({**binding, "state": "preparing"}))
         if not path.exists():
             partial = checked_path(root, "catalog.sqlite.partial")
             for suffix in ("", "-journal"):
@@ -283,5 +283,5 @@ def prepare_converted_catalog(directory: Path) -> dict[str, object]:
             fsync_directory(root)
         # 覆盖 rename 已完成而 journal 尚未发布时的中断，绝不覆盖成品库。
         _verify_catalog(path, rows)
-        atomic_write_bytes(journal_path, _json({**binding, "state": "catalog_prepared", "catalog_sha256": file_digest(path)}))
+        atomic_write(journal_path, _json({**binding, "state": "catalog_prepared", "catalog_sha256": file_digest(path)}))
         return _result(plan, rows)

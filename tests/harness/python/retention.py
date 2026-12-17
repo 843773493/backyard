@@ -8,14 +8,14 @@ from pathlib import Path
 
 import portalocker
 
-from app.core.atomic_fs import atomic_write_bytes
+from app.core.filesystem import atomic_write
 
 OWNER = "tests.harness.python.artifacts"
 RECENT_RUNS = 2
 
 
 def write_receipt(path: Path, value: dict) -> None:
-    atomic_write_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode())
+    atomic_write(path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode())
 
 
 def read_receipt(path: Path) -> dict:

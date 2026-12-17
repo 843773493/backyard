@@ -127,6 +127,43 @@ async def test_registered_file_is_refreshed_by_shared_watcher(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+async def test_workspace_mount_watches_only_registered_source_parents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    for index in range(128):
+        (workspace / "out" / str(index) / "nested").mkdir(parents=True)
+    watcher = WorkspaceFileWatchService(workspace_root=workspace)
+    registry = WorkspaceFileResourceRegistry(workspace_root=workspace, watch_service=watcher)
+    registered: set[tuple[Path, bool]] = set()
+    original = watcher._runtime.watch
+
+    def record(root, **options):
+        registered.add((root, options["recursive"]))
+        return original(root, **options)
+
+    monkeypatch.setattr(watcher._runtime, "watch", record)
+    await registry.start()
+    try:
+        assert registered == set()
+        folder = workspace / ".boxteam" / "instructions"
+        source = folder / "AGENTS.md"
+        uri = "boxteam://workspace/test/resources/files/root/AGENTS.md"
+        await asyncio.to_thread(_register_file, registry, uri=uri, path=source, owner_id="late-agents", optional=True)
+        async with asyncio.timeout(5):
+            await watcher.wait_until_ready((workspace,), change_filter=registry._watch_filter)
+            folder.mkdir(parents=True)
+            temporary = folder / "new.md"
+            temporary.write_text("原子替换\n", encoding="utf-8")
+            temporary.replace(source)
+            await watcher.wait_until_ready((folder,), change_filter=registry._watch_filter)
+            while registry.snapshot(uri).content != "原子替换\n":
+                await asyncio.sleep(0.02)
+        assert registered == {(workspace, False), (folder.parent, False), (folder, False)}
+    finally:
+        await registry.stop()
+        await watcher.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_fixed_skill_directory_discovers_only_direct_entries_and_publishes_deletion(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -241,12 +278,11 @@ async def test_gateway_skills_root_creation_update_delete_and_rebuild_use_shallo
 
     await registry.start()
     try:
-        home_key = watcher._watcher_key(gateway_home, False, registry._watch_filter)
+        home_key = watcher._watcher_key(gateway_home, registry._watch_filter)
         assert home_key in watcher._watchers
-        assert watcher._watcher_key(gateway_home, True, registry._watch_filter) not in watcher._watchers
 
         skill = root / "demo" / "SKILL.md"
-        entry_key = watcher._watcher_key(skill.parent, False, registry._watch_filter)
+        entry_key = watcher._watcher_key(skill.parent, registry._watch_filter)
         reconciled_directories: list[str] = []
         entry_ready_reconciliations: list[str] = []
         post_ready_reconcile = asyncio.Event()
@@ -278,16 +314,15 @@ async def test_gateway_skills_root_creation_update_delete_and_rebuild_use_shallo
             while not registry.skill_directory_snapshot(initial.directory_id).entries:
                 await asyncio.sleep(0.02)
         entry = registry.skill_directory_snapshot(initial.directory_id).entries[0]
-        assert watcher._watcher_key(root, False, registry._watch_filter) in watcher._watchers
         async with asyncio.timeout(5):
             await watcher.wait_until_ready(
                 (gateway_home, root, skill.parent),
-                recursive=False,
                 change_filter=registry._watch_filter,
             )
             await post_ready_reconcile.wait()
         assert gap_update_applied
         assert entry_ready_reconciliations == [initial.directory_id]
+        assert watcher._watcher_key(root, registry._watch_filter) in watcher._watchers
         assert entry_key in watcher._watchers
         assert registry.snapshot(entry.uri).content == "gateway after root scan\n"
 

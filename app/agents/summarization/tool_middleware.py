@@ -12,7 +12,7 @@ from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.job_context import get_current_model_plan
+from app.core.job_context import get_current_model_plan_binding
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 
@@ -64,7 +64,7 @@ class CompactionToolsMiddleware(AgentMiddleware):
         return asyncio.run(self._arun_compact(runtime))
 
     async def _arun_compact(self, runtime: ToolRuntime) -> Command:
-        plan = get_current_model_plan()
+        plan = get_current_model_plan_binding()
         if plan is None:
             raise RuntimeError("压缩工具需要当前执行的冻结模型方案")
         handle = await self._require_compactor().request(

@@ -272,6 +272,13 @@ function isLiveProcess(stat: ProcessStat | null): stat is ProcessStat {
   return stat !== null && !["Z", "X", "x"].includes(stat.state ?? "");
 }
 
+/** 冷恢复时仅核实冻结会话是否已没有活动进程，不获取终止权。 */
+export async function isProcessSessionEmpty(processSessionId: number | string): Promise<boolean> {
+  if (process.platform === "win32" || !isValidProcessSessionId(processSessionId)
+    || processSessionId === await currentProcessSessionId()) return false;
+  return (await processIdsInOsSession(processSessionId)).length === 0;
+}
+
 async function hasLiveProcesses(pids: readonly number[]) {
   for (const pid of pids) {
     const isLive = process.platform === "linux"

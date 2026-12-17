@@ -1,8 +1,8 @@
-import { TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
+import type { DisclosureOverrides } from "../../state/timeline/transcriptNodes";
+import { TranscriptInsertionContext, TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
 import { InternalExecutionActivity } from "../chat/turn/TurnActivitySummary";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { LoadAroundTurn, LoadDirectionalTurnPage, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
-import type { SessionViewState } from "../../state/sessionViewState";
 import React from "react";
 import { Virtuoso } from "react-virtuoso";
 import type {
@@ -12,21 +12,18 @@ import type {
 } from "react-virtuoso";
 import type {
   AttachmentRef,
-  SessionChangesSummary,
-  InternalDisplayProvenance,
 } from "../../types/backend";
-import type { ConversationView } from "../../types/frontend";
+import type { ConversationView, QuickForkDestination } from "../../types/frontend";
 import { conversationTurnKey } from "../../state/session/turnIdentity";
 import type { TurnProjectionState } from "../../state/session/turnTimeline";
 import type { ExecutionItemReference, InternalExecutionRecord } from "../../state/session/internalExecutionHistory";
 import { isLiveConversationView } from "../../state/trace/traceAggregation";
 import ChatHistoryEmptyState from "../chat/ChatHistoryEmptyState";
-import ToolApprovalPanel from "./ToolApprovalPanel";
 import ChatHistoryPageHeader from "../chat/ChatHistoryPageHeader";
 import ChatTurn from "../chat/turn/ChatTurn";
-import InternalExecutionTranscriptItem from "../chat/InternalExecutionTranscriptItem";
 import ContextNotice from "../chat/ContextNotice";
-import { ChatItemOwnerContext } from "../chat/itemContextMenu";
+import { ChatItemMenuContext, ChatItemOwnerContext, quickForkItemActions } from "../chat/itemContextMenu";
+import { captureReadingAnchor, transcriptForkUpperBound } from "../chat/transcriptGeometry";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import ChatTurnErrorBoundary from "../chat/turn/ChatTurnErrorBoundary";
 import { chatTranscriptItems, type ChatTranscriptItem } from "../chat/transcriptItems";
@@ -34,7 +31,8 @@ import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from 
 import { useTranscriptVirtualScroller, type TranscriptViewportController } from "../chat/useTranscriptVirtualScroller";
 import { useTurnBodyWindow } from "../chat/useTurnBodyWindow";
 import { errorDiagnostic } from "../../utils/errorMessage";
-import type { ChatTurnHandlers, LoadTurnDetails } from "../chat/turn/types";
+import type { ChatTurnHandlers } from "../chat/turn/types";
+import type { LoadTurnDetails } from "../../api/session/sessionTurnHistory";
 import { MessageSearchLocationContext } from "../chat/messageSearchLocation";
 
 interface ChatPanelRenderState extends ChatTurnHandlers {
@@ -42,16 +40,15 @@ interface ChatPanelRenderState extends ChatTurnHandlers {
   workspaceId?: string | null;
   sessionId: string | null;
   threadId: string | null;
-  onOpenChildReport?: (source: InternalDisplayProvenance) => void;
   expandDetails: boolean;
   lastTurnKey: string | null;
   sessionBusy: boolean;
-  onLoadAgentStateMessageRawContent: (
+  onLoadAgentStateMessageRawContent?: (
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
   internalExecutions: readonly import("../../state/session/internalExecutionHistory").InternalExecutionRecord[];
-  onLoadTurnDetails: LoadTurnDetails;
+  onLoadTurnDetails?: LoadTurnDetails;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
   loadingOlderMessages: boolean;
   bodyHeights: Map<string, number>;
@@ -115,18 +112,6 @@ const renderChatPanelItem: ItemContent<
       <ContextNotice notices={item.notices} />
     </ChatItemOwnerContext.Provider>;
   }
-  if (item.kind === "internal_execution") {
-    if (item.displayPart.bodyEvicted) return <div className="chat-virtual-item"
-      data-item-id={item.displayPart.item_id} style={{ height: state.bodyHeights.get(item.key) }} aria-busy="true">
-      <div role="status">{t("chat.turn.loadingFull")}</div>
-    </div>;
-    return (
-      <div className="chat-virtual-item">
-        <InternalExecutionTranscriptItem displayPart={item.displayPart} sessionId={state.sessionId}
-          threadId={state.threadId} onOpenReport={state.onOpenChildReport} />
-      </div>
-    );
-  }
   if (item.conversation.bodyEvicted) {
     return <div className="chat-virtual-item" data-turn-id={item.conversation.turnId}
       style={{ height: state.bodyHeights.get(item.key) }} aria-busy="true">
@@ -137,7 +122,7 @@ const renderChatPanelItem: ItemContent<
     <div
       className="chat-virtual-item"
       data-turn-id={item.conversation.turnId}
-      data-transcript-process={JSON.stringify({kind:"turn",id:item.conversation.turnId})}
+      data-transcript-process={item.conversation.turnId ? JSON.stringify({ kind: "turn", id: item.conversation.turnId }) : undefined}
     >
       <div>
         <ChatTurnErrorBoundary
@@ -166,7 +151,8 @@ export function transcriptConversationsForDisplay(
   conversations: readonly ConversationView[],
 ): ConversationView[] {
   return conversations.filter((conversation) =>
-    !conversation.pending || conversation.activeJobOverlay,
+    conversation.pendingSubmissionId && !conversation.jobId
+      ? conversation.localTranscriptEcho : !conversation.pending || conversation.activeJobOverlay,
   );
 }
 
@@ -193,14 +179,10 @@ export default function ChatPanel({
   onLoadTurnDetails,
   onRetainTurnBodies,
   onLoadAgentStateMessageRawContent,
-  sessionChangeSummary,
-  sessionChangesLoading,
-  onOpenChanges,
   onReplayTurn,
   onOpenAttachment,
   onForkConversation,
-  onOpenChildReport,
-  viewState,
+  initialDisclosures,
   onViewStateChange,
   onViewStateRestoreStatus,
   messageNavigation,
@@ -227,18 +209,14 @@ export default function ChatPanel({
   onLoadNewerMessages: LoadDirectionalTurnPage;
   onLoadLatestMessages: () => Promise<void>;
   onLoadOlderMessages: LoadDirectionalTurnPage;
-  onLoadTurnDetails: LoadTurnDetails;
+  onLoadTurnDetails?: LoadTurnDetails;
   onRetainTurnBodies?: (turnIds: string[], executionItems?: ExecutionItemReference[]) => void;
-  onLoadAgentStateMessageRawContent: (
+  onLoadAgentStateMessageRawContent?: (
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
-  sessionChangeSummary?: SessionChangesSummary | null;
-  sessionChangesLoading?: boolean;
-  onOpenChanges?: () => void;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
-  onOpenChildReport?: (source: InternalDisplayProvenance) => void;
-  viewState?: SessionViewState | null;
+  initialDisclosures?: DisclosureOverrides;
   onViewStateChange?: (payload: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void;
   onViewStateRestoreStatus?: (message: string) => void;
   messageNavigation?: TurnNavigationTarget;
@@ -249,7 +227,7 @@ export default function ChatPanel({
   const ownerScope = JSON.stringify([workspaceId, sessionId, threadId]);
   const viewportRef = React.useRef<TranscriptViewportController>();
   const capturePosition = React.useCallback(() => viewportRef.current?.capture(), []);
-  const {transcriptView, publishPosition} = useTranscriptView(ownerScope, viewState, onViewStateChange, capturePosition);
+  const {transcriptView, publishPosition} = useTranscriptView(ownerScope, initialDisclosures, onViewStateChange, capturePosition);
   const connectViewport = React.useCallback((controller: TranscriptViewportController | undefined) => {
     viewportRef.current = controller; onViewportReady?.(controller);
   }, [onViewportReady]);
@@ -272,8 +250,7 @@ export default function ChatPanel({
   const {
     bindScroller,
     firstItemIndex,
-    followOutput,
-    viewportAnchored,
+    captureContextInsertion,
     handleTranscriptClickCapture,
     handleAtBottomChange,
     handleStartReached,
@@ -300,7 +277,6 @@ export default function ChatPanel({
     loadingNewerMessages,
     loadingOlderMessages,
     historyLoading,
-    viewState,
     onViewStateChange: publishPosition,
     onViewStateRestoreStatus,
     messageNavigation,
@@ -325,16 +301,45 @@ export default function ChatPanel({
     items: transcriptItems, scopeKey, retain: onRetainTurnBodies,
     onRendered: scheduleAnchorAlignment,
   });
-  // 等待事件及其恢复快照是入口；普通会话不查询工具确认。
-  const approvalWaits = conversations.flatMap((conversation) =>
-    conversation.sessionId === sessionId && conversation.threadId === threadId
-      && isLiveConversationView(conversation) && conversation.status === "running"
-      ? (conversation.messageStream?.activities ?? [])
-        .filter((activity) => activity.kind === "approval.wait"
-          && (activity.status === "running" || activity.status === "waiting"))
-        .map((activity) => [conversation.jobId, activity.activity_id])
-      : [],
-  );
+  const showMenu = React.useContext(ChatItemMenuContext);
+  const openForkMenu = (event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, pointer?: React.MouseEvent<HTMLElement>) => {
+    if (!showMenu || !hasActiveSession || event.defaultPrevented || !(event.target instanceof Element)) return;
+    const source = event.currentTarget;
+    const scroller = source.querySelector<HTMLElement>(".chat-transcript") ?? source;
+    if ((pointer && !scroller.contains(event.target)) || (!pointer && event.target !== source)) return;
+    if (event.target.closest("[data-transcript-node], input, textarea, [contenteditable], .monaco-editor, a[href], button")) return;
+    const viewport = scroller.getBoundingClientRect();
+    const left = viewport.left + scroller.clientLeft;
+    const top = viewport.top + scroller.clientTop;
+    const bottom = top + scroller.clientHeight;
+    if (pointer && (pointer.clientX < left || pointer.clientX >= left + scroller.clientWidth
+      || pointer.clientY < top || pointer.clientY >= bottom)) return;
+    const atLoadedTail = !hasNewerMessages && !loadingNewerMessages
+      && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1;
+    // 键盘菜单取当前可见位置。恢复和预览中的持久阅读位置可能还未对齐当前 DOM。
+    const keyboardAnchor = pointer || atLoadedTail ? null : captureReadingAnchor(scroller);
+    const y = pointer?.clientY ?? (atLoadedTail ? bottom - 1
+      : keyboardAnchor ? Math.max(top, Math.min(bottom - 1, viewport.top + keyboardAnchor.viewport_offset_px)) : top);
+    const bound = transcriptForkUpperBound(scroller, y, hasNewerMessages || loadingNewerMessages ? undefined : transcriptItems.length - 1);
+    const owner = bound?.element.closest<HTMLElement>(".chat-turn[data-conversation-id], [data-execution-id]");
+    const conversation = owner?.dataset.conversationId
+      ? transcriptConversations.find(value => value.conversationId === owner.dataset.conversationId && value.displayMode === "history")
+      : internalExecutions.find(value => value.execution_id === owner?.dataset.executionId);
+    // 实时工具标题携带后端已发布的参数选点。卡内后到结果不能替换这份 view。
+    const forkViewId = bound?.element.dataset.forkViewId;
+    const sourceViewId = forkViewId ?? conversation?.sourceViewId;
+    const sourceViewRevision = forkViewId ? Number(bound?.element.dataset.forkViewRevision) : conversation?.sourceViewRevision;
+    // 补读期间，仍可用已渲染节点的冻结选点。选点是否失效由原预检入口判断。
+    const run = bound && sourceViewId && sourceViewRevision !== undefined && workspaceId
+      && sessionId && threadId && onForkConversation
+      ? (quickDestination: QuickForkDestination) => onForkConversation({
+        workspaceId, sessionId, threadId, sourceViewId, sourceViewRevision, ...bound.selection, quickDestination,
+      }) : undefined;
+    event.preventDefault();
+    event.stopPropagation();
+    showMenu({ source, anchor: pointer ? { x: pointer.clientX, y: pointer.clientY } : bound?.element ?? scroller,
+      actions: quickForkItemActions(run) });
+  };
   const renderStateRef = React.useRef<ChatPanelRenderState | null>(null);
   const virtuosoContext = React.useMemo<ChatPanelVirtuosoContext>(
     () => ({ stateRef: renderStateRef }),
@@ -353,7 +358,6 @@ export default function ChatPanel({
     workspaceId,
     sessionId,
     threadId,
-    onOpenChildReport,
     expandDetails,
     lastTurnKey,
     sessionBusy,
@@ -371,8 +375,6 @@ export default function ChatPanel({
     <TranscriptViewContext.Provider value={transcriptView}><MessageSearchLocationContext.Provider value={{ message: locatedMessage, tool: locatedTool, item: locatedItem,
       close: closeNavigation, onMount: scheduleAnchorAlignment, watchDetailFailure }}><section className="chat-stream-shell" aria-busy={loadingOlderMessages || historyLoading}>
       {navigation && !failedNavigation ? <p className="visually-hidden" role="status">{navigation.message}</p> : null}
-      {hasActiveSession && sessionId && threadId && approvalWaits.length > 0 ? <ToolApprovalPanel key={JSON.stringify([apiPort, workspaceId, sessionId, threadId, approvalWaits])}
-        apiPort={apiPort} workspaceId={workspaceId} sessionId={sessionId} threadId={threadId} /> : null}
       <section
         data-expand-details={String(expandDetails)}
         data-owner-session-id={sessionId ?? ""}
@@ -382,22 +384,25 @@ export default function ChatPanel({
         data-transcript-item-count={transcriptItems.length}
         data-first-turn-id={transcriptConversations[0] ? conversationTurnKey(transcriptConversations[0]) : ""}
         className="chat-stream-virtual-shell"
+        tabIndex={showMenu && onForkConversation && hasActiveSession ? 0 : undefined}
+        aria-label={showMenu && onForkConversation && hasActiveSession ? t("quickAccess.category.messages") : undefined}
         onClickCapture={handleTranscriptClickCapture}
+        onContextMenu={event => openForkMenu(event, event)}
+        onKeyDown={event => {
+          if (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey) openForkMenu(event);
+        }}
       >
       {transcriptItems.length === 0 ? (
         hasActiveSession ? !historyError && (
           <ChatHistoryEmptyState
             historyLoading={historyLoading}
             projectionState={projectionState}
-            sessionChangeSummary={sessionChangeSummary}
-            sessionChangesLoading={sessionChangesLoading}
-            onOpenChanges={onOpenChanges}
           />
         ) : (
           <div className="chat-stream-blank" aria-hidden="true" />
         )
       ) : (
-      <Virtuoso
+      <TranscriptInsertionContext.Provider value={captureContextInsertion}><Virtuoso
         key={scopeKey}
         ref={streamRef}
         scrollerRef={bindScroller}
@@ -408,14 +413,12 @@ export default function ChatPanel({
         initialTopMostItemIndex={transcriptItems.length - 1}
         computeItemKey={computeChatPanelItemKey}
         startReached={handleStartReached}
-        // 尺寸变化分支只判断 prop 是否为 false，不调用跟随回调。
-        followOutput={viewportAnchored ? false : followOutput}
         atBottomStateChange={handleAtBottomChange}
         itemsRendered={itemsRendered}
         totalListHeightChanged={handleListHeightChanged}
         components={CHAT_PANEL_VIRTUOSO_COMPONENTS}
         itemContent={renderChatPanelItem}
-      />
+      /></TranscriptInsertionContext.Provider>
       )}
       </section>
       {showJumpToLatest ? (

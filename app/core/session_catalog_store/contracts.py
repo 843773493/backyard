@@ -50,7 +50,6 @@ class SessionCatalogNode:
     # SessionDTO 业务字段只归 nodes；folder 对应槽全部为空。
     session_kind: str | None
     context_source_session_id: str | None
-    generation_origin_json: str | None
     updated_at: str | None
     archived_at: str | None = None
 

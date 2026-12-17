@@ -56,9 +56,11 @@ interface AgentSessionsPanelProps {
   sessions: Session[];
   currentSessionId: string;
   currentSessionWorkspaceId: string | null;
+  currentSessionConnectionId?: string;
   selectedSessionKey: string | null;
   onSelectSession: (sessionId: string) => void;
   onRenameSession: (sessionId: string, currentTitle: string, workspaceId: string) => void;
+  onSuggestSessionName?: (sessionId: string, currentTitle: string, workspaceId: string) => void;
   onDeleteSession: (sessionId: string, currentTitle: string, workspaceId: string) => void;
   onSetSessionParent: (
     workspaceId: string,
@@ -70,7 +72,7 @@ interface AgentSessionsPanelProps {
     sourceSessionId: string,
   ) => Promise<void>;
   onArchiveSession?: (workspaceId: string, sessionId: string) => Promise<void>;
-  onOpenArchivedSessions?: (workspaceId: string) => void;
+  onOpenArchivedSessions?: (workspaceId: string, gatewayConnectionId?: string) => void;
   onBindChannel?: (workspaceKey: string, sessionId: string) => Promise<void>;
   onStatusChange: (message: string) => void;
   onError: (message: string) => void;
@@ -78,7 +80,6 @@ interface AgentSessionsPanelProps {
   isOpen: boolean;
   workspaceName: string;
   gatewayWorkspaces: GatewayWorkspace[];
-  gatewayWorkspacesStale: boolean;
   activeGatewayWorkspaceId: string | null;
   removingGatewayWorkspaceIds: ReadonlySet<string>;
   workspaceSwitching: boolean;
@@ -109,7 +110,7 @@ interface AgentSessionsPanelProps {
   onSelectWorkspaceSession: (workspaceId: string, sessionId: string) => void | Promise<void>;
   onPinSession?: (workspaceId: string, sessionId: string) => void;
   sessionAttachmentSummaries: Map<string, SessionAttachmentSummary>;
-  activeJobIdsBySession: ReadonlyMap<string, string>;
+  runningSessionKeys: ReadonlySet<string>;
   unreadSessionKeys: ReadonlySet<string>;
   onCreateSession: (workspaceId?: string | null, parentNodeId?: string) => Promise<void>;
   onCreateSessionFolder: (
@@ -141,9 +142,11 @@ export default function AgentSessionsPanel({
   sessions,
   currentSessionId,
   currentSessionWorkspaceId,
+  currentSessionConnectionId,
   selectedSessionKey,
   onSelectSession,
   onRenameSession,
+  onSuggestSessionName,
   onDeleteSession,
   onSetSessionParent,
   onForkSessionContext,
@@ -154,7 +157,6 @@ export default function AgentSessionsPanel({
   isOpen,
   workspaceName,
   gatewayWorkspaces,
-  gatewayWorkspacesStale,
   activeGatewayWorkspaceId,
   removingGatewayWorkspaceIds,
   workspaceSwitching,
@@ -179,7 +181,7 @@ export default function AgentSessionsPanel({
   onSelectWorkspaceSession,
   onPinSession,
   sessionAttachmentSummaries,
-  activeJobIdsBySession,
+  runningSessionKeys,
   unreadSessionKeys,
   onCreateSession,
   onCreateSessionFolder,
@@ -202,13 +204,13 @@ export default function AgentSessionsPanel({
     parentNodeId: string | null;
     locationName: string;
   } | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [workspaceAddOpen, setWorkspaceAddOpen] = useState(false);
-  const openWorkspaceAdd = useCallback(() => setWorkspaceAddOpen(true), []);
-  const [searchQuery, setSearchQuery] = useState('');
-  const searchInput = useRef<HTMLInputElement>(null);
+  const [searchText, setSearchText] = useState<string | null>(null);
+  const searchOpen = searchText !== null;
+  const searchQuery = searchText ?? '';
+  const [workspaceAdd, setWorkspaceAdd] = useState<{ parentNodeId?: string } | null>(null);
+  const openWorkspaceAdd = useCallback((parentNodeId?: string) => setWorkspaceAdd({ parentNodeId }), []);
   useEffect(() => {
-    if (catalogReveal) { setSearchOpen(false); setSearchQuery(''); }
+    if (catalogReveal) setSearchText(null);
   }, [catalogReveal]);
   const filterMode = preferences.filterMode;
   const sortMode = preferences.sortMode;
@@ -235,7 +237,7 @@ export default function AgentSessionsPanel({
     };
     onActionsChange({
       createSession: () => onCreateSession(),
-      search: () => { setSearchOpen(true); searchInput.current?.focus(); },
+      search: () => setSearchText(current => current === null ? '' : null),
       addWorkspace: openWorkspaceAdd,
       refresh: () => tree().refresh(),
       collapseAll: () => tree().collapseAll(),
@@ -318,10 +320,11 @@ export default function AgentSessionsPanel({
       y,
     });
   };
-  const openWorkspaceMenu = (workspace: GatewayWorkspace, x: number, y: number) => {
+  const openWorkspaceMenu = (workspace: GatewayWorkspace & { gateway_connection_id?: string }, x: number, y: number) => {
     setContextMenu(null);
     setWorkspaceContextMenu({
       workspaceId: gatewayWorkspaceKey(workspace),
+      gatewayConnectionId: workspace.gateway_connection_id,
       name: workspace.name,
       removable: workspace.removable && !workspace.system_default,
       isDefault: workspace.connection_kind === "local" && workspace.system_default,
@@ -362,24 +365,15 @@ export default function AgentSessionsPanel({
           {searchOpen ? (
             <label className="sessions-search-box">
               <input
-                ref={searchInput}
                 autoFocus
                 type="search"
                 value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
+                onChange={(event) => setSearchText(event.target.value)}
                 placeholder={t('navigation.search.placeholder')}
                 aria-label={t('navigation.search.findSessions')}
-                onKeyDown={event => { if (event.key === 'Escape') { setSearchOpen(false); setSearchQuery(''); } }}
+                onKeyDown={event => { if (event.key === 'Escape') setSearchText(null); }}
               />
             </label>
-          ) : null}
-          {gatewayWorkspacesStale && gatewayWorkspaces.length > 0 ? (
-            // 刷新失败时保留旧列表仅作过渡展示，必须显式告知「这份结构可能已过期」，
-            // 不能让用户把陈旧的工作区结构当成当前权威数据。
-            <div className="agent-sessions-stale-notice bt-error-notice" role="alert">
-              <span className="codicon codicon-warning" aria-hidden="true" />
-              <span>{t('navigation.workspace.staleStructure')}</span>
-            </div>
           ) : null}
 
           <React.Suspense fallback={null}>
@@ -391,6 +385,7 @@ export default function AgentSessionsPanel({
               activeWorkspaceId={activeGatewayWorkspaceId}
               currentSessionId={currentSessionId}
               currentSessionWorkspaceId={currentSessionWorkspaceId}
+              currentSessionConnectionId={currentSessionConnectionId}
               selectedSessionKey={selectedSessionKey}
               searchOpen={searchOpen}
               searchQuery={searchQuery}
@@ -405,13 +400,13 @@ export default function AgentSessionsPanel({
               sessionCatalogOutboxRuntime={sessionCatalogOutboxRuntime}
               sessionCatalogOutboxSnapshot={sessionCatalogOutboxSnapshot}
               onSelectSession={onSelectWorkspaceSession}
-              onCloseSearch={() => { setSearchOpen(false); setSearchQuery(''); }}
+              onCloseSearch={() => setSearchText(null)}
               onPinSession={onPinSession}
               onStatusChange={onStatusChange}
               onOpenDiagnostic={onOpenDiagnostic}
               onOpenWorkspaceMenu={openWorkspaceMenu}
               onOpenSessionMenu={openSessionMenu}
-              activeJobIdsBySession={activeJobIdsBySession}
+              runningSessionKeys={runningSessionKeys}
               unreadSessionKeys={unreadSessionKeys}
               onRequestAddWorkspace={openWorkspaceAdd}
               onOpenConnectionManager={onOpenGatewayControl}
@@ -448,7 +443,7 @@ export default function AgentSessionsPanel({
                           workspaceId={
                             activeGatewayWorkspaceId
                           }
-                          activeJobIdsBySession={activeJobIdsBySession}
+                          runningSessionKeys={runningSessionKeys}
                           unreadSessionKeys={unreadSessionKeys}
                           treeId={`section:${section.id}`}
                           collapsedSessionIds={collapsedSessionIds}
@@ -501,6 +496,7 @@ export default function AgentSessionsPanel({
           onCloseSessionMenu={() => setContextMenu(null)}
           onCloseWorkspaceMenu={() => setWorkspaceContextMenu(null)}
           onRenameSession={onRenameSession}
+          onSuggestSessionName={onSuggestSessionName}
           onDeleteSession={onDeleteSession}
           onUnbindSession={(sessionId, workspaceId) => {
             void onSetSessionParent(workspaceId, sessionId, null).catch(
@@ -553,12 +549,12 @@ export default function AgentSessionsPanel({
           onRename={setRenamingWorkspace} onRemove={onRemoveWorkspace}
           onOpenSettings={onOpenWorkspaceSettings} onOpenLogs={onOpenWorkspaceLogs} /> : null}
         <WorkspaceAddDialog
-          open={workspaceAddOpen}
+          open={workspaceAdd !== null}
           apiPort={apiPort}
           workspaces={gatewayWorkspaces}
-          onClose={() => setWorkspaceAddOpen(false)}
+          onClose={() => setWorkspaceAdd(null)}
           onOpenConnectionManager={onOpenGatewayControl}
-          onAdd={onAddWorkspace}
+          onAdd={payload => onAddWorkspace({ ...payload, navigation_parent_node_id: workspaceAdd?.parentNodeId })}
         />
         <WarmActionDialog
           open={sessionFolderDialog !== null}

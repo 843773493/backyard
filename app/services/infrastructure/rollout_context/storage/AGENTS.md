@@ -1,6 +1,6 @@
 # 目录用途
 
-`storage/` 负责格式3 canonical JSONL、catalog、commit 和恢复边界的基础持久化适配；SQLite 结构版本独立由原迁移清单登记。当前结构35在未发布的32语义 Item、33压缩候选／直接前序结果引用／原文行范围、34手动采用意图基础上冻结队列空闲准入资格；不为开发中间库自动迁移。
+`storage/` 负责现行 canonical JSONL、catalog、commit 和恢复边界的基础持久化适配；SQLite 结构版本由 [schema.py](schema.py) 的 `ROLLOUT_SCHEMA_VERSION` 唯一登记，与 [CanonicalItemRecord](../../../../domain/itemized/records.py) 的格式版本独立。普通运行只打开当前结构；支持版本的升级由 [migrations/](migrations/AGENTS.md) 中的原 owner 管理。
 
 # 可修改内容
 
@@ -17,12 +17,13 @@
 - JSONL item 必须不可变、使用 RFC 8785 JCS；offset/length 必须与唯一权威 commit 状态一致。
 - 失败必须明确报错，不得静默跳过损坏记录。
 - 静态结构与迁移SQL唯一定义在 `migrations/`；Python显式加载并保留事务、条件、版本与参数协调。
+- 旧团队观察表仅供历史迁移；当前初始化和打开不依赖它，已升级原件保留历史表。冻结正文与生效顺序仍由公共来源和 Seal 管理。
 - 新库的 DDL、activation marker 与 owner metadata 沿同一初始化事务发布；后续 schema 片段复用 `execute_atomic_schema_sql`，避免 `executescript` 隐式提交外层事务及逐项落盘。
 
 - 附件引用与系统生成块的消息投影归 checkpoint/projection；基础 storage 不持有附件 projector 或提供转发方法。
 
 - Fork 来源冻结、未发布目标 capability 作用域及其 Session/Thread 节点解析由 `fork/path_scope.py` 独占；storage 只消费该 owner 的 `thread_identity` / `main_thread_id` / `session_node` / `thread_node`，不保留私有路径分支或转发入口。
 
-- 备份/离线恢复的无状态校验只归 `rollout_offline_restore.py`；目录及已存在文件的 durability 屏障复用 `app/core/atomic_fs.py`，不得恢复 filesystem mixin 或基础 facade 的私有转发。
+- 备份/离线恢复的无状态校验只归 `rollout_offline_restore.py`；目录和文件同步复用 `app.core.filesystem`。
 
 - SQLite 连接的文件形态校验、打开方式及 PRAGMA 初始化由 `primitives.py` 的 `_RolloutSQLiteConnection.open` 独占；facade 仅校验 namespace、冻结来源准入和解析目标路径，不复制连接实现。

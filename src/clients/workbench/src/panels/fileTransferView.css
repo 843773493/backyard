@@ -13,12 +13,13 @@
 .transfer-filters {
   display: flex;
   flex: none;
+  align-items: center;
   gap: 11px;
   padding: 0 10px;
   border-bottom: 1px solid var(--transfer-border);
   overflow-x: auto;
 }
-.transfer-filters button {
+.transfer-filters button:not(.panel-feedback-toggle) {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -38,7 +39,7 @@
   font-weight: 600;
 }
 .transfer-filters button:hover { color: var(--vscode-foreground); }
-.transfer-filters button > span {
+.transfer-filters button:not(.panel-feedback-toggle) > span {
   padding: 0 5px;
   border-radius: 10px;
   background: var(--vscode-badge-background);
@@ -93,11 +94,6 @@ button.transfer-file { cursor: pointer; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.transfer-path { display: flex; min-width: 0; }
-.transfer-path > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 空间不足时先缩目录，不把真正用于辨认文件的最后一段藏掉。 */
-.transfer-path > span:not(:last-child) { flex: 0 1 auto; }
-.transfer-path > span:last-child { flex: 0 0 auto; max-width: 100%; }
 .transfer-file small { flex: none; color: var(--transfer-muted); white-space: nowrap; font-size: 11px; }
 .transfer-destination, .transfer-progress, .transfer-pagination { color: var(--transfer-muted); font-size: 11px; }
 .transfer-state { display: flex; align-items: center; min-width: 0; gap: 4px; }
@@ -170,7 +166,6 @@ button.transfer-file { cursor: pointer; }
 }
 .transfer-problem:not(.codicon) { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding: 4px 8px; overflow-wrap: anywhere; }
 .transfer-problem.codicon { color: var(--bt-status-danger); }
-.transfer-list > .transfer-problem { margin: 8px 14px; overflow-wrap: anywhere; }
 .transfer-detail {
   display: grid;
   justify-items: start;

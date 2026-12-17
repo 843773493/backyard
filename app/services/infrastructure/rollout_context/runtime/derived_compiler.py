@@ -32,6 +32,9 @@ from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.serde.registry import parse_context_ref
+from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
+    MEMORY_CONTEXT_SOURCE,
+)
 from app.services.mapping.itemized.canonical_langchain import (
     project_summary_source,
     summary_source_groups,
@@ -88,18 +91,20 @@ def inherited_source_selection(
                 continue
             inherited_ids.update(ids)
         else:
+            included = tuple(ref for ref in frame.item_refs
+                             if ref.source_identity != MEMORY_CONTEXT_SOURCE.source_id
+                             and (source_positions is None or ref.ref_id in source_positions))
+            if not included:
+                continue
+            if included != frame.item_refs:
+                identities = {(ref.source_identity, ref.source_revision) for ref in included}
+                version = frame.source_protocol or CURRENT_SOURCE_PROTOCOL_VERSION
+                blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)
+                frame = replace(frame, item_refs=included, source_protocol=version, content=render_source_blocks(
+                    tuple(block for block in blocks if (block.source_identity, block.revision) in identities),
+                    version=version,
+                ))
             if source_positions is not None:
-                included = tuple(ref for ref in frame.item_refs if ref.ref_id in source_positions)
-                if not included:
-                    continue
-                if included != frame.item_refs:
-                    identities = {(ref.source_identity, ref.source_revision) for ref in included}
-                    version = frame.source_protocol or CURRENT_SOURCE_PROTOCOL_VERSION
-                    blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)
-                    frame = replace(frame, item_refs=included, source_protocol=version, content=render_source_blocks(
-                        tuple(block for block in blocks if (block.source_identity, block.revision) in identities),
-                        version=version,
-                    ))
                 position = max(source_positions[ref.ref_id] for ref in included)
                 if position > len(inherited_ids):
                     source_ids.update(ref.ref_id for ref in included)
@@ -228,9 +233,10 @@ def compile_derived_request(
     request_refs = [request_ref(plan, source) for source in inherited_sources]
     def append_message(source: ContextContribution) -> None:
         request_refs.append(request_ref(plan, source))
-        message = source.body["message"]
+        role = ({"human": "user", "ai": "assistant", "tool": "tool"}[source.body["message"]["type"]]
+                if source.contribution_kind == "model_message" else "user")
         frames.append(ProviderProfileItemFrame(
-            len(frames) + 1, provider_profile, {"human": "user", "ai": "assistant", "tool": "tool"}[message["type"]],
+            len(frames) + 1, provider_profile, role,
             "structured_content", source.body,
             (AppendedItemRef("source_item", source.contribution_id, source.source_binding.source_ref,
                              source.source_revision, "untracked"),),
@@ -281,12 +287,7 @@ def compile_derived_request(
     request_refs.extend(refs)
     selected_identities = {selection_ref_identity(ref) for ref in request_refs}
     request_refs.extend(ref for ref in backing_refs if selection_ref_identity(ref) not in selected_identities)
-    request_refs.append(request_ref(plan, instruction))
-    frames.append(ProviderProfileItemFrame(
-        len(frames) + 1, provider_profile, "user", "structured_content", instruction.body,
-        (AppendedItemRef("source_item", instruction.contribution_id, instruction.source_binding.source_ref,
-                         instruction.source_revision, "untracked"),),
-    ))
+    append_message(instruction)
     state = append_items(state, frames, desired_provider_profile=provider_profile,
                          desired_tool_compatibility_key=state.tool_compatibility_key)
     return replace(plan, refs=tuple(request_refs)), ContextSealPreparation(

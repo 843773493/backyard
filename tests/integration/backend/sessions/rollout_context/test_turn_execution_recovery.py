@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -66,7 +67,11 @@ from app.services.orchestration.execution_step.model_call import StepModelCallAd
 from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.harness.python.run_context import TestRunContext
-from tests.support.rollout.view_mutations import mutate_view_members
+from tests.support.rollout.context_registry import mutate_seal_projection
+from tests.support.rollout.view_mutations import (
+    insert_unreadable_layout_items,
+    mutate_view_members,
+)
 from tests.support.workspaces import prepare_test_workspace
 
 SESSION_ID = "ses_019c205391bb7a4b81b6728df70f63e6"
@@ -199,9 +204,9 @@ def _assistant_item(
         ("status", lambda row: "prepared", "尚未 committed|未收敛"),
         ("metadata_json", lambda row: "[]", "metadata_json"),
         (
-            "jsonl_offset_after",
+            "jsonl_end_offset",
             lambda row: int(row) + 1,
-            "offset 字段不一致|与 end 冲突",
+            "JSONL offset 链断裂|与 end 冲突",
         ),
     ],
 )
@@ -735,18 +740,20 @@ def test_item_catalog_reads_fail_closed_on_missing_item_and_view_reference(
                 (view_id,),
             ).fetchone()[0]
         )
+        insert_unreadable_layout_items(connection, ("item-does-not-exist",))
         mutate_view_members(connection,
             "INSERT INTO context_view_items(view_id, item_id, logical_item_ordinal, "
             "visible, source_kind, context_selected, context_ordinal) VALUES (?, ?, ?, 1, 'canonical', 1, ?)",
             (view_id, "item-does-not-exist", next_ordinal, next_ordinal),
         )
+        connection.execute("DELETE FROM item_catalog WHERE item_id='item-does-not-exist'")
         connection.commit()
 
     with (
         saver._storage.storage.open_read_snapshot(
             SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID),
         ) as snapshot,
-        pytest.raises(KeyError, match="canonical item catalog 缺少请求的 item"),
+        pytest.raises(RuntimeError, match="context view 引用缺少 canonical item"),
     ):
         saver._storage.checkpoints.read_items_for_view(snapshot, view_id)
 
@@ -777,7 +784,7 @@ def test_index_validation_rejects_catalog_sequence_gaps_even_when_jsonl_matches(
         saver._storage.storage.validate_index(SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID))
 
 
-def test_item_projection_read_rejects_catalog_hash_drift(
+def test_item_projection_read_rejects_invalid_length(
     tmp_path: Path,
     session_bundle_factory,
 ) -> None:
@@ -787,44 +794,15 @@ def test_item_projection_read_rejects_catalog_hash_drift(
     _accept(saver, SESSION_ID)
     with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
         connection.execute(
-            "UPDATE item_projections SET content_hash = 'corrupted' WHERE item_id = ?",
+            "UPDATE item_projections SET content_length = 999 "
+            "WHERE item_sequence = (SELECT item_sequence FROM item_catalog WHERE item_id = ?)",
             ("item-user-1",),
         )
-        connection.commit()
 
-    with pytest.raises(RuntimeError, match="item projection 与 canonical catalog"):
-        saver._storage.storage.read_item_projections(SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID), item_ids=("item-user-1",))
-
-
-@pytest.mark.parametrize(
-    ("column", "value"),
-    [
-        ("status", "failed"),
-        ("content_length", 999),
-        ("content_truncated", 2),
-        ("projection_version", "broken"),
-        ("id", "projection-alias"),
-    ],
-)
-def test_item_projection_read_rejects_typed_or_identity_drift(
-    tmp_path: Path,
-    session_bundle_factory,
-    column: str,
-    value: object,
-) -> None:
-    sessions_dir = tmp_path / "sessions"
-    session_bundle_factory(sessions_dir, SESSION_ID)
-    saver = RolloutCheckpointSaver(sessions_dir)
-    _accept(saver, SESSION_ID)
-    with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
-        connection.execute(
-            f"UPDATE item_projections SET {column} = ? WHERE item_id = ?",
-            (value, "item-user-1"),
+    with pytest.raises(RuntimeError, match="item_projections.content_length"):
+        saver._storage.storage.read_item_projections(
+            SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID), item_ids=("item-user-1",),
         )
-        connection.commit()
-
-    with pytest.raises(RuntimeError, match="item_projections|item projection"):
-        saver._storage.storage.read_item_projections(SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID), item_ids=("item-user-1",))
 
 
 def test_execution_lost_resume_creates_execution_without_a_new_user_root(
@@ -860,7 +838,7 @@ def test_execution_lost_resume_creates_execution_without_a_new_user_root(
     assert resumed["job_id"] != resumed["turn_id"]
     with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
         metadata_only = connection.execute(
-            "SELECT commit_mode, jsonl_offset_before, jsonl_offset_after, "
+            "SELECT commit_mode, jsonl_start_offset, jsonl_end_offset, "
             "jsonl_record_count, outcome FROM storage_commits "
             "WHERE commit_id = ?",
             (lost["commit_id"],),
@@ -1620,13 +1598,12 @@ def test_item_bearing_terminal_convergence_materializes_output_and_restart(
             "FROM turn_records AS tr WHERE tr.turn_id = 'turn-user-1'"
         ).fetchone()
         commit = connection.execute(
-            "SELECT commit_id, commit_mode, jsonl_record_count, "
-            "first_message_sequence, last_message_sequence, status "
+            "SELECT commit_id, commit_mode, jsonl_record_count, status "
             "FROM storage_commits WHERE commit_id = ?",
             (commit_id,),
         ).fetchone()
         messages = connection.execute(
-            "SELECT message_sequence, message_id, turn_id, role FROM messages "
+            "SELECT message_sequence, message_id, turn_id, role, commit_id FROM messages "
             "ORDER BY message_sequence"
         ).fetchall()
         projected_turn = connection.execute(
@@ -1645,8 +1622,9 @@ def test_item_bearing_terminal_convergence_materializes_output_and_restart(
     )
     # acceptance 已在独立 commit 中投影 sequence 1 的用户 root；终态 commit
     # 只拥有本事务新增的 assistant sequence 2，不能把旧消息计入自身边界。
-    assert commit == (commit_id, "item_bearing", 1, 2, 2, "committed")
-    assert messages == [
+    assert commit == (commit_id, "item_bearing", 1, "committed")
+    assert messages[0][4] != commit_id and messages[1][4] == commit_id
+    assert [message[:4] for message in messages] == [
         (1, "user-1", "turn-user-1", "user"),
         (2, "output-without-projection", "turn-user-1", "assistant"),
     ]
@@ -1993,7 +1971,8 @@ def test_replay_as_new_turn_is_idempotent_after_saver_restart(
     assert (turn_count, root_count, acceptance_count, lineage_count) == (2, 2, 2, 1)
     if task_root:
         assert (ingress, trigger) == (None, "goal")
-        assert item_contents(replay) == []
+        (detail,) = item_contents(replay)
+        assert (detail.name, detail.content) == ("task", "私有任务提示")
     else:
         assert ingress is not None and trigger is None
 
@@ -2312,7 +2291,7 @@ def test_protected_request_only_detail_projects_after_restart_with_injected_key(
     [
         ("context_assemblies", "status", 1),
         ("context_assemblies", "history_view_revision", -1),
-        ("assembly_item_refs", "content_length", -1),
+        ("context_assembly_selections", "content_length", -1),
     ],
 )
 def test_sealed_assembly_restore_rejects_coerced_sqlite_manifest_values(frozen_provider_activation,
@@ -2341,10 +2320,10 @@ def test_sealed_assembly_restore_rejects_coerced_sqlite_manifest_values(frozen_p
     assembly_id = str(prepared["assembly_id"])
     where = "assembly_id = ?"
     parameters: tuple[object, ...] = (value, assembly_id)
-    if table == "assembly_item_refs":
-        where = "assembly_id = ? AND ref_ordinal = 0"
+    if table == "context_assembly_selections":
+        where = "assembly_id = ? AND plan_ordinal = 0"
     with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
-        connection.execute(
+        mutate_seal_projection(connection,
             f"UPDATE {table} SET {column} = ? WHERE {where}",
             parameters,
         )
@@ -2757,13 +2736,15 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
 @pytest.mark.parametrize("outcome", ["failed", "completed_empty", "cancelled", "interrupted"])
 async def test_committed_result_survives_startup_before_stream_closure(
     tmp_path: Path, session_bundle_factory, outcome: str, execution_scope,
-    frozen_provider_activation, frozen_provider_wire,
+    frozen_provider_activation, frozen_provider_wire, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """真实启动恢复只镜像已提交终态，不创建 Job、重放执行或追加失联 Trace。"""
     from unittest.mock import AsyncMock
 
+    from app.schemas.event import JobCompletedEvent, JobCompletedPayload
     from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
     from app.services.infrastructure.session_trace.store import TraceEventStore
+    from app.services.infrastructure.session_trace.trace_database import TraceDatabase
     from app.services.orchestration.execution_queue import ExecutionQueueService
     from app.services.orchestration.workspace_runtime_lifecycle import (
         WorkspaceRuntimeLifecycleService,
@@ -2794,16 +2775,62 @@ async def test_committed_result_survives_startup_before_stream_closure(
     restarted = RolloutCheckpointSaver(sessions_dir)
     cold = MessageStreamStore(path_resolver=resolver)
     trace = TraceEventStore(sessions_dir=sessions_dir)
+    history_size = 2048 if outcome == "failed" else 0
+    if history_size:
+        history = TraceDatabase(resolver.resolve_session_node(SESSION_ID) / "logs" / "traces" / "trace.sqlite")
+        try:
+            for index in range(history_size):
+                history.append(JobCompletedEvent(
+                    event_id=f"evt_history_{index}", job_id=f"job_history_{index}", agent_id="default",
+                    timestamp=datetime.now(UTC),
+                    payload=JobCompletedPayload(session_id=SESSION_ID, result="历史诊断" * 128),
+                ))
+        finally:
+            history.close()
     jobs = SimpleNamespace(restore_paused_threads=lambda _pauses: None, restore_active_job=AsyncMock())
     inspector = AsyncMock(side_effect=AssertionError("已提交终态不得读取或恢复 checkpoint"))
+    queue = ExecutionQueueService(sessions_dir=sessions_dir, owner=restarted,
+        input_reader=lambda _reference: pytest.fail("已提交执行不得重读输入"))
     runtime = WorkspaceRuntimeLifecycleService(
         workspace_id="00000000-0000-4000-8000-000000000001", job_service=jobs,
         background_task_registry=SimpleNamespace(), trace_event_store=trace, message_stream_store=cold,
         terminal_status_writer=restarted, pending_tool_checkpoint_id=inspector,
-        execution_queue_service=ExecutionQueueService(sessions_dir=sessions_dir, owner=restarted,
-            input_reader=lambda _reference: pytest.fail("已提交执行不得重读输入")),
+        execution_queue_service=queue,
     )
-    assert await runtime.reconcile_stale_executions() == 1
+    body_reads = 0
+    queue_reads = []
+    connect = TraceDatabase._connect
+    read_queue = queue._snapshots
+
+    def authorize(action, table, column, _database, _trigger):
+        nonlocal body_reads
+        if action == sqlite3.SQLITE_READ and table == "trace_events" and column == "raw":
+            body_reads += 1
+        return sqlite3.SQLITE_OK
+
+    def observe_connection(database, *, write):
+        connection = connect(database, write=write)
+        if connection is not None:
+            connection.set_authorizer(authorize)
+        return connection
+
+    def observe_queue(*args, **kwargs):
+        snapshots = read_queue(*args, **kwargs)
+        queue_reads.append((len(snapshots), sum(len(snapshot.records) for _, snapshot in snapshots)))
+        return snapshots
+
+    with monkeypatch.context() as observe:
+        observe.setattr(TraceDatabase, "_connect", observe_connection)
+        observe.setattr(queue, "_snapshots", observe_queue)
+        trace.validate_storage_formats()
+        assert await runtime.reconcile_stale_executions() == 1
+    assert body_reads == 0
+    assert queue_reads == [(1, 0)]
+    print("STARTUP_READS=" + json.dumps({
+        "outcome": outcome, "trace_history_events": history_size, "trace_body_queries": body_reads,
+        "queue_snapshots": queue_reads[0][0], "active_queue_records": queue_reads[0][1],
+        "terminal_commit_id": commit_id,
+    }))
     await cold.open_existing(session_id=SESSION_ID, thread_id=thread, turn_id="turn-user-1")
     state = await cold.get_state(writer.turn_stream_id)
     assert state["terminal_commit_id"] == commit_id
@@ -2811,7 +2838,7 @@ async def test_committed_result_survives_startup_before_stream_closure(
     assert state["stream_status"] == ("completed" if outcome == "completed_empty" else "failed" if outcome == "failed" else "interrupted")
     if failure is not None:
         assert {key: state["failure"][key] for key in failure} == failure
-    assert trace.read_events(SESSION_ID) == []
+    assert len(trace.read_events(SESSION_ID)) == history_size
     jobs.restore_active_job.assert_not_awaited()
     inspector.assert_not_awaited()
     before = await cold.list_events(session_id=SESSION_ID, turn_stream_id=writer.turn_stream_id)

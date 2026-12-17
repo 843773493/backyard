@@ -73,7 +73,7 @@ class RolloutExecutionRecoveryMixin:
                 if previous_id != expected_execution_id:
                     raise QueueOrderConflictError("Turn 最近执行已变化")
             previous = connection.execute(
-                "SELECT job_id,attempt,outcome,model_plan_binding_json FROM executions WHERE execution_id=?",
+                "SELECT job_id,attempt,outcome,model_plan_sequence FROM executions WHERE execution_id=?",
                 (previous_id,),
             ).fetchone()
             if previous is None:
@@ -106,7 +106,7 @@ class RolloutExecutionRecoveryMixin:
             connection.execute(
                 "INSERT INTO executions(execution_id,session_id,thread_id,turn_id,execution_origin,job_id,"
                 "admission_idempotency_key,admission_payload_hash,attempt,execution_ordinal,accepted_ingress_id,"
-                "outcome,resumed_from_execution_id,model_plan_binding_json,created_at,updated_at) "
+                "outcome,resumed_from_execution_id,model_plan_sequence,created_at,updated_at) "
                 "VALUES(?,?,?,?,'turn',?,?,?,?,?,?,'unknown',?,?,?,?)",
                 (execution_id, session_id, owner_thread_id, turn_id, job_id, admission_key, admission_hash,
                  attempt, attempt, ingress_id, previous_id, previous[3], timestamp, timestamp),

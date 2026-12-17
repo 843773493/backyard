@@ -37,8 +37,20 @@ class ChannelProviderIdentity(_message.Message):
     provider_id: str
     def __init__(self, package_id: _Optional[str] = ..., package_version: _Optional[str] = ..., plugin_id: _Optional[str] = ..., provider_id: _Optional[str] = ...) -> None: ...
 
+class ChannelCredentialField(_message.Message):
+    __slots__ = ("key", "label", "required", "secret")
+    KEY_FIELD_NUMBER: _ClassVar[int]
+    LABEL_FIELD_NUMBER: _ClassVar[int]
+    REQUIRED_FIELD_NUMBER: _ClassVar[int]
+    SECRET_FIELD_NUMBER: _ClassVar[int]
+    key: str
+    label: str
+    required: bool
+    secret: bool
+    def __init__(self, key: _Optional[str] = ..., label: _Optional[str] = ..., required: _Optional[bool] = ..., secret: _Optional[bool] = ...) -> None: ...
+
 class ChannelProviderDTO(_message.Message):
-    __slots__ = ("identity", "name", "service_id", "contract_version", "registration_methods", "capabilities", "runtime_state", "instance_id", "registration_id", "failure")
+    __slots__ = ("identity", "name", "service_id", "contract_version", "registration_methods", "capabilities", "runtime_state", "instance_id", "registration_id", "failure", "credential_fields")
     IDENTITY_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
@@ -49,6 +61,7 @@ class ChannelProviderDTO(_message.Message):
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     REGISTRATION_ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
+    CREDENTIAL_FIELDS_FIELD_NUMBER: _ClassVar[int]
     identity: ChannelProviderIdentity
     name: str
     service_id: str
@@ -59,7 +72,8 @@ class ChannelProviderDTO(_message.Message):
     instance_id: str
     registration_id: str
     failure: ChannelFailureDTO
-    def __init__(self, identity: _Optional[_Union[ChannelProviderIdentity, _Mapping]] = ..., name: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., runtime_state: _Optional[str] = ..., instance_id: _Optional[str] = ..., registration_id: _Optional[str] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ...) -> None: ...
+    credential_fields: _containers.RepeatedCompositeFieldContainer[ChannelCredentialField]
+    def __init__(self, identity: _Optional[_Union[ChannelProviderIdentity, _Mapping]] = ..., name: _Optional[str] = ..., service_id: _Optional[str] = ..., contract_version: _Optional[int] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., runtime_state: _Optional[str] = ..., instance_id: _Optional[str] = ..., registration_id: _Optional[str] = ..., failure: _Optional[_Union[ChannelFailureDTO, _Mapping]] = ..., credential_fields: _Optional[_Iterable[_Union[ChannelCredentialField, _Mapping]]] = ...) -> None: ...
 
 class ChannelAccountDTO(_message.Message):
     __slots__ = ("account_id", "provider", "platform_identity", "tenant_id", "display_name", "registration_method", "connect_enabled", "connection_state", "revision", "credentials_configured", "failure")
@@ -229,6 +243,14 @@ class ChannelSnapshotDTO(_message.Message):
     flows: _containers.RepeatedCompositeFieldContainer[ChannelRegistrationFlowDTO]
     def __init__(self, gateway_id: _Optional[str] = ..., revision: _Optional[str] = ..., configuration_revision: _Optional[str] = ..., writable_source_keys: _Optional[_Iterable[str]] = ..., providers: _Optional[_Iterable[_Union[ChannelProviderDTO, _Mapping]]] = ..., accounts: _Optional[_Iterable[_Union[ChannelAccountDTO, _Mapping]]] = ..., chats: _Optional[_Iterable[_Union[ChannelChatDTO, _Mapping]]] = ..., bindings: _Optional[_Iterable[_Union[ChannelBindingDTO, _Mapping]]] = ..., deliveries: _Optional[_Iterable[_Union[ChannelDeliveryDTO, _Mapping]]] = ..., flows: _Optional[_Iterable[_Union[ChannelRegistrationFlowDTO, _Mapping]]] = ...) -> None: ...
 
+class ChannelRegistrationReceiptDTO(_message.Message):
+    __slots__ = ("flow_id", "snapshot")
+    FLOW_ID_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
+    flow_id: str
+    snapshot: ChannelSnapshotDTO
+    def __init__(self, flow_id: _Optional[str] = ..., snapshot: _Optional[_Union[ChannelSnapshotDTO, _Mapping]] = ...) -> None: ...
+
 class ChannelSnapshotRequest(_message.Message):
     __slots__ = ("target",)
     TARGET_FIELD_NUMBER: _ClassVar[int]
@@ -245,14 +267,6 @@ class ChannelConfigMutation(_message.Message):
     operation_id: str
     def __init__(self, source_key: _Optional[str] = ..., expected_configuration_revision: _Optional[str] = ..., operation_id: _Optional[str] = ...) -> None: ...
 
-class ChannelCredentials(_message.Message):
-    __slots__ = ("app_id", "app_secret")
-    APP_ID_FIELD_NUMBER: _ClassVar[int]
-    APP_SECRET_FIELD_NUMBER: _ClassVar[int]
-    app_id: str
-    app_secret: str
-    def __init__(self, app_id: _Optional[str] = ..., app_secret: _Optional[str] = ...) -> None: ...
-
 class ChannelNetworkProxy(_message.Message):
     __slots__ = ("proxy_url",)
     PROXY_URL_FIELD_NUMBER: _ClassVar[int]
@@ -261,6 +275,13 @@ class ChannelNetworkProxy(_message.Message):
 
 class ChannelRegistrationFlowRequest(_message.Message):
     __slots__ = ("target", "action", "provider", "flow_id", "registration_method", "credentials", "network_proxy", "config", "account_id")
+    class CredentialsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     TARGET_FIELD_NUMBER: _ClassVar[int]
     ACTION_FIELD_NUMBER: _ClassVar[int]
     PROVIDER_FIELD_NUMBER: _ClassVar[int]
@@ -275,11 +296,11 @@ class ChannelRegistrationFlowRequest(_message.Message):
     provider: ChannelProviderIdentity
     flow_id: str
     registration_method: str
-    credentials: ChannelCredentials
+    credentials: _containers.ScalarMap[str, str]
     network_proxy: ChannelNetworkProxy
     config: ChannelConfigMutation
     account_id: str
-    def __init__(self, target: _Optional[_Union[ChannelGatewayTarget, _Mapping]] = ..., action: _Optional[str] = ..., provider: _Optional[_Union[ChannelProviderIdentity, _Mapping]] = ..., flow_id: _Optional[str] = ..., registration_method: _Optional[str] = ..., credentials: _Optional[_Union[ChannelCredentials, _Mapping]] = ..., network_proxy: _Optional[_Union[ChannelNetworkProxy, _Mapping]] = ..., config: _Optional[_Union[ChannelConfigMutation, _Mapping]] = ..., account_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, target: _Optional[_Union[ChannelGatewayTarget, _Mapping]] = ..., action: _Optional[str] = ..., provider: _Optional[_Union[ChannelProviderIdentity, _Mapping]] = ..., flow_id: _Optional[str] = ..., registration_method: _Optional[str] = ..., credentials: _Optional[_Mapping[str, str]] = ..., network_proxy: _Optional[_Union[ChannelNetworkProxy, _Mapping]] = ..., config: _Optional[_Union[ChannelConfigMutation, _Mapping]] = ..., account_id: _Optional[str] = ...) -> None: ...
 
 class ChannelAccountMutationRequest(_message.Message):
     __slots__ = ("target", "action", "account_id", "expected_account_revision", "config")
@@ -316,20 +337,22 @@ class ChannelTextLimits(_message.Message):
     def __init__(self, max_segment_characters: _Optional[int] = ...) -> None: ...
 
 class ChannelProviderRegistration(_message.Message):
-    __slots__ = ("provider_id", "service_id", "registration_id", "registration_methods", "capabilities", "text_limits")
+    __slots__ = ("provider_id", "service_id", "registration_id", "registration_methods", "capabilities", "text_limits", "credential_fields")
     PROVIDER_ID_FIELD_NUMBER: _ClassVar[int]
     SERVICE_ID_FIELD_NUMBER: _ClassVar[int]
     REGISTRATION_ID_FIELD_NUMBER: _ClassVar[int]
     REGISTRATION_METHODS_FIELD_NUMBER: _ClassVar[int]
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
     TEXT_LIMITS_FIELD_NUMBER: _ClassVar[int]
+    CREDENTIAL_FIELDS_FIELD_NUMBER: _ClassVar[int]
     provider_id: str
     service_id: str
     registration_id: str
     registration_methods: _containers.RepeatedScalarFieldContainer[str]
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     text_limits: ChannelTextLimits
-    def __init__(self, provider_id: _Optional[str] = ..., service_id: _Optional[str] = ..., registration_id: _Optional[str] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., text_limits: _Optional[_Union[ChannelTextLimits, _Mapping]] = ...) -> None: ...
+    credential_fields: _containers.RepeatedCompositeFieldContainer[ChannelCredentialField]
+    def __init__(self, provider_id: _Optional[str] = ..., service_id: _Optional[str] = ..., registration_id: _Optional[str] = ..., registration_methods: _Optional[_Iterable[str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., text_limits: _Optional[_Union[ChannelTextLimits, _Mapping]] = ..., credential_fields: _Optional[_Iterable[_Union[ChannelCredentialField, _Mapping]]] = ...) -> None: ...
 
 class ChannelProviderRegistrationsDTO(_message.Message):
     __slots__ = ("instance_id", "providers")
@@ -361,6 +384,13 @@ class ChannelRuntimeTarget(_message.Message):
 
 class ChannelRegistrationFlowCallRequest(_message.Message):
     __slots__ = ("target", "action", "flow_id", "registration_method", "credentials", "network_proxy")
+    class CredentialsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     TARGET_FIELD_NUMBER: _ClassVar[int]
     ACTION_FIELD_NUMBER: _ClassVar[int]
     FLOW_ID_FIELD_NUMBER: _ClassVar[int]
@@ -371,19 +401,26 @@ class ChannelRegistrationFlowCallRequest(_message.Message):
     action: str
     flow_id: str
     registration_method: str
-    credentials: ChannelCredentials
+    credentials: _containers.ScalarMap[str, str]
     network_proxy: ChannelNetworkProxy
-    def __init__(self, target: _Optional[_Union[ChannelRuntimeTarget, _Mapping]] = ..., action: _Optional[str] = ..., flow_id: _Optional[str] = ..., registration_method: _Optional[str] = ..., credentials: _Optional[_Union[ChannelCredentials, _Mapping]] = ..., network_proxy: _Optional[_Union[ChannelNetworkProxy, _Mapping]] = ...) -> None: ...
+    def __init__(self, target: _Optional[_Union[ChannelRuntimeTarget, _Mapping]] = ..., action: _Optional[str] = ..., flow_id: _Optional[str] = ..., registration_method: _Optional[str] = ..., credentials: _Optional[_Mapping[str, str]] = ..., network_proxy: _Optional[_Union[ChannelNetworkProxy, _Mapping]] = ...) -> None: ...
 
 class ChannelRegistrationMaterial(_message.Message):
     __slots__ = ("account", "parameters", "credentials")
+    class CredentialsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     ACCOUNT_FIELD_NUMBER: _ClassVar[int]
     PARAMETERS_FIELD_NUMBER: _ClassVar[int]
     CREDENTIALS_FIELD_NUMBER: _ClassVar[int]
     account: ChannelRegistrationCandidateDTO
     parameters: _struct_pb2.Struct
-    credentials: ChannelCredentials
-    def __init__(self, account: _Optional[_Union[ChannelRegistrationCandidateDTO, _Mapping]] = ..., parameters: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., credentials: _Optional[_Union[ChannelCredentials, _Mapping]] = ...) -> None: ...
+    credentials: _containers.ScalarMap[str, str]
+    def __init__(self, account: _Optional[_Union[ChannelRegistrationCandidateDTO, _Mapping]] = ..., parameters: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., credentials: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
 class ChannelRegistrationFlowCallResult(_message.Message):
     __slots__ = ("flow", "material")
@@ -395,6 +432,13 @@ class ChannelRegistrationFlowCallResult(_message.Message):
 
 class ChannelRuntimeAccountConfiguration(_message.Message):
     __slots__ = ("account_id", "provider_id", "platform_identity", "tenant_id", "display_name", "registration_method", "connect_enabled", "parameters", "credentials")
+    class CredentialsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     PROVIDER_ID_FIELD_NUMBER: _ClassVar[int]
     PLATFORM_IDENTITY_FIELD_NUMBER: _ClassVar[int]
@@ -412,8 +456,8 @@ class ChannelRuntimeAccountConfiguration(_message.Message):
     registration_method: str
     connect_enabled: bool
     parameters: _struct_pb2.Struct
-    credentials: ChannelCredentials
-    def __init__(self, account_id: _Optional[str] = ..., provider_id: _Optional[str] = ..., platform_identity: _Optional[str] = ..., tenant_id: _Optional[str] = ..., display_name: _Optional[str] = ..., registration_method: _Optional[str] = ..., connect_enabled: _Optional[bool] = ..., parameters: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., credentials: _Optional[_Union[ChannelCredentials, _Mapping]] = ...) -> None: ...
+    credentials: _containers.ScalarMap[str, str]
+    def __init__(self, account_id: _Optional[str] = ..., provider_id: _Optional[str] = ..., platform_identity: _Optional[str] = ..., tenant_id: _Optional[str] = ..., display_name: _Optional[str] = ..., registration_method: _Optional[str] = ..., connect_enabled: _Optional[bool] = ..., parameters: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., credentials: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
 class ChannelAccountRuntimeStatus(_message.Message):
     __slots__ = ("account_id", "connection_state", "failure")

@@ -150,6 +150,52 @@ function renameIntent(): Parameters<CatalogOutboxDriver["applyIntent"]>[1] {
 }
 
 describe("会话目录 outbox 驱动：持久化先于入队", () => {
+  test.each([false, true])("同一持久分区按原连接入队和查回执，第一条连接失败=%s", async (failedFirstRoute) => {
+    const persistence = recordingPort();
+    const first = opId("1"), second = opId("2");
+    let saved = createCatalogOutbox(PARTITION);
+    for (const [id, route, target] of [[first, "route-one", "first"], [second, "route-two", "second"]]) {
+      saved = addCatalogOutboxIntent(saved, id, { ...renameIntent(), targetNodeId: target }, {
+        baseCatalogRevision: 7, expectedRevision: 3, gatewayConnectionId: route,
+      });
+      await persistence.insert(PARTITION_KEY, saved.operations.at(-1)!);
+    }
+
+    const enqueued: Array<[string | undefined, string[]]> = [];
+    const queried: typeof enqueued = [];
+    const errors: unknown[] = [];
+    const routeError = new Error("原连接已移除");
+    const driver = createSessionCatalogOutboxDriver({
+      port: PORT, partition: PARTITION, persistence,
+      workspaceTarget: { ...WORKSPACE_TARGET, gateway_connection_id: "current-observer-route" },
+      onStatusReadError: error => errors.push(error),
+      adapter: {
+        async enqueue(_port, target, intents) {
+          const ids = intents.map(intent => intent.client_operation_id);
+          enqueued.push([target.gateway_connection_id, ids]);
+          const receipts = intents.map(intent => receipt(intent.client_operation_id, { client_sequence: intent.client_sequence }));
+          return { workspace_id: BACKEND_WORKSPACE_ID, accepted_count: ids.length, receipts, created_node_ids: {} };
+        },
+        async queryStatus(_port, target, ids) {
+          queried.push([target.gateway_connection_id, [...ids]]);
+          const dispatched = enqueued.length === 2;
+          if (dispatched && failedFirstRoute && target.gateway_connection_id === "route-one") throw routeError;
+          const items = dispatched && target.gateway_connection_id === "route-two" ? [receipt(second, {
+            client_sequence: 2, state: "committed", committed_catalog_revision: 8, receipt_revision: 2,
+          })] : [];
+          return { workspace_id: BACKEND_WORKSPACE_ID, catalog_revision: 8, items, unknown_operation_ids: [] };
+        },
+      },
+    });
+    await driver.restore();
+    await driver.reconcile();
+    await driver.reconcile();
+    expect(enqueued).toEqual([["route-one", [first]], ["route-two", [second]]]);
+    expect(queried).toEqual([...enqueued, ...enqueued]);
+    expect(errors).toEqual(failedFirstRoute ? [routeError] : []);
+    expect((await persistence.load(PARTITION_KEY)).map(({ operation }) => operation.state)).toEqual(["accepted", "committed"]);
+  });
+
   test("空回执发布不会覆盖持久化快照后加入的 pending", async () => {
     const persistence = recordingPort();
     const enqueued: string[][] = [];
@@ -651,7 +697,7 @@ describe("会话目录 outbox 驱动：持久化先于入队", () => {
     expect(base.writes).toHaveLength(1);
   });
 
-  test("跨 tab 的迟到回执和 reload 都消费较新持久版本，repair 冷恢复后不剪枝", async () => {
+  test("跨 tab 消费较新持久回执，目录确认后剪枝且迟到回执不重建记录", async () => {
     const persistence = recordingPort();
     const operationId = opId("repair");
     const pending = addCatalogOutboxIntent(createCatalogOutbox(PARTITION), operationId, {
@@ -661,7 +707,7 @@ describe("会话目录 outbox 驱动：持久化先于入队", () => {
     const delayedStatus = deferred<SessionCatalogOperationStatusPage>();
     const querying = deferred<void>();
     let delayed = true;
-    let latest = receipt(operationId, { kind: "delete_session", state: "committed",
+    const latest = receipt(operationId, { kind: "delete_session", state: "committed",
       committed_catalog_revision: 12, settlement: "repair_required", receipt_revision: 3,
       error_code: "cleanup_failed", error_detail: "排空需要修复" });
     const page = (item: SessionCatalogOperationReceipt): SessionCatalogOperationStatusPage => ({
@@ -690,21 +736,18 @@ describe("会话目录 outbox 驱动：持久化先于入队", () => {
     expect(stale.current().operations[0]).toEqual(expected);
     expect(reloader.current().operations[0]).toEqual(expected);
     expect((await makeDriver(async () => page(latest)).restore()).operations[0]).toEqual(expected);
-    expect((await stale.prune(12)).operations[0]).toEqual(expected);
     expect(expected).toEqual((await persistence.load(PARTITION_KEY))[0].operation);
     expect(expected).toMatchObject({ client_operation_id: operationId, client_sequence: 1,
       state: "committed", receipt_revision: 3, settlement: "repair_required" });
 
-    latest = { ...latest, receipt_revision: 4, settlement: "settled", error_code: null, error_detail: null };
-    await writer.reconcile();
     await writer.prune(12);
     expect(await persistence.applyReceipts(PARTITION_KEY, [receipt(operationId, {
-      ...latest, receipt_revision: 3, settlement: "repair_required",
+      ...latest, receipt_revision: 4, settlement: "settled", error_code: null, error_detail: null,
     })])).toEqual([]);
     expect(await persistence.load(PARTITION_KEY)).toEqual([]);
-    // repair 镜像的磁盘行已由另一 tab 完成清理，仍需取得 settled 再结束本 tab 的等待。
     await stale.reload();
-    expect(stale.current().operations[0].settlement).toBe("settled");
+    // 另一标签已剪枝；本标签仍须核对自己的分支版本才能清除镜像。
+    expect(stale.current().operations).toEqual([expected]);
     expect((await stale.prune(12)).operations).toEqual([]);
     expect(persistence.writes).toHaveLength(1);
   });

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import contextmanager
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from boxteam_plugin_sdk.request_context import (
@@ -15,10 +15,20 @@ from boxteam_plugin_sdk.request_context import (
 from pydantic import TypeAdapter
 
 from app.core import thread_creation
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
+from app.core.identifier import create_prefixed_id
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.domain.itemized.execution_queue import MessageSubmissionConflictError
+from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.session import (
     SessionForkRequest,
     SessionTaskCompletedContext,
@@ -61,12 +71,12 @@ def deadlines(source_case: RuntimeSourceCase):
         registry.close()
 
 
-async def _completed_parent(case: RuntimeSourceCase) -> tuple[str, str]:
+async def _completed_parent(case: RuntimeSourceCase) -> tuple[str, str, str]:
     session_id = await create_session(case.client, "task 上下文来源")
     await case.plan(session_id, [{"content": "task-history-answer-unique"}])
     accepted = await _send(case, session_id, "task-history-question-unique")
     job = await _job(case, accepted["job_id"])
-    return session_id, job["thread_id"]
+    return session_id, job["thread_id"], accepted["job_id"]
 
 
 def _first_response_item(case: RuntimeSourceCase, session_id: str, thread_id: str) -> str:
@@ -105,19 +115,71 @@ async def _idle_child(case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, 
         record = owner.control_store.get_thread_creation_record(case.container.session_context_fork_service._creation_key(key))
         assert (record.purpose, record.initial_state, record.delegation_id, record.admission_intent) == ("fork", "idle", None, None)
         assert not owner.control_store.list_initial_execution_intents()
-        assert not owner.control_store.list_collaboration_members(coordinator_session_id=session_id)
+        assert not owner.control_store.list_team_memberships()
     return result.thread_id
 
 
+async def test_deleted_fork_is_not_recovered_or_replayed(source_case: RuntimeSourceCase):
+    case = source_case
+    session, main, _ = await _completed_parent(case)
+    uri = thread_resource_uri(case.container.session_service.workspace_id, session, main)
+    fork_route = f"/api/v1/sessions/{session}/fork-context"
+    request = {
+        "idempotency_key": "delete-published-fork", "source_uri": uri, "target_container_uri": uri,
+        "mode": "view_prefix_fork", "anchor_item_id": _first_response_item(case, session, main),
+    }
+    created = await case.client.post(fork_route, json=request)
+    assert created.status_code == 200, created.text
+    child = created.json()["data"]["thread_id"]
+    sessions = case.container.session_service
+    path = sessions.path_resolver.resolve_thread_node(session, child)
+    selection = await sessions.thread_selection(session, child)
+    deleted = await case.client.put(
+        f"/api/v1/sessions/{session}/threads/{child}/deletion",
+        headers={"X-BoxTeam-Navigation-Actor": "user:fork-test"},
+        json={
+            "operation_id": create_prefixed_id("op"),
+            "expected_session_node_revision": selection.session_node_revision,
+            "expected_thread_catalog_revision": selection.thread_catalog_revision,
+        },
+    )
+    assert deleted.status_code == 200 and deleted.json()["data"]["state"] == "deleting", deleted.text
+    await _wait_until(lambda: not path.exists())
+    assert await case.container.session_context_fork_service.recover_prepared_forks() == 0
+    replay = await case.client.post(fork_route, json=request)
+    assert replay.status_code == 409 and "thread_deleted" in replay.text, replay.text
+    assert not path.exists()
+
+
 @contextmanager
-def _seed_trace(seed):
+def _seed_trace(seed, *, model_binding=None):
     gateway = set_current_gateway_id(seed["gateway_id"])
     request = set_current_request_id(seed["request_id"])
+    plan = set_current_model_plan_binding(model_binding) if model_binding is not None else None
     try:
         yield
     finally:
+        if plan is not None:
+            reset_current_model_plan_binding(plan)
         reset_current_request_id(request)
         reset_current_gateway_id(gateway)
+
+
+def _parent_model_binding(case: RuntimeSourceCase, session: str, thread: str, job: str):
+    saver = case.container.checkpointer
+    admission = saver.execution_admission_for_job(session, thread_id=thread, job_id=job)
+    binding = saver.execution_model_plan_binding(admission)
+    assert binding is not None
+    return binding
+
+
+def _completed_delegated_result(case: RuntimeSourceCase, session_id: str, thread_id: str, delegation_id: str) -> bool:
+    receipt = case.container.runtime_source_dispatcher.background_result_receipt(
+        session_id, thread_id, idempotency_key=f"subagent-result:{delegation_id}",
+    )
+    return receipt is not None and receipt.execution_id is not None and (
+        case.container.checkpointer.runtime_execution_outcome(session_id, thread_id, receipt.execution_id) == "completed"
+    )
 
 
 @pytest.mark.parametrize("mode", ["empty", "last_completed_turn_fork", "view_prefix_fork", "view_prefix_before"])
@@ -126,7 +188,7 @@ async def test_model_task_first_request_uses_selected_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
-    session_id, parent_thread = await _completed_parent(case)
+    session_id, parent_thread, _ = await _completed_parent(case)
     selection = None
     if mode == "last_completed_turn_fork":
         selection = {"mode": "last_completed_turn_fork"}
@@ -155,9 +217,9 @@ async def test_model_task_first_request_uses_selected_history(
     if selection is not None:
         arguments["context"] = selection
     case.control.arm_match("task-child", "thread.runtime.acquired", {
-        "session_id": session_id, "execution_origin": "internal",
+        "session_id": session_id, "task_trigger": "seed",
     })
-    await case.plan(session_id, [
+    _, parent_resume, _ = await case.plan(session_id, [
         _tool_reply("task", arguments, "call_task_context"),
         {"content": "task-parent-dispatched"}, {"content": "task-parent-report-ack"},
     ])
@@ -177,17 +239,21 @@ async def test_model_task_first_request_uses_selected_history(
     with factory.for_owner_session(session_id) as owner:
         intent, = owner.control_store.list_initial_execution_intents()
         record = owner.control_store.get_thread_creation_record(intent.creation_idempotency_key)
-        member = owner.control_store.get_collaboration_member(record.delegation_id)
+        (child_row,) = owner.control_store.list_child_thread_rows()
+        assert not owner.control_store.list_team_memberships()
     await _job(case, intent.job_id)
-    await _wait_until(lambda: case.sql(session_id, parent_thread,
-        "SELECT COUNT(*) FROM executions WHERE execution_origin='internal' AND outcome='completed'")[0][0] == 1)
+    await _wait_until(lambda: _completed_delegated_result(case, session_id, parent_thread, record.delegation_id))
     wire = _wire_text(case.request(child_call)["messages"])
     assert "task-private-seed-unique" in wire
     assert ("task-history-question-unique" in wire) == (mode != "empty")
     assert ("task-history-answer-unique" in wire) == (mode in {"last_completed_turn_fork", "view_prefix_fork"})
     assert "task-parent-inflight-unique" not in wire
     assert "call_task_context" not in wire
-    assert member.state == "published" and member.child_thread_id == child_thread
+    assert (child_row.thread_id, child_row.delegation_id, child_row.title) == (
+        child_thread, record.delegation_id, "task 上下文来源-1",
+    )
+    _, next_title, _ = factory.branch_labels(session_id, parent_thread)
+    assert next_title == "task 上下文来源-2"
     assert record.purpose == "task" and record.initial_state == "running"
     assert (record.request_intent_json is not None) == (mode != "empty")
     assert (record.fork_completion_json is not None) == (mode != "empty")
@@ -226,6 +292,9 @@ async def test_model_task_first_request_uses_selected_history(
 
     monkeypatch.setattr(case.container.checkpointer.forks.source, "preflight_fork", unexpected_preflight)
     seed, reference = json.loads(record.task_seed), json.loads(record.task_reference)
+    expected_uri = thread_resource_uri(case.container.session_service.workspace_id, session_id, child_thread,
+                                      gateway_authority=seed["gateway_id"])
+    assert expected_uri in _wire_text(case.request(parent_resume)["messages"])
     kwargs = {"parent_session_id": session_id, "parent_thread_id": parent_thread,
               "parent_agent_id": seed["agent_id"], "parent_job_id": seed["parent_job_id"],
               "parent_tool_call_id": seed["parent_tool_call_id"], "description": seed["description"],
@@ -236,6 +305,7 @@ async def test_model_task_first_request_uses_selected_history(
             **kwargs, context=TypeAdapter(SessionTaskContext).validate_python(seed["context"])), "task replay")
         replay.complete()
         assert repeated.child_thread_id == child_thread and repeated.frozen_job_id == intent.job_id
+        assert repeated.child_thread_uri == expected_uri
         with pytest.raises(RuntimeError, match="冲突|conflict"):
             await case.container.session_subagent_service.delegate(
                 **kwargs, context=SessionTaskCompletedContext() if mode == "empty" else SessionTaskEmptyContext(),
@@ -253,18 +323,98 @@ async def test_model_task_first_request_uses_selected_history(
                       "job_id": intent.job_id})
 
 
+@pytest.mark.parametrize("dispatch_state", ["settled", "pending"])
+async def test_task_result_startup_recovers_frozen_delivery(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, dispatch_state: str,
+) -> None:
+    case = source_case
+    container = case.container
+    session, parent, _ = await _completed_parent(case)
+    dispatcher = container.runtime_source_dispatcher
+    saver = container.checkpointer
+
+    with monkeypatch.context() as interruption:
+        case.control.arm_match("task-result-child", "thread.runtime.acquired", {
+            "session_id": session, "task_trigger": "seed",
+        })
+        _, _, report_call = await case.plan(session, [
+            _tool_reply("task", {"description": "验证冻结委派结果"}, "call_frozen_task_result"),
+            {"content": "父执行结束"}, {"content": "确认原委派结果"},
+        ])
+        accepted = await _send(case, session, "创建委派任务")
+        event = await asyncio.to_thread(case.control.acknowledged_match, "task-result-child")
+        try:
+            await case.plan(session, [{"content": "original-frozen-child-result"}], thread_id=event["details"]["thread_id"])
+            await _job(case, accepted["job_id"])
+            if dispatch_state == "pending":
+                # 模拟结果队列已经提交，进程尚未来得及启动接续。
+                interruption.setattr(container.job_service, "dispatch_composer_input", AsyncMock())
+        finally:
+            control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+                "action": "release_match", "barrier_id": "task-result-child",
+            })
+        await _job(case, event["details"]["job_id"])
+        with container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
+            intent, = owner.control_store.list_initial_execution_intents()
+        delegation_id = intent.admission_idempotency_key
+        key = f"subagent-result:{delegation_id}"
+
+        def receipt():
+            return dispatcher.background_result_receipt(session, parent, idempotency_key=key)
+
+        await _wait_until(lambda: receipt() is not None)
+        if dispatch_state == "settled":
+            await _wait_until(lambda: _completed_delegated_result(case, session, parent, delegation_id))
+
+    before = receipt()
+    assert before is not None and before.disposition == ("opened" if dispatch_state == "settled" else "queued")
+    output = saver.execution_output
+
+    def changed_projection(*args, **kwargs):
+        return "changed-child-result", output(*args, **kwargs)[1]
+
+    projection = Mock(side_effect=changed_projection)
+    calls = case.call_count(session, parent)
+    monkeypatch.setattr(saver, "execution_output", projection)
+    await container.thread_initial_execution_service.start()
+    await _wait_until(lambda: _completed_delegated_result(case, session, parent, delegation_id))
+    assert not any(call.args[1] == event["details"]["thread_id"] for call in projection.call_args_list)
+    after = receipt()
+    assert after is not None and after.disposition == "opened" and after.job_id
+    assert (after.operation_id, after.message_id, after.received_commit_id, after.submission_hash) == (
+        before.operation_id, before.message_id, before.received_commit_id, before.submission_hash,
+    )
+    if before.disposition == "opened":
+        assert after == before
+    origin = saver.execution_admission_for_job(session, thread_id=parent, job_id=accepted["job_id"])
+    with pytest.raises(MessageSubmissionConflictError, match="原提交不一致"):
+        await dispatcher.submit_background_result(
+            session, parent,
+            internal_message_factory.build(kind="session_message", control="原操作的新消息", sections=(
+                PromptSection("control_context", {"source_id": delegation_id}),
+                PromptSection("session_message", "不同正文"),
+            ), metadata={"source": "send_message_to_thread", "kind": "result"}),
+            source_id=f"subagent:{delegation_id}:result", idempotency_key=key,
+            batch=f"delegation:{origin.execution_id}", source_execution_id=origin.execution_id,
+        )
+    assert case.call_count(session, parent) == calls + int(dispatch_state == "pending")
+    wire = _wire_text(case.request(report_call)["messages"])
+    assert "original-frozen-child-result" in wire and "changed-child-result" not in wire
+
+
 @pytest.mark.parametrize("phase", ["thread.creation.prepared", "copy.target.prepared", "materialized", "published",
                                     "copy.source.before_captured_cas", "copy.source.captured"])
 async def test_task_context_recovers_original_creation_and_initial_intent(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, monkeypatch: pytest.MonkeyPatch, phase: str,
 ) -> None:
     case, container = source_case, source_case.container
-    session_id, parent_thread = await _completed_parent(case)
+    session_id, parent_thread, parent_job = await _completed_parent(case)
+    model_binding = _parent_model_binding(case, session_id, parent_thread, parent_job)
     # 此组只验证创建与真实准入，Job 执行已由上组验证。
     monkeypatch.setattr(container.session_subagent_service, "_bind_owner", AsyncMock())
     forks = container.session_context_fork_service
     delegate = {"parent_session_id": session_id, "parent_thread_id": parent_thread, "parent_agent_id": "default",
-                "parent_job_id": "task-recovery-parent", "parent_tool_call_id": "task-recovery-call",
+                "parent_job_id": parent_job, "parent_tool_call_id": "task-recovery-call",
                 "description": "task-recovery-seed", "subagent_type": "general-purpose", "context": TypeAdapter(SessionTaskContext).validate_python({
                     "mode": "view_prefix_fork", "item_id": _first_response_item(case, session_id, parent_thread),
                 })}
@@ -294,7 +444,9 @@ async def test_task_context_recovers_original_creation_and_initial_intent(
             failure.setattr(forks, "_materialize", materialize_then_stop)
         else:
             failure.setattr(SessionControlStore, "publish_thread_creation_record", publish_then_stop)
-        with pytest.raises(asyncio.CancelledError), _seed_trace({"gateway_id": case.gateway_id, "request_id": None}):
+        with pytest.raises(asyncio.CancelledError), _seed_trace(
+            {"gateway_id": case.gateway_id, "request_id": None}, model_binding=model_binding,
+        ):
             await deadline.wait(container.session_subagent_service.delegate(**delegate), "injected task interruption")
     factory = container.thread_initial_execution_service._factory
     with factory.for_owner_session(session_id) as owner:
@@ -324,7 +476,7 @@ async def test_task_context_recovers_original_creation_and_initial_intent(
     restarted = SessionContextForkService(
         session_service=container.session_service, checkpointer=container.checkpointer,
         thread_creation_factory=factory, goal_service=container.goal_service,
-        terminal_resource_owner=container.terminal_resource_owner, browser_resource_owner=container.browser_resource_owner,
+        resource_owners={"terminal": container.terminal_resource_owner, "browser": container.browser_resource_owner},
     )
     await deadline.wait(restarted.recover_prepared_forks(), "recover frozen task creation")
     deadline.complete()
@@ -338,7 +490,7 @@ async def test_task_context_recovers_original_creation_and_initial_intent(
             frozen.child_thread_id, frozen.request_intent_json, frozen.preimage_hash,
         )
         assert record.state == "published" and record.fork_completion_json is not None
-        assert owner.control_store.get_collaboration_member(record.delegation_id).state == "published"
+        assert not owner.control_store.list_team_memberships()
         assert len(owner.control_store.list_child_thread_rows()) == 1
         for _ in range(2):
             worker = InitialExecutionBindingWorker(store=owner.control_store, claim_owner="task-test", binder=container.thread_initial_execution_service.binder)
@@ -364,7 +516,7 @@ async def test_child_task_uses_exact_caller_history_and_reports_to_caller(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
 ) -> None:
     case = source_case
-    session_id, main = await _completed_parent(case)
+    session_id, main, _ = await _completed_parent(case)
     parent = await _idle_child(case, deadlines, session_id, main, "task-parent-idle")
     sibling = await _idle_child(case, deadlines, session_id, main, "task-sibling-idle")
     for thread_id, marker in ((parent, "caller-only-history"), (sibling, "sibling-only-history"), (main, "main-later-history")):
@@ -372,7 +524,7 @@ async def test_child_task_uses_exact_caller_history_and_reports_to_caller(
         accepted = await _send_thread(case, session_id, thread_id, marker + "-question")
         await _job(case, accepted["job_id"])
     case.control.arm_match("nested-task-child", "thread.runtime.acquired", {
-        "session_id": session_id, "execution_origin": "internal",
+        "session_id": session_id, "task_trigger": "seed",
     })
     await case.plan(session_id, [
         _tool_reply("task", {"description": "nested-task-private-seed", "context": {"mode": "last_completed_turn_fork"}}, "call_nested_task"),
@@ -393,19 +545,20 @@ async def test_child_task_uses_exact_caller_history_and_reports_to_caller(
     with case.container.thread_initial_execution_service._factory.for_owner_session(session_id) as owner:
         intent, = owner.control_store.list_initial_execution_intents()
         record = owner.control_store.get_thread_creation_record(intent.creation_idempotency_key)
-        member = owner.control_store.get_collaboration_member(record.delegation_id)
+        assert not owner.control_store.list_team_memberships()
     await _job(case, intent.job_id)
-    await _wait_until(lambda: case.sql(session_id, parent,
-        "SELECT COUNT(*) FROM executions WHERE execution_origin='internal' AND outcome='completed'")[0][0] == 1)
+    await _wait_until(lambda: _completed_delegated_result(case, session_id, parent, record.delegation_id))
     wire = _wire_text(case.request(child_call)["messages"])
     for marker in ("caller-only-history-question", "caller-only-history-answer", "nested-task-private-seed"):
         assert marker in wire
     for marker in ("sibling-only-history", "main-later-history", "nested-parent-inflight", "call_nested_task"):
         assert marker not in wire
-    assert member.coordinator_thread_id == parent
+    assert record.delegating_thread_id == parent
     assert json.loads(record.request_intent_json)["source_thread_id"] == parent
     for thread_id in (main, sibling):
-        assert not case.sql(session_id, thread_id, "SELECT execution_id FROM executions WHERE execution_origin='internal'")
+        assert case.container.runtime_source_dispatcher.background_result_receipt(
+            session_id, thread_id, idempotency_key=f"subagent-result:{record.delegation_id}",
+        ) is None
 
 
 @pytest.mark.parametrize("phase", ["materialized_error", "publish_error", "delete_live", "delete_abandoned"])
@@ -413,7 +566,8 @@ async def test_task_context_abort_and_session_deletion_use_original_owner(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, monkeypatch: pytest.MonkeyPatch, phase: str,
 ) -> None:
     case, container = source_case, source_case.container
-    session_id, parent = await _completed_parent(case)
+    session_id, parent, parent_job = await _completed_parent(case)
+    model_binding = _parent_model_binding(case, session_id, parent, parent_job)
     factory = container.thread_initial_execution_service._factory
     resolver = container.session_service.path_resolver
     monkeypatch.setattr(container.session_subagent_service, "_bind_owner", AsyncMock())
@@ -441,10 +595,10 @@ async def test_task_context_abort_and_session_deletion_use_original_owner(
     deadline = deadlines.for_operation(target=session_id, operation_key="task-abort")
 
     async def delegate():
-        with _seed_trace({"gateway_id": case.gateway_id, "request_id": None}):
+        with _seed_trace({"gateway_id": case.gateway_id, "request_id": None}, model_binding=model_binding):
             return await container.session_subagent_service.delegate(
                 parent_session_id=session_id, parent_thread_id=parent, parent_agent_id="default",
-                parent_job_id="task-abort-parent", parent_tool_call_id="task-abort-call",
+                parent_job_id=parent_job, parent_tool_call_id="task-abort-call",
                 description="task-abort-seed", subagent_type="general-purpose", context=TypeAdapter(SessionTaskContext).validate_python({
                     "mode": "view_prefix_fork", "item_id": _first_response_item(case, session_id, parent),
                 }),
@@ -482,7 +636,7 @@ async def test_task_context_abort_and_session_deletion_use_original_owner(
             key, = key_holder
             record = owner.control_store.get_thread_creation_record(key)
             assert record.state == "aborted"
-            assert owner.control_store.get_collaboration_member(key).state == "cancelled"
+            assert not owner.control_store.list_team_memberships()
             assert not owner.control_store.list_initial_execution_intents()
             assert not owner.control_store.list_child_thread_rows()
             capture = resolver.catalog_store.get_fork_source_capture(creation_key=key)

@@ -1,4 +1,5 @@
 import { spyOn } from "bun:test";
+import { LOCAL_DATABASES } from "../state/browserPersistence";
 import * as storage from "../state/workspaceFiles/intentStore";
 import { restoreGlobalDescriptor } from "./testGlobals";
 
@@ -24,6 +25,9 @@ export function installWorkspaceFileIntentStoreMock() {
           relative_child_path: "", client_ref: "unit-file-intent" },
       };
       records.set(record.intent.client_operation_id, record);
+      const publisher = new BroadcastChannel(LOCAL_DATABASES.files.name);
+      try { publisher.postMessage({ gatewayId: record.scope.gatewayId, workspaceId: record.scope.workspaceId }); }
+      finally { publisher.close(); }
       return record;
     }),
     spyOn(store, "accept").mockImplementation(async (record, receipt) => {

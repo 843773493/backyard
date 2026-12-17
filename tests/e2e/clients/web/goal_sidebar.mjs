@@ -83,9 +83,9 @@ try {
   await expect(panel).toContainText("已暂停");
   await expect(panel).toContainText("Token 0 / 1,000");
   await panel.getByRole("button", { name: "编辑", exact: true }).click();
-  let dialog = page.getByRole("dialog", { name: "编辑 Goal", exact: true });
+  let dialog = page.getByRole("dialog", { name: "编辑会话目标", exact: true });
   await dialog.getByRole("textbox", { name: "目标" }).fill("通过界面编辑的 Goal");
-  await dialog.getByRole("button", { name: "保存 Goal", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存会话目标", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(panel).toContainText("通过界面编辑的 Goal");
   const edited = (await goalSnapshot(first)).goal;
@@ -106,7 +106,7 @@ try {
   await expect(panel).toContainText(edited.objective);
 
   await panel.getByRole("button", { name: "编辑", exact: true }).click();
-  await page.getByRole("dialog", { name: "编辑 Goal", exact: true })
+  await page.getByRole("dialog", { name: "编辑会话目标", exact: true })
     .getByRole("button", { name: "关闭", exact: true }).click();
   await selectSession(second);
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -119,23 +119,23 @@ try {
   assert.equal((await goalSnapshot(second)).goal, null);
   assert.deepEqual(legacyReads, []);
   await input.fill("");
-  await panel.getByRole("button", { name: "新建 Goal", exact: true }).click();
-  dialog = page.getByRole("dialog", { name: "新建 Goal", exact: true });
-  await expect(dialog.getByRole("button", { name: "开始 Goal", exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "新建会话目标", exact: true }).click();
+  dialog = page.getByRole("dialog", { name: "新建会话目标", exact: true });
+  await expect(dialog.getByRole("button", { name: "开始会话目标", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   assert(taskSubscriptions.every(items => items.filter(item => item.session_id === second.session_id).length <= 2),
     "空 Goal 详情必须复用父列表快照，不增加第三个任务观察者");
   await selectSession(first);
   await expect(panel).toContainText(edited.objective);
-  await panel.getByRole("button", { name: "删除 Goal", exact: true }).click();
+  await panel.getByRole("button", { name: "删除会话目标", exact: true }).click();
   const confirmation = page.getByRole("dialog");
   await expect(confirmation).toContainText("会话消息保留");
   await confirmation.getByRole("button", { name: "取消", exact: true }).click();
   assert.equal((await goalSnapshot(first)).goal.goal_id, original.goal_id);
-  await panel.getByRole("button", { name: "删除 Goal", exact: true }).click();
-  await page.getByRole("dialog", { name: "删除当前 Goal？", exact: true })
-    .getByRole("button", { name: "删除 Goal", exact: true }).click();
-  await expect(panel.getByRole("region", { name: "当前 Goal", exact: true })).toContainText("当前会话没有 Goal");
+  await panel.getByRole("button", { name: "删除会话目标", exact: true }).click();
+  await page.getByRole("dialog", { name: "删除当前会话目标？", exact: true })
+    .getByRole("button", { name: "删除会话目标", exact: true }).click();
+  await expect(panel.getByRole("region", { name: "当前会话目标", exact: true })).toContainText("当前会话没有目标");
   const cleared = await goalSnapshot(first);
   assert.equal(cleared.goal, null);
   assert.equal(cleared.control_revision, edited.control_revision + 1);
@@ -144,7 +144,7 @@ try {
   await panel.getByRole("button", { name: "新建任务", exact: true }).click();
   await panel.getByRole("button", { name: "自定义", exact: true }).click();
   let taskForm = panel.getByRole("form", { name: "创建任务" });
-  assert.equal(await taskForm.getByLabel("工作 Thread URI", { exact: true }).inputValue(),
+  assert.equal(await taskForm.getByLabel("工作线程链接", { exact: true }).inputValue(),
     `boxteam://workspace/${first.workspace_id}/resources/session/${first.session_id}/threads/${first.thread_id}`);
   await taskForm.getByLabel("任务名称", { exact: true }).fill("会话侧栏创建的任务");
   await taskForm.getByLabel("提示内容", { exact: true }).fill("服务上线后检查状态");
@@ -161,7 +161,7 @@ try {
   await taskForm.getByLabel("任务名称", { exact: true }).fill("会话侧栏编辑的任务");
   await taskForm.getByRole("button", { name: "保存任务", exact: true }).click();
   await expect(panel.getByRole("heading", { name: "会话侧栏编辑的任务", exact: true })).toBeVisible();
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.automation.focus"));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.persistentTasks.focus"));
   const workspaceTasks = page.getByRole("region", { name: "工作区任务", exact: true });
   await workspaceTasks.getByRole("button", { name: "会话侧栏编辑的任务", exact: true }).click();
   await expect(workspaceTasks.getByRole("button", { name: "恢复任务", exact: true })).toBeVisible();

@@ -19,10 +19,17 @@ from app.abstractions.workspace_resources import (
     RetentionScope,
 )
 from app.core.exceptions import ForbiddenError
+from app.core.filesystem import native_io_path
+from app.schemas.internal_v2.workspace_resource import BrowserCapturePageDTO
+from app.services.business.browser_resources.captures import (
+    list_browser_captures,
+    resolve_browser_capture,
+)
 from app.services.business.browser_resources.html_preview import PreviewSource
 from app.services.business.browser_resources.operations import BrowserOperations
 from app.services.business.workspace_resources.creation import create_resource
 from app.services.business.workspace_resources.facts import (
+    can_change_browser_policy,
     observe_resource,
     resource_projection,
 )
@@ -34,6 +41,7 @@ from app.services.business.workspace_resources.owner import (
     WorkspaceResourceOwner,
 )
 from app.services.business.workspace_resources.records import ThreadRef
+from app.services.infrastructure.workspace_files.filesystem import PreparedFileDownload
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +52,15 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
     _transport: BrowserTransport
     _runtime_observers = 0
     _runtime_changes_task: asyncio.Task[None] | None = None
+
+    def capture_page(self, gateway_id: str, *, before: str | None, limit: int) -> BrowserCapturePageDTO:
+        return list_browser_captures(self.workspace_root, self.workspace_id, gateway_id, before, limit)
+
+    def capture_download(self, gateway_id: str, uri: str) -> PreparedFileDownload:
+        return resolve_browser_capture(self.workspace_root, self.workspace_id, gateway_id, uri)
+
+    def delete_capture(self, gateway_id: str, uri: str) -> None:
+        native_io_path(self.capture_download(gateway_id, uri).path).unlink()
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
         self._runtime_observers += 1
@@ -85,7 +102,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
         async with self._resource_locks.setdefault("persistent-browser", Lock()):
             candidates = tuple(
                 record.resource_id for record in self._store.all()
-                if record.source_thread is None and (
+                if record.uses_persistent_browser_profile and (
                     record.status != "deleted" or record.reconciliation_status != "verified"
                 )
             )
@@ -111,14 +128,15 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
                         return result["browser"]
                     if record.status != "deleted":
                         raise ResourceConflict("持久浏览器前次运行尚未核实停止")
-            await self.recover(())
-            async with AsyncExitStack() as admission, BrowserOperations(
-                self, None, holder_id, operation_id, None, admission=admission,
+            async with self.operation(
+                session_id=None, thread_id=None, holder_id=holder_id, operation_id=operation_id,
             ) as operation:
-                return await operation.create_browser(retention_scope="workspace", title="Chromium", url="about:blank")
+                return await operation.create_browser(
+                    retention_scope="workspace", title="Chromium", url="about:blank", persistent=True,
+                )
 
     async def create_browser(
-        self, *, session_id: str, holder_id: str, operation_id: str,
+        self, *, session_id: str | None, holder_id: str, operation_id: str,
         thread_id: str | None = None, retention_scope: RetentionScope = "thread",
         title: str = "Browser", url: str = "about:blank",
         viewport: dict[str, int] | None = None, device_profile: str | None = None,
@@ -136,26 +154,26 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
     async def _create(
         self, *, operation: BrowserOperations, retention_scope: RetentionScope, title: str, url: str,
         viewport: dict[str, int] | None, device_profile: str | None,
-        device_orientation: str | None,
+        device_orientation: str | None, persistent: bool,
     ) -> ResourceSnapshot:
         return await create_resource(
-            self, operation=operation, retention_scope=retention_scope, title=title,
+            self, operation=operation, retention_scope=retention_scope, title=title, persistent_browser=persistent,
             create=lambda record: self._transport.create_browser(
                 browser_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, url=url, viewport=viewport, device_profile=device_profile,
                 device_orientation=device_orientation,
-                **({"persistent": True} if record.source_thread is None else {}),
+                **({"persistent": True} if persistent else {}),
             ),
         )
 
     @asynccontextmanager
     async def operation(
-        self, *, session_id: str, thread_id: str | None, holder_id: str,
+        self, *, session_id: str | None, thread_id: str | None, holder_id: str,
         operation_id: str, created_by_turn_id: str | None = None,
         activity_source: dict[str, str] | None = None,
     ) -> AsyncIterator[BrowserOperations]:
         async with AsyncExitStack() as admission:
-            ref = await admission.enter_async_context(self.admit_thread(session_id, thread_id))
+            ref = await admission.enter_async_context(self.admit_resource_source(session_id, thread_id, created_by_turn_id))
             await self.recover(())
             async with BrowserOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,
@@ -187,6 +205,11 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
                         raise ResourceConflict("临时 Browser 操作必须绑定有效关联 Thread")
                     if thread is not None and thread not in record.thread_associations:
                         raise ResourceConflict("Thread 尚未关联 Browser")
+                    if action == "resource-policy":
+                        if not can_change_browser_policy(record):
+                            raise ResourceConflict("只有已核实运行且保留到工作区的普通浏览器可以设置后台运行")
+                        if payload.get("policy") not in ("automatic", "keep_alive"):
+                            raise ValueError("未知浏览器运行策略")
                     lease_id = await access.enter_async_context(
                         self._management_lease(record, thread, holder_id, operation_id),
                     )

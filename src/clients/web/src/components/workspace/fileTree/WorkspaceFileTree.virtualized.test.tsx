@@ -107,7 +107,6 @@ async function mount(
           apiPort={port}
           workspaceId={WORKSPACE_KEY}
           workspaceName="project"
-          sessionId=""
           activeFilePath={activeFilePath}
           searchOpen={searchOpen}
           collapseVersion={0}
@@ -128,7 +127,7 @@ async function mount(
 
 function rowFor(renderer: ReactTestRenderer, title: string) {
   return renderer.root.findAll(
-    (node) => typeof node.props?.onClick === "function" && node.props.title === title,
+    (node) => node.type === "button" && typeof node.props?.onClick === "function" && node.props["data-file-uri"] === title,
   );
 }
 

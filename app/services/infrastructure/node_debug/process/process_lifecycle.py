@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Literal
 
+from websockets.exceptions import WebSocketException
+
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.node_debug import NodeDebugRunClaim
 from app.services.infrastructure.node_debug.process.launch_claim import (
@@ -17,6 +19,7 @@ from app.services.infrastructure.node_debug.runtime_state import (
     NodeDebugLaunchClaimReader,
     NodeDebugLaunchClaimWriter,
     NodeDebugPendingActionAppender,
+    NodeDebugPluginRuntimeProtocol,
     NodeDebugProcessLeaseSettler,
     NodeDebugRuntime,
     NodeDebugSessionManifestWriter,
@@ -27,7 +30,37 @@ from app.services.infrastructure.node_debug.session.thread_owner import (
     NodeDebugRunOwner,
 )
 
-RecoverNodeDebugRun = Callable[[NodeDebugRunClaim], Awaitable[NodeDebugClaimRecoveryDecision]]
+RecoverNodeDebugRun = Callable[[NodeDebugRunClaim, bool], Awaitable[NodeDebugClaimRecoveryDecision]]
+
+
+async def stop_and_verify_exit(
+    plugin: NodeDebugPluginRuntimeProtocol, *, run_id: str, process_instance_id: str | None,
+) -> tuple[int | None, str | None]:
+    """返回原 run 的退出码及失败原因。信号退出也可以没有退出码。"""
+    def exit_not_confirmed(result: dict[str, object]) -> str | None:
+        if (not process_instance_id or result.get("run_id") != run_id
+                or result.get("process_instance_id") != process_instance_id):
+            return "回执不属于原run"
+        if result.get("status") != "exited":
+            return f"未确认目标进程退出: status={result.get('status')!r}"
+        return None
+
+    try:
+        result = await plugin.stop()
+        stop_failure = exit_not_confirmed(result)
+    except (OSError, WebSocketException) as error:
+        stop_failure = type(error).__name__
+    if stop_failure is not None:
+        # 未获终态不证明停止未执行。只从原绑定查同一实例，不能再发 stop。
+        try:
+            result = await plugin.status()
+            status_failure = exit_not_confirmed(result)
+        except (OSError, WebSocketException, RuntimeError, TypeError) as error:
+            status_failure = type(error).__name__
+        if status_failure is not None:
+            return None, f"停止结果未知: stop={stop_failure}, status={status_failure}"
+    code = result.get("exit_code")
+    return (code if type(code) is int else None), None
 
 
 class NodeDebugProcessLifecycle:
@@ -67,22 +100,17 @@ class NodeDebugProcessLifecycle:
             )
 
     async def reconcile_persisted_claim(
-        self, owner: NodeDebugRunOwner,
+        self, owner: NodeDebugRunOwner, *, stop: bool = False,
     ) -> NodeDebugClaimRecoveryDecision | None:
         if self._runtimes.get(owner) is not None:
             return None
         claim = await run_sync_shielded(self._read_launch_claim, owner)
         if claim is None or claim.phase == "settled":
             return None
-        if claim.phase == "execution_lost":
+        if claim.phase == "execution_lost" and not stop:
             return NodeDebugClaimRecoveryDecision("execution_lost", claim.reconcile_reason or "原 Debug run 已失效")
-        try:
-            decision = await self._recover_run(claim)
-        except Exception as error:  # noqa: BLE001 - 冷恢复失败必须结算为明确 execution_lost
-            decision = NodeDebugClaimRecoveryDecision(
-                "execution_lost",
-                f"无法连接原 Debug run 查询状态: {type(error).__name__}: {error}",
-            )
+        # 本地初始化或通信失败不属于原插件给出的运行事实，不能改写持久 claim。
+        decision = await self._recover_run(claim, stop)
         if decision.outcome == "running":
             return decision
         if decision.outcome == "settled":
@@ -93,12 +121,13 @@ class NodeDebugProcessLifecycle:
             await self._write_launch_claim(claim_marked(claim, phase="settled"))
             await self._record_claim_action(owner, "execution_settled", decision.reason)
             return decision
-        await self._write_launch_claim(
-            claim_marked(claim, phase="execution_lost", reason=decision.reason)
-        )
-        await self._record_claim_action(
-            owner, "execution_lost", decision.reason, result="error",
-        )
+        if claim.phase != "execution_lost" or claim.reconcile_reason != decision.reason:
+            await self._write_launch_claim(
+                claim_marked(claim, phase="execution_lost", reason=decision.reason)
+            )
+            await self._record_claim_action(
+                owner, "execution_lost", decision.reason, result="error",
+            )
         return decision
 
     async def _record_claim_action(
@@ -130,6 +159,7 @@ class NodeDebugProcessLifecycle:
         runtime: NodeDebugRuntime,
         *,
         clear_error: bool = True,
+        actor: Literal["human", "ai", "system"] = "system",
     ) -> Literal["stopped", "reconcile_required"]:
         already_settled = runtime.plugin_runtime is None and runtime.target_exited
         if not already_settled and runtime.plugin_runtime is None:
@@ -178,29 +208,16 @@ class NodeDebugProcessLifecycle:
             runtime.error_message = f"停止调试进程失败，目标状态仍可通过原插件查询: {failure_reason}"
             self._append_action(
                 runtime, "stop_result_unknown", runtime.error_message,
-                actor="system", result="error",
+                actor=actor, result="error",
             )
         return "reconcile_required"
 
     async def terminate_and_verify(self, runtime: NodeDebugRuntime) -> str | None:
-        plugin = runtime.plugin_runtime
-        if plugin is None:
+        if runtime.plugin_runtime is None:
             return "当前Backend没有原Debug插件run连接；拒绝按本机PID停止目标"
-        try:
-            result = await plugin.stop()
-        except (ConnectionError, TimeoutError, OSError) as error:
-            try:
-                result = await plugin.status()
-            except (ConnectionError, TimeoutError, OSError) as status_error:
-                return (
-                    "停止结果未知，且无法通过原Debug插件查询run状态: "
-                    f"stop={type(error).__name__}, status={type(status_error).__name__}"
-                )
-        if (result.get("run_id") != runtime.run_id
-                or result.get("process_instance_id") != runtime.process_instance_id):
-            return "Debug插件状态回执不属于原run"
-        if result.get("status") != "exited":
-            return f"Debug插件未确认目标进程退出: status={result.get('status')!r}"
-        code = result.get("exit_code")
-        confirm_target_exit(runtime, code if type(code) is int else None)
-        return None
+        code, failure_reason = await stop_and_verify_exit(
+            runtime.plugin_runtime, run_id=runtime.run_id, process_instance_id=runtime.process_instance_id,
+        )
+        if failure_reason is None:
+            confirm_target_exit(runtime, code)
+        return failure_reason

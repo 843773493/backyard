@@ -42,6 +42,7 @@ from app.schemas.internal_v2.message_stream import (
 )
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
+    NodeDebugConfigurationsSnapshotDTO,
     NodeDebugStateDTO,
     NodeDebugThreadSummaryDTO,
 )
@@ -56,8 +57,10 @@ from app.schemas.internal_v2.session import (
 )
 from app.schemas.internal_v2.session_navigation.copy_scope import WorkspaceCopyProgress
 from app.schemas.internal_v2.session_navigation.operations import NavigationSnapshotDTO
+from app.schemas.internal_v2.thread_notices import ThreadNoticeState
 from app.schemas.internal_v2.tool_test import ToolTestRunDTO, ToolTestUnconfirmedDTO
 from app.schemas.internal_v2.trace import TraceEventDTO
+from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
 from app.schemas.internal_v2.user_question import UserQuestionSummaryDTO
 from app.schemas.internal_v2.workspace import WorkspaceFileChangeBatchDTO
 from app.schemas.internal_v2.workspace_resource import WorkspaceResourceChangesDTO
@@ -74,6 +77,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         ChannelSnapshotDTO,
         GatewayConfigEventDTO,
         NodeDebugConfigurationDTO,
+        NodeDebugConfigurationsSnapshotDTO,
         NodeDebugStateDTO,
         NodeDebugThreadSummaryDTO,
         GatewayDiagnosticLogDTO,
@@ -88,12 +92,14 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         McpConnectionOperationListResponseDTO,
         McpConnectionOperationResponseDTO,
         TraceEventDTO,
+        TranscriptContextNoticesDTO,
         TranscriptPositionDTO,
         TranscriptSettledDTO,
         NavigationSnapshotDTO,
         WorkspaceCopyProgress,
         WorkspaceResourceChangesDTO,
         UserQuestionSummaryDTO,
+        ThreadNoticeState,
         WorkspaceFileChangeBatchDTO,
         SseErrorDTO,
         PersistentTaskListDTO,

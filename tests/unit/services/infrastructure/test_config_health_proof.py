@@ -6,27 +6,42 @@ from pathlib import Path
 import pytest
 
 from app.core.mounted_workspaces import MountedWorkspace
+from app.core.path_utils import get_workspace_config_path
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config import ConfigRestartRequiredError
+from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from configs import WORKSPACE_CONFIG_VERSION
+
+
+@pytest.fixture
+def workspace_root(tmp_path: Path) -> Path:
+    return tmp_path / "workspace"
+
+
+@pytest.fixture
+def workspace_config(workspace_root: Path) -> tuple[Path, dict]:
+    path = get_workspace_config_path(workspace_root)
+    path.parent.mkdir(parents=True)
+    document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "builtin:workspace", "settings": {"workspace": {}}}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path, document
 
 
 async def test_active_health_proof_does_not_resolve_unused_model_credentials(
-    tmp_path: Path,
+    workspace_root: Path,
     monkeypatch: pytest.MonkeyPatch,
+    workspace_config,
 ) -> None:
     monkeypatch.setenv("OPENCODE_ZEN_API_KEY", "selected-provider-secret")
     monkeypatch.delenv("KILO_API_KEY", raising=False)
-    workspace_root = tmp_path / "workspace"
-    config_path = tmp_path / "workspace.jsonc"
     config_dir = Path.cwd() / "configs"
 
     with WorkspaceStateStore(workspace_root=workspace_root) as store:
         initial = ConfigService(
             config_dir=config_dir,
-            config_path=config_path,
             workspace_root=workspace_root,
             workspace_state_store=store,
         )
@@ -35,7 +50,6 @@ async def test_active_health_proof_does_not_resolve_unused_model_credentials(
     with WorkspaceStateStore(workspace_root=workspace_root) as store:
         service = ConfigService(
             config_dir=config_dir,
-            config_path=config_path,
             workspace_root=workspace_root,
             workspace_state_store=store,
         )
@@ -55,8 +69,9 @@ async def test_active_health_proof_does_not_resolve_unused_model_credentials(
 
 @pytest.mark.asyncio
 async def test_pending_restart_and_health_proof_do_not_resolve_model_credentials(
-    tmp_path: Path,
+    workspace_root: Path,
     monkeypatch: pytest.MonkeyPatch,
+    workspace_config,
 ) -> None:
     secret_names = (
         "OPENCODE_ZEN_API_KEY",
@@ -68,24 +83,18 @@ async def test_pending_restart_and_health_proof_do_not_resolve_model_credentials
     for secret_name in secret_names:
         monkeypatch.setenv(secret_name, f"test-value-{secret_name}")
 
-    workspace_root = tmp_path / "workspace"
-    config_path = tmp_path / "workspace.jsonc"
+    config_path, document = workspace_config
     config_dir = Path.cwd() / "configs"
     store = WorkspaceStateStore(workspace_root=workspace_root)
     try:
         service = ConfigService(
             config_dir=config_dir,
-            config_path=config_path,
             workspace_root=workspace_root,
             workspace_state_store=store,
         )
         service.validate_workspace_config()
-        config_path.write_text(
-            json.dumps(
-                {"mcp": {"supervision": {"sealed_call_timeout_seconds": 2000}}}
-            ),
-            encoding="utf-8",
-        )
+        document["settings"]["workspace"]["mcp"] = {"supervision": {"sealed_call_timeout_seconds": 2000}}
+        config_path.write_text(json.dumps(document), encoding="utf-8")
 
         async def require_restart(*_args: object) -> None:
             raise ConfigRestartRequiredError(
@@ -106,7 +115,16 @@ async def test_pending_restart_and_health_proof_do_not_resolve_model_credentials
         fencing_token = pending.fencing_token
         for secret_name in secret_names:
             monkeypatch.delenv(secret_name, raising=False)
-        contract = service.get_pending_startup_contract(candidate_ref=candidate_ref)
+        prepared = service.prepare_managed_restart()
+        assert prepared is not None and prepared.candidate_ref == candidate_ref
+        assert store.get_pending_config_candidate(config_domain="workspace") == pending
+        with pytest.raises(ConfigConflictError, match="排空期间已变化"):
+            service.start_managed_restart(prepared.model_copy(update={"target_generation": "old-generation"}))
+        contract = service.start_managed_restart(prepared)
+        assert not service.managed_restart_committed(candidate_ref=candidate_ref, proof=contract.expected_proof)
+        assert contract.fencing_token == fencing_token
+        assert contract.expected_proof.fencing_token_digest != fencing_token
+        assert "fencing_token" not in contract.expected_proof.model_dump()
     finally:
         store.close()
 
@@ -120,7 +138,6 @@ async def test_pending_restart_and_health_proof_do_not_resolve_model_credentials
     with WorkspaceStateStore(workspace_root=workspace_root) as restored_store:
         restored = ConfigService(
             config_dir=config_dir,
-            config_path=config_path,
             workspace_root=workspace_root,
             workspace_state_store=restored_store,
             startup_mount=startup_mount,
@@ -128,7 +145,7 @@ async def test_pending_restart_and_health_proof_do_not_resolve_model_credentials
         restored.get_snapshot()
         proof = restored.get_loaded_config_proof()
         assert proof["loaded_source"] == "pending"
-        assert proof["secret_binding_digest"] == contract["secret_binding_digest"]
+        assert proof == contract.expected_proof.model_dump()
         assert proof["generation_id"] == generation
         primary = ModelReferenceDTO(provider_id="primary", model_id="default")
         with pytest.raises(ValueError, match="OPENCODE_ZEN_API_KEY 未设置"):

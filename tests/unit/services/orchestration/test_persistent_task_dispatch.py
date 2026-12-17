@@ -18,7 +18,7 @@ def dispatch_case():
     })
     task = SimpleNamespace(revision=4, lifecycle="active", configuration=SimpleNamespace(
         policies=SimpleNamespace(completion="continuous")))
-    store.get_automation.return_value = task
+    store.get_persistent_task.return_value = task
     return store, job, task
 
 
@@ -27,7 +27,7 @@ def test_disabled_task_does_not_start(dispatch_case, lifecycle):
     store, job, task = dispatch_case
     task.lifecycle = lifecycle
     assert pending_task_dispatch_reason(job, store=store) is not None
-    store.get_automation.assert_called_once_with("task")
+    store.get_persistent_task.assert_called_once_with("task")
 
 
 def test_changed_task_does_not_start(dispatch_case):
@@ -69,4 +69,4 @@ def test_goal_rechecked_against_original_control_revision(dispatch_case, change)
         goal.thread_id = "other-thread"
     store.goal_read.return_value = None if change == "removed" else goal
     assert (pending_task_dispatch_reason(job, store=store) is None) is (change == "unchanged")
-    store.get_automation.assert_not_called()
+    store.get_persistent_task.assert_not_called()

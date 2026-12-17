@@ -15,16 +15,16 @@ const { default: Model } = await import(${JSON.stringify(new URL('./ComposerMode
 const { default: Tools } = await import(${JSON.stringify(new URL('../settings/AgentToolTree.tsx', import.meta.url).href)});
 const { COMPOSER_SLASH_COMMANDS } = await import(${JSON.stringify(new URL('../../state/slashCommands.ts', import.meta.url).href)});
 const { GOAL_STATUS_LABELS } = await import(${JSON.stringify(new URL('../../state/sessionGoal.ts', import.meta.url).href)});
-const { default: Goal } = await import(${JSON.stringify(new URL('../cards/GoalManagerCard.tsx', import.meta.url).href)});
+const { default: Goal } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/GoalManagerCard.tsx', import.meta.url).href)});
 const { default: Usage } = await import(${JSON.stringify(new URL('../chat/turn/ResponseUsage.tsx', import.meta.url).href)});
 const { default: WarmConfirm } = await import(${JSON.stringify(new URL('../shell/WarmConfirmProvider.tsx', import.meta.url).href)});
 const { default: TaskEditor } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/TaskEditor.tsx', import.meta.url).href)});
 const { default: TaskHistory } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/TaskRunHistory.tsx', import.meta.url).href)});
 const { taskSchedule, taskLabel } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/taskPresentation.ts', import.meta.url).href)});
 const { default: RequestLog } = await import(${JSON.stringify(new URL('../panels/inspectionPanels/RequestLogCard.tsx', import.meta.url).href)});
-const { default: Changes } = await import(${JSON.stringify(new URL('../workspace/sessionChanges/SessionChangesTree.tsx', import.meta.url).href)});
 const resourceDisplay = await import(${JSON.stringify(new URL('../../state/display/resourceDisplay.ts', import.meta.url).href)});
 const { default: ChildConversation } = await import(${JSON.stringify(new URL('../panels/sessionPanels/ChildThreadConversation.tsx', import.meta.url).href)});
+const { default: TooltipButton } = await import(${JSON.stringify(new URL('../overlays/TooltipButton.tsx', import.meta.url).href)});
 const { parsePortLiteral } = await import(${JSON.stringify(new URL('../workspace/portLiteral.ts', import.meta.url).href)});
 const { default: Bootstrap } = await import(${JSON.stringify(new URL('../shell/BootstrapState.tsx', import.meta.url).href)});
 const noop = () => {};
@@ -33,17 +33,16 @@ const tool = {tool_id:'read_file', name:'用户工具', description:'原始工�
 const actions = renderToStaticMarkup(React.createElement(Actions, {hasContent:true, sendBlocked:false, hasActiveJob:false,
   stopPending:false, pausing:false, canResume:false, controlReady:true, defaultStopAction:'pause', defaultEnterAction:'queue',
   onControl:noop, onRefreshControl:noop, onSend:noop}));
-const model = renderToStaticMarkup(React.createElement(Model, {onOpen:noop,
-  models:[{model_ref: { provider_id: 'provider-raw', model_id: "default" }, model:'模型原名', custom_llm_provider:'openai', available:false,
-    configuration_error:"Cannot find module '/home/alice/missing.js'"}], currentModel:{provider_id:'provider-raw',model_id:'default'},
-  }));
+const model = renderToStaticMarkup(React.createElement(Model, {onOpen:noop, name:'模型原名',
+  invalid:false, pending:false, unconfirmed:false, catalogError:"Cannot find module '/home/alice/missing.js'"}));
+const invalid = renderToStaticMarkup(React.createElement(Model, {onOpen:noop, invalid:true, pending:false, unconfirmed:false}));
 const tools = renderToStaticMarkup(React.createElement(Tools, {groups:[{id:'default', name:'用户工具组', kind:'default', items:[tool]}],
   loading:false, savingToolIds:new Set(), runs:new Map(), testingTools:new Set(), collapsedGroups:new Set(),
   onToggleCollapsed:noop, onToggleGroupCapability:noop, onToggleToolExecution:noop, onToggleToolModelVisibility:noop, onRunTest:noop}));
 const goal = renderToStaticMarkup(React.createElement(WarmConfirm, null, React.createElement(Goal, {
   sessionId:'session-raw', goal:{objective:'用户目标 {0}', status:'active', tokens_used:12345,
     token_budget:null, time_used_seconds:3661}, loading:false, error:null, onRefresh:noop, onUpdate:noop, onClear:noop})));
-const task = {task_id:'task-raw', application_type:'automation', configuration:{name:'用户任务',
+const task = {task_id:'task-raw', application_type:'persistent_task', configuration:{name:'用户任务',
   trigger:{type_id:'builtin.interval',version:'1', interval_seconds:12345, timezone:'UTC'},
   condition:{type_id:'builtin.script',version:'1', script:{command:['/home/alice/程序.js'], timeout_seconds:30}},
   context:{type_id:'builtin.literal',version:'1',content:'用户提示 {0}'},
@@ -58,21 +57,24 @@ const history = renderToStaticMarkup(React.createElement(TaskHistory, {apiPort:0
 const request = renderToStaticMarkup(React.createElement(RequestLog, {initiallyOpen:true,log:{session_id:'session-raw',timestamp:0,
   file_name:'request-original.json',request:{model_name:'模型原名',messages:[]},response:{result:[{role:'assistant',content:'',
     tool_calls:[{id:'raw-call',name:'用户工具',args:{path:'/home/alice/missing.js'}}]}]},upstream:{}}}));
-const changes = renderToStaticMarkup(React.createElement(Changes, {changesets:[],selectedChangesetId:'set-raw',loading:false,
-  error:null,loadedAt:null,activeChangeset:{summary:{files:12345,additions:12345,deletions:2},files:[{file_path:'/home/alice/用户文件 {0}.ts',
-    kind:'create',additions:12345,deletions:2,reviewed:false}]},onSelectChangeset:noop,onRefresh:noop,onOpenFile:noop,onReviewFile:noop}));
+
+
 const resource = {kind:'browser',status:'lost',resource_id:'resource-original',name:'用户浏览器',metadata:{resource_source:'历史记录'}};
-const child = renderToStaticMarkup(React.createElement(ChildConversation, {thread:{thread_id:'child-original',title:'用户子线程 {0}'},
+const { create } = await import(${JSON.stringify(import.meta.resolve('react-test-renderer'))});
+const timeline = create(React.createElement(ChildConversation, {thread:{thread_id:'child-original',title:'用户子线程 {0}'},
   conversation:{snapshot:{view:'history',history:null,loading:true,sending:false,draft:'子线程草稿 {0}',accepted:{job_id:'job-original'}},
-    close:noop,refresh:noop,openReport:noop,loadEarlier:noop,send:noop,setDraft:noop}}));
+    submitBlocked:null,close:noop,refresh:noop,openReport:noop,loadEarlier:noop,send:noop,setDraft:noop}}));
+const child = JSON.stringify(timeline.toJSON());
+const childSendTooltip = timeline.root.findAllByType(TooltipButton).find(button => button.props.type === 'submit').props.tooltip;
+timeline.unmount();
 const bootstrap = renderToStaticMarkup(React.createElement(Bootstrap, {onRetry:async () => {}}));
 let portError;
 try { parsePortLiteral('1e3', '目标端口 {0}'); } catch (error) { portError = error.message; }
 const usageUnknown = renderToStaticMarkup(React.createElement(Usage, {tokenUsage:null, modelUsage:null}));
 const usageKnown = renderToStaticMarkup(React.createElement(Usage, {modelUsage:{finalModelId:'模型原名'},
   tokenUsage:{totalTokens:0,inputTokens:0,outputTokens:0,cacheReadInputTokens:null,modelCalls:1,reportedModelCalls:1}}));
-process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, usageKnown, editor, history, schedule:taskSchedule(task),
-  request, changes, child, bootstrap, portError, resourceStatus:resourceDisplay.statusLabel('lost'),
+process.stdout.write(JSON.stringify({actions, model, invalid, tools, goal, usageUnknown, usageKnown, editor, history, schedule:taskSchedule(task),
+  request, child, childSendTooltip, bootstrap, portError, resourceStatus:resourceDisplay.statusLabel('lost'),
   resourceGroup:resourceDisplay.resourceAttentionGroup(resource,null), unknownResourceStatus:resourceDisplay.statusLabel('原始未知状态'),
   unknownTaskLabel:taskLabel('未识别的原始状态'), commands:COMPOSER_SLASH_COMMANDS, activeGoal:GOAL_STATUS_LABELS.active}));
 `], { encoding: 'utf8', timeout: 10_000 });
@@ -81,7 +83,7 @@ process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, 
     expect(output.actions).toContain(locale === 'en' ? 'aria-label="Send message"' : 'aria-label="发送消息"');
     expect(output.actions).not.toContain('${');
     expect(output.actions).not.toMatch(/\{\d+\}/);
-    expect(output.model).toContain(locale === 'en' ? 'Current model configuration error:' : '当前模型配置错误：');
+    expect(output.invalid).toContain(locale === 'en' ? 'The current model plan is unavailable' : '当前模型方案已不可用');
     expect(output.model).toContain('模型原名');
     expect(output.model).toContain('/home/alice/missing.js');
     expect(output.tools).toContain(locale === 'en' ? 'show tool definitions' : '显示工具说明');
@@ -114,18 +116,15 @@ process.stdout.write(JSON.stringify({actions, model, tools, goal, usageUnknown, 
     expect(output.request).toContain(locale === 'en' ? 'The model chose to call tools in this request, so there is no natural-language content.' : '模型在本次请求中选择调用工具，因此没有自然语言正文。');
     expect(output.request).toContain('模型原名');
     expect(output.request).not.toContain(locale === 'en' ? 'This is an intermediate request in the chain with no readable natural-language content.' : '本次是链路中的中间请求，没有可读自然语言正文。');
-    expect(output.changes).toContain(locale === 'en' ? 'Session file changes' : '会话文件变更');
-    expect(output.changes).toContain(locale === 'en' ? 'Mark as reviewed' : '标记已审查');
-    expect(output.changes).toContain('12,345');
-    expect(output.changes).toContain('/home/alice/用户文件 {0}.ts');
     expect(output.resourceStatus).toBe(locale === 'en' ? 'Disconnected (lost)' : '已断开 (lost)');
     expect(output.resourceGroup).toBe('attention');
     expect(output.unknownResourceStatus).toBe('原始未知状态');
-    expect(output.child).toContain(locale === 'en' ? 'Loading child Thread history…' : '正在读取子线程历史…');
+    expect(output.child).toContain(locale === 'en' ? 'Latest conversation' : '最新对话');
+    expect(output.child).toContain('"aria-busy":true');
     expect(output.child).toContain(locale === 'en' ? 'Send to child Thread' : '发送到子线程');
     expect(output.child).toContain('用户子线程 {0}');
     expect(output.child).toContain('子线程草稿 {0}');
-    expect(output.child).toContain('job-original');
+    expect(output.childSendTooltip).toBe(locale === 'en' ? 'Message received; job job-original' : '消息已接收，任务 job-original');
     expect(output.bootstrap).toContain(locale === 'en' ? 'Loading workspace and sessions...' : '正在加载工作区与会话...');
     expect(output.bootstrap).toContain(locale === 'en' ? 'Connecting to the local backend' : '正在连接本地后端');
     expect(output.portError).toBe(locale === 'en' ? '目标端口 {0} must be a decimal integer from 1 to 65535' : '目标端口 {0}必须是 1–65535 之间的十进制整数');

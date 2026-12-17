@@ -113,8 +113,8 @@ try {
   await expect(text(0).locator('.view-lines')).toContainText('资源打开归属基线');
   result.phase = 'copy-source-reference';
   await command('workbench.action.showCommands');
-  await quick.locator('input').fill('>复制资源 URI');
-  const copyCommand = quick.locator('.monaco-list-row').filter({ hasText: '复制资源 URI' });
+  await quick.locator('input').fill('>复制资源链接');
+  const copyCommand = quick.locator('.monaco-list-row').filter({ hasText: '复制资源链接' });
   await expect(copyCommand).toHaveCount(1);
   await copyCommand.click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
@@ -199,7 +199,7 @@ try {
   await expect(candidate).toHaveCount(1);
   result.fileCandidateId = await candidate.getAttribute('data-quick-input-id');
   await candidate.hover();
-  const copyCandidate = candidate.getByRole('button', { name: '复制资源 URI', exact: true });
+  const copyCandidate = candidate.getByRole('button', { name: '复制资源链接', exact: true });
   const [copied] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/resource-addresses/parse'),
     copyCandidate.click(),

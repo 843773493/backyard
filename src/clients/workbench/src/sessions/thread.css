@@ -1,4 +1,55 @@
-.boxteam-thread{display:flex;flex-direction:column;box-sizing:border-box;color:var(--bt-text-body);background:var(--bt-page-background);overflow:hidden}
+.boxteam-thread{--boxteam-thread-toolbar-height:28px;position:relative;display:flex;flex-direction:column;box-sizing:border-box;color:var(--bt-text-body);background:var(--bt-page-background);overflow:hidden}
+
+.boxteam-thread > .boxteam-react-surface {
+	flex: 1;
+	min-height: 0;
+}
+
+.monaco-workbench .boxteam-thread-find.simple-find-part-wrapper {
+	box-sizing: border-box;
+	top: var(--boxteam-thread-toolbar-height);
+	right: 0;
+	width: min(390px, 100%);
+	max-width: 100%;
+}
+
+.boxteam-thread-find[hidden] {
+	display: none;
+}
+
+.boxteam-thread-find .monaco-findInput {
+	min-width: 0;
+}
+
+.boxteam-thread-find-status {
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 42%;
+	padding-inline-start: 5px;
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+
+.boxteam-thread-find-filters {
+	max-width: calc(100vw - 16px);
+	padding: 4px;
+	border: 1px solid var(--vscode-menu-border, transparent);
+	border-radius: 5px;
+	background: var(--vscode-menu-background);
+	color: var(--vscode-menu-foreground);
+	box-shadow: var(--vscode-shadow-lg);
+}
+
+/* 查找范围中的最后一个选项禁用时也保留，显示当前范围。 */
+.monaco-workbench .boxteam-thread-find-filters .monaco-action-bar .action-item.checkbox-action-item {
+	display: flex;
+	justify-content: flex-start;
+	padding: 4px 8px;
+}
+
+.monaco-hover.boxteam-chat-request-hover {
+	--vscode-editorHoverWidget-statusBarBackground: var(--vscode-editorHoverWidget-background);
+}
 
 .monaco-workbench .monaco-icon-label.boxteam-thread-unread {
 	position: relative;

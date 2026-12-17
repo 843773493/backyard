@@ -104,7 +104,7 @@ test("Composer 全任务镜像复用同一会话订阅，完整快照与 changed
   let publish!: (value: tasks.PersistentTaskSnapshot) => void;
   let changed!: (value: tasks.PersistentTaskChangedDTO) => void;
   const automation: tasks.PersistentTaskDTO = { task_id: "condition-one", workspace_id: "workspace-one", revision: 1,
-    definition_revision: 1, tokens_used: 0, time_used_seconds: 0, sync_version: 1, application_type: "automation", application_version: "1", configuration: undefined,
+    definition_revision: 1, tokens_used: 0, time_used_seconds: 0, sync_version: 1, application_type: "persistent_task", application_version: "1", configuration: undefined,
     lifecycle: "active", phase: "waiting_trigger", recovering: false, created_at: undefined, updated_at: undefined };
   const watch = spyOn(tasks, "watchPersistentTasks").mockImplementation(async (_port, _target, signal, onSnapshot, onChanged) => {
     publish = onSnapshot; changed = onChanged;

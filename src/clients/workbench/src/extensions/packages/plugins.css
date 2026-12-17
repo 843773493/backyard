@@ -2,11 +2,10 @@
 .service-plugin-packages-view { position: relative; display: flex; flex-direction: column; min-width: 0; }
 .service-plugin-search { margin: 5px 12px 6px; }
 .service-plugin-search .monaco-inputbox { width: 100%; }
-.service-plugin-controls { margin: 0 12px 8px; }
-.service-plugin-target { margin-bottom: 4px; }
-.service-plugin-controls .actions-container { gap: 4px; }
-.service-plugin-controls .action-item.select-container { min-width: 0; max-width: none; margin: 0; }
-.service-plugin-controls .monaco-select-box { box-sizing: border-box; width: 100%; min-width: 0; padding: 2px 23px 2px 8px; text-overflow: ellipsis; }
+.service-plugin-controls { margin: 0 12px 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+.service-plugin-target { grid-column: 1 / -1; min-width: 0; }
+.service-plugin-controls .boxteam-search-trigger { width: 100%; }
+.service-plugin-target .boxteam-search-trigger:not(:hover) { background: transparent; }
 .service-plugin-controls .action-label:hover { background-color: var(--vscode-toolbar-hoverBackground); }
 .service-plugin-packages-content { overflow: auto; min-height: 0; flex: 1; }
 .service-plugin-packages-content > p { margin: 6px 12px 6px 20px; color: var(--vscode-descriptionForeground); }

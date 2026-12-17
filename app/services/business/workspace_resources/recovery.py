@@ -12,6 +12,9 @@ from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import ResourceSnapshot
 from app.core.shielded_cleanup import run_sync_shielded
+from app.services.business.workspace_resources.creation import (
+    reconcile_terminal_creation,
+)
 from app.services.business.workspace_resources.facts import (
     index_resources,
     lease_status,
@@ -127,13 +130,15 @@ class ResourceRecovery:
         statuses: dict[str, str] = {}
         for record in records:
             runtime = observed.get(record.resource_id)
-            observe_resource(record, runtime, owner.kind)
+            confirmed = await reconcile_terminal_creation(owner, record, runtime)
+            observe_resource(record, runtime, owner.kind, creation_receipt=confirmed)
             statuses[record.resource_id] = lease_status(record)
         await owner._store.save(*records)
         # 每个领域只对账自身 lease，不修改另一 owner 的运行事实。
         await owner._leases.reconcile(statuses, kind=owner.lease_kind)
         await run_sync_shielded(release_fork_leases)
         pending_by_resource = owner._leases.leases_for_resources(owner._store.ids())
+        revisions: dict[str, RecoveryVersion] = {}
         for record in records:
             outstanding_leases = await owner._reconcile_stopped_record(
                 record, observed.get(record.resource_id),
@@ -143,7 +148,7 @@ class ResourceRecovery:
                 record.reconciliation_status = "unknown" if record.resource_id in unknown_results else "reconcile_required"
                 record.error = record.error or "前次 operation 结果尚未核实；未自动重放或结清 lease"
             runtime = observed.get(record.resource_id)
-            if runtime is not None:
+            if runtime is not None and not (record.pending_creation_lease_id is not None and record.owner_revision == 1):
                 # Python 重启使旧传输授权失效；先落盘新版本，再要求 Node 撤销旧连接。
                 record.owner_revision = (
                     max(
@@ -152,12 +157,13 @@ class ResourceRecovery:
                     )
                     + 1
                 )
+                revisions[record.resource_id] = RecoveryVersion(record.owner_revision)
+            else:
+                # 等待原创建回执的终端从未签发传输授权，保留原版本供后续核实。
+                revisions[record.resource_id] = RecoveryVersion(None)
         if owner._store.ids():
             await owner._store.save(*records)
-        self._pending = {
-            record.resource_id: RecoveryVersion(record.owner_revision if record.resource_id in observed else None)
-            for record in records
-        }
+        self._pending = revisions
 
     async def _recover_resource(self, resource_id: str) -> Exception | None:
         async with self._owner._resource_lock(resource_id):

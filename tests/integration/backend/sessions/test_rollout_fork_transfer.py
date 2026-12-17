@@ -16,7 +16,6 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import (
     parse_resource_uri,
@@ -27,9 +26,6 @@ from app.core.resource_uri import (
 from app.domain.session_catalog import ForkCapturedPoint
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.session_fork_transfer import FORK_TRANSFER_CHUNK_BYTES
-from app.services.business.session_context_query.resources import (
-    workspace_session_inventory_uri,
-)
 from app.services.infrastructure.attachment_blob_catalog.locator import (
     resolve_attachment_directory,
     resolve_captured_directory,
@@ -38,6 +34,9 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
     AttachmentBlobStore,
 )
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    workspace_session_inventory_uri,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -138,7 +137,7 @@ def _provider_requests(model: ModelStreamReplay) -> list[dict[str, object]]:
 async def _plan_replies(
     node: CommunicationNode, model: ModelStreamReplay, session_id: str,
     responses: list[dict[str, object]], *, thread_id: str | None = None,
-) -> None:
+) -> list[str]:
     if thread_id is None:
         main = await node.client.get(f"/api/v1/sessions/{session_id}/main-thread")
         assert main.status_code == 200, main.text
@@ -155,7 +154,7 @@ async def _plan_replies(
             usage={"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
         ),
     ).raw["interactions"][0] for response in responses]
-    model.control.plan_model_calls(session_id, thread_id, interactions)
+    return model.control.plan_model_calls(session_id, thread_id, interactions)
 
 
 async def _send(
@@ -214,26 +213,13 @@ async def _post_fork(
 
 
 @pytest.mark.asyncio
-async def test_debug_configuration_choice_uses_source_owner_thread_across_gateway_routes(transfer_triad):
+async def test_attachment_choice_uses_source_owner_thread_across_gateway_routes(transfer_triad):
     nodes, model, _artifacts, _control, fork_deadlines = transfer_triad
     source, remote_target = nodes["b"], nodes["c"]
-    for node in nodes.values():
-        (node.workspace / "app.mjs").write_text("console.log('fork debug');\n", encoding="utf-8")
-
-    reply_text = "来源会话已准备"
-    source_session_id = await create_session(source.client, "调试方案 fork 来源")
-    await _send(source, source_session_id, "建立真实来源历史", model=model, reply=reply_text)
-    created = await source.client.post("/api/v1/debug/node/configurations", json={
-        "session_id": source_session_id,
-        "name": "跨 Gateway 调试方案",
-        "script_path": "app.mjs",
-        "working_directory": "",
-        "launch_profile_name": "node-default",
-        "breakpoints": [{"path": "app.mjs", "line": 1}],
-    })
-    assert created.status_code == 200, created.text
-    source_configuration_id = created.json()["data"]["active_configuration_id"]
-    assert isinstance(source_configuration_id, str)
+    attachment = b"source owner attachment"
+    source_session_id = await create_session(source.client, "附件 fork 来源")
+    await _send(source, source_session_id, "建立带附件的真实来源历史", model=model, reply="来源会话已准备",
+                attachments=_inline_attachment(attachment))
 
     point_response = await source.client.get(
         f"/api/v1/sessions/{source_session_id}/fork-source-point",
@@ -247,11 +233,9 @@ async def test_debug_configuration_choice_uses_source_owner_thread_across_gatewa
         source.workspace_id, source_session_id, source_thread_id,
         gateway_authority=source.gateway_id,
     )
-    source_choice_uri = next(
-        resource["resource_uri"] for resource in point["resources"]
-        if resource["resource_uri"].endswith("/debug/node/configurations/" + source_configuration_id)
-    )
-    assert source_choice_uri.startswith(point["source_uri"] + "/debug/node/configurations/")
+    source_resource, = point["resources"]
+    source_choice_uri = source_resource["resource_uri"]
+    assert source_resource["availability"] == "available"
     source_session_uri = resource_display_uri(
         scope="workspace", scope_id=source.workspace_id, kind="session",
         tail_segments=(source_session_id,),
@@ -261,7 +245,7 @@ async def test_debug_configuration_choice_uses_source_owner_thread_across_gatewa
         tail_segments=(source_session_id,), gateway_authority=source.gateway_id,
     )
 
-    async def fork_debug(
+    async def fork_attachment(
         origin, target, *, source_uri: str, target_uri: str, idempotency_key: str,
     ) -> dict[str, object]:
         request = {
@@ -293,35 +277,14 @@ async def test_debug_configuration_choice_uses_source_owner_thread_across_gatewa
 
         assert len(result["resources"]) == 1
         copied = result["resources"][0]
-        assert copied["resource_uri"] == source_choice_uri.replace(
-            point["source_uri"], source_uri_owner, 1,
-        )
+        assert copied["resource_uri"] == source_choice_uri
         assert copied["action"] == "copy_snapshot" and copied["availability"] == "available"
-        assert copied["target_uri"].startswith(target_thread_uri + "/debug/node/configurations/")
-        target_configuration_id = copied["target_uri"].rsplit("/", 1)[-1]
-        configuration_response = await target.client.get(
-            f"/api/v1/debug/node/configurations/{target_configuration_id}",
-            params={"session_id": target_session_id, "thread_id": target_thread_id},
+        target_attachment = await target.client.get(
+            f"/api/v1/sessions/{target_session_id}/attachments/content", params={"file_id": copied["target_uri"], "variant": "original"},
         )
-        assert configuration_response.status_code == 200, configuration_response.text
-        configuration = configuration_response.json()["data"]
-        assert configuration["configuration_id"] == target_configuration_id
-        assert configuration["name"] == "跨 Gateway 调试方案"
-        assert configuration["script_path"] == "app.mjs"
-        assert configuration["launch_profile_name"] == "node-default"
-        assert configuration["breakpoints"][0]["line"] == 1
+        assert target_attachment.status_code == 200, target_attachment.text
+        assert target_attachment.content == attachment
 
-        database = await target.session_node(target_session_id)
-        with sqlite3.connect((database / "rollout/index.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
-            journal, = connection.execute(
-                "SELECT state,proof_json FROM fork_debug_snapshots",
-            ).fetchall()
-        proof = json.loads(journal[1])
-        assert journal[0] == "published"
-        assert proof["target_configuration_id_map"] == [[source_configuration_id, target_configuration_id]]
-        assert [item["configuration_id"] for item in proof["snapshot"]["configuration_artifacts"]] == [
-            source_configuration_id,
-        ]
         operation_id = "fork-" + hashlib.sha256(idempotency_key.encode()).hexdigest()
         catalog = target.workspace / ".boxteam/navigation/session-catalog.sqlite"
         with sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True) as connection:
@@ -374,18 +337,18 @@ async def test_debug_configuration_choice_uses_source_owner_thread_across_gatewa
         remote_target.workspace_id, gateway_authority=remote_target.gateway_id,
     )
 
-    local_to_remote = await fork_debug(
+    local_to_remote = await fork_attachment(
         source, remote_target, source_uri=source_session_uri, target_uri=remote_target_uri,
-        idempotency_key="debug-choice-local-source-remote-target",
+        idempotency_key="attachment-choice-local-source-remote-target",
     )
-    remote_to_local = await fork_debug(
+    remote_to_local = await fork_attachment(
         remote_target, remote_target, source_uri=explicit_source_session_uri, target_uri=local_workspace_uri,
-        idempotency_key="debug-choice-remote-source-local-target",
+        idempotency_key="attachment-choice-remote-source-local-target",
     )
-    same_gateway_to_local = await fork_debug(
+    same_gateway_to_local = await fork_attachment(
         source, source, source_uri=explicit_source_session_uri,
         target_uri=workspace_session_inventory_uri(source.workspace_id),
-        idempotency_key="debug-choice-explicit-gateway-source-local-target",
+        idempotency_key="attachment-choice-explicit-gateway-source-local-target",
     )
     assert local_to_remote["thread_uri"] != remote_to_local["thread_uri"]
     assert same_gateway_to_local["thread_uri"] != local_to_remote["thread_uri"]
@@ -396,16 +359,7 @@ async def test_debug_configuration_choice_uses_source_owner_thread_across_gatewa
         return {item["node_id"] for item in response.json()["data"]["items"]}
 
     visible_before_rejections = await visible_session_ids(source)
-    unknown_configuration = source_choice_uri.rsplit("/", 1)[0] + "/dbgcfg_" + "0" * 32
-    unknown_thread_uri = thread_resource_uri(
-        source.workspace_id, source_session_id, create_prefixed_id("thr"),
-        gateway_authority=source.gateway_id,
-    )
-    wrong_thread_choice = unknown_thread_uri + "/debug/node/configurations/" + source_configuration_id
-    for key, choice_uri in (
-        ("debug-choice-unknown-configuration-rejected", unknown_configuration),
-        ("debug-choice-wrong-thread-rejected", wrong_thread_choice),
-    ):
+    for key, choice_uri in (("attachment-choice-unknown-rejected", "file_" + "0" * 32),):
         rejected_request = {
             "idempotency_key": key,
             "source_uri": explicit_source_session_uri,
@@ -424,31 +378,26 @@ async def test_debug_configuration_choice_uses_source_owner_thread_across_gatewa
         assert "unknown_fork_resource" in rejected.text
     assert await visible_session_ids(source) == visible_before_rejections
 
-    resource_suffix = source_choice_uri[len(point["source_uri"]):]
-    gateway_choice_uri = source_uri_owner + resource_suffix
-    local_thread_uri = thread_resource_uri(source.workspace_id, source_session_id, source_thread_id)
-    local_choice_uri = local_thread_uri + resource_suffix
-    assert gateway_choice_uri != local_choice_uri
     conflicting_choices = (
         (
-            "debug-choice-canonical-duplicate-copy-then-omit",
+            "attachment-choice-canonical-duplicate-copy-then-omit",
             [
-                {"resource_uri": gateway_choice_uri, "action": "copy_snapshot"},
-                {"resource_uri": local_choice_uri, "action": "omit"},
+                {"resource_uri": source_choice_uri, "action": "copy_snapshot"},
+                {"resource_uri": source_choice_uri, "action": "omit"},
             ],
         ),
         (
-            "debug-choice-canonical-duplicate-omit-then-copy",
+            "attachment-choice-canonical-duplicate-omit-then-copy",
             [
-                {"resource_uri": local_choice_uri, "action": "omit"},
-                {"resource_uri": gateway_choice_uri, "action": "copy_snapshot"},
+                {"resource_uri": source_choice_uri, "action": "omit"},
+                {"resource_uri": source_choice_uri, "action": "copy_snapshot"},
             ],
         ),
         (
-            "debug-choice-canonical-duplicate-copy-twice",
+            "attachment-choice-canonical-duplicate-copy-twice",
             [
-                {"resource_uri": gateway_choice_uri, "action": "copy_snapshot"},
-                {"resource_uri": local_choice_uri, "action": "copy_snapshot"},
+                {"resource_uri": source_choice_uri, "action": "copy_snapshot"},
+                {"resource_uri": source_choice_uri, "action": "copy_snapshot"},
             ],
         ),
     )
@@ -651,6 +600,82 @@ async def test_same_backend_two_gateway_routes_fork_and_cold_replay(
     assert "同 owner 主线程附件历史" in wire and "同 owner 目标后继输入" in wire
     assert _capture_record(target, key) == capture and _attachment_claims(target, key) == claims
     (artifacts / "same-owner-successor-wire.json").write_text(wire)
+
+
+@pytest.mark.asyncio
+async def test_exact_tool_prefix_survives_remote_source_completion_and_target_restart(transfer_triad):
+    nodes, model, artifacts, control, fork_deadlines = transfer_triad
+    source, target = nodes["b"], nodes["c"]
+    session_id = await create_session(source.client, "跨端冻结运行中的工具")
+    source_base = f"/api/v1/sessions/{session_id}"
+    main = (await source.client.get(f"{source_base}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    tool_id = "fork-remote-pending"
+    later_reply = "源 Thread 完成后才提交的正文"
+    source_call, followup = await _plan_replies(source, model, session_id, [
+        {"tool_calls": [{
+            "index": 0, "id": tool_id, "type": "function",
+            "function": {"name": "read_file", "arguments": '{"path":"README.md"}'},
+        }]},
+        {"content": later_reply},
+    ], thread_id=main)
+    operation = f"{source_call}:tool-call:{tool_id}"
+    phase = "canonical.tool_result.before_commit"
+    control.arm(operation, phase)
+    try:
+        accepted = (await source.client.post(f"{source_base}/threads/{main}/messages", json=with_message_run_operation_id({
+            "message": {"content": "读取当前工作区的 README"}, "run": {},
+        }))).raise_for_status().json()["data"]
+        await asyncio.to_thread(control.acknowledged, operation, phase, 35)
+        snapshot = (await source.client.get(
+            f"{source_base}/turns/{accepted['turn_id']}/message-stream/snapshot", params={"thread_id": main},
+        )).raise_for_status().json()["data"]
+        tool, = (row for row in snapshot["tool_calls"] if row["tool_call_id"] == operation)
+        assert "result_anchor" not in tool
+        anchor = tool["arguments_anchor"]
+        point_response = (await source.client.get(f"{source_base}/fork-source-point", params={
+            "thread_id": main, "source_view_id": anchor["view_id"], "item_id": anchor["item_id"], "quick": True,
+        })).raise_for_status()
+        point = point_response.json()["data"]
+        assert point["anchor_item_id"] == anchor["item_id"]
+        request = {
+            "idempotency_key": "exact-tool-prefix-cross-end-cold",
+            "source_uri": thread_resource_uri(source.workspace_id, session_id, main, gateway_authority=source.gateway_id),
+            "target_container_uri": workspace_session_inventory_uri(target.workspace_id, gateway_authority=target.gateway_id),
+            "creation_kind": "new_session_main", "mode": "view_prefix_fork",
+            "source_view_id": point["source_view_id"], "anchor_item_id": point["anchor_item_id"],
+        }
+        created = await _post_fork(target, session_id, request, _fork_deadline(target, request, fork_deadlines),
+                                   stage="pending_remote_tool_fork")
+        frozen = created.raise_for_status().json()["data"]
+        assert frozen["source_uri"] == request["source_uri"]
+        assert created.headers["X-Request-ID"] == created.json()["request_id"]
+        assert not any(event["operation_id"] == followup and event["phase"] == "model.response_ready"
+                       for event in control.events)
+    finally:
+        control.release(operation, phase)
+    await _completed(source.client, accepted["job_id"])
+    key = "fork-" + hashlib.sha256(request["idempotency_key"].encode()).hexdigest()
+    capture = _capture_record(target, key)
+    assert capture is not None and capture["state"] == "materialized"
+    lifecycle = {"source_offline": source.restart_backend("kill"), "target_restart": target.restart_backend()}
+    replay = await _post_fork(target, session_id, request, _fork_deadline(target, request, fork_deadlines),
+                              stage="pending_remote_tool_fork_replay")
+    assert replay.raise_for_status().json()["data"] == frozen
+    assert _capture_record(target, key) == capture
+    target_session, target_thread = frozen["session"]["session_id"], frozen["thread_id"]
+    history = await target.client.post(f"/api/v1/sessions/{target_session}/threads/{target_thread}/history", json={})
+    assert history.status_code == 200 and later_reply not in history.text, history.text
+    assert "分支截点尚无结果" not in history.text, "请求回执不能成为公开历史中的真实工具结果"
+    await _send(target, target_session, "从原工具参数继续", model=model, reply="分支已回复", thread_id=target_thread)
+    wire = _provider_requests(model)[-1]["messages"]
+    calls = [call["id"] for message in wire for call in message.get("tool_calls", ())]
+    replies = [(message["tool_call_id"], message["content"]) for message in wire if message["role"] == "tool"]
+    assert calls == [tool_id] and replies == [(tool_id, "分支截点尚无结果")]
+    assert later_reply not in json.dumps(wire, ensure_ascii=False)
+    (artifacts / "exact-remote-tool-prefix.json").write_text(json.dumps({
+        "precheck": point_response.json(), "created": created.json(), "replay": replay.json(),
+        "lifecycle": lifecycle, "history": history.json(), "wire": wire,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _read_goal_ledger(node: CommunicationNode, session_id: str):

@@ -1,11 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: 命名扩展窗口与客户端运行态隔离
-Workbench SHALL 使用入口 Gateway 的已发布窗口配置作为命名窗口入口，同时仅在客户端保存各窗口的打开与原生可恢复编辑器状态。
+入口 Gateway SHALL 在现有 Gateway JSONC 来源链中持有统一的扩展窗口创建配置 `settings.gateway.auxiliary_windows`，按稳定 ID 定义窗口名称和可选背景引用。连接同一入口 Gateway 的 Workbench 客户端 SHALL 使用其已发布配置来创建或重开命名窗口。工作区和远端连接的选择不改变入口 Gateway 提供的定义。窗口开关、位置和原生可恢复编辑器状态 SHALL 由各客户端保存。
 
 #### Scenario: 名称同步但编辑器不串端
 - **WHEN** 一端保存窗口改名，另一端连接同一 Gateway
 - **THEN** 两端看到已发布的名称；各端的窗口开关与编辑器布局不变，也不因改名丢失
+
+#### Scenario: 同一入口的客户端使用共同的窗口创建定义
+- **WHEN** 两个客户端连接同一入口 Gateway、分别浏览不同工作区，并在其中一端保存命名窗口及背景
+- **THEN** 两端通过原配置事件读取同一已发布定义，可分别创建该命名窗口。已打开的实例原位应用更新，各端的窗口开关、位置和编辑器状态继续独立
 
 #### Scenario: 从本机重开或聚焦窗口
 - **WHEN** 客户端选择命名窗口
@@ -21,7 +25,7 @@ Workbench SHALL 使用入口 Gateway 的已发布窗口配置作为命名窗口�
 
 
 ### Requirement: 各扩展窗口可以独立播放场景壁纸
-Workbench SHALL 使用入口 Gateway 已发布的单个背景选择。仅显式选择场景的扩展窗口运行现有播放器，静态图片或继承外观不启动播放器。Gateway 不存放播放状态。
+Workbench SHALL 对各命名窗口使用入口 Gateway 已发布的背景选择。仅显式选择场景的扩展窗口运行现有播放器，静态图片或继承外观不启动播放器。各客户端持有本机播放状态。
 
 #### Scenario: 两个窗口选择不同场景
 - **WHEN** 用户保存不同场景后打开两个命名扩展窗口

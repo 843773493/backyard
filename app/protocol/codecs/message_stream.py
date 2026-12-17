@@ -25,6 +25,7 @@ _PAYLOAD_FIELDS = event_payload_fields(
         "tool_call": ("tool_call",),
         "tool_call_delta": ("tool_call.delta",),
         "tool_call_completed": ("tool_call.completed",),
+        "tool_items_committed": ("tool.items_committed",),
         "activity": ("activity.started", "activity.updated", "activity.completed", "activity.failed"),
     },
 )
@@ -122,6 +123,11 @@ def message_stream_to_json(
     payload_message = cast(Message, getattr(value, payload_field))
     payload = map_enum_values(message_to_json(payload_message), cast(Descriptor, payload_message.DESCRIPTOR), to_proto=False)
     restore_message_integers(payload, payload_message)
+    if value.type == "model.usage":
+        _restore_model_usage_counts(payload)
+    elif value.type == "stream.snapshot":
+        for call in payload.get("model_calls", []):
+            _restore_model_usage_counts(call)
     if value.type == "stream.snapshot":
         payload = _denormalize_snapshot(payload)
     else:
@@ -137,6 +143,13 @@ def message_stream_to_json(
         if value.HasField(field_name):
             result[field_name] = getattr(value, field_name)
     return result
+
+
+def _restore_model_usage_counts(call: dict[str, Any]) -> None:
+    if usage := call.get("usage"):
+        # Proto3 省略明确报告的零；缓存字段有 presence，保留未知与零的区别。
+        for field in ("input_tokens", "output_tokens", "total_tokens"):
+            usage.setdefault(field, 0)
 
 
 def _required_string(value: Mapping[str, Any], key: str) -> str:
@@ -225,10 +238,8 @@ def _normalize_payload(event_type: str, payload: Mapping[str, Any]) -> dict[str,
                     # 可见的失败原因，不能让旧字段把整个 snapshot 编码成 500。
                     tool_call.pop("error", None)
             for activity in snapshot.get("activities", []):
-                if isinstance(activity, dict):
-                    # Activity 的完成原因属于内部诊断字段，公共快照只投影
-                    # schema 已声明的生命周期、结果和时间字段。
-                    activity.pop("completion_reason", None)
+                if isinstance(activity, dict) and activity.pop("completion_reason", None) == "execution_lost":
+                    activity["settled_by_stream_failure"] = True
     else:
         # workspace_id 属于消息流信封身份，普通 oneof payload 不重复承载。
         normalized.pop("workspace_id", None)
@@ -236,6 +247,7 @@ def _normalize_payload(event_type: str, payload: Mapping[str, Any]) -> dict[str,
         "model.started",
         "model.completed",
         "model.retrying",
+        "model.usage",
         "model.failed",
     }:
         # model_call_id 是 block/tool/activity 事件的内部归属身份，公共协议

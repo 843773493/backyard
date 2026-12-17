@@ -17,6 +17,7 @@ import commentjson
 import httpx
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
+from app.core.filesystem import atomic_write_private
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -118,8 +119,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         boxteam_home / "state" / "gateway" / "credentials" / "local-token"
     )
     credential_path.parent.mkdir(parents=True, exist_ok=True)
-    credential_path.write_text(f"{token}\n", encoding="utf-8")
-    credential_path.chmod(0o600)
+    atomic_write_private(credential_path, f"{token}\n", sync_directory=False)
 
     port = integration_ports_for_file(Path(request.node.fspath)).port(20)
     node_executable = shutil.which("node")
@@ -502,11 +502,11 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             f"http://127.0.0.1:{port}", token, boxteam_home,
             launcher_pid=process.pid, artifacts=artifacts,
         )
-        # 两个 singleton 启动后合并一次；后续 Gateway 交接不能再启动 Backend。
+        # 第二个工作区在线挂载到原 Backend；Gateway 换代继续接管同一进程。
         backend_starts_before_handoff = gateway_log.read_text(
             encoding="utf-8",
         ).count("启动工作区后端:")
-        assert backend_starts_before_handoff == 3
+        assert backend_starts_before_handoff == 1
         captured_before_handoff = (
             stdout_path.read_text(encoding="utf-8")
             + stderr_path.read_text(encoding="utf-8")

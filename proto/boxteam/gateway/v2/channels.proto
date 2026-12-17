@@ -25,6 +25,13 @@ message ChannelProviderIdentity {
   string provider_id = 4;
 }
 
+message ChannelCredentialField {
+  string key = 1;
+  string label = 2;
+  bool required = 3;
+  bool secret = 4;
+}
+
 message ChannelProviderDTO {
   ChannelProviderIdentity identity = 1;
   string name = 2;
@@ -37,6 +44,7 @@ message ChannelProviderDTO {
   optional string instance_id = 8;
   optional string registration_id = 9;
   optional ChannelFailureDTO failure = 10;
+  repeated ChannelCredentialField credential_fields = 11;
 }
 
 message ChannelAccountDTO {
@@ -139,6 +147,11 @@ message ChannelSnapshotDTO {
   repeated ChannelRegistrationFlowDTO flows = 10;
 }
 
+message ChannelRegistrationReceiptDTO {
+  string flow_id = 1;
+  ChannelSnapshotDTO snapshot = 2;
+}
+
 message ChannelSnapshotRequest {
   ChannelGatewayTarget target = 1;
 }
@@ -147,12 +160,6 @@ message ChannelConfigMutation {
   string source_key = 1;
   string expected_configuration_revision = 2;
   string operation_id = 3;
-}
-
-// 只有 begin + credentials 使用真实值；请求和错误不得回显 app_secret。
-message ChannelCredentials {
-  string app_id = 1;
-  optional string app_secret = 2;
 }
 
 message ChannelNetworkProxy {
@@ -166,7 +173,8 @@ message ChannelRegistrationFlowRequest {
   optional ChannelProviderIdentity provider = 3;
   optional string flow_id = 4;
   optional string registration_method = 5;
-  optional ChannelCredentials credentials = 6;
+  reserved 6;
+  map<string, string> credentials = 10;
   optional ChannelNetworkProxy network_proxy = 7;
   optional ChannelConfigMutation config = 8;
   optional string account_id = 9;
@@ -204,6 +212,7 @@ message ChannelProviderRegistration {
   repeated string registration_methods = 4;
   repeated string capabilities = 5;
   ChannelTextLimits text_limits = 6;
+  repeated ChannelCredentialField credential_fields = 7;
 }
 
 message ChannelProviderRegistrationsDTO {
@@ -228,7 +237,8 @@ message ChannelRegistrationFlowCallRequest {
   string action = 2;
   string flow_id = 3;
   optional string registration_method = 4;
-  optional ChannelCredentials credentials = 5;
+  reserved 5;
+  map<string, string> credentials = 7;
   optional ChannelNetworkProxy network_proxy = 6;
 }
 
@@ -236,7 +246,8 @@ message ChannelRegistrationFlowCallRequest {
 message ChannelRegistrationMaterial {
   ChannelRegistrationCandidateDTO account = 1;
   google.protobuf.Struct parameters = 2;
-  ChannelCredentials credentials = 3;
+  reserved 3;
+  map<string, string> credentials = 4;
 }
 
 message ChannelRegistrationFlowCallResult {
@@ -255,7 +266,8 @@ message ChannelRuntimeAccountConfiguration {
   string registration_method = 6;
   bool connect_enabled = 7;
   google.protobuf.Struct parameters = 8;
-  ChannelCredentials credentials = 9;
+  reserved 9;
+  map<string, string> credentials = 10;
 }
 
 message ChannelAccountRuntimeStatus {

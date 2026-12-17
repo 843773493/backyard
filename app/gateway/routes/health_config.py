@@ -32,6 +32,8 @@ from app.core.logging_layout import get_runtime_log_root
 from app.gateway.auth import (
     LOCAL_TOKEN_COOKIE_NAME,
     GatewayAuthContext,
+    federation_capability_allowed,
+    require_federation_capability,
     verify_gateway_access,
 )
 from app.gateway.config import (
@@ -40,10 +42,6 @@ from app.gateway.config import (
 )
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.federation import send_remote_gateway_management
-from app.gateway.federation.policy import (
-    federation_capability_allowed,
-    require_federation_capability,
-)
 from app.gateway.proxy_upstream import (
     ProxyStreamingResponse,
     UpstreamResponseBody,

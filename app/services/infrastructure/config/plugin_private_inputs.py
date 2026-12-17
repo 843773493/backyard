@@ -15,10 +15,11 @@ from jsonschema.exceptions import ValidationError
 from pydantic import JsonValue, Secret
 from pydantic import ValidationError as ModelValidationError
 
-from app.core.atomic_fs import atomic_write_bytes, fsync_directory, native_io_path
-from app.core.file_permissions import (
-    protect_readonly_file,
-    require_private_file_access,
+from app.core.filesystem import (
+    atomic_write_private,
+    fsync_directory,
+    native_io_path,
+    open_private_file,
     restrict_private_path_access,
 )
 from app.core.identifier import create_uuid_hex
@@ -216,12 +217,9 @@ class PluginPrivateInputStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         restrict_private_path_access(self.directory, is_directory=True)
         path = self.directory / f"{reference.version}.json"
-        if path.exists():
-            raise FileExistsError("插件私有输入版本已存在，不能覆盖")
-        atomic_write_bytes(path, json.dumps({"reference": reference.model_dump(mode="json"),
-            "value": value.get_secret_value()}, ensure_ascii=False).encode())
-        restrict_private_path_access(path)
-        protect_readonly_file(path)
+        atomic_write_private(path, json.dumps({"reference": reference.model_dump(mode="json"),
+            "value": value.get_secret_value()}, ensure_ascii=False).encode(),
+            inherit=True, exclusive=True, readonly=True)
         return reference
 
     def remove_unreferenced(self, *, candidates: tuple[PluginPrivateInputReference, ...],
@@ -258,8 +256,7 @@ class PluginPrivateInputStore:
                     raise ValueError("插件私有引用不属于当前目标、插件或参数位置")
                 path = self.directory / f"{reference.version}.json"
                 try:
-                    with path.open("rb") as stream:
-                        require_private_file_access(path, descriptor=stream.fileno())
+                    with open_private_file(path) as stream:
                         saved = json.load(stream)
                 except FileNotFoundError:
                     raise ValueError(f"插件私有输入版本不存在: {reference.version}") from None

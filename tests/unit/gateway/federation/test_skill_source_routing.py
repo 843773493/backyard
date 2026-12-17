@@ -33,7 +33,6 @@ from app.gateway.federation.store import (
     federation_control_database,
 )
 from app.gateway.federation.workspace_port import (
-    WorkspaceCatalogPort,
     WorkspaceSessionMainPort,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
@@ -139,7 +138,7 @@ async def skill_route_case(tmp_path: Path):
             services.append(FederationRpcService(
                 gateway_id=gateway_id, policy_store=FederationPolicyStore(),
                 control_store=FederationControlStore(database=federation_control_database(gateway_root=root)),
-                signing_key=object(), catalog=WorkspaceCatalogPort(http_client=client),
+                signing_key=object(),
                 session_main=WorkspaceSessionMainPort(http_client=client),
                 credential_store=FederationCredentialStore(storage_path=root / "credentials.json"),
                 spoke_directory=directory if gateway_id == HUB else None,
@@ -257,7 +256,13 @@ async def test_publication_notice_uses_same_authenticated_direct_owner_and_deadl
     with pytest.raises(TimeoutError):
         await relay_gateway_skill_sources(case.hub, case.request(kind="publication",
             publication={"after_cursor": notice.cursor, "wait_ms": 4000}), deadline_at=time.time() + 0.02)
-    assert case.spoke.gateway_skill_sources.owner._publications.subscriber_ids == ()
+    case.spoke.gateway_skill_sources.owner.stop_publication_waits()
+    stopped = await relay_gateway_skill_sources(case.hub, case.request(kind="publication",
+        publication={"after_cursor": notice.cursor, "wait_ms": 4000}))
+    assert stopped == {"status": 503, "detail": "Gateway 已停止等待 Skill 发布",
+                       "gateway_id": SPOKE, "workspace_id": WORKSPACE_ID,
+                       "request_id": case.request()["request_id"]}
+    assert (await relay_gateway_skill_sources(case.hub, case.request()))["status"] == 200
 
 
 @pytest.mark.parametrize("failure", ["unknown", "duplicate", "connection", "credential", "policy"])
@@ -383,6 +388,7 @@ async def test_two_entries_keep_direct_reads_and_lifecycles_independent(two_entr
     assert ambiguous.value.code == FEDERATION_TARGET_AMBIGUOUS
     if change == "close":
         await case.inbound.close()
+        assert case.spoke.hub_channel is other
         case.spoke.unregister_channel(case.inbound.channel_instance_id)
         assert case.spoke.hub_channel is other
     elif change == "replace":

@@ -29,15 +29,6 @@ message GatewayThreadAddressRequest {
 }
 
 // 会话变更文件的当前逻辑引用；不读取正文，也不新增快照或版本字段。
-message GatewayChangeAddressRequest {
-  string local_gateway_id = 1;
-  string resource_gateway_id = 2;
-  string workspace_id = 3;
-  string session_id = 4;
-  string changeset_id = 5;
-  string file_uri = 6;
-}
-
 message GatewayResourceAddressDTO {
   string uri = 1;
   string gateway_id = 2;
@@ -49,8 +40,8 @@ message GatewayResourceAddressDTO {
   optional string thread_id = 8;
   // 用于复制与跨 Gateway 引用，始终包含所属 Gateway；不表示资源存在或访问授权。
   string reference_uri = 9;
-  optional string changeset_id = 10;
-  optional string change_file_uri = 11;
+  reserved 10, 11;
+  reserved "changeset_id", "change_file_uri";
   optional string item_id = 12;
 }
 // WorkspaceResource 等业务对象通过 Struct 作为 Gateway 快照边界传递。
@@ -103,6 +94,7 @@ message CreateGatewayManagedWorkspaceRequest {
   optional string name = 2;
   optional bool create_directory = 3;
   optional string gateway_connection_id = 4;
+  optional string navigation_parent_node_id = 5;
 }
 
 message PortForwardEndpoint {
@@ -668,6 +660,7 @@ message GatewayManagedWorkspaceListDTO {
   string gateway_name = 3;
   string connection_kind = 4;
   repeated GatewayManagedWorkspaceDTO items = 5;
+  optional string created_workspace_id = 6;
 }
 
 message GatewayRemoteConnectionSummaryDTO {
@@ -694,8 +687,8 @@ message GatewayResourceDTO {
   string workspace_id = 3;
   string workspace_name = 4;
   string connection_kind = 5;
-  string session_id = 6;
-  string session_title = 7;
+  optional string session_id = 6;
+  optional string session_title = 7;
   google.protobuf.Struct resource = 8;
   string gateway_id = 9;
 }
@@ -863,6 +856,8 @@ message GatewayManagementTargetDTO {
   optional string configuration_revision = 13;
   optional string status = 14;
   optional bool enabled = 15;
+  optional string reverse_access_status = 16;
+  optional string reverse_access_revision = 17;
 }
 
 message GatewayManagementDirectoryDTO {
@@ -872,8 +867,8 @@ message GatewayManagementDirectoryDTO {
 }
 
 message GatewayWorkspaceDTO {
-  reserved 2, 4, 14, 18;
-  reserved "root_path", "parent_workspace_id", "remote", "backend_workspace_id";
+  reserved 2, 4, 13, 14, 18;
+  reserved "root_path", "parent_workspace_id", "config_reload", "remote", "backend_workspace_id";
   string workspace_id = 1;
   string name = 3;
   string backend_url = 5;
@@ -884,7 +879,6 @@ message GatewayWorkspaceDTO {
   optional bool removable = 10;
   optional bool system_default = 11;
   string runtime_action = 12;
-  optional GatewayConfigReloadStatusDTO config_reload = 13;
   optional google.protobuf.Struct services = 15;
   optional string connection_error = 16;
   string checked_at = 17;
@@ -972,6 +966,11 @@ message UpdateRemoteGatewayRequest {
   string name = 2;
   AddRemoteGatewayRequest connection = 3;
   optional bool enabled = 4;
+}
+
+message UpdateReverseGatewayAccessRequest {
+  string expected_revision = 1;
+  bool allowed = 2;
 }
 
 message RemoteGatewayTestRequest {

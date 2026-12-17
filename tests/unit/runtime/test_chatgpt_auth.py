@@ -8,16 +8,21 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import _atomic as atomic_fs
+from app.core.filesystem import restrict_private_path_access
+from app.runtime import chatgpt_auth
 from app.runtime.chatgpt_auth import (
     configure_litellm_chatgpt_auth_directory,
     ensure_chatgpt_oauth_ready,
     ensure_litellm_chatgpt_model_capabilities,
     is_chatgpt_oauth_provider,
+    read_ready_chatgpt_account,
 )
 
 
 def _set_test_home(monkeypatch, home: Path) -> None:
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     # TODO: Windows 的 pathlib.expanduser 使用 USERPROFILE，不读取 HOME。
     if os.name == "nt":
         monkeypatch.setenv("USERPROFILE", str(home))
@@ -81,12 +86,17 @@ def test_chatgpt_auth_preserves_explicit_token_directory(
     assert token_dir == explicit_dir.resolve()
 
 
-def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("custom_codex_home", [False, True])
+def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path, custom_codex_home: bool) -> None:
     home = tmp_path / "home"
-    source = home / ".codex" / "auth.json"
-    _write_codex_auth(source)
-    boxteam_home = tmp_path / "boxteam-home"
     _set_test_home(monkeypatch, home)
+    codex_home = tmp_path / "codex-home" if custom_codex_home else home / ".codex"
+    if custom_codex_home:
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    source = codex_home / "auth.json"
+    _write_codex_auth(source)
+    original = source.read_bytes()
+    boxteam_home = tmp_path / "boxteam-home"
     monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
@@ -94,6 +104,7 @@ def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path) ->
     token_dir = configure_litellm_chatgpt_auth_directory()
     target = token_dir / "auth.json"
     migrated = json.loads(target.read_text(encoding="utf-8"))
+    assert source.read_bytes() == original
 
     assert migrated == {
         "access_token": _access_token(2_000_000_000),
@@ -181,6 +192,7 @@ def test_expired_chatgpt_auth_is_replaced_by_valid_codex_auth(
         ),
         encoding="utf-8",
     )
+    restrict_private_path_access(target)
     _write_codex_auth(
         home / ".codex" / "auth.json",
         access_token=_access_token(now + 3600),
@@ -203,7 +215,8 @@ def test_expired_chatgpt_auth_fails_fast_without_valid_codex_auth(
     home = tmp_path / "home"
     token_dir = tmp_path / "chatgpt-auth"
     token_dir.mkdir()
-    (token_dir / "auth.json").write_text(
+    target = token_dir / "auth.json"
+    target.write_text(
         json.dumps(
             {
                 "access_token": _access_token(now - 60),
@@ -212,6 +225,7 @@ def test_expired_chatgpt_auth_fails_fast_without_valid_codex_auth(
         ),
         encoding="utf-8",
     )
+    restrict_private_path_access(target)
     _set_test_home(monkeypatch, home)
 
     try:
@@ -220,6 +234,33 @@ def test_expired_chatgpt_auth_fails_fast_without_valid_codex_auth(
         assert "codex login" in str(error)
     else:
         raise AssertionError("过期凭据必须快速失败")
+
+
+def test_cooldown_account_read_never_imports_or_replaces_codex_credentials(monkeypatch, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    boxteam_home = tmp_path / "boxteam-home"
+    _set_test_home(monkeypatch, home)
+    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
+    monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
+    _write_codex_auth(home / ".codex" / "auth.json")
+    auth_file = boxteam_home / "auth" / "chatgpt" / "auth.json"
+    assert read_ready_chatgpt_account() is None
+    assert not auth_file.exists()
+    assert "CHATGPT_TOKEN_DIR" not in os.environ
+
+    token_dir = configure_litellm_chatgpt_auth_directory()
+    assert read_ready_chatgpt_account() == "account-1"
+    original = json.loads(auth_file.read_bytes())
+    expired = json.dumps({**original, "expires_at": 0, "account_id": "expired-account"}).encode()
+    auth_file.write_bytes(expired)
+    assert read_ready_chatgpt_account() is None
+    assert auth_file.read_bytes() == expired
+    assert ensure_chatgpt_oauth_ready(token_dir) == "account-1"
+    auth_file.write_bytes(b"[]")
+    with pytest.raises(TypeError, match="JSON 对象"):
+        read_ready_chatgpt_account()
+    assert auth_file.read_bytes() == b"[]"
 
 
 @pytest.fixture(params=[False, True], ids=["log-ok", "log-failed"])
@@ -232,7 +273,7 @@ def auth_log_failure(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     def call_handlers(logger: logging.Logger, record: logging.LogRecord) -> None:
         original(logger, record)
         if record.getMessage().startswith((
-            "OAuth 凭据访问失败:", "ChatGPT OAuth 凭据缺少 access_token:", "Codex 认证文件缺少 tokens 对象:",
+            "OAuth 凭据访问失败:", "ChatGPT OAuth 凭据缺少 access_token。artifact=", "Codex 认证文件缺少 tokens 对象: artifact=",
         )):
             raise failure
 
@@ -256,6 +297,7 @@ def auth_read_case(request, monkeypatch, tmp_path):
             "access_token": _access_token(2_000_000_000),
             "expires_at": 0 if request.param == "refresh" else 2_000_000_000,
         }), encoding="utf-8")
+        restrict_private_path_access(target)
     if request.param == "target":
         source = target
     invoke = (configure_litellm_chatgpt_auth_directory if request.param == "migration"
@@ -312,7 +354,14 @@ def test_auth_read_errors_keep_native_cause_and_retry(
         return original_read(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_text", read_text)
+        if artifact == "chatgpt_auth":
+            def fail_open(path):
+                assert path == source
+                raise failure
+
+            patch.setattr(chatgpt_auth, "open_private_file", fail_open)
+        else:
+            patch.setattr(Path, "read_text", read_text)
         with pytest.raises(category) as caught:
             invoke()
 
@@ -330,7 +379,8 @@ def test_auth_read_errors_keep_native_cause_and_retry(
     assert f"artifact={artifact}: stage=read" in str(error)
     assert native not in str(error) and str(source) not in str(error)
     assert str(source) in caplog.text and native in caplog.text
-    assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
+    assert f"{category.__name__}: {failure}" in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
     assert source.read_bytes() == source_before
     assert (target.read_bytes() if target.exists() else None) == target_before
     invoke()
@@ -350,22 +400,18 @@ def test_auth_json_error_keeps_original_parse_coordinates(auth_read_case, caplog
 @pytest.mark.parametrize("auth_read_case,stage", [
     *[(mode, stage) for mode in ("migration", "refresh")
       for stage in ("prepare", "create_temp", "permissions", "fsync", "publish")],
-    ("migration", "cleanup"),
 ], indirect=["auth_read_case"])
 def test_auth_publication_failure_preserves_files_and_closes_descriptor(
     auth_read_case, monkeypatch, caplog, stage, auth_log_failure,
 ):
-    from app.runtime import chatgpt_auth
-
     source, target, invoke, _ = auth_read_case
     source_before = source.read_bytes()
     target_before = target.read_bytes() if target.exists() else None
     failure = (RuntimeError(f"ACL失败 private-publish-marker {target}") if stage == "permissions"
                else PermissionError(errno.EACCES, "private-publish-marker", str(target)))
     descriptors = []
-    original_mkstemp = chatgpt_auth.tempfile.mkstemp
+    original_mkstemp = atomic_fs.tempfile.mkstemp
     original_mkdir = Path.mkdir
-    original_unlink = Path.unlink
     original_permissions = chatgpt_auth.restrict_private_path_access
 
     def mkstemp(*args, **kwargs):
@@ -380,13 +426,9 @@ def test_auth_publication_failure_preserves_files_and_closes_descriptor(
             raise failure
         return original_mkdir(path, *args, **kwargs)
 
-    def unlink(path, *args, **kwargs):
-        if stage == "cleanup" and path.name.startswith(".auth."):
-            raise failure
-        return original_unlink(path, *args, **kwargs)
-
     def permissions(path, *, is_directory=False, descriptor=None):
-        if stage == "permissions" and descriptor is not None:
+        if stage == "permissions":
+            assert is_directory and not descriptors
             raise failure
         return original_permissions(path, is_directory=is_directory, descriptor=descriptor)
 
@@ -394,14 +436,16 @@ def test_auth_publication_failure_preserves_files_and_closes_descriptor(
         raise failure
 
     with monkeypatch.context() as patch:
-        patch.setattr(chatgpt_auth.tempfile, "mkstemp", mkstemp)
+        patch.setattr(atomic_fs.tempfile, "mkstemp", mkstemp)
         patch.setattr(Path, "mkdir", mkdir)
-        patch.setattr(Path, "unlink", unlink)
         patch.setattr(chatgpt_auth, "restrict_private_path_access", permissions)
         if stage == "fsync":
             patch.setattr(os, "fsync", fail)
         elif stage == "publish":
-            patch.setattr(os, "link" if target_before is None else "replace", fail)
+            if target_before is None:
+                patch.setattr(atomic_fs, "rename_entry_exclusive", fail)
+            else:
+                patch.setattr(os, "replace", fail)
         with pytest.raises(type(failure)) as caught:
             invoke()
     for descriptor in descriptors:
@@ -409,7 +453,8 @@ def test_auth_publication_failure_preserves_files_and_closes_descriptor(
             os.fstat(descriptor)
         assert closed.value.errno == errno.EBADF
     error = caught.value
-    expected_stage = "write" if stage in {"permissions", "fsync"} else stage
+    expected_stage = (("publish_exclusive" if target_before is None else "replace")
+                      if stage == "publish" else stage)
     assert f"artifact=chatgpt_auth: stage={expected_stage}" in str(error)
     assert type(error) is type(failure) and error.__cause__ is failure
     if auth_log_failure is not None:
@@ -424,12 +469,8 @@ def test_auth_publication_failure_preserves_files_and_closes_descriptor(
     assert str(target) in caplog.text and "private-publish-marker" in caplog.text
     assert "codex-refresh" not in caplog.text and "codex-id" not in caplog.text
     assert source.read_bytes() == source_before
-    if stage == "cleanup":
-        assert json.loads(target.read_bytes())["access_token"] == _access_token(2_000_000_000)
-        assert len(list(target.parent.glob(".auth.*.tmp"))) == 1
-    else:
-        assert (target.read_bytes() if target.exists() else None) == target_before
-        assert list(target.parent.glob(".auth.*.tmp")) == []
+    assert (target.read_bytes() if target.exists() else None) == target_before
+    assert list(target.parent.glob(".auth.json.*")) == []
     invoke()
     assert json.loads(target.read_bytes())["access_token"] == _access_token(2_000_000_000)
 
@@ -447,7 +488,7 @@ def test_auth_failed_publication_and_cleanup_keep_both_causes(auth_read_case, mo
         raise publication_error
 
     def unlink(path, *args, **kwargs):
-        if path.name.startswith(".auth."):
+        if path.name.startswith(".auth.json."):
             raise cleanup_error
         return original_unlink(path, *args, **kwargs)
 
@@ -478,17 +519,18 @@ def test_auth_failed_publication_and_cleanup_keep_both_causes(auth_read_case, mo
 def test_auth_migration_does_not_replace_concurrent_winner(auth_read_case, monkeypatch):
     _, target, invoke, _ = auth_read_case
     winner = b'{"access_token":"concurrent-winner","expires_at":2000000000}\n'
-    original_link = os.link
+    rename = atomic_fs.rename_entry_exclusive
 
-    def link(source, destination):
+    def publish(source, destination):
         target.write_bytes(winner)
-        return original_link(source, destination)
+        restrict_private_path_access(target)
+        return rename(source, destination)
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "link", link)
+        patch.setattr(atomic_fs, "rename_entry_exclusive", publish)
         invoke()
     assert target.read_bytes() == winner
-    assert list(target.parent.glob(".auth.*.tmp")) == []
+    assert list(target.parent.glob(".auth.json.*")) == []
 
 
 def test_gpt_56_capabilities_register_only_while_litellm_is_missing_support(

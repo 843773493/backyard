@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
+import signal
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
+from stat import S_IMODE
 
 import httpx
 import pytest
@@ -100,6 +106,26 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
                 assert b_ready["process_id"] == initial["process_id"]
                 assert b_ready["backend_generation"] == initial["backend_generation"]
                 b_headers = {"X-BoxTeam-Workspace-Id": b}
+                backend_log, = (root.parent / "boxteam-home/state/logs/backend").glob("local-backend-*.log")
+                with backend_log.open(encoding="utf-8") as access_log:
+                    access_log.seek(0, os.SEEK_END)
+                    receipt = await client.get("/api/gateway/workspaces", params={"check_health": "false"})
+                    assert receipt.status_code == 200, receipt.text
+                    assert not re.findall(r'logger=uvicorn\.access .*"GET (\S+)', access_log.read())
+
+                    receipt = await client.get("/api/gateway/workspaces", params={"check_health": "true"})
+                    assert receipt.status_code == 200, receipt.text
+                    assert re.findall(r'logger=uvicorn\.access .*"GET (\S+)', access_log.read()) == [
+                        "/api/v1/health", "/api/v1/health",
+                    ]
+                    assert all("config_reload" not in item for item in receipt.json()["data"]["items"])
+
+                    config = await client.get("/api/v1/config/reload-status", headers=b_headers)
+                    assert config.status_code == 200, config.text
+                    assert config.json()["data"]["revision"]
+                    assert re.findall(r'logger=uvicorn\.access .*"GET (\S+)', access_log.read()) == [
+                        "/api/v1/config/reload-status",
+                    ]
                 created = await client.post("/api/v1/sessions", headers=b_headers, json={"title": "B 独立数据"})
                 assert created.status_code == 200, created.text
                 activated = await client.post(f"/api/gateway/workspaces/{b}/activate")
@@ -111,8 +137,25 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
                 }))
                 assert (await navigation(subscription_id=2))["workspace_id"] == b
                 await socket.send(json.dumps({"type": "unsubscribe", "subscription_id": 2}))
-                stopped = await client.post(f"/api/gateway/workspaces/{b}/runtime/stop")
-                assert stopped.status_code == 200, stopped.text
+                metadata = member_root / ".boxteam"
+                previous_mode = S_IMODE(metadata.stat().st_mode)
+                try:
+                    if os.name == "posix":
+                        metadata.chmod(previous_mode & ~0o222)
+                    stopped = await client.post(f"/api/gateway/workspaces/{b}/runtime/stop")
+                    assert stopped.status_code == 200, stopped.text
+                    if os.name == "posix" and not os.access(metadata, os.W_OK):
+                        # 关闭已结算；同一目录此时仍不满足新挂载的写入条件。
+                        denied = await client.post(f"/api/gateway/workspaces/{b}/runtime/start")
+                        assert denied.status_code == 502, denied.text
+                        assert "工作区运行时目录不可写" in denied.json()["detail"]
+                        listing = await client.get("/api/gateway/workspaces", params={"check_health": "false"})
+                        member = next(item for item in listing.json()["data"]["items"] if item["workspace_id"] == b)
+                        assert "工作区运行时目录不可写" in member["connection_error"]
+                        assert (await health(a))["backend_generation"] == initial["backend_generation"]
+                finally:
+                    if os.name == "posix":
+                        metadata.chmod(previous_mode)
                 assert stopped.json()["data"]["affected_workspace_ids"] == [b]
                 assert stopped.json()["data"]["workspaces"]["active_workspace"]["workspace_id"] == a
                 assert (await client.get("/api/v1/health", headers=b_headers)).status_code != 200
@@ -131,7 +174,7 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
 
                 with AttachmentMaintenanceLock(member_root / ".boxteam/attachments", exclusive=True):
                     failed = await client.post("/api/gateway/workspaces/local", json={"root_path": str(member_root)})
-                    assert failed.status_code == 502, failed.text
+                    assert failed.status_code == 500, failed.text
                     assert (await health(a))["process_id"] == initial["process_id"]
                 failed_listing = await client.get("/api/gateway/workspaces", params={"check_health": "false"})
                 failed_member = next(item for item in failed_listing.json()["data"]["items"] if item["workspace_id"] == b)
@@ -145,5 +188,34 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
                 observed = await navigation(after_revision=initial_navigation["catalog_revision"])
                 assert observed["workspace_id"] == a
                 assert "A 仍可观察" in (await client.get("/api/v1/sessions", headers=a_headers)).text
+
+                if os.name == "posix":
+                    state_path = root.parent / "boxteam-home/state/gateway/gateway.sqlite"
+                    with closing(sqlite3.connect(f"{state_path.as_uri()}?mode=ro", uri=True)) as state:
+                        def registry_revision() -> int:
+                            row, = state.execute("SELECT revision FROM registry_meta WHERE registry_key='workspace'").fetchone()
+                            return row
+
+                        revision = registry_revision()
+                        os.kill(int(initial["process_id"]), signal.SIGKILL)
+                        async with asyncio.timeout(8):
+                            while True:
+                                offline = await client.get("/api/gateway/workspaces", params={"check_health": "false"})
+                                offline.raise_for_status()
+                                items = offline.json()["data"]["items"]
+                                if all("进程已退出" in (item["connection_error"] or "") for item in items):
+                                    break
+                                await asyncio.sleep(0.05)
+                        assert registry_revision() == revision
+                        assert (await client.get("/api/v1/sessions", headers=a_headers)).is_error
+                        assert registry_revision() == revision + 1
+                        assert (await client.get("/api/v1/sessions", headers=b_headers)).is_error
+                        assert registry_revision() == revision + 1
+
+                        started_group = await client.post(f"/api/gateway/workspaces/{a}/runtime/start")
+                        assert started_group.status_code == 200, started_group.text
+                        recovered = await health(a)
+                        assert recovered["backend_generation"] != initial["backend_generation"]
+                        assert (await health(b))["process_id"] == recovered["process_id"]
     finally:
         await asyncio.to_thread(close_gateway_process, gateway)

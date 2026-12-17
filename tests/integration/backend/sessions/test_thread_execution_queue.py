@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 from app.core.identifier import create_prefixed_id
-from app.core.job_event_bus import JobEventBus
+from app.core.job_event_bus import EventType, JobEventBus
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_admission import InternalExecutionIntent
@@ -20,6 +21,10 @@ from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.common import JobStatus, MessageRole
 from app.schemas.internal_v2.job import JobControlRequest
 from app.schemas.internal_v2.message import AttachmentRef, MessageDTO
+from app.schemas.internal_v2.message_stream import (
+    TranscriptHistoryVersionDTO,
+    TranscriptSettledDTO,
+)
 from app.services.business.job.service import JobService
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.message_stream_store import MessageStreamStore
@@ -194,16 +199,25 @@ async def test_user_job_rejects_damaged_frozen_queue(queue_case: QueueCase, dama
     path = storage.jsonl_path(case.session_id, thread_id=case.thread_id)
     canonical = path.read_bytes()
     with storage._connect(case.thread_id, session_id=case.session_id) as connection:
+        original = connection.execute("SELECT * FROM execution_queue WHERE job_id=?", (identity.job_id,)).fetchone()
+        assert original is not None
         if damage == "missing":
             connection.execute("DELETE FROM execution_queue WHERE job_id=?", (identity.job_id,))
         else:
             connection.execute("UPDATE execution_queue SET input_hash='damaged' WHERE job_id=?", (identity.job_id,))
         connection.commit()
     error, message_match = (KeyError, "执行队列引用不存在") if damage == "missing" else (RuntimeError, "hash 不一致")
-    with pytest.raises(error, match=message_match):
-        await case.start(message, identity)
-    assert path.read_bytes() == canonical
-    assert case.executor.started.empty() and not case.jobs._jobs
+    try:
+        with pytest.raises(error, match=message_match):
+            await case.start(message, identity)
+        assert path.read_bytes() == canonical
+        assert case.executor.started.empty() and not case.jobs._jobs
+    finally:
+        # 装具按正常队列关闭，故障注入只覆盖本次受理。
+        with storage._connect(case.thread_id, session_id=case.session_id) as connection:
+            placeholders = ", ".join("?" for _ in original)
+            connection.execute(f"INSERT OR REPLACE INTO execution_queue VALUES ({placeholders})", tuple(original))
+            connection.commit()
 
 
 @pytest.mark.asyncio
@@ -253,8 +267,11 @@ async def test_acceptance_commit_is_already_a_cold_runnable_queue(queue_case: Qu
     assert record.phase == "queued" and record.cursor.admission.job_id == identity.job_id
     assert record.idle_eligible
     async with asyncio.timeout(5), case.jobs.thread_input_admission(case.session_id, case.thread_id):
-        dispatch = await asyncio.create_task(case.jobs.submission_dispatch(record))
-    assert (dispatch.job_id, dispatch.job_status) == (identity.job_id, "queued")
+        pending = await asyncio.create_task(case.jobs.list_pending(case.session_id, thread_id=case.thread_id))
+    request, = pending.requests
+    assert (request.job_id, request.status) == (identity.job_id, "queued")
+    assert pending.active_job_id is None
+    assert case.executor.started.empty()
     with restarted._storage.storage.read_connection(case.session_id, case.thread_id) as connection:
         assert connection.execute("SELECT commit_kind FROM storage_commits WHERE commit_id=?", (record.cursor.commit_id,)).fetchone() == ("acceptance",)
         assert connection.execute("SELECT COUNT(*) FROM executions").fetchone() == (1 + int(prior_execution),)
@@ -298,8 +315,8 @@ async def test_user_completion_and_persistent_requests_share_one_non_preemptive_
         finally:
             release.set()
             await asyncio.wait_for(refreshing, 5)
-    receipt = await case.jobs.submission_dispatch(case.jobs._jobs[identity2.job_id].queue_record)
-    assert receipt.queued_jobs_ahead == 0
+    pending = await case.jobs.list_pending(case.session_id, thread_id=case.thread_id)
+    assert pending.requests[0].job_id == identity2.job_id
     expected = [identity2.job_id, identity1.job_id, completion.cursor.admission.job_id, persistent.cursor.admission.job_id]
     with RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root) as cold:
         assert [r.cursor.admission.job_id for r in cold.execution_queue_snapshot(case.session_id, case.thread_id).records
@@ -323,7 +340,10 @@ async def test_stopped_background_request_is_cancelled_before_executor_and_queue
     following = case.accept_internal("另一个有效任务", background=True)
     obsolete_id = obsolete.cursor.admission.job_id
     following_id = following.cursor.admission.job_id
-    monkeypatch.setattr(case.jobs, "_dispatch_guard", lambda job: "持续任务已关闭" if job.job_id == obsolete_id else None)
+    async def dispatch_guard(job, _record):
+        return "持续任务已关闭" if job.job_id == obsolete_id else None
+
+    monkeypatch.setattr(case.jobs, "_dispatch_guard", dispatch_guard)
     await case.jobs.list_pending(case.session_id)
     assert case.executor.started.empty()
     await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="resume", expected_execution_id=None)
@@ -361,7 +381,7 @@ async def test_failed_user_execution_keeps_terminal_notification_after_queued_us
     notification = case.accept_internal("后台命令已完成", kind="terminal_execution_completed")
     notification_id = notification.cursor.admission.job_id
     pending = case.accept("优先处理的用户消息")
-    await case.jobs.list_pending(case.session_id)
+    await case.start(*pending)
     active_task = case.jobs._jobs[active_id].task
     fail.set()
     await asyncio.wait_for(asyncio.shield(active_task), 5)
@@ -401,6 +421,48 @@ async def test_started_event_failure_commits_terminal_before_next_job(queue_case
     next_message = case.accept("启动失败后的下一条")
     await case.start(*next_message)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == next_message[1].job_id
+
+
+async def test_shutdown_during_started_event_does_not_enter_executor(
+    queue_case: QueueCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = queue_case
+    active = case.accept("启动通知期间停止")
+    job_id = active[1].job_id
+    started = asyncio.Event()
+    interrupting = asyncio.Event()
+    release_started = asyncio.Event()
+    release_interrupt = asyncio.Event()
+    publish = case.jobs._bus.publish
+
+    async def hold_publish(*, event_type, **kwargs):
+        if kwargs["job_id"] == job_id and event_type == EventType.JOB_STARTED:
+            started.set()
+            await release_started.wait()
+        if kwargs["job_id"] == job_id and event_type == EventType.SESSION_INTERRUPTED:
+            interrupting.set()
+            await release_interrupt.wait()
+        return await publish(event_type=event_type, **kwargs)
+
+    monkeypatch.setattr(case.jobs._bus, "publish", hold_publish)
+    await case.start(*active)
+    async with asyncio.timeout(5):
+        await started.wait()
+        case.jobs.close_admission()
+        with workspace_context(case.workspace.workspace_id, case.workspace.workspace_root):
+            draining = asyncio.create_task(case.jobs.force_interrupt_active(reason="测试停机"))
+        try:
+            await interrupting.wait()
+            release_started.set()
+            job = case.jobs._jobs[job_id]
+            await asyncio.shield(job.task)
+        finally:
+            release_started.set()
+            release_interrupt.set()
+            await draining
+    assert job.status == JobStatus.cancelled and case.executor.started.empty()
+    record = case.saver.execution_queue_record(case.session_id, case.thread_id, job_id)
+    assert (record.phase, record.outcome) == ("terminal", "cancelled")
 
 
 async def test_explicit_resume_still_precedes_preserved_user_input(queue_case: QueueCase) -> None:
@@ -467,12 +529,12 @@ async def test_startup_does_not_resume_interrupted_execution_before_first_model(
         await case.jobs.start_restored_executions()
 
     assert case.executor.started.empty() and case.jobs._thread_current_job == {}
-    assert case.saver.execution_terminal_result(admission).outcome == "execution_lost"
+    assert case.saver.execution_terminal_result(admission).outcome == "cancelled"
     events = await cold_streams.list_events(session_id=case.session_id, turn_stream_id=stream.turn_stream_id)
     terminal, = (event for event in events if event["type"] in {"stream.failed", "stream.interrupted"})
-    assert terminal["type"] == "stream.failed"
-    assert terminal["payload"]["after_interrupt_requested"] is True
-    assert terminal["payload"]["resumable"] is False
+    assert terminal["type"] == "stream.interrupted"
+    assert terminal["payload"]["interrupt_request_id"] == interrupt_id
+    assert terminal["payload"]["terminal_outcome"] == "cancelled"
 
 
 @pytest.mark.parametrize("prior_interrupt", [False, True])
@@ -684,6 +746,48 @@ async def test_stop_keeps_user_input_but_cancels_accepted_internal_continuation(
     await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="resume", expected_execution_id=None)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == user.job_id
     assert case.executor.started.empty()
+
+
+async def test_failed_successor_dispatch_keeps_terminal_and_settles_on_reconnect(
+    queue_case: QueueCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = queue_case
+    streams = MessageStreamStore(path_resolver=case.workspace.resolver)
+    case.jobs.bind_thread_settlement(wake_continuations=lambda: False, publish=streams.publish_thread_settled)
+    first = case.accept("当前执行")
+    await case.start(*first)
+    assert await asyncio.wait_for(case.executor.started.get(), 5) == first[1].job_id
+    pending = case.accept("等待后的输入")
+    await case.start(*pending)
+
+    async def fail_claim(*args, **kwargs):
+        raise OSError("队首领取失败")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(case.store, "claim", fail_claim)
+        await case.jobs.control(first[1].job_id, JobControlRequest(action="cancel"))
+        with pytest.raises(OSError, match="队首领取失败"):
+            await case.jobs.settle_jobs([first[1].job_id])
+    with pytest.RaisesGroup(OSError, match="Job 后台终态收尾失败"):
+        await case.jobs.drain_finalizations()
+    finished = await case.store.record(case.session_id, case.thread_id, first[1].job_id)
+    still_queued = await case.store.record(case.session_id, case.thread_id, pending[1].job_id)
+    assert (finished.phase, finished.outcome) == ("terminal", "cancelled")
+    assert still_queued.phase == "queued"
+
+    async def history_version():
+        return TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+
+    for _ in range(2):
+        async with aclosing(streams.thread_records(
+            session_id=case.session_id, thread_id=case.thread_id, turn_stream_id=None,
+            after_seq=0, read_history_version=history_version,
+        )) as records:
+            async with asyncio.timeout(5):
+                await anext(records)
+                assert await anext(records) == TranscriptSettledDTO(job_id=first[1].job_id)
+    await case.jobs.dispatch_composer_input(case.session_id, case.thread_id)
+    assert await asyncio.wait_for(case.executor.started.get(), 5) == pending[1].job_id
 
 
 async def test_delete_queue_write_failure_keeps_active_task_and_remaining_fifo(

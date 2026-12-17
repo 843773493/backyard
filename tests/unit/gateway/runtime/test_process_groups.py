@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import psutil
@@ -263,8 +262,8 @@ def test_live_leader_proves_group_alive_without_scanning_proc(
         lambda _pid: _identity("S", 4321, 4321, 100),
     )
     monkeypatch.setattr(
-        Path,
-        "iterdir",
+        process_groups.os,
+        "listdir",
         lambda _path: pytest.fail("存活的 leader 已证明进程组状态"),
     )
 
@@ -287,8 +286,8 @@ def test_missing_group_returns_without_scanning_proc(
         missing_group,
     )
     monkeypatch.setattr(
-        Path,
-        "iterdir",
+        process_groups.os,
+        "listdir",
         lambda _path: pytest.fail("空进程组无需扫描 /proc"),
     )
 
@@ -304,15 +303,36 @@ def test_zombie_leader_still_checks_live_group_members(
             return _identity("Z", 4321, 4321, 100)
         if pid == 9000:
             return _identity("S", 4321, 4321, 200)
-        return None
+        pytest.fail(f"非目标进程组不应读取 stat: pid={pid}")
+
+    def process_group(pid: int) -> int:
+        if pid == 8001:
+            raise ProcessLookupError
+        return 9999 if pid == 8000 else 4321
 
     monkeypatch.setattr(
         process_groups, "_read_linux_process_identity", process_identity
     )
     monkeypatch.setattr(process_groups.os, "killpg", lambda _pid, _signal: None)
-    monkeypatch.setattr(Path, "iterdir", lambda _path: [Path("/proc/9000")])
+    monkeypatch.setattr(process_groups.os, "getpgid", process_group)
+    monkeypatch.setattr(process_groups.os, "listdir", lambda _path: ["self", "8000", "8001", "9000"])
 
     assert process_groups._posix_group_is_alive(4321, 100) is True
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc 进程组成员核实")
+def test_linux_member_moved_after_prefilter_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(process_groups.os, "killpg", lambda _pid, _signal: None)
+    monkeypatch.setattr(process_groups.os, "getpgid", lambda _pid: 4321)
+    monkeypatch.setattr(process_groups.os, "listdir", lambda _path: ["9000"])
+    monkeypatch.setattr(
+        process_groups, "_read_linux_process_identity",
+        lambda pid: _identity("S", 9999, 4321, 200) if pid == 9000 else None,
+    )
+
+    assert process_groups._posix_group_is_alive(4321, 100) is False
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc 进程组身份核实")

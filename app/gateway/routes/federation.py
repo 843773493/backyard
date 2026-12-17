@@ -20,13 +20,13 @@ from app.core.failures import failure_detail, public_failure_message
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
+    require_federation_capability,
     verify_federation_token,
 )
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.diagnostics import collect_gateway_diagnostics
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION
-from app.gateway.federation.policy import require_federation_capability
 from app.gateway.managed_workspaces import (
     create_direct_managed_workspace,
     remove_direct_managed_workspace,
@@ -217,7 +217,7 @@ async def create_federation_managed_workspace(
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
 ):
     try:
-        await create_direct_managed_workspace(
+        target = await create_direct_managed_workspace(
             registry=registry,
             controller=controller,
             project_root=get_project_root(),
@@ -234,7 +234,9 @@ async def create_federation_managed_workspace(
     except (OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=502, detail=failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
     return APIResponse(
-        data=await _managed_workspace_list(registry, check_health=False),
+        data=(await _managed_workspace_list(registry, check_health=False)).model_copy(
+            update={"created_workspace_id": target.workspace_id},
+        ),
         request_id=request_id,
     )
 

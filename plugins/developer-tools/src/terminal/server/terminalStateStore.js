@@ -79,6 +79,10 @@ export class TerminalStateStore {
     return records;
   }
 
+  getCommittedRecord(terminalId) {
+    return this.committed?.get(terminalId)?.record;
+  }
+
   /** @param {TerminalStateWriteSnapshot} stateSnapshot */
   async write(stateSnapshot) {
     if (this.committed === null) await this.readRecords();

@@ -5,6 +5,7 @@ import type { MessageStreamSnapshot } from "../../api/stream/messageStreamSnapsh
 export type MessageStreamEventType =
   | "stream.opened"
   | "model.started"
+  | "model.usage"
   | "model.completed"
   | "model.retrying"
   | "model.failed"
@@ -16,6 +17,7 @@ export type MessageStreamEventType =
   | "tool_call.completed"
   | "tool.started"
   | "tool.completed"
+  | "tool.items_committed"
   | "activity.started"
   | "activity.updated"
   | "activity.completed"
@@ -114,7 +116,7 @@ export interface MessageStreamActivity extends MessageStreamLifecycle {
   detail_ref?: string;
   detail_available: boolean;
   detail_error?: string;
-  completion_reason?: string;
+  settled_by_stream_failure?: boolean;
 }
 
 export interface MessageStreamActiveState {
@@ -137,6 +139,8 @@ export interface MessageStreamActiveState {
 }
 
 export interface MessageStreamState {
+  /** 活动流的可重建展示投影，不单独保存来源正文。 */
+  contextNotices?: TurnResponseItem[];
   sessionCacheKey: string;
   workspaceId: string | null;
   sessionId: string;

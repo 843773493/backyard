@@ -30,13 +30,15 @@ def audit_rollout(tmp_path: Path, session_bundle_factory):
         payload_kind="text", status="completed", payload="x" * (32 * 1024),
         producer_ref={"producer_kind": "user", "producer_id": "audit-input"},
     ) for index in range(1, 257))
-    with storage._lock(thread_id, "", session_id=session_id):
-        with storage._connect(thread_id, session_id=session_id) as connection:
-            storage._append_v2_records_transaction(
-                connection, thread_id, "", items, session_id=session_id,
-                commit_kind="item_convergence",
-            )
-            storage._commit_connection(connection)
+    with (
+        storage._lock(thread_id, "", session_id=session_id),
+        storage._connect(thread_id, session_id=session_id) as connection,
+    ):
+        storage._append_v2_records_transaction(
+            connection, thread_id, "", items, session_id=session_id,
+            commit_kind="item_convergence",
+        )
+        storage._commit_connection(connection)
     return storage, session_id, thread_id
 
 
@@ -98,24 +100,26 @@ def commit_history_factory(tmp_path: Path, session_bundle_factory):
         thread_id = storage.main_thread_id(session_id)
         storage.initialize(session_id, thread_id=thread_id)
         item_sequence = 0
-        with storage._lock(thread_id, "", session_id=session_id):
-            with storage._connect(thread_id, session_id=session_id) as connection:
-                for index in range(commit_count):
-                    items = ()
-                    if index % (commit_count // 32) == 0:
-                        item_sequence += 1
-                        items = (CanonicalItemRecord.create(
-                            item_sequence=item_sequence, item_id=f"audit-{item_sequence}",
-                            semantic_kind="user_input", payload_kind="text", status="completed", payload="audit",
-                            producer_ref={"producer_kind": "user", "producer_id": "audit-input"},
-                        ),)
-                    storage._append_v2_records_transaction(
-                        connection, thread_id, "", items, session_id=session_id,
-                        commit_kind="item_convergence" if items else "assembly_sealed",
-                        commit_mode="item_bearing" if items else "metadata_only",
-                        idempotency_key=f"audit-commit-{index}", begin_transaction=index == 0,
-                    )
-                storage._commit_connection(connection)
+        with (
+            storage._lock(thread_id, "", session_id=session_id),
+            storage._connect(thread_id, session_id=session_id) as connection,
+        ):
+            for index in range(commit_count):
+                items = ()
+                if index % (commit_count // 32) == 0:
+                    item_sequence += 1
+                    items = (CanonicalItemRecord.create(
+                        item_sequence=item_sequence, item_id=f"audit-{item_sequence}",
+                        semantic_kind="user_input", payload_kind="text", status="completed", payload="audit",
+                        producer_ref={"producer_kind": "user", "producer_id": "audit-input"},
+                    ),)
+                storage._append_v2_records_transaction(
+                    connection, thread_id, "", items, session_id=session_id,
+                    commit_kind="item_convergence" if items else "assembly_sealed",
+                    commit_mode="item_bearing" if items else "metadata_only",
+                    idempotency_key=f"audit-commit-{index}", begin_transaction=index == 0,
+                )
+            storage._commit_connection(connection)
         assert item_sequence == 32
         return storage, session_id, thread_id
 
@@ -199,9 +203,11 @@ def test_old_corruption_is_detected_when_consumed_or_explicitly_audited(commit_h
         assert storage.read_items(session_id, thread_id, item_ids=["audit-32"], snapshot=snapshot)[0].item_id == "audit-32"
         with pytest.raises((RuntimeError, ValueError)):
             storage.read_items(session_id, thread_id, item_ids=["audit-1"], snapshot=snapshot)
-    with pytest.raises((RuntimeError, ValueError)):
-        with storage.open_read_snapshot(session_id, thread_id, validate_integrity=True):
-            pytest.fail("完整校验必须检查旧历史")
+    with (
+        pytest.raises((RuntimeError, ValueError)),
+        storage.open_read_snapshot(session_id, thread_id, validate_integrity=True),
+    ):
+        pytest.fail("完整校验必须检查旧历史")
     assert jsonl.read_bytes() == before
 
 
@@ -209,7 +215,7 @@ def test_old_corruption_is_detected_when_consumed_or_explicitly_audited(commit_h
     "UPDATE database_meta SET last_commit_id=999999",
     "UPDATE database_meta SET committed_jsonl_offset=committed_jsonl_offset-1",
     "UPDATE database_meta SET last_item_sequence=last_item_sequence+1",
-    "UPDATE storage_commits SET jsonl_offset_before=1 WHERE commit_id=(SELECT MAX(commit_id) FROM storage_commits)",
+    "UPDATE storage_commits SET jsonl_start_offset=1 WHERE commit_id=(SELECT MAX(commit_id) FROM storage_commits)",
     "UPDATE storage_commits SET status='prepared' WHERE commit_id=(SELECT MAX(commit_id) FROM storage_commits)",
     "DELETE FROM item_catalog WHERE item_sequence=32",
 ])
@@ -221,7 +227,9 @@ def test_snapshot_rejects_current_boundary_corruption_without_touching_tail(comm
     before = jsonl.read_bytes()
     with sqlite3.connect(storage.index_path(session_id, thread_id=thread_id)) as connection:
         connection.execute(corruption)
-    with pytest.raises((RuntimeError, ValueError)):
-        with storage.open_read_snapshot(session_id, thread_id):
-            pytest.fail("普通 snapshot 必须检查当前边界")
+    with (
+        pytest.raises((RuntimeError, ValueError)),
+        storage.open_read_snapshot(session_id, thread_id),
+    ):
+        pytest.fail("普通 snapshot 必须检查当前边界")
     assert jsonl.read_bytes() == before

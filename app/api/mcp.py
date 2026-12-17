@@ -13,7 +13,7 @@ from app.api.deps import (
     get_mcp_connection_service,
     verify_local_token,
 )
-from app.core.trace_middleware import get_current_gateway_id
+from app.core.execution_identity import get_current_gateway_id
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,

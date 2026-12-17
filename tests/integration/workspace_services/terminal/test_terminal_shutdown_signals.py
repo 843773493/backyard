@@ -1,4 +1,4 @@
-"""真实终端创建、PTY、HTTP与POSIX信号；显式屏障只延迟原Worker就绪回执。"""
+"""真实终端创建、PTY、HTTP与POSIX信号；显式屏障只延迟原生就绪回执。"""
 
 from __future__ import annotations
 
@@ -94,9 +94,9 @@ async def test_signal_wait_timeout_keeps_original_creation_and_retryable_manager
             assert await asyncio.to_thread(process.wait, timeout=8) == 128 + requested_signal
             records = read_terminal_state(state_file)["terminals"]
             assert {record["terminal_id"] for record in records} == {terminal_id, peer_id}
-            assert all(record["reconciliation_status"] == "reconcile_required" for record in records)
+            assert all(record["status"] == "exited" and record["reconciliation_status"] == "verified" for record in records)
             stops = [json.loads(line) for line in (control / "shutdowns.jsonl").read_text().splitlines()]
-            assert len(stops) == 2 and all(stop["terminatePty"] is False for stop in stops)
+            assert len(stops) == 2
             assert {stop["pid"] for stop in stops} == {identity["pid"], peer.json()["data"]["os_pid"]}
             cold = start_developer_tools_plugin(
                 plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir,

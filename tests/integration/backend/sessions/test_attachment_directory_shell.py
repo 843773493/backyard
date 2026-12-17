@@ -18,14 +18,17 @@ import pytest
 
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.agents.tools.terminal import create_exec_command_tool
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import file_uri_child, parse_resource_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.message import MessageCreateRequest
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
 )
@@ -65,7 +68,7 @@ async def test_verified_startup_failure_releases_the_real_attachment_workdir(
 ) -> None:
     container, session_id, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(
+    message = await container.message_service.prepare_user_input(
         session_id, MessageCreateRequest(content="启动失败目录占用", attachments=[upload(b"original-for-startup-failure")]),
     )
     ref, = message.attachments
@@ -122,7 +125,7 @@ async def test_shell_process_holds_directory_after_tool_returns_until_verified_s
 ) -> None:
     container, session_id, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(session_id, MessageCreateRequest(content="Shell 处理原件", attachments=[upload(b"original-for-shell")]))
+    message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(content="Shell 处理原件", attachments=[upload(b"original-for-shell")]))
     ref, = message.attachments
     local_directory_uri = parse_resource_uri(ref.directory_uri, local_gateway_id=shell_gateway).display_uri
     directory = store.resolve_directory_uri(parse_resource_uri(local_directory_uri))
@@ -188,7 +191,7 @@ async def test_shell_directory_admission_and_process_lease_exclude_working_copy_
 ) -> None:
     container, session_id, _context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
         content="Shell 准入与回收互斥", attachments=[upload(b"keep-during-admission")],
     ))
     ref, = message.attachments
@@ -247,7 +250,7 @@ async def test_pending_stop_receipt_keeps_its_directory_but_does_not_block_anoth
     stopping = None
     try:
         for index in range(2):
-            message = await container.message_service.create(session_id, MessageCreateRequest(
+            message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
                 content=f"独立处理目录 {index}", attachments=[upload(f"original-{index}".encode())],
             ))
             ref, = message.attachments
@@ -333,7 +336,7 @@ async def test_failed_directory_lease_settlement_blocks_release_until_original_s
 ) -> None:
     container, session_id, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
         content="停止回执持久失败", attachments=[upload(b"keep-until-durable-settlement")],
     ))
     ref, = message.attachments
@@ -429,7 +432,7 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
             owner, store = container.terminal_resource_owner, container.attachment_blob_store
             execute = create_exec_command_tool(session_id, terminal_owner=owner, invocation_context=context)
             for index in range(2):
-                message = await container.message_service.create(session_id, MessageCreateRequest(
+                message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
                     content=f"冷恢复目录 {index}", attachments=[upload(f"cold-original-{index}".encode())],
                 ))
                 ref, = message.attachments
@@ -456,17 +459,17 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
 
         # 第二代启动的真实steering会主动恢复；故障必须在装配前接到原HTTP端口。
         entered, release = asyncio.Event(), asyncio.Event()
-        original = TerminalManagerClient.sync_owner_revision
+        original = TerminalPluginClient.sync_owner_revision
         calls: list[tuple[str, int]] = []
 
-        async def pending_revision(transport: TerminalManagerClient, resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
+        async def pending_revision(transport: TerminalPluginClient, resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
             calls.append((resource_id, revision))
             if resource_id == terminals[0]:
                 entered.set()
                 await release.wait()
             await original(transport, resource_id, revision, for_stop=for_stop, **revision_options)
 
-        monkeypatch.setattr(TerminalManagerClient, "sync_owner_revision", pending_revision)
+        monkeypatch.setattr(TerminalPluginClient, "sync_owner_revision", pending_revision)
         # 服务图重新从原catalog/owner/lease文件恢复，不复制内存状态。
         async with workspace_tool_runtime(root) as (container, session_id, context):
             owner, store, leases = container.terminal_resource_owner, container.attachment_blob_store, container.external_resource_leases
@@ -525,7 +528,7 @@ async def test_owner_terminal_commit_failure_keeps_real_workdir_until_durable_re
 ) -> None:
     container, session_id, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
         content="终态持久化失败仍保留目录", attachments=[upload(b"preserve-until-owner-commit")],
     ))
     ref, = message.attachments

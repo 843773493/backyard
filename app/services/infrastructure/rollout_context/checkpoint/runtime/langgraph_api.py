@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator, Sequence
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -40,6 +41,9 @@ from app.services.infrastructure.rollout_context.checkpoint.runtime.message_valu
 )
 from app.services.infrastructure.rollout_context.storage.catalog.message_groups import (
     count_uncompacted_messages,
+)
+from app.services.infrastructure.rollout_context.storage.fork_retention import (
+    pinned_fork_children,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
@@ -314,6 +318,7 @@ class RolloutLangGraphCheckpointMixin:
     def _put_checkpoint(
         self, config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata,
         new_versions: ChannelVersions, *, compaction_intent: ApplyCompactionCandidateIntent | None = None,
+        writer_connection: sqlite3.Connection | None = None,
     ) -> RunnableConfig:
         thread_id, checkpoint_ns = _checkpoint_identity(config, for_write=True)
         channel_values = checkpoint.get("channel_values", {})
@@ -367,7 +372,7 @@ class RolloutLangGraphCheckpointMixin:
             messages_state=messages_state,
             consume_epoch_intent=self.consume_mutation_intent,
             new_versions=new_versions,
-            compaction_intent=compaction_intent,
+            compaction_intent=compaction_intent, writer_connection=writer_connection,
         )
         return {
             "configurable": {
@@ -418,7 +423,7 @@ class RolloutLangGraphCheckpointMixin:
         )
 
     def pinned_fork_children(self, source_session_id: str) -> tuple[str, ...]:
-        return self._storage.forks.pinned_fork_children(source_session_id)
+        return pinned_fork_children(self._storage.storage, source_session_id)
 
     def plan_pruning(
         self,

@@ -8,8 +8,12 @@ import { ArchivedSessionsPane, SessionNavigation } from './sessions/navigation/s
 import { ViewPaneContainer } from '../upstream/src/vs/workbench/browser/parts/views/viewPaneContainer.js';
 import { Codicon } from '../upstream/src/vs/base/common/codicons.js';
 import { WorkspacePanel } from './panels/workspacePanel.js';
+import { WorkspaceFilesView, filesViewId } from './workspace/filesView.js';
+import './workspace/sourceControl.js';
 import { PortsView } from './ports/view.js';
 import './panels/workspaceOutput.js';
+import './panels/gatewayServiceViews.js';
+import { registerManagedBackendCommands } from './workspace/managedBackendCommands.js';
 import { registerAction2, Action2 } from '../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IViewsService } from '../upstream/src/vs/workbench/services/views/common/viewsService.js';
@@ -17,12 +21,15 @@ import { McpServersListView } from '../upstream/src/vs/workbench/contrib/mcp/bro
 import './panels/workspacePanelState.js';
 import './workspace/workspaceIdentityRecovery.js';
 import './workspace/workspaceFileLabels.js';
+import './shell/developmentRuntime.js';
 import './shell/localData.js';
 import './search/searchService.js';
 import './settings/sources/commands.js';
 
+registerManagedBackendCommands();
+
 const views = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
-// Agent 入口用会话树替换文件树；文件保留在对应会话编辑器的资源面板中。
+// 原生文件树替换为走工作区 owner、按层读取的共享文件树。
 const replaceFileViews = () => {
   const fileViews = views.getViews(VIEW_CONTAINER).filter(view => ['workbench.explorer.fileView', 'workbench.explorer.emptyView'].includes(view.id));
   if (fileViews.length) views.deregisterViews(fileViews, VIEW_CONTAINER);
@@ -33,21 +40,25 @@ views.registerViews([{
   id: 'boxteam.sessions', name: { value: t('workbench.view.sessions'), original: actionTitles['workbench.view.sessions'] }, ctorDescriptor: new SyncDescriptor(SessionNavigation),
   order: 0, canToggleVisibility: true, canMoveView: true, collapsed: false,
 }, {
+  id: filesViewId, name: { value: t('workspace.editor.files'), original: 'Files' },
+  ctorDescriptor: new SyncDescriptor(WorkspaceFilesView),
+  order: 1, canToggleVisibility: true, canMoveView: true, collapsed: true,
+}, {
   id: 'boxteam.archivedSessions', name: { value: t('thread.archive.sessions'), original: actionTitles['thread.archive.sessions'] },
   ctorDescriptor: new SyncDescriptor(ArchivedSessionsPane),
-  order: 1, canToggleVisibility: true, canMoveView: true, collapsed: true,
+  order: 1.5, canToggleVisibility: true, canMoveView: true, collapsed: true,
 }], VIEW_CONTAINER);
 
-const automation = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
-  id: 'boxteam.automation', title: { value: t('workbench.view.automation'), original: actionTitles['workbench.view.automation'] }, icon: Codicon.checklist,
-  ctorDescriptor: new SyncDescriptor(ViewPaneContainer, ['boxteam.automation', { mergeViewWithContainerWhenSingleView: true }]),
-  storageId: 'boxteam.automation', order: 6, hideIfEmpty: true,
+const persistentTasks = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
+  id: 'boxteam.persistentTasks', title: { value: t('workbench.view.persistentTasks'), original: actionTitles['workbench.view.persistentTasks'] }, icon: Codicon.checklist,
+  ctorDescriptor: new SyncDescriptor(ViewPaneContainer, ['boxteam.persistentTasks', { mergeViewWithContainerWhenSingleView: true }]),
+  storageId: 'boxteam.persistentTasks', order: 6, hideIfEmpty: true,
 }, ViewContainerLocation.Panel);
 views.registerViews([{
-  id: 'boxteam.automation.tasks', name: { value: t('workbench.view.automation'), original: actionTitles['workbench.view.automation'] },
+  id: 'boxteam.persistentTasks.tasks', name: { value: t('workbench.view.persistentTasks'), original: actionTitles['workbench.view.persistentTasks'] },
   canToggleVisibility: true, canMoveView: true, ctorDescriptor: new SyncDescriptor(WorkspacePanel),
-  openCommandActionDescriptor: { id: 'boxteam.automation.focus', title: { value: t('workbench.view.openAutomation'), original: actionTitles['workbench.view.openAutomation'] } },
-}], automation);
+  openCommandActionDescriptor: { id: 'boxteam.persistentTasks.focus', title: { value: t('workbench.view.openPersistentTasks'), original: actionTitles['workbench.view.openPersistentTasks'] } },
+}], persistentTasks);
 
 // 终端沿用原生容器与打开动作；输出直接使用原生视图及通道注册。
 const containers = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);

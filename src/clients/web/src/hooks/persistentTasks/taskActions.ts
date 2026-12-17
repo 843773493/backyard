@@ -24,7 +24,7 @@ export type DispatchPersistentTaskAction = (action: PersistentTaskAction, source
 
 export function availableTaskActions(task: api.PersistentTaskDTO): PersistentTaskAction[] {
   const actions: PersistentTaskAction[] = ["details", "history"];
-  if (task.application_type !== "automation" || !task.configuration || task.lifecycle === "terminated" || task.lifecycle === "complete") return actions;
+  if (task.application_type !== "persistent_task" || !task.configuration || task.lifecycle === "terminated" || task.lifecycle === "complete") return actions;
   return [...actions, task.lifecycle === "active" ? "pause" : "resume", "edit",
     ...(task.lifecycle === "active" ? ["check" as const] : []), "checkOnly", "terminate"];
 }

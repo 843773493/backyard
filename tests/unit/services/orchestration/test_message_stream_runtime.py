@@ -43,7 +43,7 @@ async def register_failure_calls(case):
     await case.runtime.start_model("original-model", "primary")
     await case.runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
         {"index": 0, "id": "target", "name": "read_context", "args": "{}"},
-        {"index": 1, "id": "sibling", "name": "wait_for_session", "args": "{}"},
+        {"index": 1, "id": "sibling", "name": "wait_for_thread", "args": "{}"},
     ]))
     await case.runtime.finish_model()
     case.sink.reset_mock()
@@ -131,7 +131,7 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
 
     case.tool_result_sink.side_effect = commit
     sibling = case.runtime.claim_tool_call_id("original-model", "sibling")
-    await case.runtime.start_tool(tool_execution_id="native-sibling", tool_call_id=sibling, tool_name="wait_for_session")
+    await case.runtime.start_tool(tool_execution_id="native-sibling", tool_call_id=sibling, tool_name="wait_for_thread")
     target = case.runtime.claim_tool_call_id("original-model", "target")
     await case.runtime.start_tool(tool_execution_id="native-target", tool_call_id=target, tool_name="read_context")
     task = asyncio.create_task(case.runtime.fail_tool_invocation(
@@ -171,7 +171,7 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
         "tool-invocation:original-model:target"
     )
     await case.runtime.complete_tool(
-        tool_execution_id="native-sibling", tool_call_id=sibling, tool_name="wait_for_session",
+        tool_execution_id="native-sibling", tool_call_id=sibling, tool_name="wait_for_thread",
         status="succeeded", result="原 sibling 完成",
     )
     assert case.tool_result_sink.await_count == 2
@@ -184,7 +184,7 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
         "tool-invocation:original-model:sibling"
     )
     assert sibling_completion.tool_attempt_id == "native-sibling"
-    assert sibling_completion.tool_name == "wait_for_session"
+    assert sibling_completion.tool_name == "wait_for_thread"
     assert sibling_completion.content == "原 sibling 完成"
     assert sibling_completion.tool_outcome == "success"
     completed_events = [
@@ -213,7 +213,7 @@ async def test_failure_without_active_attempt_does_not_wait_or_create_result(
     await register_failure_calls(case)
     sibling = case.runtime.claim_tool_call_id("original-model", "sibling")
     await case.runtime.start_tool(
-        tool_execution_id="native-sibling", tool_call_id=sibling, tool_name="wait_for_session",
+        tool_execution_id="native-sibling", tool_call_id=sibling, tool_name="wait_for_thread",
     )
     case.writer.commit.reset_mock()
 
@@ -224,7 +224,7 @@ async def test_failure_without_active_attempt_does_not_wait_or_create_result(
     assert case.runtime._pending_tool_starts == {}
     assert {key: (value.tool_call_id, value.tool_name)
             for key, value in case.runtime._active_tool_executions.items()} == {
-        "native-sibling": (sibling, "wait_for_session"),
+        "native-sibling": (sibling, "wait_for_thread"),
     }
     case.tool_result_sink.assert_not_awaited()
     case.sink.assert_not_awaited()

@@ -2,24 +2,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import httpx
-from boxteam_plugin_sdk.request_context import require_current_request_id
 
 from app.core.gateway_credentials import get_gateway_local_token
-from app.core.trace_middleware import GATEWAY_ID_HEADER
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.schemas.internal_v2.node_debug import (
-    NodeDebugBreakpointPatchRequest,
+    NodeDebugBreakpointEdits,
     NodeDebugDebuggerContributionsDTO,
     NodeDebugLaunchClaimDTO,
     NodeDebugRunClaim,
     NodeDebugRunReferenceDTO,
     NodeDebugStateDTO,
+    NodeDebugWorkspaceLaunchClaimDTO,
 )
 from app.services.infrastructure.events.channel_events import (
     ResourceStateEventPublisher,
@@ -30,9 +30,6 @@ from app.services.infrastructure.external_resource_leases import (
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.node_debug.breakpoint.breakpoint_mutations import (
     NodeDebugBreakpointMutations,
-)
-from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
-    portable_breakpoint,
 )
 from app.services.infrastructure.node_debug.breakpoint.source_reconciliation import (
     NodeDebugSourceReconciliation,
@@ -69,6 +66,7 @@ from app.services.infrastructure.node_debug.process.plugin_runtime import (
 )
 from app.services.infrastructure.node_debug.process.process_lifecycle import (
     NodeDebugProcessLifecycle,
+    stop_and_verify_exit,
 )
 from app.services.infrastructure.node_debug.runtime_state import (
     NodeDebugRuntime,
@@ -132,12 +130,11 @@ class NodeDebugService(
     NodeDebugLifecycleEntryMixin,
     NodeDebugConfigurationControlMixin,
 ):
-    """通过 Node Inspector 提供 SessionThread 级 JavaScript 源码调试。
+    """通过 Node Inspector 提供工作区共享配置与 JavaScript 源码调试。
 
-    运行时、断点、活动方案和动作时间线全部以精确 ``(session_id, thread_id)``
-    owner key 隔离。所有显式入口都要求 canonical ``thread_id``；Session-only
-    入口必须先通过 catalog 取得 ``main_thread_id(session_id)``，NodeDebug 不接收
-    ``main``、Session ID 或 child Session 别名。
+    共享配置的运行按配置 ID 隔离，临时运行和动作时间线按精确
+    ``(session_id, thread_id)`` 隔离。Session-only 入口通过 catalog 取得
+    ``main_thread_id(session_id)``，显式 Thread 入口要求 canonical ``thread_id``。
     """
 
     def __init__(
@@ -189,7 +186,6 @@ class NodeDebugService(
             configuration_factory=self._configuration_factory,
         )
         self._session_state = NodeDebugSessionState(
-            configuration_registry=self._configuration_registry,
             runtimes=self._runtimes,
             store=session_store,
         )
@@ -245,12 +241,13 @@ class NodeDebugService(
             append_action=self._append_action,
         )
 
-    async def _recover_debug_run(self, claim: NodeDebugRunClaim) -> NodeDebugClaimRecoveryDecision:
+    async def _recover_debug_run(
+        self, claim: NodeDebugRunClaim, stop: bool,
+    ) -> NodeDebugClaimRecoveryDecision:
         runtime = await NodeDebugPluginRuntime.connect(
             binding=claim.debugger_binding,
             workspace_id=claim.debugger_binding.workspace_id,
             connection=self._gateway_connection,
-            request_id=require_current_request_id("Node Debug run 恢复"),
             run_id=claim.run_id,
         )
         attached = False
@@ -267,6 +264,14 @@ class NodeDebugService(
                 return NodeDebugClaimRecoveryDecision(
                     "execution_lost", f"原 Debug 插件返回未知 run 状态: {status.get('status')!r}"
                 )
+            if stop:
+                # 排空只依赖原插件核实进程退出，不解析已可能移动的源文件、不附加 Inspector。
+                _, failure_reason = await stop_and_verify_exit(
+                    runtime, run_id=claim.run_id, process_instance_id=claim.process_instance_id,
+                )
+                if failure_reason is not None:
+                    raise RuntimeError(f"无法结清原 Debug run {claim.run_id}: {failure_reason}")
+                return NodeDebugClaimRecoveryDecision("settled", "原 Debug 插件已停止目标 run 并确认退出")
 
             script_path, relative_path = self._configuration_factory.resolve_script_path(claim.script_path)
             working_directory = self._configuration_factory.resolve_working_directory(claim.working_directory)
@@ -276,7 +281,7 @@ class NodeDebugService(
             recovered = NodeDebugRuntime(
                 session_id=claim.session_id if isinstance(claim, NodeDebugLaunchClaimDTO) else None,
                 thread_id=claim.thread_id if isinstance(claim, NodeDebugLaunchClaimDTO) else None,
-                configuration_id=claim.configuration_id,
+                configuration_id=claim.configuration_id if isinstance(claim, NodeDebugWorkspaceLaunchClaimDTO) else None,
                 debugger_binding=claim.debugger_binding,
                 workspace_root=self._workspace_root,
                 script_path=script_path,
@@ -310,9 +315,11 @@ class NodeDebugService(
             recovered.process_task = asyncio.create_task(self._observer.monitor_process(recovered))
             # 只对已完成启动握手的 claim 开放重新附加。
             recovered.configuration_done = claim.phase == "running"
+            recovered.on_changed = self._run_change_listener(recovered)
             owner = recovered.owner
             async with self._runtimes_lock:
                 self._runtimes[owner] = recovered
+            recovered.on_changed()
             attached = True
             return NodeDebugClaimRecoveryDecision("running", "已按冻结绑定重新接入原 Debug run")
         finally:
@@ -381,7 +388,7 @@ class NodeDebugService(
                 if claim is None or claim.phase == "settled" or claim.debugger_binding.gateway_id != gateway_id:
                     return None
                 return NodeDebugRunReferenceDTO(
-                    run_id=claim.run_id, configuration_id=claim.configuration_id,
+                    run_id=claim.run_id, configuration_id=claim.configuration_id if isinstance(claim, NodeDebugWorkspaceLaunchClaimDTO) else None,
                     session_id=owner[0], thread_id=owner[1] if owner[0] is not None else None,
                     debugger_binding=claim.debugger_binding, script_path=claim.script_path,
                     status="execution_lost" if claim.phase == "execution_lost" else "reconcile_required",
@@ -485,16 +492,11 @@ class NodeDebugService(
         async with self._admit_mutation(session_id, thread_id) as owner, self._owner_lock(owner):
             self._session_state.ensure_loaded(*owner)
             runtime = self._runtimes.get(owner)
-            registry = self._configuration_registry
-            configuration_id = runtime.configuration_id if runtime is not None else registry.active_id(*owner)
-            if configuration_id is not None:
-                configuration = registry.get(*owner, configuration_id)
-                await self._patch_breakpoints_admitted(
-                    owner, configuration, NodeDebugBreakpointPatchRequest(
-                        expected_revision=configuration.revision,
-                        remove=[item.breakpoint_id for item in configuration.breakpoints],
-                    ), actor=actor, tool_name=tool_name, tool_call_id=tool_call_id,
-                )
+            if runtime is None:
+                raise RuntimeError("没有可清除断点的调试运行")
+            await self._patch_runtime_breakpoints(
+                runtime, NodeDebugBreakpointEdits(remove=list(runtime.breakpoints)), actor=actor, tool_name=tool_name, tool_call_id=tool_call_id,
+            )
             return await self._get_state_admitted(*owner)
 
     @staticmethod
@@ -584,21 +586,27 @@ class NodeDebugService(
         owner: NodeDebugRunOwner,
         runtime: NodeDebugRuntime | None,
     ) -> None:
-        session_id, key = owner
-        thread_id = key if session_id is not None else None
-        registry = self._configuration_registry
-        configuration_id = (runtime.configuration_id if runtime is not None else
-                            registry.active_id(session_id, key) if session_id is not None else key)
-        current = registry.get(session_id, thread_id, configuration_id) if configuration_id is not None else None
-        observed = await self._source_reconciliation.reconcile(session_id, thread_id, runtime, current)
-        if current is not None:
-            points = [portable_breakpoint(point) for point in observed]
-            if current.breakpoints != points:
-                registry.put(session_id, current.model_copy(update={
-                    "breakpoints": points, "revision": current.revision + 1,
-                }), thread_id)
-                if session_id is not None and thread_id is not None and runtime is None:
-                    self._session_state.write_session_manifest(session_id, thread_id)
+        if runtime is not None:
+            await self._source_reconciliation.reconcile(runtime)
+
+    def _run_change_listener(self, runtime: NodeDebugRuntime) -> Callable[[], None]:
+        previous = None
+
+        def notify() -> None:
+            nonlocal previous
+            if runtime.session_id is not None and runtime.thread_id is not None:
+                self._session_state.notify(runtime.session_id, runtime.thread_id)
+            else:
+                current = runtime.status, runtime.pause_generation, runtime.configuration_done, runtime.target_exited
+                if current == previous:
+                    return
+                previous = current
+                self._configuration_registry.notify_runs_changed()
+            for caller, (_, reference) in tuple(self._agent_run_selections.items()):
+                if reference.run_id == runtime.run_id:
+                    self._session_state.notify(*caller)
+
+        return notify
 
     def _get_typed_debug_runtime_config(self) -> NodeDebugRuntimeConfig:
         return NodeDebugRuntimeConfig.from_mapping(

@@ -85,8 +85,7 @@ async def test_operation_staging_watch_events_are_hidden_after_cleanup(
         watcher_batches[-1] = shared_batch
 
         class OneBatchWatcher:
-            async def subscribe_roots(self, _roots, *, include_internal_paths=False, ready):
-                assert include_internal_paths is False
+            async def subscribe_roots(self, _roots, *, ready):
                 ready.set()
                 for batch in watcher_batches:
                     yield batch

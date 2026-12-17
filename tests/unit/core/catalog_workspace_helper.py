@@ -41,7 +41,6 @@ SESSION_MANIFEST_NAME = "session.json"
 DEFAULT_SESSION_METADATA: dict[str, Any] = {
     "kind": "normal",
     "delegation": None,
-    "generation_origin": None,
     "current_agent_id": "default",
     "current_model_plan_id": "default",
     "context_source_session_id": None,

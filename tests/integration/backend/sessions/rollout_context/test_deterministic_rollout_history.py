@@ -16,13 +16,14 @@ from app.services.infrastructure.rollout_context.checkpoint.reader import (
     RolloutContextReader,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
+    ROLLOUT_FORMAT_VERSION,
     ROLLOUT_SCHEMA_VERSION,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.deterministic_rollout_fixture_helpers import (
-    seed_deterministic_v2_rollout,
+    seed_deterministic_rollout,
 )
 
 
@@ -65,32 +66,32 @@ def _advance_to_64_cursor(
 
 
 @pytest.fixture
-def deterministic_v2_rollout(
+def deterministic_rollout(
     integration_workspace_root_path: str,
     session_bundle_factory,
     frozen_provider_prepare,
 ):
     """确定性集成数据由真实 Saver 写入，不是旧真实 Provider 记录。"""
-    return seed_deterministic_v2_rollout(
+    return seed_deterministic_rollout(
         Path(integration_workspace_root_path),
         session_bundle_factory,
         frozen_provider_prepare,
     )
 
 
-def test_deterministic_v2_128_turn_history_is_bounded_and_preserves_tool_body(
+def test_128_turn_history_is_bounded_and_preserves_tool_body(
     integration_workspace_root_path: str,
-    deterministic_v2_rollout,
+    deterministic_rollout,
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
 ) -> None:
-    session_id, tool_bodies = deterministic_v2_rollout
+    session_id, tool_bodies = deterministic_rollout
     reader = _reader(Path(integration_workspace_root_path))
     storage = reader._context_reader._storage
     thread_id = storage.storage.main_thread_id(session_id)
     items = storage.storage.read_items(session_id, thread_id)
     assert len([item for item in items if item.semantic_kind == "user_input"]) == 128
-    assert all(item.format_version == 3 for item in items)
+    assert all(item.format_version == ROLLOUT_FORMAT_VERSION for item in items)
     stored_results = [item for item in items if item.semantic_kind == "tool_result"]
     assert len(stored_results) == len(tool_bodies) == 16
     for body in tool_bodies.values():
@@ -101,7 +102,7 @@ def test_deterministic_v2_128_turn_history_is_bounded_and_preserves_tool_body(
     with storage.storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
         assert connection.execute(
             "SELECT schema_version, rollout_format_version FROM database_meta"
-        ).fetchone() == (ROLLOUT_SCHEMA_VERSION, 2)
+        ).fetchone() == (ROLLOUT_SCHEMA_VERSION, ROLLOUT_FORMAT_VERSION)
         # message 序号不等于 canonical item 序号：独立 runtime notice 不占消息序号。
         items_by_id = {item.item_id: item for item in items}
         source_by_sequence = {
@@ -115,10 +116,10 @@ def test_deterministic_v2_128_turn_history_is_bounded_and_preserves_tool_body(
     accessed: list[int] = []
     original_read = storage.checkpoints._read_record_envelopes
 
-    def capture_read(session_id, thread_id, checkpoint_ns, rows, *, connection=None):
+    def capture_read(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
         rows = list(rows)
         accessed.extend(row[0] for row in rows)
-        return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection)
+        return original_read(session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot)
 
     def reject_full_scan(*args, **kwargs):
         raise AssertionError("有界 history 不得 materialize 全量消息")
@@ -140,12 +141,16 @@ def test_deterministic_v2_128_turn_history_is_bounded_and_preserves_tool_body(
     assert len(notices) == 1 and notices[0].context_content_length > 300_000
     assert notices[0].text == ""
     assert all(source_by_sequence[seq].semantic_kind != "runtime_notice" for seq in accessed)
-    notice_sql = next(sql for sql in statements if "WITH bounds AS" in sql)
+    notice_sql = next(sql for sql in statements if "page_calls AS MATERIALIZED" in sql)
     with connect(thread_id, "", session_id=session_id, read_only=True) as connection:
         query_plan = connection.execute("EXPLAIN QUERY PLAN " + notice_sql).fetchall()
     assert not any("SCAN context_assemblies" in str(row) for row in query_plan)
     assert not any("MATERIALIZE context_view_items" in str(row) for row in query_plan), "定点锚点查询不能物化整个可见历史"
-    assert any("SEARCH selected USING INDEX" in str(row) and "assembly_id=?" in str(row) for row in query_plan)
+    plan_steps = [row[3] for row in query_plan]
+    assert not any("MATERIALIZE context_assembly_contributions" in step for step in plan_steps)
+    assert not any(" previous " in step for step in plan_steps), plan_steps
+    assert any("SEARCH uses " in step and "seal_sequence=?" in step for step in plan_steps), plan_steps
+    assert any("SEARCH u " in step and "seal_sequence=?" in step for step in plan_steps), plan_steps
     accessed.clear()
     tail = reader.load(session_id, thread_id, TurnHistoryLoadRequest(direction="tail", turns=1))
     assert [item.ordinal for item in tail.items] == [128]

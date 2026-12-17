@@ -13,6 +13,8 @@ import { ReactSurface } from '../react/surface.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
+import TooltipButton from '../../../web/src/components/overlays/TooltipButton.js';
+import configurationStyles from '../../../web/src/components/settings/configurationEntities.css?text';
 
 /** 原设置树之外只补充业务来源与保存状态；窗口设置不渲染此区域。 */
 export class SettingsContextHeader extends Disposable {
@@ -34,10 +36,8 @@ export class SettingsContextHeader extends Disposable {
       const content = document.createElement('div');
       this.element.append(content);
       const status = document.createElement('details'); content.append(status);
-      status.title = `${source.location.gateway_id} · ${source.location.workspace_id ?? 'Gateway'} · ${source.location.source_key}`;
       const summary = document.createElement('summary');
-      summary.title = t('workbench.settings.configurationStatus');
-      summary.setAttribute('aria-label', summary.title);
+      summary.setAttribute('aria-label', t('workbench.settings.configurationStatus'));
       summary.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;list-style:none;color:var(--bt-text-muted)';
       const chevron = document.createElement('span'); chevron.className = 'codicon codicon-chevron-right';
       const label = document.createElement('span'); label.textContent = t('workbench.settings.configurationStatus');
@@ -50,9 +50,7 @@ export class SettingsContextHeader extends Disposable {
       status.append(summary, this.statusDetail, this.warning);
       const inheritance = document.createElement('div');
       status.append(inheritance);
-      this.inheritance = this._register(new ReactSurface(inheritance, [
-        '.configuration-entity-field{display:flex;flex-direction:column;gap:4px;margin:8px 0;min-width:0} input,select{max-width:100%;box-sizing:border-box} p{overflow-wrap:anywhere}',
-      ], diagnostic => this.log.error(diagnostic)));
+      this.inheritance = this._register(new ReactSurface(inheritance, [configurationStyles], diagnostic => this.log.error(diagnostic)));
       const location = { ...source.location };
       this._register(this.instantiation.createInstance(Link, status, { label: t('settings.editor.sourceLocations'), href: '#' }, {
         opener: () => this.run(async () => {
@@ -81,6 +79,8 @@ export class SettingsContextHeader extends Disposable {
     if (!source) return;
     this.statusDetail.textContent = t('settings.editor.header', source.location.gateway_id, source.location.workspace_id ?? 'Gateway',
       sourceStatus(source.document), source.document.writable ? '' : t('settings.editor.readOnlySuffix'));
+    const pending = source.unconfirmedSubmission;
+    if (pending) this.statusDetail.textContent += '\n' + t('settings.editor.originalSaveUnknown', pending);
     const unbound = source.unboundPluginParameters()?.map(plugin => {
       const identity = `${plugin.packageId}/${plugin.pluginId}`;
       return t(plugin.installation === 'declared' ? 'settings.editor.installedUnbound'
@@ -105,13 +105,13 @@ export class SettingsContextHeader extends Disposable {
     }
     const tree = (parentId: string | undefined): ReturnType<typeof createElement> => createElement('ul', {},
       ...(children.get(parentId) ?? []).map(node => createElement('li', { key: node.node_id },
-        createElement('button', { type: 'button', disabled: !node.source_uri, title: node.reference,
+        createElement(TooltipButton, { type: 'button', disabled: !node.source_uri, tooltip: node.reference,
           'aria-current': node.source_key === source.location.source_key ? 'true' : undefined,
           onClick: () => this.run(() => this.commands.executeCommand('boxteam.settings.openSource', {
             location: { ...source.location, source_key: node.source_key }, definitionPath: node.definition_path,
           })) }, node.source_key + node.definition_path),
         children.has(node.node_id) ? tree(node.node_id) : null)));
-    this.inheritance?.render(createElement('div', {},
+    this.inheritance?.render(createElement('div', { className: 'configuration-source-inheritance' },
       createElement('details', { onToggle: () => this.layout() }, createElement('summary', {}, t('configuration.node.tree')), tree(undefined)),
       createElement('label', { className: 'configuration-entity-field' }, t('configuration.node.parent'),
         createElement('input', { value: typeof draft.extends === 'string' ? draft.extends : '', disabled: !writable,

@@ -98,7 +98,7 @@ try {
   const tabsBeforeCopy = await page.locator('.tab').count();
   await show(b);
   await candidate(b).hover();
-  await candidate(b).getByRole('button', { name: '复制资源 URI', exact: true }).click();
+  await candidate(b).getByRole('button', { name: '复制资源链接', exact: true }).click();
   await expect.poll(() => result.receipts.some(item => item.phase === result.phase && item.path === '/api/gateway/resource-addresses/parse')).toBe(true);
   const copyReceipt = result.receipts.find(item => item.phase === result.phase && item.path === '/api/gateway/resource-addresses/parse');
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(copyReceipt.data.reference_uri);

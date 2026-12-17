@@ -490,7 +490,7 @@ describe("会话目录 outbox 对账", () => {
     expect(pruneReconciledCatalogOutbox(pruned, 11).operations).toEqual([]);
   });
 
-  test("逻辑删除保留到晚到 settled，旧回执不能覆盖 repair 或撤销 committed", () => {
+  test("逻辑删除按目录版本剪枝，旧回执不能覆盖 repair 或撤销 committed", () => {
     let outbox = addCatalogOutboxIntent(createCatalogOutbox(LOCAL_PARTITION), opId("delete"),
       { kind: "delete_folder", targetNodeId: "node-1", recursive: true },
       { baseCatalogRevision: 7, expectedRevision: 3 });
@@ -500,11 +500,12 @@ describe("会话目录 outbox 对账", () => {
         error_code: settlement === "repair_required" ? "delete_settlement_repair_required" : null,
         error_detail: settlement === "repair_required" ? "日期目录隔离失败" : null });
     outbox = applyCatalogOutboxReceipts(outbox, [deletion(2, "pending")]);
-    expect(unsettledCatalogOutboxOperations(outbox).map((item) => item.client_operation_id)).toEqual([opId("delete")]);
-    expect(pruneReconciledCatalogOutbox(outbox, 9).operations).toHaveLength(1);
+    expect(unsettledCatalogOutboxOperations(outbox)).toEqual([]);
+    expect(pruneReconciledCatalogOutbox(outbox, 7).operations).toHaveLength(1);
+    expect(pruneReconciledCatalogOutbox(outbox, 8).operations).toEqual([]);
     outbox = applyCatalogOutboxReceipts(outbox, [deletion(3, "repair_required"), deletion(2, "pending")]);
     expect(operation(outbox, opId("delete")).settlement).toBe("repair_required");
-    expect(pruneReconciledCatalogOutbox(outbox, 9).operations).toHaveLength(1);
+    expect(pruneReconciledCatalogOutbox(outbox, 8).operations).toEqual([]);
     expect(() => applyCatalogOutboxReceipts(outbox, [receipt(opId("delete"), {
       kind: "delete_folder", state: "rejected", receipt_revision: 4,
     })])).toThrow();

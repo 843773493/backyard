@@ -12,6 +12,7 @@ from app.gateway.config import GatewayConfig
 from app.gateway.main import app
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes._shared import get_registry
+from app.gateway.runtime.local_workspace import ManagedBackendStartup
 from app.gateway.runtime.managed_backend import ManagedBackendOwner
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server import bootstrap
@@ -189,19 +190,6 @@ async def test_default_workspace_starts_as_home_and_keeps_renamed_value(
     persisted = GatewayWorkspaceRegistry(
         storage_path=gateway_root / "workspaces.json"
     )
-    persisted.upsert(
-        WorkspaceTarget(
-            gateway_id=persisted.gateway_id,
-            workspace_id=default_workspace_id,
-            name="boxteam_workspace",
-            root_path=str(default_root),
-            backend_url=backend_url,
-            connection_kind="local",
-            owner="system",
-            removable=False,
-            system_default=True,
-        )
-    )
     optional_root = tmp_path / "optional-workspace"
     optional_root.mkdir()
     optional_workspace_id = load_or_create_workspace_id(optional_root)
@@ -224,7 +212,7 @@ async def test_default_workspace_starts_as_home_and_keeps_renamed_value(
     persisted.close()
     monkeypatch.delenv("BOXTEAM_DEFAULT_WORKSPACE_NAME", raising=False)
     monkeypatch.setattr(bootstrap, "get_gateway_root", lambda: gateway_root)
-    monkeypatch.setattr(bootstrap, "_default_workspace_root", lambda: default_root)
+    monkeypatch.setenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", str(default_root))
     monkeypatch.setattr(bootstrap, "load_gateway_config", lambda: GatewayConfig())
 
     async def start_default_runtime(*, owner: ManagedBackendOwner, **_: object):
@@ -236,7 +224,7 @@ async def test_default_workspace_starts_as_home_and_keeps_renamed_value(
         )
         contract = replace(owner.contract, backend_url=backend_url)
         owner.unpublished_runtimes[owner.contract.workspace_ids[0]] = runtime
-        return contract, {owner.contract.workspace_ids[0]: runtime}
+        return ManagedBackendStartup(contract, {owner.contract.workspace_ids[0]: runtime}, {})
 
     monkeypatch.setattr(bootstrap, "start_managed_backend_runtime", start_default_runtime)
 

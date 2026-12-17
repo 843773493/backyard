@@ -182,7 +182,7 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
 ) -> None:
     case = runtime_case
     container = case.runner.container
-    container.job_service._job_timeout_seconds = 60
+    container.job_service._job_idle_timeout_seconds = 60
     session_id, main = await _session(case.runner)
     child = await _child(case, session_id, creation_key="interrupt-child")
     (case.runner.workspace / "interrupt-probe.txt").write_text("中断前的真实工具结果。\n")

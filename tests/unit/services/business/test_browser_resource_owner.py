@@ -10,7 +10,10 @@ import pytest
 
 from app.abstractions.browser_resources import BrowserRequestError
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.business.workspace_resources.records import ThreadRef
+from app.services.business.workspace_resources.records import (
+    OwnedResourceRecord,
+    ThreadRef,
+)
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
@@ -30,14 +33,47 @@ def browser_owner(tmp_path: Path) -> BrowserOwnerFixture:
 
 
 @pytest.mark.asyncio
+async def test_list_waits_for_creation_intent_to_register_its_lease(
+    browser_owner: BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = browser_owner.owner
+    await owner.recover(())
+    intent_saved = asyncio.Event()
+    resume_creation = asyncio.Event()
+    list_reached_lock = asyncio.Event()
+    save = owner._store.save
+    resource_lock = owner._resource_lock
+
+    async def save_and_pause(*records: OwnedResourceRecord) -> None:
+        await save(*records)
+        if not intent_saved.is_set():
+            intent_saved.set()
+            await resume_creation.wait()
+
+    def observe_list_lock(resource_id: str) -> asyncio.Lock:
+        list_reached_lock.set()
+        return resource_lock(resource_id)
+
+    monkeypatch.setattr(owner._store, "save", save_and_pause)
+    monkeypatch.setattr(owner, "_resource_lock", observe_list_lock)
+    async with asyncio.TaskGroup() as tasks:
+        creation = tasks.create_task(browser_owner.create())
+        await asyncio.wait_for(intent_saved.wait(), timeout=5)
+        listing = tasks.create_task(owner.list_resources())
+        await asyncio.wait_for(list_reached_lock.wait(), timeout=5)
+        resume_creation.set()
+    assert listing.result() == [creation.result()]
+
+
+@pytest.mark.asyncio
 async def test_precise_thread_filter_and_unload_remove_detached_temporary_browser(browser_owner: BrowserOwnerFixture) -> None:
     main = await browser_owner.create()
     child = await browser_owner.create(thread=CHILD_THREAD_A)
     await browser_owner.command(main["resource_id"], action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
     assert [item["resource_id"] for item in await browser_owner.owner.list_resources(thread_id=THREAD_A)] == [main["resource_id"]]
     assert [item["resource_id"] for item in await browser_owner.owner.list_resources(session_id=SESSION_A, thread_id=CHILD_THREAD_A)] == [child["resource_id"]]
-    await browser_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
-    await browser_owner.owner.release_thread(SESSION_A, THREAD_A, 1)
+    await browser_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
+    await browser_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert browser_owner.transport.deleted == [main["resource_id"]]
 
 
@@ -219,11 +255,11 @@ async def test_promotion_and_unload_race_at_real_owner_revision_barrier(
     first_task = asyncio.create_task(
         browser_owner.command(rid, action="promote", expected_revision=1)
         if first == "promote"
-        else owner.release_thread(SESSION_A, THREAD_A, 1)
+        else owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     )
     await asyncio.wait_for(entered.wait(), 5)
     second_task = asyncio.create_task(
-        owner.release_thread(SESSION_A, THREAD_A, 1)
+        owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
         if first == "promote"
         else browser_owner.command(rid, action="promote", expected_revision=1)
     )
@@ -326,7 +362,7 @@ async def test_due_orphan_reclaim_waits_for_real_active_lease_then_converges(
         rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A),
     )
     lease = browser_owner.leases.acquire_operation(
-        resource_id=rid, turn_stream_id="actual-orphan-holder", operation_id="actual-operation",
+        resource_id=rid, holder_id="actual-orphan-holder", operation_id="actual-operation",
         holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
     browser_owner.now += timedelta(seconds=1800)

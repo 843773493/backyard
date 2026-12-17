@@ -12,7 +12,7 @@ from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources.records import ResourceRecordStore
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -35,7 +35,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("cancel", [False, True], ids=["complete", "cancel"])
 async def test_native_record_write_preserves_real_identity_and_original_request_lifetime(
-    resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_workspace: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, cancel: bool,
 ) -> None:
     _browser, root, run = resource_workspace
@@ -137,7 +137,7 @@ async def test_native_record_write_preserves_real_identity_and_original_request_
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_cancelled_initial_intent_is_closed_without_dispatching_a_real_resource(
-    resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_workspace: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
     _browser, root, run = resource_workspace

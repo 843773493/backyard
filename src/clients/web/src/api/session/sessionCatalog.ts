@@ -7,13 +7,15 @@ import type {
 } from "../../types/backend";
 import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "../http";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
+import type { SessionNameSuggestionDTO, SessionNameSuggestionRequest } from "../../types/protocol_generated/boxteam/workspace/v2/public.js";
 
-type CatalogReadOptions = { signal?: AbortSignal; minimumCatalogRevision?: number; knownRevision?: string };
+type CatalogReadOptions = { signal?: AbortSignal; minimumCatalogRevision?: number; knownRevision?: string; requireCurrent?: boolean };
 
 function readHeaders(target: GatewayWorkspaceRequestTarget, options: CatalogReadOptions): Record<string, string> {
   return {
     ...gatewayWorkspaceRequestHeaders(target),
     ...(options.knownRevision ? { "X-BoxTeam-Catalog-Revision": options.knownRevision } : {}),
+    ...(options.requireCurrent ? { "Cache-Control": "no-cache" } : {}),
   };
 }
 
@@ -147,4 +149,13 @@ export async function getSessionCatalogBreadcrumb(
   assertCatalogScope(breadcrumb, workspaceTarget, options);
   if (breadcrumb.node_id !== nodeId) throw new Error("会话目录面包屑响应节点作用域不一致");
   return breadcrumb;
+}
+
+export async function suggestSessionName(port: number, target: GatewayWorkspaceRequestTarget, sessionId: string,
+    payload: SessionNameSuggestionRequest, signal: AbortSignal): Promise<SessionNameSuggestionDTO> {
+  return unwrapApiData(await requestJson<APIResponse<SessionNameSuggestionDTO>>(
+    port, `/api/v1/sessions/${encodeURIComponent(sessionId)}/name-suggestion`, {
+      method: "POST", headers: gatewayWorkspaceRequestHeaders(target), body: JSON.stringify(payload), signal,
+    },
+  ));
 }

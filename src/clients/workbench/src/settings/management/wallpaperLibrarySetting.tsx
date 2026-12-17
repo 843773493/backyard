@@ -1,3 +1,5 @@
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
+import { BusyLabel, useDelayedBusy } from '../../../../web/src/components/feedback/ActionButton.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { localWallpaperKeys, themeSelectionKeys, type SceneSelection } from '../../../../web/src/theme/appearance.js';
@@ -67,9 +69,10 @@ export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInv
     loadLibrary();
     return () => request.current?.abort();
   }, [loadLibrary, open]);
+  const waitingForInventory = useDelayedBusy(open && source === 'installed' && !inventory && !inventoryError);
   if (!open) return null;
   const scenes = inventory ? installedThemes(inventory, gatewayId).filter(item => item.theme.background?.scene) : [];
-  const candidates = source === 'installed' ? scenes.map(item => ({
+  const candidates = source === 'installed' ? inventory && scenes.map(item => ({
     selection: item.selection, title: item.theme.name, label: item.packageName,
     thumbnail: pluginThemeAssetUrl(item.selection, item.version, 'background'),
   })) : library?.items.map(item => {
@@ -78,12 +81,15 @@ export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInv
   });
 
   return <>
-    <label className="appearance-field">
+    <div className="wallpaper-source"><label className="appearance-field">
       <span>{t('appearance.wallpaperLibrarySource')}</span>
       <select value={source} onChange={event => setSource(event.currentTarget.value as LibrarySource)}>
         {Object.entries(sourceLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
       </select>
     </label>
+    {source === 'installed' && (inventoryError ? <PanelFeedback message={errorSummary(inventoryError)} />
+      : waitingForInventory && <span role="status" className="codicon codicon-loading codicon-modifier-spin" aria-label={t('appearance.loadingLibrary')} />)}
+    </div>
     {source !== 'installed' && <p>{t('appearance.wallpaperGatewayHost')}</p>}
     {source === 'manual' && <form className="appearance-background-url" onSubmit={event => {
       event.preventDefault();
@@ -93,13 +99,13 @@ export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInv
       <label className="appearance-field"><span>{t('appearance.wallpaperDirectory')}</span>
         <input name="directory" type="text" required autoComplete="off" />
       </label>
-      <button type="submit" className="button-with-icon" disabled={loading}>{t('appearance.configureWallpaperDirectory')}</button>
+      <button type="submit" className="button-with-icon appearance-wallpaper-action" disabled={loading}>{t('appearance.configureWallpaperDirectory')}</button>
     </form>}
-    {source !== 'installed' && <button className="button-with-icon" type="button" disabled={loading}
-      onClick={() => loadLibrary()}>{t('appearance.refreshWallpaperLibrary')}</button>}
-    {source === 'installed' && inventoryError ? <p className="bt-error-notice" role="alert">{errorSummary(inventoryError)}</p> : null}
-    {source !== 'installed' && libraryError ? <p className="bt-error-notice" role="alert">{errorSummary(libraryError)}</p> : null}
-    {(source === 'installed' ? !inventory && !inventoryError : loading) && <p role="status">{t('gateway.control.loadingPage')}</p>}
+    {source !== 'installed' && <div className="wallpaper-refresh"><button className="button-with-icon appearance-wallpaper-action" type="button" disabled={loading}
+      onClick={() => loadLibrary()}><BusyLabel busy={loading} label={t('appearance.refreshWallpaperLibrary')} progress={t('appearance.loadingLibrary')} /></button>
+      {libraryError ? <PanelFeedback message={errorSummary(libraryError)} retry={() => loadLibrary()} retrying={loading} /> : null}
+      {!!library?.skipped && <PanelFeedback kind="warning" message={t('appearance.wallpapersSkipped', library.skipped)} />}
+    </div>}
     {candidates?.length ? <ul className="appearance-scenes">{candidates.map(item =>
       <li key={item.thumbnail}>
         <button type="button" className="button-with-icon" disabled={busy || (source !== 'installed' && loading)} aria-pressed={sceneMatches(scene, item.selection)}
@@ -107,8 +113,7 @@ export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInv
           <img loading="lazy" alt="" src={item.thumbnail} />
           <span><strong>{item.title}</strong><small>{item.label}</small></span>
         </button>
-      </li>)}</ul> : candidates && !loading && <p>{t(source === 'installed' ? 'appearance.noInstalledScenes'
+      </li>)}</ul> : candidates && <p>{t(source === 'installed' ? 'appearance.noInstalledScenes'
       : library?.has_directory ? 'appearance.noWallpapers' : source === 'steam' ? 'appearance.noSteamWallpapers' : 'appearance.noManualWallpapers')}</p>}
-    {source !== 'installed' && !!library?.skipped && <p role="status">{t('appearance.wallpapersSkipped', library.skipped)}</p>}
   </>;
 }

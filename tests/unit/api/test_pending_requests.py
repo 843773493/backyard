@@ -7,11 +7,11 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.api.messages import (
-    clear_pending_requests,
-    create_message_and_run,
+    submit_session_composer_input,
     list_main_thread_pending_requests,
     list_pending_requests,
     update_pending_request_policy,
+    withdraw_pending_requests,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.schemas.internal_v2.common import JobStatus
@@ -19,6 +19,8 @@ from app.schemas.internal_v2.message import MessageRunRequest
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestPolicyUpdateRequest,
+    PendingRequestWithdrawalDTO,
+    PendingRequestWithdrawalRequest,
 )
 
 
@@ -55,8 +57,10 @@ class _SessionMessageOrchestrator:
         self,
         session_id: str,
         payload: MessageRunRequest,
+        *,
+        thread_id: str | None = None,
     ) -> dict[str, str]:
-        del session_id
+        del session_id, thread_id
         self.payload = payload
         return {"status": JobStatus.queued.value}
 
@@ -85,9 +89,12 @@ def scoped_pending_readers(request: pytest.FixtureRequest):
             return main_thread
 
     class PendingReader:
-        async def clear_pending(self, session_id, *, thread_id=None):
-            calls.append(("clear", session_id, thread_id))
-            return PendingRequestListDTO(session_id=session_id, thread_id=thread_id)
+        async def withdraw_pending(self, session_id, thread_id, *, message_ids):
+            calls.append(("withdraw", session_id, thread_id, message_ids))
+            return PendingRequestWithdrawalDTO(
+                snapshot=PendingRequestListDTO(session_id=session_id, thread_id=thread_id),
+                outcomes={message_id: "withdrawn" for message_id in message_ids},
+            )
 
         async def list_pending(self, session_id, *, thread_id=None):
             calls.append(("pending", session_id, thread_id))
@@ -115,7 +122,7 @@ async def test_main_pending_route_resolves_canonical_scope_while_session_route_a
     assert calls == [
         ("enter", session_id), ("resolve", session_id),
         ("pending", session_id, main_thread), ("exit", session_id),
-        ("pending", session_id, None),
+        ("enter", session_id), ("pending", session_id, None), ("exit", session_id),
     ]
 
 
@@ -151,7 +158,7 @@ async def test_pending_read_maps_deleting_and_preserves_real_owner_failure(
         assert str(error) == "原 pending owner 完整性故障"
     else:
         pytest.fail("失败的 pending owner 不能返回虚假的队列")
-    assert calls == ([("enter", session_id)] if main_scope else [("pending", session_id, None)])
+    assert calls == [("enter", session_id)]
 
 
 @pytest.mark.asyncio
@@ -208,7 +215,7 @@ async def test_message_api_forwards_queue_dispatch_policy() -> None:
         }
     )
 
-    response = await create_message_and_run(
+    response = await submit_session_composer_input(
         "session_1",
         payload,
         _="local",
@@ -246,17 +253,17 @@ def test_old_dispatch_fields_are_rejected_explicitly() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("thread_id", [None, "thr_018f0000000070008000000000000002"])
-async def test_clear_pending_forwards_validated_scope_and_keeps_request_identity(scoped_pending_readers, thread_id):
+async def test_withdraw_pending_forwards_targets_and_keeps_request_identity(scoped_pending_readers):
     job_service, session_service, calls, _ = scoped_pending_readers
     session_id = "ses_018f0000000070008000000000000001"
-    response = await clear_pending_requests(
-        session_id, _="local", request_id="request_clear_scope", job_service=job_service,
-        session_service=session_service, thread_id=thread_id,
+    thread_id = "thr_018f0000000070008000000000000002"
+    targets = ("msg_one", "msg_two")
+    response = await withdraw_pending_requests(
+        session_id, thread_id, PendingRequestWithdrawalRequest(message_ids=list(targets)),
+        _="local", request_id="request_withdraw_scope", job_service=job_service, session_service=session_service,
     )
-    assert response.request_id == "request_clear_scope"
-    assert response.data.thread_id == thread_id
-    expected = [("enter", session_id)]
-    if thread_id:
-        expected.append(("resolve_thread", session_id, thread_id))
-    assert calls == [*expected, ("clear", session_id, thread_id), ("exit", session_id)]
+    assert response.request_id == "request_withdraw_scope"
+    assert response.data.snapshot.thread_id == thread_id
+    assert response.data.outcomes == dict.fromkeys(targets, "withdrawn")
+    assert calls == [("enter", session_id), ("resolve_thread", session_id, thread_id),
+                     ("exit", session_id), ("withdraw", session_id, thread_id, targets)]

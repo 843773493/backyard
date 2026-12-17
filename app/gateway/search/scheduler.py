@@ -10,6 +10,7 @@ from typing import Literal
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.resource_uri import parse_resource_uri
+from app.core.search_deadline import SearchDeadline
 from app.gateway.search.scope import SearchScopeError
 from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticLogQueryRequest,
@@ -37,22 +38,23 @@ from app.schemas.search_federation import (
     FederatedSearchSourceDTO,
     FederatedSearchSummaryDTO,
 )
-from app.services.business.session_context_query.resources import (
-    parse_session_context_ref,
-    session_resource_identity,
-    workspace_session_inventory_identity,
+from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
+    ResourceUriResolveError,
 )
-from app.services.business.session_navigation.name_search_budget import NameSearchBudget
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    parse_session_context_ref,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class SearchBranchError(ValueError):
-    def __init__(self, code: str, message: str, *, retryable: bool = False, provider_id: str | None = None,
+    def __init__(self, code: str, message: str, *, retryable: bool = False, requery: bool | None = None, provider_id: str | None = None,
                  error_owner: str | None = None, reason: str | None = None, http_status: int | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
+        self.requery = requery
         self.provider_id = provider_id
         self.error_owner = error_owner
         self.reason = reason
@@ -144,7 +146,7 @@ def plan_search(request: FederatedSearchRequest, scope: GatewaySearchScopeResolu
 
 async def search_events(
     jobs: list[SearchJob], scope: GatewaySearchScopeResolutionDTO, *,
-    request_id: str, query: SearchPageQuery, budget: NameSearchBudget,
+    request_id: str, query: SearchPageQuery, budget: SearchDeadline,
     publish: Callable[[FederatedSearchEventDTO], bool] = lambda _: True,
 ) -> AsyncGenerator[FederatedSearchEventDTO, None]:
     """最多并发三个整页；消费暂停时不补新任务，缓冲最多三个已分配页。"""
@@ -161,14 +163,14 @@ async def search_events(
 
     def status(
         job: SearchJob, *, state: Literal["complete", "limited", "failed", "cancelled"],
-        code: str | None = None, message: str | None = None, retryable: bool = False,
+        code: str | None = None, message: str | None = None, retryable: bool = False, requery: bool | None = None,
         provider_id: str | None = None, cursor: str | None = None, returned_results: int = 0,
         error_owner: str | None = None, reason: str | None = None, http_status: int | None = None,
         diagnostics: tuple[SearchDiagnosticDTO, ...] = (),
     ) -> FederatedSearchBranchDTO:
         return FederatedSearchBranchDTO(
             branch=job.key, allocated_results=job.request.limit, state=state, code=code, message=message,
-            retryable=retryable, provider_id=provider_id, cursor=cursor, returned_results=returned_results,
+            retryable=retryable, requery=requery, provider_id=provider_id, cursor=cursor, returned_results=returned_results,
             error_owner=error_owner, reason=reason, http_status=http_status,
             diagnostics=diagnostics,
         )
@@ -226,7 +228,7 @@ async def search_events(
                                              message=job.scope_branch.message, retryable=True, cursor=job.request.cursor)
                 elif job.request.limit == 0:
                     statuses[index] = status(job, state="limited", code="output_limit", cursor=job.request.cursor)
-                elif budget.deadline <= monotonic():
+                elif budget.monotonic_deadline <= monotonic():
                     statuses[index] = status(job, state="failed", code="deadline", message="搜索总期限已到，分支未分发", retryable=True, cursor=job.request.cursor)
                 else:
                     pending[asyncio.create_task(execute(job))] = index
@@ -235,7 +237,7 @@ async def search_events(
                 yield terminal(index)
             if not pending:
                 continue
-            remaining = max(0, budget.deadline - monotonic())
+            remaining = max(0, budget.monotonic_deadline - monotonic())
             completed, _ = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
             if not completed:
                 await settle()
@@ -265,18 +267,16 @@ async def search_events(
                         context = page.context
                         references = [(context, "workspace_sessions"), *((match, "session") for match in context.matches)]
                         for reference, kind in references:
-                            resource = parse_session_context_ref(resource_identity=reference.resource_identity,
-                                uri=reference.uri, scope=reference.scope, local_gateway_id=job.key.owner.gateway_id)
+                            try:
+                                resource = parse_session_context_ref(resource_identity=reference.resource_identity,
+                                    uri=reference.uri, scope=reference.scope, local_gateway_id=job.key.owner.gateway_id)
+                            except (ValueError, ResourceUriResolveError) as error:
+                                raise SearchBranchError("invalid_response", "上下文搜索返回了无效的资源引用") from error
                             if resource.scope != "workspace" or resource.scope_id != job.key.owner.workspace_id or (
                                 resource.gateway_authority is not None or resource.kind != kind
                             ):
                                 raise SearchBranchError("invalid_response", "上下文搜索返回了其它资源或 owner 的身份")
-                            if kind == "workspace_sessions":
-                                expected_identity = workspace_session_inventory_identity(job.key.owner.workspace_id)
-                            else:
-                                assert resource.session_id is not None
-                                expected_identity = session_resource_identity(job.key.owner.workspace_id, resource.session_id)
-                            if resource.resource_identity != expected_identity:
+                            if not resource.identity_matches_uri():
                                 raise SearchBranchError("invalid_response", "上下文搜索的资源身份与规范 URI 不一致")
                     count = page.result_count
                     if (isinstance(page, WorkspaceSearchResultDTO) and isinstance(job.request, WorkspaceSearchRequest)
@@ -286,7 +286,7 @@ async def search_events(
                     if count > job.request.limit:
                         raise SearchBranchError("invalid_response", "搜索 Provider 返回结果超过分配配额")
                 except asyncio.CancelledError:
-                    expired = budget.deadline <= monotonic()
+                    expired = budget.monotonic_deadline <= monotonic()
                     statuses[index] = status(job, state="failed" if expired else "cancelled",
                                              code="deadline" if expired else "cancelled",
                                              message="搜索总期限已到" if expired else "领域查询已取消", retryable=True, cursor=job.request.cursor)
@@ -294,7 +294,7 @@ async def search_events(
                     statuses[index] = status(job, state="failed", code="deadline", message=str(error), retryable=True, cursor=job.request.cursor)
                 except SearchBranchError as error:
                     statuses[index] = status(job, state="failed", code=error.code, message=str(error),
-                                             retryable=error.retryable, provider_id=error.provider_id, cursor=job.request.cursor,
+                                             retryable=error.retryable, requery=error.requery, provider_id=error.provider_id, cursor=job.request.cursor,
                                              error_owner=error.error_owner, reason=error.reason, http_status=error.http_status)
                 else:
                     statuses[index] = status(job, state=page.state, provider_id=page.provider_id,

@@ -178,7 +178,7 @@ export async function agentSpecContract(mode) {
     }
     return { requests, opened, references, errors, shows, choices, copied, focus, hidden: !!picker.hidden, aborted, released, addedGroups, rowsBeforeCancel,
       rows: picker.items.map(item => ({ id: item.id, label: item.label, highlights: item.highlights, selectable: !!item.accept,
-        copy: !!item.buttons?.some(button => button.tooltip === '复制资源 URI') })) };
+        copy: !!item.buttons?.some(button => button.tooltip === '复制资源链接') })) };
   } finally {
     lifetime.dispose(); controller?.dispose(); focusHost?.dispose(); cancellation.dispose(true); provider.dispose(); opener.dispose();
     changes.dispose(); accepts.dispose(); buttons.dispose(); itemButtons.dispose(); unwrapSessionApiFetch(); workspaceContext.publish(previous);

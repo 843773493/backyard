@@ -84,7 +84,7 @@ class WorkspaceHTTP:
         if source is not None:
             settings["workspace"] = {"resources": {"skill_sources": {"sources": [source]}}}
         (self.workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({
-            "config_version": 6, "extends": "user:workspace_local", "settings": settings,
+            "config_version": 7, "extends": "user:workspace_local", "settings": settings,
         }), encoding="utf-8")
         await self.service.reload()
         assert self.service.get_snapshot().graph.resolve_scope().settings["network"]["proxy"]["mode"] == proxy["mode"]

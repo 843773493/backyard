@@ -68,7 +68,7 @@
       },
       "runtime": "node",
       "entrypoint": [
-        "src/terminal/server/backend.js"
+        "src/terminal/server/entry.js"
       ],
       "management_protocol_version": 1
     },
@@ -107,6 +107,14 @@
                     "running": {
                       "zh-cn": "正在打开网页",
                       "en": "Opening a page"
+                    }
+                  }
+                },
+                "closeBrowser": {
+                  "activity": {
+                    "running": {
+                      "zh-cn": "正在停止浏览器",
+                      "en": "Stopping browser"
                     }
                   }
                 },
@@ -205,6 +213,10 @@
                 "contract_version": 1
               },
               {
+                "tool_id": "closeBrowser",
+                "contract_version": 1
+              },
+              {
                 "tool_id": "readPage",
                 "contract_version": 1
               },
@@ -246,7 +258,7 @@
       },
       "runtime": "node",
       "entrypoint": [
-        "src/browser/server/backend.js"
+        "src/browser/server/entry.js"
       ],
       "management_protocol_version": 1
     },
@@ -276,14 +288,6 @@
             "protocol": "dap",
             "ui": {
               "tools": {
-                "activate_debug_configuration": {
-                  "activity": {
-                    "running": {
-                      "zh-cn": "正在调试代码",
-                      "en": "Debugging code"
-                    }
-                  }
-                },
                 "add_breakpoint": {
                   "activity": {
                     "running": {
@@ -317,14 +321,6 @@
                   }
                 },
                 "create_debug_configuration": {
-                  "activity": {
-                    "running": {
-                      "zh-cn": "正在调试代码",
-                      "en": "Debugging code"
-                    }
-                  }
-                },
-                "delete_debug_configuration": {
                   "activity": {
                     "running": {
                       "zh-cn": "正在调试代码",
@@ -471,10 +467,6 @@
             "path": "skills/debugging",
             "tool_bindings": [
               {
-                "tool_id": "activate_debug_configuration",
-                "contract_version": 1
-              },
-              {
                 "tool_id": "add_breakpoint",
                 "contract_version": 1
               },
@@ -492,10 +484,6 @@
               },
               {
                 "tool_id": "create_debug_configuration",
-                "contract_version": 1
-              },
-              {
-                "tool_id": "delete_debug_configuration",
                 "contract_version": 1
               },
               {
@@ -564,7 +552,7 @@
       },
       "runtime": "node",
       "entrypoint": [
-        "src/debug/server/backend.js"
+        "src/debug/server/entry.js"
       ],
       "management_protocol_version": 1
     }

@@ -90,16 +90,16 @@ async function sample(label, samples = result.samples) {
       blocks: stream?.blocks.length, textChars: stream?.blocks.reduce((sum, block) => sum + block.text.length, 0),
       events: state?.eventQueuesBySession.get([...state.eventQueuesBySession.keys()][0])?.length,
       pendingTurns: state && [...state.pendingConversations.values()].flat().length,
-      historyTurns: state && [...state.turnTimelinesBySession.values()].reduce((sum, timeline) => sum + timeline.orderedTurnIds.length, 0),
-      retainedTurnBodies: state && [...state.turnTimelinesBySession.values()].reduce((sum, timeline) => sum
+      historyTurns: state && [...state.turnTimelinesByThreadScope.values()].reduce((sum, timeline) => sum + timeline.orderedTurnIds.length, 0),
+      retainedTurnBodies: state && [...state.turnTimelinesByThreadScope.values()].reduce((sum, timeline) => sum
         + Object.values(timeline.turnsById).filter(turn => !turn.bodyEvicted).length, 0),
-      historyProjectionChars: state && [...state.turnTimelinesBySession.values()].reduce((sum, timeline) => sum
+      historyProjectionChars: state && [...state.turnTimelinesByThreadScope.values()].reduce((sum, timeline) => sum
         + JSON.stringify(timeline.turnsById).length + JSON.stringify(timeline.summaryTurnsById).length, 0),
       pendingEventChars: state && [...state.pendingConversations.values()].flat().reduce((sum, pending) => sum + JSON.stringify(pending.events).length, 0),
       status: state?.status, executionError: state?.sessionExecutionSyncError,
-      timelines: state && [...state.turnTimelinesBySession.values()].map(item => ({
+      timelines: state && [...state.turnTimelinesByThreadScope.values()].map(item => ({
         phase: item.phase, projection: item.projectionState, error: item.error })),
-      activeJobs: state && [...state.activeJobIdsBySession.values()],
+      activeJobs: state && [...state.activeJobIdsByThreadScope.values()],
       queueVersions: state && [...state.pendingQueueVersions.values()].map(versions => [...versions]),
       recentEvents: state && [...state.eventQueuesBySession.values()].flat().slice(-8).map(item =>
         item.kind === 'trace' ? { type: item.event.type, jobId: item.event.job_id, at: item.event.timestamp } : { kind: item.kind }),

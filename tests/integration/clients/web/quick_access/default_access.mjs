@@ -21,7 +21,7 @@ export async function verifyDefaultAccess({ page, command, api, result, fileUri,
     body: JSON.stringify({ title: `quickdiscover ${owner === ownerA ? 'A' : 'B'} 会话` }) })).data;
   const sessionA = await create(ownerA), sessionB = await create(ownerB);
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
-  const symbolsUnavailable = '工作区符号不可用：文件编辑器资源缺少稳定身份，或包含旧临时路由；请从原文件入口重新打开';
+  const symbolsUnavailable = '工作区符号搜索已停用。使用 @ 查找当前文件的符号。';
   await searchFault(page, 'quickdiscover', 'delay', ['thread']);
   try {
     await command('_workbench.open', await fileUri(ownerA), [undefined, { pinned: true }]);
@@ -42,7 +42,7 @@ export async function verifyDefaultAccess({ page, command, api, result, fileUri,
     await expect(quick).toContainText('Thread · 本次查询完成');
     await expectLastSearchStatus({ page, quick, label: '文件 · 本次查询完成' });
     await expect(quick).toContainText('quickdiscover-file.txt');
-    await expectLastSearchStatus({ page, quick, label: symbolsUnavailable });
+    await expect(quick).not.toContainText(symbolsUnavailable);
     const first = requests.filter(request => request.query === 'quickdiscover' || request.body?.query === 'quickdiscover');
     expect(first.length).toBeGreaterThanOrEqual(2);
     expect(first.every(request => belongs(request, ownerA))).toBe(true);
@@ -120,7 +120,6 @@ export async function verifyDefaultAccess({ page, command, api, result, fileUri,
     await page.keyboard.press('Escape');
     const beforeSymbols = requests.length;
     await command('workbench.action.quickOpen', '#quickdiscover');
-    await expect(input).toHaveAttribute('placeholder', `工作区符号 · ${ownerB.workspaceId}`);
     await expect(quick).toContainText(symbolsUnavailable);
     expect(requests.length).toBe(beforeSymbols);
     await page.keyboard.press('Escape');
@@ -157,7 +156,7 @@ export async function verifyDefaultAccess({ page, command, api, result, fileUri,
     await page.keyboard.press('Escape');
 
     // 项目合同要求关闭历史同时隐藏空输入记录，不以枚举业务资源补空。
-    await command('workbench.action.openWorkspaceSettings', '@id:search.quickOpen.includeHistory');
+    await command('workbench.action.openSettings2', { query: '@id:search.quickOpen.includeHistory' });
     const setting = page.locator('[data-key="search.quickOpen.includeHistory"]');
     const history = setting.getByRole('checkbox');
     await expect(history).toBeChecked();

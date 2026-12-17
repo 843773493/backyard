@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
@@ -20,6 +21,65 @@ def server(monkeypatch: pytest.MonkeyPatch):
     server.started = True
     server.lifespan = SimpleNamespace(state={})
     return server, draining
+
+
+@pytest.mark.parametrize("transport", ["request", "signal"])
+async def test_exit_wakes_server_without_another_tick(server, transport: str) -> None:
+    service, _ = server
+    entered_tick = asyncio.Event()
+    ticks: list[int] = []
+
+    async def on_tick(counter: int) -> bool:
+        ticks.append(counter)
+        entered_tick.set()
+        return service.should_exit
+
+    service.on_tick = on_tick
+    loop = asyncio.create_task(service.main_loop())
+    try:
+        await asyncio.wait_for(entered_tick.wait(), 2)
+        if transport == "signal":
+            service.handle_exit(signal.SIGINT, None)
+            assert not service.force_exit
+            service.handle_exit(signal.SIGINT, None)
+            assert service.force_exit
+        else:
+            await service.request_process_shutdown()
+        await asyncio.wait_for(loop, 2)
+        assert ticks == [0]
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+
+
+@pytest.mark.parametrize("stop_during_lifespan", [False, True], ids=["loading-app", "starting-lifespan"])
+async def test_startup_does_not_admit_new_work_after_exit_request(
+    server, monkeypatch: pytest.MonkeyPatch, stop_during_lifespan: bool,
+) -> None:
+    service, draining = server
+    service.started = False
+    activate = AsyncMock()
+    service.lifespan.state["after_http_startup"] = activate
+
+    async def start_lifespan(*, sockets):
+        service.handle_exit(signal.SIGTERM, None)
+        service.started = True
+
+    startup = AsyncMock(side_effect=start_lifespan)
+    monkeypatch.setattr(uvicorn.Server, "startup", startup)
+    if not stop_during_lifespan:
+        service.handle_exit(signal.SIGTERM, None)
+
+    await service.startup()
+    assert service.http_startup_task is None
+    activate.assert_not_awaited()
+    if stop_during_lifespan:
+        startup.assert_awaited_once()
+        await service.shutdown()
+        draining.assert_awaited_once()
+    else:
+        startup.assert_not_awaited()
+        assert not service.started
 
 
 async def test_shutdown_orders_domain_cleanup_before_http_drain(server) -> None:

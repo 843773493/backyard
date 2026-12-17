@@ -27,7 +27,7 @@ describe("config bootstrap", () => {
     expect(defaultBoxteamHome("standalone", fixtureUserHome)).toBe(defaultBoxteamHome("npm", fixtureUserHome));
   });
 
-  test("使用 manifest Python 执行缺失初始化", () => {
+  test("使用 manifest Python 执行缺失初始化", async () => {
     const calls = [];
     const runtime = {
       distribution: "npm",
@@ -35,7 +35,7 @@ describe("config bootstrap", () => {
       bundledPlugins: [{package_id: "boxteam.developer-tools", package_version: "0.1.0", archive: "/target/developer-tools.zip"}],
       applicationRoot: fixtureApplicationRoot,
     };
-    const result = initializeUserConfiguration({
+    const result = await initializeUserConfiguration({
       runtime,
       environment: {
         BOXTEAM_HOME: fixtureBoxteamHome,
@@ -43,10 +43,9 @@ describe("config bootstrap", () => {
         BOXTEAM_INSTALL_DEVELOPMENT_ASSETS: "1",
         BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE: "1",
       },
-      spawnSyncImpl(command, args, options) {
+      async captureCommand([command, ...args], options) {
         calls.push({ command, args, options });
         return {
-          status: 0,
           stdout: '{"created":true}\n',
           stderr: "",
         };
@@ -57,6 +56,7 @@ describe("config bootstrap", () => {
     expect(calls[0].args).toEqual(["-m", "configs.boxteam", "--bundled-plugins", JSON.stringify(runtime.bundledPlugins)]);
     expect(calls[0].options.env.BOXTEAM_NODE_BIN).toBe("/target/node");
     expect(calls[0].options.cwd).toBe(fixtureApplicationRoot);
+    expect(calls[0].options.processRuntimeRoot).toBe(fixtureApplicationRoot);
     expect(calls[0].options.env.BOXTEAM_HOME).toBe(fixtureBoxteamHome);
     expect(calls[0].options.env.PYTHONIOENCODING).toBe("utf-8");
     expect(calls[0].options.env.BOXTEAM_INSTALL_DEVELOPMENT_ASSETS).toBe("1");
@@ -64,9 +64,9 @@ describe("config bootstrap", () => {
     expect(result.output).toContain('"created":true');
   });
 
-  test("源码开发与安装发行使用相同初始化命令", () => {
+  test("源码开发与安装发行使用相同初始化命令", async () => {
     const calls = [];
-    initializeUserConfiguration({
+    await initializeUserConfiguration({
       runtime: {
         distribution: "source-development",
         pythonExecutable: fixtureSourcePython, node: {source: "launcher", executable: null}, bundledPlugins: [],
@@ -76,9 +76,9 @@ describe("config bootstrap", () => {
         BOXTEAM_INSTALL_DEVELOPMENT_ASSETS: "1",
         BOXTEAM_ENABLE_GATEWAY_E2E_WORKSPACE: "1",
       },
-      spawnSyncImpl(command, args, options) {
+      async captureCommand([command, ...args], options) {
         calls.push({ command, args, options });
-        return { status: 0, stdout: "", stderr: "" };
+        return { stdout: "", stderr: "" };
       },
     });
 
@@ -87,42 +87,36 @@ describe("config bootstrap", () => {
     expect(calls[0].args).toEqual(["-m", "configs.boxteam", "--bundled-plugins", "[]"]);
   });
 
-  test("内置 Python 初始化失败不会静默继续", () => {
-    expect(() =>
-      initializeUserConfiguration({
-        runtime: {
-          distribution: "npm",
-          pythonExecutable: fixturePythonExecutable, node: {source: "launcher", executable: null}, bundledPlugins: [],
-          applicationRoot: fixtureApplicationRoot,
-        },
-        environment: {},
-        spawnSyncImpl() {
-          return {
-            status: 2,
-            stdout: "",
-            stderr: "invalid config",
-          };
-        },
-      }),
-    ).toThrow("invalid config");
+  test("内置 Python 初始化失败不会静默继续", async () => {
+    await expect(initializeUserConfiguration({
+      runtime: {
+        distribution: "npm",
+        pythonExecutable: fixturePythonExecutable, node: {source: "launcher", executable: null}, bundledPlugins: [],
+        applicationRoot: fixtureApplicationRoot,
+      },
+      environment: {},
+      async captureCommand() {
+        throw Object.assign(new Error("命令失败"), { code: 2, stderr: "invalid config" });
+      },
+    })).rejects.toThrow("invalid config");
   });
 
   for (const code of ["ENOENT", "EACCES", "ETIMEDOUT"]) {
-    test(`内置 Python 启动失败保留${code}原始原因`, () => {
+    test(`内置 Python 启动失败保留${code}原始原因`, async () => {
       const failure = Object.assign(new Error(`spawn ${code}`), {
-        code, path: fixturePythonExecutable, syscall: "spawnSync",
+        code, path: fixturePythonExecutable, syscall: "spawn",
       });
       let observed;
       try {
-        initializeUserConfiguration({
+        await initializeUserConfiguration({
           runtime: {
             distribution: "npm",
             pythonExecutable: fixturePythonExecutable, node: {source: "launcher", executable: null}, bundledPlugins: [],
             applicationRoot: fixtureApplicationRoot,
           },
           environment: { BOXTEAM_HOME: fixtureBoxteamHome },
-          spawnSyncImpl() {
-            return { error: failure, status: null, stdout: "", stderr: "" };
+          async captureCommand() {
+            throw failure;
           },
         });
       } catch (error) {
@@ -136,22 +130,25 @@ describe("config bootstrap", () => {
     });
   }
 
-  test("显式 force 参数传给配置生成器", () => {
+  test("显式 force 参数传给配置生成器", async () => {
     const calls = [];
-    initializeUserConfiguration({
+    await initializeUserConfiguration({
       runtime: {
         distribution: "npm",
         pythonExecutable: fixturePythonExecutable, node: {source: "launcher", executable: null}, bundledPlugins: [],
-        applicationRoot: fixtureApplicationRoot,
+        applicationRoot: fixtureSourceRoot,
       },
       environment: {},
       args: ["--force"],
-      spawnSyncImpl(command, args, options) {
+      processRuntimeRoot: fixtureApplicationRoot,
+      async captureCommand([command, ...args], options) {
         calls.push({ command, args, options });
-        return { status: 0, stdout: "", stderr: "" };
+        return { stdout: "", stderr: "" };
       },
     });
 
+    expect(calls[0].options.cwd).toBe(fixtureSourceRoot);
+    expect(calls[0].options.processRuntimeRoot).toBe(fixtureApplicationRoot);
     expect(calls[0].args).toEqual([
       "-m",
       "configs.boxteam",

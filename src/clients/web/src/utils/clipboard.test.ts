@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { copyTextToClipboardFromPromise } from "./clipboard";
+import { copyTextToClipboard, copyTextToClipboardFromPromise, readTextFromClipboard } from "./clipboard";
 
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 const originalClipboardItem = Object.getOwnPropertyDescriptor(
@@ -61,4 +61,13 @@ describe("异步文本剪贴板写入", () => {
     const blob = await itemData?.["text/plain"] as Blob;
     expect(await blob.text()).toBe("异步生成的会话信息");
   });
+});
+
+test("剪贴板清空或拒绝读取后，不能使用先前复制的会话 ID", async () => {
+  const clipboard = { writeText: async () => {}, readText: async () => "" };
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+  await copyTextToClipboard("a122cd81-263b-433a-bbb7-bb290b45b389");
+  await expect(readTextFromClipboard()).rejects.toThrow("剪贴板为空");
+  clipboard.readText = async () => { throw new Error("denied"); };
+  await expect(readTextFromClipboard()).rejects.toThrow("denied");
 });

@@ -49,7 +49,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 // 仅在原Node诊断writer制造真实ENOTDIR，不替换PTY、fs状态写入或资源回执。
-if (path.basename(process.argv[1] || "") === "backend.js") {
+if (path.basename(process.argv[1] || "") === "entry.js") {
   const control = process.env.BOXTEAM_TEST_TERMINAL_STORAGE_CONTROL;
   if (!control) throw new Error("Terminal存储诊断测试缺少显式control");
   const write = process.stderr.write.bind(process.stderr);

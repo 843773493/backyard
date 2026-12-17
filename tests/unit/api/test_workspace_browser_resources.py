@@ -9,8 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.abstractions.browser_resources import BrowserRequestError
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.sessions import (
     CHILD_THREAD_A,
@@ -31,15 +31,15 @@ RESOURCE_SERVICE_URLS = {
 def test_async_network_failure_keeps_service_unavailable_and_unknown_after_restart(
     resource_api_client: TestClient, terminal_owner_bundle: TerminalOwnerFixture,
     browser_owner_bundle: BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture, resource_http, browser_manager_client: BrowserManagerClient,
-    terminal_manager_client: TerminalManagerClient, kind: str, error_type: type[httpx.RequestError],
+    caplog: pytest.LogCaptureFixture, resource_http, browser_plugin_client: BrowserPluginClient,
+    terminal_plugin_client: TerminalPluginClient, kind: str, error_type: type[httpx.RequestError],
 ) -> None:
     created = resource_api_client.post(f"/api/v1/resources/{kind}s", json={"session_id": SESSION_A})
     assert created.status_code == 200, created.text
     resource = created.json()["data"]
     rid = resource["resource_id"]
     bundle = terminal_owner_bundle if kind == "terminal" else browser_owner_bundle
-    client = terminal_manager_client if kind == "terminal" else browser_manager_client
+    client = terminal_plugin_client if kind == "terminal" else browser_plugin_client
     attempts: list[httpx.Request] = []
     native = "/private/resource/network.key"
 
@@ -278,8 +278,11 @@ def test_browser_owner_api_union_grant_promote_and_unassociated_delete(resource_
         "expected_revision": 1, "thread": resource["source_thread"],
     })
     assert granted.status_code == 200, granted.text
-    assert granted.json()["data"]["resource"] == resource
-    assert granted.json()["data"]["grant_token"]
+    grant = granted.json()["data"]
+    assert grant["resource"] == resource
+    assert grant["grant_token"]
+    assert grant["service"]["service_id"] == "socket"
+    assert grant["download_service"] == {**grant["service"], "service_id": "http"}
     promoted = resource_api_client.post(f"/api/v1/resources/{resource_id}/promote", json={"expected_revision": 1}).json()["data"]
     detached = resource_api_client.post(f"/api/v1/resources/{resource_id}/detach", json={
         "expected_revision": promoted["owner_revision"], "thread": resource["source_thread"],
@@ -396,7 +399,7 @@ def test_lost_browser_action_receipt_keeps_native_error_in_diagnostics(
 
 def test_transport_failure_preserves_api_route_without_treating_it_as_native_path(
     resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
-    browser_manager_client: BrowserManagerClient, monkeypatch: pytest.MonkeyPatch,
+    browser_plugin_client: BrowserPluginClient, monkeypatch: pytest.MonkeyPatch,
     resource_http,
 ) -> None:
     resource = _create_browser_resource(resource_api_client)
@@ -408,7 +411,7 @@ def test_transport_failure_preserves_api_route_without_treating_it_as_native_pat
         return httpx.Response(500, json={"code": "browser_read_failed"})
 
     resource_http(rejected)
-    monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_manager_client.perform)
+    monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_plugin_client.perform)
     command = {"action": "read", "expected_revision": 1, "thread": resource["source_thread"]}
     failed = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json=command)
     assert failed.status_code == 500, failed.text
@@ -436,7 +439,7 @@ def test_transport_failure_preserves_api_route_without_treating_it_as_native_pat
 
 def test_transport_timeout_api_preserves_recovery_details_and_durable_unknown(
     resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
-    browser_manager_client: BrowserManagerClient, monkeypatch: pytest.MonkeyPatch,
+    browser_plugin_client: BrowserPluginClient, monkeypatch: pytest.MonkeyPatch,
     resource_http,
 ) -> None:
     resource = _create_browser_resource(resource_api_client)
@@ -448,7 +451,7 @@ def test_transport_timeout_api_preserves_recovery_details_and_durable_unknown(
         raise httpx.ReadTimeout("timed out", request=request)
 
     resource_http(timed_out)
-    monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_manager_client.perform)
+    monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_plugin_client.perform)
     command = {"action": "run", "payload": {"timeoutMs": 25},
                "expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
     failed = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json=command)
@@ -457,8 +460,8 @@ def test_transport_timeout_api_preserves_recovery_details_and_durable_unknown(
     assert "浏览器管理器操作超时" in detail
     assert "timeoutMs=25" in detail
     assert "code=browser_tool_timeout" in detail
-    assert "retryable=true" in detail
-    assert "recovery=page_reset" in detail
+    assert "retryable=false" in detail
+    assert "recovery=inspect_resource" in detail
     assert failed.headers["X-Request-ID"]
     browser_owner_bundle.restart()
     observed = resource_api_client.get(f"/api/v1/resources/{resource_id}").json()["data"]

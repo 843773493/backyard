@@ -5,32 +5,41 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import signal
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from os import PathLike
+from functools import partial
 from pathlib import Path
-from typing import Any, TypeAlias, cast
+from typing import Any, BinaryIO, TypeAlias, cast
 from uuid import uuid4
 
 import anyio
 import uvicorn
-from anyio.abc import ObjectReceiveStream, ObjectSendStream, Process, TaskStatus
+from anyio.abc import (
+    ByteReceiveStream,
+    ObjectReceiveStream,
+    ObjectSendStream,
+    TaskStatus,
+)
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from anyio.streams.text import TextReceiveStream
 from boxteam_plugin_sdk.http import (
     verify_local_control_request,
     verify_runtime_control_token,
 )
-from boxteam_plugin_sdk.logging import (
-    runtime_log_file_identity,
-    runtime_log_path_identity,
+from boxteam_plugin_sdk.logging import require_runtime_log_sink
+from boxteam_plugin_sdk.management import (
+    PluginRuntimeIdentity,
+    plugin_management_router,
 )
-from boxteam_plugin_sdk.observation import plugin_observation_router
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from boxteam_process_runtime import (
+    OwnedProcess,
+    process_supervisor_path,
+    spawn_owned_process,
+)
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from mcp import StdioServerParameters, types
 from mcp.client.stdio import get_default_environment
@@ -41,63 +50,54 @@ from mcp.types import CONNECTION_CLOSED, METHOD_NOT_FOUND
 from pydantic import ValidationError
 
 
-class OwnedChildProcess:
-    """MCP Server 原始进程句柄；关闭时等待该句柄和本机进程组退出。"""
+class _StdioOutput(ByteReceiveStream):
+    def __init__(self, pipe: BinaryIO) -> None:
+        self._pipe = pipe
 
-    def __init__(self, instance_id: str) -> None:
-        self.instance_id = instance_id
-        self.process: Process | None = None
+    async def receive(self, max_bytes: int = 65536) -> bytes:
+        data = await anyio.to_thread.run_sync(os.read, self._pipe.fileno(), max_bytes, abandon_on_cancel=True)
+        if not data:
+            raise anyio.EndOfStream
+        return data
 
-    async def start(self, command: Sequence[str], *, env: dict[str, str], cwd: str | PathLike[str] | None) -> None:
-        self.process = await anyio.open_process(command, env=env, cwd=cwd, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=None, start_new_session=os.name == "posix")
+    async def aclose(self) -> None:
+        self._pipe.close()
 
-    async def close(self) -> None:
-        process = self.process
-        if process is None:
-            return
-        if process.stdin is not None:
-            await process.stdin.aclose()
+
+def _close_stdio_process(process: OwnedProcess, stdin: BinaryIO, stdout: BinaryIO) -> None:
+    try:
+        stdin.close()
         try:
-            with anyio.fail_after(2):
-                await process.wait()
-        except TimeoutError:
-            if os.name == "posix":
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            else:
-                process.terminate()
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.terminate()
             try:
-                with anyio.fail_after(2):
-                    await process.wait()
-            except TimeoutError:
-                if os.name == "posix":
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                else:
-                    process.kill()
-                with anyio.fail_after(2):
-                    await process.wait()
-        await process.aclose()
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+    finally:
+        process.close_owner()
+        stdout.close()
 
 
 @asynccontextmanager
-async def mcp_stdio_transport(parameters: StdioServerParameters, process: OwnedChildProcess,
+async def mcp_stdio_transport(parameters: StdioServerParameters,
                               on_started: Callable[[], Awaitable[None]]) -> AsyncIterator[
                                   tuple[MemoryObjectReceiveStream[SessionMessage | Exception],
                                         MemoryObjectSendStream[SessionMessage]]]:
     incoming, read = anyio.create_memory_object_stream[SessionMessage | Exception](0)
     write, outgoing = anyio.create_memory_object_stream[SessionMessage](0)
+    root = os.environ.get("BOXTEAM_PROJECT_ROOT")
+    if not root or not Path(root).is_absolute():
+        raise RuntimeError("MCP stdio 插件缺少本机产品运行时根目录")
+    command = get_windows_executable_command(parameters.command) if sys.platform == "win32" else parameters.command
+    environment = {**get_default_environment(), **(parameters.env or {})}
 
-    async def receive() -> None:
-        assert process.process is not None and process.process.stdout is not None
+    async def receive(stdout: BinaryIO) -> None:
         async with incoming:
             pending = ""
-            async for chunk in TextReceiveStream(process.process.stdout, encoding=parameters.encoding,
+            async for chunk in TextReceiveStream(_StdioOutput(stdout), encoding=parameters.encoding,
                                                   errors=parameters.encoding_error_handler):
                 lines = (pending + chunk).split("\n")
                 pending = lines.pop()
@@ -108,28 +108,45 @@ async def mcp_stdio_transport(parameters: StdioServerParameters, process: OwnedC
                         raise ValueError(f"MCP JSON-RPC 类型校验失败: count={error.error_count()}") from None
                     await incoming.send(message)
 
-    async def send() -> None:
-        assert process.process is not None and process.process.stdin is not None
+    def send_bytes(stdin: BinaryIO, data: bytes) -> None:
+        stdin.write(data)
+        stdin.flush()
+
+    async def send(process: OwnedProcess, stdin: BinaryIO) -> None:
         async with outgoing:
             async for message in outgoing:
                 payload = message.message.model_dump_json(by_alias=True, exclude_none=True)
-                await process.process.stdin.send((payload + "\n").encode(parameters.encoding,
-                    parameters.encoding_error_handler))
+                try:
+                    await anyio.to_thread.run_sync(
+                        send_bytes, stdin, (payload + "\n").encode(parameters.encoding, parameters.encoding_error_handler),
+                        abandon_on_cancel=True,
+                    )
+                except asyncio.CancelledError:
+                    # 写入可能堵在管道上，先回收原命令再关闭写端。
+                    process.close_owner()
+                    raise
 
     try:
-        async with anyio.create_task_group() as group:
-            try:
-                command = get_windows_executable_command(parameters.command) if sys.platform == "win32" else parameters.command
-                environment = {**get_default_environment(), **(parameters.env or {})}
-                await process.start([command, *parameters.args], env=environment, cwd=parameters.cwd)
-                await on_started()
-                group.start_soon(receive)
-                group.start_soon(send)
-                yield read, write
-            finally:
-                group.cancel_scope.cancel()
-                with anyio.CancelScope(shield=True):
-                    await process.close()
+        with anyio.CancelScope(shield=True):
+            process = await anyio.to_thread.run_sync(partial(
+                spawn_owned_process, process_supervisor_path(Path(root)), [command, *parameters.args],
+                cwd=Path(parameters.cwd) if parameters.cwd is not None else None, env=environment,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            ))
+        stdin, stdout = process.stdin, process.stdout
+        assert stdin is not None and stdout is not None
+        try:
+            async with anyio.create_task_group() as group:
+                try:
+                    await on_started()
+                    group.start_soon(receive, stdout)
+                    group.start_soon(send, process, stdin)
+                    yield read, write
+                finally:
+                    group.cancel_scope.cancel()
+        finally:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(_close_stdio_process, process, stdin, stdout)
     finally:
         read.close()
         write.close()
@@ -206,10 +223,9 @@ class _Bridge:
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
         parameters = _stdio_parameters()
-        process = OwnedChildProcess(f"mcp-plugin:{uuid4().hex}")
         async with (
             anyio.create_task_group() as task_group,
-            mcp_stdio_transport(parameters, process, _started) as streams,
+            mcp_stdio_transport(parameters, _started) as streams,
         ):
             self._stdio_read, self._stdio_write = streams
             task_group.start_soon(self._stdio_to_http)
@@ -546,43 +562,17 @@ def _stdio_parameters() -> StdioServerParameters:
 
 def create_app() -> FastAPI:
     bridge = _Bridge()
-    server: uvicorn.Server | None = None
-    identity = json.loads(os.environ["BOXTEAM_PLUGIN_INSTANCE"])
-
-    def runtime_identity() -> dict[str, object]:
-        sink = json.loads(os.environ["BOXTEAM_RUNTIME_LOG_SINK"])
-        fields = {"path", "owner_id", "role", "source", "device", "inode"}
-        if not isinstance(sink, dict) or set(sink) != fields or sink["role"] != "service-plugin":
-            raise RuntimeError("受管进程日志去向非法")
-        expected = (sink["device"], sink["inode"])
-        descriptor_ids = [runtime_log_file_identity(descriptor) for descriptor in (1, 2)]
-        if any(value != expected for value in descriptor_ids):
-            raise RuntimeError("受管进程日志描述符与冻结去向不一致")
-        if runtime_log_path_identity(Path(sink["path"])) != expected:
-            raise RuntimeError("受管进程日志文件与冻结去向不一致")
-        return {**identity, "status": "ready", "process_id": os.getpid(),
-                "capabilities": ["status", "shutdown", "observation"], "log_sink": sink}
 
     async def shutdown() -> None:
         if app.state.server is not None:
             app.state.server.should_exit = True
 
     app = FastAPI(lifespan=bridge.lifespan)
-    app.state.server = server
-    router = APIRouter(dependencies=[Depends(verify_local_control_request), Depends(verify_runtime_control_token)])
-    router.include_router(plugin_observation_router(instance_id=identity["instance_id"], service=identity["plugin_id"],
-        verify_local=verify_local_control_request, verify_token=verify_runtime_control_token))
-
-    @router.get("/internal/plugin/status")
-    async def status() -> dict[str, object]:
-        return runtime_identity()
-
-    @router.post("/internal/plugin/shutdown")
-    async def stop(background: BackgroundTasks) -> dict[str, object]:
-        background.add_task(shutdown)
-        return {"accepted": True, "process_id": os.getpid(), "instance_id": identity["instance_id"]}
-
-    app.include_router(router)
+    app.state.server = None
+    app.include_router(plugin_management_router(
+        PluginRuntimeIdentity.from_environment(), shutdown=shutdown,
+        log_sink=partial(require_runtime_log_sink, role="service-plugin"),
+    ))
     app.mount("/services/mcp", _McpServiceApp(bridge))
     return app
 

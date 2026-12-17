@@ -28,8 +28,7 @@ _LOCATOR_PREFIX = "sessions/"
 _V14_NODE_COLUMNS = (
     "node_id, kind, parent_node_id, display_name, title_source, state, revision, "
     "workspace_id, created_at, storage_relative_locator, main_thread_id, "
-    "session_kind, context_source_session_id, "
-    "generation_origin_json, updated_at"
+    "session_kind, context_source_session_id, updated_at"
 )
 
 _NODE_COLUMNS = _V14_NODE_COLUMNS + ", archived_at"

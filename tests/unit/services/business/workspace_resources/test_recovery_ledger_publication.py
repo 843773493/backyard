@@ -175,10 +175,10 @@ async def cold_preparation(
                 raise original
             await observe(operation_id, phase, details=details)
 
-        def unconfirmed(lease_id: str, *, release: bool = False) -> None:
-            if release:
+        def unconfirmed(lease_id: str, *, release_lease: bool = False) -> None:
+            if release_lease:
                 raise failure
-            finish(lease_id, release=release)
+            finish(lease_id, release_lease=release_lease)
 
         with monkeypatch.context() as fault:
             fault.setattr(owner_module, "observe_phase", committed)
@@ -305,9 +305,9 @@ async def test_cold_preparation_reuses_registered_identities_and_commits_one_rec
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resources = [str((await bundle.create("workspace"))["resource_id"]) for _ in range(4)]
-    leases = [bundle.leases.acquire_operation(resource_id=rid, turn_stream_id="old-holder", operation_id="old-operation")
+    leases = [bundle.leases.acquire_operation(resource_id=rid, holder_id="old-holder", operation_id="old-operation")
               for rid in resources]
-    bundle.leases.mark_operation_dispatched(leases[0].lease_id)
+    bundle.leases.record_operation_dispatch_intent(leases[0].lease_id)
     before = {rid: bundle.leases.get(rid) for rid in resources}
     owner = bundle.restart()
     path = bundle.leases._state_path

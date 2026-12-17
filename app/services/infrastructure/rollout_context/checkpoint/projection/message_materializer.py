@@ -16,11 +16,10 @@ from app.services.infrastructure.rollout_context.storage.catalog.message_groups 
     read_message_group,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
-    read_view_ancestry,
+    validate_view_lineage,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
-    strict_optional_non_negative_int,
     strict_optional_text,
     strict_text,
 )
@@ -267,15 +266,14 @@ class RolloutMessageMaterializerMixin:
         row = None
         if message_sequence is not None:
             row = connection.execute(
-                "SELECT c.view_id, c.message_sequence, cv.control_sequence "
-                "FROM checkpoints AS c LEFT JOIN context_views AS cv ON cv.view_id = c.view_id "
+                "SELECT c.view_id, c.message_sequence, c.control_sequence FROM checkpoints AS c "
                 "WHERE c.checkpoint_ns = ? AND c.message_sequence = ? "
-                "ORDER BY cv.control_sequence DESC LIMIT 1",
+                "ORDER BY c.control_sequence DESC LIMIT 1",
                 (snapshot.checkpoint_ns, message_sequence),
             ).fetchone()
         if row is not None:
             strict_non_negative_int(
-                row[2], field="checkpoint context_views.control_sequence"
+                row[2], field="checkpoints.control_sequence"
             )
         if row is None:
             row = connection.execute(
@@ -292,7 +290,7 @@ class RolloutMessageMaterializerMixin:
             row[1], field="context_views.head_message_sequence"
         )
         # 当前 view 已冻结完整 membership，分页和正文读取不沿祖先继承成员。
-        # 父链、jump/range 审计留给显式校验，避免普通读取随历史深度重复遍历。
+        # 父链和 jump 审计留给显式校验，避免普通读取随历史深度重复遍历。
         return ((view_id, 0, head_sequence),)
 
 
@@ -302,7 +300,7 @@ class RolloutMessageMaterializerMixin:
         checkpoint_ns: str,
         view_id: str,
     ) -> None:
-        """校验 context view 父链、jump table 和消息范围，发现损坏立即失败。"""
+        """校验 context view 父链与 jump table，发现损坏立即失败。"""
         session_id = self._storage._session_id_from_owner_scope(thread_id)
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
             self._validate_context_view_chain_connection(connection, view_id)
@@ -313,60 +311,7 @@ class RolloutMessageMaterializerMixin:
         connection: sqlite3.Connection,
         view_id: str,
     ) -> None:
-        # 校验全部相关祖先，避免为一个 view 扫描其他分支；不缓存跨调用的校验结果。
-        ancestors = read_view_ancestry(connection, view_id)
-        jumps = connection.execute(
-            "SELECT jump_level, ancestor_view_id, ancestor_depth FROM context_view_jumps WHERE view_id = ? ORDER BY jump_level",
-            (view_id,),
-        ).fetchall()
-        for level, ancestor_view_id, ancestor_depth in jumps:
-            level = strict_non_negative_int(
-                level, field="context_view_jumps.jump_level"
-            )
-            ancestor_view_id = strict_text(
-                ancestor_view_id,
-                field="context_view_jumps.ancestor_view_id",
-            )
-            ancestor_depth = strict_non_negative_int(
-                ancestor_depth,
-                field="context_view_jumps.ancestor_depth",
-            )
-            if level >= (len(ancestors) - 1).bit_length():
-                raise RuntimeError(f"context view jump 越界: view={view_id}, level={level}")
-            depth = 1 << level
-            if ancestors[depth] != ancestor_view_id or ancestor_depth != depth:
-                raise RuntimeError(f"context view jump 非法: view={view_id}, level={level}")
-
-        ranges = connection.execute(
-            "SELECT source_kind, start_message_sequence, end_message_sequence FROM context_view_ranges WHERE view_id = ? ORDER BY range_index",
-            (view_id,),
-        ).fetchall()
-        for source_kind, start, end in ranges:
-            source_kind = strict_text(
-                source_kind, field="context_view_ranges.source_kind"
-            )
-            start = strict_optional_non_negative_int(
-                start,
-                field="context_view_ranges.start_message_sequence",
-            )
-            end = strict_optional_non_negative_int(
-                end,
-                field="context_view_ranges.end_message_sequence",
-            )
-            if source_kind != "messages" or start is None or end is None:
-                continue
-            expected_count = 1 if start == end else 2
-            present_count = strict_non_negative_int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM messages WHERE message_sequence IN (?, ?)",
-                    (start, end),
-                ).fetchone()[0],
-                field="messages.count",
-            )
-            if present_count != expected_count:
-                raise RuntimeError(
-                    f"context view range 引用不存在消息: view={view_id}, start={start}, end={end}"
-                )
+        validate_view_lineage(connection, view_id)
 
     def decode_indexed_message(
         self, value: object, *, summary_only: bool = False

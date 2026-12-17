@@ -313,9 +313,12 @@ def test_probe_cleans_unreported_child_after_root_has_exited(
                     pass
 
 
-@pytest.mark.parametrize("preserve_backend", [False, True])
+@pytest.mark.parametrize(
+    ("preserve_backend", "adopted"),
+    [(False, False), (True, False), (False, True)],
+)
 def test_unpublished_candidate_is_closed_before_auxiliary_cleanup_and_failure_is_retryable(
-    runtime_bundle, preserve_backend: bool,
+    runtime_bundle, preserve_backend: bool, adopted: bool,
 ) -> None:
     registry, graph, handles, events = runtime_bundle
     failed = ProcessProbe("candidate-auxiliary", events)
@@ -326,15 +329,22 @@ def test_unpublished_candidate_is_closed_before_auxiliary_cleanup_and_failure_is
         workspace_id=UNPUBLISHED_WORKSPACE_ID,
     )
     graph.owner.unpublished_runtimes[UNPUBLISHED_WORKSPACE_ID] = candidate
+    graph.owner.adopted = adopted
+    backend_outcome = "detach" if adopted else "close"
     with pytest.raises(RuntimeError, match="candidate-auxiliary"):
-        registry.close(preserve_workspace_backends=preserve_backend)
+        registry.close(
+            preserve_workspace_backends=preserve_backend,
+            detach_adopted_managed_processes=adopted,
+        )
     assert graph.owner.process is None
-    assert events.index("close:workspace_api") < events.index("close:candidate-auxiliary")
+    assert events.index(f"{backend_outcome}:workspace_api") < events.index("close:candidate-auxiliary")
     assert graph.owner.unpublished_runtimes == {UNPUBLISHED_WORKSPACE_ID: candidate}
     assert candidate.processes == {"auxiliary": failed}
     assert all(handle.alive for name, handle in handles.items() if name != "workspace_api")
-    assert "detach:workspace_api" not in events
+    assert handles["workspace_api"].alive is adopted
     failed.failure = False
     registry.close(preserve_workspace_backends=preserve_backend)
     assert graph.owner.unpublished_runtimes == {}
-    assert not failed.alive and all(not handle.alive for handle in handles.values())
+    assert not failed.alive
+    assert all(not handle.alive for name, handle in handles.items() if name != "workspace_api")
+    assert handles["workspace_api"].alive is adopted

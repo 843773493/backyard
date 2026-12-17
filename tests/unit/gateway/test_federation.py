@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
+import threading
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
@@ -12,10 +14,12 @@ from typing import ClassVar, Self, cast
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from starlette.requests import Request
 
 import app.gateway.remote_gateway as remote_gateway_module
 from app.core.gateway_credentials import get_gateway_local_token
+from app.core.trace_middleware import TraceMiddleware
 from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
@@ -30,13 +34,17 @@ from app.gateway.federation import (
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.registry.core import _REGISTRY_SCHEMA_VERSION
 from app.gateway.remote_gateway import reconcile_configured_remote_gateways
+from app.gateway.routes.workspaces_lifecycle import router as lifecycle_router
 from app.gateway.routes.workspaces_managed import _inbound_gateway_access_list
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyError
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server.workspace_proxy import _proxy_headers
 from app.protocol.federation import FederationError
-from app.schemas.gateway.lifecycle import GatewayRuntimeGroupRequest
+from app.schemas.gateway.lifecycle import (
+    GatewayRuntimeGroupRequest,
+    GatewayRuntimeRestartResultDTO,
+)
 from app.services.infrastructure.config.state import ConfigConflictError
 
 _WORKSPACE_ID = "00000000-0000-4000-8000-000000000002"
@@ -199,13 +207,14 @@ def test_pairing_does_not_read_global_docker_command(
         "BOXTEAM_REMOTE_PAIR_COMMAND",
         "docker-only-command --must-not-be-used",
     )
-    monkeypatch.setattr("app.gateway.federation.subprocess.run", run)
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
 
     credential = obtain_pairing_credential_over_ssh(
         connection_id="rgw_test",
         local_gateway_id="gateway_local",
         host="remote.example.com",
         port=22,
+        remote_gateway_port=8030,
         username="developer",
         private_key_path=None,
         ssh_config_host="developer-server",
@@ -214,8 +223,69 @@ def test_pairing_does_not_read_global_docker_command(
     command = captured["command"]
     assert isinstance(command, list)
     assert command[-1].startswith("boxteam gateway issue-federation-token")
+    assert "--gateway-port 8030" in command[-1]
+    assert "-n" in command
+    assert "ClearAllForwardings=yes" in command
     assert "docker-only-command" not in command[-1]
     assert credential.peer_gateway_id == "remote_gateway"
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stderr", "override", "uses_install_path"),
+    [
+        (127, "bash: line 1: boxteam: command not found", None, True),
+        (127, "签发过程中返回的错误", None, False),
+        (255, "SSH authentication failed", None, False),
+        (127, "sh: 1: boxteam: not found", "boxteam custom-pair", False),
+    ],
+)
+def test_pairing_resolves_install_path_only_when_default_command_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int,
+    stderr: str,
+    override: str | None,
+    uses_install_path: bool,
+) -> None:
+    commands: list[str] = []
+
+    def run(command: list[str], *, timeout: float, **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command[-1])
+        assert "ClearAllForwardings=yes" in command
+        if len(commands) == 1:
+            return subprocess.CompletedProcess(command, exit_code, "", stderr)
+        assert 0 < timeout < PAIRING_SSH_TIMEOUT_SECONDS
+        return subprocess.CompletedProcess(
+            command, 0,
+            json.dumps({
+                "peer_gateway_id": "remote_gateway",
+                "token": "test-token",
+                "expires_at": "2026-08-05T00:00:00+00:00",
+            }),
+            "",
+        )
+
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
+    params = {
+        "connection_id": "rgw_test",
+        "local_gateway_id": "gateway_local",
+        "host": "remote.example.com",
+        "port": 22,
+        "remote_gateway_port": 8030,
+        "username": "developer",
+        "private_key_path": None,
+        "ssh_config_host": "developer-server",
+        "remote_pair_command": override,
+    }
+    if uses_install_path:
+        credential = obtain_pairing_credential_over_ssh(**params)
+        assert credential.peer_gateway_id == "remote_gateway"
+        assert commands == [commands[0], commands[0].replace(
+            "boxteam ", '"$HOME/.local/bin/boxteam" ', 1,
+        )]
+    else:
+        with pytest.raises(RuntimeError, match=stderr):
+            obtain_pairing_credential_over_ssh(**params)
+        assert len(commands) == 1
 
 
 def test_pairing_rejects_empty_explicit_command() -> None:
@@ -225,6 +295,7 @@ def test_pairing_rejects_empty_explicit_command() -> None:
             local_gateway_id="gateway_local",
             host="remote.example.com",
             port=22,
+            remote_gateway_port=8030,
             username="developer",
             private_key_path=None,
             ssh_config_host="developer-server",
@@ -252,21 +323,26 @@ def test_windows_ssh_config_uses_source_runtime_pairing_fallback(
             "",
         )
 
-    monkeypatch.setattr("app.gateway.federation.subprocess.run", fake_run)
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", fake_run)
 
     obtain_pairing_credential_over_ssh(
         connection_id="rgw_test",
         local_gateway_id="gateway_local",
         host="127.0.0.1",
         port=22022,
+        remote_gateway_port=8030,
         username="Administrator",
         private_key_path=None,
         ssh_config_host="a4500-windows-vm",
+        expected_gateway_id=_REMOTE_GATEWAY_ID,
     )
 
     command = captured["command"]
     assert isinstance(command, list)
     assert "powershell -NoProfile" in command[-1]
+    assert "--gateway-port 8030" in command[-1]
+    assert command[-1].endswith(f'--expected-gateway-id {_REMOTE_GATEWAY_ID}"')
+    assert "BOXTEAM_HOME" not in command[-1]
     assert "boxteam-windows\\venv\\Scripts\\python.exe" in command[-1]
     assert "--connection-id rgw_test:gateway_local" in command[-1]
 
@@ -784,7 +860,9 @@ async def test_remote_gateway_registration_keeps_published_runtime_after_observe
                 connection_id=connection.connection_id,
                 expected_revision=registry.remote_connection_revision(connection.connection_id),
             )
-        assert raised.value is failure
+        assert raised.value.__cause__ is failure
+        assert raised.value.publication.registry_revision == previous_revision + 1
+        assert raised.value.publication.routes[0].base_url == "http://published"
         assert registry.registry_revision == previous_revision + 1
         assert registry._last_committed_snapshot is not previous_commit
         assert state.get_registry_revision() == registry.registry_revision
@@ -887,8 +965,10 @@ async def test_configured_remote_reconcile_keeps_published_runtime_after_observe
                 health_poll_interval_seconds=0.01,
             )
         workspace_id = _WORKSPACE_ID
-        assert raised.value.original_error is failure
-        assert raised.value.__cause__ is failure
+        published = raised.value.original_error
+        assert raised.value.__cause__ is published
+        assert published.original_error is failure
+        assert published.publication.registry_revision == previous_revision + 1
         assert raised.value.recovery_required is False
         assert raised.value.consumer_states == [
             {"consumer_id": "remote-projection", "details": {}},
@@ -1102,7 +1182,9 @@ async def test_remote_reconnect_refreshes_projection_cursor_and_retires_old_tunn
         ),
     )
 
-    def pairing(**_: object):
+    def pairing(*, remote_gateway_port: int, expected_gateway_id: str, **_: object):
+        assert remote_gateway_port == old_connection.remote_gateway_port
+        assert expected_gateway_id == _REMOTE_GATEWAY_ID
         return credential_store.get("rgw_reconnect")
 
     async def start_tunnel(**_: object):
@@ -1243,20 +1325,10 @@ async def test_workspace_dto_exposes_safe_remote_connection_summary(
             assert headers["X-BoxTeam-Workspace-Id"] == _WORKSPACE_ID
             assert headers["X-BoxTeam-Target-Gateway-Id"] == _REMOTE_GATEWAY_ID
             assert headers["X-BoxTeam-Federation-Token"]
-            payload: dict[str, object] = {
-                "workspace_id": health_workspace_id,
-            }
-            if url.endswith("/api/v1/config/reload-status"):
-                payload = {
-                    "data": {
-                        "healthy": True,
-                        "restart_required": False,
-                        "changed_sections": [],
-                    }
-                }
+            assert url.endswith("/api/v1/health")
             return httpx.Response(
                 200,
-                json=payload,
+                json={"workspace_id": health_workspace_id},
                 request=httpx.Request("GET", url),
             )
 
@@ -1479,11 +1551,16 @@ def test_registry_rejects_legacy_source_owner(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_during_spawn", [False, True])
 async def test_remote_gateway_uses_one_ssh_forward(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    cancel_during_spawn: bool,
 ) -> None:
     captured: dict[str, object] = {}
+    loop = asyncio.get_running_loop()
+    spawn_entered = asyncio.Event()
+    finish_spawn = threading.Event()
 
     class _Tunnel:
         process = object()
@@ -1498,10 +1575,13 @@ async def test_remote_gateway_uses_one_ssh_forward(
 
     def start_tunnel(**kwargs: object) -> _Tunnel:
         captured.update(kwargs)
+        if cancel_during_spawn:
+            loop.call_soon_threadsafe(spawn_entered.set)
+            assert finish_spawn.wait(5)
         return _Tunnel()
 
     async def ready(*_: object, **__: object) -> None:
-        return None
+        captured["checked_health"] = True
 
     monkeypatch.setattr(
         "app.gateway.federation.start_ssh_tunnel_process",
@@ -1522,11 +1602,22 @@ async def test_remote_gateway_uses_one_ssh_forward(
         source_owner="manual",
     )
 
-    runtime = await start_remote_gateway_tunnel(
-        connection=connection,
-        log_dir=tmp_path,
+    startup = asyncio.create_task(
+        start_remote_gateway_tunnel(connection=connection, log_dir=tmp_path),
     )
+    if cancel_during_spawn:
+        try:
+            await asyncio.wait_for(spawn_entered.wait(), timeout=5)
+            startup.cancel()
+        finally:
+            finish_spawn.set()
+        with pytest.raises(asyncio.CancelledError):
+            await startup
+        assert captured["closed"] is True
+        assert "checked_health" not in captured
+        return
 
+    runtime = await startup
     forwards = captured["forwards"]
     assert isinstance(forwards, tuple)
     assert len(forwards) == 1
@@ -1543,9 +1634,11 @@ async def test_remote_restart_is_delegated_with_request_id(
 ) -> None:
     gateway_root = tmp_path / "gateway"
     monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
-    credential = FederationCredentialStore(
+    credentials = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
-    ).issue(connection_id="rgw_test", peer_gateway_id="gateway_local")
+    )
+    credentials.issue(connection_id="rgw_test", peer_gateway_id="gateway_local")
+    credential = credentials.issue(connection_id="rgw_selected", peer_gateway_id="gateway_local")
     registry = GatewayWorkspaceRegistry(storage_path=gateway_root / "workspaces.json")
     registry.upsert_remote_gateway(
         RemoteGatewayConnection(
@@ -1585,6 +1678,14 @@ async def test_remote_restart_is_delegated_with_request_id(
     registry.apply_remote_projection_snapshot(
         connection=registry.remote_gateway_connection("rgw_test"),
         projections=tuple(projections), activate=True,
+    )
+    selected_url = "http://127.0.0.1:41001"
+    registry.apply_remote_projection_snapshot(
+        connection=replace(registry.remote_gateway_connection("rgw_test"), connection_id="rgw_selected"),
+        projections=tuple(replace(
+            target, remote_gateway_connection_ids=("rgw_selected",), backend_url=selected_url,
+        ) for target in projections),
+        runtime=WorkspaceRuntime(service_urls={"workspace_api": selected_url}),
     )
     captured: dict[str, object] = {}
     client_options: list[tuple[int, bool]] = []
@@ -1635,6 +1736,7 @@ async def test_remote_restart_is_delegated_with_request_id(
     async def unchecked_dtos(registry: GatewayWorkspaceRegistry):
         return await original_list(registry, check_health=False)
 
+    real_client = httpx.AsyncClient
     monkeypatch.setattr("app.gateway.runtime.controller.httpx.AsyncClient", RemoteRestartClient)
     monkeypatch.setattr(remote_gateway_module, "discover_remote_gateway", discover_after_action)
     monkeypatch.setattr(GatewayWorkspaceRegistry, "list_dtos", unchecked_dtos)
@@ -1642,12 +1744,32 @@ async def test_remote_restart_is_delegated_with_request_id(
         registry=registry, project_root=tmp_path, log_dir=tmp_path / "logs",
     )
     try:
-        result = await controller.safe_restart_managed_backend(
-            (_REMOTE_GATEWAY_ID, workspace_ids[0]), request_id="req_federation",
-            group_request=GatewayRuntimeGroupRequest(
-                expected_backend_generation="remote-generation-1",
-                expected_workspace_ids=workspace_ids, desired_workspace_ids=workspace_ids,
-            ),
+        app = FastAPI()
+        app.add_middleware(TraceMiddleware)
+        app.include_router(lifecycle_router)
+        app.state.registry = registry
+        app.state.workspace_runtime_controller = controller
+        headers = {
+            "X-Local-Token": get_gateway_local_token(),
+            "X-BoxTeam-Target-Gateway-Id": _REMOTE_GATEWAY_ID,
+            "X-Request-ID": "req_federation",
+        }
+        group_request = GatewayRuntimeGroupRequest(
+            expected_backend_generation="remote-generation-1",
+            expected_workspace_ids=workspace_ids, desired_workspace_ids=workspace_ids,
+        ).model_dump()
+        endpoint = f"/api/gateway/workspaces/{_WORKSPACE_ID}/runtime/restart-safe"
+        async with real_client(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
+            ambiguous = await client.post(endpoint, headers=headers, json=group_request)
+            wrong = await client.post(endpoint, headers={**headers, "X-BoxTeam-Gateway-Connection-Id": "another"}, json=group_request)
+            assert ambiguous.status_code == wrong.status_code == 404
+            assert not captured
+            response = await client.post(
+                endpoint, headers={**headers, "X-BoxTeam-Gateway-Connection-Id": "rgw_selected"}, json=group_request,
+            )
+        assert response.status_code == 200, response.text
+        result = GatewayRuntimeRestartResultDTO.model_validate(
+            response.json()["data"],
         )
         assert client_options == [(40, False)]
         assert (result.gateway_id, result.workspace_id) == (_REMOTE_GATEWAY_ID, _WORKSPACE_ID)
@@ -1655,7 +1777,7 @@ async def test_remote_restart_is_delegated_with_request_id(
         assert result.backend_generation == generation
         assert result.affected_workspace_ids == workspace_ids
         assert captured["url"] == (
-            f"http://127.0.0.1:41000/api/gateway/workspaces/{_WORKSPACE_ID}/runtime/restart-safe"
+            f"{selected_url}/api/gateway/workspaces/{_WORKSPACE_ID}/runtime/restart-safe"
         )
         assert captured["headers"] == {
             "X-BoxTeam-Federation-Token": credential.token,
@@ -1669,6 +1791,7 @@ async def test_remote_restart_is_delegated_with_request_id(
             "expected_workspace_ids": workspace_ids, "desired_workspace_ids": workspace_ids,
         }
         assert captured["refresh"]["expected_remote_gateway_id"] == _REMOTE_GATEWAY_ID
+        assert captured["refresh"]["gateway_url"] == selected_url
         assert all(item.remote_backend_generation == generation for item in registry.targets())
         assert all(item.remote_affected_workspace_ids == tuple(workspace_ids) for item in registry.targets())
         assert all(item.backend_generation == generation for item in result.workspaces.items)
@@ -1691,7 +1814,7 @@ def test_pairing_ssh_has_bounded_timeout_and_stable_error_code(
         captured["timeout"] = kwargs.get("timeout")
         raise subprocess.TimeoutExpired(command, cast(float, kwargs.get("timeout")))
 
-    monkeypatch.setattr("app.gateway.federation.subprocess.run", fake_run)
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", fake_run)
 
     with pytest.raises(FederationError) as error:
         obtain_pairing_credential_over_ssh(
@@ -1699,6 +1822,7 @@ def test_pairing_ssh_has_bounded_timeout_and_stable_error_code(
             local_gateway_id="gateway_local",
             host="remote.example.com",
             port=22,
+            remote_gateway_port=8030,
             username="developer",
             private_key_path=None,
             ssh_config_host="developer-server",

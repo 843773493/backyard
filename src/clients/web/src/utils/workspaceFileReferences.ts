@@ -95,14 +95,6 @@ export function isLikelyWorkspaceFileReference(target: string, explicitLink = fa
   return match ? explicitLink || COMMON_FILE_EXTENSIONS.has(match[1].toLowerCase()) : false;
 }
 
-export function shouldResolveWorkspaceFileReference(target: string): boolean {
-  const normalized = target
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.?\/+/, "");
-  return normalized !== ".boxteam" && !normalized.startsWith(".boxteam/");
-}
-
 function parseSelection(value: string): {
   target: string;
   selection: WorkspaceFileSelection | null;

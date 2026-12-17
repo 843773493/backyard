@@ -1,54 +1,51 @@
-import { useState, useSyncExternalStore } from 'react';
+import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
+import { useSyncExternalStore } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import PersistentTasks, { type TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { TaskThreadTargetDTO } from '../../../web/src/api/persistentTasks.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
-import { ThreadInput } from './threadInput.js';
+import { ThreadInput, threadOpenOptions } from './threadInput.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { commands } from '../../upstream/src/vs/workbench/browser/web.factory.js';
-import { taskActionCommand } from '../automation/actions.js';
+import { taskActionCommand } from '../persistentTasks/actions.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 
-export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, editors, active, intent }: {
-  owner: Pick<ThreadOwner, 'workspaceKey' | 'workspaceId'>; sessionId?: string; goalSessionId?: string | null;
+export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, editors, active, intent, route: panelRoute }: {
+  owner: Pick<ThreadOwner, 'workspaceKey' | 'workspaceId' | 'gatewayConnectionId'>; sessionId?: string; goalSessionId?: string | null;
   editors: IEditorService; active: boolean;
-  intent?: TaskViewIntent;
+  intent?: TaskViewIntent; route?: GatewayWorkspaceRequestTarget;
 }) {
   const snapshot = useSyncExternalStore(workspaceContext.subscribe, workspaceContext.getSnapshot);
-  const [notice, setNotice] = useState('');
   let target: { route: GatewayWorkspaceRequestTarget; gatewayId: string } | null = null;
   let error = snapshot.error;
   if (snapshot.gatewayId) {
     try {
-      const route = requireGatewayWorkspaceRequestTarget(snapshot.workspaces, owner.workspaceKey);
+      const route = panelRoute ?? { ...requireGatewayWorkspaceRequestTarget(snapshot.workspaces, owner.workspaceKey), gateway_connection_id: owner.gatewayConnectionId };
       const identity = gatewayWorkspaceOwner(route);
-      if (identity.workspaceId !== owner.workspaceId) throw new Error(t('workbench.automation.routeOwnerChanged'));
+      if (identity.workspaceId !== owner.workspaceId) throw new Error(t('workbench.persistentTasks.routeOwnerChanged'));
       target = { route, gatewayId: identity.gatewayId };
     } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
   }
 
   const openThread = async ({ session_id, thread_id, uri }: TaskThreadTargetDTO) => {
     const path = `workspace/${encodeURIComponent(owner.workspaceId)}/resources/session/${encodeURIComponent(session_id)}/threads/${encodeURIComponent(thread_id)}`;
-    if (!target || (uri !== `boxteam://${path}` && uri !== `boxteam://${encodeURIComponent(target.gatewayId)}/${path}`)) throw new Error(t('workbench.automation.threadUriMismatch'));
-    await gateway.assertWorkspace(owner);
-    await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId: session_id, threadId: thread_id, title: thread_id }), { pinned: true });
+    if (!target || (uri !== `boxteam://${path}` && uri !== `boxteam://${encodeURIComponent(target.gatewayId)}/${path}`)) throw new Error(t('workbench.persistentTasks.threadUriMismatch'));
+    await gateway.assertWorkspace(owner, target.route);
+    await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId: session_id, threadId: thread_id, title: thread_id, gatewayConnectionId: target.route.gateway_connection_id }), threadOpenOptions(target.route.gateway_connection_id, { pinned: true }));
   };
   const openSession = async (sessionId: string) => {
-    if (!target) throw new Error(t('workbench.automation.gatewayMissing'));
-    const main = await gateway.mainThread(owner.workspaceKey, sessionId);
-    await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId, threadId: main.thread_id, title: sessionId }), { pinned: true });
+    if (!target) throw new Error(t('workbench.persistentTasks.gatewayMissing'));
+    const main = await gateway.mainThread(target.route, sessionId);
+    await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId, threadId: main.thread_id, title: sessionId, gatewayConnectionId: target.route.gateway_connection_id }), threadOpenOptions(target.route.gateway_connection_id, { pinned: true }));
   };
 
-  return <WarmConfirmProvider><div className="task-view panel-feedback-host" aria-busy={snapshot.loading}>
-    <div className="panel-feedback">
-      {error ? <p className="bt-error-notice" role="alert">{t('workbench.automation.loadFailed', error)}</p> : null}
-      {notice ? <p role="status">{notice}</p> : null}
-    </div>
+  return <WarmConfirmProvider><div className="task-view" aria-busy={snapshot.loading}>
+    {!target && error && <ListFeedback kind="error" message={t('workbench.persistentTasks.loadFailed', error)} />}
     {target ? <PersistentTasks apiPort={0} target={target.route} sessionId={sessionId} goalSessionId={goalSessionId} active={active}
       intent={intent} onAction={async (action, source, configuration) => (await commands.executeCommand(taskActionCommand(action),
         { owner: gatewayWorkspaceOwner(source.target), task: source.task, source, configuration })) === true}
-      onStatusChange={setNotice} onOpenSession={openSession} onOpenThread={openThread} /> : null}
+      hostError={error ? t('workbench.persistentTasks.loadFailed', error) : undefined} onOpenSession={openSession} onOpenThread={openThread} /> : null}
   </div></WarmConfirmProvider>;
 }

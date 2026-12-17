@@ -1,3 +1,5 @@
+import { generateKeyPairSync, sign } from "node:crypto";
+import { sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -18,16 +20,9 @@ const packageVersion = "1.2.3";
 
 function createInstalledReleaseFixture(caseName) {
   const fixtureRoot = path.join(fixtureRunRoot, caseName, "发行安装 工作区");
-  const globalRoot = path.join(fixtureRoot, "npm 全局目录");
+  const globalRoot = path.join(fixtureRoot, "npm 全局目录", "node_modules");
   const launcherRoot = path.join(globalRoot, "boxteam");
   const runtimeRoot = path.join(globalRoot, "@boxteam", "runtime-windows-x64");
-  const requiredFiles = [
-    "python.exe",
-    "application",
-    "web-assets",
-    "chromium.exe",
-  ];
-
   mkdirSync(path.join(launcherRoot, "bin"), { recursive: true });
   mkdirSync(runtimeRoot, { recursive: true });
   writeFileSync(
@@ -39,18 +34,24 @@ function createInstalledReleaseFixture(caseName) {
     path.join(runtimeRoot, "package.json"),
     JSON.stringify({ name: "@boxteam/runtime-windows-x64", version: packageVersion }),
   );
-  writeFileSync(
-    path.join(runtimeRoot, "runtime-manifest.json"),
-    JSON.stringify({
-      python_executable: requiredFiles[0],
-      application_root: requiredFiles[1],
-      web_assets: requiredFiles[2],
-      chromium_executable: requiredFiles[3],
-    }),
-  );
-  for (const relativePath of requiredFiles) {
-    writeFileSync(path.join(runtimeRoot, relativePath), "");
-  }
+  const digest = "a".repeat(64);
+  const payload = Buffer.from(JSON.stringify({
+    protocol: 1, product: "runtime", target: "windows-npm-x64", os: "win32", arch: "x64", abi: "msvc",
+    version: packageVersion, commit: digest.slice(0, 40),
+    components: [{ id: "node", layout: 1, paths: ["node"], content_sha256: digest, content_bytes: 1,
+      archive: `components/${digest}.tar.gz`, archive_sha256: digest, archive_bytes: 1 }],
+  }));
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const envelope = JSON.stringify({ payload: payload.toString("base64"), signature: sign(null, payload, privateKey).toString("base64") });
+  writeFileSync(path.join(runtimeRoot, "manifest.signed.json"), envelope);
+  writeFileSync(path.join(runtimeRoot, "component-release.json"), JSON.stringify({
+    target: "windows-npm-x64", version: packageVersion, manifest_sha256: sha256(envelope),
+    public_key: publicKey.export({ format: "pem", type: "spki" }),
+  }));
+  const componentRoot = path.join(globalRoot, "@boxteam", "runtime-windows-x64-node");
+  mkdirSync(componentRoot, { recursive: true });
+  writeFileSync(path.join(componentRoot, "component.tar.gz"), "fake archive");
+  writeFileSync(path.join(componentRoot, "package.json"), JSON.stringify({ exports: { "./component.tar.gz": "./component.tar.gz" } }));
   return { fixtureRoot, globalRoot };
 }
 

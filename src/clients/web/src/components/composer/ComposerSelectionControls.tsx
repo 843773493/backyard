@@ -2,18 +2,19 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { t } from "../../../../shared/core/i18n/index.js";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import { useComposerState } from "../../hooks/app/appContext";
-import { ModelPlanDirectory, observePlanSelection, planSelectionStatus, withPlanSelection } from "../../state/modelPicker";
+import { ModelPlanDirectory, observePlanSelection, planSelectionStatus, withPlanSelection } from "../../state/modelPlanState";
 import { errorMessage } from "../../utils/errorMessage";
 import ComposerAgentControl from "./ComposerAgentControl";
 import ComposerModelControl from "./ComposerModelControl";
 
 export function useComposerSelection({
-  sessionId, threadId, workspaceId, setError,
+  sessionId, threadId, workspaceId, setError, backendBlocked = false,
 }: {
   sessionId: string | null;
   threadId?: string | null;
   workspaceId?: string | null;
   setError: (message: string) => void;
+  backendBlocked?: boolean;
 }) {
   const { state, switchAgent, switchModelPlan, onPickModel, onManageConfiguration } = useComposerState();
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -21,7 +22,11 @@ export function useComposerSelection({
   const selectionKey = sessionId ? JSON.stringify([workspaceId, sessionId, threadId]) : null;
   const currentScope = useRef(selectionKey);
   currentScope.current = selectionKey;
-  useEffect(() => setAgentMenuOpen(false), [selectionKey]);
+  const backendBlockedRef = useRef(backendBlocked);
+  backendBlockedRef.current = backendBlocked;
+  useEffect(() => {
+    setAgentMenuOpen(false);
+  }, [selectionKey]);
 
   const selection = (state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId) === workspaceId
     && state.threadSelection?.session_id === sessionId && state.threadSelection?.thread_id === threadId
@@ -40,13 +45,14 @@ export function useComposerSelection({
   function selectAgent(nextAgentId: string) {
     setAgentMenuOpen(false);
     setError("");
-    if (!selectionKey || !selection) return;
+    if (!selectionKey || !selection || backendBlockedRef.current) return;
     void withPlanSelection(selectionKey, () => switchAgent(nextAgentId)).catch(error => {
       if (currentScope.current === selectionKey) setError(t("composer.agentFailed", errorMessage(error)));
     });
   }
 
   async function openModelPicker(anchor?: HTMLButtonElement) {
+    if (backendBlockedRef.current) return;
     setError("");
     try {
       if (!onPickModel) throw new Error(t("composer.model.pickerMissing"));
@@ -60,7 +66,7 @@ export function useComposerSelection({
       await onPickModel({
         anchor, directory, currentPlanId: planId, agentId: selection.agent_id,
         onSelect: nextPlanId => withPlanSelection(selectionKey, async () => {
-          if (currentScope.current !== selectionKey) throw new Error(t("composer.model.sourceGone"));
+          if (currentScope.current !== selectionKey || backendBlockedRef.current) throw new Error(t("composer.model.sourceGone"));
           await switchModelPlan(nextPlanId);
         }).catch(error => { throw new Error(t("composer.plan.switchFailed", errorMessage(error)), { cause: error }); }),
         onManage: onManageConfiguration ? id => onManageConfiguration("modelPlans", id ?? planId ?? "") : undefined,
@@ -85,8 +91,9 @@ export function useComposerSelection({
       } : undefined,
     },
     model: {
-      name: plan?.name ?? planId ?? undefined, isAgentDefault: planId === agent?.default_model_plan_id,
-      invalid: planInvalid, pending: !selection || pending === "pending", unconfirmed: pending === "unconfirmed",
+      name: plan?.name, isAgentDefault: planId === agent?.default_model_plan_id,
+      invalid: planInvalid, pending: !selection || pending === "pending", catalogLoading: Boolean(!plan && catalog?.loading),
+      catalogError: !plan && catalog?.error ? errorMessage(catalog.error) : undefined, unconfirmed: pending === "unconfirmed",
       onOpen: openModelPicker,
     },
   };

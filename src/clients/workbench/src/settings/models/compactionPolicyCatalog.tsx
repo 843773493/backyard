@@ -1,3 +1,6 @@
+import { ActionButton } from '../../../../web/src/components/feedback/ActionButton.js';
+import ListFeedback from '../../../../web/src/components/feedback/ListFeedback.js';
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatNumber, t } from '../../../../shared/core/i18n/index.js';
 import {
@@ -13,6 +16,7 @@ import {
 import { watchConfigChanges } from '../../../../web/src/api/configSources.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
+import { SearchDropdownField } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 
 type Operation = 'fetch' | 'preview' | 'adopt' | 'restore';
 type Props = { target: GatewayWorkspaceRequestTarget };
@@ -30,6 +34,7 @@ export function CompactionPolicyCatalog({ target }: Props) {
   const [preview, setPreview] = useState<CompactionCatalogPreview>();
   const [sourceId, setSourceId] = useState('');
   const [operation, setOperation] = useState<Operation>();
+  const [attempt, retry] = useState(0);
   const [failure, setFailure] = useState<string>();
 
   useEffect(() => {
@@ -63,7 +68,7 @@ export function CompactionPolicyCatalog({ target }: Props) {
       controller.abort();
       if (lifetime.current === controller) lifetime.current = undefined;
     };
-  }, [route]);
+  }, [route, attempt]);
 
   const refreshAfterFailure = async (signal: AbortSignal, message: string) => {
     try {
@@ -114,27 +119,26 @@ export function CompactionPolicyCatalog({ target }: Props) {
   return <section className="compaction-policy-catalog" aria-labelledby="compaction-policy-catalog-title">
     <div className="compaction-policy-catalog-heading">
       <div>
-        <h3 id="compaction-policy-catalog-title">{t('compaction.catalog.title')}</h3>
+        <h3 id="compaction-policy-catalog-title">{t('compaction.catalog.title')}
+          {status && failure && <PanelFeedback message={failure} />}
+          {fetched && !preview && <PanelFeedback kind="info" message={t('compaction.catalog.fetched', fetched.revision)} />}
+        </h3>
         <p>{t('compaction.catalog.description')}</p>
       </div>
       {status && <div className="compaction-policy-catalog-actions">
-        <button type="button" disabled={busy || !status.remote_available || !sourceId} onClick={fetchCatalog}>
-          {t(operation === 'fetch' ? 'compaction.catalog.fetching' : 'compaction.catalog.fetch')}
-        </button>
-        <button type="button" disabled={busy || !fetched} onClick={previewCatalog}>
-          {t(operation === 'preview' ? 'compaction.catalog.previewing' : 'compaction.catalog.preview')}
-        </button>
-        <button className="primary" type="button" disabled={busy || !preview} onClick={adoptCatalog}>
-          {t(operation === 'adopt' ? 'compaction.catalog.adopting' : 'compaction.catalog.adopt')}
-        </button>
-        <button type="button" disabled={busy || status.state.source === 'builtin'} onClick={restoreCatalog}>
-          {t(operation === 'restore' ? 'compaction.catalog.restoring' : 'compaction.catalog.restore')}
-        </button>
+        <ActionButton busy={operation === 'fetch'} disabled={busy || !status.remote_available || !sourceId} onClick={fetchCatalog}
+          label={t('compaction.catalog.fetch')} progress={t('compaction.catalog.fetching')} />
+        <ActionButton busy={operation === 'preview'} disabled={busy || !fetched} onClick={previewCatalog}
+          label={t('compaction.catalog.preview')} progress={t('compaction.catalog.previewing')} />
+        <ActionButton className="primary" busy={operation === 'adopt'} disabled={busy || !preview} onClick={adoptCatalog}
+          label={t('compaction.catalog.adopt')} progress={t('compaction.catalog.adopting')} />
+        <ActionButton busy={operation === 'restore'} disabled={busy || status.state.source === 'builtin'} onClick={restoreCatalog}
+          label={t('compaction.catalog.restore')} progress={t('compaction.catalog.restoring')} />
       </div>}
     </div>
 
-    {!status && !failure && <p role="status">{t('compaction.catalog.loading')}</p>}
-    {failure && <p className="bt-error-notice" role="alert">{failure}</p>}
+    {!status && !failure && <ListFeedback kind="loading" message={t('compaction.catalog.loading')} />}
+    {!status && failure && <ListFeedback kind="error" message={failure} retry={() => retry(value => value + 1)} />}
     {status && <>
       <dl className="compaction-policy-catalog-status">
         <div><dt>{t('compaction.catalog.source')}</dt><dd>{t(status.state.source === 'builtin'
@@ -151,17 +155,14 @@ export function CompactionPolicyCatalog({ target }: Props) {
       {!status.remote_available
         ? <p className="compaction-policy-catalog-offline" role="status">{t('compaction.catalog.remoteUnavailable')}</p>
         : <label className="compaction-policy-catalog-source">{t('compaction.catalog.trustedSource')}
-            <select disabled={busy} value={sourceId} onChange={event => {
-              setSourceId(event.target.value); setFetched(undefined); setPreview(undefined);
-            }}>
-              {status.trusted_source_ids.map(id => <option key={id} value={id}>{id}</option>)}
-            </select>
+            <SearchDropdownField label={t('compaction.catalog.trustedSource')} disabled={busy} selected={sourceId}
+              items={status.trusted_source_ids.map(id => ({ id, label: id }))} onSelect={({ id }) => {
+                if (id === sourceId) return;
+                setSourceId(id); setFetched(undefined); setPreview(undefined);
+              }} />
           </label>}
     </>}
 
-    {fetched && !preview && <p className="compaction-policy-catalog-stage" role="status">
-      {t('compaction.catalog.fetched', fetched.revision)}
-    </p>}
     {preview && <div className="compaction-policy-catalog-preview">
       <div className="compaction-policy-catalog-preview-heading">
         <h4>{t('compaction.catalog.previewTitle')}</h4>

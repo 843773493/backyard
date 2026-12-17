@@ -27,13 +27,13 @@ from app.core.logging_layout import get_runtime_log_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
+    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
 from app.gateway.federation import (
     request_remote_gateway_management,
 )
-from app.gateway.federation.policy import require_federation_capability
 from app.gateway.managed_workspaces import create_direct_managed_workspace
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
@@ -478,6 +478,7 @@ async def start_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
+            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_start", label="工作区启动失败")) from error
@@ -524,6 +525,7 @@ async def stop_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
+            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_stop", label="工作区关闭失败")) from error
@@ -561,6 +563,7 @@ async def safe_restart_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
+            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
             authorize_configuration_write=partial(
                 require_federation_capability, request, auth, "configuration_write",
             ),
@@ -605,6 +608,7 @@ async def force_restart_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
+            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
             authorize_configuration_write=partial(
                 require_federation_capability, request, auth, "configuration_write",
             ),

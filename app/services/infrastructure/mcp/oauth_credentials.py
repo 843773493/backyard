@@ -7,9 +7,10 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.atomic_fs import atomic_write_bytes, native_io_path
-from app.core.file_permissions import (
-    require_private_file_access,
+from app.core.filesystem import (
+    atomic_write_private,
+    native_io_path,
+    open_private_file,
     restrict_private_path_access,
 )
 from app.domain.itemized.hashing import sha256_jcs
@@ -41,8 +42,7 @@ class McpOAuthCredentialStore:
 
     def _load(self) -> _Credentials:
         try:
-            with self._path.open("rb") as file:
-                require_private_file_access(self._path, descriptor=file.fileno())
+            with open_private_file(self._path) as file:
                 result = _Credentials.model_validate_json(file.read())
         except FileNotFoundError:
             return _Credentials()
@@ -54,8 +54,7 @@ class McpOAuthCredentialStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         restrict_private_path_access(self._path.parent, is_directory=True)
         # 原子文件原语在私有目录创建临时文件，继承 Windows ACL；POSIX 为0600。
-        atomic_write_bytes(self._path, value.model_dump_json().encode("utf-8"))
-        require_private_file_access(self._path)
+        atomic_write_private(self._path, value.model_dump_json().encode("utf-8"), inherit=True)
 
     async def get_tokens(self) -> OAuthToken | None:
         value = self._load()

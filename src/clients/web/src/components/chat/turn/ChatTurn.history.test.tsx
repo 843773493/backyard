@@ -23,21 +23,21 @@ function processButton(renderer: ReactTestRenderer) {
 async function click(button: ReactTestInstance) { await act(async () => button.props.onClick()); }
 
 describe("ChatTurn 历史的三层过程", () => {
-  test("补充输入按接收时的调用边界分隔工作组，搜索在原气泡中命中", async () => {
+  test("补充输入在首次采用边界分隔工作组，搜索展开原气泡", async () => {
     const value = conversation("done");
     const itemId = "item-steer";
     value.supplementalInputs = [{ message_id: "steer", supplement_item_id: itemId, content: "补充😀原文", metadata: {}, attachments: [],
-      created_at: "2026-11-29T00:00:00Z", logical_item_ordinal: 3,
+      created_at: "2026-11-29T00:00:00Z", logical_item_ordinal: 4, supplement_model_call_id: "after",
       steer: { operation_id: "op", item_id: itemId, message_id: "steer", session_id: value.sessionId,
         thread_id: "thread", execution_id: "execution", job_id: "job", turn_id: value.turnId!,
         status: "applied", revision: 2, created_at: "2026-11-29T00:00:00Z", after_model_call_id: "before", model_call_id: "after" } }];
-    const old = reasoning("old", 4), next = reasoning("next", 5);
+    const old = reasoning("old", 2), next = reasoning("next", 6);
     const notice: TurnResponseItem = { id: "context-after", kind: "context_notice", projection: "summary",
       source: { message_sequence: 0, turn_id: value.turnId! }, context_kind: "checkpoint_reminder",
-      context_model_call_id: "after", context_anchor: "before_model_call", context_anchor_ordinal: 2,
+      context_model_call_id: "after", context_anchor: "before_model_call", context_anchor_ordinal: 5,
       context_content_ref: { kind: "item", item_id: "notice-item" } };
     const earlierText: TurnResponseItem = { ...old, id: "earlier-text", kind: "final_text", final: true,
-      text: "此前正文", source: { ...old.source, item_id: "earlier-text", model_call_id: "before" } };
+      text: "此前正文", source: { ...old.source, item_id: "earlier-text", model_call_id: "before", logical_item_ordinal: 3 } };
     value.responseItems = [
       { ...old, source: { ...old.source, model_call_id: "before", activity_group_item_id: old.id } },
       earlierText,
@@ -57,6 +57,9 @@ describe("ChatTurn 历史的三层过程", () => {
     const body = renderer.root.findByProps({className: "chat-thinking-body"});
     const bubble = body.findByProps({"data-chat-item-id": itemId});
     expect(bubble.findByType("mark").children).toEqual(["😀"]);
+    expect(bubble.findAllByProps({ role: "status" })).toHaveLength(0);
+    expect(bubble.findAllByProps({ role: "img" }).some(node =>
+      node.props["aria-label"] === "补充输入：已加入请求")).toBe(true);
     const groups = body.findAllByProps({className: "chat-activity-group"});
     expect(groups).toHaveLength(2);
     expect(renderer.root.findAllByType("mark")).toHaveLength(1);
@@ -107,7 +110,7 @@ describe("ChatTurn 历史的三层过程", () => {
       usage={{modelUsage:{finalModelId:"provider/model"}, tokenUsage:{inputTokens:1_032_000,outputTokens:843,totalTokens:1_032_843,
         cacheReadInputTokens:387_000,modelCalls:1,reportedModelCalls:1}}} /></TranscriptTestView>);
     const description = processButton(renderer).props["aria-description"] as string;
-    for (const detail of ["耗时 16s","Item 1 项","输入：1,032,000","输出：843","缓存命中：387,000","最后一次请求模型：provider/model"]) {
+    for (const detail of ["耗时 16.0s","Item 1 项","输入：1,032,000","输出：843","缓存命中 37.5%（387,000 / 1,032,000 输入 Token）","最后一次请求模型：provider/model"]) {
       expect(description).toContain(detail);
     }
     expect(renderer.root.findByProps({className:"chat-usage-total"}).children).toEqual(["Token 1.03M"]);

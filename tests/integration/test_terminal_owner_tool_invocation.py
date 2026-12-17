@@ -1,22 +1,32 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi import FastAPI, HTTPException
+from langchain_core.messages import ToolMessage
 
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.agents.tools.terminal import create_exec_command_tool, create_write_stdin_tool
+from app.api.deps import get_terminal_resource_owner, verify_local_token
+from app.api.resources import router as resource_router
+from app.core.execution_admission_context import require_current_execution_admission
 from app.core.resource_uri import resource_display_uri
+from app.core.trace_middleware import TraceMiddleware
+from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.main import workspace_http_exception_handler
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
 )
@@ -30,6 +40,7 @@ from tests.support.terminal_runtime.gateway_owner import (
 from tests.support.terminal_runtime.gateway_owner import (
     terminal_workspace_root_path as terminal_workspace_root_path,  # noqa: PLC0414 - pytest fixture
 )
+from tests.support.terminal_runtime.startup_failure import is_executing
 from tests.support.workspace_tool_runtime import (
     WorkspaceToolRuntime,
 )
@@ -43,7 +54,7 @@ async def test_real_terminal_http_failures_keep_native_details_in_server_diagnos
     container, _session_id, _context = terminal_runtime
     owner = container.terminal_resource_owner
     root = owner.workspace_root
-    client = container.terminal_manager_client
+    client = container.terminal_plugin_client
     not_directory = root / "not-a-terminal-directory.txt"
     not_directory.write_text("原件不能被终端创建改写", encoding="utf-8")
     cases = [
@@ -100,7 +111,7 @@ async def test_real_terminal_http_failures_keep_native_details_in_server_diagnos
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("terminal_runtime", ["exit", "orphan", "missing"], indirect=True)
+@pytest.mark.parametrize("terminal_runtime", ["before-ready", "missing"], indirect=True)
 @pytest.mark.parametrize("lose_receipt", [False, True])
 async def test_real_terminal_startup_failure_preserves_identity_and_requires_stop_proof(
     request: pytest.FixtureRequest,
@@ -155,23 +166,15 @@ async def test_real_terminal_startup_failure_preserves_identity_and_requires_sto
         "outcome": "failed", "resource": receipt["resource"],
     }
     assert native["status"] == "terminated" and native["reconciliation_status"] == "verified"
-    assert isinstance(native["os_pid"], int) and native["os_pid"] > 0
     assert receipt["resource"]["os_pid"] == native["os_pid"]
-    if mode != "missing":
-        root_stat = (root / "startup-root.stat").read_text()
-        assert int(root_stat.split(" ", 1)[0]) == native["os_pid"]
-        assert int(root_stat.rsplit(") ", 1)[1].split()[3]) == native["os_pid"]
-        if mode == "orphan":
-            child_stat = (root / "startup-child.stat").read_text()
-            assert int(child_stat.rsplit(") ", 1)[1].split()[3]) == native["os_pid"]
-        for marker in root.glob("startup-*.stat"):
-            original = marker.read_text()
-            pid = int(original.split(" ", 1)[0])
-            current_path = Path(f"/proc/{pid}/stat")
-            if current_path.exists():
-                current = current_path.read_text().rsplit(") ", 1)[1].split()
-                expected = original.rsplit(") ", 1)[1].split()
-                assert current[19] != expected[19] or current[0] in {"Z", "X"}, f"真实进程尚未停止: pid={pid}"
+    if mode == "before-ready":
+        control = TestRunContext.from_test_file(Path(request.node.path)).runtime_root_for_node(request.node.nodeid) / "terminal-startup-control"
+        observed = json.loads((control / "observed.json").read_text())
+        assert native["os_pid"] == observed["root"]["pid"]
+        assert native["process_session_id"] == observed["supervisor"]["pid"] == observed["child"]["processSessionId"]
+        assert all(not is_executing(identity) for identity in observed.values())
+    else:
+        assert native["os_pid"] is None
     unknown = lose_receipt
     assert owner._leases.get_lease(original_lease_id).status == ("reconcile_required" if unknown else "settled")
     assert record.reconciliation_status == ("unknown" if unknown else "verified")
@@ -192,12 +195,11 @@ async def test_real_terminal_startup_failure_preserves_identity_and_requires_sto
     assert cold_leases.get_lease(original_lease_id).status == "settled"
     if lose_receipt:
         assert calls == [rid]
-    logs = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
-    diagnostic = "\n".join(path.read_text() for path in logs.glob("terminal-backend-*.stderr.log"))
+    logs = TestRunContext.from_test_file(Path(request.node.path)).boxteam_home_for_node(request.node.nodeid) / "state/logs"
+    diagnostic = "\n".join(path.read_text() for path in logs.rglob("*.log"))
     assert str(root) in diagnostic
     if mode == "missing":
-        assert "missing-native-shell" in diagnostic and "exit_code=1" in diagnostic
-        assert "No such file or directory" in native["buffer"]
+        assert "missing-native-shell" in diagnostic and "ENOENT" in diagnostic
 
 
 @pytest.mark.asyncio
@@ -228,6 +230,32 @@ async def test_real_terminal_tool_preserves_native_external_workdir(
     finally:
         probe.unlink()
         external.rmdir()
+
+
+@pytest.mark.asyncio
+async def test_real_terminal_tool_projects_plain_text_without_changing_pty_snapshot(
+    terminal_runtime: WorkspaceToolRuntime,
+) -> None:
+    container, session_id, context = terminal_runtime
+    execute = create_exec_command_tool(
+        session_id, terminal_owner=container.terminal_resource_owner, invocation_context=context,
+    )
+    node = shutil.which("node")
+    assert node is not None
+    # 源命令只带 Base64；真实 PTY 回显不会被误认成探针的标准输出。
+    data = "\x1b]0;BOXTEAM_PROBE_TITLE\x07\x1b[32m中文输出\x1b[0m\r\n"
+    payload = base64.b64encode(data.encode()).decode("ascii")
+    command = [node, "-e", f"process.stdout.write(Buffer.from('{payload}','base64'))"]
+    result = await execute.ainvoke({
+        "cmd": subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command),
+        "retention_scope": "workspace",
+    })
+    assert result["exit_code"] == 0
+    assert "中文输出" in result["output"]
+    assert "\x1b" not in result["output"]
+    assert "BOXTEAM_PROBE_TITLE" not in result["output"]
+    snapshot = await container.terminal_plugin_client.get_resource(result["terminal_id"])
+    assert re.search(r"\x1b\[[0-9;]*32m", snapshot["buffer"])
 
 
 @pytest.mark.asyncio
@@ -317,19 +345,15 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
         loop = directory / "loop"
         loop.symlink_to("loop")
         try:
-            with pytest.raises(RuntimeError) as rejected:
-                await execute.ainvoke({"cmd": "printf SHOULD_NOT_RUN", "workdir": uri + "/loop"})
-            assert "Terminal 目录 URI 解析失败" in str(rejected.value)
-            assert str(owner.workspace_root) not in str(rejected.value)
-            assert isinstance(rejected.value.__cause__, RuntimeError)
-            assert "stage=native-path-resolution" in str(rejected.value.__cause__)
-            assert str(owner.workspace_root) not in str(rejected.value.__cause__)
-            native_error = rejected.value.__cause__.__cause__
-            assert isinstance(native_error, RuntimeError) and str(loop) in str(native_error)
+            rejected = await execute.ainvoke({"cmd": "printf SHOULD_NOT_RUN", "workdir": uri + "/loop"})
+            assert json.loads(rejected)["status"] == "error"
+            assert "Terminal 目录 URI 解析失败" in str(rejected)
+            assert str(owner.workspace_root) not in str(rejected)
             diagnostic = next(record for record in caplog.records if record.name == "app.core.failures"
                               and "stage=terminal_workdir" in record.getMessage())
-            assert diagnostic.exc_info is not None
-            assert diagnostic.exc_info[1] is rejected.value.__cause__
+            detail = diagnostic.getMessage()
+            assert "RuntimeError: 文件路径解析失败: stage=native-path-resolution" in detail
+            assert "原因: RuntimeError: Symlink loop" in detail and str(loop) in detail
             assert persisted_states() == before
         finally:
             loop.unlink()
@@ -356,11 +380,16 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     )
     result = await execute.ainvoke(
         {
-            "cmd": f"printf 'BOXTEAM_TERMINAL_OK\\n'; read value; printf 'BOXTEAM_STDIN:%s\\n' \"$value\"; exit {exit_code}",
+            "cmd": (
+                "printf 'BOXTEAM_TERMINAL_OK\\n'; read value; "
+                "printf 'BOXTEAM_STDIN:%s\\n' \"$value\"; "
+                f"printf '%016000d\\nBOXTEAM_TAIL\\n' 0; exit {exit_code}"
+            ),
             "yield_time_ms": 1000,
         }
     )
     assert "exit_code" not in result
+    assert result["status"] == "running"
     assert result["session_id"] == result["terminal_id"]
     assert (
         "BOXTEAM_TERMINAL_OK" in result["output"]
@@ -382,11 +411,113 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
         }
     )
     assert "BOXTEAM_STDIN:boxteam-input" in completed["output"]
+    assert "BOXTEAM_TAIL" in completed["output"]
+    assert "仅显示首尾" in completed["output"]
+    assert len(completed["output"].encode()) <= 8_000 < completed["original_token_count"] * 4
     assert completed["exit_code"] == exit_code
+    assert completed["status"] == ("error" if exit_code else "success")
     assert isinstance(completed["exit_code"], int)
     assert completed["chunk_id"] != result["chunk_id"]
     assert (await owner.get_resource(result["terminal_id"]))["status"] == "deleted"
     assert owner._leases.leases_for_resource(result["terminal_id"]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="以 /proc 核实真正持有 PTY 的原生进程")
+async def test_retained_command_keeps_same_pty_after_thread_idle_unload(
+    terminal_runtime: WorkspaceToolRuntime, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container, session_id, context = terminal_runtime
+    thread_id = context.thread_binding.thread_id
+    tracker = container.thread_residency_tracker
+    clock = [0.]
+    monkeypatch.setattr(tracker, "_clock", lambda: clock[0])
+    lease = await tracker.acquire(
+        MutationIntentOwner(session_id, thread_id), require_current_execution_admission(),
+        "retained-terminal", lambda _session, _thread, _scope: object(),
+    )
+    lease.release()
+    owner = container.terminal_resource_owner
+    execute = create_exec_command_tool(session_id, terminal_owner=owner, invocation_context=context)
+    release = owner.workspace_root / "terminal-finish"
+    started = await execute.ainvoke({
+        "cmd": "while [ ! -f terminal-finish ]; do sleep 0.1; done; printf 'UNLOAD_KEPT_PTY\\n'; exit 9",
+        "retention_scope": "workspace", "yield_time_ms": 250,
+    })
+    rid = started["terminal_id"]
+    assert started["session_id"] == rid and started["status"] == "running"
+    before = await owner.get_resource(rid)
+    pid = int(before["os_pid"])
+    assert pid > 0 and pid == before["os_pid"]
+    proc_stat = Path(f"/proc/{pid}/stat")
+    start_time = proc_stat.read_text().rsplit(") ", 1)[1].split()[19]
+    temporary = await owner.create_terminal(
+        session_id=session_id, thread_id=thread_id, holder_id="request:temporary", operation_id="temporary",
+    )
+    clock[0] = 1800.
+    assert len(await tracker.sweep()) == 1
+    assert tracker.snapshot(session_id, thread_id).residency == "cold"
+    assert (await owner.get_resource(temporary["resource_id"]))["status"] == "deleted"
+    kept = await owner.get_resource(rid)
+    assert kept["thread_associations"] == [] and kept["status"] == "running" and kept["os_pid"] == pid
+    assert proc_stat.read_text().rsplit(") ", 1)[1].split()[19] == start_time
+    release.touch()
+    async with asyncio.timeout(10):
+        while True:
+            finished = await owner.get_resource(rid)
+            if finished["status"] == "completed" and finished["reconciliation_status"] == "verified":
+                break
+            await asyncio.sleep(0.1)
+    assert finished["last_command_exit_code"] == 9
+    native = await owner._transport.read_terminal(rid)
+    assert "UNLOAD_KEPT_PTY" in native["output"]
+    if proc_stat.exists():
+        fields = proc_stat.read_text().rsplit(") ", 1)[1].split()
+        assert fields[19] != start_time or fields[0] in {"Z", "X"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_runtime", ["capacity"], indirect=True)
+async def test_capacity_refusal_from_real_terminal_owner_reaches_user_and_agent(
+    terminal_runtime: WorkspaceToolRuntime,
+) -> None:
+    container, session_id, context = terminal_runtime
+    thread_id = context.thread_binding.thread_id
+    owner = container.terminal_resource_owner
+    first = await owner.create_terminal(
+        session_id=session_id, thread_id=thread_id, retention_scope="workspace",
+        holder_id="request:capacity-existing", operation_id="capacity-existing",
+    )
+    first_id = first["resource_id"]
+    assert first["status"] == "running"
+    (owner.workspace_root / "terminal-capacity-full").touch()
+    app = FastAPI()
+    app.add_middleware(TraceMiddleware)
+    app.add_exception_handler(HTTPException, workspace_http_exception_handler)
+    app.include_router(resource_router, prefix="/api/v1")
+    app.dependency_overrides[get_terminal_resource_owner] = lambda: owner
+    app.dependency_overrides[verify_local_token] = lambda: "local-test-token"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://terminal.test") as client:
+        denied = await client.post("/api/v1/resources/terminals", json={"session_id": session_id, "thread_id": thread_id})
+    assert denied.status_code == 409, denied.text
+    assert denied.headers["X-Request-ID"] == denied.json()["request_id"]
+    detail = denied.json()["detail"]
+    assert detail["code"] == "terminal_workspace_execution_limit_exceeded"
+    assert detail["outcome"] == "not_created" and detail["limit"] == 64
+    execute = create_exec_command_tool(session_id, terminal_owner=owner, invocation_context=context)
+    rejected = await execute.ainvoke({
+        "name": execute.name, "type": "tool_call", "id": context.require_tool_call_id(),
+        "args": {"cmd": "echo must-not-run > terminal-forbidden"},
+    })
+    assert isinstance(rejected, ToolMessage) and rejected.status == "error"
+    feedback = json.loads(rejected.content)
+    assert (feedback["code"], feedback["limit"], feedback["submission"]) == (
+        detail["code"], detail["limit"], "not_dispatched",
+    )
+    assert not (owner.workspace_root / "terminal-forbidden").exists()
+    remaining, = await owner.list_resources()
+    assert remaining["resource_id"] == first_id and remaining["status"] == "running"
+    assert remaining["os_pid"] == first["os_pid"]
 
 
 @pytest.mark.asyncio
@@ -464,7 +595,7 @@ async def test_actual_python_crash_stopped_pty_settles_persisted_lease_and_allow
                 assert (await owner.get_resource(identity["rid"]))["status"] == "deleted"
                 assert owner._leases.leases_for_resource(identity["rid"]) == []
             finally:
-                await container.terminal_manager_client.aclose()
+                await container.terminal_plugin_client.aclose()
                 container.workspace_activity_service.store.close()
                 container.session_catalog.close()
 
@@ -478,7 +609,6 @@ async def test_real_tracker_same_generation_retry_requires_confirmed_pty_termina
 ) -> None:
     from app.core.execution_admission_context import require_current_execution_admission
     from app.domain.itemized.mutation_intents import MutationIntentOwner
-    from app.services.business.workspace_resources.owner import ResourceConflict
 
     container, session_id, context = terminal_runtime
     owner = container.terminal_resource_owner
@@ -502,6 +632,8 @@ async def test_real_tracker_same_generation_retry_requires_confirmed_pty_termina
     calls = []
     async def lost_response(resource_id: str) -> dict[str, object]:
         calls.append(resource_id)
+        if len(calls) > 1:
+            return await original(resource_id)
         if delete_happened:
             await original(resource_id)
         raise ConnectionError("真实 Node DELETE 回执断开")
@@ -512,17 +644,17 @@ async def test_real_tracker_same_generation_retry_requires_confirmed_pty_termina
     state = tracker._states[(session_id, thread_id)]
     assert state.generation == generation and state.runtime.closing is False
     assert state.runtime.lifetime_scope.state == "open"
-    discovered = await owner.list_resources()
-    assert len(discovered) == 1 and discovered[0]["reconciliation_status"] == "unknown"
+    discovered = owner._store.get(rid)
+    assert discovered is not None and discovered.reconciliation_status == "unknown"
     if not delete_happened:
-        with pytest.raises(ResourceConflict):
-            await tracker.sweep()
         assert (await owner._transport.get_resource(rid))["status"] == "running"
-        assert tracker._states[(session_id, thread_id)].generation == generation
-        # 取得真实终态证据后再重试；不重放那次结果未知的 DELETE。
-        await original(rid)
     completed = await tracker.sweep()
     assert len(completed) == 1
-    assert calls == [rid]
+    assert calls == ([rid] if delete_happened else [rid, rid])
+    final = owner._store.get(rid)
+    assert final is not None and final.reconciliation_status == "verified"
+    assert final.status == "deleted"
+    assert final.owner_revision == discovered.owner_revision + (0 if delete_happened else 1)
+    assert owner._leases.leases_for_resource(rid) == []
     assert (session_id, thread_id) not in tracker._states
     assert await owner.list_resources() == []

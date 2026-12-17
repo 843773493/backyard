@@ -14,10 +14,18 @@ export const pluginDebugSourcePaths = [
   'src/vs/workbench/contrib/debug/browser/debugConfigurationManager.ts',
   'src/vs/workbench/contrib/debug/common/debugStorage.ts',
   'src/vs/workbench/contrib/debug/browser/debugEditorActions.ts',
-  'src/vs/workbench/contrib/debug/browser/welcomeView.ts',
-  'src/vs/workbench/contrib/debug/browser/debugActionViewItems.ts',
+  'src/vs/workbench/contrib/debug/browser/debugViewlet.ts',
+  'src/vs/workbench/contrib/debug/browser/debug.contribution.ts',
   'src/vs/workbench/contrib/debug/browser/breakpointWidget.ts',
+  'src/vs/workbench/contrib/debug/browser/debugCommands.ts',
 ];
+
+function replaceSection(source, start, end, replacement, replaceOnce) {
+  const first = source.indexOf(start);
+  const last = source.indexOf(end, first + start.length);
+  if (first < 0 || last < 0) throw new Error(`上游调试转换缺少区段：${start} → ${end}`);
+  return replaceOnce(source, source.slice(first, last), replacement);
+}
 
 /** 自有调试声明直接进入原 registry；不伪造 VSIX 描述，不合并不同目标的 schema。 */
 export function transformPluginDebug(root, path, source, replaceOnce) {
@@ -179,6 +187,9 @@ import { IModelService } from '../../../../editor/common/services/model.js';
     contents = replaceOnce(contents, 'async sendBreakpoints(modelUri: URI, breakpointsToSend: IBreakpoint[], sourceModified: boolean): Promise<void> {',
       "async sendBreakpoints(modelUri: URI, breakpointsToSend: IBreakpoint[], sourceModified: boolean): Promise<void> {\n    if (modelUri.scheme === 'boxteam-file' || this.configuration.pluginDebuggerRegistration) return;");
   } else if (index === 10) {
+    // 产品工作区的调试配置只来自 Backend，不把普通 .vscode/launch.json 当作启动来源。
+    contents = replaceOnce(contents, 'this.contextService.getWorkspace().folders.map(folder =>',
+      "this.contextService.getWorkspace().folders.filter(folder => folder.uri.scheme !== 'boxteam-file').map(folder =>");
     // 自有配置由目标 Backend 解释；旧窗口／VSIX 的通配 Provider 不参与这条链。
     for (const method of ['resolveConfigurationByProviders', 'resolveDebugConfigurationWithSubstitutedVariables']) {
       const marker = `async ${method}(folderUri: uri | undefined, type: string | undefined, config: IConfig, token: CancellationToken): Promise<IConfig | null | undefined> {`;
@@ -206,18 +217,47 @@ import { ResourceContextKey } from '../../../common/contextkeys.js';
         catch (error) { MessageController.get(editor)?.showMessage(String(error), editor.getPosition() ?? new Position(1, 1)); }
         return;
       }`);
-  } else if (index === 13 || index === 14) {
-    contents = `import { t as boxteamDebugText } from ${JSON.stringify(join(root, '../shared/core/i18n/index.js'))};
-` + contents;
-    if (index === 13) {
-      contents = replaceOnce(contents, `localize('allDebuggersDisabled', "All debug extensions are disabled. Enable a debug extension or install a new one from the Marketplace.")`,
-        "boxteamDebugText('workbench.debug.otherDebuggersUnavailable')");
-    } else {
-      const old = `nls.localize('noConfigurations', "No Configurations")`;
-      // 这个下拉框只管理原生 launch.json 列表，不是 BoxTeam 运行状态。
-      contents = replaceOnce(contents, '?? ' + old, "?? boxteamDebugText('workbench.debug.noLaunchConfigurations')");
-      contents = replaceOnce(contents, 'label: ' + old, "label: boxteamDebugText('workbench.debug.noLaunchConfigurations')");
+  } else if (index === 13) {
+    // 保留调用栈、会话切换和控制栏，不挂载上游启动配置下拉框及齿轮。
+    // 空闲时仅显示配置面板；保留它自己的标题和新建、刷新操作。
+    contents = replaceOnce(contents, 'mergeViewWithContainerWhenSingleView: true', 'mergeViewWithContainerWhenSingleView: false');
+    contents = replaceOnce(contents, ', StartDebugActionViewItem', '');
+    contents = replaceOnce(contents, "import { WelcomeView } from './welcomeView.js';\n", '');
+    contents = replaceOnce(contents, "import { WorkbenchStateContext } from '../../../common/contextkeys.js';\n", '');
+    contents = replaceOnce(contents, "import { debugConfigure } from './debugIcons.js';\n", '');
+    contents = replaceOnce(contents, "import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';\n", '');
+    contents = replaceOnce(contents, "import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';\n", '');
+    contents = replaceOnce(contents, 'DEBUG_CONFIGURE_COMMAND_ID, DEBUG_CONFIGURE_LABEL, DEBUG_START_COMMAND_ID, DEBUG_START_LABEL, ', '');
+    contents = replaceOnce(contents, 'BREAKPOINTS_VIEW_ID, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_UX, CONTEXT_DEBUG_UX_KEY, getStateLabel, IDebugService, ILaunch, REPL_VIEW_ID, State, VIEWLET_ID, EDITOR_CONTRIBUTION_ID, IDebugEditorContribution',
+      'BREAKPOINTS_VIEW_ID, CONTEXT_DEBUG_STATE, CONTEXT_DEBUG_UX_KEY, IDebugService, REPL_VIEW_ID, State, VIEWLET_ID');
+    contents = replaceOnce(contents, '\tprivate startDebugActionViewItem: StartDebugActionViewItem | undefined;\n', '');
+    contents = replaceSection(contents, '\toverride focus(): void {', '\toverride getActionViewItem(', '', replaceOnce);
+    contents = replaceSection(contents, '\t\tif (action.id === DEBUG_START_COMMAND_ID)', '\t\tif (action.id === FOCUS_SESSION_ID)', '', replaceOnce);
+    contents = replaceSection(contents, '\nMenuRegistry.appendMenuItem(MenuId.ViewContainerTitle, {',
+      "\nregisterAction2(class extends Action2 {\n\tconstructor() {\n\t\tsuper({\n\t\t\tid: 'debug.toggleReplIgnoreFocus'", '\n', replaceOnce);
+  } else if (index === 14) {
+    const commandImports = contents.split('\n').find(line => line.startsWith('import { ADD_CONFIGURATION_ID'));
+    let productCommandImports = commandImports;
+    // 这些符号只用于上游 launch 入口；其它调试动作仍由原 Workbench 注册。
+    for (const name of ['ADD_CONFIGURATION_ID, ', 'DEBUG_QUICK_ACCESS_PREFIX, ', 'DEBUG_RUN_COMMAND_ID, DEBUG_RUN_LABEL, ', 'SELECT_AND_START_ID, SELECT_AND_START_LABEL, ']) {
+      productCommandImports = replaceOnce(productCommandImports, name, '');
     }
+    contents = replaceOnce(contents, commandImports, productCommandImports);
+    for (const line of ["import { WelcomeView } from './welcomeView.js';",
+      "import { StartDebugQuickAccessProvider } from './debugQuickAccess.js';",
+      ...contents.split('\n').filter(line => line.startsWith('viewsRegistry.registerViews([{ id: WelcomeView.ID')
+        || line.startsWith('registerDebugCommandPaletteItem(DEBUG_RUN_COMMAND_ID,')
+        || line.startsWith('registerDebugCommandPaletteItem(SELECT_AND_START_ID,')
+        || line.trimStart().startsWith('registerTouchBarEntry(DEBUG_RUN_COMMAND_ID,'))]) {
+      contents = replaceOnce(contents, line + '\n', '');
+    }
+    contents = replaceSection(contents, '// Register Quick Access\n', '// Register quick access for debug console', '', replaceOnce);
+    contents = replaceSection(contents, "MenuRegistry.appendMenuItem(MenuId.MenubarDebugMenu, {\n\tgroup: '1_debug',\n\tcommand: {\n\t\tid: DEBUG_RUN_COMMAND_ID,",
+      "MenuRegistry.appendMenuItem(MenuId.MenubarDebugMenu, {\n\tgroup: '1_debug',\n\tcommand: {\n\t\tid: STOP_ID,", '', replaceOnce);
+    contents = replaceSection(contents, '// Configuration\n', '// Step Commands', '', replaceOnce);
+    contents = replaceSection(contents, '// Install Debuggers\n', '// register repl panel', '', replaceOnce);
+    contents = replaceSection(contents, "\t\t'launch': {", "\t\t'debug.focusWindowOnBreak': {", '', replaceOnce);
+    contents = replaceOnce(contents, "import { launchSchemaId } from '../../../services/configuration/common/configuration.js';\n", '');
   } else if (index === 15) {
     contents = `import { captureBreakpointDraft } from ${JSON.stringify(join(root, 'src/debug/breakpoints.js'))};
 import { t as boxteamDebugText } from ${JSON.stringify(join(root, '../shared/core/i18n/index.js'))};
@@ -231,6 +271,45 @@ import { INotificationService } from '../../../../platform/notification/common/n
       'const model = this.editor.getModel();\n    this.boxteamDraftIsCurrent = captureBreakpointDraft(model?.uri);\n\t\tif (model)');
     contents = replaceOnce(contents, 'close(success: boolean): void {\n\t\tif (success)',
       "close(success: boolean): void {\n    if (success && this.boxteamDraftIsCurrent?.() === false) {\n      this.notificationService.warn(boxteamDebugText('workbench.debug.breakpointEditStale'));\n      success = false;\n    }\n\t\tif (success)");
+  } else if (index === 16) {
+    contents = `import { t as boxteamDebugText } from ${JSON.stringify(join(root, '../shared/core/i18n/index.js'))};\n` + contents;
+    // F5、运行菜单、追加会话与调试错误里的管理入口都使用同一个产品选择器。
+    contents = replaceOnce(contents, "export const DEBUG_CONFIGURE_COMMAND_ID = 'workbench.action.debug.configure';",
+      "export const DEBUG_CONFIGURE_COMMAND_ID = 'boxteam.debug.manage';");
+    contents = replaceOnce(contents, "nls.localize('openLaunchJson', \"Open '{0}'\", 'launch.json')",
+      "boxteamDebugText('workbench.debug.manage')");
+    contents = replaceSection(contents, 'CommandsRegistry.registerCommand({\n\tid: SELECT_AND_START_ID,',
+      'CommandsRegistry.registerCommand({\n\tid: SELECT_DEBUG_CONSOLE_ID,',
+      `CommandsRegistry.registerCommand({
+	id: SELECT_AND_START_ID,
+	handler: (accessor: ServicesAccessor) => accessor.get(ICommandService).executeCommand(DEBUG_CONFIGURE_COMMAND_ID)
+});
+
+`, replaceOnce);
+    contents = replaceSection(contents, 'KeybindingsRegistry.registerCommandAndKeybindingRule({\n\tid: DEBUG_START_COMMAND_ID,',
+      "KeybindingsRegistry.registerCommandAndKeybindingRule({\n\tid: 'debug.toggleBreakpoint',",
+      `KeybindingsRegistry.registerCommandAndKeybindingRule({
+	id: DEBUG_START_COMMAND_ID,
+	weight: KeybindingWeight.WorkbenchContrib,
+	primary: KeyCode.F5,
+	when: CONTEXT_DEBUG_STATE.isEqualTo('inactive'),
+	handler: async (accessor: ServicesAccessor) => {
+		const commands = accessor.get(ICommandService);
+		await saveAllBeforeDebugStart(accessor.get(IConfigurationService), accessor.get(IEditorService));
+		await commands.executeCommand(DEBUG_CONFIGURE_COMMAND_ID);
+	}
+});
+
+`, replaceOnce);
+    contents = replaceSection(contents, 'registerAction2(class AddConfigurationAction extends Action2 {',
+      'const inlineBreakpointHandler', '', replaceOnce);
+    contents = replaceOnce(contents, "import { deepClone } from '../../../../base/common/objects.js';\n", '');
+    contents = replaceOnce(contents, "import { ActiveEditorContext, PanelFocusContext, ResourceContextKey }",
+      "import { PanelFocusContext }");
+    contents = replaceOnce(contents, "import { TEXT_FILE_EDITOR_ID } from '../../files/common/files.js';\n", '');
+    contents = replaceOnce(contents, 'EDITOR_CONTRIBUTION_ID, getStateLabel, ', '');
+    contents = replaceOnce(contents, ', IDebugEditorContribution', '');
+    contents = replaceOnce(contents, 'REPL_VIEW_ID, State, VIEWLET_ID', 'REPL_VIEW_ID, VIEWLET_ID');
   }
   return contents;
 }

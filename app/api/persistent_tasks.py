@@ -27,7 +27,6 @@ from app.protocol.event_stream import (
     stream_events_with_heartbeat,
 )
 from app.schemas.internal_v2.common import APIResponse
-from app.schemas.internal_v2.generator_import import SessionGeneratorImportRequest
 from app.schemas.internal_v2.persistent_task import (
     PersistentTaskChangedDTO,
     PersistentTaskCheckRequest,
@@ -43,9 +42,6 @@ from app.schemas.internal_v2.persistent_task import (
 )
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.services.business.persistent_task_service import PersistentTaskService
-from app.services.orchestration.persistent_tasks.generator_import import (
-    import_generator,
-)
 
 router = APIRouter(prefix="/persistent-tasks", tags=["persistent-tasks"], dependencies=[Depends(verify_local_token)])
 Result = TypeVar("Result")
@@ -91,7 +87,7 @@ async def task_events(service: TaskService, session_id: str | None = None):
 
 
 async def open_persistent_task_events(service: PersistentTaskService, session_id: str | None = None):
-    """独立接口与工作区聚合流共享同一任务订阅及错误语义。"""
+    """按工作区或会话交付任务快照、增量事件及间隙恢复快照。"""
     with service.runtime.events.subscribe(session_id) as (scope, subscription):
         try:
             failures = scope.failures
@@ -119,12 +115,6 @@ async def open_persistent_task_events(service: PersistentTaskService, session_id
             # 会话已删除时显式结束订阅。
             failure = SseErrorDTO(message=client_error_message(error))
             yield encode_event("error", failure)
-
-
-@router.post("/imports/session-generators", response_model=APIResponse[dict[str, str]])
-async def import_session_generator(payload: SessionGeneratorImportRequest, request_id: RequestId, service: TaskService):
-    task_id = await _apply(lambda: import_generator(service.runtime, payload))
-    return APIResponse(data={"task_id": task_id}, request_id=request_id)
 
 
 @router.get("/{task_id}", response_model=APIResponse[PersistentTaskDTO])

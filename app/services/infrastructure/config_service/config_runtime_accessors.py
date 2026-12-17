@@ -92,13 +92,19 @@ class ConfigRuntimeAccessorsMixin:
     def is_automatic_compaction_enabled(self) -> bool:
         return self._get_effective_config()["ui"]["auto_summarize"]
 
+    def get_bundled_skill_groups(self) -> tuple[str, ...]:
+        return tuple(self._get_effective_config()["resources"]["skill_sources"]["bundled_groups"])
+
+    def is_team_contribution_enabled(self) -> bool:
+        return self._get_effective_config().get("runtime", {}).get("team", {}).get("enabled", True)
+
     def get_gateway_skill_update_policy(self) -> SourceUpdatePolicy:
         return SourceUpdatePolicy.model_validate(
             self._get_effective_config()["resources"]["skill_sources"]["gateway_updates"]
         )
 
     def get_agent_run_timeout_seconds(self) -> float:
-        """返回单个 Agent Job 的总执行上限。"""
+        """返回单个 Agent Job 允许无真实进展的最长间隔。"""
         value = self._read_runtime_value(("agent", "run", "timeout_seconds"))
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(
@@ -115,15 +121,6 @@ class ConfigRuntimeAccessorsMixin:
         if profile == "stop" and policy.jobs == "interrupt":
             raise ValueError("stop 策略的 jobs 必须是 cancel 或 delete")
         return policy
-
-    def get_agent_run_mode(self) -> str:
-        """返回 Agent 运行模式，决定是否向模型暴露团队面板工具。"""
-        value = self._read_runtime_value(("agent", "run", "mode"))
-        if value not in {"single_agent", "team"}:
-            raise ValueError(
-                "runtime.agent.run.mode 必须是 single_agent 或 team"
-            )
-        return value
 
     def _read_runtime_value(self, path: tuple[str, ...]) -> object:
         current: object = self._get_effective_config().get("runtime", {})

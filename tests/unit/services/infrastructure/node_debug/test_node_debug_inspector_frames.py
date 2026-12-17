@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from app.core.exceptions import ForbiddenError
 from app.core.resource_uri import ParsedResourceUri, resource_display_uri
 from app.services.infrastructure.node_debug.process.inspector import NodeDebugInspector
 from app.services.infrastructure.node_debug.runtime_state import NodeDebugRuntime
@@ -129,14 +128,15 @@ def test_external_source_without_binding_fails_explicitly(
 
 
 @pytest.mark.parametrize("source_form", ["native", "file-uri"])
-def test_private_source_cannot_be_published(
+def test_dot_directory_source_uses_ordinary_file_uri(
     inspector: NodeDebugInspector, runtime: NodeDebugRuntime, file_paths: WorkspaceFilePaths,
     source_form: str,
 ) -> None:
     source = file_paths.workspace / ".boxteam/private.mjs"
     url = str(source) if source_form == "native" else source.as_uri()
-    with pytest.raises(ForbiddenError, match="私有存储"):
-        inspector._parse_call_frames(runtime, frames(url))
+    frame = inspector._parse_call_frames(runtime, frames(url))[0]
+    assert frame.url == file_paths.reference(source)
+    assert frame.path == ".boxteam/private.mjs"
 
 
 def test_builtin_and_anonymous_sources_keep_inspector_labels(

@@ -12,7 +12,6 @@ from boxteam_plugin_sdk.request_context import (
 from app.gateway.credentials import FederationCredentialStore
 from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.federation.ports import (
-    FederationCatalogPort,
     FederationSessionMainPort,
     FederationSpoke,
 )
@@ -56,7 +55,6 @@ def _service(
         policy_store=cast(FederationPolicyStore, object()),
         control_store=cast(FederationControlStore, object()),
         signing_key=object(),
-        catalog=cast(FederationCatalogPort, object()),
         session_main=cast(FederationSessionMainPort, object()),
         credential_store=cast(FederationCredentialStore, object()),
         spoke_directory=_SpokeDirectory(spokes),
@@ -82,7 +80,7 @@ def _service(
     def sign_grant(self: FederationRpcService, **_arguments: object) -> _EncodedGrant:
         return _EncodedGrant()
 
-    monkeypatch.setattr(FederationRpcService, "_authorize", authorize)
+    monkeypatch.setattr(FederationRpcService, "_require_current_policy", authorize)
     monkeypatch.setattr(FederationRpcService, "channel_to", channel_to)
     monkeypatch.setattr(FederationRpcService, "_check_channel", check_channel)
     monkeypatch.setattr(FederationRpcService, "_sign_grant", sign_grant)

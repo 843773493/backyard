@@ -8,8 +8,11 @@
   font-family: var(--vscode-icon-chevron-down-font-family);
   font-size: 10px;
 }
-.boxteam-auxiliary-window-menu .monaco-menu .action-item .action-label {
+.boxteam-auxiliary-window-menu .action-menu-item .action-label {
   max-inline-size: min(290px, 54vw);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.boxteam-auxiliary-window-name-hover .hover-contents {
+  overflow-wrap: anywhere;
 }

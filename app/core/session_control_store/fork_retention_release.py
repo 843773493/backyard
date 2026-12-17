@@ -96,6 +96,28 @@ def read_fork_retention_lease(
     return lease
 
 
+def settle_fork_retention_lease(
+    control: SessionControlStore, capture: ForkSourceCaptureRecord, lease: SessionOperationLease,
+) -> None:
+    """在同一 source 控制事务内复核原 lease 并结清。"""
+    with control._write_transaction() as connection:
+        current = read_fork_retention_lease(
+            control, capture, expected_generation=lease.captured_lifecycle_generation,
+        )
+        if current != lease:
+            raise RuntimeError("fork retention release source lease/token 已漂移")
+        if lease.state == "active":
+            lease = control.mark_lease_settling(
+                lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token,
+                transaction_connection=connection,
+            )
+        if lease.state == "settling":
+            control.settle_lease(
+                lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token,
+                outcome="completed", transaction_connection=connection,
+            )
+
+
 def prepare_fork_retention_release(
     control: SessionControlStore, *, claim: ForkRetentionClaim,
     capture: ForkSourceCaptureRecord, release_reason: str,

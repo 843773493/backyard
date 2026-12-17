@@ -1,5 +1,7 @@
 # 设计：基于 <system_reminder> 的 LLM 对话注入机制
 
+> **历史计划。** 当前上下文来源注册、版本激活、封装和投递位置统一遵循 [CSM 注入合同](../../openspec/specs/context-injection-lifecycle/spec.md)。
+
 ## 目标
 
 实现一个可扩展的系统提醒（`<system_reminder>...</system_reminder>`）注入机制：

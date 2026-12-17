@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
+from typing import Protocol
 
 from app.abstractions.session_subagent import OwnerThreadCreationFactoryProtocol
 from app.core.exceptions import NotFoundError
@@ -17,6 +18,10 @@ from app.schemas.internal_v2.team import TeamBoardDTO, TeamEventDTO
 TEAM_ID_PATTERN = re.compile(r"^team_[0-9a-f]{32}$")
 
 
+class TeamWriteAdmission(Protocol):
+    def __call__(self, session_id: str, *, new_operation: bool) -> AbstractAsyncContextManager[None]: ...
+
+
 def _observe_read(session_id: str) -> None:
     admission = current_execution_admission()
     observe_phase_sync(admission.execution_id if admission is not None else session_id, "team.ledger.read")
@@ -24,10 +29,12 @@ def _observe_read(session_id: str) -> None:
 
 class TeamStore:
     def __init__(self, *, factory: OwnerThreadCreationFactoryProtocol,
-                 write_admission: Callable[[str], AbstractAsyncContextManager[None]],
+                 write_admission: TeamWriteAdmission,
+                 read_session_archive: Callable[[str], int],
                  assert_new_work: Callable[[str, str], None] | None = None) -> None:
         self._factory = factory
         self._write_admission = write_admission
+        self._read_session_archive = read_session_archive
         self._assert_new_work = assert_new_work
 
     @contextmanager
@@ -41,12 +48,17 @@ class TeamStore:
     async def commit(self, board: TeamBoardDTO, event: TeamEventDTO,
                      *, wakeup: dict[str, object] | None = None) -> int:
         self._validate_team_id(board.team_id)
-        async with self._write_admission(board.session_id):
-            if self._assert_new_work is not None:
+        departure = event.type == "member.left" and "delete_operation_id" in event.payload
+        settlement = departure or (event.type == "task.cancelled" and event.payload.get("reason") == "target_archived")
+        async with self._write_admission(board.session_id, new_operation=not settlement):
+            if self._assert_new_work is not None and not settlement:
                 self._assert_new_work(board.session_id, event.actor_thread_id)
-                target = event.payload.get("assignee_thread_id") if event.type == "task.assigned" else (
-                    wakeup.get("target_thread_id") if wakeup else None
-                )
+                if event.type == "member.joined":
+                    target = event.payload.get("thread_id")
+                elif event.type == "task.assigned":
+                    target = event.payload.get("assignee_thread_id")
+                else:
+                    target = wakeup.get("target_thread_id") if wakeup else None
                 if isinstance(target, str) and target != event.actor_thread_id:
                     self._assert_new_work(board.session_id, target)
             with self.control(board.session_id) as control:
@@ -55,25 +67,32 @@ class TeamStore:
                     board_json=board.model_copy(update={"members": [], "recent_events": []}).model_dump_json(),
                     event_json=event.model_dump_json(),
                     wakeup_json=None if wakeup is None else json.dumps(wakeup, ensure_ascii=False),
+                    session_archive_sequence=self._read_session_archive(board.session_id)
+                    if wakeup is not None or event.type == "task.assigned" else 0,
                 )
 
     def get(self, session_id: str, team_id: str) -> TeamBoardDTO:
         self._validate_team_id(team_id)
         _observe_read(session_id)
-        with self.control(session_id) as control:
+        with self.control(session_id, read_only=True) as control:
             rows = control.collaboration_boards(team_id)
         if not rows:
             raise NotFoundError(f"团队不存在: {team_id}")
-        board = TeamBoardDTO.model_validate(json.loads(rows[0]))
-        if (board.session_id, board.team_id) != (session_id, team_id):
-            raise RuntimeError("团队权威 board owner/ID 与 ledger 不一致")
-        return board
+        return self._decode_board(session_id, *rows[0])
 
     def list(self, session_id: str) -> list[TeamBoardDTO]:
         _observe_read(session_id)
-        with self.control(session_id) as control:
+        with self.control(session_id, read_only=True) as control:
             rows = control.collaboration_boards()
-        return [self.get(session_id, TeamBoardDTO.model_validate_json(row).team_id) for row in rows]
+        return [self._decode_board(session_id, team_id, raw) for team_id, raw in rows]
+
+    @classmethod
+    def _decode_board(cls, session_id: str, team_id: str, raw: str) -> TeamBoardDTO:
+        cls._validate_team_id(team_id)
+        board = TeamBoardDTO.model_validate(json.loads(raw))
+        if (board.session_id, board.team_id) != (session_id, team_id):
+            raise RuntimeError("团队权威 board owner/ID 与 ledger 不一致")
+        return board
 
     def recent_events(self, session_id: str, team_id: str, *, limit: int = 20,
                       membership_only: bool = False) -> list[TeamEventDTO]:
@@ -90,7 +109,7 @@ class TeamStore:
     def latest_task_event(self, session_id: str, team_id: str, task_id: str) -> TeamEventDTO | None:
         self._validate_team_id(team_id)
         _observe_read(session_id)
-        with self.control(session_id) as control:
+        with self.control(session_id, read_only=True) as control:
             row = control.collaboration_latest_task_event(team_id, task_id)
         if row is None:
             return None

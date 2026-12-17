@@ -4,8 +4,10 @@ import asyncio
 import contextvars
 import json
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from math import isfinite
 from uuid import UUID
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -14,12 +16,14 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from app.core.execution_pause import current_execution_pause
 from app.core.failures import failure_detail
 from app.core.identifier import uuid7_datetime_from_hex, validate_thread_id
 from app.core.model_delta_context import (
     get_current_model_delta_sink,
     model_tool_invocation_scope,
 )
+from app.core.phase_observer import observe_phase
 from app.core.turn_execution_scope import (
     ScopeCancelledError,
     get_current_turn_execution_scope,
@@ -88,12 +92,19 @@ class ToolInvocationContext:
         self._extension_catalog_binding: contextvars.ContextVar[
             ExtensionCatalogBindingRef | None
         ] = contextvars.ContextVar("extension_catalog_binding", default=None)
-        if tool_timeout_seconds is not None and tool_timeout_seconds <= 0:
-            raise ValueError("tool_timeout_seconds 必须大于 0")
+        if tool_timeout_seconds is not None and (
+            not isfinite(tool_timeout_seconds) or tool_timeout_seconds <= 0
+        ):
+            raise ValueError("tool_timeout_seconds 必须是有限正数")
         self.tool_timeout_seconds = tool_timeout_seconds
         #: 受信线程归属；为 None 时调用方（如直接构造 factory 的后端测试）
         #: 必须自行给出显式归属，不允许业务工具再退回裸 session_id。
         self.thread_binding = thread_binding
+
+    def observe_wait(self, timeout_seconds: float) -> AbstractContextManager[None]:
+        """登记本次调用的有限等待，离开作用域时归还给 Job 空闲计时。"""
+        pause = current_execution_pause()
+        return nullcontext() if pause is None else pause.bounded_operation(timeout_seconds)
 
     def set_tool_call_id(
         self,
@@ -222,10 +233,10 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             try:
                 if delta_sink is None:
                     return await handler(request)
-                with model_tool_invocation_scope(
-                    self._context.require_model_call_id(),
-                    self._context.require_tool_call_id(),
-                ):
+                model_call_id = self._context.require_model_call_id()
+                tool_call_id = self._context.require_tool_call_id()
+                with model_tool_invocation_scope(model_call_id, tool_call_id):
+                    await observe_phase(f"{model_call_id}:tool-call:{tool_call_id}", "agent.tool.before_invoke")
                     return await handler(request)
             except asyncio.CancelledError as error:
                 mcp_receipt = mcp_cancelled_receipt(error)
@@ -286,7 +297,8 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             if self._context.tool_timeout_seconds is None:
                 return await task
             try:
-                return await asyncio.wait_for(task, self._context.tool_timeout_seconds)
+                with self._context.observe_wait(self._context.tool_timeout_seconds):
+                    return await asyncio.wait_for(task, self._context.tool_timeout_seconds)
             except TimeoutError as error:
                 if tool_scope is not None:
                     await tool_scope.cancel("scope_deadline_exceeded")
@@ -299,7 +311,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             # 终端/浏览器客户端的传输超时可能发生在工具自己的局部等待之外。
             # 这类异常没有对应的 on_tool_end 时，LangGraph 会直接结束 AgentLoop，
             # 前端只能看到笼统的 execution_error。转换成带 tool_call_id 的失败
-            # ToolMessage，模型可以检查状态后重试，且不会把整轮误报为用户中断。
+            # ToolMessage，模型可以先核实下游状态，且不会把整轮误报为用户中断。
             return _timeout_tool_message(request, error)
         except asyncio.CancelledError:
             if tool_scope is not None:
@@ -423,7 +435,11 @@ def _timeout_tool_message(
         "code": "tool_execution_timeout",
         "error": failure_detail(
             error, stage="tool-timeout",
-            label=f"{timeout_label}: tool={tool_name}, call_id={tool_call_id}；下游操作结果未确认",
+            label=(
+                f"{timeout_label}: tool={tool_name}, call_id={tool_call_id}；下游操作结果未确认。"
+                "先查询实际状态。仅在确认原操作未生效或重试不会重复产生副作用时重试；"
+                "无法确认且重复调用可能产生副作用时，报告结果未知并停止重试。"
+            ),
         ),
         "retryable": True,
         "recovery": "check_tool_state_before_retry",

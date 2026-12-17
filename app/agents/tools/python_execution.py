@@ -1,17 +1,22 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sys
 import tempfile
 import textwrap
 from pathlib import Path
+from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.tools import BaseTool, ToolException, tool
+from pydantic import Field
 
 from app.core.env import get_project_root
 from app.core.path_utils import get_workspace_root
+from app.runtime.native_command import run_native_command
+
+if TYPE_CHECKING:
+    from app.agents.tool_invocation_context import ToolInvocationContext
 
 
 def get_python_executable() -> Path:
@@ -61,7 +66,7 @@ def get_python_executable() -> Path:
 
 
 def create_python_execution_tool(
-    session_id: str | None, agent_id: str = "default"
+    session_id: str | None, agent_id: str = "default", *, invocation_context: ToolInvocationContext,
 ) -> BaseTool:
     """创建用于执行 Python 代码的工具。"""
     del session_id, agent_id
@@ -69,7 +74,8 @@ def create_python_execution_tool(
 
     @tool("python_exec")
     async def python_exec(
-        code: str, timeout_seconds: int = 30
+        code: str,
+        timeout_seconds: Annotated[int, Field(le=600, description="脚本运行超时（秒），上限为 600 秒。")] = 30,
     ) -> dict[str, str | int | None]:
         """使用工作区 .venv 虚拟环境中的 Python 解释器执行 Python 代码。"""
         if not code.strip():
@@ -90,6 +96,8 @@ def create_python_execution_tool(
             temp_file.write(textwrap.dedent(code))
 
         env = os.environ.copy()
+        # 标准流在工具回执中按 UTF-8 文本读取，Windows 子进程不能沿用本机代码页。
+        env["PYTHONIOENCODING"] = "utf-8"
         existing_pythonpath = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = os.pathsep.join(
             [str(workspace_root), existing_pythonpath]
@@ -97,42 +105,23 @@ def create_python_execution_tool(
             else [str(workspace_root)]
         )
 
-        timed_out = False
         try:
-            process = await asyncio.create_subprocess_exec(
-                str(python_executable),
-                str(script_path),
-                cwd=str(workspace_root),
-                env=env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            execution = await run_native_command(
+                [str(python_executable), str(script_path)],
+                workspace=workspace_root, stdin=b"", environment=env,
+                timeout_seconds=max(0.001, timeout_seconds), capture_timeout=True,
+                observe_wait=invocation_context.observe_wait,
             )
-
-            # 保留同一份管道读取任务，超时后仍能读到已捕获的输出。
-            output = asyncio.create_task(process.communicate())
-            try:
-                stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                    asyncio.shield(output),
-                    timeout=timeout_seconds,
-                )
-            except (TimeoutError, asyncio.CancelledError) as error:
-                if process.returncode is None:
-                    process.kill()
-                if isinstance(error, asyncio.CancelledError):
-                    output.cancel()
-                    raise
-                stdout_bytes, stderr_bytes = await output
-                timed_out = True
         finally:
             script_path.unlink(missing_ok=True)
 
         diagnostics = {
-            "stdout": stdout_bytes.decode("utf-8", errors="replace"),
-            "stderr": stderr_bytes.decode("utf-8", errors="replace"),
+            name: output.decode("utf-8", errors="replace").replace("\r\n", "\n")
+            for name, output in (("stdout", execution.stdout), ("stderr", execution.stderr))
         }
 
-        if timed_out or process.returncode != 0:
-            if timed_out:
+        if execution.timed_out or execution.returncode != 0:
+            if execution.timed_out:
                 summary = f"Python 代码执行超时（{timeout_seconds}s）"
             else:
                 _, marker, traceback = diagnostics["stderr"].rpartition("Traceback (most recent call last):\n")
@@ -140,14 +129,14 @@ def create_python_execution_tool(
                 reason = next((
                     line for line in traceback.splitlines() if line and not line[0].isspace()
                 ), "") if marker else ""
-                summary = f"{reason or 'Python 代码执行失败'}（退出码 {process.returncode}）"
+                summary = f"{reason or 'Python 代码执行失败'}（退出码 {execution.returncode}）"
             # 复用工具卡片的 result 摘要字段，双流诊断留在展开的结果里。
             raise ToolException(json.dumps({
                 "result": summary,
-                "returncode": process.returncode,
+                "returncode": execution.returncode,
                 "diagnostics": diagnostics,
             }, ensure_ascii=False, indent=2))
 
-        return {"returncode": process.returncode, **diagnostics}
+        return {"returncode": execution.returncode, **diagnostics}
 
     return python_exec

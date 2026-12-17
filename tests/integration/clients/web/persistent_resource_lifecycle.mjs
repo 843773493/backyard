@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { planChatCalls } from "../../../support/e2e_control/browser_client.mjs";
 
 const phase = process.argv[2];
-assert.ok(["before-unload", "after-unload", "workspace-browser", "management-open"].includes(phase));
+assert.ok(["before-unload", "after-unload", "workspace-browser", "management-open", "shell-retention", "terminal-drag"].includes(phase));
 const required = (name) => {
   const value = process.env[name];
   assert.ok(value, `缺少环境变量 ${name}`);
@@ -15,12 +17,14 @@ const baseUrl = required("BOXTEAM_BROWSER_BASE_URL");
 const workspaceId = required("BOXTEAM_BROWSER_WORKSPACE_ID");
 const gatewayId = required("BOXTEAM_BROWSER_GATEWAY_ID");
 const artifacts = required("BOXTEAM_BROWSER_ARTIFACT_ROOT");
+const contrastPort = process.env.BOXTEAM_BROWSER_CONTRAST_PORT;
 const result = { phase, started_at: new Date().toISOString(), checks: [], page_errors: [], console_errors: [], failed_requests: [], http_errors: [], deleted_sessions: [] };
 const pendingResponses = new Set();
 let step = "initialize";
 const browser = await chromium.launch({
   executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"),
   headless: true, downloadsPath: artifacts,
+  args: contrastPort ? [`--remote-debugging-port=${contrastPort}`] : [],
 });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
 context.on("page", (opened) => {
@@ -97,17 +101,17 @@ async function waitUntil(label, predicate, timeout = 30000) {
   }
   throw new Error(`等待超时：${label}`);
 }
-async function ownedResourceReply(reply) {
+async function ownedResourceReply(reply, expectedWorkspaceId = workspaceId) {
   assert.equal(reply.status(), 200, await reply.text());
   const headers = await reply.request().allHeaders();
-  assert.equal(headers["x-boxteam-workspace-id"], workspaceId);
+  assert.equal(headers["x-boxteam-workspace-id"], expectedWorkspaceId);
   assert.equal(headers["x-boxteam-target-gateway-id"], gatewayId);
   const body = await reply.json();
   assert.ok(body.request_id);
   assert.equal(body.request_id, reply.headers()["x-request-id"]);
-  assert.equal(body.data.workspace_id, workspaceId);
+  assert.equal(body.data.workspace_id, expectedWorkspaceId);
   result.checks.push({ method: reply.request().method(), path: new URL(reply.url()).pathname,
-    query: new URL(reply.url()).search, gateway_id: gatewayId, workspace_id: workspaceId,
+    query: new URL(reply.url()).search, gateway_id: gatewayId, workspace_id: expectedWorkspaceId,
     request_id: body.request_id, resource_ids: body.data.items?.map(item => item.resource_id) });
   return body.data;
 }
@@ -130,7 +134,8 @@ async function createSession(title) {
 }
 async function terminalPanel() {
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.terminal.focus"));
-  const panel = page.locator(`.native-workspace-panel[data-panel-kind="terminal"][data-workspace-id="${workspaceId}"]`).getByTestId("terminal-panel");
+  const panel = page.locator(`.native-workspace-panel[data-panel-kind="terminal"][data-workspace-id="${workspaceId}"] .native-workspace-panel-content:not([hidden])`)
+    .getByTestId("terminal-panel");
   await panel.waitFor({ state: "visible" });
   return panel;
 }
@@ -210,7 +215,7 @@ async function openBrowser(resourceId, sessionId) {
   await attachedBrowser(panel);
   return panel;
 }
-async function terminalInput(marker) {
+async function terminalInput(marker, decoration = "") {
   const frame = (await terminalPanel()).frameLocator(".terminal-panel-frame");
   const moduleFailures = () => result.failed_requests.filter((request) =>
     request.path.startsWith("/api/gateway/attach/terminal/")
@@ -232,9 +237,390 @@ async function terminalInput(marker) {
   const input = frame.locator(".xterm-helper-textarea");
   await input.focus();
   // 参数分开拼接，断言目标不会只因命令回显而命中。
-  await input.pressSequentially(`printf 'PERSIST_%s_%s\\n' 'READY' '${marker}'`, { delay: 1 });
+  const reset = decoration ? "\\033[0m" : "";
+  await input.pressSequentially(`printf '${decoration}PERSIST_%s_%s${reset}\\n' 'READY' '${marker}'`, { delay: 1 });
   await input.press("Enter");
   await waitUntil("真实 PTY 输出", async () => (await frame.locator(".xterm-rows").innerText()).includes(`PERSIST_READY_${marker}`));
+}
+async function terminalPid(frame, marker) {
+  await expect(frame.locator("#attach-toggle")).toHaveClass(/is-attached/);
+  const input = frame.locator(".xterm-helper-textarea");
+  const command = process.platform === "win32"
+    ? `node -p "'BOX_'+'TEAM_${marker}_'+process.ppid"`
+    : `printf 'BOX_%s_${marker}_%s\\n' 'TEAM' "$$"`;
+  await input.pressSequentially(command);
+  await input.press("Enter");
+  const output = frame.locator(".xterm-rows");
+  const pattern = new RegExp(`BOX_TEAM_${marker}_(\\d+)`);
+  await expect(output).toContainText(pattern);
+  return Number((await output.innerText()).match(pattern)[1]);
+}
+async function dragTerminalBetween(source, target) {
+  await source.hover();
+  const [origin, destination] = await Promise.all([source.boundingBox(), target.boundingBox()]);
+  assert.ok(origin && destination);
+  const { mouse } = source.page();
+  const x = destination.x + destination.width / 2;
+  const y = destination.y + destination.height / 2;
+  await mouse.down();
+  try {
+    await mouse.move(x, y, { steps: 12 });
+    // 第一次进入目标会创建原生落点遮罩，再移动一次才会命中遮罩。
+    await mouse.move(x + 1, y);
+  } finally {
+    await mouse.up();
+  }
+}
+async function terminalReadingState(frame) {
+  return frame.locator(".xterm").evaluate(node => {
+    const clipboardData = new DataTransfer();
+    node.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+    return {
+      documentStart: node.ownerDocument.defaultView.performance.timeOrigin,
+      selected: clipboardData.getData("text/plain"),
+      topLine: node.querySelector(".xterm-rows > div")?.textContent?.trim(),
+    };
+  });
+}
+async function selectTerminalHistory(iframe, frame) {
+  const rows = frame.locator(".xterm-rows > div");
+  const top = async () => (await rows.first().textContent()).trim();
+  const input = frame.locator(".xterm-helper-textarea");
+  // 阅读位置要留出足够的后续内容，避免编辑器变高时被滚动区底部钳住。
+  for (let n = 0; n < 3; n++) await input.press("Shift+PageUp");
+  await expect.poll(top).toMatch(/^10[01][0-9]{2}$/);
+  await expect.poll(async () => Number(await top())).toBeLessThanOrEqual(10155);
+  const cell = await rows.nth(2).evaluate(row => {
+    const text = row.firstChild;
+    const range = row.ownerDocument.createRange();
+    range.selectNodeContents(text);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.left + 14, y: rect.top + rect.height / 2 };
+  });
+  const outer = await iframe.boundingBox();
+  assert.ok(outer);
+  await page.mouse.dblclick(outer.x + cell.x, outer.y + cell.y);
+  const reading = await terminalReadingState(frame);
+  assert.match(reading.selected, /^10[01][0-9]{2}$/);
+  return reading;
+}
+async function terminalEditorAction(tab, label) {
+  await tab.click({ button: "right" });
+  await chooseNativeMenuItem(page, "终端操作…");
+  await page.locator(".quick-input-widget .quick-input-list").getByText(label, { exact: true }).click();
+}
+async function testTerminalDrag() {
+  await page.waitForFunction(() => typeof globalThis.workbench?.commands?.executeCommand === "function");
+  const panel = await terminalPanel();
+  const [created] = await Promise.all([
+    page.waitForResponse(reply => reply.request().method() === "POST"
+      && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
+    toolbarAction("新建交互终端").click(),
+  ]);
+  const terminal = await ownedResourceReply(created);
+  const id = terminal.resource_id;
+  result.terminal_drag = { resource_id: id };
+  const row = terminalRow(panel, id).locator(".terminal-panel-list-item");
+  const panelFrame = panel.frameLocator(".terminal-panel-frame");
+  const pid = await terminalPid(panelFrame, "PANEL");
+  assert.ok(pid > 0);
+  result.terminal_drag.pty_pid = pid;
+
+  step = "cancel-terminal-drag";
+  const point = await row.boundingBox();
+  assert.ok(point);
+  await page.mouse.move(point.x + point.width / 2, point.y + point.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(point.x + point.width / 2 - 20, point.y + point.height / 2, { steps: 5 });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(row).toBeVisible();
+  await expect(page.locator(".boxteam-terminal-editor")).toHaveCount(0);
+
+  step = "drag-panel-terminal-into-editor-group";
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.newGroupRight"));
+  const groups = page.locator(".part.editor .editor-group-container");
+  await expect(groups).toHaveCount(2);
+  const group = groups.last();
+  const writes = [];
+  const recordWrites = request => {
+    const path = new URL(request.url()).pathname;
+    if (["POST", "PATCH", "DELETE"].includes(request.method())
+      && /^\/api\/v1\/resources\/(terminals(?:\/|$)|term_)/.test(path)
+      && path !== `/api/v1/resources/${id}/transport-grant`) {
+      writes.push({ method: request.method(), path });
+    }
+  };
+  page.on("request", recordWrites);
+  const panelInput = panelFrame.locator(".xterm-helper-textarea");
+  await panelInput.pressSequentially(process.platform === "win32"
+    ? `node -e "console.log('0'.repeat(180));for(let i=10000;i<=10200;i++)console.log(i)"`
+    : "printf '%0180d\\n' 1 2 3; seq 10000 10200", { delay: 12 });
+  await panelInput.press("Enter");
+  await expect(panelFrame.locator(".xterm-rows")).toContainText("10199");
+  const attachedScreen = frame => frame.locator(".xterm-screen").evaluate(node => node.clientWidth);
+  const panelScreenWidth = await attachedScreen(panelFrame);
+  const beforeDrag = await selectTerminalHistory(panel.locator(".terminal-panel-frame"), panelFrame);
+  const grants = [];
+  const recordGrants = request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === `/api/v1/resources/${id}/transport-grant`) grants.push(request);
+  };
+  page.on("request", recordGrants);
+  await dragTerminalBetween(row, group);
+  await expect(row).toHaveCount(0);
+  await expect(panel.locator(".terminal-panel-frame")).toHaveCount(0);
+  const editor = group.locator(".boxteam-terminal-editor");
+  const editorFrame = editor.frameLocator(".terminal-panel-frame");
+  let tab = group.getByRole("tab", { name: /用户终端/ });
+  await expect(tab).toBeVisible();
+  await expect(editorFrame.locator("#attach-toggle")).toHaveClass(/is-attached/);
+  await expect.poll(() => attachedScreen(editorFrame)).not.toBe(panelScreenWidth);
+  await expect.poll(() => terminalReadingState(editorFrame)).toEqual(beforeDrag);
+  page.off("request", recordGrants);
+  assert.equal(grants.length, 0, "拖入编辑器期间不得重新申请传输授权");
+  result.terminal_drag.live_move = { into_editor: beforeDrag };
+  const editorInput = editorFrame.locator(".xterm-helper-textarea");
+  await tab.click();
+  await expect(editorInput).toBeFocused();
+  assert.equal(await terminalPid(editorFrame, "EDITOR"), pid);
+
+  step = "editor-terminal-theme";
+  const frameUrl = new URL(await editor.locator("iframe").getAttribute("src"), baseUrl);
+  assert.equal(frameUrl.searchParams.get("terminalId"), id);
+  assert.equal(frameUrl.searchParams.get("target_gateway_id"), gatewayId);
+  assert.equal(frameUrl.searchParams.get("workspaceId"), workspaceId);
+  result.terminal_drag.scrollbar = {};
+  for (const [theme, scheme] of [["Light Modern", "light"], ["Dark Modern", "dark"]]) {
+    await chooseColorTheme(theme);
+    await expect.poll(() => editorFrame.locator("html").evaluate(node => getComputedStyle(node).colorScheme)).toBe(scheme);
+    const slider = await editor.evaluate(node => {
+      const sample = node.ownerDocument.createElement("span");
+      sample.style.backgroundColor = "var(--vscode-scrollbarSlider-background)";
+      node.append(sample);
+      const color = getComputedStyle(sample).backgroundColor;
+      sample.remove();
+      return color;
+    });
+    assert.notEqual(slider, "rgba(0, 0, 0, 0)");
+    await expect(editorFrame.locator(".xterm-scrollbar.xterm-vertical > .xterm-slider")).toHaveCSS("background-color", slider);
+    result.terminal_drag.scrollbar[scheme] = slider;
+    if (contrastPort) {
+      const contrast = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
+        "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", ".boxteam-terminal-editor"], { timeout: 35000 });
+      await writeFile(`${artifacts}/terminal-editor-contrast-${scheme}.log`, contrast.stdout + contrast.stderr);
+      // 透明 iframe 的最终底色来自 Workbench，保留合成画面以复核扫描告警。
+      await editor.screenshot({ path: `${artifacts}/terminal-editor-${scheme}.png` });
+    }
+  }
+
+  step = "editor-terminal-search-theme";
+  await terminalEditorAction(tab, "搜索终端内容");
+  const search = editorFrame.locator("#terminal-search-input");
+  const searchResult = editorFrame.locator("#terminal-search-result");
+  await search.fill("1019");
+  await expect(searchResult).toHaveText("1/10");
+  await search.press("Enter");
+  await expect(searchResult).toHaveText("2/10");
+  const visibleOutput = await editorFrame.locator(".xterm-rows").textContent();
+  const documentStart = await editorFrame.locator("html").evaluate(node => node.ownerDocument.defaultView.performance.timeOrigin);
+  await chooseColorTheme("Dark High Contrast");
+  const findBorder = await editor.evaluate(node => {
+    const sample = node.ownerDocument.createElement("span");
+    sample.style.outlineColor = "var(--vscode-terminal-findMatchBorder)";
+    node.append(sample);
+    const color = getComputedStyle(sample).outlineColor;
+    sample.remove();
+    return color;
+  });
+  assert.notEqual(findBorder, "rgba(0, 0, 0, 0)");
+  const activeMatch = editorFrame.locator(".xterm-decoration-top-layer.xterm-find-result-decoration").first();
+  await expect(activeMatch).toHaveCSS("outline-style", "solid");
+  await expect(activeMatch)
+    .toHaveCSS("outline-color", findBorder);
+  await expect(searchResult).toHaveText("2/10");
+  await expect(search).toHaveValue("1019");
+  await expect.poll(() => editorFrame.locator(".xterm-rows").textContent()).toBe(visibleOutput);
+  assert.equal(await editorFrame.locator("html").evaluate(node => node.ownerDocument.defaultView.performance.timeOrigin), documentStart);
+  result.terminal_drag.searchTheme = { activeMatchBorder: findBorder, activeResult: await searchResult.textContent() };
+  await chooseColorTheme("Dark Modern");
+  await editorFrame.locator("#terminal-search-close").click();
+
+  step = "rename-and-disconnect-terminal-in-editor";
+  await terminalEditorAction(tab, "重命名终端");
+  const nameInput = page.locator(".quick-input-widget input:visible");
+  await nameInput.fill("拖放验收终端");
+  const renamed = page.waitForResponse(reply => reply.request().method() === "PATCH"
+    && new URL(reply.url()).pathname === `/api/v1/resources/${id}/terminal-appearance`);
+  await nameInput.press("Enter");
+  assert.equal((await ownedResourceReply(await renamed)).resource_id, id);
+  tab = group.getByRole("tab", { name: /拖放验收终端/ });
+  await expect(tab).toBeVisible();
+
+  step = "terminal-editor-thread-association";
+  const thread = await createSession("编辑器终端关联目标");
+  await terminalEditorAction(tab, "关联 Thread");
+  await expect(nameInput).toHaveValue("thread ");
+  await nameInput.fill(`thread ${thread.thread_id}`);
+  const attached = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === `/api/v1/resources/${id}/attach`);
+  await page.locator(".quick-input-widget .quick-input-list .monaco-list-row").filter({ hasText: thread.thread_id }).click();
+  assert.deepEqual((await ownedResourceReply(await attached)).thread_associations, [thread]);
+  await terminalEditorAction(tab, "解除关联");
+  const detached = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === `/api/v1/resources/${id}/detach`);
+  await page.locator(".quick-input-widget .quick-input-list").getByText(thread.thread_id, { exact: true }).click();
+  assert.deepEqual((await ownedResourceReply(await detached)).thread_associations, []);
+
+  step = "drag-connected-editor-terminal-back-to-panel";
+  await page.setViewportSize({ width: 900, height: 760 });
+  const editorScreenWidth = await attachedScreen(editorFrame);
+  const beforeReturn = await selectTerminalHistory(editor.locator(".terminal-panel-frame"), editorFrame);
+  page.on("request", recordGrants);
+  await dragTerminalBetween(tab, panel.locator(".terminal-panel-viewer"));
+  await expect(tab).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await expect(panelFrame.locator("#attach-toggle")).toHaveClass(/is-attached/);
+  await expect.poll(() => attachedScreen(panelFrame)).not.toBe(editorScreenWidth);
+  await expect.poll(() => terminalReadingState(panelFrame)).toEqual(beforeReturn);
+  assert.equal(grants.length, 0, "双向移动保持原终端字节连接");
+  page.off("request", recordGrants);
+  Object.assign(result.terminal_drag.live_move, { back_to_panel: beforeReturn, new_grant_requests: grants.length });
+  assert.equal(await terminalPid(panelFrame, "RETURN"), pid);
+
+  step = "move-disconnected-terminal-by-menu";
+  await row.click({ button: "right" });
+  await chooseNativeMenuItem(page, "将终端移到编辑器区域");
+  tab = page.getByRole("tab", { name: /拖放验收终端/ });
+  await expect(tab).toBeVisible();
+  const menuFrame = page.locator(".boxteam-terminal-editor").frameLocator("iframe");
+  await terminalEditorAction(tab, "断开终端连接");
+  await expect(menuFrame.locator("#attach-toggle")).toHaveAttribute("aria-label", "连接终端");
+  const disconnected = await terminalReadingState(menuFrame);
+  await tab.click({ button: "right" });
+  await chooseNativeMenuItem(page, "将终端移到底部面板");
+  await expect(tab).toHaveCount(0);
+  await expect(panelFrame.locator("#attach-toggle")).toHaveAttribute("aria-label", "连接终端");
+  assert.equal((await terminalReadingState(panelFrame)).documentStart, disconnected.documentStart);
+  await row.click({ button: "right" });
+  const reconnectRequests = [];
+  const grantPath = `/api/v1/resources/${id}/transport-grant`;
+  const recordReconnect = request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/")) reconnectRequests.push({ method: request.method(), path });
+  };
+  page.on("request", recordReconnect);
+  const grantReply = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === grantPath);
+  const reconnectStarted = performance.now();
+  await chooseNativeMenuItem(page, "连接终端");
+  assert.equal(await terminalPid(panelFrame, "RECONNECT"), pid);
+  const interactiveMs = performance.now() - reconnectStarted;
+  page.off("request", recordReconnect);
+  const grant = await grantReply;
+  const grantBody = await grant.body();
+  const requestId = grant.headers()["x-request-id"];
+  assert.ok(grant.ok() && requestId);
+  assert.equal(JSON.parse(grantBody).request_id, requestId);
+  assert.equal(reconnectRequests.filter(request => request.path === grantPath).length, 1);
+  assert.ok(!reconnectRequests.some(request => request.path === "/api/gateway/auth/local-credential"));
+  result.terminal_drag.warm_attach = { interactiveMs, requestId, bytes: grantBody.length, requests: reconnectRequests };
+  page.off("request", recordWrites);
+  assert.deepEqual(writes, [
+    { method: "PATCH", path: `/api/v1/resources/${id}/terminal-appearance` },
+    { method: "POST", path: `/api/v1/resources/${id}/attach` },
+    { method: "POST", path: `/api/v1/resources/${id}/detach` },
+  ]);
+  const after = await api(`/api/v1/resources/${id}?include_output=false`);
+  assert.equal(after.resource_id, id);
+  assert.equal(after.retention_scope, terminal.retention_scope);
+  assert.deepEqual(after.thread_associations, terminal.thread_associations);
+
+  step = "switch-away-from-disconnected-terminal";
+  await row.click({ button: "right" });
+  await chooseNativeMenuItem(page, "断开终端连接");
+  await expect(panelFrame.locator("#attach-toggle")).toHaveAttribute("aria-label", "连接终端");
+  const beforeOrdinarySwitch = (await terminalReadingState(panelFrame)).documentStart;
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await selectSession(thread.session_id);
+  await terminalPanel();
+  const createdTemporary = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === "/api/v1/resources/terminals");
+  await panelToolbar.getByRole("button", { name: "新建交互终端", exact: true })
+    .and(panelToolbar.locator("[aria-haspopup]")).click();
+  await chooseNativeMenuItem(page, "新建交互终端（随当前线程释放）");
+  const temporary = await ownedResourceReply(await createdTemporary);
+  assert.equal(temporary.retention_scope, "thread");
+  assert.deepEqual(temporary.source_thread, thread);
+  const temporaryRow = terminalRow(panel, temporary.resource_id).locator(".terminal-panel-list-item");
+  await expect(temporaryRow).toHaveAttribute("aria-pressed", "true");
+  await row.click();
+  const afterSwitch = new URL(await panel.locator("iframe").getAttribute("src"), baseUrl);
+  assert.equal(afterSwitch.searchParams.get("terminalId"), id);
+  assert.equal(afterSwitch.searchParams.get("autoAttach"), "0");
+  await expect(panelFrame.locator("#attach-toggle")).toHaveAttribute("aria-label", "连接终端");
+  assert.notEqual((await terminalReadingState(panelFrame)).documentStart, beforeOrdinarySwitch,
+    "普通列表切换释放旧显示，只有移动交接会保留");
+
+  step = "promote-thread-terminal-in-editor";
+  await temporaryRow.click();
+  await expect(panelFrame.locator("#attach-toggle")).toHaveClass(/is-attached/);
+  const temporaryPanelDocument = (await terminalReadingState(panelFrame)).documentStart;
+  await temporaryRow.click({ button: "right" });
+  await chooseNativeMenuItem(page, "将终端移到编辑器区域");
+  const temporaryTab = page.getByRole("tab", { name: /用户终端/ });
+  const temporaryEditor = page.locator(".boxteam-terminal-editor");
+  const temporaryFrame = temporaryEditor.frameLocator("iframe");
+  await expect(temporaryFrame.locator("#attach-toggle")).toHaveClass(/is-attached/);
+  const temporaryDocument = (await terminalReadingState(temporaryFrame)).documentStart;
+  assert.equal(temporaryDocument, temporaryPanelDocument);
+  const temporaryUrl = new URL(await temporaryEditor.locator("iframe").getAttribute("src"), baseUrl);
+  assert.equal(temporaryUrl.searchParams.get("sessionId"), thread.session_id);
+  assert.equal(temporaryUrl.searchParams.get("threadId"), thread.thread_id);
+  const promoted = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === `/api/v1/resources/${temporary.resource_id}/promote`);
+  await terminalEditorAction(temporaryTab, "保留到工作区");
+  const retained = await ownedResourceReply(await promoted);
+  assert.equal(retained.retention_scope, "workspace");
+  assert.deepEqual(retained.thread_associations, [thread]);
+  await expect(temporaryEditor.locator("iframe")).not.toHaveAttribute("src", /threadId=/);
+  await expect(temporaryFrame.locator("#attach-toggle")).toHaveClass(/is-attached/);
+  assert.notEqual((await terminalReadingState(temporaryFrame)).documentStart, temporaryDocument,
+    "Thread 授权范围改变后须重新从原授权入口挂载");
+  await terminalEditorAction(temporaryTab, "解除关联");
+  const unlinked = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === `/api/v1/resources/${temporary.resource_id}/detach`);
+  await page.locator(".quick-input-widget .quick-input-list").getByText(thread.thread_id, { exact: true }).click();
+  assert.deepEqual((await ownedResourceReply(await unlinked)).thread_associations, []);
+  const removed = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === `/api/v1/resources/${temporary.resource_id}/delete`);
+  await terminalEditorAction(temporaryTab, "删除");
+  assert.equal((await ownedResourceReply(await removed)).status, "deleted");
+  await expect(temporaryTab).toHaveCount(0);
+
+  step = "stop-and-delete-terminal-in-editor";
+  await page.setViewportSize({ width: 900, height: 760 });
+  await row.click({ button: "right" });
+  await chooseNativeMenuItem(page, "将终端移到编辑器区域");
+  const reopened = page.getByRole("tab", { name: /拖放验收终端/ });
+  await expect(reopened).toBeVisible();
+  const stopped = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === `/api/v1/resources/${id}/stop`);
+  await terminalEditorAction(reopened, "停止");
+  assert.notEqual((await ownedResourceReply(await stopped)).status, "running");
+  const finalOutput = page.locator(".boxteam-terminal-editor .terminal-panel-final-output");
+  await expect(finalOutput).toHaveAttribute("aria-busy", "false");
+  await expect(finalOutput.locator(".xterm-rows")).toContainText(`BOX_TEAM_EDITOR_${pid}`);
+  await expect(finalOutput.locator(".xterm-viewport")).toHaveCSS("overflow-y", "visible");
+  await expect(finalOutput.locator(".xterm-scrollbar.xterm-vertical > .xterm-slider"))
+    .toHaveCSS("background-color", result.terminal_drag.scrollbar.dark);
+  await expect(finalOutput.locator(".xterm-rows")).toContainText(`BOX_TEAM_RETURN_${pid}`);
+  const { metadata } = await api(`/api/v1/resources/${id}`);
+  assert.ok(new Set(metadata.display_dimensions.map(size => size.cols)).size > 1);
+  const deleted = page.waitForResponse(reply => reply.request().method() === "POST"
+    && new URL(reply.url()).pathname === `/api/v1/resources/${id}/delete`);
+  await terminalEditorAction(reopened, "删除");
+  assert.equal((await ownedResourceReply(await deleted)).status, "deleted");
+  await expect(reopened).toHaveCount(0);
 }
 async function attachedBrowser(popup) {
   const frame = popup.frameLocator("iframe.workspace-runtime-preview-frame.browser");
@@ -392,7 +778,90 @@ try {
   assert.deepEqual((await api("/api/gateway/workspaces")).active_workspace,
     { gateway_id: gatewayId, workspace_id: workspaceId });
   assert.equal((await api("/api/v1/workspace")).workspace_id, workspaceId);
-  if (phase === "before-unload") {
+  if (phase === "terminal-drag") {
+    step = "new-pty-for-terminal-drag";
+    await testTerminalDrag();
+  } else if (phase === "shell-retention") {
+    step = "keep-shell-terminal-from-transcript";
+    const source = await createSession("Shell 终端保留");
+    await planChatCalls(source.session_id, source.thread_id, [
+      { label: "shell-start", calls: [{ id: "call_keep_shell", name: "exec_command",
+        arguments: { cmd: `node -e "console.log('BOXTEAM_RETAINED_'+'SHELL');process.stdin.once('data',()=>process.exit(0))"`, yield_time_ms: 250 } }] },
+      { label: "shell-ready", text: "终端已就绪。" },
+    ]);
+    await selectSession(source.session_id);
+    const sent = page.waitForResponse(reply => reply.request().method() === "POST"
+      && new URL(reply.url()).pathname === `/api/v1/sessions/${source.session_id}/threads/${source.thread_id}/messages`);
+    await activeThread.locator("#input").fill("启动一个测试终端。");
+    await activeThread.locator("#sendButton").click();
+    const accepted = await sent;
+    assert.equal(accepted.status(), 200, await accepted.text());
+    const { job_id: jobId } = (await accepted.json()).data;
+    await expect(activeThread.getByText("终端已就绪。", { exact: true })).toBeVisible({ timeout: 45000 });
+    await waitUntil("测试命令所在回合已结束", async () => {
+      const job = await api(`/api/v1/jobs/${jobId}`);
+      assert.ok(!["failed", "cancelled", "timed_out"].includes(job.status), JSON.stringify(job));
+      return ["completed", "succeeded"].includes(job.status);
+    });
+    // 从已保存的回合打开工具卡，不依赖直播转历史时短暂的 DOM。
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await selectSession(source.session_id);
+    await expect(activeThread.getByText("终端已就绪。", { exact: true })).toBeVisible();
+    const terminals = await api(`/api/v1/resources?kind=terminal&source_thread_id=${source.thread_id}`);
+    const [temporary] = terminals.items;
+    assert.equal(temporary.retention_scope, "thread");
+    assert.equal(temporary.status, "running");
+    const filtered = page.waitForResponse(reply => reply.request().method() === "GET"
+      && new URL(reply.url()).pathname === "/api/v1/resources"
+      && new URL(reply.url()).search === "?kind=terminal&retention_scope=workspace");
+    const panel = await terminalPanel();
+    assert.deepEqual((await ownedResourceReply(await filtered)).items, []);
+    await expect(terminalRow(panel, temporary.resource_id)).toHaveCount(0);
+    const more = panelToolbar.locator(".title-actions .codicon-toolbar-more");
+    const all = page.waitForResponse(reply => reply.request().method() === "GET"
+      && new URL(reply.url()).pathname === "/api/v1/resources" && new URL(reply.url()).search === "?kind=terminal");
+    await more.click();
+    await chooseNativeMenuItem(page, "显示全部终端");
+    assert.ok((await ownedResourceReply(await all)).items.some(item => item.resource_id === temporary.resource_id));
+    await expect(terminalRow(panel, temporary.resource_id)).toBeVisible();
+    await more.press("Enter");
+    await chooseNativeMenuItem(page, "仅显示已保留的终端");
+    await expect(terminalRow(panel, temporary.resource_id)).toHaveCount(0);
+    const process = activeThread.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle").last();
+    if (await process.getAttribute("aria-expanded") === "false") await process.click();
+    await expect(activeThread.locator(".chat-activity-group").first()).toBeVisible();
+    for (const group of await activeThread.locator(".chat-activity-group > button").all()) {
+      if (await group.getAttribute("aria-expanded") === "false") await group.click();
+    }
+    const card = activeThread.locator(".chat-tool-row");
+    await expect(card).toHaveCount(1);
+    await card.click({ button: "right" });
+    const promoted = page.waitForResponse(reply => reply.request().method() === "POST"
+      && new URL(reply.url()).pathname === `/api/v1/resources/${temporary.resource_id}/promote`);
+    const keepTerminal = page.getByRole("menuitem", { name: "保留执行和输出", exact: true });
+    await keepTerminal.hover();
+    await expect(page.locator(".monaco-hover").getByText("离开当前线程后，正在运行的命令会继续。命令结束后保留结果和输出，不保留交互 Shell。", { exact: true })).toBeVisible();
+    await expect(keepTerminal).toBeFocused();
+    await page.keyboard.press("Enter");
+    const retained = await ownedResourceReply(await promoted);
+    assert.equal(retained.resource_id, temporary.resource_id);
+    assert.equal(retained.retention_scope, "workspace");
+    await expect(terminalRow(panel, temporary.resource_id)).toBeVisible();
+    await expect(terminalRow(panel, temporary.resource_id).locator("button.active")).toBeFocused();
+    result.shell_terminal_retained = retained.resource_id;
+    step = "show-completed-command-output-without-shell";
+    const frame = panel.frameLocator(".terminal-panel-frame");
+    await expect(frame.locator("#attach-toggle.is-attached")).toBeAttached();
+    await expect(frame.locator(".xterm-rows")).toContainText("BOXTEAM_RETAINED_SHELL");
+    await frame.locator(".xterm-helper-textarea").press("Enter");
+    // 底部面板等待 owner 核实 PTY 退出，不以子命令的退出码提前切走。
+    await expect(terminalRow(panel, retained.resource_id)).toContainText("命令已结束", { timeout: 20000 });
+    await expect(panel.locator(".terminal-panel-frame")).toHaveCount(0);
+    const output = panel.getByRole("region", { name: "终端输出", exact: true });
+    await expect(output).toHaveAttribute("aria-busy", "false");
+    await expect(output.locator(".xterm-rows")).toContainText("BOXTEAM_RETAINED_SHELL");
+    result.completed_command_output = true;
+  } else if (phase === "before-unload") {
     const source = await createSession("持久资源真实卸载验收");
     await planChatCalls(source.session_id, source.thread_id, [{ label: "resource-ready", text: "就绪" }]);
     await selectSession(source.session_id);
@@ -415,7 +884,11 @@ try {
     const [terminalReply] = await Promise.all([
       page.waitForResponse((reply) => reply.request().method() === "POST"
         && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
-      toolbarAction("新建终端").click(),
+      (async () => {
+        await panelToolbar.getByRole("button", { name: "新建交互终端", exact: true })
+          .and(panelToolbar.locator("[aria-haspopup]")).click();
+        await chooseNativeMenuItem(page, "新建交互终端（随当前线程释放）");
+      })(),
     ]);
     const terminal = await ownedResourceReply(terminalReply);
     assert.deepEqual(terminal.source_thread, source);
@@ -570,8 +1043,10 @@ try {
     await editorFrame.getByLabel("浏览器操作", { exact: true }).click();
     await editorFrame.locator("#close-browser").click();
     await waitUntil("真实 Browser 停止", async () => (await api(`/api/v1/resources/${result.browser_id}`)).status === "closed");
-    await terminalPanel();
-    await command(panelToolbar, "停止", "stop", result.terminal_id);
+    const stoppedTerminals = await terminalPanel();
+    await command(stoppedTerminals, "停止", "stop", result.terminal_id, {
+      menuTrigger: terminalMenu(stoppedTerminals, result.terminal_id),
+    });
     step = "delete-retained-resources";
     for (const resourceId of [result.terminal_id, result.browser_id]) {
       const resource = await api(`/api/v1/resources/${resourceId}`);
@@ -602,15 +1077,43 @@ try {
         && new URL(reply.url()).searchParams.get("kind") === "terminal");
       const terminals = await terminalPanel();
       assert.deepEqual((await ownedResourceReply(await listReply)).items, []);
+      const panelWorkspaceId = required("BOXTEAM_BROWSER_PANEL_WORKSPACE_ID");
+      const panelRoot = page.locator('.native-workspace-panel[data-panel-kind="terminal"]');
+      await panelToolbar.locator('[data-scope-command="boxteam.panel.selectWorkspace"]').click();
+      await page.getByRole("option", { name: "终端面板工作区", exact: true }).click();
+      await expect(panelRoot).toHaveAttribute("data-workspace-id", panelWorkspaceId);
+      const terminalCreated = reply => reply.request().method() === "POST"
+        && new URL(reply.url()).pathname === "/api/v1/resources/terminals";
+      const [panelReply] = await Promise.all([
+        page.waitForResponse(terminalCreated),
+        toolbarAction("新建交互终端").click(),
+      ]);
+      const panelTerminal = await ownedResourceReply(panelReply, panelWorkspaceId);
+      assert.equal(panelTerminal.source_thread ?? null, null);
+      await expect(panelRoot).toHaveAttribute("data-workspace-id", panelWorkspaceId);
+
+      step = "top-terminal-menu-active-workspace";
+      const menu = page.locator(".part.titlebar").getByRole("menubar").getByRole("menuitem", { name: "终端", exact: true });
+      const newTerminal = page.getByRole("menuitem", { name: "新建终端", exact: true });
+      for (const theme of ["Light Modern", "Dark Modern"]) {
+        await chooseColorTheme(theme);
+        await menu.click({ delay: 150 });
+        await expect(newTerminal).toBeVisible();
+        if (contrastPort) {
+          const contrast = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
+            "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", ".menubar-menu-items-holder"], { timeout: 35000 });
+          await writeFile(`${artifacts}/terminal-menu-contrast-${theme.startsWith("Light") ? "light" : "dark"}.log`, contrast.stdout + contrast.stderr);
+        }
+        if (theme.startsWith("Light")) await page.keyboard.press("Escape");
+      }
       const [createdReply] = await Promise.all([
-        page.waitForResponse(reply => reply.request().method() === "POST"
-          && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
-        toolbarAction("新建终端").click(),
+        page.waitForResponse(terminalCreated), newTerminal.click({ delay: 150 }),
       ]);
       const terminal = await ownedResourceReply(createdReply);
+      await expect(panelRoot).toHaveAttribute("data-workspace-id", workspaceId);
       assert.deepEqual(terminal.source_thread, other);
       assert.deepEqual(terminal.thread_associations, [other]);
-      assert.equal(terminal.retention_scope, "thread");
+      assert.equal(terminal.retention_scope, "workspace");
       await terminals.locator(".terminal-panel-list button.active").waitFor({ state: "visible" });
       const terminalList = await api("/api/v1/resources?kind=terminal");
       assert.deepEqual(terminalList.items.map(item => item.resource_id), [terminal.resource_id]);
@@ -620,16 +1123,18 @@ try {
       assert.equal(terminalUrl.searchParams.get("workspaceId"), workspaceId);
       assert.equal(terminalUrl.searchParams.get("target_gateway_id"), gatewayId);
       assert.equal(terminalUrl.searchParams.get("terminalId"), terminal.resource_id);
-      assert.equal(terminalUrl.searchParams.get("sessionId"), other.session_id);
-      assert.equal(terminalUrl.searchParams.get("threadId"), other.thread_id);
+      assert.equal(terminalUrl.searchParams.get("sessionId"), null);
+      assert.equal(terminalUrl.searchParams.get("threadId"), null);
       step = "terminal-appearance-in-attach";
       result.terminalAppearance = await checkAttachAppearance(terminals.frameLocator(".terminal-panel-frame"),
         terminalUrl, "#attach-toggle.is-attached");
-      await terminalInput("AFTER_THEME_RELOAD");
+      await terminalInput("AFTER_THEME_RELOAD", "\\033[38;5;4;48;2;151;151;151m");
       step = "read-selected-terminal-output";
       const outputReply = page.waitForResponse(reply => reply.request().method() === "GET"
         && new URL(reply.url()).pathname === `/api/v1/resources/${terminal.resource_id}`);
-      const stopped = await command(panelToolbar, "停止", "stop", terminal.resource_id);
+      const stopped = await command(terminals, "停止", "stop", terminal.resource_id, {
+        menuTrigger: terminalMenu(terminals, terminal.resource_id),
+      });
       assert.equal(stopped.status, "terminated");
       const detail = await ownedResourceReply(await outputReply);
       assert.equal(detail.resource_id, terminal.resource_id);
@@ -638,7 +1143,33 @@ try {
       await expect(stoppedOutput).toHaveAttribute("aria-busy", "false");
       const rows = stoppedOutput.locator(".xterm-rows");
       await expect(rows).toContainText("PERSIST_READY_AFTER_THEME_RELOAD");
+      assert.ok(detail.metadata.display_buffer.includes("\x1b[38;5;4;48;2;151;151;151mPERSIST_READY_AFTER_THEME_RELOAD"));
+      const outputMarker = rows.getByText("PERSIST_READY_AFTER_THEME_RELOAD", { exact: true });
+      await expect(outputMarker).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       result.stoppedOutput = { visibleMarker: "PERSIST_READY_AFTER_THEME_RELOAD", earlierMarkerInDetail: true };
+
+      step = "delete-running-terminal-from-list";
+      const disposable = await api("/api/v1/resources/terminals", "POST", { retention_scope: "workspace" });
+      assert.equal(disposable.status, "running");
+      const disposableRow = terminalRow(terminals, disposable.resource_id);
+      await disposableRow.hover();
+      const writes = [];
+      const recordWrite = request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() === "POST" && path.startsWith(`/api/v1/resources/${disposable.resource_id}/`)) writes.push(path);
+      };
+      page.on("request", recordWrite);
+      const [deleteReply] = await Promise.all([
+        page.waitForResponse(reply => reply.request().method() === "POST"
+          && new URL(reply.url()).pathname === `/api/v1/resources/${disposable.resource_id}/delete`),
+        disposableRow.getByRole("button", { name: /^删除终端与进程 · / }).click(),
+      ]);
+      assert.equal((await ownedResourceReply(deleteReply)).status, "deleted");
+      await expect(disposableRow).toHaveCount(0);
+      await expect(stoppedOutput).toBeVisible();
+      page.off("request", recordWrite);
+      assert.deepEqual(writes, [`/api/v1/resources/${disposable.resource_id}/delete`]);
+      result.runningTerminalDeleted = true;
       result.terminal_management = { resource_id: terminal.resource_id, source_thread: other,
         list_ids: terminalList.items.map(item => item.resource_id), list_omits_output: true,
         real_pty_marker: "PERSIST_READY_MANAGEMENT", selected_output_visible: true, attach_url: terminalUrl.href };
@@ -676,6 +1207,34 @@ try {
       assert.equal(await browserFrame.locator("#address-input").inputValue(), address);
       result.browser_management = { resource_id: createdBrowser.resource_id, source_thread: other,
         list_ids: browserList.items.map(item => item.resource_id), attached: true, attach_url: browserUrl.href };
+
+      step = "browser-create-preserves-selection";
+      const preview = workspaceBrowsers.locator("iframe.workspace-runtime-preview-frame.browser");
+      await workspaceBrowsers.locator(".workspace-runtime-preview-close").click();
+      await expect(preview).toHaveCount(0);
+      const createPath = "**/api/v1/resources/browsers";
+      const unblock = Promise.withResolvers();
+      await page.route(createPath, async route => {
+        await unblock.promise;
+        await route.continue();
+      }, { times: 1 });
+      const creating = page.waitForResponse(reply => reply.request().method() === "POST"
+        && new URL(reply.url()).pathname === "/api/v1/resources/browsers");
+      try {
+        await toolbarAction("新建浏览器").click();
+        await expect(toolbarAction("新建浏览器")).toBeDisabled();
+        const existing = await browserRow(workspaceBrowsers, createdBrowser.resource_id);
+        await existing.locator(".resource-tree-main").click();
+        await expect(preview).toHaveAttribute("src", new RegExp(`browserId=${createdBrowser.resource_id}`));
+      } finally { unblock.resolve(); }
+      const additional = await ownedResourceReply(await creating);
+      const additionalRow = await browserRow(workspaceBrowsers, additional.resource_id);
+      await expect(additionalRow).not.toHaveClass(/is-selected/);
+      await expect(preview).toHaveAttribute("src", new RegExp(`browserId=${createdBrowser.resource_id}`));
+      const detached = await api(`/api/v1/resources/${additional.resource_id}/detach`, "POST",
+        { expected_revision: additional.owner_revision, thread: other });
+      await api(`/api/v1/resources/${additional.resource_id}/delete`, "POST", { expected_revision: detached.owner_revision });
+      result.concurrentBrowserCreatePreservedSelection = true;
     }
     const detachedBrowser = await command(await browserRow(workspaceBrowsers, createdBrowser.resource_id), "解除关联", "detach", createdBrowser.resource_id,
       { expectedRevision: createdBrowser.owner_revision });
@@ -683,6 +1242,8 @@ try {
     const removedBrowser = await command(await browserRow(workspaceBrowsers, createdBrowser.resource_id), "删除", "delete", createdBrowser.resource_id,
       { expectedRevision: detachedBrowser.owner_revision });
     assert.equal(removedBrowser.status, "deleted");
+    await expect(workspaceBrowsers.locator(".workspace-runtime-preview-frame")).toHaveCount(0);
+    await expect(workspaceBrowsers.getByRole("alert")).toHaveCount(0);
     result.workspace_browser_created_and_deleted = true;
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId("workspace-navigation-root-drop-target").waitFor({ state: "visible" });
@@ -702,7 +1263,7 @@ try {
         status: document.querySelector("#status-line")?.getAttribute("aria-label")
           || document.querySelector("#status-line")?.textContent,
       }))),
-      notices: await frame.locator(".resource-notice, #status-line").allTextContents(),
+      notices: await frame.locator(".resource-panel .feedback-announcement, #status-line").allTextContents(),
     })));
     await opened.screenshot({ path: `${artifacts}/${phase}-failure-${index}.png`, fullPage: true });
     return { path: new URL(opened.url()).pathname, frames };

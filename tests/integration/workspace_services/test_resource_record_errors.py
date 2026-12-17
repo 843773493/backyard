@@ -14,7 +14,7 @@ import pytest
 from app.abstractions.workspace_resources import ResourceRequestError
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.terminal_resources.operations import TerminalOperations
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -38,7 +38,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("log_failure", [False, True], ids=["log-ok", "log-failed"])
 async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explicit_retry(
-    resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_workspace: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
     log_failure: bool,
 ) -> None:
@@ -106,7 +106,7 @@ async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explici
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_dispatch(
-    resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_workspace: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api, kind: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
     _browser, root, run = resource_workspace
@@ -175,7 +175,7 @@ async def test_grant_ledger_failure_preserves_original_occupation_and_does_not_d
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 @pytest.mark.parametrize("log_failure", [False, True], ids=["log-ok", "log-failed"])
 async def test_resource_creation_receipt_failure_preserves_origin_and_stop_reconciliation(
-    resource_workspace: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_workspace: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, monkeypatch: pytest.MonkeyPatch, resource_api,
     kind: str, caplog: pytest.LogCaptureFixture, log_failure: bool,
 ) -> None:

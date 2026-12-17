@@ -51,6 +51,7 @@ from app.domain.itemized.mutation_intents import (
 from app.domain.itemized.plans.contributions import SourceBinding
 from app.prompting import PromptSection, internal_message_factory
 from app.prompting.validation import parse_root_section
+from app.schemas.internal_v2.history_evidence import HistoryEvidenceRequest
 from app.services.infrastructure.resource_platform.registry.context_source_reactor import (
     ContextSourceReactor,
 )
@@ -78,6 +79,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
 )
+from app.services.infrastructure.rollout_history.errors import StaleTurnCursorError
 from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.compaction_application import (
     generate_compaction_candidate,
@@ -85,6 +87,7 @@ from tests.support.rollout.compaction_application import (
 from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 RULES_URI = "boxteam://workspace/agent-spec/epoch-test"
 SKILL_URI = "boxteam://workspace/test/resources/skills/debugging/SKILL.md"
@@ -251,7 +254,7 @@ class EpochCase:
     def selected_rows(self):
         return tuple(self.connection.execute(query).fetchall() for query in (
             "SELECT * FROM context_assemblies ORDER BY assembly_id",
-            "SELECT * FROM assembly_item_refs ORDER BY assembly_id, ref_ordinal",
+            "SELECT * FROM context_assembly_contributions ORDER BY assembly_id, contribution_ordinal",
             "SELECT * FROM context_assembly_contributions ORDER BY assembly_id, contribution_ordinal",
             "SELECT * FROM context_assembly_selections ORDER BY assembly_id, plan_ordinal",
             ("SELECT detail.* FROM context_plan_details AS detail "
@@ -265,7 +268,7 @@ class EpochCase:
                 "SELECT * FROM checkpoint_context_source_snapshots ORDER BY checkpoint_id"
             ).fetchall(),
             self.connection.execute(
-                "SELECT * FROM checkpoint_context_source_states ORDER BY checkpoint_id, source_id"
+                "SELECT * FROM checkpoint_context_source_entries ORDER BY checkpoint_id, source_id"
             ).fetchall(),
         )
 
@@ -275,7 +278,7 @@ class EpochCase:
                 "SELECT model_call_id, assembly_id, dispatch_state FROM model_calls ORDER BY model_call_id"
             ).fetchall(),
             tuple((key, tuple(item["assembly_id"] for item in queue))
-                  for key, queue in sorted(self.saver._prepared_dispatches.items())),
+                  for key, queue in sorted(self.saver._pending_sealed_dispatches.items())),
         )
 
     def pending_rows(self):
@@ -582,7 +585,7 @@ def test_rewind_before_registration_preserves_only_automatic_source_tracking(
             operation="untrack", state=replace(registered, tracking_status="untracked"),
         ))
     assert case.connection.execute(
-        "SELECT count(*) FROM checkpoint_context_source_states WHERE checkpoint_id=? AND source_id=?",
+        "SELECT count(*) FROM checkpoint_context_source_entries WHERE checkpoint_id=? AND source_id=?",
         ("checkpoint-first", descriptor.source_id),
     ).fetchone() == (0,)
     before = canonical_json_bytes(case.snapshot(case.first).to_dict())
@@ -608,13 +611,16 @@ async def test_frozen_catalog_can_prepare_after_rewind_before_its_registration(
         "boxteam://workspace/test/skills/catalog-only/SKILL.md", "body:1",
         "目录说明不应激活此正文", description="回退前的目录说明",
     )
+    tools = ToolSetSnapshot(selection_revision=sha256_jcs({"skill_load": True}), policy_keys=("skill_catalog",),
+        tools=({"type": "function", "function": {"name": "skill_load", "description": "加载 Skill",
+                "parameters": {"type": "object", "properties": {}}}},))
     install_frozen_skill_catalog(case.manager, SkillCatalogActivationSnapshot(
         "catalog:1", {binding.name: binding},
     ), include_instructions=True, pending_catalog=None)
-    prepared = case.prepare("late-catalog")
+    prepared = case.prepare("late-catalog", supplier=lambda: tools)
     original = canonical_json_bytes(case.snapshot(prepared).to_dict())
     assert case.connection.execute(
-        "SELECT count(*) FROM checkpoint_context_source_states WHERE checkpoint_id=? AND source_id=?",
+        "SELECT count(*) FROM checkpoint_context_source_entries WHERE checkpoint_id=? AND source_id=?",
         ("checkpoint-first", "instruction:skill-catalog"),
     ).fetchone() == (0,)
 
@@ -629,7 +635,7 @@ async def test_frozen_catalog_can_prepare_after_rewind_before_its_registration(
     install_frozen_skill_catalog(case.manager, SkillCatalogActivationSnapshot(
         "catalog:2", {current.name: current},
     ), include_instructions=True, pending_catalog=None)
-    rebuilt = case.snapshot(case.prepare("regenerated-catalog"))
+    rebuilt = case.snapshot(case.prepare("regenerated-catalog", supplier=lambda: tools))
     assert rebuilt.seal_binding is not None
     root = rebuilt.seal_binding.root
     assert rebuilt.seal_binding.prefix.state.epoch.reason == EpochReason.REWIND
@@ -755,7 +761,7 @@ async def test_explicit_rewind_target_refusal_keeps_storage_and_runtime_before_v
     before_jsonl = jsonl.read_bytes()
     before_view, before_config = case.active_view(), deepcopy(case.config)
     cache_names = (
-        "_context_reconciliations", "_prepared_dispatches",
+        "_context_reconciliations", "_pending_sealed_dispatches",
         "_request_only_content", "_plan_request_content",
     )
     before_caches = tuple(deepcopy(getattr(case.saver, name)) for name in cache_names)
@@ -878,10 +884,6 @@ def test_source_failure_keeps_view_pending_versions_and_retry_is_atomic(epoch_ca
         ("SELECT * FROM database_meta ORDER BY singleton_id", ()),
         ("SELECT * FROM model_calls ORDER BY model_call_id", ()),
         (f"SELECT * FROM context_plans WHERE plan_id IN ({placeholders}) ORDER BY plan_id", plan_ids),
-        (f"SELECT * FROM context_plan_refs WHERE plan_id IN ({placeholders}) ORDER BY plan_id, ref_type, ref_id", plan_ids),
-        (f"SELECT * FROM context_plan_contributions WHERE plan_id IN ({placeholders}) ORDER BY plan_id, contribution_id", plan_ids),
-        (f"SELECT * FROM tool_set_snapshots WHERE plan_id IN ({placeholders}) ORDER BY plan_id, tool_set_snapshot_id", plan_ids),
-        ("SELECT plan_id, assembly_id FROM tool_set_snapshots WHERE assembly_id IS NOT NULL ORDER BY plan_id, tool_set_snapshot_id", ()),
     )
     before_seal_facts = tuple(case.connection.execute(query, params).fetchall() for query, params in seal_queries)
     case.connection.execute(
@@ -938,9 +940,6 @@ def test_source_failure_keeps_view_pending_versions_and_retry_is_atomic(epoch_ca
         case.owner.session_id, thread_id=case.owner.thread_id, plan_id=new_plans[0][0],
     )
     assert new_registration.plan_state == "unsealed" and new_registration.assembly_id is None
-    assert case.connection.execute(
-        "SELECT assembly_id FROM tool_set_snapshots WHERE plan_id=?", (new_plans[0][0],),
-    ).fetchall() == [(None,)]
     case.connection.execute("DROP TRIGGER refuse_restored_source")
     case.connection.commit()
     rebuild_reads.clear()
@@ -1280,7 +1279,7 @@ def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_contro
     )
     checkpoint_control = case.connection.execute(
         "SELECT tracking_status, latest_visible_committed_revision, latest_revision "
-        "FROM checkpoint_context_source_states WHERE checkpoint_id=? AND source_id='skill:debugging'",
+        "FROM checkpoint_context_source_entries WHERE checkpoint_id=? AND source_id='skill:debugging'",
         (checkpoint,),
     ).fetchone()
     assert checkpoint_control == ("untracked", "skill:2", "skill:2")
@@ -1303,7 +1302,7 @@ def test_earlier_anchor_retains_only_first_untracked_revision_and_visible_contro
     )
     assert case.connection.execute(
         "SELECT tracking_status, latest_visible_committed_revision, latest_revision "
-        "FROM checkpoint_context_source_states WHERE checkpoint_id=? AND source_id='skill:debugging'",
+        "FROM checkpoint_context_source_entries WHERE checkpoint_id=? AND source_id='skill:debugging'",
         (checkpoint,),
     ).fetchone() == checkpoint_control
     case.publisher.publish(SKILL_URI, "skill:wrong", "不可读取的当前来源", available=False)
@@ -1374,13 +1373,24 @@ async def test_actual_compaction_candidate_defers_epoch_and_rebuilds_frozen_sour
     case = epoch_case
     second = case.advance()
     second_bytes = canonical_json_bytes(case.snapshot(second).to_dict())
-    before_assemblies = case.saver.list_context_assemblies(
+    before_assemblies = read_retained_request_snapshots(
+        case.saver._storage,
         case.owner.session_id, case.owner.thread_id,
     )
-    await case.compact("source-epoch-compaction", compaction_summary_model)
+    history = case.saver._storage.storage
+    session_id, thread_id = case.owner.session_id, case.owner.thread_id
+    frozen, _ = await case.prepare_compaction("source-epoch-compaction", compaction_summary_model)
+    old_cut = history.published_fork_text_cut(session_id, thread_id)
+    before_naming = history.read_bounded_view_text(session_id, thread_id, recent_context=True, cut=old_cut)
+    assert before_naming is not None and "summary" not in {field.name for field in before_naming.fields}
+    case.adopt_compaction(frozen)
+    after_naming = history.read_bounded_view_text(session_id, thread_id, recent_context=True)
+    assert after_naming is not None and "summary" in {field.name for field in after_naming.fields}
+    assert history.read_bounded_view_text(session_id, thread_id, recent_context=True, cut=old_cut) == before_naming
     (pending,) = case.pending_rows()
     assert pending[2:] == ("compaction", "pending", None)
-    after_assemblies = case.saver.list_context_assemblies(
+    after_assemblies = read_retained_request_snapshots(
+        case.saver._storage,
         case.owner.session_id, case.owner.thread_id,
     )
     before_main_assemblies = tuple(
@@ -1493,6 +1503,35 @@ async def test_history_replay_preserves_existing_pending_transition(
     assert canonical_json_bytes(case.snapshot(retried).to_dict()) == canonical_json_bytes(rebuilt.to_dict())
 
 
+@pytest.mark.asyncio
+async def test_time_evidence_resumes_across_compaction_and_rejects_rewind(epoch_case, compaction_summary_model):
+    case = epoch_case
+    message = AIMessage(id="evidence-answer", content="可回读的原始答案")
+    case.checkpoint("evidence-answer", messages=[case.user, message], snapshot=True)
+    request = HistoryEvidenceRequest(mode="time_range", start="2000-01-01T00:00:00Z", end="2100-01-01T00:00:00Z", limit=1)
+
+    def read(cursor=None):
+        return case.saver.read_history_evidence(
+            case.owner.session_id, case.owner.thread_id, request.model_copy(update={"cursor": cursor}),
+        )
+
+    initial = read()
+    assert tuple(item.text for item in initial.items) == ("真实用户输入",)
+    assert initial.next_cursor and initial.boundary
+    await case.compact("time-evidence", compaction_summary_model)
+    continued = read(initial.next_cursor)
+    assert continued.boundary == initial.boundary
+    assert tuple(item.text for item in continued.items) == ("可回读的原始答案",)
+    assert continued.complete
+    assert tuple(item.text for item in read().items) == ("真实用户输入",)
+    case.saver.check_history_evidence_boundary(case.owner.session_id, case.owner.thread_id, initial.boundary)
+    case.rewind("checkpoint-first")
+    with pytest.raises(StaleTurnCursorError):
+        read(initial.next_cursor)
+    with pytest.raises(StaleTurnCursorError):
+        case.saver.check_history_evidence_boundary(case.owner.session_id, case.owner.thread_id, initial.boundary)
+
+
 @pytest.mark.parametrize("prune_middle", (False, True))
 async def test_turn_rewind_header_tracks_latest_continuous_graph_membership(
     epoch_case, prune_middle, session_bundle_factory, fork_deadlines,
@@ -1523,14 +1562,15 @@ async def test_turn_rewind_header_tracks_latest_continuous_graph_membership(
         "FROM checkpoints cp JOIN checkpoint_channels channel USING(checkpoint_id) "
         "JOIN context_views view ON view.view_id=channel.context_view_id "
         "JOIN context_view_item_blocks refs ON refs.view_id=view.view_id "
-        "JOIN context_membership_items member ON member.block_id=refs.block_id "
+        "JOIN context_membership_item_ids member ON member.block_id=refs.block_id "
         "WHERE channel.channel_name='messages' AND member.item_id=? ORDER BY view.control_sequence", (root_id,),
     ).fetchall()
     first, restored, after, shared = rows
     assert first[3] is not None and first[4] is None and first[3] != restored[3]
     assert restored[3] is not None and restored[4] is None
     assert after[1] == shared[1] == restored[1]
-    assert after[3:] == shared[3:] == (None, restored[2])
+    # 相同的共享块集保留同一冻结边界，不再为每个新 checkpoint 重建转接引用。
+    assert after[3:] == shared[3:] == restored[3:]
     expected = "checkpoint-without-current-root"
     with case.scope():
         if prune_middle:
@@ -1803,7 +1843,7 @@ async def test_full_copy_preserves_original_versions_transition_and_prefix(
             assert connection.execute("SELECT * FROM context_source_control_states ORDER BY source_id").fetchall() == source_control_payloads
             versions = tuple(connection.execute(query).fetchall() for query in (
                 "SELECT * FROM checkpoint_context_source_snapshots ORDER BY checkpoint_id",
-                "SELECT * FROM checkpoint_context_source_states ORDER BY checkpoint_id,source_id",
+                "SELECT * FROM checkpoint_context_source_entries ORDER BY checkpoint_id,source_id",
             ))
             assert [row for row in versions[0] if row[0] in source_checkpoint_ids] == list(source_versions[0])
             assert [row for row in versions[1] if row[0] in source_checkpoint_ids] == list(source_versions[1])

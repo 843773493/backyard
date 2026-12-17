@@ -26,7 +26,7 @@ test("真实 SSE 批次按完整 owner 写附件摘要并排除其它会话的 p
   const scope = `gateway_a::${sessionId}`;
   const otherScope = `gateway_b::${sessionId}`;
   let current: AppState = { ...INITIAL_APP_STATE, currentSession: { session_id: sessionId } as AppState["currentSession"],
-    currentSessionWorkspaceId: "gateway_a", eventQueuesBySession: new Map(), pendingConversations: new Map(),
+    currentSessionWorkspaceId: "gateway_a", eventQueuesByThreadScope: new Map(), pendingConversations: new Map(),
     pendingQueueVersions: new Map(),
     sessionAttachmentSummaries: new Map([[otherScope, { count: 1, names: ["B.txt"], latestAt: null }]]) };
   const event = (payloadSession: string, name: string): SessionStreamEvent => ({
@@ -57,7 +57,7 @@ test("Trace保留Goal诊断事件，但不能第二次写入统一任务的Goal�
     setState: update => { current = typeof update === "function" ? update(current) : update; } });
   expect(current.currentGoal).toBe(goal);
   expect(current.currentGoalSyncVersion).toBe(3);
-  expect(current.eventQueuesBySession.get("workspace-session-main")?.some(item =>
+  expect(current.eventQueuesByThreadScope.get("workspace-session-main")?.some(item =>
     item.kind === "trace" && item.event.type === "goal_cleared")).toBe(true);
 });
 
@@ -244,7 +244,7 @@ for (const entry of ["session", "workspace"] as const) {
         timestamp: "2026-10-14T00:00:00Z", raw: {},
       }, "cursor_selection_a"));
       await flush();
-      expect(latest.eventQueuesBySession.get(sessionScopeKey(workspaceA, sessionA.session_id))?.some(
+      expect(latest.eventQueuesByThreadScope.get(sessionScopeKey(workspaceA, sessionA.session_id))?.some(
         (event) => event.kind === "trace" && event.event.event_id === "evt_selection_a",
       )).toBe(true);
       act(() => select(workspaceB, sessionB.session_id));

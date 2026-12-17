@@ -214,9 +214,9 @@ async def test_state_and_wakeup_rollback_together_and_retry_does_not_revert_newe
 ) -> None:
     case = source_case
     session_id, thread_id, _target_uri = await _target(case)
-    orchestrator = case.container.session_orchestrator
+    dispatcher = case.container.runtime_source_dispatcher
     message = internal_message_factory.build(kind="checkpoint_reminder", control="atomic-state-original-private")
-    arguments = {"thread_id": thread_id, "source_id": "state:rollback", "idempotency_key": "atomic-state", "context_mode": "state", "task_trigger": "automation"}
+    arguments = {"source_id": "state:rollback", "idempotency_key": "atomic-state", "context_mode": "state", "task_trigger": "persistent_task"}
     writer = case.container.checkpointer._storage.checkpoints
     original = writer._apply_source_lifecycle_decision_transaction
 
@@ -230,21 +230,21 @@ async def test_state_and_wakeup_rollback_together_and_retry_does_not_revert_newe
     with monkeypatch.context() as fault:
         fault.setattr(writer, "_apply_source_lifecycle_decision_transaction", fail_after_state)
         with pytest.raises(RuntimeError, match="state-written-before-wakeup-fault"):
-            await orchestrator.submit_runtime_event(session_id, message, **arguments)
+            await dispatcher.submit(session_id, thread_id, message, **arguments)
     for table in ("item_catalog", "context_source_control_states", "executions", "execution_queue", "runtime_execution_wakeups"):
         assert case.sql(session_id, thread_id, f"SELECT COUNT(*) FROM {table}") == [(0,)]
     assert await case.container.job_service.list(session_id=session_id) == []
     call, = await case.plan(session_id, [{"content": "状态与执行共同接受。"}])
-    accepted = await orchestrator.submit_runtime_event(session_id, message, **arguments)
+    accepted = await dispatcher.submit(session_id, thread_id, message, **arguments)
     await _job(case, accepted.job_id)
     assert _wire_text(case.request(call)["messages"]).count("atomic-state-original-private") == 1
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM item_catalog WHERE item_id GLOB 'item-rstate_*'") == [(1,)]
     assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(1,)]
     frozen = case.sql(session_id, thread_id, "SELECT execution_id,job_id,source_item_id FROM runtime_execution_wakeups")
-    newer = await orchestrator.publish_runtime_context(session_id,
+    newer = await dispatcher.publish_context(session_id, thread_id,
         internal_message_factory.build(kind="checkpoint_reminder", control="atomic-state-newer-private"),
-        thread_id=thread_id, source_id="state:rollback", idempotency_key="atomic-newer", context_mode="state")
-    retried = await orchestrator.submit_runtime_event(session_id, message, **arguments)
+        source_id="state:rollback", idempotency_key="atomic-newer", context_mode="state")
+    retried = await dispatcher.submit(session_id, thread_id, message, **arguments)
     assert (retried.message_id, retried.job_id) == (accepted.message_id, accepted.job_id)
     assert case.sql(session_id, thread_id, "SELECT execution_id,job_id,source_item_id FROM runtime_execution_wakeups") == frozen
     assert case.sql(session_id, thread_id, "SELECT latest_revision FROM context_source_control_states WHERE source_id='state:rollback'") == [(newer.revision,)]

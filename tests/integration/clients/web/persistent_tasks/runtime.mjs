@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
-import { openWorkbench, selectThread, sessionTasks, automation } from "./workbench.mjs";
+import { openWorkbench, selectThread, sessionTasks, persistentTasksPanel } from "./workbench.mjs";
 import { testControl } from "../../../../support/e2e_control/browser_client.mjs";
 
 const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
@@ -53,7 +53,7 @@ try {
   assert.equal(initial.runtime.state, "running");
   const task = initial.items.find((item) => item.configuration?.name === "恢复期间暂停的任务");
   assert(task);
-  const panel = await automation(page);
+  const panel = await persistentTasksPanel(page);
   await panel.getByRole("button", { name: /恢复期间暂停的任务/ }).click();
   await request("/api/v1/_test/task-runtime/stop", {});
   await panel.getByRole("status").filter({ hasText: "持久任务运行时：已停止" }).waitFor();

@@ -46,15 +46,19 @@ def _serve(connection: Connection) -> None:
         with send_lock:
             connection.send(message)
 
-    def observe(token: int, root: Path, options: dict[str, object], stop: Event) -> None:
+    def observe(token: int, roots: tuple[Path, ...], options: dict[str, object], stop: Event) -> None:
         try:
-            for changes in watch(root, stop_event=stop, **options):
+            first = True
+            for changes in watch(*roots, stop_event=stop, **options):
+                if not changes and not first:
+                    continue
+                first = False
                 # 在进入跨进程缓冲前用单个缺口替代过大的原生批次。
                 overflow = (len(changes) > _MAX_BATCH_CHANGES or
                             sum(len(path.encode("utf-8", errors="surrogatepass")) for _, path in changes) > _MAX_BATCH_PATH_BYTES)
                 send(("batch", token, None if overflow else changes))
         except BaseException as error:  # noqa: BLE001 - 把原生错误交回原监听 owner。
-            error.add_note(f"原生文件监听：root={root}\n" + traceback.format_exc())
+            error.add_note(f"原生文件监听：root={roots[0]}, count={len(roots)}\n" + traceback.format_exc())
             send(("error", token, error))
         finally:
             send(("stopped", token, None))
@@ -66,9 +70,9 @@ def _serve(connection: Connection) -> None:
             if command == "shutdown":
                 break
             if command == "start":
-                root, options = payload
+                roots, options = payload
                 stop = Event()
-                thread = Thread(target=observe, args=(token, root, options, stop))
+                thread = Thread(target=observe, args=(token, roots, options, stop))
                 workers[token] = (thread, stop)
                 thread.start()
             elif command == "stop":
@@ -133,25 +137,34 @@ class FileWatchRuntime:
         try:
             while True:
                 message = cast(_Message, await asyncio.to_thread(self._connection.recv))
-                await self._queues[message[1]].put(message)
+                kind, token, _ = message
+                queue = self._queues[token]
+                if kind == "batch" and not queue.empty():
+                    # 单个慢观察方只丢自己的变化细节，不阻塞其它路径或停止回执。
+                    # 同一 token 的所有 batch 均在 error／stopped 之前。
+                    queue.get_nowait()
+                    message = ("batch", token, None)
+                queue.put_nowait(message)
         except (EOFError, OSError) as error:
             if self._close_owner is None:
                 failure = RuntimeError(f"文件监听进程意外断开: {type(error).__name__}: {error}")
                 failure.__cause__ = error
                 self._failure = failure
                 for token, queue in tuple(self._queues.items()):
-                    await queue.put(("error", token, failure))
-                    await queue.put(("stopped", token, None))
+                    queue.put_nowait(("error", token, failure))
+                    queue.put_nowait(("stopped", token, None))
 
-    async def watch(self, root: Path, **options: object) -> AsyncIterator[_Changes | None]:
+    async def watch(self, root: Path, *additional: Path, **options: object) -> AsyncIterator[_Changes | None]:
         await self._start()
         self._next_token += 1
         token = self._next_token
-        queue: asyncio.Queue[_Message] = asyncio.Queue(maxsize=1)
+        # reader 每个 token 保留至多一个有界数据批和不可丢的终结回执。
+        queue: asyncio.Queue[_Message] = asyncio.Queue()
         self._queues[token] = queue
         stopped = False
+        start = asyncio.create_task(self._send("start", token, ((root, *additional), options)))
         try:
-            await self._send("start", token, (root, options))
+            await asyncio.shield(start)
             while True:
                 kind, _, payload = await queue.get()
                 if kind == "stopped":
@@ -163,6 +176,8 @@ class FileWatchRuntime:
         finally:
             async def release() -> None:
                 if not stopped:
+                    # start 可能还在等发送锁；只有已交给原生进程的 token 才有停止回执。
+                    await start
                     if self._failure is None:
                         try:
                             await self._send("stop", token)

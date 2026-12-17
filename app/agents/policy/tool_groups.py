@@ -43,20 +43,11 @@ TERMINAL_TOOL_NAMES = frozenset(("exec_command", "write_stdin", *TERMINAL_EXTENS
 
 DIRECT_AGENT_COLLABORATION_TOOL_NAMES = frozenset(
     {
-        "send_message_to_session",
+        "send_message_to_thread",
         "inspect_thread_activity",
         "withdraw_thread_message",
-        "wait_for_session",
+        "wait_for_thread",
         "task",
-        "create_team",
-        "list_my_teams",
-        "get_team_board",
-        "create_team_member",
-        "assign_team_task",
-        "update_team_task",
-        "control_team_task",
-        "steer_team_task",
-        "send_message_to_team",
     }
 )
 AGENT_COLLABORATION_EXTENSION_TOOL_NAMES = frozenset(
@@ -81,6 +72,8 @@ def catalog_group_for_tool(tool_name: str) -> ToolGroupDefinition:
 
 def catalog_group_for_custom_tool(spec: ParsedCustomToolSpec) -> ToolGroupDefinition:
     """声明的扩展工具沿用具名业务分组，其余按工厂模块归组。"""
+    if spec.group is not None:
+        return spec.group
     group = catalog_group_for_tool(spec.name)
     if group != DEFAULT_TOOL_GROUP:
         return group

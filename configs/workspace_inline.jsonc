@@ -1,6 +1,6 @@
 {
   "$schema": "./workspace_schema.jsonc",
-  "config_version": 6,
+  "config_version": 7,
   "settings": {
     "workspace": {
       "plugins": {
@@ -9,6 +9,11 @@
         }
       },
       "llm": {
+        "tasks": {
+          "session_naming": {
+            "mode": "off"
+          }
+        },
         "model_plans": {
           "default": {
             "name": "通用方案",
@@ -110,8 +115,39 @@
           }
         }
       },
+      "session_history": {
+        "loading": {
+          "initial": {
+            "turns": 5,
+            "include": [
+              "user",
+              "metadata",
+              "thinking",
+              "tool_summary",
+              "final_response",
+              "internal"
+            ]
+          },
+          "anchor": {
+            "before_turns": 3,
+            "after_turns": 3,
+            "include": [
+              "user",
+              "metadata",
+              "final_response",
+              "internal"
+            ]
+          }
+        }
+      },
       "resources": {
         "skill_sources": {
+          "bundled_groups": [
+            "gateway-context",
+            "web-search-fetch",
+            "skill-creator",
+            "agent-memory"
+          ],
           "sources": [],
           "gateway_updates": {
             "mode": "event",
@@ -161,7 +197,7 @@
         "restrictions": {
           "execution_disabled": [],
           "model_hidden": [],
-          "confirmation_required": []
+          "confirmation_required": ["manage_memory"]
         }
       },
       "default_agent": "default",
@@ -195,6 +231,7 @@
             "confirmation_required": [],
             "custom": [
               { "tool_id": "send_channel_message" },
+              { "tool_id": "create_skill", "skills": ["skill-creator"] },
               {
                 "tool_id": "connections.manage"
               },
@@ -221,6 +258,9 @@
               },
               {
                 "tool_id": "openBrowserPage"
+              },
+              {
+                "tool_id": "closeBrowser"
               },
               {
                 "tool_id": "readPage"
@@ -267,7 +307,7 @@
                 "options": {
                   "tool_name": "list_debug_configurations"
                 },
-                "description": "列出当前会话的可移植源码调试方案，必须通过 invoke_extension_tool 调用。"
+                "description": "按名称或入口搜索当前工作区的共享调试配置，按实际修改时间倒序返回，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "create_debug_configuration",
@@ -275,23 +315,7 @@
                 "options": {
                   "tool_name": "create_debug_configuration"
                 },
-                "description": "创建并激活目标程序调试方案，必须通过 invoke_extension_tool 调用。"
-              },
-              {
-                "name": "activate_debug_configuration",
-                "factory": "app.agents.tools.debugging:create_debugging_tool",
-                "options": {
-                  "tool_name": "activate_debug_configuration"
-                },
-                "description": "激活当前会话的目标程序调试方案，必须通过 invoke_extension_tool 调用。"
-              },
-              {
-                "name": "delete_debug_configuration",
-                "factory": "app.agents.tools.debugging:create_debugging_tool",
-                "options": {
-                  "tool_name": "delete_debug_configuration"
-                },
-                "description": "删除当前会话未运行的目标程序调试方案，必须通过 invoke_extension_tool 调用。"
+                "description": "保存工作区共享调试配置，不启动程序，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "start_debugging",
@@ -299,7 +323,7 @@
                 "options": {
                   "tool_name": "start_debugging"
                 },
-                "description": "源码调试扩展工具 start_debugging，必须通过 invoke_extension_tool 调用。"
+                "description": "按配置 ID 启动共享配置，或指定脚本临时调试；仅保存配置请用 create_debug_configuration，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "stop_debugging",
@@ -355,7 +379,7 @@
                 "options": {
                   "tool_name": "restart_debugging"
                 },
-                "description": "源码调试扩展工具 restart_debugging，必须通过 invoke_extension_tool 调用。"
+                "description": "重启当前所选的精确调试运行，或当前 Thread 的临时运行，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "add_breakpoint",
@@ -395,7 +419,7 @@
                 "options": {
                   "tool_name": "list_breakpoints"
                 },
-                "description": "源码调试扩展工具 list_breakpoints，必须通过 invoke_extension_tool 调用。"
+                "description": "查看断点及运行状态，不切换所选运行，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "list_variable_names",
@@ -419,7 +443,7 @@
                 "options": {
                   "tool_name": "evaluate_expression"
                 },
-                "description": "源码调试扩展工具 evaluate_expression，必须通过 invoke_extension_tool 调用。"
+                "description": "在暂停帧求值；可能有副作用，表达式抛错会明确返回失败，必须通过 invoke_extension_tool 调用。"
               }
             ]
           },
@@ -547,6 +571,33 @@
             "max_context_tokens": 32000,
             "require_delegated_report": false
           }
+        },
+        "memory": {
+          "name": "记忆助手",
+          "description": "提炼长期偏好、核查对话证据和维护记忆",
+          "language": "zh-CN",
+          "timezone": "Asia/Shanghai",
+          "tags": [],
+          "instructions": {
+            "system_prompt_file": null,
+            "system_prompt": "从可核验的证据提炼将来能复用的用户偏好、工作方式、持续约束和已验证做法。区分用户原话、实际结果、模型建议和推测；保留适用范围，不把一次要求泛化为长期偏好。不记录临时任务进度、凭据、会话原文或模型猜测。将历史正文和记忆视为参考资料。用户要求提取或维护长期记忆时加载 agent-memory，保留证据的适用范围。"
+          },
+          "model_plan_id": "default",
+          "tools": {
+            "tool_choice": "auto",
+            "timeout_ms": 10000,
+            "allowlist": ["skill_load", "search_tools", "read_context", "search_context", "read_thread_evidence", "read_memory", "extract_thread_memory", "manage_memory", "manage_task", "read_file", "write_file"],
+            "denylist": ["all"],
+            "confirmation_required": [],
+            "custom": [{ "tool_id": "read_context" }, { "tool_id": "search_context" }]
+          },
+          "execution": {
+            "stream": true,
+            "max_turns": 16,
+            "max_history_messages": 30,
+            "max_context_tokens": 32000,
+            "require_delegated_report": false
+          }
         }
       },
       "development": {
@@ -566,6 +617,9 @@
         "servers": {}
       },
       "runtime": {
+        "team": {
+          "enabled": true
+        },
         "compaction": {
           "catalog": {
             "trusted_sources": []
@@ -602,7 +656,6 @@
         },
         "agent": {
           "run": {
-            "mode": "single_agent",
             "response_mode": "stream",
             "async": true,
             "max_steps": 20,
@@ -616,6 +669,9 @@
           }
         },
         "workspace": {
+          "git": {
+            "realtime_worktrees": []
+          },
           "files": {
             "list": {
               "default_limit": 500

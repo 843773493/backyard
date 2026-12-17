@@ -29,7 +29,7 @@ from tests.support.terminal_runtime.startup_failure import (
 
 @pytest.mark.parametrize("mode", ["stop-succeeds", "stop-fails"])
 @pytest.mark.parametrize("fail_sink", [False, True], ids=["healthy-log", "failed-log"])
-async def test_startup_failure_requires_tree_and_worker_stop_before_receipt(
+async def test_startup_failure_requires_native_tree_exit_before_receipt(
     terminal_service: TerminalService, mode: str, fail_sink: bool,
 ) -> None:
     service = terminal_service
@@ -51,9 +51,9 @@ async def test_startup_failure_requires_tree_and_worker_stop_before_receipt(
         }))
         try:
             observed = await wait_observed(service.control)
-            root, child, worker = [observed[key] for key in ("root", "child", "worker")]
-            assert root["processSessionId"] == root["pid"] == child["processSessionId"]
-            assert worker["pid"] != root["pid"]
+            root, child, supervisor = [observed[key] for key in ("root", "child", "supervisor")]
+            assert root["processSessionId"] == supervisor["pid"] == child["processSessionId"]
+            assert supervisor["pid"] != root["pid"]
             failed = await creation
             assert failed.status_code == 500, failed.text
             assert failed.json()["error"] == (
@@ -78,7 +78,7 @@ async def test_startup_failure_requires_tree_and_worker_stop_before_receipt(
                 assert "creation_receipt" not in failed.json()
                 assert snapshot["status"] == record["status"] == "created"
                 assert snapshot["reconciliation_status"] == record["reconciliation_status"] == "unknown"
-                assert snapshot["pty_worker_pid"] == worker["pid"]
+                assert snapshot["pty_worker_pid"] == supervisor["pid"]
                 assert all(is_executing(identity) for identity in observed.values())
             else:
                 assert failed.json()["creation_receipt"] == {
@@ -105,7 +105,7 @@ async def test_startup_failure_requires_tree_and_worker_stop_before_receipt(
                 assert all(not is_executing(identity) for identity in observed.values())
             records = read_terminal_state(state_file)["terminals"]
             record = next(record for record in records if record["terminal_id"] == terminal_id)
-            assert all(record[key] == snapshot[key] for key in record)
+            assert all(record[key] == snapshot[key] for key in record if key != "buffer_dimensions")
             (service.control / "fail-sink").unlink(missing_ok=True)
             assert (await client.post(f"/api/terminals/{peer_id}/kill", json={})).status_code == 200
             assert not is_executing({"pid": peer_snapshot["os_pid"], "processStartTime": peer_snapshot["process_start_time"]})
@@ -165,13 +165,12 @@ async def test_cwd_rejection_keeps_not_created_receipt_and_same_target_retry(
 
 
 @pytest.mark.parametrize("lose_proof", [False, True], ids=["late-stop-proof", "missing-stop-proof"])
-async def test_late_native_identity_and_verified_worker_receipt_settle_original_creation(
+async def test_native_stop_receipt_settles_original_creation(
     terminal_service: TerminalService, lose_proof: bool,
 ) -> None:
     service = terminal_service
     terminal_id = f"term_{uuid4().hex}"
-    (service.control / "mode").write_text("late-native-identity")
-    (service.control / "late-native-identity").touch()
+    (service.control / "mode").write_text("stop-receipt")
     if lose_proof:
         (service.control / "drop-stop-proof").touch()
     headers = service.headers
@@ -183,15 +182,16 @@ async def test_late_native_identity_and_verified_worker_receipt_settle_original_
         assert failed.status_code == 500, failed.text
         observed = await wait_observed(service.control)
         before, = [json.loads(line) for line in (service.control / "shutdown-observations.jsonl").read_text().splitlines()]
-        assert before["pid"] is None
+        assert before["pid"] == observed["root"]["pid"]
         original, = before["state"]["terminals"]
-        assert original["terminal_id"] == terminal_id and original["os_pid"] is None
+        assert original["terminal_id"] == terminal_id and original["os_pid"] == before["pid"]
         assert original["status"] == "created" and original["reconciliation_status"] == "unknown"
         response = await client.get(f"/api/terminals/{terminal_id}")
         assert response.status_code == 200, response.text
         snapshot = response.json()["data"]
         assert snapshot["os_pid"] == observed["root"]["pid"]
-        assert snapshot["transport_owner_revision"] == 7 and snapshot["pty_worker_pid"] is None
+        assert snapshot["transport_owner_revision"] == 7
+        assert snapshot["pty_worker_pid"] == (observed["supervisor"]["pid"] if lose_proof else None)
         assert snapshot["status"] == ("created" if lose_proof else "terminated")
         assert snapshot["reconciliation_status"] == ("unknown" if lose_proof else "verified")
         receipts_file = service.control / "stop-receipts.jsonl"
@@ -202,14 +202,18 @@ async def test_late_native_identity_and_verified_worker_receipt_settle_original_
             while any(is_executing(identity) for identity in observed.values()):
                 await asyncio.sleep(0.02)
         if lose_proof:
-            assert "creation_receipt" not in failed.json(), "Worker退出不能替代丢失的停止证明"
+            assert "creation_receipt" not in failed.json(), "监督器进程退出不能替代丢失的停止回执"
         else:
             assert failed.json()["creation_receipt"] == {
                 "resource_id": terminal_id, "workspace_id": service.workspace_id, "owner_revision": 7,
                 "outcome": "failed", "resource": snapshot,
             }
         record, = read_terminal_state(service.root / ".boxteam/terminal-manager/terminals.sqlite")["terminals"]
-        assert all(snapshot[key] == value for key, value in record.items())
+        assert all(snapshot[key] == value for key, value in record.items() if key != "buffer_dimensions")
+        if lose_proof:
+            stopped = await client.post(f"/api/terminals/{terminal_id}/kill", json={})
+            assert stopped.status_code == 200, stopped.text
+            assert stopped.json()["data"]["terminal"]["reconciliation_status"] == "verified"
         service.run.write_result("passed", {"lose_proof": lose_proof, "observed": observed,
                                            "before_shutdown": before, "receipt": receipts, "after": snapshot,
-                                           "scope": "Linux真实HTTP/PTY与原Worker IPC延迟/丢回执；不代native阻塞、冷接管、Windows或Gateway/Web"})
+                                           "scope": "Linux真实HTTP/PTY与原生停止回执；不代native阻塞、冷接管、Windows或Gateway/Web"})

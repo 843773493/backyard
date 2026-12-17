@@ -1,4 +1,4 @@
-"""真实Worker错误与诊断writer次错不能跳过PTY停止及退出状态发布。"""
+"""真实PTY输出错误与诊断writer次错不能跳过PTY停止及退出状态发布。"""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from tests.support.terminal_runtime.exit_diagnostics import (
 
 
 @pytest.mark.parametrize("fail_sink", [False, True], ids=["healthy-log", "failed-log"])
-async def test_worker_error_stops_real_tree_and_persists_before_diagnostic_failure_exit(
+async def test_output_failure_stops_real_tree_and_persists_before_diagnostic_failure_exit(
     terminal_service: TerminalService, fail_sink: bool,
     prepared_developer_tools_package: Path,
 ) -> None:
@@ -62,7 +62,7 @@ while True: signal.pause()
         identities = [{"pid": process.pid, "created_at": process.create_time()} for process in tracked]
         if fail_sink:
             (control / "fail-sink").touch()
-        (control / "fail-worker").touch()
+        (control / "fail-output").touch()
         if fail_sink:
             assert await asyncio.to_thread(backend.wait, timeout=10) == 1
             before_fatal = json.loads((control / "before-fatal.json").read_text())
@@ -73,7 +73,7 @@ while True: signal.pause()
                 while True:
                     current = await client.get(f"/api/terminals/{terminal_id}")
                     assert current.status_code == 200, current.text
-                    if current.json()["data"]["release_reason"] == "pty_worker_error":
+                    if current.json()["data"]["release_reason"] == "pty_exit_cleanup_failed":
                         break
                     await asyncio.sleep(0.02)
             assert backend.poll() is None
@@ -91,198 +91,37 @@ while True: signal.pause()
         assert record["process_session_id"] == snapshot["process_session_id"]
         assert record["process_start_time"] == snapshot["process_start_time"]
         assert record["transport_owner_revision"] == 4
-        assert record["status"] == "exited" and record["reconciliation_status"] == "unknown"
-        assert record["release_reason"] == ("pty_exit_cleanup_failed" if fail_sink else "pty_worker_error")
+        assert record["status"] == "exited" and record["reconciliation_status"] == "verified"
+        assert record["release_reason"] == "pty_exit_cleanup_failed"
         assert record["args"] == ["-c", workload], "用户原生输入仍按原合同保留"
         attempts = [json.loads(line)["chunk"] for line in (control / "attempts.jsonl").read_text().splitlines()]
-        assert len(attempts) == (2 if fail_sink else 1)
-        assert "受控Worker I/O失败" in attempts[0] and str(control / "private-pty") in attempts[0]
+        assert len(attempts) == 1
+        assert "受控 PTY 输出失败" in attempts[0] and str(control / "private-pty") in attempts[0]
         if fail_sink:
             diagnostics = "\n".join(file.read_text() for file in run.artifacts_dir.glob("terminal-plugin-*.stderr.log"))
-            assert "受控Worker I/O失败" in diagnostics and "ENOTDIR" in diagnostics
-            # 独立重启只读原产品发布记录；不代填恢复状态或重发Worker故障。
+            assert "受控 PTY 输出失败" in diagnostics and "ENOTDIR" in diagnostics
+            # 独立重启只读原产品发布记录；不代填恢复状态或重发输出故障。
             cold = start_developer_tools_plugin(plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
             try:
                 client.headers.update(cold.headers)
                 current = await client.get(f"/api/terminals/{terminal_id}")
                 assert current.status_code == 200, current.text
-                assert all(current.json()["data"][key] == value for key, value in record.items())
+                assert all(current.json()["data"][key] == value for key, value in record.items() if key != "buffer_dimensions")
             finally:
                 stop_developer_tools_plugin(cold)
         run.write_result("passed", {"fail_sink": fail_sink, "identities": identities,
-                                   "scope": "真实HTTP/Node/PTY父子及Worker错误、日志writer、冷Manager读取；不代Gateway/Web、Windows或未知停止接管"})
+                                   "scope": "真实HTTP/Node/PTY父子及输出错误、日志writer、冷Manager读取；不代Gateway/Web、Windows或未知停止接管"})
 
 
-@pytest.mark.parametrize("cold", [False, True], ids=["same-manager", "cold-manager"])
-@pytest.mark.parametrize("action", ["kill", "delete"])
-async def test_unknown_exit_without_worker_can_retry_management_with_original_process_identity(
-    terminal_service: TerminalService, cold: bool, action: str,
-    prepared_developer_tools_package: Path,
+@pytest.mark.parametrize("drop_receipt", [False, True], ids=["confirmed", "missing-receipt"])
+async def test_natural_exit_preserves_identity_and_reconciles_missing_receipt(
+    terminal_service: TerminalService, drop_receipt: bool,
 ) -> None:
     run, plugin, url, workspace_id, root, control, tracked = terminal_service
     backend = plugin.process
     terminal_id = f"term_{uuid4().hex}"
-    workload = f"""
-import json, os, signal
-from pathlib import Path
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-signal.signal(signal.SIGHUP, signal.SIG_IGN)
-child = os.fork()
-if child == 0:
-    while True: signal.pause()
-Path({str(control / 'workload.pending')!r}).write_text(json.dumps({{'child_pid': child}}))
-Path({str(control / 'workload.pending')!r}).replace({str(control / 'workload.json')!r})
-while True: signal.pause()
-"""
-    headers = plugin.headers
-    async with httpx.AsyncClient(base_url=url, headers=headers, timeout=15, trust_env=False) as client:
-        created = await client.post("/api/terminals", json={
-            "terminal_id": terminal_id, "workspace_id": workspace_id, "owner_revision": 4,
-            "command": sys.executable, "args": ["-c", workload],
-        })
-        assert created.status_code == 200, created.text
-        original = created.json()["data"]
-        root_process, worker = psutil.Process(original["os_pid"]), psutil.Process(original["pty_worker_pid"])
-        tracked.extend([root_process, worker])
-        async with asyncio.timeout(8):
-            while not (control / "workload.json").is_file():
-                await asyncio.sleep(0.02)
-        child = psutil.Process(json.loads((control / "workload.json").read_text())["child_pid"])
-        tracked.append(child)
-        identities = [{"pid": process.pid, "created_at": process.create_time()} for process in tracked]
-        (control / "fail-stop").touch()
-        (control / "fail-worker").touch()
-        state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
-        async with asyncio.timeout(8):
-            while True:
-                record = read_terminal_state(state_file)["terminals"][0]
-                if record["status"] == "exited" and record["release_reason"] == "pty_exit_cleanup_failed" and not executing(worker):
-                    break
-                await asyncio.sleep(0.02)
-        assert record["reconciliation_status"] == "unknown"
-        assert executing(root_process) and executing(child)
-        assert backend.poll() is None
-        diagnostics = [json.loads(line)["chunk"] for line in (control / "attempts.jsonl").read_text().splitlines()]
-        assert len(diagnostics) == 2
-        assert "受控首次停止失败" in diagnostics[1] and "EPERM" in diagnostics[1]
-        active_plugin = plugin
-        if cold:
-            stop_developer_tools_plugin(plugin)
-            assert executing(root_process) and executing(child)
-            active_plugin = start_developer_tools_plugin(plugin_id="terminal", backend_port=plugin.port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
-            client.headers.update(active_plugin.headers)
-            url = active_plugin.http_url
-        try:
-            observed = await client.get(f"/api/terminals/{terminal_id}")
-            assert observed.status_code == 200, observed.text
-            unknown = observed.json()["data"]
-            assert unknown["pty_worker_pid"] is None
-            assert unknown["status"] == "exited" and unknown["reconciliation_status"] == "unknown"
-            assert all(unknown[key] == original[key] for key in ("os_pid", "process_session_id", "process_start_time", "created_at", "transport_owner_revision"))
-            stopped = await (client.post(f"/api/terminals/{terminal_id}/kill", json={}) if action == "kill"
-                             else client.delete(f"/api/terminals/{terminal_id}"))
-            assert stopped.status_code == 200, stopped.text
-            if action == "kill":
-                assert stopped.json()["data"]["killed"] is True
-            else:
-                assert stopped.json()["data"]["deleted"] is True
-            snapshot = stopped.json()["data"]["terminal"]
-            assert snapshot["status"] == ("terminated" if action == "kill" else "deleted")
-            assert snapshot["reconciliation_status"] == "verified"
-            assert snapshot["os_pid"] == original["os_pid"] and snapshot["transport_owner_revision"] == 4
-            assert all(not executing(process) for process in tracked)
-            record = read_terminal_state(state_file)["terminals"][0]
-            assert all(snapshot[key] == value for key, value in record.items())
-            assert len((control / "starts.jsonl").read_text().splitlines()) == 1
-            # 已核实终态重复请求不再触及任何进程，也不创建新执行。
-            repeated = await (client.post(f"/api/terminals/{terminal_id}/kill", json={}) if action == "kill"
-                              else client.delete(f"/api/terminals/{terminal_id}"))
-            assert repeated.status_code == 200, repeated.text
-            if action == "kill":
-                assert repeated.json()["data"]["killed"] is False
-            assert len((control / "starts.jsonl").read_text().splitlines()) == 1
-            run.write_result("passed", {"cold": cold, "action": action, "identities": identities,
-                                       "scope": "原HTTP管理重试、真实PTY父子停止及冷Manager原身份核验；不代Python lease、Gateway/Web、Windows或无PID接管"})
-        finally:
-            if cold:
-                stop_developer_tools_plugin(active_plugin)
-
-
-@pytest.mark.parametrize("action", ["kill", "delete"])
-async def test_pty_exit_retains_unconfirmed_worker_for_management_retry(
-    terminal_service: TerminalService, action: str,
-) -> None:
-    run, plugin, url, workspace_id, root, control, tracked = terminal_service
-    backend = plugin.process
-    terminal_id = f"term_{uuid4().hex}"
-    (control / "retain-worker").touch()
-    workload = f"""
-import time
-from pathlib import Path
-while not Path({str(control / 'exit-pty')!r}).exists(): time.sleep(0.02)
-"""
-    headers = plugin.headers
-    async with httpx.AsyncClient(base_url=url, headers=headers, timeout=15, trust_env=False) as client:
-        created = await client.post("/api/terminals", json={
-            "terminal_id": terminal_id, "workspace_id": workspace_id, "owner_revision": 4,
-            "command": sys.executable, "args": ["-c", workload],
-        })
-        assert created.status_code == 200, created.text
-        original = created.json()["data"]
-        pty, worker = psutil.Process(original["os_pid"]), psutil.Process(original["pty_worker_pid"])
-        tracked.extend([pty, worker])
-        identities = [{"pid": process.pid, "created_at": process.create_time()} for process in tracked]
-        (control / "exit-pty").touch()
-        try:
-            async with asyncio.timeout(8):
-                while not (control / "worker-exit-attempts.jsonl").is_file() or executing(pty):
-                    await asyncio.sleep(0.02)
-            assert executing(worker), "PTY退出不能代替原Worker的退出证明"
-            observed = await client.get(f"/api/terminals/{terminal_id}")
-            assert observed.status_code == 200, observed.text
-            assert observed.json()["data"]["pty_worker_pid"] == worker.pid, "退出未确认时必须保留原Worker句柄"
-            state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
-            async with asyncio.timeout(8):
-                while True:
-                    record = read_terminal_state(state_file)["terminals"][0]
-                    if record["release_reason"] == "pty_exit_cleanup_failed":
-                        break
-                    await asyncio.sleep(0.02)
-            assert record["status"] == "exited" and record["reconciliation_status"] == "unknown"
-            observed = await client.get(f"/api/terminals/{terminal_id}")
-            retained = observed.json()["data"]
-            assert retained["pty_worker_pid"] == worker.pid and executing(worker)
-            assert all(retained[key] == original[key] for key in (
-                "os_pid", "process_session_id", "process_start_time", "transport_owner_revision", "created_at",
-            ))
-            attempts = [json.loads(line) for line in (control / "worker-signal-attempts.jsonl").read_text().splitlines()]
-            assert attempts == [{"pid": worker.pid, "signal": "SIGKILL"}]
-            diagnostics = (control / "attempts.jsonl").read_text()
-            assert "隔离 PTY Worker 退出未确认" in diagnostics and f"worker_pid={worker.pid}" in diagnostics
-            assert backend.poll() is None
-            (control / "retain-worker").unlink()
-            stopped = await (client.post(f"/api/terminals/{terminal_id}/kill", json={}) if action == "kill"
-                             else client.delete(f"/api/terminals/{terminal_id}"))
-            assert stopped.status_code == 200, stopped.text
-            snapshot = stopped.json()["data"]["terminal"]
-            assert snapshot["status"] == ("terminated" if action == "kill" else "deleted")
-            assert snapshot["reconciliation_status"] == "verified" and snapshot["pty_worker_pid"] is None
-            assert all(not executing(process) for process in tracked)
-            record = read_terminal_state(state_file)["terminals"][0]
-            assert all(snapshot[key] == value for key, value in record.items())
-            assert len((control / "starts.jsonl").read_text().splitlines()) == 1
-            run.write_result("passed", {"action": action, "identities": identities,
-                                       "scope": "真实HTTP/PTY自发退出、Worker原生退出/信号未成功及原管理重试；不代无PID接管、Backend重启或Windows"})
-        finally:
-            (control / "retain-worker").unlink(missing_ok=True)
-
-
-async def test_normal_pty_exit_confirms_original_worker_and_preserves_verified_state(
-    terminal_service: TerminalService,
-) -> None:
-    run, plugin, url, workspace_id, root, control, tracked = terminal_service
-    backend = plugin.process
-    terminal_id = f"term_{uuid4().hex}"
+    if drop_receipt:
+        (control / "drop-exit-receipt").touch()
     workload = f"""
 import time
 from pathlib import Path
@@ -308,11 +147,19 @@ while not Path({str(control / 'exit-pty')!r}).exists(): time.sleep(0.02)
                     break
                 await asyncio.sleep(0.02)
         assert all(not executing(process) for process in tracked)
-        assert snapshot["reconciliation_status"] == "verified" and snapshot["release_reason"] is None
+        if drop_receipt:
+            assert snapshot["reconciliation_status"] == "unknown"
+            assert snapshot["release_reason"] == "pty_exit_cleanup_failed"
+            verify = await client.post(f"/api/terminals/{terminal_id}/kill", json={})
+            assert verify.status_code == 200, verify.text
+            snapshot = verify.json()["data"]["terminal"]
+        else:
+            assert snapshot["release_reason"] is None
+        assert snapshot["reconciliation_status"] == "verified"
         assert all(snapshot[key] == original[key] for key in (
             "os_pid", "process_session_id", "process_start_time", "transport_owner_revision", "created_at",
         ))
         record = read_terminal_state(root / ".boxteam/terminal-manager/terminals.sqlite")["terminals"][0]
-        assert all(snapshot[key] == value for key, value in record.items())
+        assert all(snapshot[key] == value for key, value in record.items() if key != "buffer_dimensions")
         assert backend.poll() is None
-        run.write_result("passed", {"identities": identities, "scope": "真实HTTP/PTY和原Worker正常自发退出；不代Gateway/Web或Windows"})
+        run.write_result("passed", {"identities": identities, "scope": "真实HTTP/PTY和监督器实际退出及缺失回执恢复；不代Gateway/Web或Windows"})

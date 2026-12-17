@@ -13,7 +13,6 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from shutil import rmtree
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -27,7 +26,6 @@ from app.agents.graph_binding import (
 from app.api.deps import (
     get_rollout_checkpoint_saver,
     get_session_service,
-    get_team_service,
     get_thread_residency_tracker,
 )
 from app.api.sessions import list_session_child_threads, router
@@ -37,7 +35,6 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.session_service import SessionService
-from app.services.business.team.service import TeamCoordinationService
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -82,13 +79,6 @@ def thread_residency_tracker() -> ThreadResidencyTracker:
 @pytest.fixture
 def checkpoint_saver(catalog_workspace_context) -> RolloutCheckpointSaver:
     return RolloutCheckpointSaver(catalog_workspace_context.sessions_root)
-
-
-@pytest.fixture
-def team_coordination_service() -> AsyncMock:
-    team_service_mock = AsyncMock(spec=TeamCoordinationService)
-    team_service_mock.list_summaries.return_value = []
-    return team_service_mock
 
 
 @pytest.fixture
@@ -142,17 +132,14 @@ async def _seed_child_thread(
                 "capability_profile": capability_profile,
                 "task_seed": {
                     "description": "分析",
+                    "display_title": "分析 child",
+                    "subagent_type": SUBAGENT_TYPE,
                     "gateway_id": None,
                     "request_id": None,
                 },
                 "task_reference": task_reference,
             },
             artifact_manifest={},
-            collaboration_member={
-                "role": "delegated_subagent",
-                "subagent_type": SUBAGENT_TYPE,
-                "title": "分析 child",
-            },
         )
         record = owner.control_store.get_thread_creation_record(key)
         frozen = frozen_thread_seed(record)
@@ -216,7 +203,6 @@ async def test_child_threads_api_returns_thread_payload(
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
     checkpoint_saver: RolloutCheckpointSaver,
-    team_coordination_service: AsyncMock,
 ) -> None:
     parent_session_id, thread_id, _final_dir = await _seed_parent_with_child_thread(
         session_service, owner_thread_creation_factory, checkpoint_saver
@@ -229,7 +215,6 @@ async def test_child_threads_api_returns_thread_payload(
         session_service=session_service,
         residency_tracker=thread_residency_tracker,
         saver=checkpoint_saver,
-        team_service=team_coordination_service,
     )
 
     assert response.data is not None
@@ -237,19 +222,12 @@ async def test_child_threads_api_returns_thread_payload(
     data = response.data
     assert data.parent_session_id == parent_session_id
     assert data.total == 1
-    assert data.teams == []
-    team_coordination_service.list_summaries.assert_awaited_once_with(
-        requester_session_id=parent_session_id,
-        requester_thread_id=await session_service.resolve_main_thread(
-            parent_session_id
-        ),
-    )
+    assert "teams" not in data.model_dump()
     assert len(data.items) == 1
     item = data.items[0]
     assert item.thread_id == thread_id
     assert item.title == "分析 child"
     assert item.subagent_type == SUBAGENT_TYPE
-    assert item.collaboration_state == "published"
     assert item.status == "pending"
     assert item.report_execution_id is not None
     assert item.report_status is None
@@ -263,7 +241,6 @@ async def test_child_threads_api_maps_missing_parent_to_404(
     session_service: SessionService,
     thread_residency_tracker: ThreadResidencyTracker,
     checkpoint_saver: RolloutCheckpointSaver,
-    team_coordination_service: AsyncMock,
 ) -> None:
     with pytest.raises(HTTPException) as raised:
         await list_session_child_threads(
@@ -273,7 +250,6 @@ async def test_child_threads_api_maps_missing_parent_to_404(
             session_service=session_service,
             residency_tracker=thread_residency_tracker,
             saver=checkpoint_saver,
-            team_service=team_coordination_service,
         )
 
     assert raised.value.status_code == 404
@@ -285,7 +261,6 @@ def test_child_threads_api_http_envelope_and_auth(
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
     checkpoint_saver: RolloutCheckpointSaver,
-    team_coordination_service: AsyncMock,
 ) -> None:
     parent_session_id, thread_id, _final_dir = asyncio.run(
         _seed_parent_with_child_thread(
@@ -300,7 +275,6 @@ def test_child_threads_api_http_envelope_and_auth(
         thread_residency_tracker
     )
     app.dependency_overrides[get_rollout_checkpoint_saver] = lambda: checkpoint_saver
-    app.dependency_overrides[get_team_service] = lambda: team_coordination_service
     try:
         with TestClient(app) as client:
             unauthorized = client.get(
@@ -323,9 +297,9 @@ def test_child_threads_api_http_envelope_and_auth(
     data = body["data"]
     assert data["parent_session_id"] == parent_session_id
     assert data["total"] == 1
-    assert data["teams"] == []
+    assert "teams" not in data
     assert data["items"][0]["thread_id"] == thread_id
-    assert data["items"][0]["collaboration_state"] == "published"
+    assert {"role", "collaboration_state"}.isdisjoint(data["items"][0])
     assert data["items"][0]["status"] == "pending"
     assert data["items"][0]["report_execution_id"]
     assert data["items"][0]["report_status"] is None
@@ -338,7 +312,6 @@ def test_child_thread_missing_directory_http_keeps_identity_without_native_path(
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
     checkpoint_saver: RolloutCheckpointSaver,
-    team_coordination_service: AsyncMock,
 ) -> None:
     session_id, thread_id, directory = asyncio.run(
         _seed_parent_with_child_thread(
@@ -354,7 +327,6 @@ def test_child_thread_missing_directory_http_keeps_identity_without_native_path(
         thread_residency_tracker
     )
     app.dependency_overrides[get_rollout_checkpoint_saver] = lambda: checkpoint_saver
-    app.dependency_overrides[get_team_service] = lambda: team_coordination_service
     with TestClient(app) as client:
         response = client.get(
             f"/api/v1/sessions/{session_id}/child-threads",
@@ -378,7 +350,6 @@ async def test_child_threads_api_missing_published_locator_fails_closed(
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
     checkpoint_saver: RolloutCheckpointSaver,
-    team_coordination_service: AsyncMock,
 ) -> None:
     parent_session_id, _thread_id, final_dir = await _seed_parent_with_child_thread(
         session_service, owner_thread_creation_factory, checkpoint_saver
@@ -393,7 +364,6 @@ async def test_child_threads_api_missing_published_locator_fails_closed(
             session_service=session_service,
             residency_tracker=thread_residency_tracker,
             saver=checkpoint_saver,
-            team_service=team_coordination_service,
         )
 
     assert raised.value.status_code == 409
@@ -412,7 +382,6 @@ async def test_child_threads_pending_read_does_not_materialize_rollout(
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
     checkpoint_saver: RolloutCheckpointSaver,
-    team_coordination_service: AsyncMock,
 ) -> None:
     parent_id, thread_id, final_dir = await _seed_parent_with_child_thread(
         session_service,
@@ -433,7 +402,6 @@ async def test_child_threads_pending_read_does_not_materialize_rollout(
         session_service=session_service,
         residency_tracker=thread_residency_tracker,
         saver=checkpoint_saver,
-        team_service=team_coordination_service,
     )
     assert len(response.data.items) == 1
     item = response.data.items[0]
@@ -454,7 +422,6 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
     owner_thread_creation_factory: OwnerThreadCreationFactory,
     thread_residency_tracker: ThreadResidencyTracker,
     checkpoint_saver: RolloutCheckpointSaver,
-    team_coordination_service: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     parent_id, thread_id, final_dir = await _seed_parent_with_child_thread(
@@ -474,7 +441,6 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
             claim_owner="report-race",
             claim_generation=1,
         )
-    query_paused, continue_query = asyncio.Event(), asyncio.Event()
     delete_attempted, delete_admitted = asyncio.Event(), asyncio.Event()
     original_exclusive = catalog_workspace_context.delete_service._session_gate.exclusive
 
@@ -485,35 +451,29 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
             delete_admitted.set()
             yield
 
-    async def pause_teams(**kwargs):
-        query_paused.set()
-        await continue_query.wait()
-        return []
-
-    original_outcome = checkpoint_saver.runtime_execution_outcome
+    original_outcome = checkpoint_saver.child_thread_list_states
     report_reads = []
     report_started = asyncio.Event()
     resume_report = threading.Event()
     loop = asyncio.get_running_loop()
 
-    def read_report(session_id, current_thread_id, execution_id):
+    def read_report(session_id, children):
         assert not delete_admitted.is_set()
         assert final_dir.is_dir()
-        report_reads.append((session_id, current_thread_id, execution_id))
+        report_reads.append((session_id, children))
         loop.call_soon_threadsafe(report_started.set)
         if not resume_report.wait(timeout=3):
             raise TimeoutError("测试报告读取屏障未释放")
         assert not delete_admitted.is_set()
         assert final_dir.is_dir()
-        return original_outcome(session_id, current_thread_id, execution_id)
+        return original_outcome(session_id, children)
 
     monkeypatch.setattr(
         catalog_workspace_context.delete_service._session_gate,
         "exclusive",
         observe_delete_admission,
     )
-    monkeypatch.setattr(checkpoint_saver, "runtime_execution_outcome", read_report)
-    team_coordination_service.list_summaries.side_effect = pause_teams
+    monkeypatch.setattr(checkpoint_saver, "child_thread_list_states", read_report)
     query = asyncio.create_task(
         list_session_child_threads(
             parent_id,
@@ -522,12 +482,11 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
             session_service=session_service,
             residency_tracker=thread_residency_tracker,
             saver=checkpoint_saver,
-            team_service=team_coordination_service,
         )
     )
     delete = None
     try:
-        await asyncio.wait_for(query_paused.wait(), timeout=3)
+        await asyncio.wait_for(report_started.wait(), timeout=3)
         delete = asyncio.create_task(
             catalog_workspace_context.delete_service.delete(
                 idempotency_key="child-report-delete-race",
@@ -537,8 +496,6 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
         await asyncio.wait_for(delete_attempted.wait(), timeout=3)
         assert not delete_admitted.is_set()
         assert catalog_workspace_context.node(parent_id).state == "deleting"
-        continue_query.set()
-        await asyncio.wait_for(report_started.wait(), timeout=3)
         if cancel_read:
             query.cancel()
         # 磁盘读取未结束时事件循环仍可前进；取消不能提前放行删除。
@@ -552,7 +509,7 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
         else:
             response = await asyncio.wait_for(query, timeout=3)
             assert response.data.items[0].admission_state == "bound"
-        assert report_reads == [(parent_id, thread_id, intent.execution_binding_id)]
+        assert report_reads == [(parent_id, {thread_id: intent.execution_binding_id})]
         await asyncio.wait_for(delete, timeout=3)
         assert delete_admitted.is_set()
         assert not final_dir.exists()
@@ -560,7 +517,6 @@ async def test_child_thread_report_read_blocks_real_delete_until_response_is_com
             catalog_workspace_context.node(parent_id)
     finally:
         resume_report.set()
-        continue_query.set()
         for task in (query, delete):
             if task is not None and not task.done():
                 task.cancel()

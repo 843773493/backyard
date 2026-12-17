@@ -11,11 +11,13 @@ _append_action 与已准入入口 _get_state_admitted），不反向依赖顶层
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from app.schemas.internal_v2.node_debug import (
     NodeDebugActionRequest,
+    NodeDebugBreakpointEdits,
     NodeDebugBreakpointPatchRequest,
     NodeDebugClearBreakpointActionRequest,
     NodeDebugConfigurationDTO,
@@ -110,29 +112,15 @@ class NodeDebugActionDispatchMixin:
         if (_expected_pause_generation is not None and runtime is not None
                 and runtime.pause_generation != _expected_pause_generation):
             raise ValueError("Node Debug 暂停代际已失效")
+        if runtime is None:
+            self._assert_no_unsettled_claim(owner, operation=f"调试动作 {command.action}")
+            raise RuntimeError(f"Node 调试会话不存在: session_id={session_id}, thread_id={thread_id}")
         if isinstance(command, (NodeDebugSetBreakpointActionRequest, NodeDebugUpdateBreakpointActionRequest, NodeDebugClearBreakpointActionRequest)):
-            registry = self._configuration_registry
-            if isinstance(command, NodeDebugSetBreakpointActionRequest):
-                registry.ensure_configuration_for_breakpoint(session_id, thread_id, path=command.params.path)
-            configuration_id = runtime.configuration_id if runtime is not None else registry.active_id(*owner)
-            if configuration_id is None:
-                raise ValueError("没有可修改断点的调试方案")
-            current = registry.get(*owner, configuration_id)
-            patch = NodeDebugBreakpointPatchRequest(expected_revision=current.revision)
-            if isinstance(command, NodeDebugSetBreakpointActionRequest):
-                patch.add = [command.params]
-            elif isinstance(command, NodeDebugUpdateBreakpointActionRequest):
-                patch.update = [command.params]
-            else:
-                patch.remove = [command.params.breakpoint_id]
-            await self._patch_breakpoints_admitted(
-                owner, current, patch, require_source_version=False, actor=actor,
+            await self._patch_runtime_breakpoints(
+                runtime, self._breakpoint_action_edits(command), actor=actor,
                 tool_name=tool_name, tool_call_id=tool_call_id,
             )
         else:
-            if runtime is None:
-                self._assert_no_unsettled_claim(owner, operation=f"调试动作 {command.action}")
-                raise RuntimeError(f"Node 调试会话不存在: session_id={session_id}, thread_id={thread_id}")
             await self._control_run(
                 runtime, command.action,
                 evaluation=command.params if isinstance(command, NodeDebugEvaluateActionRequest) else None,
@@ -141,75 +129,65 @@ class NodeDebugActionDispatchMixin:
             self._session_state.write_session_manifest(session_id, thread_id)
         return await self._snapshot_state(session_id, thread_id)
 
-    async def patch_configuration_breakpoints(
-        self,
-        owner: tuple[str, str] | tuple[None, str],
-        configuration_id: str,
-        patch: NodeDebugBreakpointPatchRequest,
-    ) -> NodeDebugConfigurationDTO:
-        async with self._admit_run(owner), self._owner_lock(owner):
-            scope = owner if owner[0] is not None else (None, None)
-            registry = self._configuration_registry
-            registry.ensure_loaded(*scope)
-            current = registry.get(*scope, configuration_id)
-            return await self._patch_breakpoints_admitted(owner, current, patch)
+    @staticmethod
+    def _breakpoint_action_edits(
+        command: NodeDebugSetBreakpointActionRequest | NodeDebugUpdateBreakpointActionRequest | NodeDebugClearBreakpointActionRequest,
+    ) -> NodeDebugBreakpointEdits:
+        if isinstance(command, NodeDebugSetBreakpointActionRequest):
+            return NodeDebugBreakpointEdits(add=[command.params])
+        if isinstance(command, NodeDebugUpdateBreakpointActionRequest):
+            return NodeDebugBreakpointEdits(update=[command.params])
+        return NodeDebugBreakpointEdits(remove=[command.params.breakpoint_id])
 
-    async def _patch_breakpoints_admitted(
-        self,
-        owner: tuple[str, str] | tuple[None, str],
-        current: NodeDebugConfigurationDTO,
-        patch: NodeDebugBreakpointPatchRequest,
-        *,
-        require_source_version: bool = True,
-        actor: Literal["human", "ai", "system"] = "human",
-        tool_name: str | None = None,
-        tool_call_id: str | None = None,
+    async def patch_configuration_breakpoints(
+        self, configuration_id: str, patch: NodeDebugBreakpointPatchRequest,
     ) -> NodeDebugConfigurationDTO:
-        if current.revision != patch.expected_revision:
-            raise RuntimeError("调试方案已被修改；请重新加载后再编辑断点")
-        desired = self._breakpoint_mutations.patched(
-            [runtime_breakpoint(item) for item in current.breakpoints], patch,
-            require_source_version=require_source_version,
-        )
-        normalized = [portable_breakpoint(item) for item in desired]
-        session_id, key = owner
-        runtime = self._runtimes.get(owner)
-        if runtime is not None and runtime.configuration_id != current.configuration_id:
-            runtime = None
-        saved = current
-        if current.breakpoints != normalized:
-            saved = self._configuration_registry.put(
-                session_id, current.model_copy(update={
-                    "revision": current.revision + 1, "breakpoints": normalized,
-                }), key if session_id is not None else None,
+        owner = (None, configuration_id)
+        async with self._admit_run(owner), self._owner_lock(owner):
+            current = self._configuration_registry.get(configuration_id)
+            if current.revision != patch.expected_revision:
+                raise RuntimeError("调试方案已被修改；请重新加载后再编辑断点")
+            desired = self._breakpoint_mutations.patched(
+                [runtime_breakpoint(item) for item in current.breakpoints], patch,
+                require_source_version=True,
             )
+            normalized = [portable_breakpoint(item) for item in desired]
+            if current.breakpoints == normalized:
+                return current
+            saved = self._configuration_registry.put(current.model_copy(update={
+                "breakpoints": normalized, "revision": current.revision + 1,
+                "updated_at": datetime.now(UTC),
+            }))
+            runtime = self._runtimes.get(owner)
+            if runtime is not None and not runtime.target_exited:
+                try:
+                    await self._synchronize_run_breakpoints(runtime, desired)
+                except Exception as error:
+                    raise RuntimeError(f"方案断点已保存（修订 {saved.revision}），运行同步失败: {error}") from error
+            return saved
+
+    async def _patch_runtime_breakpoints(
+        self, runtime: NodeDebugRuntime, patch: NodeDebugBreakpointEdits, *,
+        actor: Literal["human", "ai", "system"], tool_name: str | None, tool_call_id: str | None,
+    ) -> None:
+        if runtime.target_exited:
+            raise RuntimeError("调试运行已结束，无法编辑运行断点")
+        desired = self._breakpoint_mutations.patched(
+            list(runtime.breakpoints.values()), patch, require_source_version=False,
+        )
+        await self._synchronize_run_breakpoints(runtime, desired)
         action = ("set_breakpoint" if patch.add else "update_breakpoint" if patch.update
                   else "clear_breakpoint" if len(patch.remove) == 1 else "clear_all_breakpoints")
-        if runtime is not None:
-            before = list(runtime.breakpoints.values())
-            try:
-                await self._breakpoint_mutations.synchronize(runtime, desired)
-            except Exception as error:  # 配置已提交；不能把运行同步失败暗示成回滚。
-                self._append_action(
-                    runtime, action, "方案已保存，运行断点同步失败；可重新附加检查或重启应用配置",
-                    actor=actor, tool_name=tool_name, tool_call_id=tool_call_id, result="error",
-                )
-                if session_id is not None:
-                    self._session_state.write_session_manifest(session_id, key)
-                raise RuntimeError(f"方案断点已保存（修订 {saved.revision}），运行同步失败；可重启应用配置: {error}") from error
-            finally:
-                self._publish_breakpoint_changes(runtime, before, list(runtime.breakpoints.values()))
-            self._append_action(
-                runtime, action, "已保存方案断点", actor=actor, tool_name=tool_name, tool_call_id=tool_call_id,
-            )
-        if session_id is not None:
-            if runtime is None and self._runtimes.get(owner) is None:
-                self._session_state.append_pending_action(
-                    session_id, key, action, "已保存方案断点",
-                    actor=actor, tool_name=tool_name, tool_call_id=tool_call_id,
-                )
-            self._session_state.write_session_manifest(session_id, key)
-        return saved
+        self._append_action(runtime, action, "已编辑运行断点", actor=actor, tool_name=tool_name, tool_call_id=tool_call_id)
+        if runtime.session_id is not None and runtime.thread_id is not None:
+            self._session_state.write_session_manifest(runtime.session_id, runtime.thread_id)
+
+    async def _synchronize_run_breakpoints(self, runtime: NodeDebugRuntime, desired: list[NodeDebugBreakpointDTO]) -> None:
+        before = list(runtime.breakpoints.values())
+        try:
+            await self._breakpoint_mutations.synchronize(runtime, desired)
+        finally:
+            self._publish_breakpoint_changes(runtime, before, list(runtime.breakpoints.values()))
 
     async def _control_run(
         self,
@@ -227,7 +205,9 @@ class NodeDebugActionDispatchMixin:
                 and runtime.pause_generation != expected_pause_generation):
             raise ValueError("Node Debug 暂停代际已失效")
         if action == "stop":
-            outcome = await self._lifecycle.stop_runtime(runtime)
+            if runtime.status == "exited" and runtime.target_exited and runtime.plugin_runtime is None:
+                return
+            outcome = await self._lifecycle.stop_runtime(runtime, actor=actor)
             if outcome != "reconcile_required":
                 async with runtime.state_lock:
                     runtime.status = "exited"

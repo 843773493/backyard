@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import defaultdict
 from collections.abc import Callable
+from typing import TypeVar
 
 import httpx
 from boxteam_plugin_sdk.request_context import get_current_request_id
@@ -13,22 +15,37 @@ from pydantic import JsonValue
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
+from app.gateway.registry.routes import BackendManagementRoute
+from app.gateway.runtime.managed_backend import ManagedBackendUnavailableError
 from app.gateway.runtime.service_plugins.runtime import GatewayPluginRuntime
+from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 from app.schemas.gateway.plugin_private_inputs import (
     PluginParameterDelivery,
     PluginParameterDeliveryRequest,
 )
 from app.schemas.gateway.service_plugin import (
     PluginBinding,
+    PluginSlotStatusDTO,
     WorkspacePluginConfigurationDTO,
 )
 from app.schemas.gateway.service_plugin_workspace import (
+    WorkspacePluginApplyIdentity,
+    WorkspacePluginApplyReceipt,
+    WorkspacePluginCandidateApply,
     WorkspacePluginCreation,
+    WorkspacePluginOwnerIdentity,
+    WorkspacePluginPackageReferences,
+    WorkspacePluginPrepareApproval,
     WorkspacePluginSnapshot,
 )
 from app.schemas.internal_v2.common import APIResponse
 
 logger = logging.getLogger(__name__)
+_OwnerReceipt = TypeVar("_OwnerReceipt", bound=WorkspacePluginOwnerIdentity)
+
+
+class WorkspacePluginPrepareUnknown(RuntimeError):
+    """已越过准备提交边界，调用方只能读取同一次的实际回执。"""
 
 
 class WorkspacePluginBindings:
@@ -43,8 +60,13 @@ class WorkspacePluginBindings:
         self._signatures: dict[str, tuple[object, ...]] = {}
         self._changed = asyncio.Event()
         self._handoff_lock = asyncio.Lock()
+        self._startup_handoffs: set[asyncio.Event] = set()
+        self._preparations: dict[
+            tuple[str, str, str | None], tuple[WorkspacePluginApplyIdentity, WorkspacePluginApplyReceipt | None]
+        ] = {}
         self._pending: set[str] = set()
         self._task: asyncio.Task[None] | None = None
+        self._closed = False
 
     def _targets(self) -> dict[str, WorkspaceTarget]:
         return {target.workspace_id: target for target in self.registry.targets()
@@ -66,6 +88,7 @@ class WorkspacePluginBindings:
             self.runtime._publish()
 
     def request_refresh(self, workspace_id: str) -> WorkspacePluginConfigurationDTO:
+        self._require_accepting_handoffs()
         target = self.registry.resolve((self.registry.gateway_id, workspace_id))
         if target.connection_kind != "local":
             raise ValueError("配置通知必须属于原生工作区")
@@ -79,40 +102,83 @@ class WorkspacePluginBindings:
 
     async def refresh_startup(self, workspace_id: str, backend_generation: str) -> WorkspacePluginConfigurationDTO:
         """原 Backend 开放内部入口后交接；不等待它尚未就绪的 MCP 业务。"""
+        self._require_accepting_handoffs()
         target = self.registry.resolve((self.registry.gateway_id, workspace_id))
         if target.connection_kind != "local" or not backend_generation:
             raise ValueError("启动交接必须指定原生 Backend generation")
-        await self._refresh(target, startup_generation=backend_generation)
-        return self.states[workspace_id]
+        # Backend 启动可持有拓扑锁。等待已接受的交接退出，但不参与观察者的加锁顺序。
+        settled = asyncio.Event()
+        self._startup_handoffs.add(settled)
+        try:
+            await self._refresh(target, startup_generation=backend_generation)
+            return self.states[workspace_id]
+        finally:
+            self._startup_handoffs.remove(settled)
+            settled.set()
 
-    async def apply_candidate(
-        self, *, binding: PluginBinding, candidate_revision: str,
-        expected_revision: str, expected_binding: PluginBinding | None,
-        bindings: list[PluginBinding],
-        parameters: dict[str, JsonValue], delivered_parameters: dict[str, JsonValue],
-    ) -> dict[str, object]:
-        """串行应用原 Workspace claim 交付的单插件候选；密参只传给本次启动。"""
+    def _require_accepting_handoffs(self) -> None:
+        if self._closed:
+            raise RuntimeError("Workspace 插件交接服务正在关闭")
+
+    def candidate_receipt(self, operation: WorkspacePluginApplyIdentity) -> WorkspacePluginApplyReceipt | None:
+        result = self._preparations.get(self.runtime.key(operation.binding))
+        return result[1] if result is not None and result[0] == operation else None
+
+    async def apply_candidate(self, candidate: WorkspacePluginCandidateApply) -> WorkspacePluginApplyReceipt | None:
+        """串行交接；每个绑定只保留最近一次原配置准备结果。"""
+        operation = candidate.operation
+        binding = operation.binding
         if binding.workspace_id is None:
             raise ValueError("插件参数候选缺少原生 Workspace 身份")
+        key = self.runtime.key(binding)
         async with self._handoff_lock:
+            original = self._preparations.get(key)
+            if original is not None and original[0] == operation:
+                return original[1]
+            self._require_accepting_handoffs()
+            if not binding.enabled:
+                raise ValueError("插件候选必须是已开启的精确绑定")
+            delivered = candidate.delivery.values.get_secret_value()
             async with self.registry.backend_topology_lock:
-                target = self.registry.resolve((self.registry.gateway_id, binding.workspace_id))
-                if target.connection_kind != "local":
-                    raise ValueError("插件参数候选必须属于原生 Workspace")
-                snapshot = await self.read(target)
-                active_binding = next((item for item in snapshot.bindings if (
-                    item.package_id, item.plugin_id, item.workspace_id,
-                ) == (binding.package_id, binding.plugin_id, binding.workspace_id)), None)
-                if snapshot.revision != expected_revision or active_binding != expected_binding:
-                    raise ValueError("插件候选的原绑定或 Workspace revision 已失效")
-                if binding not in bindings or not binding.enabled:
-                    raise ValueError("插件候选必须是已开启的精确绑定")
-            return await self.runtime.apply_binding(
-                binding, revision=candidate_revision, parameters=parameters,
-                delivered_parameters=delivered_parameters,
+                self.runtime.validate_bindings(
+                    [binding], workspace_id=binding.workspace_id, parameters=candidate.parameters, delivered=delivered,
+                )
+                await self._authorize_preparation(binding.workspace_id, candidate)
+            self._preparations[key] = (operation, None)
+            # 这里以后的异常不能报告为无副作用拒绝。
+            try:
+                status = await self.runtime.apply_binding(
+                    binding, revision=operation.candidate_revision,
+                    parameters=candidate.parameters.get(binding.package_id, {}).get(binding.plugin_id, {}),
+                    delivered_parameters=delivered.get(binding.package_id, {}).get(binding.plugin_id, {}),
+                )
+            except (OSError, LookupError, ValueError, RuntimeError, httpx.HTTPError) as error:
+                raise WorkspacePluginPrepareUnknown("插件候选在运行准备期间异常，实际结果待核实") from error
+            receipt = WorkspacePluginApplyReceipt(operation=operation, status=PluginSlotStatusDTO.model_validate(status))
+            self._preparations[key] = (operation, receipt)
+            return receipt
+
+    async def _authorize_preparation(self, workspace_id: str, candidate: WorkspacePluginCandidateApply) -> None:
+        request_id = get_current_request_id() or f"config-{candidate.operation.candidate_id}"
+        with self.registry.backend_management_routes(workspace_ids=(workspace_id,)) as routes:
+            route, = routes
+            response = await self.runtime.client.post(
+                route.base_url + "/api/internal/service-plugins/authorize-preparation",
+                json={"operation": candidate.operation.model_dump(mode="json"),
+                      "fencing_token": candidate.fencing_token.get_secret_value()},
+                headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
+                         "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": self.registry.gateway_id},
             )
+            if response.status_code == 409:
+                raise ValueError(str(response.json()["detail"]))
+            response.raise_for_status()
+            result = APIResponse[WorkspacePluginPrepareApproval].model_validate_json(response.content)
+            if result.data is not None and result.data.operation != candidate.operation:
+                raise ValueError("插件候选准备准入与原尝试不符")
+            self._confirm_owner_receipt(route, result, workspace_id=workspace_id, request_id=request_id)
 
     def start(self) -> None:
+        self._require_accepting_handoffs()
         self.registry.add_commit_observer(self._on_commit)
         self._task = asyncio.create_task(self._observe(), name="workspace-plugin-bindings")
         self._task.add_done_callback(self._report_failure)
@@ -124,11 +190,17 @@ class WorkspacePluginBindings:
             logger.error("Workspace 插件交接观察者失败", exc_info=(type(error), error, error.__traceback__))
 
     async def close(self) -> None:
+        self._closed = True
         self.registry.remove_commit_observer(self._on_commit)
-        if self._task is not None:
-            self._task.cancel()
-            results = await asyncio.gather(self._task, return_exceptions=True)
-            self._task = None
+        # 已发给 Backend 的配置写入仍可能回调 Gateway 校验。先让原交接结清，
+        # 再取消空闲观察者，否则 Backend 排空时会等被关停占住的拓扑锁。
+        async with self._handoff_lock:
+            task, self._task = self._task, None
+            if task is not None:
+                task.cancel()
+        await asyncio.gather(*(settled.wait() for settled in self._startup_handoffs))
+        if task is not None:
+            results = await asyncio.gather(task, return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
                     raise result
@@ -136,9 +208,9 @@ class WorkspacePluginBindings:
     async def reconcile(self) -> None:
         """显式 owner 交接用于重试；普通状态读取不进行网络发现。"""
         # 启动恢复也会调用 controller 回调；先完成旧实例接管，才处理绑定。
-        if self._task is None:
-            return
         async with self._handoff_lock:
+            if self._closed or self._task is None:
+                return
             # 初始化经过 Workspace 的原候选验证，会回到 Gateway 核包；不能持拓扑锁等待它。
             # 冻结创建 intent 在此期间保护包版本，验证后由工作区 active/pending 接替。
             async with self.registry.backend_topology_lock:
@@ -163,12 +235,13 @@ class WorkspacePluginBindings:
                     logger.exception("新建工作区插件初始化失败: workspace_id=%s", workspace_id)
             async with self.registry.backend_topology_lock:
                 targets = self._targets()
-                removed = (set(self._signatures) | set(self.snapshots)
-                           | {slot.binding.workspace_id for slot in self.runtime.slots.values()
-                              if slot.binding.workspace_id is not None}) - targets.keys()
+                removed = (set(self._signatures) | set(self.snapshots) | self.runtime.workspace_scopes()) - targets.keys()
+                for key in tuple(self._preparations):
+                    if key[2] not in targets:
+                        del self._preparations[key]
                 for workspace_id in removed:
-                    await self.runtime.apply_scope([], revision="workspace-removed", workspace_id=workspace_id)
-                    if self._stop_failure(workspace_id, revision="workspace-removed"):
+                    results = await self.runtime.apply_scope([], revision="workspace-removed", workspace_id=workspace_id)
+                    if self._publish_scope_failure(workspace_id, results, revision="workspace-removed"):
                         continue
                     if self.snapshots.pop(workspace_id, None) is not None and self.on_references_changed:
                         self.on_references_changed()
@@ -198,15 +271,15 @@ class WorkspacePluginBindings:
         previous = self.snapshots.get(workspace_id)
         revision = previous.revision if previous else None
         if startup_generation is None and target.managed and not target.desired_running:
-            await self.runtime.apply_scope([], revision=revision or "workspace-stopped", workspace_id=workspace_id)
-            if self._stop_failure(workspace_id, revision=revision):
+            results = await self.runtime.apply_scope([], revision=revision or "workspace-stopped", workspace_id=workspace_id)
+            if self._publish_scope_failure(workspace_id, results, revision=revision):
                 return
             self._set_state(WorkspacePluginConfigurationDTO(
                 workspace_id=workspace_id, state="stopped", revision=revision))
             return
         try:
             snapshot = await self.read(target, startup_generation=startup_generation)
-        except (httpx.RequestError, LookupError) as error:
+        except (httpx.RequestError, LookupError, ManagedBackendUnavailableError) as error:
             # owner 暂不可达不代表停用；保留已接管实例，等原提交／显式交接。
             self._set_state(WorkspacePluginConfigurationDTO(
                 workspace_id=workspace_id, state="waiting", revision=revision, error=str(error)))
@@ -228,8 +301,8 @@ class WorkspacePluginBindings:
         ):
             self.on_references_changed()
         try:
-            await self.runtime.apply_scope(snapshot.bindings, revision=snapshot.revision, workspace_id=workspace_id,
-                                           parameters=snapshot.parameters)
+            results = await self.runtime.apply_scope(snapshot.bindings, revision=snapshot.revision, workspace_id=workspace_id,
+                                                     parameters=snapshot.parameters)
         except (ValueError, RuntimeError) as error:
             self._set_state(WorkspacePluginConfigurationDTO(
                 workspace_id=workspace_id, state="failed", revision=snapshot.revision, error=str(error)))
@@ -237,35 +310,14 @@ class WorkspacePluginBindings:
             if startup_generation is not None:
                 raise
             return
-        if startup_generation is not None:
-            failures = []
-            for slot in self.runtime.slots.values():
-                if slot.binding.workspace_id != workspace_id:
-                    continue
-                status = slot.describe()
-                state = status["state"]
-                requires_process = slot.binding.enabled and (slot.declaration is None or slot.declaration.runtime is not None)
-                ready = (
-                    state == "ready" and slot.process is not None
-                    if requires_process
-                    else state in ("stopped", "ready")
-                )
-                if not ready:
-                    failures.append(
-                        f"{slot.binding.package_id}/{slot.binding.plugin_id}: {slot.error or state}"
-                    )
-            if failures:
-                error = "; ".join(failures)
-                self._set_state(WorkspacePluginConfigurationDTO(
-                    workspace_id=workspace_id, state="failed", revision=snapshot.revision, error=error))
-                logger.error("Workspace 插件启动交接未就绪: workspace_id=%s error=%s", workspace_id, error)
-                return
+        if self._publish_scope_failure(workspace_id, results, revision=snapshot.revision):
+            return
         self._set_state(WorkspacePluginConfigurationDTO(
             workspace_id=workspace_id, state="ready", revision=snapshot.revision))
 
-    def _stop_failure(self, workspace_id: str, *, revision: str | None) -> bool:
-        errors = [slot.error or slot.state for slot in self.runtime.slots.values()
-                  if slot.binding.workspace_id == workspace_id]
+    def _publish_scope_failure(self, workspace_id: str, results: list[PluginSlotStatusDTO], *, revision: str | None) -> bool:
+        errors = [f"{result.binding.package_id}/{result.binding.plugin_id}: {result.error or result.state}"
+                  for result in results if result.state == "failed"]
         if errors:
             self._set_state(WorkspacePluginConfigurationDTO(workspace_id=workspace_id,
                 state="failed", revision=revision, error="; ".join(errors)))
@@ -306,15 +358,22 @@ class WorkspacePluginBindings:
                          "X-BoxTeam-Gateway-Id": self.registry.gateway_id})
             response.raise_for_status()
             result = APIResponse[WorkspacePluginSnapshot].model_validate_json(response.content)
-            snapshot = result.data
-            if (result.code != 0 or result.request_id != request_id or snapshot is None
-                or snapshot.workspace_id != target.workspace_id):
-                raise ValueError("工作区配置交接回执与原目标／请求不符")
-            expected_generation = startup_generation or route.backend_generation
-            if expected_generation is not None and snapshot.backend_generation != expected_generation:
-                raise ValueError("工作区配置交接来自已失效 Backend generation")
-            self.registry.confirm_backend_management_identity(route, snapshot.backend_id)
-            return snapshot
+            return self._confirm_owner_receipt(route, result, workspace_id=target.workspace_id,
+                                               request_id=request_id, startup_generation=startup_generation)
+
+    def _confirm_owner_receipt(
+        self, route: BackendManagementRoute, result: APIResponse[_OwnerReceipt], *,
+        workspace_id: str, request_id: str, startup_generation: str | None = None,
+    ) -> _OwnerReceipt:
+        receipt = result.data
+        if (result.code != 0 or result.request_id != request_id or receipt is None
+                or receipt.workspace_id != workspace_id):
+            raise ValueError("工作区插件配置回执与原目标／请求不符")
+        expected_generation = startup_generation or route.backend_generation
+        if expected_generation is not None and receipt.backend_generation != expected_generation:
+            raise ValueError("工作区插件配置回执来自已失效 Backend generation")
+        self.registry.confirm_backend_management_identity(route, receipt.backend_id)
+        return receipt
 
     async def deliver_parameters(self, binding: PluginBinding, revision: str) -> dict[str, JsonValue]:
         """只在新实例启动时读取原 owner；不缓存或写入接管材料。"""
@@ -345,21 +404,46 @@ class WorkspacePluginBindings:
     def configured_bindings(self) -> list[PluginBinding]:
         return [binding for snapshot in self.snapshots.values() for binding in snapshot.bindings]
 
-    def referenced_bindings(self) -> list[PluginBinding]:
-        return [binding for snapshot in self.snapshots.values() for binding in snapshot.referenced_bindings]
-
-    async def read_references(self) -> list[PluginBinding]:
-        """显式卸载前读取当前引用；普通业务请求不审计配置。调用方持拓扑锁。"""
+    async def read_references(self, versions: list[PluginCleanupVersion]) -> dict[tuple[str, str], list[str]]:
+        """只核对本批包版本；调用方持拓扑锁，运行中的配置 owner 提供最新结果。"""
+        requested = {(item.package_id, item.package_version) for item in versions}
+        references: dict[tuple[str, str], list[str]] = defaultdict(list)
+        request_id = get_current_request_id() or f"workspace-plugin-references-{create_uuid_hex()}"
+        payload = [item.model_dump(mode="json") for item in versions]
         for workspace_id, target in self._targets().items():
             if target.managed and not target.desired_running:
-                if workspace_id not in self.snapshots:
-                    raise ValueError(f"工作区安装引用尚未交接，不能卸载: {workspace_id}")
+                snapshot = self.snapshots.get(workspace_id)
+                known = set()
+                for binding in snapshot.referenced_bindings if snapshot is not None else ():
+                    key = binding.package_id, binding.package_version
+                    if key in requested:
+                        known.add(key)
+                        references[key].append(f"workspace-configuration:{workspace_id}:{binding.plugin_id}")
+                # 运行交接之后仍可保存 pending；旧快照只能证明其中已有的引用。
+                for key in requested - known:
+                    references[key].append(f"references-unavailable:workspace-stopped:{workspace_id}")
                 continue
-            # 当前 active 或 pending 在上次通知之后仍可能变化，不能凭缓存删除版本。
             try:
-                self.snapshots[workspace_id] = await self.read(target)
-            except httpx.HTTPError as error:
+                with self.registry.backend_management_routes(workspace_ids=(workspace_id,)) as routes:
+                    route, = routes
+                    response = await self.runtime.client.post(
+                        route.base_url + "/api/internal/service-plugins/package-references", json=payload,
+                        headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
+                                 "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": self.registry.gateway_id},
+                    )
+                    response.raise_for_status()
+                    result = APIResponse[WorkspacePluginPackageReferences].model_validate_json(response.content)
+                    receipt = self._confirm_owner_receipt(route, result, workspace_id=workspace_id, request_id=request_id)
+                for item in receipt.references:
+                    key = item.package_id, item.package_version
+                    if key not in requested:
+                        raise ValueError("工作区返回了本次未查询的包版本")
+                    source = f"workspace-configuration:{workspace_id}:{item.plugin_id}"
+                    if item.candidate_id is not None:
+                        source += f":candidate:{item.candidate_id}"
+                    references[key].append(source)
+            except (httpx.HTTPError, LookupError, OSError, RuntimeError, ValueError) as error:
                 raise RuntimeError(
-                    f"卸载前读取工作区插件引用失败: workspace_id={workspace_id}, error={type(error).__name__}"
+                    f"读取工作区插件引用失败: workspace_id={workspace_id}, error={type(error).__name__}, {error}"
                 ) from error
-        return self.referenced_bindings()
+        return references

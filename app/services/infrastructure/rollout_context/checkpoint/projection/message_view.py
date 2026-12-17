@@ -40,7 +40,8 @@ class RolloutMessageViewMixin:
                 session_id=session_id, connection=connection,
             ))
             sequences = [sequence for sequence in sequences if sequence in selected]
-        if execution_fenced or additional_message_sequences:
+        additional = set(additional_message_sequences) - set(sequences)
+        if execution_fenced or additional:
             if connection is None:
                 raise RuntimeError("执行上下文过滤必须复用当前 checkpoint snapshot")
             predecessor = self._context.assemblies._latest_context_assembly_connection(
@@ -60,21 +61,21 @@ class RolloutMessageViewMixin:
                     f"WHERE item.item_id IN ({placeholders})", tuple(excluded_ids),
                 )}
                 sequences = [sequence for sequence in sequences if sequence not in excluded_sequences]
-            allowed = set(selected_ids)
-            # frozen raw 中的 canonical 历史保持原序；display_only 必须经过
-            # 与 Provider 完全相同的 current-admission/applied-prefix selection。
-            allowed.update(row[0] for row in connection.execute(
-                "SELECT item_id FROM context_view_items WHERE view_id=? "
-                "AND visible=1 AND source_kind='canonical'", (view_id,),
-            ))
-            placeholders = ",".join("?" for _ in sequences)
-            by_sequence = dict(connection.execute(
-                "SELECT message.message_sequence,item.item_id FROM messages message JOIN item_catalog item "
-                "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
-                f"WHERE message.message_sequence IN ({placeholders})", sequences,
-            ))
-            sequences = [sequence for sequence in sequences if by_sequence.get(sequence) in allowed]
-            additional = set(additional_message_sequences) - set(sequences)
+            if execution_fenced:
+                # 运行中的 display_only 服从实际派发资格；冷读补全根输入时
+                # 保留冻结 channel 内已经存在的独立内部历史。
+                allowed = set(selected_ids)
+                allowed.update(row[0] for row in connection.execute(
+                    "SELECT item_id FROM context_view_items WHERE view_id=? "
+                    "AND visible=1 AND source_kind='canonical'", (view_id,),
+                ))
+                placeholders = ",".join("?" for _ in sequences)
+                by_sequence = dict(connection.execute(
+                    "SELECT message.message_sequence,item.item_id FROM messages message JOIN item_catalog item "
+                    "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
+                    f"WHERE message.message_sequence IN ({placeholders})", sequences,
+                ))
+                sequences = [sequence for sequence in sequences if by_sequence.get(sequence) in allowed]
             if additional:
                 ordered = self._ordered_item_message_sequences(connection, selected_ids)
                 positions = {sequence: index for index, sequence in enumerate(ordered)}

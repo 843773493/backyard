@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core import failures
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.sessions import SESSION_A, WORKSPACE_ID
 
@@ -97,7 +97,7 @@ def test_unknown_builtin_error_never_becomes_public_text_or_loses_its_lease(
 
 def test_known_transport_timeout_keeps_recovery_message_when_diagnostics_fail(
     browser_resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture,
-    browser_manager_client: BrowserManagerClient, monkeypatch: pytest.MonkeyPatch, resource_http,
+    browser_plugin_client: BrowserPluginClient, monkeypatch: pytest.MonkeyPatch, resource_http,
     resource_failure_sink: tuple[Path, list[str]] | None,
 ) -> None:
     created = browser_resource_api_client.post("/api/v1/resources/browsers", json={"session_id": SESSION_A})
@@ -112,14 +112,14 @@ def test_known_transport_timeout_keeps_recovery_message_when_diagnostics_fail(
         raise cause
 
     resource_http(timeout)
-    monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_manager_client.perform)
+    monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_plugin_client.perform)
     command = {"action": "run", "payload": {"timeoutMs": 25},
                "expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
     failed = browser_resource_api_client.post(f"/api/v1/resources/{rid}/browser-operation", json=command)
     assert failed.status_code == 408, failed.text
     detail = failed.json()["detail"]
     assert "浏览器管理器操作超时" in detail and "timeoutMs=25" in detail
-    assert "code=browser_tool_timeout" in detail and "retryable=true" in detail and "recovery=page_reset" in detail
+    assert "code=browser_tool_timeout" in detail and "retryable=false" in detail and "recovery=inspect_resource" in detail
     assert "transport-state.json" not in detail
     if resource_failure_sink is not None:
         _, diagnostics = resource_failure_sink

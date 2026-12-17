@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from boxteam_plugin_sdk.request_context import (
@@ -21,12 +21,20 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
-from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
+from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.domain.itemized.execution_queue import ComposerQueueInput, ExecutionQueueInput
+from app.domain.model_plan import (
+    ExecutionModelPlanBinding,
+    ModelPlan,
+    agent_request_overrides,
+)
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.config_service import ConfigService
@@ -54,7 +62,6 @@ from app.services.orchestration.background_work.registry import BackgroundTaskRe
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
-    from langchain_core.tools import BaseTool
 
     from app.agents.graph_binding import GraphBinding
     from app.agents.instruction_producers import InstructionProducerSpec
@@ -62,13 +69,16 @@ if TYPE_CHECKING:
         CapabilityRoutingMiddleware,
         ProviderModelCandidate,
     )
+    from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
     from app.agents.skill_catalog import PublishedSkillCatalog
     from app.runtime.context_compaction import AgentSummarizationCompactor
     from app.runtime.provider_model import ProviderInvocationPurpose
+    from app.services.business.agent_memory_service import AgentMemoryService
     from app.services.business.communication.user_questions import UserQuestionService
     from app.services.business.message_service import MessageService
     from app.services.business.persistent_task_service import PersistentTaskService
     from app.services.business.session_service import SessionService
+    from app.services.business.session_turn_history import SessionTurnHistoryService
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
     )
@@ -92,8 +102,9 @@ class AgentModelSetup:
 
 
 def build_model_plan_candidates(
-    config_service: ConfigService, model_plan: Mapping[str, object], *,
+    config_service: ConfigService, plan: ModelPlan, *,
     invocation_purpose: ProviderInvocationPurpose = "agent",
+    request_overrides: Mapping[str, object] | None = None,
     prompt_cache_key: str | None = None, gateway_id: str | None = None,
     release: Callable[[BaseChatModel], None],
 ) -> tuple[ProviderModelCandidate, ...]:
@@ -104,12 +115,11 @@ def build_model_plan_candidates(
         provider_build_failure,
     )
 
-    runtime_config = dict(model_plan) if invocation_purpose == "agent" else {}
     candidates = []
-    for index, recipe in enumerate(cast(list[dict[str, Any]], model_plan["models"])):
+    for index, recipe in enumerate(plan["models"]):
         try:
             provider = config_service.expand_llm_model(recipe)
-            model = build_model_from_provider(provider, runtime_config, prompt_cache_key=prompt_cache_key,
+            model = build_model_from_provider(provider, request_overrides or {}, prompt_cache_key=prompt_cache_key,
                                               gateway_id=gateway_id, invocation_purpose=invocation_purpose)
         except Exception as error:
             detail = provider_build_failure(recipe, error)
@@ -125,6 +135,44 @@ def build_model_plan_candidates(
     return tuple(candidates)
 
 
+async def validate_agent_model_plan(
+    config_service: ConfigService, agent_id: str, model_plan_id: str,
+    *, gateway_id: str | None = None,
+) -> None:
+    """派发前用执行期同一段候选构造判定目标方案可用，不发送任何模型请求。
+
+    复用 ``build_model_plan_candidates`` 的首选/备用语义，避免预检与执行判定漂移；
+    候选模型只构造后立即释放，凭据展开只读环境变量与本地密钥作用域。
+    """
+    from app.core.failures import bounded_failure_text
+
+    models: list[BaseChatModel] = []
+    try:
+        with config_service.use_snapshot(config_service.get_snapshot()):
+            plan = config_service.get_model_plan(agent_id, model_plan_id)
+            try:
+                credentials = await config_service.prepare_llm_credentials(plan["models"])
+                with config_service.use_llm_credentials(credentials):
+                    build_model_plan_candidates(
+                        config_service, plan, gateway_id=gateway_id, release=models.append,
+                        request_overrides=config_service.get_agent_request_parameters(agent_id),
+                    )
+            except (RuntimeError, ValueError) as error:
+                raise ValueError(
+                    f"Agent {agent_id} 的模型方案 {model_plan_id} 当前不可用: "
+                    f"{bounded_failure_text(str(error))}"
+                ) from error
+    finally:
+        for model in models:
+            try:
+                await model.aclose()
+            except Exception as error:  # noqa: BLE001 — 释放失败不得掩盖预检结论
+                logger.warning(
+                    "预检候选模型释放失败: agent_id=%s model_plan_id=%s error=%s",
+                    agent_id, model_plan_id, type(error).__name__,
+                )
+
+
 async def queued_model_retry_delay(
     config_service: ConfigService, queued: ExecutionQueueInput | ComposerQueueInput,
 ) -> float | None:
@@ -133,34 +181,17 @@ async def queued_model_retry_delay(
     if not cooldowns.has_deferred_candidates():
         return None
 
-    from app.runtime.provider_model import (
-        provider_cooldown_identity,
-        validate_provider_configuration,
-    )
+    from app.runtime.provider_model import read_candidate_cooldown_identities
 
     request_token = set_current_request_id(queued.request_id)
     gateway_token = set_current_gateway_id(queued.gateway_id)
     try:
         with config_service.use_snapshot(config_service.get_snapshot()):
-            recipes = config_service.get_agent_runtime_config(queued.agent_id, queued.model_plan_id)["models"]
+            recipes = config_service.get_model_plan(queued.agent_id, queued.model_plan_id)["models"]
             credentials = await config_service.prepare_llm_credentials(recipes)
             with config_service.use_llm_credentials(credentials):
                 providers = [config_service.expand_llm_model(recipe) for recipe in recipes]
-        identities = []
-        for provider in providers:
-            api_mode, _ = validate_provider_configuration(provider)
-            authentication = provider.get("credential_source")
-            if provider["custom_llm_provider"] == "chatgpt":
-                from app.runtime.chatgpt_auth import (
-                    configure_litellm_chatgpt_auth_directory,
-                    ensure_chatgpt_oauth_ready,
-                )
-
-                account_id = await asyncio.to_thread(
-                    lambda: ensure_chatgpt_oauth_ready(configure_litellm_chatgpt_auth_directory())
-                )
-                authentication = f"oauth:chatgpt:{account_id}" if account_id else None
-            identities.append(provider_cooldown_identity(provider, api_mode, authentication))
+        identities = await asyncio.to_thread(read_candidate_cooldown_identities, providers)
     except (KeyError, ValueError, TypeError, RuntimeError, OSError, HTTPError):
         # 凭据和配置故障的公开错误仍由正式模型装配结算。
         logger.debug("队首无法判定模型冷却: agent_id=%s model_plan_id=%s", queued.agent_id, queued.model_plan_id)
@@ -168,7 +199,7 @@ async def queued_model_retry_delay(
     finally:
         reset_current_gateway_id(gateway_token)
         reset_current_request_id(request_token)
-    return cooldowns.plan_retry_delay(identities)
+    return cooldowns.plan_retry_delay(identities) if identities is not None else None
 
 
 def prepare_agent_model(
@@ -187,22 +218,23 @@ def prepare_agent_model(
     if config_service is None:
         raise RuntimeError("prepare_agent_model 需要显式传入 ConfigService")
     with config_service.use_snapshot(config_service.get_snapshot()):
-        runtime_config = (config_service.get_agent_runtime_config(agent_id) if model_plan is None else dict(model_plan))
+        binding = (config_service.get_agent_runtime_config(agent_id) if model_plan is None
+                   else cast(ExecutionModelPlanBinding, model_plan))
         def release(model: BaseChatModel) -> None:
             if lifetime_scope is not None:
                 lifetime_scope.register(model.aclose, label=f"model:{model.model_name}")
 
         candidates = build_model_plan_candidates(
-            config_service, runtime_config, prompt_cache_key=prompt_cache_key,
-            gateway_id=gateway_id, release=release,
+            config_service, binding, prompt_cache_key=prompt_cache_key,
+            gateway_id=gateway_id, release=release, request_overrides=agent_request_overrides(binding),
         )
         return AgentModelSetup(
             model=candidates[0].model,
             routing_middleware=CapabilityRoutingMiddleware(candidates),
             instruction_producers=runtime_instruction_producers(
-                agent_id=agent_id, content=runtime_config["system_prompt"],
-                config_revision=runtime_config["config_revision"],
-                runtime_identity_description=runtime_config["runtime_identity_description"],
+                agent_id=agent_id, content=binding["system_prompt"],
+                config_revision=binding["config_revision"],
+                runtime_identity_description=binding["runtime_identity_description"],
                 provider_candidates=[
                     (candidate.provider_id, candidate.model_id)
                     for candidate in candidates
@@ -219,11 +251,17 @@ class AgentRuntimeDependencyProvider(Protocol):
 
     def get_session_service(self) -> SessionService: ...
 
-    def get_session_orchestrator(self) -> SessionMessageOrchestratorProtocol: ...
+    def get_runtime_source_dispatcher(self) -> RuntimeSourceDispatcher: ...
 
     def get_session_subagent_service(self) -> SessionSubagentProtocol: ...
 
-    def get_team_service(self) -> TeamCoordinationProtocol: ...
+    def get_team_service(self) -> TeamCoordinationProtocol | None: ...
+
+    def get_agent_memory_service(self) -> AgentMemoryService | None: ...
+
+    def get_session_turn_history_service(self) -> SessionTurnHistoryService | None: ...
+
+    def get_contribution_tool_specs(self) -> tuple[ParsedCustomToolSpec, ...]: ...
 
     def get_job_service(self) -> JobServiceProtocol: ...
 
@@ -251,8 +289,6 @@ class AgentRuntimeDependencyProvider(Protocol):
         self,
     ) -> SessionCommunicationProtocol: ...
 
-    def get_mcp_tools(self) -> list[BaseTool]: ...
-
     def get_gateway_channel_client(self) -> GatewayChannelClient: ...
 
     def get_mcp_catalog_owner(self) -> McpCatalogOwner: ...
@@ -260,15 +296,6 @@ class AgentRuntimeDependencyProvider(Protocol):
     def get_mcp_connection_service(self) -> McpConnectionService: ...
 
     def get_node_debug_service(self) -> NodeDebugService: ...
-
-
-def preload_agent_dependencies() -> None:
-    """预加载固定执行依赖，不构建模型、Thread 或配置中的自定义工具。"""
-    from importlib import import_module
-
-    import_module("app.agents.agent_factory")
-    # SDK 首次访问会同步加载资源模块，统一在就绪前的 worker 中完成。
-    import_module("openai.resources")
 
 
 def assemble_agent(
@@ -282,8 +309,6 @@ def assemble_agent(
     background_mailbox: BackgroundMailbox,
     job_event_bus: JobEventBusProtocol,
     dependency_provider: AgentRuntimeDependencyProvider,
-    mcp_tools: Sequence[BaseTool],
-    mcp_catalog_owner: McpCatalogOwner | None = None,
     resource_registry: ResourceRegistry,
     resource_activation: ResourceActivationCoordinator | None,
     name: str | None = None,
@@ -299,7 +324,6 @@ def assemble_agent(
     skill_catalog: PublishedSkillCatalog | None = None,
     graph_binding: GraphBinding,
     workspace_root: Path,
-    include_team_tools: bool = False,
 ) -> AgentEventSource:
     """注入真实执行依赖，按本次执行的 selector 解析图工厂。"""
     from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY
@@ -313,7 +337,7 @@ def assemble_agent(
     persistent_task_service = dependency_provider.get_persistent_task_service()
     message_service = dependency_provider.get_message_service()
     session_service = dependency_provider.get_session_service()
-    session_orchestrator = dependency_provider.get_session_orchestrator()
+    runtime_source_dispatcher = dependency_provider.get_runtime_source_dispatcher()
     session_subagent_service = dependency_provider.get_session_subagent_service()
     team_service = dependency_provider.get_team_service()
     terminal_resource_owner = dependency_provider.get_terminal_resource_owner()
@@ -321,6 +345,7 @@ def assemble_agent(
     session_context_query_service = dependency_provider.get_session_context_query_service()
     workspace_session_context_client = dependency_provider.get_workspace_session_context_client()
     session_communication_service = dependency_provider.get_session_communication_service()
+    mcp_catalog_owner = dependency_provider.get_mcp_catalog_owner()
     mcp_connection_service = dependency_provider.get_mcp_connection_service()
     node_debug_service = dependency_provider.get_node_debug_service()
     resource_navigation = dependency_provider.get_resource_navigation()
@@ -334,6 +359,7 @@ def assemble_agent(
     custom_tool_specs = resolve_agent_custom_tool_specs(
         tool_config["custom"],
         context=f"agent {resolved_agent_id} 的 tools.custom",
+        contributions=dependency_provider.get_contribution_tool_specs(),
     )
     configured_custom_tool_names = {spec.name for spec in custom_tool_specs}
     custom_tool_confirmation_names = confirmation_tool_names & configured_custom_tool_names
@@ -369,16 +395,18 @@ def assemble_agent(
         user_question_service=dependency_provider.get_user_question_service(),
         message_service=message_service,
         session_service=session_service,
-        session_orchestrator=session_orchestrator,
+        runtime_source_dispatcher=runtime_source_dispatcher,
         session_subagent_service=session_subagent_service,
         team_service=team_service,
+        agent_memory_service=dependency_provider.get_agent_memory_service(),
+        session_turn_history_service=dependency_provider.get_session_turn_history_service(),
         terminal_resource_owner=terminal_resource_owner,
         browser_resource_owner=browser_resource_owner,
         node_debug_service=node_debug_service,
         session_context_query_service=session_context_query_service,
         workspace_session_context_client=workspace_session_context_client,
         session_communication_service=session_communication_service,
-        mcp_tools=mcp_tools,
+        mcp_tools=mcp_catalog_owner.get_tools(),
         mcp_catalog_owner=mcp_catalog_owner,
         gateway_channel_client=dependency_provider.get_gateway_channel_client(),
         mcp_connection_service=mcp_connection_service,
@@ -388,7 +416,6 @@ def assemble_agent(
         skill_catalog=skill_catalog,
         resource_registry=resource_registry,
         resource_activation=resource_activation,
-        include_team_tools=include_team_tools,
         resource_navigation=resource_navigation,
         text_mutations=text_mutations,
         file_sender=dependency_provider.get_file_sender(),

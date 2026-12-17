@@ -144,6 +144,11 @@ def public_error(
     return message
 
 
+def can_change_browser_policy(record: OwnedResourceRecord) -> bool:
+    return (not record.uses_persistent_browser_profile and record.retention_scope == "workspace"
+            and record.status == "running" and record.reconciliation_status == "verified")
+
+
 def resource_projection(
     record: OwnedResourceRecord, runtime: ResourceSnapshot | None, kind: ResourceKind,
 ) -> ResourceSnapshot:
@@ -152,12 +157,14 @@ def resource_projection(
         "deleted", "deleting", "stopping", "creating",
     }:
         actions = ["attach", "detach", "stop"]
-        if kind == "browser" and record.source_thread is None and record.status in {"closed", "failed"}:
+        if kind == "browser" and record.uses_persistent_browser_profile and record.status in {"closed", "failed"}:
             actions = ["start", "detach"]
         if not record.thread_associations:
             actions.append("delete")
         if record.retention_scope == "thread":
             actions.insert(0, "promote")
+        if kind == "browser" and runtime is not None and can_change_browser_policy(record):
+            actions.append("resource-policy")
     elif record.reconciliation_status != "verified" and runtime is not None and runtime.get("transport_owner_revision") == record.owner_revision:
         # 候选动作仍须核版本与原 lease；未知状态不允许重新使用或关联资源。
         if record.status not in {"deleted", "deleting"}:
@@ -173,8 +180,13 @@ def resource_projection(
         if record.unattached_since is not None else None
     )
     source = record.source_thread
+    if kind == "terminal" and record.status not in {"deleted", "deleting"}:
+        actions.append("terminal-appearance")
     return {
-        **(runtime or {}), f"{kind}_id": record.resource_id, "resource_id": record.resource_id,
+        **{key: value for key, value in (runtime or {}).items() if key != "creation_receipt"},
+        f"{kind}_id": record.resource_id, "resource_id": record.resource_id,
+        **({"persistent": record.uses_persistent_browser_profile} if kind == "browser" else {}),
+        **({"icon": record.terminal_icon} if kind == "terminal" and record.terminal_icon is not None else {}),
         "workspace_id": record.workspace_id, "kind": kind,
         "title": runtime["title"] if kind == "browser" and runtime is not None else record.title,
         "session_id": None if source is None else source.session_id,

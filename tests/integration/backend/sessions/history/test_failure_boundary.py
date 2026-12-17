@@ -1,4 +1,4 @@
-"""真实产品历史读失败不能公开原生位置，恢复后保持原历史与请求。"""
+"""真实历史读取报告损坏和原生文件错误，恢复后保持历史及封存请求。"""
 
 from __future__ import annotations
 
@@ -67,9 +67,11 @@ async def test_native_history_read_fails_explicitly_then_recovers_unchanged(
             assert detail["code"] == "turn_projection_corrupted" and detail["session_id"] == session_id
             assert "stage=history_read, error=RuntimeError" in detail["message"]
             assert str(case.workspace) not in response.text and "rollout.jsonl" not in response.text
-        integrity = [record for record in caplog.records if record.exc_info
-                     and isinstance(record.exc_info[1], RuntimeError)
-                     and "recovery_required: rollout 权威文件缺失" in str(record.exc_info[1])]
+        integrity = [
+            record for record in caplog.records
+            if record.name == "app.core.failures"
+            and "RuntimeError: recovery_required: rollout 权威文件缺失" in record.getMessage()
+        ]
         assert len(integrity) == 3
         assert not canonical.exists() and parked.read_bytes() == original
     finally:
@@ -94,13 +96,13 @@ async def test_native_history_read_fails_explicitly_then_recovers_unchanged(
             detail = response.json()["detail"]
             assert detail["code"] == "turn_projection_corrupted" and detail["session_id"] == session_id
             assert "stage=history_read, error=FileNotFoundError, errno=2" in detail["message"]
-            assert str(case.workspace) not in response.text and "history-secret" not in response.text
-        diagnostics = [record for record in caplog.records if record.exc_info
-                       and isinstance(record.exc_info[1], FileNotFoundError)
-                       and record.exc_info[1].filename == str(unavailable)]
+            assert str(unavailable) in detail["message"]
+        diagnostics = [
+            record for record in caplog.records
+            if record.name == "app.core.failures" and "FileNotFoundError:" in record.getMessage()
+            and str(unavailable) in record.getMessage()
+        ]
         assert len(diagnostics) == 3
-        assert all(record.name == "app.core.failures" for record in diagnostics)
-        assert str(unavailable) in caplog.text
     after = await read_all()
     assert all(response.status_code == 200 for response in after), [response.text for response in after]
     assert after[2].json()["data"] == history == after[1].json()["data"]

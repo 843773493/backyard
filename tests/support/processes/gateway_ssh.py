@@ -46,33 +46,19 @@ class GatewayTargetE2EPaths:
     remote_boxteam_home: str
 
 
-def build_remote_pair_command(
-    target: GatewaySshTarget,
-    *,
-    remote_boxteam_home: str,
-) -> str:
+def build_remote_pair_command(target: GatewaySshTarget) -> str:
     if target.platform == "windows":
         # TODO: 获得 VMware Windows 资源后执行真实联邦配对 E2E。
         python = _remote_python(target)
-        gateway_root = _remote_join(
-            target,
-            remote_boxteam_home,
-            "state",
-            "gateway",
-        )
         return (
             'powershell.exe -NoProfile -Command "'
             "$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; "
             f"Set-Location -LiteralPath {_powershell_quote(target.repository_path)}; "
-            f"$env:BOXTEAM_HOME = {_powershell_quote(remote_boxteam_home)}; "
-            f"$env:BOXTEAM_GATEWAY_ROOT = {_powershell_quote(gateway_root)}; "
             f"& {_powershell_quote(python)} -m app.gateway.federation_pairing "
             '{pairing_args}"'
         )
     return (
         f"cd {shlex.quote(target.repository_path)} && "
-        f"BOXTEAM_HOME={shlex.quote(remote_boxteam_home)} "
-        f"BOXTEAM_GATEWAY_ROOT={shlex.quote(_remote_join(target, remote_boxteam_home, 'state', 'gateway'))} "
         f"{shlex.quote(_remote_python(target))} "
         "-m app.gateway.federation_pairing"
     )

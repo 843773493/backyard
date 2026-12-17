@@ -585,34 +585,29 @@ class SubtreeDeleteMixin:
         SQLite record 定点继续或 fail-closed 报告，不扫描磁盘、不吸收外部
         改动，也不假回滚 active。
         """
-        _validate_workspace_id(workspace_id)
         with self.read_transaction() as connection:
-            rows = connection.execute(
-                f"SELECT {_SUBTREE_DELETE_RECORD_COLUMNS} "
-                "FROM subtree_delete_records "
-                "WHERE workspace_id = ? "
-                "AND state IN ('preparing', 'deleting', 'draining') "
-                "ORDER BY record_created_at, subtree_delete_idempotency_key",
-                (workspace_id,),
-            ).fetchall()
-            return [self._subtree_delete_record_from_row(row) for row in rows]
+            return read_pending_subtree_deletes(connection, workspace_id)
 
 
-    def find_operation_replay_delete(self, workspace_id: str, session_id: str) -> SubtreeDeleteRecord | None:
+    def find_operation_replay_delete(
+        self, workspace_id: str, session_id: str, *, connection: sqlite3.Connection | None = None,
+    ) -> SubtreeDeleteRecord | None:
         """只查权威 journal 的冻结 locator；不扫描隔离区或重建 catalog。"""
         _validate_workspace_id(workspace_id)
         validate_session_id(session_id)
-        with self.read_transaction() as connection:
-            rows = connection.execute(
-                f"SELECT {_SUBTREE_DELETE_RECORD_COLUMNS} FROM subtree_delete_records "
-                "WHERE workspace_id=? AND state IN ('deleting','draining','completed') "
-                "AND EXISTS (SELECT 1 FROM json_each(frozen_session_locators) "
-                "WHERE json_extract(value,'$.session_id')=?)",
-                (workspace_id, session_id),
-            ).fetchall()
-            if len(rows) > 1:
-                raise RuntimeError("同 Session 有多个可恢复删除 journal")
-            return None if not rows else self._subtree_delete_record_from_row(rows[0])
+        if connection is None:
+            with self.read_transaction() as transaction:
+                return self.find_operation_replay_delete(workspace_id, session_id, connection=transaction)
+        rows = connection.execute(
+            f"SELECT {_SUBTREE_DELETE_RECORD_COLUMNS} FROM subtree_delete_records "
+            "WHERE workspace_id=? AND state IN ('deleting','draining','completed') "
+            "AND EXISTS (SELECT 1 FROM json_each(frozen_session_locators) "
+            "WHERE json_extract(value,'$.session_id')=?)",
+            (workspace_id, session_id),
+        ).fetchall()
+        if len(rows) > 1:
+            raise RuntimeError("同 Session 有多个可恢复删除 journal")
+        return None if not rows else self._subtree_delete_record_from_row(rows[0])
 
     def list_completed_subtree_deletes(self, workspace_id: str) -> tuple[SubtreeDeleteRecord, ...]:
         with self.read_transaction() as connection:
@@ -660,6 +655,19 @@ class SubtreeDeleteMixin:
                 f"folder_id={folder_id}, child_count={child_count}"
             )
         connection.execute("DELETE FROM nodes WHERE node_id = ?", (folder_id,))
+
+
+def read_pending_subtree_deletes(
+    connection: sqlite3.Connection, workspace_id: str,
+) -> list[SubtreeDeleteRecord]:
+    """运行时恢复与离线升级共用原删除记录。"""
+    _validate_workspace_id(workspace_id)
+    return [SubtreeDeleteMixin._subtree_delete_record_from_row(row) for row in connection.execute(
+        f"SELECT {_SUBTREE_DELETE_RECORD_COLUMNS} FROM subtree_delete_records "
+        "WHERE workspace_id = ? AND state IN ('preparing', 'deleting', 'draining') "
+        "ORDER BY record_created_at, subtree_delete_idempotency_key",
+        (workspace_id,),
+    )]
 
 
 def read_completed_subtree_deletes(

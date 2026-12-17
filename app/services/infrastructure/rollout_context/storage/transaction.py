@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.enums import CommitKind, CommitMode, ControlOutcome
 from app.domain.itemized.errors import ItemSchemaError
@@ -106,9 +105,8 @@ def validate_commit_contract(
 
 STORED_COMMIT_COLUMNS = ",".join(
     "commit_record." + column for column in (
-        "commit_id", "jsonl_start_offset", "jsonl_end_offset", "jsonl_offset_before",
-        "jsonl_offset_after", "jsonl_record_count", "status", "commit_kind", "commit_mode",
-        "outcome", "metadata_json", "jsonl_fsync_at",
+        "commit_id", "jsonl_start_offset", "jsonl_end_offset", "jsonl_record_count",
+        "status", "commit_kind", "commit_mode", "outcome", "metadata_json", "created_at",
     )
 ) + " "
 
@@ -126,23 +124,17 @@ def validate_stored_commit(
     end = strict_non_negative_int(
         commit[2], field=f"storage commit jsonl_end_offset: {commit_id}"
     )
-    before = strict_non_negative_int(
-        commit[3], field=f"storage commit jsonl_start_offset: {commit_id}"
-    )
-    after = strict_non_negative_int(
-        commit[4], field=f"storage commit jsonl_offset_after: {commit_id}"
-    )
     record_count = strict_non_negative_int(
-        commit[5], field=f"storage commit jsonl_record_count: {commit_id}"
+        commit[3], field=f"storage commit jsonl_record_count: {commit_id}"
     )
-    status = strict_text(commit[6], field=f"storage commit status: {commit_id}")
+    status = strict_text(commit[4], field=f"storage commit status: {commit_id}")
     if status != "committed":
         raise RuntimeError(f"v2 storage commit 未收敛: commit_id={commit_id}")
     commit_kind = strict_text(
-        commit[7], field=f"storage commit kind: {commit_id}"
+        commit[5], field=f"storage commit kind: {commit_id}"
     )
     commit_mode = strict_text(
-        commit[8], field=f"storage commit mode: {commit_id}"
+        commit[6], field=f"storage commit mode: {commit_id}"
     )
     if commit_kind not in _COMMIT_KIND_VALUES:
         raise RuntimeError(
@@ -152,7 +144,7 @@ def validate_stored_commit(
         raise RuntimeError(
             f"v2 storage commit mode 非法: commit_id={commit_id}, mode={commit_mode}"
         )
-    outcome = commit[9]
+    outcome = commit[7]
     if outcome is not None and not isinstance(outcome, str):
         raise RuntimeError(
             f"v2 storage commit outcome 必须是字符串或 null: commit_id={commit_id}"
@@ -168,7 +160,7 @@ def validate_stored_commit(
         raise RuntimeError(
             f"v2 storage commit contract 非法: commit_id={commit_id}: {error}"
         ) from error
-    metadata_json = commit[10]
+    metadata_json = commit[8]
     if not isinstance(metadata_json, str) or not metadata_json:
         raise RuntimeError(
             f"v2 storage commit metadata_json 必须是非空字符串: commit_id={commit_id}"
@@ -193,25 +185,11 @@ def validate_stored_commit(
             )
         if validated_metadata is not None:
             validated_metadata.add(metadata_json)
-    if start != before or end != after or end < start:
+    if end < start:
         raise RuntimeError(
-            "v2 storage commit JSONL offset 链断裂（offset 字段不一致）: "
-            f"commit_id={commit_id}, before={before}, start={start}, "
-            f"end={end}, after={after}"
+            f"v2 storage commit JSONL offset 链断裂: commit_id={commit_id}, start={start}, end={end}"
         )
-    if (
-        commit_mode == CommitMode.ITEM_BEARING.value
-        and not isinstance(commit[11], str)
-    ):
-        raise RuntimeError(
-            f"item-bearing commit 缺少 JSONL fsync barrier: commit_id={commit_id}"
-        )
-    if commit[11] is not None and (
-        not isinstance(commit[11], str) or not commit[11]
-    ):
-        raise RuntimeError(
-            f"v2 storage commit fsync timestamp 非法: commit_id={commit_id}"
-        )
+    strict_text(commit[9], field=f"storage commit timestamp: {commit_id}")
     if commit_mode == CommitMode.METADATA_ONLY.value and (
         start != end or record_count != 0
     ):
@@ -324,7 +302,7 @@ def validate_commit_boundary(connection: sqlite3.Connection, jsonl_size: int) ->
             commits[1][2], field="storage commit jsonl_end_offset",
         ) if len(commits) == 2 else 0
         if start != previous_end or end != offset:
-            raise RuntimeError("database_meta.committed_jsonl_offset 与 storage_commits 不一致：末尾提交链断裂")
+            raise RuntimeError("database_meta.committed_jsonl_offset 与末尾 storage commit 的 JSONL offset 链断裂")
     elif last_commit_id is not None or offset != 0:
         raise RuntimeError("database_meta.last_commit_id 或 committed_jsonl_offset 指向不存在的 storage commit")
     item = connection.execute(
@@ -375,29 +353,20 @@ def _decode_committed_storage_commit(
         row[5], field="storage_commits.jsonl_record_count"
     )
     stored_offset_before = _non_negative_int(
-        row[6], field="storage_commits.jsonl_offset_before"
+        row[6], field="storage_commits.jsonl_start_offset"
     )
     stored_offset_after = _non_negative_int(
-        row[7], field="storage_commits.jsonl_offset_after"
+        row[7], field="storage_commits.jsonl_end_offset"
     )
-    stored_start = _non_negative_int(
-        row[8], field="storage_commits.jsonl_start_offset"
-    )
-    stored_end = _non_negative_int(row[9], field="storage_commits.jsonl_end_offset")
-    stored_status = _required_text(row[10], field="storage_commits.status")
+    stored_status = _required_text(row[8], field="storage_commits.status")
     if stored_status != "committed":
         raise RuntimeError(
             "storage commit 尚未 committed，禁止把 prepared 状态当作成功: "
             f"commit_id={existing_id}, status={stored_status}"
         )
-    if (
-        stored_start != stored_offset_before
-        or stored_end != stored_offset_after
-        or stored_offset_after < stored_offset_before
-    ):
+    if stored_offset_after < stored_offset_before:
         raise RuntimeError(
-            "storage commit offset 字段不一致: "
-            f"commit_id={existing_id}"
+            f"storage commit JSONL offset 链断裂: commit_id={existing_id}"
         )
     if stored_record_count == 0 and stored_offset_after != stored_offset_before:
         raise RuntimeError(
@@ -432,14 +401,30 @@ def load_committed_storage_commit(
         raise RuntimeError("storage_commits.commit_id 必须是非负整数")
     row = connection.execute(
         "SELECT commit_id, commit_kind, commit_mode, outcome, metadata_json, "
-        "jsonl_record_count, jsonl_offset_before, jsonl_offset_after, "
-        "jsonl_start_offset, jsonl_end_offset, status "
+        "jsonl_record_count, jsonl_start_offset, jsonl_end_offset, status "
         "FROM storage_commits WHERE commit_id = ?",
         (commit_id,),
     ).fetchone()
     if row is None:
         raise RuntimeError(f"checkpoint 引用了不存在的 storage commit: {commit_id}")
     return _decode_committed_storage_commit(row)
+
+
+def _commit_key_value(key: str | None, subject: str | None, outcome: str | None) -> str | int | bytes | None:
+    # 键由已有事实完整构成时只保存编码；调用方提供的其他键仍原样保存。
+    if subject is not None:
+        if key == f"assembly:{subject}":
+            return 1
+        if key == f"checkpoint-view:{subject}":
+            return 2
+        if outcome is not None and key == f"internal-terminal:{subject}:{outcome}":
+            return 3
+    prefix = "items:sha256:jcs:v1:"
+    if key is not None and key.startswith(prefix):
+        digest = key[len(prefix):]
+        if len(digest) == 64 and all(character in "0123456789abcdef" for character in digest):
+            return bytes.fromhex(digest)
+    return key
 
 
 def load_committed_idempotency_commit(
@@ -456,13 +441,12 @@ def load_committed_idempotency_commit(
     """严格读取一个幂等 commit，拒绝把损坏账本当作成功重放。"""
     row = connection.execute(
         "SELECT commit_id, commit_kind, commit_mode, outcome, metadata_json, "
-        "jsonl_record_count, jsonl_offset_before, jsonl_offset_after, "
-        "jsonl_start_offset, jsonl_end_offset, status "
+        "jsonl_record_count, jsonl_start_offset, jsonl_end_offset, status "
         "FROM storage_commits WHERE commit_kind = ? "
-        # IS 保留 NULL subject 的幂等语义，并让复合索引按三个键直接定位。
+        # IS 保留 NULL subject 的幂等语义；键还原后仍核对原提交的 outcome。
         "AND subject_id IS ? "
-        "AND idempotency_key = ? ORDER BY commit_id LIMIT 1",
-        (commit_kind, subject_id, idempotency_key),
+        "AND idempotency_value IN (?,3) AND idempotency_key = ? ORDER BY commit_id LIMIT 1",
+        (commit_kind, subject_id, _commit_key_value(idempotency_key, subject_id, outcome), idempotency_key),
     ).fetchone()
     if row is None:
         return None
@@ -529,10 +513,7 @@ class V2ItemCommitCoordinator:
         subject_id: str | None = None,
         idempotency_key: str | None = None,
         begin_transaction: bool = True,
-        transaction_id: str | None = None,
         timestamp: str | None = None,
-        first_message_sequence: int | None = None,
-        last_message_sequence: int | None = None,
     ) -> tuple[int, int]:
         if commit_mode is None:
             commit_mode = (
@@ -546,16 +527,6 @@ class V2ItemCommitCoordinator:
             item_count=len(items),
             outcome=outcome,
         )
-        if first_message_sequence is not None:
-            _non_negative_int(first_message_sequence, field="storage_commits.first_message_sequence")
-            if last_message_sequence is None or _non_negative_int(
-                last_message_sequence, field="storage_commits.last_message_sequence"
-            ) < first_message_sequence:
-                raise ValueError("storage commit message sequence 范围非法")
-        elif last_message_sequence is not None:
-            raise ValueError("storage commit 缺少 first_message_sequence")
-        if transaction_id is not None:
-            _required_text(transaction_id, field="storage_commits.transaction_id")
         if timestamp is not None:
             _required_text(timestamp, field="storage_commits.created_at")
         if metadata is None:
@@ -672,27 +643,19 @@ class V2ItemCommitCoordinator:
                     os.fsync(stream.fileno())
             timestamp = _now() if timestamp is None else timestamp
             commit_cursor = connection.execute(
-                "INSERT INTO storage_commits(transaction_id, first_message_sequence, "
-                "last_message_sequence, jsonl_start_offset, jsonl_end_offset, "
-                "jsonl_fsync_at, status, created_at, commit_kind, commit_mode, "
-                "jsonl_offset_before, jsonl_offset_after, jsonl_record_count, "
-                "subject_id, idempotency_key, outcome, metadata_json) VALUES "
-                "(?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO storage_commits(jsonl_start_offset, jsonl_end_offset, "
+                "status, created_at, commit_kind, commit_mode, jsonl_record_count, "
+                "subject_id, idempotency_value, outcome, metadata_json) VALUES "
+                "(?, ?, 'prepared', ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    create_uuid_hex() if transaction_id is None else transaction_id,
-                    first_message_sequence,
-                    last_message_sequence,
                     current_offset,
                     offset,
-                    timestamp if prepared else None,
                     timestamp,
                     commit_kind,
                     commit_mode,
-                    current_offset,
-                    offset,
                     len(prepared),
                     subject_id,
-                    idempotency_key,
+                    _commit_key_value(idempotency_key, subject_id, outcome),
                     outcome,
                     metadata_json,
                 ),
@@ -710,9 +673,8 @@ class V2ItemCommitCoordinator:
                     commit_recorded_at=timestamp,
                 )
             committed_cursor = connection.execute(
-                "UPDATE storage_commits SET status = 'committed', committed_at = ? "
-                "WHERE commit_id = ?",
-                (timestamp, commit_id),
+                "UPDATE storage_commits SET status = 'committed' WHERE commit_id = ?",
+                (commit_id,),
             )
             if committed_cursor.rowcount != 1:
                 raise RuntimeError(

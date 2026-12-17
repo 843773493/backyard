@@ -50,13 +50,13 @@ export function applySessionListConvergence(
     ...(removedCacheKeys.size > 0
       ? {
           sessionAttachmentSummaries: new Map(state.sessionAttachmentSummaries),
-          eventQueuesBySession: new Map(state.eventQueuesBySession),
-          sessionTraceHistoryBySession: new Map(state.sessionTraceHistoryBySession),
+          eventQueuesByThreadScope: new Map(state.eventQueuesByThreadScope),
+          sessionTraceHistoryByThreadScope: new Map(state.sessionTraceHistoryByThreadScope),
           pendingConversations: new Map(state.pendingConversations),
           pendingQueueVersions: new Map(state.pendingQueueVersions),
-          activeJobIdsBySession: new Map(state.activeJobIdsBySession),
+          activeJobIdsByThreadScope: new Map(state.activeJobIdsByThreadScope),
           sessionGatewayWorkspaceById: new Map(state.sessionGatewayWorkspaceById),
-          turnTimelinesBySession: new Map(state.turnTimelinesBySession ?? []),
+          turnTimelinesByThreadScope: new Map(state.turnTimelinesByThreadScope ?? []),
           messageStreamsByTurnStream: new Map(state.messageStreamsByTurnStream ?? []),
         }
       : {}),
@@ -67,13 +67,13 @@ export function applySessionListConvergence(
   next.sessionsByWorkspace.set(workspaceId, remainingSessions);
   for (const cacheKey of removedCacheKeys) {
     next.sessionAttachmentSummaries.delete(cacheKey);
-    next.eventQueuesBySession.delete(cacheKey);
-    next.sessionTraceHistoryBySession.delete(cacheKey);
+    next.eventQueuesByThreadScope.delete(cacheKey);
+    next.sessionTraceHistoryByThreadScope.delete(cacheKey);
     next.pendingConversations.delete(cacheKey);
     next.pendingQueueVersions.delete(cacheKey);
-    next.activeJobIdsBySession.delete(cacheKey);
+    next.activeJobIdsByThreadScope.delete(cacheKey);
     next.sessionGatewayWorkspaceById.delete(cacheKey);
-    next.turnTimelinesBySession?.delete(cacheKey);
+    next.turnTimelinesByThreadScope?.delete(cacheKey);
   }
   if (removedCacheKeys.size > 0) {
     for (const [streamKey, stream] of next.messageStreamsByTurnStream ?? []) {
@@ -156,14 +156,23 @@ export function mergeThreadSelection(current: ThreadSelectionDTO | null, incomin
       || (a.sequence === b.sequence && a.receipt_revision > b.receipt_revision));
   const newerSessionOperation = newerOperation(incoming.session_archive_operation, current.session_archive_operation);
   const newerThreadOperation = newerOperation(incoming.thread_archive_operation, current.thread_archive_operation);
-  if (!newerSettings && !newerSession && !newerThread && !newerSessionOperation && !newerThreadOperation) return current;
+  const deleted = incoming.thread_delete_operation;
+  const previousDelete = current.thread_delete_operation;
+  const newerDelete = deleted?.thread_id === incoming.thread_id && deleted.session_id === incoming.session_id
+    && deleted.committed_revision != null && deleted.committed_revision <= (incoming.thread_catalog_revision ?? -1)
+    && (!previousDelete || (previousDelete.operation_id === deleted.operation_id
+      && previousDelete.committed_revision === deleted.committed_revision
+      && previousDelete.receipt_revision < deleted.receipt_revision));
+  if (!newerSettings && !newerSession && !newerThread && !newerSessionOperation && !newerThreadOperation && !newerDelete) return current;
   return {
     ...(newerSettings ? incoming : current),
     session_node_revision: newerSession ? incoming.session_node_revision : current.session_node_revision,
     session_archived_at: newerSession ? incoming.session_archived_at : current.session_archived_at,
     thread_catalog_revision: newerThread ? incoming.thread_catalog_revision : current.thread_catalog_revision,
     archived_at: newerThread ? incoming.archived_at : current.archived_at,
+    display_title: newerThread ? incoming.display_title : current.display_title,
     session_archive_operation: newerSessionOperation ? incoming.session_archive_operation : current.session_archive_operation,
     thread_archive_operation: newerThreadOperation ? incoming.thread_archive_operation : current.thread_archive_operation,
+    thread_delete_operation: newerDelete ? deleted : previousDelete,
   };
 }

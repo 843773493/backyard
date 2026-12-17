@@ -11,8 +11,9 @@ from boxteam_plugin_sdk.logging import (
     runtime_log_path_identity,
 )
 
-from app.core.atomic_fs import native_io_path
-from app.runtime import windows_fs
+from app.core.filesystem import _windows as windows_fs
+from app.core.filesystem import native_io_path
+from app.runtime import windows_process
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="需要真实 Windows pywin32")
 
@@ -66,7 +67,7 @@ def test_long_process_directory_without_short_names_is_explicitly_rejected(
     shortened = str(directory)[:shortened_units]
     monkeypatch.setattr(win32api, "GetShortPathName", lambda value: shortened)
     with pytest.raises(OSError) as raised:
-        windows_fs.process_working_directory(directory)
+        windows_process.process_working_directory(directory)
     assert raised.value.errno == errno.ENAMETOOLONG
     assert raised.value.filename == str(directory)
 
@@ -77,7 +78,7 @@ def test_native_process_path_keeps_the_same_long_directory(tmp_path: Path) -> No
         directory /= "long-directory"
     directory.mkdir(parents=True)
 
-    shortened = windows_fs.native_process_path(directory)
+    shortened = windows_process.native_process_path(directory)
 
     assert Path(shortened).samefile(directory)
 
@@ -104,5 +105,3 @@ def test_log_file_identity_matches_reopened_handle_and_rejects_another_file(tmp_
         identity = runtime_log_file_identity(descriptor)
         assert runtime_log_path_identity(path) == identity
         assert runtime_log_path_identity(other) != identity
-    with pytest.raises(OSError):
-        windows_fs.file_identity(descriptor)

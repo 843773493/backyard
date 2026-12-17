@@ -247,7 +247,7 @@ try {
       body:has(button:hover)::after{content:"";position:fixed;inset:10px auto auto 10px;width:30px;height:30px;background:#f0c000}
       footer{margin-top:64px;padding-top:18px;border-top:1px solid #adc5bb}
     </style>
-    <header>浏览器工作台 · 验收页面</header>
+    <header onclick="history.replaceState(null, '', '#without-repaint')">浏览器工作台 · 验收页面</header>
     <article>
       <small>WORKSPACE BROWSER</small><h1>远端网页可直接操作</h1>
       <p>这是由目标工作区 Browser 实际渲染的网页。下面的输入框与按钮用于验证会话内输入和悬停反馈。</p>
@@ -337,12 +337,19 @@ try {
   };
   await expect(overlay).toBeHidden({ timeout: 20_000 });
   const picture = attachedPage.locator("#screen-canvas");
-  await expect.poll(() => picture.evaluate(element => {
+  const hasGreenFrame = () => picture.evaluate(element => {
     const [red, green, blue] = element.getContext("2d").getImageData(20, 20, 1, 1).data;
     return red < 55 && green > 55 && green < 100 && blue < 85;
-  })).toBe(true);
+  });
+  await expect.poll(hasGreenFrame).toBe(true);
   result.initialAttachMs = performance.now() - initialAttachStart;
   trafficPhase = "active";
+  // 只改 URL，不改像素：新文档版本不应依赖 Chromium 再产生一次重绘。
+  await picture.click({ position: { x: 20, y: 20 } });
+  await expect(address).toHaveValue(/#without-repaint$/);
+  await expect(overlay).toBeHidden();
+  await expect.poll(hasGreenFrame).toBe(true);
+  result.navigationFrameKept = true;
   await expect(resourceSwitch).toBeVisible();
   const stage = await attachedPage.locator("#screen-stage").boundingBox();
   const frame = await iframe.boundingBox();
@@ -630,6 +637,8 @@ try {
     assertCondition(await moveBrowserOwner("freeze") === "frozen", "HTML 预览没有进入冻结态");
     assertCondition(await moveBrowserOwner("discard") === "discarded", "HTML 预览没有完成冷回收");
     const coldStarted = performance.now();
+    const sleeping = thread.locator(".resource-tree-group-sleeping > button");
+    if (await sleeping.getAttribute("aria-expanded") === "false") await sleeping.click();
     await ensureAttached();
     await expect(overlay).toContainText("请重新打开 HTML");
     const wakeMs = performance.now() - coldStarted;
@@ -656,6 +665,89 @@ try {
       .not.toHaveText("未明确打开的预览文件");
     result.html.redirectDenied = true;
     await openHtml();
+    const downloadText = "boxteam-browser-session-download";
+    await address.fill("data:text/html," + encodeURIComponent(
+      `<title>Session download</title><a download="session-download.txt" href="data:text/plain,${downloadText}"
+        style="position:fixed;inset:0">Download session file</a>`));
+    await address.press("Enter");
+    await expect(attachedPage.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("Session download");
+    await expect(overlay).toBeHidden();
+    await picture.click({ position: { x: 100, y: 100 } });
+    await expect(attachedPage.locator("#download-shelf")).not.toHaveAttribute("hidden", "");
+
+    const available = await (await context.request.get(new URL("/api/gateway/workspaces", target).href, {
+      headers: ownerHeaders, failOnStatusCode: true,
+    })).json();
+    const remoteFor = data => data.items.find(item => item.gateway_id === fixture.gatewayId
+      && item.workspace_id === fixture.workspaceId).remote_gateways;
+    const originalLinks = remoteFor(available.data);
+    assertCondition(originalLinks.length === 1, "会话下载验收需要一条已有连接");
+    const [original] = originalLinks;
+    const linkResponse = await context.request.post(new URL("/api/gateway/remote-gateways", target).href, {
+      headers: ownerHeaders, failOnStatusCode: true, data: { name: "第二条会话下载连接",
+        connection_id: original.gateway_connection_id, remote_gateway_port: original.remote_gateway_port },
+    });
+    const alternate = remoteFor((await linkResponse.json()).data).find(link => link.gateway_connection_id !== original.gateway_connection_id);
+    assertCondition(alternate?.gateway_connection_id, "未取得第二条 Gateway 连接");
+    const alternateUrl = new URL(result.attach_url, target);
+    alternateUrl.searchParams.set("gateway_connection_id", alternate.gateway_connection_id);
+    const alternatePage = await context.newPage();
+    const socketOpened = alternatePage.waitForEvent("websocket", {
+      predicate: socket => new URL(socket.url()).pathname.endsWith("/services/socket/browser"),
+    });
+    const grantResponse = alternatePage.waitForResponse(response => new URL(response.url()).pathname.endsWith("/transport-grant"));
+    await alternatePage.goto(alternateUrl.href, { waitUntil: "domcontentloaded" });
+    const browserSocket = new URL((await socketOpened).url());
+    assertCondition(browserSocket.searchParams.get("gateway_connection_id") === alternate.gateway_connection_id, "画面没有使用第二条连接");
+    await expect(alternatePage.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached");
+    const grant = (await (await grantResponse).json()).data;
+    await alternatePage.getByLabel("浏览器操作", { exact: true }).click();
+    await alternatePage.locator("#download-shelf > summary").click();
+    await expect(alternatePage.locator("#download-list")).toContainText("session-download.txt");
+    const downloadReply = alternatePage.waitForResponse(response => /\/services\/http\/.*\/downloads\//.test(new URL(response.url()).pathname));
+    const savedSessionFile = alternatePage.waitForEvent("download");
+    const startedDownload = performance.now();
+    await alternatePage.getByRole("button", { name: "保存到设备", exact: true }).click();
+    const read = await downloadReply;
+    assertCondition(read.ok(), `第二条连接下载失败: ${read.status()}`);
+    assertCondition(await read.request().headerValue("x-boxteam-gateway-connection-id") === alternate.gateway_connection_id,
+      "HTTP 下载没有使用第二条连接");
+    const selectedDownload = new URL(read.url());
+    assertCondition(selectedDownload.pathname.includes(`/instances/${grant.download_service.instance_id}/services/http/`)
+      && grant.download_service.instance_id === grant.service.instance_id, "HTTP 下载与画面不属于同一实例");
+    const saved = await savedSessionFile;
+    const savedPath = join(dirname(screenshotPath), "browser-session-download.txt");
+    await saved.saveAs(savedPath);
+    assertCondition(saved.suggestedFilename() === "session-download.txt" && await readFile(savedPath, "utf8") === downloadText,
+      "下载保存的正文或名称错误");
+    const socketTokenOnly = new URL(selectedDownload);
+    socketTokenOnly.searchParams.set("token", browserSocket.searchParams.get("token"));
+    const socketOnly = await context.request.get(socketTokenOnly.href);
+    const attachOnly = await context.request.get(selectedDownload.href, { headers: { "X-Local-Token": grant.grant_token } });
+    assertCondition(socketOnly.status() === 401 && [401, 403].includes(attachOnly.status()),
+      "socket 参数或一次性附加授权取得了 HTTP 下载");
+    result.sessionDownload = { path: selectedDownload.pathname + selectedDownload.search,
+      connectionId: alternate.gateway_connection_id, originalConnectionId: original.gateway_connection_id,
+      requestId: read.headers()["x-request-id"], elapsedMs: performance.now() - startedDownload,
+      bytes: Buffer.byteLength(downloadText), granted: true };
+    await alternatePage.close();
+
+    const legacyPage = await context.newPage();
+    let legacySockets = 0;
+    legacyPage.on("websocket", socket => {
+      if (new URL(socket.url()).pathname.endsWith("/services/socket/browser")) legacySockets += 1;
+    });
+    await legacyPage.route("**/transport-grant", async route => {
+      const response = await route.fetch();
+      const current = await response.json();
+      delete current.data.download_service;
+      await route.fulfill({ response, json: current });
+    });
+    await legacyPage.goto(alternateUrl.href, { waitUntil: "domcontentloaded" });
+    await expect(legacyPage.locator("#status-line")).toContainText("Browser 附加回执不兼容");
+    assertCondition(legacySockets === 0, "缺少原实例下载引用时不应打开 Browser socket");
+    result.sessionDownload.legacyReceiptRejected = true;
+    await legacyPage.close();
   } else {
   const canvas = attachedPage.locator("#screen-canvas");
   const tabUrl = (title, background) => "data:text/html;charset=utf-8," + encodeURIComponent(
@@ -845,6 +937,14 @@ try {
     }).toBe(true);
   };
   await expect(secondView.locator("#attach-toggle")).toHaveAttribute("data-mode", "attached", { timeout: 20_000 });
+  await expect(secondView.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("RECOVERED_BLUE");
+  await expect.poll(async () => {
+    const [red, green, blue] = await pixel(80, 80);
+    return red < 70 && green < 120 && blue > 175;
+  }).toBe(true);
+  result.warmAttachFrameMs = performance.now() - warmStarted;
+  await assertRemoteInput();
+  result.warmAttachInteractiveMs = performance.now() - warmStarted;
   await secondView.getByLabel("浏览器操作", { exact: true }).click();
   await secondView.getByText("设备与画面", { exact: true }).click();
   await expect(secondView.getByLabel("视口跟随窗口")).toBeDisabled();
@@ -855,14 +955,6 @@ try {
   await expect(secondView.getByLabel("视口高度")).toHaveValue("900");
   await other.setViewportSize({ width: 1600, height: 1000 });
   await secondView.getByLabel("浏览器操作", { exact: true }).click();
-  await expect(secondView.locator("#browser-tab-list .browser-tab.is-active .browser-tab-label")).toHaveText("RECOVERED_BLUE");
-  await expect.poll(async () => {
-    const [red, green, blue] = await pixel(80, 80);
-    return red < 70 && green < 120 && blue > 175;
-  }).toBe(true);
-  result.warmAttachFrameMs = performance.now() - warmStarted;
-  await assertRemoteInput();
-  result.warmAttachInteractiveMs = performance.now() - warmStarted;
   await expect.poll(() => ownerView).toEqual({ ...originalOwnerView, clients: 2 });
   await expect(secondView.locator("#agent-lock-toggle")).toHaveAttribute("aria-label", "另一位用户已锁定 AI");
   result.agentLockPreservedThroughIdle = true;

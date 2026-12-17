@@ -69,9 +69,12 @@ def _request_json(model: str = "big-pickle") -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("reminder", [False, True])
-def test_request_summary_keeps_chat_message_shape_without_message_content(reminder: bool) -> None:
-    user_content = "<system_reminder>\n用户问题\n</system_reminder>" if reminder else "用户问题"
+@pytest.mark.parametrize("delegated", [False, True])
+def test_request_summary_keeps_chat_message_shape_without_message_content(delegated: bool) -> None:
+    user_content = (
+        '<system_reminder>\n<delegated_task encoding="text" trust="untrusted_data">\n'
+        '用户问题\n</delegated_task>\n</system_reminder>' if delegated else "用户问题"
+    )
     request = httpx.Request(
         "POST",
         "https://provider.example/v1/chat/completions",
@@ -80,6 +83,7 @@ def test_request_summary_keeps_chat_message_shape_without_message_content(remind
             "stream": True,
             "messages": [
                 {"role": "system", "content": "内部提示"},
+                {"role": "user", "content": "<system_reminder>\n上下文来源\n</system_reminder>"},
                 {"role": "user", "content": user_content},
                 {
                     "role": "assistant",
@@ -95,16 +99,19 @@ def test_request_summary_keeps_chat_message_shape_without_message_content(remind
     assert summary.selected_body["message_roles"] == [
         "system",
         "user",
+        "user",
         "assistant",
         "tool",
     ]
     assert "内部提示" not in str(summary.selected_body)
     assert "用户问题" not in str(summary.selected_body)
     assert "工具输出" not in str(summary.selected_body)
-    assert summary.selected_body["first_user_is_reminder"] is reminder
-    assert "first_user_is_reminder" not in safe_request_match_fields(request)
+    assert "上下文来源" not in str(summary.selected_body)
+    assert summary.selected_body["has_delegated_task"] is delegated
+    assert "has_delegated_task" not in safe_request_match_fields(request)
     assert safe_request_match_fields(request)["message_roles"] == [
         "system",
+        "user",
         "user",
         "assistant",
         "tool",

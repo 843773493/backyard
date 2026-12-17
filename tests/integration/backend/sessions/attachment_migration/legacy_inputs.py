@@ -164,7 +164,7 @@ def legacy_case_factory(
                 if old_session not in sessions:
                     sessions[old_session] = await container.session_service.create(SessionCreateRequest(title="离线附件转换"))
                 session_id = sessions[old_session].session_id
-                message = await container.message_service.create(session_id, MessageCreateRequest(content="保留旧附件引用"))
+                message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(content="保留旧附件引用"))
                 messages.setdefault(old_session, message)
                 _accept_legacy_attachment(container, message, AttachmentRef(
                     file_id=session_artifact_uri(container.workspace_id, session_id, "attachments", owner["attachment_id"]),

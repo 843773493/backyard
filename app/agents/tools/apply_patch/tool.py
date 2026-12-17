@@ -46,8 +46,8 @@ target 固定一个目录根，默认当前工作区。补丁内部文件名必�
 
 Update File 由一个或多个 @@ hunk 组成。上下文行以空格开头，删除行以 - 开头，新增行以 + 开头。
 默认在修改前后提供三行上下文；上下文不唯一时，在 @@ 后写类、函数或其它定位行；仍不唯一时可以连续使用多个 @@。
-不要使用行号。必须保持原文件的缩进风格。一次调用可以包含多个文件操作，全部预检后逐文件原子发布。
-结果 files 公布每个 URI 的 published/not_published/not_attempted/unknown 与核实到的版本。多文件及移动不保证跨路径事务，失败不自动回滚；部分或未知结果必须重新读取原目标核实，禁止自动重放。"""
+不要使用行号。必须保持原文件的缩进风格。一次调用可以包含多个文件操作；整批预检后，逐文件重新读取并匹配当前原件，再原子发布。
+结果 files 公布每个 URI 的 published/not_published/not_attempted/unknown 与成功发布的版本，不代表之后的磁盘现态。多文件及移动不保证跨路径事务，失败不自动回滚；部分或未知结果必须重新读取原目标核实，禁止自动重放。"""
 
 
 def create_apply_patch_tool(*, text_mutations: WorkspaceTextMutationOwner,

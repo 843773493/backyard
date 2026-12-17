@@ -9,7 +9,7 @@ from contextlib import closing
 from dataclasses import fields
 from pathlib import Path
 
-from app.core.file_permissions import restrict_private_path_access
+from app.core.filesystem import restrict_private_path_access
 from app.core.session_catalog_store.fork_source_capture import (
     _validate_capture_identity,
 )

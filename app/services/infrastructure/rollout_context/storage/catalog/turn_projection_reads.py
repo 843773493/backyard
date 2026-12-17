@@ -9,11 +9,15 @@ from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import load_sql
 from app.domain.itemized.execution_steering import ExecutionSteerReceipt
+from app.domain.persistent_task_storage import normalize_task_trigger
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     read_terminal_result,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.projections import (
+    CANONICAL_PROJECTION_BODY,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.tool_result_identity import (
     read_tool_result_summaries,
@@ -21,6 +25,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.tool_result_ide
 from app.services.infrastructure.rollout_context.storage.catalog.turn_activity_merge import (
     _finalize_projections,
     _merge_activity_items,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    TURN_COORDINATE_LOCATION_SQL,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.turn_projection_helpers import (
     _required_datetime,
@@ -33,6 +40,7 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 )
 
 if TYPE_CHECKING:
+    from app.domain.session_catalog import SharedForkSegment
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutReadSnapshot,
     )
@@ -65,6 +73,7 @@ _V2_TO_HISTORY_STATUS = {
     "cancelled": "cancelled",
     "failed": "failed",
     "unknown": "failed",
+    "execution_lost": "failed",
 }
 
 
@@ -92,6 +101,7 @@ class TurnProjectionReadMixin:
         activity_limit: int | None = None, item_ids: tuple[str, ...] | None = None,
         outline: bool = False, include: frozenset[str] | None = None,
         queued_turn_ids: frozenset[str] = frozenset(),
+        frozen_segment: SharedForkSegment | None = None,
     ) -> dict[str, dict[str, object]]:
         view_id = strict_text(view_id, field="context_views.view_id")
         ids = tuple(
@@ -103,6 +113,8 @@ class TurnProjectionReadMixin:
             return {}
         placeholders = ",".join("?" for _ in ids)
         connection = self._snapshot_connection(snapshot)
+        context_cutoff = frozen_segment.context_cutoff if frozen_segment else None
+        commit_cutoff = frozen_segment.commit_cutoff if frozen_segment else None
         if connection.execute("SELECT 1 FROM context_views WHERE view_id = ?", (view_id,)).fetchone() is None:
             raise KeyError(f"context view 不存在: {view_id}")
         turns = connection.execute(
@@ -114,13 +126,18 @@ class TurnProjectionReadMixin:
             ids,
         ).fetchall()
         v2_turns = connection.execute(
-            _TURN_EXECUTIONS_SQL.format(turn_ids=placeholders), (view_id, *ids),
+            _TURN_EXECUTIONS_SQL, {
+                "session_id": snapshot.session_id, "thread_id": snapshot.thread_id,
+                "view_id": view_id, "turn_ids": json.dumps(ids), "context_cutoff": context_cutoff,
+                "checkpoint_id": frozen_segment.checkpoint_id if frozen_segment else None, "commit_cutoff": commit_cutoff,
+            },
         ).fetchall()
         final_rows = connection.execute(
             # 先按本页 final 定位成员，再做 LEFT JOIN；直接连接多表 view
             # 会物化整个父 view，连没有 final 的进行中 Turn 也会扫描旧历史。
             "WITH final_membership AS MATERIALIZED ("
-            "SELECT member.item_id,member.logical_item_ordinal,member.visible,member.source_kind "
+            "SELECT member.item_id,member.logical_item_ordinal,member.visible,member.source_kind,"
+            "member.context_selected,member.context_ordinal "
             "FROM turns t JOIN turn_records record ON record.turn_id=t.turn_id "
             "CROSS JOIN item_catalog item ON item.item_id=record.final_item_id "
             "CROSS JOIN context_view_items member ON member.item_id=item.item_id "
@@ -128,18 +145,29 @@ class TurnProjectionReadMixin:
             "SELECT t.turn_id, t.final_message_sequence, m.message_id, m.turn_id, "
             "item.item_id, item.turn_id, item.semantic_kind, item.status, "
             "membership.visible, membership.source_kind, "
-            "selected_turn.turn_id, selected_turn.final_message_sequence, "
+            "CASE WHEN selected_turn.turn_ordinal IS NOT NULL THEN t.turn_id END, selected_turn.final_message_sequence, "
+            "m.jsonl_offset=carrier.jsonl_offset AND m.jsonl_length=carrier.jsonl_length, "
             "EXISTS(SELECT 1 FROM message_projections canonical_projection "
-            "WHERE canonical_projection.message_sequence = t.final_message_sequence) "
+            "WHERE canonical_projection.message_sequence = t.final_message_sequence), "
+            "(? IS NULL OR membership.context_selected=1 AND membership.context_ordinal<=? AND item.commit_id<=?) "
             "FROM turns t "
             "LEFT JOIN turn_records record ON record.turn_id=t.turn_id "
             "LEFT JOIN messages m ON m.message_sequence = t.final_message_sequence "
             "LEFT JOIN item_catalog item ON item.item_id=record.final_item_id "
-            "LEFT JOIN context_view_turns selected_turn ON selected_turn.turn_id = t.turn_id "
-            "AND selected_turn.view_id = ? "
+            "LEFT JOIN item_catalog carrier ON carrier.item_id=CASE WHEN "
+            "json_type(item.projection_manifest_json,'$.projection_group')='object' "
+            "THEN (SELECT tail.item_id FROM item_catalog tail "
+            "WHERE tail.message_group_id=item.message_group_id "
+            "AND json_extract(tail.projection_manifest_json,'$.projection_group.ordinal')="
+            "json_extract(tail.projection_manifest_json,'$.projection_group.size')-1) ELSE item.item_id END "
+            "LEFT JOIN context_turn_page_coordinates selected_turn "
+            "ON (selected_turn.page_id,selected_turn.turn_ordinal)="
+            + TURN_COORDINATE_LOCATION_SQL.format(
+                view_set="(SELECT turn_set_sequence FROM context_views WHERE view_id=?)", turn_ordinal="t.turn_ordinal",
+            ) + " "
             "LEFT JOIN final_membership AS membership ON membership.item_id = item.item_id "
             f"WHERE t.turn_id IN ({placeholders})",
-            (*ids, view_id, view_id, *ids),
+            (*ids, view_id, context_cutoff, context_cutoff, commit_cutoff, view_id, *ids),
         ).fetchall()
         # 相同轻索引一次产生整轮统计与本页坐标；分页及正文 include 不重算标题计数。
         activity_stats: dict[str, dict[str, object]] = {}
@@ -150,6 +178,8 @@ class TurnProjectionReadMixin:
             "item_ids": json.dumps(item_ids) if item_ids is not None else None,
             "before_item": activity_before,
             "item_limit": page_limit + 1,
+            "context_cutoff": context_cutoff,
+            "commit_cutoff": commit_cutoff,
             "include_final": include is None or bool(include & {"final_response", "assistant", "activity_outline"}),
         }):
             if row[0] is None:
@@ -163,21 +193,22 @@ class TurnProjectionReadMixin:
                 coordinates.append((*row[:6], row[9]))
         has_more = len(coordinates) > page_limit
         coordinates = coordinates[:page_limit]
-        selected_ids = tuple(dict.fromkeys(row[0] for row in coordinates))
+        item_positions = {row[0]: row[2] for row in coordinates}
+        tool_item_ids = tuple(dict.fromkeys(
+            row[0] for row in coordinates if row[1] in {"tool_call", "tool_result"}
+        ))
         # 从本页真实调用身份定点关联，组尾是否在页内不影响其它成员；
         # 配对坐标不得携带当前view已排除的回执。
         tool_rows = connection.execute(_TOOL_COORDINATES_SQL, {
-            "view_id": view_id, "item_ids": json.dumps(selected_ids),
-        }).fetchall() if selected_ids else ()
-        activity_filter = " AND ic.item_id IN (" + ",".join("?" for _ in selected_ids) + ")" if selected_ids else " AND 0"
-        activity_parameters = selected_ids
-        activity_tail = " ORDER BY ic.turn_id, membership.logical_item_ordinal"
+            "view_id": view_id, "item_ids": json.dumps(tool_item_ids),
+            "context_cutoff": context_cutoff, "commit_cutoff": commit_cutoff,
+        }).fetchall() if tool_item_ids else ()
         # 只读取请求需要的有界正文；工具调用名称始终是轻元数据。
         content_kinds = {"tool_call"}
         if include is None or include & {"assistant", "assistant_text", "text", "final_response", "activity_outline"}:
             content_kinds.add("assistant_output")
         if not outline and (include is None or include & {"thinking", "reasoning_detail", "reasoning_summary"}):
-            content_kinds.update({"reasoning", "compaction_summary"})
+            content_kinds.add("compaction_summary")
         read_reasoning = not outline and (include is None or bool(include & {"thinking", "reasoning_detail"}))
         read_summary = not outline and (include is None or bool(include & {"thinking", "reasoning_detail", "reasoning_summary"}))
         reasoning_content = "COALESCE(rb.reasoning_text,rb.summary_text,'')" if read_reasoning else (
@@ -191,11 +222,9 @@ class TurnProjectionReadMixin:
                               if name == "workspace_file_transfer" and sequence is not None}
         download_parameters = (json.dumps(sorted(download_sequences)),) if download_sequences else ()
         download_content = (
-            " WHEN ic.semantic_kind='tool_result' AND ic.status='completed' AND ip.content_truncated=0 "
+            " WHEN ic.semantic_kind='tool_result' AND ic.status='completed' "
             "AND item_message.message_sequence IN (SELECT value FROM json_each(?)) THEN "
-            "CASE WHEN json_valid(ip.content) THEN "
-            "CASE WHEN json_extract(ip.content,'$.state')='awaiting_user_confirmation' THEN ip.content ELSE '' END "
-            "ELSE '' END"
+            "ip.content"
         ) if download_sequences else ""
         content_sql = (
             "CASE WHEN ic.semantic_kind='reasoning' THEN " + reasoning_content
@@ -208,22 +237,16 @@ class TurnProjectionReadMixin:
             "ic.projection_manifest_json, "
             + content_sql +
             "CASE WHEN ic.semantic_kind='reasoning' THEN " + reasoning_truncated + " ELSE ip.content_truncated END, ic.tool_call_id, "
-            "membership.logical_item_ordinal, ic.message_group_id, item_message.message_sequence, rb.kind "
-            # 先按本页 Turn 定位 activity，再查可见成员，避免每次翻页扫描整个 view。
-            "FROM item_catalog AS ic CROSS JOIN item_projections AS ip "
-            "ON ip.item_id = ic.item_id AND ip.item_sequence = ic.item_sequence "
-            "CROSS JOIN context_view_items AS membership ON membership.item_id = ic.item_id "
-            "AND membership.view_id = ? AND membership.visible = 1 "
-            "AND membership.source_kind = 'canonical' "
+            "position.value, ic.message_group_id, item_message.message_sequence, rb.kind "
+            # 同一快照中的有界坐标已选定可见成员；正文只按 Item 身份补读。
+            "FROM json_each(?) position CROSS JOIN item_catalog AS ic ON ic.item_id=position.key "
+            "CROSS JOIN item_projections AS ip ON ip.item_sequence=ic.item_sequence "
             "LEFT JOIN messages item_message ON item_message.jsonl_offset=ic.jsonl_offset "
             "AND item_message.jsonl_length=ic.jsonl_length "
             "LEFT JOIN reasoning_blocks rb ON rb.item_id=ic.item_id "
-            f"WHERE ic.turn_id IN ({placeholders}) AND ic.semantic_kind IN "
-            "('reasoning','tool_call','tool_result','compaction_summary','assistant_output') "
-            + activity_filter + activity_tail,
-            (*download_parameters, view_id, *ids, *activity_parameters),
-        )
-        activity_rows = list(activity_rows)
+            "ORDER BY ic.turn_id,position.value",
+            (*download_parameters, json.dumps(item_positions)),
+        ).fetchall() if item_positions else []
         result: dict[str, dict[str, object]] = {}
         for row in turns:
             if len(row) != 10:
@@ -283,13 +306,18 @@ class TurnProjectionReadMixin:
         # sequence projection，不能覆盖失败、取消或执行丢失等 v2 状态。
         projected_turn_ids: set[str] = set()
         validated_historical_owners: set[tuple[str, str]] = set()
+        visible_finals = {
+            turn_id for turn_id, *_, selected_final, _, _, within_cutoff in final_rows
+            if selected_final is not None and within_cutoff
+        }
+        truncated_turns = set()
         # turn_records 保存记录自身的执行归属，可能等于当前归属，也可能是由本地冻结 binding 保留的来源归属；只在当前库校验，不重定向源路径。
         current_storage_owner = (snapshot.session_id, snapshot.thread_id)
         for (
             turn_id, status, final_item_id, historical_session_id, historical_thread_id,
             last_execution_id, execution_id, execution_session_id,
             execution_thread_id, execution_turn_id, job_id, created_at, changed_at, root_item_id, started_at, task_trigger,
-            last_model_request,
+            accepted_turn_id, model_requests, composer_operation_id, frozen_updated_at,
         ) in v2_turns:
             turn_id = strict_text(turn_id, field="turn_records.turn_id")
             historical_owner = (
@@ -316,6 +344,8 @@ class TurnProjectionReadMixin:
                     f"turn_owner={historical_owner}, execution="
                     f"{(execution_id, execution_session_id, execution_thread_id, execution_turn_id)}"
                 )
+            if accepted_turn_id is None:
+                raise RuntimeError(f"TurnRecord 缺少同归属的 acceptance: {turn_id}")
             if historical_owner not in validated_historical_owners:
                 require_historical_scope(
                     connection, *historical_owner,
@@ -334,24 +364,47 @@ class TurnProjectionReadMixin:
             projection = result.get(turn_id)
             if projection is None:
                 raise RuntimeError(f"TurnRecord 缺少 turns projection: {turn_id}")
-            terminal = read_terminal_result(connection, execution_id=last_execution_id, turn_id=turn_id)
-            if terminal is not None and terminal.failure is not None:
+            # 历史制品可为审计保留来源终态。普通成功还须有本 view 的最终回复；
+            # completed_empty 的根已由同一冻结 view 证明，其余终态需要原提交。
+            imported = frozen_segment is not None or historical_owner != current_storage_owner
+            truncated = imported and (
+                status in {"open", "active"}
+                or (status == "completed" and turn_id not in visible_finals)
+            )
+            terminal = None if truncated else read_terminal_result(
+                connection, execution_id=last_execution_id, turn_id=turn_id, through_commit=commit_cutoff,
+            )
+            if terminal is None and imported and (frozen_segment is not None or status not in {"completed", "completed_empty"}):
+                truncated = True
+            if not truncated and terminal is not None and terminal.failure is not None:
                 projection["failure"] = terminal.failure
+            if truncated:
+                truncated_turns.add(turn_id)
             projection["job_id"] = job_id
             projection["status"] = _V2_TO_HISTORY_STATUS[status]
             projection["execution_id"] = last_execution_id
             projection["root_input_item_id"] = root_item_id
-            projection["task_trigger"] = task_trigger
-            if last_model_request is not None:
-                projection["last_model_request"] = json.loads(last_model_request)
+            projection["composer_operation_id"] = composer_operation_id
+            # 历史 Turn 以旧应用类型名持久化；对外统一为持久任务语义。
+            projection["task_trigger"] = normalize_task_trigger(task_trigger)
+            if model_requests and (status != "completed_empty" or not truncated):
+                projection.update(json.loads(model_requests))
             started = _required_datetime(started_at, field="executions.started_at") if started_at is not None else None
-            projection["started_at"] = started
             created = _required_datetime(created_at, field="turn_records.created_at")
             changed = _required_datetime(changed_at, field="turn_records.updated_at")
             if changed < created or started is not None and changed < started:
                 raise RuntimeError(f"Turn 生命周期时间倒退: {turn_id}")
+            if frozen_segment is not None and truncated:
+                # 用户输入的原时刻可早于 Turn 接受。只继承已选成员和接受时刻。
+                accepted_at = _required_datetime(projection["created_at"], field="turns.created_at")
+                selected_at = _required_datetime(frozen_updated_at, field="frozen_updated_at") if frozen_updated_at else created
+                last_seen_at = max(created, accepted_at, selected_at)
+                projection["updated_at"] = last_seen_at.isoformat()
+                if started is not None and started > last_seen_at:
+                    started = None
+            projection["started_at"] = started
             projection["activity_stats"]["duration_ms"] = (
-                None if status in {"open", "active"} or started is None else (changed - started) // timedelta(milliseconds=1)
+                None if truncated or status in {"open", "active"} or started is None else (changed - started) // timedelta(milliseconds=1)
             )
             projected_turn_ids.add(turn_id)
             if final_item_id is not None:
@@ -364,7 +417,7 @@ class TurnProjectionReadMixin:
             turn_id, final_sequence, message_id, message_turn_id,
             item_id, item_turn_id, semantic_kind, item_status,
             final_visible, final_source_kind,
-            selected_turn_id, selected_final_sequence, has_canonical_projection,
+            selected_turn_id, selected_final_sequence, matches_final_carrier, has_canonical_projection, within_cutoff,
         ) in final_rows:
             turn_id = strict_text(turn_id, field="turns.turn_id")
             final_sequence = strict_optional_non_negative_int(
@@ -384,6 +437,7 @@ class TurnProjectionReadMixin:
             if (
                 item_id is None
                 or item_id != projection.get("final_item_id")
+                or matches_final_carrier != 1
                 or message_id != projection["final_message_id"]
                 or item_turn_id != turn_id
                 or message_turn_id != turn_id
@@ -397,7 +451,8 @@ class TurnProjectionReadMixin:
             if selected_final_sequence is None:
                 if final_visible == 1:
                     raise RuntimeError(f"所选 view final 指针与可见 membership 不一致: {view_id}/{item_id}")
-                # 历史 final 身份保留；展示指针只指向所选 view，禁止后续补载 backing。
+                # 历史 final 身份留在审计记录，公开投影只指向所选 view。
+                projection.pop("final_item_id")
                 projection["final_message_sequence"] = None
                 projection["final_message_id"] = None
                 projection["final_source"] = None
@@ -406,31 +461,58 @@ class TurnProjectionReadMixin:
                 raise RuntimeError(f"所选 view final 指针与 canonical Turn 不一致: {view_id}/{turn_id}")
             if final_visible != 1 or final_source_kind != "canonical":
                 raise RuntimeError(f"canonical final item 缺少可见 view membership: {view_id}/{item_id}")
-        # 所有非根输入沿同一可见 Item 坐标；只有精确协作输入携带控制回执。
+            if not within_cutoff:
+                projection.pop("final_item_id")
+                projection["final_message_sequence"] = None
+                projection["final_message_id"] = None
+                projection["final_source"] = None
+        for turn_id in truncated_turns:
+            result[turn_id]["status"] = "truncated"
+        # 历史沿同一可见 Item 坐标；live 另使用原结算的首次封存调用。
+        # Composer 已应用输入只消费队列原回执，不从创建时间推断其所在批次。
         for row in connection.execute(
             "SELECT item.turn_id,item.item_id,member.logical_item_ordinal,"
             "json_extract(item.projection_manifest_json,'$.projection_identity.projection_message_id'),"
             "s.operation_id,e.session_id,e.thread_id,s.execution_id,e.job_id,e.turn_id,"
             "s.message_id,s.item_id,s.submission_hash,s.status,s.revision,s.created_at,"
-            "s.reason,s.assembly_id,s.model_call_id,json_extract(accepted.metadata_json,'$.after_model_call_id') "
+            "s.reason,s.assembly_id,s.model_call_id,json_extract(accepted.metadata_json,'$.after_model_call_id'),"
+            "COALESCE(s.model_call_id, assembly.model_call_id) "
             "FROM item_catalog item CROSS JOIN context_view_items member "
             "ON member.item_id=item.item_id AND member.view_id=? AND member.visible=1 "
             "LEFT JOIN execution_steers s ON s.item_id=item.item_id "
             "LEFT JOIN executions e ON e.execution_id=s.execution_id "
             "LEFT JOIN storage_commits accepted ON accepted.commit_id=s.accepted_commit_id "
+            "LEFT JOIN execution_queue application ON application.checkpoint_ns='' "
+            "AND application.composer_message_id="
+            "json_extract(item.projection_manifest_json,'$.projection_identity.projection_message_id') "
+            "AND application.composer_result='applied' "
+            "AND application.composer_target_execution_id=item.execution_id "
+            "LEFT JOIN context_assemblies assembly ON assembly.assembly_id=application.composer_assembly_id "
+            "AND assembly.execution_id=item.execution_id AND assembly.turn_id=item.turn_id "
             f"WHERE item.turn_id IN ({placeholders}) AND item.turn_scope='turn_member' "
-            "AND item.semantic_kind='user_input'",
-            (view_id, *ids),
+            "AND item.semantic_kind='user_input' "
+            "AND (? IS NULL OR member.context_selected=1 AND member.context_ordinal<=? AND item.commit_id<=?)",
+            (view_id, *ids, context_cutoff, context_cutoff, commit_cutoff),
         ):
             turn_id, item_id, ordinal, message_id = row[:4]
             receipt = None
             if row[4] is not None:
                 require_historical_scope(connection, row[5], row[6],
                                          current_owner=(snapshot.session_id, snapshot.thread_id))
-                receipt = ExecutionSteerReceipt(*row[4:])
-            result[turn_id]["user_supplements"][message_id] = (item_id, ordinal, receipt)
-        _merge_activity_items(result, tool_rows, activity_rows)
-        tool_results = read_tool_result_summaries(connection, view_id, selected_ids)
+                receipt = ExecutionSteerReceipt(*row[4:-1])
+            result[turn_id]["user_supplements"][message_id] = (item_id, ordinal, receipt, row[-1])
+        canonical_texts = self.read_projection_texts(
+            snapshot.session_id, snapshot.thread_id,
+            ((row[2], row[9]) for row in activity_rows if row[9] == CANONICAL_PROJECTION_BODY),
+            checkpoint_ns=snapshot.checkpoint_ns, snapshot=snapshot,
+        )
+        _merge_activity_items(
+            result, tool_rows,
+            ((*row[:9], canonical_texts[row[2]], *row[10:]) if row[2] in canonical_texts else row for row in activity_rows),
+        )
+        tool_results = read_tool_result_summaries(
+            connection, view_id, tool_item_ids, context_cutoff=context_cutoff, commit_cutoff=commit_cutoff,
+        )
         # 坐标来自相同轻索引，正文补读和任意分页均不重新猜组首或从页首计时。
         for turn_id, projection in result.items():
             selected = {row[0]: row for row in coordinates if row[5] == turn_id}

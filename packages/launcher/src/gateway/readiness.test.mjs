@@ -3,6 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 
+import { ownedProcessFixture } from "./process-fixture.mjs";
 import { superviseGateway, waitForGateway } from "./supervisor.mjs";
 
 async function within(promise, milliseconds = 300) {
@@ -182,7 +183,7 @@ describe("Launcher Gateway就绪等待", () => {
         applicationRoot: process.cwd(), pythonExecutable: "fixture-python",
         nodeExecutable: process.execPath, webAssets: null, chromiumExecutable: null,
       },
-      environment: {}, openBrowser: false, spawnImpl: () => child,
+      environment: {}, openBrowser: false, spawnProcess: () => ownedProcessFixture(child),
       fetchImpl: (_url, options) => {
         observedSignal = options?.signal;
         queueMicrotask(() => {

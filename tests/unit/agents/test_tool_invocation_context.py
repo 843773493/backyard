@@ -18,6 +18,7 @@ from app.agents.tool_invocation_context import (
     ToolInvocationContext,
     ToolInvocationContextMiddleware,
 )
+from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.model_delta_context import (
     reset_current_model_delta_sink,
     set_current_model_delta_sink,
@@ -398,8 +399,10 @@ async def test_tool_local_timeout_returns_error_without_cancelling_turn():
     context = ToolInvocationContext(tool_timeout_seconds=0.01)
     middleware = ToolInvocationContextMiddleware(context)
     scope = TurnExecutionScope("stream_1")
+    pause = ExecutionPause()
 
     async def handler(_request_value):
+        assert pause.latest_operation_deadline is not None
         await asyncio.sleep(1)
         return ToolMessage(content="late", tool_call_id="call_1")
 
@@ -410,7 +413,8 @@ async def test_tool_local_timeout_returns_error_without_cancelling_turn():
 
     token = set_current_turn_execution_scope(scope)
     try:
-        result = await middleware.awrap_tool_call(_request("call_1"), handler)
+        with bind_execution_pause(pause):
+            result = await middleware.awrap_tool_call(_request("call_1"), handler)
     finally:
         reset_current_turn_execution_scope(token)
         await scope.close()
@@ -420,6 +424,7 @@ async def test_tool_local_timeout_returns_error_without_cancelling_turn():
     assert result.name == "test_tool"
     assert "局部超时" in result.content
     assert scope.cancellation_signal.is_cancelled is False
+    assert pause.latest_operation_deadline is None
 
 
 @pytest.mark.asyncio
@@ -456,7 +461,9 @@ async def test_transport_timeout_returns_recoverable_tool_result_without_abortin
         "code": "tool_execution_timeout",
         "error": (
             "工具执行超时: tool=test_tool, call_id=call_transport_timeout；"
-            "下游操作结果未确认: stage=tool-timeout, error=TimeoutError, errno=None, reason=timed out"
+            "下游操作结果未确认。先查询实际状态。仅在确认原操作未生效或重试不会重复产生副作用时重试；"
+            "无法确认且重复调用可能产生副作用时，报告结果未知并停止重试。"
+            ": stage=tool-timeout, error=TimeoutError, errno=None, reason=timed out"
         ),
         "retryable": True,
         "recovery": "check_tool_state_before_retry",

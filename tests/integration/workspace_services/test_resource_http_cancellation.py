@@ -18,8 +18,8 @@ from app.abstractions.browser_resources import BrowserRequestError
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
@@ -106,9 +106,9 @@ def pending_http() -> PendingHTTP:
     return PendingHTTP()
 
 
-def transport(bundle: TerminalOwnerFixture | BrowserOwnerFixture, url: str) -> TerminalManagerClient | BrowserManagerClient:
+def transport(bundle: TerminalOwnerFixture | BrowserOwnerFixture, url: str) -> TerminalPluginClient | BrowserPluginClient:
     is_terminal = isinstance(bundle, TerminalOwnerFixture)
-    client_type = TerminalManagerClient if is_terminal else BrowserManagerClient
+    client_type = TerminalPluginClient if is_terminal else BrowserPluginClient
     return client_type(
         workspace_id=WORKSPACE_ID,
         gateway_url=url,
@@ -136,7 +136,7 @@ async def test_cancel_closes_the_socket_and_keeps_the_original_lease_until_verif
         client = transport(bundle, url)
         if entry == "management":
             monkeypatch.setattr(bundle.transport, "stop_resource", client.stop_resource)
-        elif isinstance(client, TerminalManagerClient):
+        elif isinstance(client, TerminalPluginClient):
             monkeypatch.setattr(bundle.transport, "write_terminal", client.write_terminal)
         else:
             monkeypatch.setattr(bundle.transport, "perform", client.perform)
@@ -209,7 +209,7 @@ async def test_verified_stop_is_not_rewritten_by_a_late_tool_scope_close(
         session_id=SESSION_A, thread_id=THREAD_A, holder_id="turn:late-close", operation_id="call:late-close",
     ) as operation:
         client = transport(bundle, url)
-        if isinstance(client, TerminalManagerClient):
+        if isinstance(client, TerminalPluginClient):
             monkeypatch.setattr(bundle.transport, "write_terminal", client.write_terminal)
             call = asyncio.create_task(operation.write_terminal(terminal_id=rid, data="echo cancelled\n"))
         else:
@@ -532,7 +532,7 @@ async def test_cold_owner_rejects_boolean_revision_before_releasing_a_crashed_op
 ) -> None:
     resource = await bundle.create()
     rid = str(resource["resource_id"])
-    crashed = bundle.leases.acquire_operation(resource_id=rid, turn_stream_id="crashed-boolean",
+    crashed = bundle.leases.acquire_operation(resource_id=rid, holder_id="crashed-boolean",
         operation_id="crashed-operation", holder_session_id=SESSION_A, holder_thread_id=THREAD_A)
     assert bundle.owner is not None
     bundle.transport.records[rid].update(status="terminated" if bundle.owner.kind == "terminal" else "closed",

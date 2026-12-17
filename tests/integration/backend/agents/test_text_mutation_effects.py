@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,8 +13,11 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.resource_uri import resource_display_uri
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.text_mutation import (
     CreateText,
     EditText,
@@ -23,14 +25,10 @@ from app.schemas.internal_v2.text_mutation import (
     TextMutationRequest,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
-from app.services.infrastructure.workspace_files import text_owner
 from app.services.infrastructure.workspace_files.gateway_text_mutation import (
     GatewayTextMutation,
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
-from app.services.infrastructure.workspace_files.text_journal import (
-    load_text_mutation_snapshots,
-)
 from app.services.infrastructure.workspace_files.text_owner import (
     WorkspaceTextMutationOwner,
 )
@@ -115,7 +113,7 @@ async def test_target_rejects_malformed_receipt_without_replaying_published_writ
     source, target, owner, artifacts, _ = mutation_case
     root = resource_display_uri(scope="workspace", scope_id=target.workspace_id, kind="files",
         tail_segments=("root", "src"), gateway_authority=target.gateway_id)
-    for field in ("target", "path", "uri"):
+    for field in ("target", "path", "hash"):
         name = "invalid-" + field + ".txt"
         uri = root + "/" + name
         (source.workspace / "src" / name).write_text("SOURCE DECOY", encoding="utf-8")
@@ -126,9 +124,7 @@ async def test_target_rejects_malformed_receipt_without_replaying_published_writ
         assert receipt["files"][0]["state"] == "unknown"
         assert (target.workspace / "src" / name).read_text(encoding="utf-8") == "TARGET published"
         assert (source.workspace / "src" / name).read_text(encoding="utf-8") == "SOURCE DECOY"
-        assert load_text_mutation_snapshots(json.dumps(receipt), workspace_root=source.workspace) == []
-        journal = (source.workspace / ".boxteam/cache/text_mutations" / (receipt["journal_id"] + ".json")).read_text()
-        assert "/private/text-mutation-" not in json.dumps(receipt) + journal
+        assert "/private/text-mutation-" not in json.dumps(receipt)
         valid = json.loads((artifacts / ("valid-" + field + ".json")).read_text())
         assert valid["data"]["receipt"]["effect"] == "completed"
         assert valid["data"]["receipt"]["files"][0]["state"] == "published"
@@ -145,8 +141,6 @@ async def test_target_rejects_malformed_receipt_without_replaying_published_writ
         (artifacts / ("repair-" + field)).touch()
         recovered = await owner.execute_async(EditText(target=uri, old_string="TARGET published", new_string="TARGET recovered"))
         assert recovered["status"] == "success" and recovered["effect"] == "completed"
-        snapshot, = load_text_mutation_snapshots(json.dumps(recovered), workspace_root=source.workspace)
-        assert snapshot["uri"] == uri and snapshot["before_content"] == "TARGET published" and snapshot["after_content"] == "TARGET recovered"
         assert await _read(source, uri) == "TARGET recovered"
         attempts = [json.loads(line) for line in (artifacts / "mutation-attempts.jsonl").read_text().splitlines()]
         assert [item["content"] if "content" in item else item["new_string"] for item in attempts if item["target"] == uri] == ["TARGET published", "TARGET recovered"]
@@ -173,7 +167,6 @@ async def test_target_exit_and_lost_receipt_stay_unknown_until_reopened(mutation
         assert [item["state"] for item in files] == ["unknown"] * 3
         assert {item["path"] for item in files} == {
             command.target + "/" + name for name in identify_files_affected(command.input)}
-        assert load_text_mutation_snapshots(json.dumps(receipt), workspace_root=source.workspace) == []
         assert str(source.workspace) not in json.dumps(receipt) and str(target.workspace) not in json.dumps(receipt)
         assert await asyncio.to_thread(target.backend.process.wait, timeout=10) == exit_code
         await asyncio.to_thread(close_backend_process, target.backend)
@@ -193,20 +186,9 @@ async def test_target_exit_and_lost_receipt_stay_unknown_until_reopened(mutation
         (artifacts / (phase + "-source.json")).write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-async def test_cancelled_wait_and_http_timeout_do_not_claim_target_stopped(mutation_case, monkeypatch):
+async def test_cancelled_wait_and_http_timeout_do_not_claim_target_stopped(mutation_case):
     source, target, owner, artifacts, _ = mutation_case
     command = _patch(source, target, "cancel")
-    completed = threading.Event()
-    observations = []
-    update = text_owner.update_text_mutation_journal
-
-    def observed_journal(journal_id, publications, **options):
-        update(journal_id, publications, **options)
-        if options.get("workspace_root") == source.workspace:
-            observations.append((journal_id, publications))
-            completed.set()
-
-    monkeypatch.setattr(text_owner, "update_text_mutation_journal", observed_journal)
     task = asyncio.create_task(owner.execute_async(command))
     await _wait(artifacts / "cancel-entered.json")
     task.cancel()
@@ -218,15 +200,12 @@ async def test_cancelled_wait_and_http_timeout_do_not_claim_target_stopped(mutat
     assert [item["state"] for item in receipt["files"]] == ["unknown"] * 3
     assert all("expected_version" not in item for item in receipt["files"])
     (artifacts / "cancel-source.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
-    assert not completed.is_set()
     assert (target.workspace / "src/cancel-first.txt").read_text(encoding="utf-8") == "TARGET cancel-first.txt"
     assert not (target.workspace / "src/cancel-second.txt").exists()
     (artifacts / "cancel-release").touch()
-    assert await asyncio.to_thread(completed.wait, 10), "取消后原发布线程未完成原观察journal"
-    journal_id, publications = observations.pop()
-    assert [item["state"] for item in publications] == ["published"] * 3
-    snapshots = load_text_mutation_snapshots(json.dumps({"journal_id": journal_id}), workspace_root=source.workspace)
-    assert len(snapshots) == 3
+    await _wait(artifacts / "cancel-finished.json")
+    actual = json.loads((artifacts / "cancel-finished.json").read_text(encoding="utf-8"))["receipt"]
+    assert [item["state"] for item in actual["files"]] == ["published"] * 3
     for name in identify_files_affected(command.input):
         assert await _read(source, command.target + "/" + name) == "TARGET " + name
         assert (source.workspace / "src" / name).read_text(encoding="utf-8") == "SOURCE DECOY"

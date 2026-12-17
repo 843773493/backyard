@@ -46,7 +46,7 @@ def _launch_pending_claim():
         session_id=_OWNER[0],
         thread_id=_OWNER[1],
         run_id="op_claim_publication_test",
-        configuration_id="dbgcfg_33333333333333333333333333333333",
+        configuration_id=None,
         debugger_binding=node_debug_binding_snapshot(),
         script_path="entry.mjs",
         args=[],

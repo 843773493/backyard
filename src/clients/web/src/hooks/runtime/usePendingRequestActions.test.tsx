@@ -77,10 +77,10 @@ function session(): Session {
 
 function state(): AppState {
   return {
-    eventQueuesBySession: new Map(),
+    eventQueuesByThreadScope: new Map(),
     pendingConversations: new Map(),
     pendingQueueVersions: new Map(),
-    activeJobIdsBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
     sessionGatewayWorkspaceById: new Map(),
@@ -134,7 +134,7 @@ function Harness(): null {
     currentSession: session(),
     currentThreadId,
     currentSessionGatewayWorkspaceId: WORKSPACE_ID,
-    currentSessionCacheKey: CACHE_KEY,
+    currentThreadScopeKey: CACHE_KEY,
     setState: (update) => {
       currentState = typeof update === "function"
         ? update(currentState)
@@ -162,6 +162,26 @@ afterEach(() => {
 });
 
 describe("待处理请求动作的失败补偿", () => {
+  test.each(["opened", "withdrawn"])("撤回回执丢失按原提交终态结算 (%s)", async disposition => {
+    await mount();
+    const threadId = session().thread_id;
+    const pendingPath = `/api/v1/sessions/${SESSION_ID}/pending-requests`;
+    const originalPath = `/api/v1/sessions/${SESSION_ID}/threads/${threadId}/message-submissions/op-a`;
+    route = (path, method) => {
+      if (method === "DELETE") return Response.json({ detail: "响应丢失" }, { status: 502 });
+      if (path === pendingPath) return apiResponse(snapshot("msg_new", "并发新增", 8));
+      if (path === originalPath) return apiResponse({ session_id: SESSION_ID, thread_id: threadId, operation_id: "op-a",
+        status: "accepted", accepted: { session_id: SESSION_ID, thread_id: threadId, operation_id: "op-a",
+          message_id: "msg_a", disposition, delivery: "after_execution", revision: 7 } });
+      throw new Error(`未预期请求: ${method} ${path}`);
+    };
+    const result = actions.removePendingRequest("msg_a", "op-a");
+    if (disposition === "withdrawn") await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toBeInstanceOf(HttpRequestError);
+    expect(calls).toEqual([`DELETE ${pendingPath}/msg_a`, `GET ${pendingPath}`, `GET ${originalPath}`]);
+    expect(currentState.pendingConversations.get(CACHE_KEY)?.map(item => item.conversationId)).toEqual(["msg_new"]);
+  });
+
   test("重排冲突时静默重读完整权威快照", async () => {
     currentThreadId = "thr_018f0000000070008000000000000001";
     await mount();
@@ -213,7 +233,7 @@ describe("待处理请求动作的失败补偿", () => {
     ]);
     expect(currentState.pendingConversations.get(CACHE_KEY)?.[0].conversationId)
       .toBe("msg_a");
-    expect(currentState.activeJobIdsBySession.get(CACHE_KEY)).toBe("job_msg_a");
+    expect(currentState.activeJobIdsByThreadScope.get(CACHE_KEY)).toBe("job_msg_a");
   });
 
   test("变更失败且补偿重取也失败时仍抛原始错误并拼接补偿信息", async () => {
@@ -271,7 +291,7 @@ describe("待处理请求动作的失败补偿", () => {
     expect(conversations?.[0].conversationId).toBe("msg_c");
     expect(conversations?.[0].userMessage?.content).toBe("服务端返回内容");
     expect(conversations?.[0].queueSnapshotVersion).toBe(5);
-    expect(currentState.activeJobIdsBySession.get(CACHE_KEY)).toBe("job_msg_c");
+    expect(currentState.activeJobIdsByThreadScope.get(CACHE_KEY)).toBe("job_msg_c");
   });
   test("Thread 全部撤回直接采用同一 owner 回执，完整替换队列镜像", async () => {
     currentThreadId = "thr_018f0000000070008000000000000001";
@@ -281,14 +301,55 @@ describe("待处理请求动作的失败补偿", () => {
     expect(currentState.pendingConversations.get(CACHE_KEY)).toHaveLength(1);
     calls.length = 0;
     queries.length = 0;
-    route = () => apiResponse({ ...snapshot("msg_removed", "已撤回", 7), active_job_id: "job_active", requests: [] });
-    await actions.clearPendingRequests();
+    route = () => apiResponse({
+      snapshot: { ...snapshot("msg_removed", "已撤回", 7), active_job_id: "job_active", requests: [] },
+      outcomes: { msg_removed: "withdrawn" },
+    });
+    expect(await actions.withdrawPendingRequests([{ messageId: "msg_removed" }])).toEqual({ msg_removed: "withdrawn" });
     expect(calls).toEqual([
-      `DELETE /api/v1/sessions/${SESSION_ID}/pending-requests`,
+      `POST /api/v1/sessions/${SESSION_ID}/threads/${currentThreadId}/pending-requests/withdraw`,
     ]);
-    expect(queries).toEqual([`?thread_id=${currentThreadId}`]);
+    expect(queries).toEqual([""]);
     expect(currentState.pendingConversations.has(CACHE_KEY)).toBe(false);
-    expect(currentState.activeJobIdsBySession.get(CACHE_KEY)).toBe("job_active");
+    expect(currentState.activeJobIdsByThreadScope.get(CACHE_KEY)).toBe("job_active");
+  });
+
+  test.each([
+    [408, "opened", true],
+    [502, "opened", true],
+    [502, "queued", false],
+    [409, "opened", false],
+  ] as const)("批量撤回按原目标对账 (%s, %s)", async (status, disposition, settled) => {
+    await mount();
+    const threadId = session().thread_id;
+    const pending = `/api/v1/sessions/${SESSION_ID}/threads/${threadId}/pending-requests`;
+    const submission = `/api/v1/sessions/${SESSION_ID}/threads/${threadId}/message-submissions`;
+    route = (path, method, body) => {
+      if (path === `${pending}/withdraw` && method === "POST") {
+        expect(body).toEqual({ message_ids: ["msg_a", "msg_b"] });
+        return Response.json({ detail: "撤回响应中断" }, { status });
+      }
+      if (path === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
+        return apiResponse(snapshot("msg_new", "未选中的新增消息", 8));
+      }
+      if (path === `${submission}/op-a` || path === `${submission}/op-b`) {
+        const original = path.endsWith("op-a");
+        const operationId = original ? "op-a" : "op-b";
+        return apiResponse({ session_id: SESSION_ID, thread_id: threadId, operation_id: operationId,
+          status: "accepted", accepted: { session_id: SESSION_ID, thread_id: threadId, operation_id: operationId,
+            message_id: original ? "msg_a" : "msg_b", disposition: original ? "withdrawn" : disposition,
+            delivery: "after_execution", revision: 7 } });
+      }
+      throw new Error(`未预期请求: ${method} ${path}`);
+    };
+    const result = actions.withdrawPendingRequests([
+      { messageId: "msg_a", operationId: "op-a" }, { messageId: "msg_b", operationId: "op-b" },
+    ]);
+    if (settled) await expect(result).resolves.toEqual({ msg_a: "withdrawn", msg_b: "claimed" });
+    else await expect(result).rejects.toBeInstanceOf(HttpRequestError);
+    expect(calls.filter(call => call.startsWith(`GET ${submission}/`))).toEqual(status === 409
+      ? [] : [`GET ${submission}/op-a`, `GET ${submission}/op-b`]);
+    expect(currentState.pendingConversations.get(CACHE_KEY)?.map(item => item.conversationId)).toEqual(["msg_new"]);
   });
 
 });

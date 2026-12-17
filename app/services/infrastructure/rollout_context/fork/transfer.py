@@ -17,13 +17,27 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from app.abstractions.session_context import SessionForkTransportProtocol
-from app.core.atomic_fs import fsync_directory, native_io_path
+from boxteam_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
+
+from app.abstractions.session_context import (
+    SessionForkTransportProtocol,
+    WorkspaceSessionContextAccessError,
+)
+from app.core.execution_identity import (
+    require_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
+from app.core.failures import failure_detail
+from app.core.filesystem import fsync_directory, native_io_path
 from app.core.phase_observer import observe_phase
 from app.core.resource_uri import parse_resource_uri
+from app.core.session_catalog_store import SessionCatalogStore
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import sqlite_file_uri
-from app.core.trace_middleware import require_current_gateway_id
 from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.schemas.gateway.federation_targets import ForkGrantTarget
 from app.schemas.internal_v2.session import SessionForkRequest
@@ -202,6 +216,63 @@ def verify_capture_receipt(expected: ForkSourceCaptureRecord, received: ForkSour
     if record.state != "source_captured" or record.snapshot_sha256 is None or record.marker_sha256 is None or record.source_point_json is None:
         raise RuntimeError("fork transport source 尚未完整 captured")
     return record
+
+
+@contextmanager
+def fork_delivery_context(
+    intent: dict[str, object], request_id: str | None,
+) -> Iterator[None]:
+    """复用目标 creation record 冻结的 Trace，不改变任何业务 identity。"""
+    gateway_id = intent["target_gateway_id"]
+    if gateway_id is not None and (not isinstance(gateway_id, str) or not gateway_id.strip()):
+        raise RuntimeError("fork creation record 的冻结 Gateway 身份非法")
+    if intent["source_remote"] and (
+        gateway_id is None or not isinstance(request_id, str) or not request_id.strip()
+    ):
+        raise RuntimeError("fork creation record 缺少冻结 Gateway/delivery request_id，拒绝补造")
+    gateway_token = set_current_gateway_id(gateway_id)
+    request_token = set_current_request_id(request_id) if intent["source_remote"] else None
+    try:
+        yield
+    finally:
+        if request_token is not None:
+            reset_current_request_id(request_token)
+        reset_current_gateway_id(gateway_token)
+
+
+async def settle_export_release(
+    catalog: SessionCatalogStore, transport: SessionForkTransportProtocol | None,
+    capture: ForkSourceCaptureRecord, *, frozen_request: SessionForkRequest, committed: bool,
+) -> None:
+    key = capture.copy_operation_id
+    if transport is None:
+        raise RuntimeError("fork_transport_unavailable: 无法释放冻结远端 export")
+    payload = source_transfer_request(
+        frozen_request, capture, action="release", release_state="committed" if committed else "aborted",
+    )
+
+    def record_pending(error: BaseException) -> None:
+        reason = failure_detail(
+            error, stage="source_export_release", label=(
+                f"fork 来源 export 释放待确认: operation_id={key}, "
+                f"session_id={capture.target_session_id}, thread_id={capture.target_thread_id}"
+            ),
+        )
+        catalog.record_fork_export_release(capture, error=reason)
+
+    try:
+        reply = await transport.fork_transfer(payload)
+    except asyncio.CancelledError as error:
+        record_pending(error)
+        raise
+    except (WorkspaceSessionContextAccessError, ConnectionError, TimeoutError) as error:
+        # Gateway 的 relay 可能在来源 owner 已提交释放后丢失响应；保留传输错误为 pending。
+        record_pending(error)
+        return
+    released = verify_capture_identity(capture, reply.capture)
+    if released.state != ("materialized" if committed else "aborted"):
+        raise RuntimeError("fork source export 未返回同 operation 的终结回执")
+    catalog.record_fork_export_release(capture, receipt=released)
 
 
 async def import_captured_artifact(

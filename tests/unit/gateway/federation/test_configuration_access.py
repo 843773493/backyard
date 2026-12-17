@@ -153,7 +153,8 @@ async def test_wildcard_and_wrong_principal_cannot_read_config(configuration_acc
 
 
 @pytest.mark.parametrize("method,path", [
-    ("POST", "sources/native/preflight"), ("PUT", "sources/native"), ("PATCH", ""),
+    ("POST", "sources/native/preflight"), ("POST", "sources/native/model-options?plan_id=default"),
+    ("PUT", "sources/native"), ("PATCH", ""),
     ("POST", "pending/retry"), ("POST", "pending/discard"), ("POST", "pending/resolve"),
     ("POST", "pending/restart-failed"),
 ])
@@ -182,9 +183,15 @@ async def test_exact_read_write_reaches_original_backend_and_revocation_stops_ne
     case.allow("configuration_read")
     denied = await case.client.put(path, json={"idempotency_key": "next-intent"})
     assert denied.status_code == 403 and len(case.backend.requests) == 1
+    preview = await case.client.get(path + "/model-options", params={"plan_id": "default"})
+    assert preview.status_code == 200 and len(case.backend.requests) == 2
+    assert case.backend.requests[-1].url.params["plan_id"] == "default"
 
 
-async def test_read_revoked_while_waiting_for_upstream_cannot_disclose_response(configuration_access: ConfigurationAccess) -> None:
+@pytest.mark.parametrize("path", ["/api/v1/config/sources/native", "/api/v1/config/sources/native/model-options?plan_id=default"])
+async def test_read_revoked_while_waiting_for_upstream_cannot_disclose_response(
+    configuration_access: ConfigurationAccess, path: str,
+) -> None:
     case = configuration_access
     case.allow("configuration_read")
 
@@ -192,7 +199,7 @@ async def test_read_revoked_while_waiting_for_upstream_cannot_disclose_response(
         case.policy.publish({"rules": []})
 
     case.backend.before_response = revoke
-    response = await case.client.get("/api/v1/config/sources/native")
+    response = await case.client.get(path)
     assert response.status_code == 403 and "native-source" not in response.text
     assert len(case.backend.requests) == 1 and case.registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
 
@@ -318,10 +325,11 @@ async def test_production_configuration_events_revocation_emits_public_error_and
     events = [json.loads(line) for line in body.splitlines()]
     assert sum(event.get("event") == "config" for event in events) == 1
     assert b"private-1" in body and b"private-2" not in body
-    assert [event["event"] for event in events] == ["config", "error"]
+    assert [event["event"] for event in events] == ["config", "error" if gateway_owned else "realtime_error"]
     expected = "目标 Gateway 已撤销 configuration_read" if gateway_owned else "目标 Gateway 已撤销此订阅的读取权限"
     assert events[-1]["data"]["message"] == expected
     if not gateway_owned:
+        assert events[-1]["data"]["status"] == 403
         assert stream.closed and case.registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
     denied = await case.client.get(path)
     assert denied.status_code == 403

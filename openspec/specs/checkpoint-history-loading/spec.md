@@ -3,11 +3,12 @@
 2026-11-05 发布边界：本轮只发布已验收的通用上下文／存储、精确 Thread、来源激活、fork 和恢复合同。团队／成员／委派及跨 Session 协作的新设计和专项场景仅作延期参考，不构成本轮已实现能力；已有协作行为不在本次同步中删除或改变。
 
 ## Purpose
-为精确 SessionThread 的时间线、诊断和模型恢复提供统一有界读取，使用格式3 canonical Item、SQLite context view 与冻结 selection 支持完整 Turn、独立内部 execution 和不透明游标。
+为精确 SessionThread 的时间线、诊断和模型恢复提供统一有界读取，使用格式4 canonical Item、SQLite context view 与冻结 selection 支持完整 Turn、独立内部 execution 和不透明游标。
 ## Requirements
+
 ### Requirement: Web 历史以 rollout JSONL 和 SQLite 为唯一来源
 
-系统 SHALL 直接从当前格式3会话 `index.sqlite` 和 `rollout.jsonl` 读取 Web 历史摘要、详情、Turn 边界和 cursor 定位。格式3 item-line 是正常生产 history 的唯一事实源；格式1／2的旧记录退出支持，不能进入 `/bootstrap`、`/history` 或正常 checkpoint/provider 路径。Trace、日志和旧 turn projection MUST NOT 作为历史数据源，也不得在 rollout 缺失时静默回退。
+系统 SHALL 直接从当前格式4会话 `index.sqlite` 和 `rollout.jsonl` 读取 Web 历史摘要、详情、Turn 边界和 cursor 定位。格式4 item-line 是正常生产 history 的唯一事实源；旧格式不能进入 `/bootstrap`、`/history` 或正常 checkpoint/provider 路径。Trace、日志和旧 turn projection MUST NOT 作为历史数据源，也不得在 rollout 缺失时静默回退。
 
 #### Scenario: 当前格式fixture从rollout读取
 
@@ -29,13 +30,10 @@
 - **WHEN** 测试经 RolloutCheckpointSaver 正常入口提交用户 root、tool_call、tool_result 和最终 assistant_output canonical items
 - **THEN** history API 按当前SQLite view/membership 与 JSONL offset 组装所选可见完整 Turn，Trace 文件是否存在不影响结果
 
-#### Scenario: v2 fixture 从 rollout 读取
-- **WHEN** 旧格式2 fixture 被交给当前历史入口
-- **THEN** 明确拒绝未支持的 canonical 版本并保留原件；当前格式fixture必须通过真实格式3 writer 构造，不只改版本号。
+#### Scenario: 正常历史入口拒绝旧格式
 
-#### Scenario: v2 工具记录从 rollout 读取
-- **WHEN** 旧格式2工具记录被交给当前 history/provider 入口
-- **THEN** 拒绝旧记录，不沿旧复合数组生成内容；当前工具记录各自引用真实格式3 call/result Item，不依赖 Trace。
+- **WHEN** 旧格式 fixture（包括旧工具记录）被交给当前 history/provider 入口
+- **THEN** 明确拒绝并保留原件。当前格式 fixture 使用真实格式4 writer 构造。
 
 ### Requirement: 历史加载支持多种方向和不透明 cursor
 
@@ -80,18 +78,18 @@
 
 历史加载必须使用统一的 `Turn.status` 闭合集合 `open | active | completed | completed_empty | interrupted | cancelled | failed | unknown`；其中 `completed_empty` 是唯一的无 canonical output 正常终态名称。普通 `cancelled` 及 fork 导入的全部历史 Turn（无论原 status）只能作为不可运行历史读取，不能由历史加载触发 `resume_turn` 或 `dispatch_replay`；对原 Turn 的这两种请求必须由业务层显式返回 `turn_not_resumable`。导入保留原 status、final item 和业务 hash，以目标本地冻结 namespace binding 核验历史归属，不把原历史批量改成 cancelled，不为此取消 source 执行。若需要重新执行，只能由独立的 `replay_as_new_turn` 创建新的 Turn/root/acceptance/initial execution，在 active view 登记新的 view-local `logical_turn_ordinal`，source history 可以作为上下文前缀但 source Turn/root 不能成为新 Turn 的 root，并记录 `replay_of_turn_id`，不能把新 Turn 创建操作混入原 Turn 的错误响应。
 
-系统 SHALL 以完整 Turn 作为默认加载和分页单位。Turn 必须由 `TurnRecord.root_input_item_id` 表示其真实用户输入起点；用户输入、合并 steering Job、工具活动和最终状态 MUST 保持在同一个 Turn 中。历史顺序使用当前 context view 的 `logical_turn_ordinal`，不使用会跨 branch/view 保持不变的全局 `turn_ordinal` 重排；root lookup 必须沿 view fork lineage 解析到同一个 TurnRecord。`pending_next_turn` runtime notice、request-only prompt、缓存保持型 source delta 和其它内部消息不得创建 Turn、占用 root 或把一个 Turn 拆成独立分页项；overlay 正文只通过按需的 assembly/provenance 详情查看；默认历史允许返回不含正文的上下文存在性标记，标记关联实际请求边界且不占用 Turn、用户输入或活动计数。
+系统 SHALL 以完整 Turn 作为默认加载和分页单位。Turn 必须由 `TurnRecord.root_input_item_id` 表示它已接受的任务输入起点；真实任务根、显式 steer 的独立非 root 输入、工具活动和最终状态 MUST 保持在同一个 Turn 中。历史顺序使用当前 context view 的 `logical_turn_ordinal`，不使用会跨 branch/view 保持不变的全局 `turn_ordinal` 重排；root lookup 必须沿 view fork lineage 解析到同一个 TurnRecord。`pending_next_turn` runtime notice、request-only prompt、缓存保持型 source delta 和其它仅上下文输入不得创建 Turn、占用 root 或把一个 Turn 拆成独立分页项；overlay 正文只通过按需的 assembly/provenance 详情查看；默认历史允许返回不含正文的上下文存在性标记，标记关联实际请求边界且不占用 Turn、用户输入或活动计数。
 
-存在性标记的展示锚点 SHALL 与真实用户 root 分离：首次派发的 System Prompt／初始内部用户角色注入标记位于 transcript 起点、第一条真实用户消息之前；打断提醒实际被后续请求使用后的标记位于后续新用户消息之前。标记属于原历史页的 metadata，不创建更早的伪 Turn，不因提醒产生于旧 execution 就归回旧轮次，也不只挂在 assistant response 内部。实时与纯历史加载遵守同一锚点；未派发使用的 pending 提醒不冒充已使用上下文。
+存在性标记是原历史页的 metadata，展示锚点不占用真实任务根；其因果位置 MUST 遵守 `context-history-markers` 的封存选择和历史视图顺序。请求在任务根前选入的初始来源或打断提醒才显示在该根之前，根之后选入的来源不得前移，首个请求也不例外。历史分页、实时投影、折叠和输出提交不得改变标记相对于原消息的位置。不创建伪 Turn，不因提醒产生于旧 execution 就归回旧轮次；未派发使用的 pending 提醒不冒充已用上下文。
 
 完整 Turn 分页指保留真实 Turn 分组边界，不要求重新展示选定 view 已隐藏的成员。某 Turn 仍有可见 canonical 成员时，root 可仅保留为 hidden backing identity/排序坐标，summary/detail 只返回选中可见正文；不得因 root hidden 遗漏保留的回答，也不得为了分页把 root 加回可见历史或模型输入。普通完整 view 的原读取行为保持不变；具体分组和坐标规则复用 `session-turn-history`，不增加第二条 reader。
 
 默认分页完整性 SHALL 指真实 Turn envelope 与成员归属不被拆散，不代表一页必须交付该 Turn 的所有正文。过程内部的 activity_outline 和选中 Item 正文可以有界续读，响应明确所覆盖成员与未加载范围；不产生伪 Turn、不以详情片段替换整个 Turn，不影响主时间线分页坐标。
 
-#### Scenario: 合并 steering 消息
+#### Scenario: 多条补充输入属于原 Turn
 
-- **WHEN** 多个 steering 消息被一次 Job 合并执行
-- **THEN** 历史返回一个完整执行 Turn，并保留 root input、源消息和合并 Job 的身份信息
+- **WHEN** 同一活动执行先后接受多条显式 steer
+- **THEN** 历史保持一个原 Turn envelope，保留原 root 和各独立输入的身份、顺序及应用结果，不合并正文或创建额外 Job；未应用正文可供历史阅读，但不因加载或恢复进入 Provider 选集
 
 #### Scenario: 工具调用中的 Turn
 
@@ -100,17 +98,26 @@
 
 #### Scenario: pending runtime notice 位于新 Turn 之前
 
-- **WHEN** 被中断 execution 产生 pending runtime notice，随后用户提交普通输入
+- **WHEN** 被中断 execution 产生 pending runtime notice，随后真实派发在新用户输入之前选用了它
 - **THEN** 历史以新用户输入的 `root_input_item_id` 开始新 Turn；notice 通过 ambient/assembly relation 参与请求，不成为用户消息或 Turn root；实际派发使用后，默认 metadata 返回位于新用户消息上方的轻量标记，右键才读取对应冻结正文
 
 #### Scenario: 缓存保持型 source delta 不污染历史分页
 
 - **WHEN** `AGENTS.md` 在两个普通用户 Turn 之间从 revision A 变为 B，并追加了 A→B 的 ambient `runtime_notice` delta
-- **THEN** 默认历史仍只按真实用户 root 返回原有 Turn，不新增一条用户消息或独立 Turn；默认页可返回该 delta 的轻量存在性标记；用户明确选择查看后才通过冻结 assembly/provenance reference 读取正文
+- **THEN** 默认历史只按已接受的真实任务根返回原有 Turn，不新增一条用户消息或独立 Turn；默认页可返回该 delta 的轻量存在性标记；用户明确选择查看后才通过冻结 assembly/provenance reference 读取正文
 
 #### Scenario: 大型 Turn 的内部详情分页
 - **WHEN** 一个 Turn 的工具活动或中间文本超过详情单页预算
 - **THEN** 主时间线仍展示同一个 Turn，内部轮廓与正文分片补读且保留既有成员，未加载内容不被当作已删除或完整交付
+
+#### Scenario: 无可公开正文的自动任务仍有可读过程
+- **WHEN** 目标 Thread 接受一个内部触发任务，其根只允许公开来源摘要，且该 Turn 已产生工具结果
+- **THEN** 摘要、工具结果和后续最终输出由同一个 Turn envelope 返回，默认响应不包含任务私有正文，Item 定点补读不揭露该正文
+
+#### Scenario: 从父 Thread 回报打开委派来源
+
+- **WHEN** 已结算委派的回报明确触发父 Thread 的后续对话，且父 Thread 的读取者打开来源报告
+- **THEN** 父 Turn 只公开安全摘要和原 SessionThread／Turn 绑定。来源报告按该精确 Turn 走普通历史入口和过程续页，后续报告发布不会改变已打开的来源
 
 ### Requirement: 加载内容可以按 include 策略选择
 
@@ -185,7 +192,7 @@
 
 ### Requirement: 所有 rollout 数据访问使用唯一 RolloutCheckpointSaver
 
-系统 SHALL 通过 `RolloutCheckpointSaver` 作为 checkpoint、Web history、fork context、Turn 状态和 `ContextRequestPlan`/`ContextAssemblySnapshot` 的唯一业务层入口。Saver MUST 在正常运行时只使用当前格式3 reader 解析已提交 SQLite view/range，验证 branch/view lineage，并提供 projection、detail、full 三种模式；未发布的格式1／2及其离线转换已退出支持，旧 reader、importer 和专用历史物化入口 MUST 删除；旧数据在写入前明确拒绝并保留原件。业务 service、middleware adapter、LangChain/Provider projector 只能消费 Saver 返回的已提交 plan/snapshot 与显式 runtime contribution，不得直接扫描 `RolloutStorage`、`AppendWriter` 或内部 context reader，也不得自行组合低层 SQLite 和 JSONL primitive。未 sealed 的内存 ledger 不是业务层可消费的恢复事实。
+系统 SHALL 通过 `RolloutCheckpointSaver` 作为 checkpoint、Web history、fork context、Turn 状态和 `ContextRequestPlan`/`ContextAssemblySnapshot` 的唯一业务层入口。Saver MUST 在正常运行时只使用当前格式4 reader 解析已提交 SQLite view/range，验证 branch/view lineage，并提供 projection、detail、full 三种模式；未发布的格式1／2及其离线转换已退出支持，旧 reader、importer 和专用历史物化入口 MUST 删除；旧数据在写入前明确拒绝并保留原件。业务 service、middleware adapter、LangChain/Provider projector 只能消费 Saver 返回的已提交 plan/snapshot 与显式 runtime contribution，不得直接扫描 `RolloutStorage`、`AppendWriter` 或内部 context reader，也不得自行组合低层 SQLite 和 JSONL primitive。未 sealed 的内存 ledger 不是业务层可消费的恢复事实。
 
 Saver 返回的 `ContextRequestPlan` 结构必须包含 `plan_id`、`plan_state`、可空的 `assembly_id`、`refs[]`（ContextRef registry）、`tool_set_refs[]`（ToolSetRef registry）、`contributions[]` 和唯一有序的 `selection[]`。`create_context_plan` 先在 owner-thread namespace 产生唯一 `plan_id` 和 `plan_state=unsealed`；在 Saver 成功 seal 前 `assembly_id=NULL`、`selection=[]`，未 seal plan 不是可恢复/可 dispatch 的 sealed assembly，且不存在 `ContextSelectionEntry` 或 `plan_ordinal`。ContextRef 在 draft 只按 `(session_id, thread_id)` 加 item/plan registry identity 解析，不携带 assembly binding；最终 request-only `detail_ref` 也不得在 draft 解析物理 assembly path。Saver 只有在 source/manifest 完整校验、必要 detail 已解析/物化后分配 thread-local `assembly_id`、生成 selection/ordinal 和 sealed detail manifest，并提交 `ContextAssemblySnapshot`；seal 成功后 plan 与 snapshot 的 `plan_id`/`assembly_id` 逐字段不可变且一对一。plan 创建幂等和 seal 幂等使用不同的 owner-thread-scoped keys，冲突分别返回 `plan-idempotency-conflict` 和 `assembly-idempotency-conflict`；空 selection 只有在已分配 assembly 的 sealed snapshot 中合法。
 
@@ -232,22 +239,29 @@ history/restore 在消费 selection 前必须校验每个 ToolSetRef 的 `tool_s
 
 ### Requirement: checkpoint/history loading 必须显式选择 product thread
 
-checkpoint restore、history loading、detail lookup 和 ContextRequestPlan materialization SHALL 以 `(session_id, thread_id)` 解析 owner。未指定 thread 的 Session-facing 产品入口只可从 Session catalog 解析 main thread；内部 API、subagent、retry、rewind 和 compaction 不得依赖该默认。LangGraph `checkpoint_ns` 只在已选定 thread 内继续限定 framework checkpoint，不得改变 owner selection。
+checkpoint restore、history loading、detail lookup 和 ContextRequestPlan materialization SHALL 以 `(session_id, thread_id)` 解析 owner。未指定 thread 的 Session-facing 产品入口只可从 Session catalog 解析 main thread。内部 API、subagent、retry、rewind 和 compaction 不得依赖该默认。LangGraph `checkpoint_ns` 只在已选定 thread 内继续限定 framework checkpoint，不得改变 owner selection。
+
+同 Session 引用型 Fork SHALL 在目标 Thread 的选择、权限和读占用下，由原 Rollout owner 解析冻结引用。历史与 checkpoint 按目标游标、实际选集或既有依赖定位读取。持久引用只提供登记范围内的底层数据，不能通过原 owner 身份打开来源 Thread 的当前视图，也不能代替对任意来源资源的授权。复制型目标继续读取自己的独立快照。
 
 #### Scenario: 相同 namespace 的不同 thread 恢复隔离
 
 - **WHEN** 两个 SessionThread 均请求相同 `checkpoint_ns` 的 checkpoint
-- **THEN** loader 仅从各自 thread node 读取相应 checkpoint/context view；不得因 namespace 相同返回或合并另一个 thread 的 messages、ToolSet 或 source state
+- **THEN** loader 分别核验各自目标的 checkpoint 和 context view，只在目标 view 有有效冻结引用时读取其中指定的历史成员。相同 namespace 不能使另一个 Thread 的 messages、ToolSet 或 source state 混入结果
+
+#### Scenario: 子 Thread 的游标只遍历冻结引用和本地增量
+
+- **WHEN** 子 Thread 已有新 Turn，用户从目标历史页跨过继承前缀与新增 Turn 的边界继续分页，同时来源切换 view 或追加正文
+- **THEN** 结果沿同一目标游标有序推进，各成员仅出现一次。按需读取登记为继承成员或必要依赖的数据，来源的新 view 和后缀均不影响目标结果
 
 ### Requirement: checkpoint/history restore 必须复用 sealed resource activation snapshot
 
-checkpoint restore、history loading、retry、rewind、compaction 和 exact replay SHALL 通过 `RolloutCheckpointSaver` 读取 assembly 已提交的 `ResourceActivationSnapshotRef` 与 `ResourceProvenanceRef`，不能调用 ResourceRegistry、Virtual Resource Resolver、resource loader 或 monitor provider 获取当前内容。`snapshot_kind=execution`时恢复完整原policy的default/全部overrides、校验其revision/hash并复用turn-bound binding，不得从选中binding反推policy或补默认值；`snapshot_kind=model_call`时必须恢复其`parent_execution_snapshot_id`、逐字节相同的turn-bound binding和该call自己的model-call-bound binding。loader不能把最新Registry generation或配置policy批量覆盖到历史assembly，也不能用一个boundary单值重建混合binding。
+精确恢复已提交请求，或定点读取该请求留存的历史资源时，SHALL 通过 `RolloutCheckpointSaver` 使用原 assembly 提交的 `ResourceActivationSnapshotRef` 与 `ResourceProvenanceRef`。旧切点的正文已退役时，rewind 后的续聊、Fork 或压缩可按 `itemized-rollout-context` 的保留规则从 canonical 历史与保留的控制状态构建新请求。新请求记录本次实际来源，历史精确读取继续使用原引用并报告不可用。`snapshot_kind=execution`时恢复完整原policy的default/全部overrides、校验其revision/hash并复用turn-bound binding，不得从选中binding反推policy或补默认值；`snapshot_kind=model_call`时必须恢复其`parent_execution_snapshot_id`、逐字节相同的turn-bound binding和该call自己的model-call-bound binding。loader不能把最新Registry generation或配置policy批量覆盖到历史assembly，也不能用一个boundary单值重建混合binding。
 
 loader MUST 校验 resource ref 的 owner session/thread、assembly、activation ordinal、resource identity、revision、availability、length/hash marker 和显式 detail 读取权限（权限/归属合同，不要求加密）。`display_uri` 只用于安全展示和经授权的显式新解析，不是 restore lookup key；历史正文必须按 sealed `snapshot_ref|detail_ref` 定点读取。ref 缺失、owner 冲突、hash 不匹配或正文已被 retention 清理时返回 `source-mismatch`、`detail-unavailable` 或明确 loss，禁止回退文件系统、网络、内存源、当前 Registry 或旧 path 字段。
 
 #### Scenario: rewind 后恢复旧 Turn 的资源版本
 
-- **WHEN** rewind 将 active view 移到仍引用 Skill revision R1 的已提交 Turn，而 Registry 当前 revision 为 R3
+- **WHEN** rewind 将 active view 移到引用仍留存的 Skill revision R1 的已提交 Turn，而 Registry 当前 revision 为 R3
 - **THEN** history/restore 继续从 sealed ref 读取 R1；CSM 是否为后续新请求重新激活 R3 属于新的 activation/assembly，不改写 R1、不把旧 ref 指向当前 URI
 
 #### Scenario: 当前 locator 不可用
@@ -257,7 +271,7 @@ loader MUST 校验 resource ref 的 owner session/thread、assembly、activation
 
 #### Scenario: request path 不做资源 I/O
 
-- **WHEN** Saver 为 retry、resume 或后续 tool-loop model call materialize 已提交 plan
+- **WHEN** Saver 为 retry、resume 或后续 tool-loop model call 精确恢复仍留存的已提交 plan
 - **THEN** 资源选择只来自内存中已冻结 activation snapshot或持久 sealed refs，trace 证明没有额外 `stat`、scan、read、HTTP fetch 或 provider source lookup
 
 ### Requirement: selection_kind 与 ref_type 的兼容矩阵必须唯一登记且被历史读取消费
@@ -320,7 +334,7 @@ internal admission MUST 在同一权威事务冻结真实 `source_branch_id` 与
 #### Scenario: 明确排除内部 execution
 
 - **WHEN** history request 明确提供不包含 `internal` 的 include 集合
-- **THEN** 响应不填充 `internal_executions[]`，`pending_next_turn` report-back 不成为独立 Turn 或普通 Turn 的 response part
+- **THEN** 响应不填充 `internal_executions[]`。仅登记为 `pending_next_turn` 的纯回报通知不创建 Turn；明确派发父 Thread 进行后续对话的回报按任务准入，在同一历史入口返回其 Turn 和可公开的来源摘要
 
 #### Scenario: 显式加载内部 execution history
 
@@ -332,6 +346,8 @@ internal admission MUST 在同一权威事务冻结真实 `source_branch_id` 与
 
 - **WHEN** 两个分支分别有 internal execution，随后读取一个选定视图或执行 rewind/fork
 - **THEN** 只返回该视图明确登记或继承的 display-only 成员；Provider 不因全局物理序号补入另一分支的 pending prompt，目标 internal dispatch 仍消费自己的 admission 输入
+
+独立 envelope 仅可承载无 Turn 的真实业务执行及其允许公开的项目。接受独立对话任务产生的最终回复、思考和工具 SHALL 只按其 Turn 返回，即使任务来源不是用户消息。读取公共通知不曾获得派发权限，派生进度不进入对话 Turn 统计。
 
 ### Requirement: 同一历史游标有界推进 Turn 与内部 execution
 
@@ -382,12 +398,12 @@ v3 token MUST 绑定 `session_id`、`thread_id`、`checkpoint_ns`、`rollout_id`
 
 ### Requirement: 正常历史 reader 只服务当前语义 Item 格式
 
-正常history、checkpoint、Provider与fork入口 SHALL 同时核验原metadata和JSONL envelope版本，只接受已完整提交的格式3语义Item及其目标SQLite结构。旧格式、未知版本、版本不一致或转换未完成 SHALL 按原错误出口明确拒绝，保留原件，不开启旧reader、Part兼容解析、Trace回退或即时转换。
+正常history、checkpoint、Provider与fork入口 SHALL 同时核验原metadata和JSONL envelope版本，只接受已完整提交的格式4语义Item及其目标SQLite结构。旧格式、未知版本、版本不一致或转换未完成 SHALL 按原错误出口明确拒绝，保留原件，不开启旧reader、Part兼容解析、Trace回退或即时转换。
 
-按用户确认退出未发布的v1→v2转换支持，删除旧转换及专用入口／测试；保留旧数据原件，不在普通查询中补链。其它有序SQLite结构迁移保持原owner和既有合同，本次退出不授权改写真实Home。
+按用户确认退出未发布的v1→v2转换支持，删除旧转换及专用入口／测试；保留旧数据原件，不在普通查询中补链。已授权的固定格式3来源经原 `--task-turns` 离线转换；SQLite 结构升级保持原 owner 与既有合同，本次退出不授权改写真实Home。
 
 #### Scenario: 当前格式文本历史
-- **WHEN** history读取格式3的assistant_output Item
+- **WHEN** history读取格式4的assistant_output Item
 - **THEN** 按Item身份和view成员关系返回安全文本投影，缺正文只沿原locator补读，不通过Part reader解释
 
 #### Scenario: 旧格式或未完成转换

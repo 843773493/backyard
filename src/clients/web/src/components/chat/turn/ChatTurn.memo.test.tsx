@@ -73,6 +73,36 @@ describe("ChatTurn memo 比较", () => {
     } finally { act(() => renderer.unmount()); }
   });
 
+  test("首请求的后置来源在用户之后，先于流内容且不会随终态折叠消失", () => {
+    const live = conversation("running");
+    live.displayMode = "live";
+    live.rootLogicalItemOrdinal = 4;
+    live.responseItems = [{
+      id: "after-user", kind: "context_notice", projection: "summary",
+      source: { message_sequence: 0, turn_id: live.turnId }, context_model_call_id: "after",
+      context_call_order: 2, context_anchor: "before_model_call", context_anchor_ordinal: 5,
+      context_content_ref: { kind: "sealed_contribution", session_id: "session", thread_id: "thread",
+        assembly_id: "assembly", contribution_id: "source" },
+    }];
+    const settled = conversation("done");
+    settled.rootLogicalItemOrdinal = live.rootLogicalItemOrdinal;
+    const [final] = settled.responseItems!;
+    settled.responseItems = [...live.responseItems, { ...final,
+      source: { ...final.source, model_call_id: "after", logical_item_ordinal: 6 } }];
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(<ChatTurn {...chatTurnProps(live)} />); });
+    try {
+      const assertOrder = () => {
+        const nodes = renderer.root.findAll(node => typeof node.type === "string"
+          && (node.props["data-context-marker"] || node.props.className === "chat-user-row"));
+        expect(nodes.map(node => node.props["data-context-marker"] ?? "user")).toEqual(["user", "after-user"]);
+      };
+      assertOrder();
+      act(() => { renderer.update(<ChatTurn {...chatTurnProps(settled)} />); });
+      assertOrder();
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("历史回答点击携带展示 owner 与快照，同 Turn revision 更新绑定后不复用旧回调", () => {
     const value = conversation("done");
     value.turnId = "turn-visible-final";

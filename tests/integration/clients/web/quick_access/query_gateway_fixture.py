@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from app.gateway.auth import verify_gateway_token
 from app.gateway.main import app
+from app.gateway.registry.routes import WorkspaceQueryRoute
 from app.gateway.search import service as search
 from app.gateway.search.scheduler import SearchBranchError, SearchJob
 from app.gateway.search.transport import SearchTransport
@@ -16,7 +17,7 @@ from app.schemas.internal_v2.search import WorkspaceSearchResultDTO
 
 
 class FaultRequest(BaseModel):
-    mode: Literal["delay", "fail", "cancel", "release"]
+    mode: Literal["delay", "delay_continuation", "fail", "cancel", "release"]
     categories: list[str] = ["catalog", "thread"]
     workspace_ids: list[str] = []
 
@@ -28,6 +29,7 @@ class ReadObservation:
     request_id: str
     deadline: float | None
     resource_uri: str | None = None
+    cursor: str | None = None
     received: bool = False
     cancelled: bool = False
     settled: bool = False
@@ -63,20 +65,22 @@ async def observations(query: str, _: Annotated[str, Depends(verify_gateway_toke
 
 
 class FaultSearchTransport(SearchTransport):
-    async def _read(self, job: SearchJob, url: str, headers: dict[str, str]) -> WorkspaceSearchResultDTO:
+    async def _read(self, job: SearchJob, route: WorkspaceQueryRoute) -> WorkspaceSearchResultDTO:
         fault = faults.get(job.request.query)
         if fault is None or (job.key.category == "file" and "file" not in fault.request.categories):
-            return await super()._read(job, url, headers)
+            return await super()._read(job, route)
         selected = not fault.request.workspace_ids or job.key.owner.workspace_id in fault.request.workspace_ids
         read = ReadObservation(job.key.owner.workspace_id, job.key.category, self.request_id, job.request.deadline_at,
-                               resource_uri=job.key.resource_uri)
+                               resource_uri=job.key.resource_uri, cursor=job.request.cursor)
         fault.reads.append(read)
         try:
+            if selected and job.key.category in fault.request.categories and fault.request.mode == "delay_continuation" and job.request.cursor:
+                await fault.gate.wait()
             if selected and job.key.category in fault.request.categories and fault.request.mode == "cancel":
                 raise asyncio.CancelledError("显式测试故障：owner 取消读取")
             if selected and job.key.category in fault.request.categories and fault.request.mode == "fail":
                 raise SearchBranchError("owner_http_error", "显式测试故障：owner 读取失败", retryable=True)
-            page = await super()._read(job, url, headers)
+            page = await super()._read(job, route)
             read.received = True
             if selected and job.key.category in fault.request.categories and fault.request.mode == "delay":
                 await fault.gate.wait()

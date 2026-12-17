@@ -15,6 +15,9 @@ from app.domain.itemized.hashing import canonical_json_bytes
 from app.services.infrastructure.rollout_context.storage import (
     rollout_maintenance_owner,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.assembly.content_dag_through_v56 import (
+    expand_snapshot_content,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     EXECUTION_SCHEDULING_MIGRATION_SQL,
     TEAM_OBSERVATIONS_MIGRATION_SQL,
@@ -40,6 +43,7 @@ def test_schema25_view_order_upgrade_preserves_history_or_rolls_back(epoch_case,
     original_assembly = canonical_json_bytes(assembly.to_dict())
     storage = case.saver._storage.storage
     jsonl = storage.jsonl_path(case.owner.session_id, thread_id=case.owner.thread_id)
+    index = jsonl.with_name("index.sqlite")
     original_jsonl = jsonl.read_bytes()
     restore_schema25(case.connection)
     original_views = case.connection.execute("SELECT rowid,* FROM context_views ORDER BY rowid").fetchall()
@@ -78,13 +82,18 @@ def test_schema25_view_order_upgrade_preserves_history_or_rolls_back(epoch_case,
         assert case.connection.execute(
             "SELECT view_id,creation_sequence FROM context_views ORDER BY creation_sequence",
         ).fetchall() == expected_order
-        case.restart()
-        assert canonical_json_bytes(case.snapshot({"assembly_id": assembly.assembly_id}).to_dict()) == original_assembly
+        with closing(sqlite3.connect(sqlite_file_uri(index) + "?mode=ro", uri=True)) as cold:
+            (packed,) = cold.execute(
+                "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (assembly.assembly_id,),
+            ).fetchone()
+            manifest = json.loads(packed)
+            assert manifest.pop("_storage_format") == "assembly_content_v1"
+            assert canonical_json_bytes(expand_snapshot_content(cold, manifest)) == original_assembly
     assert jsonl.read_bytes() == original_jsonl
 
 
 @pytest.mark.parametrize("failure_kind", ["native", "sqlite", "json", "interrupted"])
-def test_schema_migration_failure_journal_keeps_diagnostics_out_of_storage(
+def test_schema_migration_failure_journal_keeps_original_diagnostics(
     epoch_case, monkeypatch, caplog: pytest.LogCaptureFixture, failure_kind: str,
 ):
     case = epoch_case
@@ -144,7 +153,7 @@ def test_schema_migration_failure_journal_keeps_diagnostics_out_of_storage(
             migration_name="view_creation_025_026", migration_sql=VIEW_CREATION_MIGRATION_SQL,
         )
     assert caught.value is failure
-    expected = f"SQLite 迁移失败: stage=rollout-schema-migration:25:26, error={fact}"
+    expected = f"SQLite 迁移失败: stage=rollout-schema-migration:25:26, error={fact}, reason={failure}"
     # 从新SQLite连接核对已提交状态，不能依赖原连接中的事务或缓存。
     with closing(sqlite3.connect(sqlite_file_uri(root / "index.sqlite") + "?mode=ro", uri=True)) as cold:
         assert cold.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
@@ -164,8 +173,5 @@ def test_schema_migration_failure_journal_keeps_diagnostics_out_of_storage(
             "SELECT name FROM sqlite_master WHERE name LIKE 'context_views_%creation_sequence'",
         ).fetchall() == []
     assert jsonl.read_bytes() == original_jsonl
-    assert len([
-        record for record in caplog.records
-        if record.exc_info and record.exc_info[1] is failure
-    ]) == 1
-    assert str(failure) in caplog.text
+    matching_logs = [record for record in caplog.records if record.getMessage().startswith(expected)]
+    assert len(matching_logs) == 1

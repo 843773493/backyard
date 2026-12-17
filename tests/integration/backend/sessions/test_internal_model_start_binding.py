@@ -111,4 +111,4 @@ async def test_internal_model_start_without_target_binding_leaves_both_owners_un
     assert runtime._model_execution_ids == {}
     assert _owner_facts(saver, source, source_thread) == before[source]
     assert _owner_facts(saver, target, target_thread) == before[target]
-    assert saver._prepared_dispatches == {}
+    assert saver._pending_sealed_dispatches == {}

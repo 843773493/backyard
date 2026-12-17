@@ -21,7 +21,7 @@ from app.gateway.federation import (
     start_remote_gateway_tunnel,
 )
 from app.gateway.registry import GatewayWorkspaceRegistry
-from app.gateway.ssh_command import build_ssh_command
+from app.gateway.ssh_command import build_ssh_command, capture_ssh_command
 from app.gateway.ssh_connections import resolve_ssh_connection_request
 from app.schemas.gateway.ssh import (
     RemoteGatewayTestRequest,
@@ -52,8 +52,8 @@ async def test_remote_connection(
             resolved = await run_sync_shielded(resolve_ssh_connection_request, payload.connection, registry, configured_connections)
             command = build_ssh_command(host=resolved.host, port=resolved.port, username=resolved.username,
                 private_key_path=resolved.private_key_path, ssh_config_host=resolved.ssh_config_host,
-                extra_arguments=["-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes"], remote_command="exit 0")
-            result = await run_sync_shielded(subprocess.run, command, capture_output=True, text=True, timeout=10, check=False)
+                extra_arguments=["-n", "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes"], remote_command="exit 0")
+            result = await run_sync_shielded(capture_ssh_command, command)
             if result.returncode:
                 raise RuntimeError(result.stderr.strip() or f"SSH 退出码 {result.returncode}")
             record("passed", "SSH 认证成功")

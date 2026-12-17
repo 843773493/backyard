@@ -12,7 +12,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.schemas.internal_v2.node_debug import NodeDebugDebuggerContributionDTO
+from app.schemas.internal_v2.node_debug import (
+    NodeDebugBreakpointRequest,
+    NodeDebugDebuggerContributionDTO,
+)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -172,10 +175,6 @@ async def test_failed_recovery_closes_backend_connection_without_stopping_target
     monkeypatch: pytest.MonkeyPatch,
     failure_stage: str,
 ) -> None:
-    from app.services.infrastructure.node_debug import (
-        service as node_debug_service_module,
-    )
-
     fixture = debug_launch_context
     binding = node_debug_binding_snapshot().model_copy(
         update={"workspace_id": fixture.workspace.workspace_id}
@@ -184,7 +183,7 @@ async def test_failed_recovery_closes_backend_connection_without_stopping_target
         session_id=fixture.session_id,
         thread_id=fixture.thread_id,
         run_id="run_recovery_test",
-        configuration_id="dbgcfg_" + "1" * 32,
+        configuration_id=None,
         debugger_binding=binding,
         script_path="entry.mjs",
         args=[],
@@ -226,13 +225,10 @@ async def test_failed_recovery_closes_backend_connection_without_stopping_target
     monkeypatch.setattr(
         NodeDebugPluginRuntime, "connect", classmethod(connect),
     )
-    monkeypatch.setattr(
-        node_debug_service_module, "require_current_request_id", lambda _label: "request_test",
-    )
     if failure_stage == "inspector":
         monkeypatch.setattr(fixture.service._inspector, "connect", fail_inspector)
     with pytest.raises(ConnectionError):
-        await fixture.service._recover_debug_run(claim)
+        await fixture.service._recover_debug_run(claim, stop=False)
     assert connection.closed == 1
     assert connection.stopped == 0
 
@@ -261,7 +257,7 @@ async def test_plugin_run_recovery_records_audit_and_preserves_owner_lease(
         session_id=fixture.session_id,
         thread_id=fixture.thread_id,
         run_id="run_test",
-        configuration_id="dbgcfg_" + "1" * 32,
+        configuration_id=None,
         debugger_binding=binding,
         script_path="entry.mjs",
         args=[],
@@ -286,7 +282,7 @@ async def test_plugin_run_recovery_records_audit_and_preserves_owner_lease(
         lease_id=lease.lease_id, operation_id=lease.operation_id,
     )
 
-    async def missing_original_run(_claim: object) -> NodeDebugClaimRecoveryDecision:
+    async def missing_original_run(_claim: object, _stop: bool) -> NodeDebugClaimRecoveryDecision:
         return NodeDebugClaimRecoveryDecision(outcome, "原 Debug run 已不存在")
 
     monkeypatch.setattr(fixture.service._lifecycle, "_recover_run", missing_original_run)
@@ -314,6 +310,110 @@ async def test_plugin_run_recovery_records_audit_and_preserves_owner_lease(
 
 
 @pytest.mark.asyncio
+async def test_deletion_drain_preserves_claim_the_plugin_can_no_longer_verify(
+    debug_launch_context: DebugLaunchContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """原插件无法核实 run 时，停止等待保留原 claim 和租约以便继续核实。"""
+    fixture = debug_launch_context
+    binding = node_debug_binding_snapshot().model_copy(
+        update={"workspace_id": fixture.workspace.workspace_id}
+    )
+    claim = new_launch_claim(
+        session_id=fixture.session_id,
+        thread_id=fixture.thread_id,
+        run_id="run_test",
+        configuration_id=None,
+        debugger_binding=binding,
+        script_path="entry.mjs",
+        args=[],
+        node_executable="node",
+        working_directory="",
+        launch_profile_name=None,
+        breakpoints=[],
+    )
+    claim = claim_marked(
+        claim_with_target_pid(claim, pid=43210),
+        phase="execution_lost",
+        reason="原 Debug run 已不存在",
+    )
+    await fixture.service._claim_runtime.write_launch_claim(claim)
+    lease = NodeDebugProcessLeaseIdentity.for_process_instance(
+        session_id=fixture.session_id,
+        thread_id=fixture.thread_id,
+        process_instance_id=claim.process_instance_id,
+    )
+    leases = fixture.service._external_resource_leases
+    leases.register_external(
+        resource_id=lease.resource_id, kind="node_debug_process", lifetime_scope="session",
+    )
+    leases.acquire(
+        resource_id=lease.resource_id, turn_stream_id=lease.holder_id,
+        lease_id=lease.lease_id, operation_id=lease.operation_id,
+    )
+
+    async def missing_original_run(_claim: object, _stop: bool) -> NodeDebugClaimRecoveryDecision:
+        return NodeDebugClaimRecoveryDecision("execution_lost", "原 Debug run 已不存在")
+
+    original = fixture.store.read_launch_claim(fixture.session_id, fixture.thread_id)
+    assert original is not None
+    monkeypatch.setattr(fixture.service._lifecycle, "_recover_run", missing_original_run)
+    decision = await fixture.service._lifecycle.reconcile_persisted_claim(
+        (fixture.session_id, fixture.thread_id), stop=True,
+    )
+    assert decision is not None and decision.outcome == "execution_lost"
+    persisted = fixture.store.read_launch_claim(fixture.session_id, fixture.thread_id)
+    assert persisted == original
+    lease_record = leases.get_lease(lease.lease_id)
+    assert lease_record is not None and lease_record.status == "active"
+    with pytest.raises(RuntimeError, match="phase=execution_lost"):
+        fixture.service._assert_no_unsettled_claim(
+            (fixture.session_id, fixture.thread_id), operation="删除 Session",
+        )
+
+
+@pytest.mark.asyncio
+async def test_launch_records_only_the_last_breakpoint_at_the_same_location(
+    debug_launch_context: DebugLaunchContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = debug_launch_context
+    binding = node_debug_binding_snapshot().model_copy(update={"workspace_id": fixture.workspace.workspace_id})
+    monkeypatch.setattr(fixture.service, "_workspace_id", binding.workspace_id)
+    monkeypatch.setattr(fixture.service, "resolve_node_debugger_binding", AsyncMock(
+        return_value=NodeDebugDebuggerContributionDTO(
+            **binding.model_dump(), label="Node Inspector", configuration_schema={}, capabilities=[],
+        ),
+    ))
+
+    async def stop() -> dict[str, object]:
+        claim = fixture.store.read_launch_claim(fixture.session_id, fixture.thread_id)
+        assert claim is not None
+        return {"run_id": claim.run_id, "process_instance_id": claim.process_instance_id, "status": "exited"}
+
+    plugin = SimpleNamespace(
+        launch=AsyncMock(side_effect=RuntimeError("测试中止启动")), stop=stop, close=AsyncMock(),
+    )
+    monkeypatch.setattr(NodeDebugPluginRuntime, "connect", AsyncMock(return_value=plugin))
+
+    with pytest.raises(RuntimeError, match="测试中止启动"):
+        await fixture.service.start(
+            session_id=fixture.session_id, thread_id=fixture.thread_id, path="entry.mjs", args=[],
+            breakpoints=[
+                NodeDebugBreakpointRequest(path="entry.mjs", line=1),
+                NodeDebugBreakpointRequest(path="./entry.mjs", line=1, condition="false"),
+            ],
+            gateway_id=binding.gateway_id, request_id="request_duplicate_breakpoint",
+        )
+
+    state = await fixture.service.get_state(fixture.session_id, fixture.thread_id)
+    claim = fixture.store.read_launch_claim(fixture.session_id, fixture.thread_id)
+    assert claim is not None and claim.phase == "settled" and claim.breakpoints == state.breakpoints
+    assert [(point.path, point.line, point.condition) for point in state.breakpoints] == [("entry.mjs", 1, "false")]
+    assert fixture.service.list_workspace_configurations() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("already_lost", [False, True])
 async def test_start_does_not_replace_an_unrecoverable_original_run(
     debug_launch_context: DebugLaunchContext,
@@ -326,7 +426,7 @@ async def test_start_does_not_replace_an_unrecoverable_original_run(
     )
     claim = new_launch_claim(
         session_id=fixture.session_id, thread_id=fixture.thread_id,
-        run_id="run_unrecoverable", configuration_id="dbgcfg_" + "1" * 32,
+        run_id="run_unrecoverable", configuration_id=None,
         debugger_binding=binding, script_path="entry.mjs", args=[],
         node_executable="node", working_directory="", launch_profile_name=None,
         breakpoints=[],
@@ -375,7 +475,7 @@ async def test_start_cannot_replace_a_disconnected_runtime_with_unknown_target(
     )
     owner = (fixture.session_id, fixture.thread_id)
     runtime = NodeDebugRuntime(
-        session_id=owner[0], thread_id=owner[1], configuration_id="dbgcfg_" + "1" * 32,
+        session_id=owner[0], thread_id=owner[1], configuration_id=None,
         debugger_binding=binding, workspace_root=fixture.workspace.workspace_root,
         script_path=fixture.workspace.workspace_root / "entry.mjs", relative_script_path="entry.mjs",
         status=previous_status, target_exited=previous_status != "execution_lost",
@@ -421,7 +521,7 @@ async def test_plugin_stop_rejection_keeps_run_claim_and_lease_until_exit_is_con
         session_id=fixture.session_id,
         thread_id=fixture.thread_id,
         run_id="run_stop_rejection",
-        configuration_id="dbgcfg_" + "1" * 32,
+        configuration_id=None,
         debugger_binding=binding,
         script_path="entry.mjs",
         args=[],
@@ -435,7 +535,7 @@ async def test_plugin_stop_rejection_keeps_run_claim_and_lease_until_exit_is_con
     runtime = NodeDebugRuntime(
         session_id=fixture.session_id,
         thread_id=fixture.thread_id,
-        configuration_id=claim.configuration_id,
+        configuration_id=None,
         debugger_binding=binding,
         workspace_root=fixture.workspace.workspace_root,
         script_path=fixture.workspace.workspace_root / "entry.mjs",
@@ -520,7 +620,7 @@ async def test_pluginless_stop_reuses_only_matching_settled_run_claim(
         session_id=fixture.session_id,
         thread_id=fixture.thread_id,
         run_id="run_repeat_stop",
-        configuration_id="dbgcfg_" + "1" * 32,
+        configuration_id=None,
         debugger_binding=binding,
         script_path="entry.mjs",
         args=[],
@@ -535,7 +635,7 @@ async def test_pluginless_stop_reuses_only_matching_settled_run_claim(
     runtime = NodeDebugRuntime(
         session_id=fixture.session_id,
         thread_id=fixture.thread_id,
-        configuration_id=claim.configuration_id,
+        configuration_id=None,
         debugger_binding=binding,
         workspace_root=fixture.workspace.workspace_root,
         script_path=fixture.workspace.workspace_root / "entry.mjs",

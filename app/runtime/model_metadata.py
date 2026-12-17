@@ -54,11 +54,8 @@ def apply_model_metadata(options: Mapping[str, object], model: str | None, *, ow
             elif protocol == "chat_completions":
                 reasoning = {"reasoning_content": True}
         mode["supports_reasoning"] = reasoning
-    elif info is not None and "supports_reasoning" not in explicit_info:
-        # 显式回放声明覆盖目录的思考默认，空对象表示关闭。
-        def enabled(value: object) -> bool:
-            return value is True or isinstance(value, Mapping) and any(enabled(item) for item in value.values())
-
-        merged_info["supports_reasoning"] = enabled(mode["supports_reasoning"])
+    elif "supports_reasoning" not in explicit_info:
+        # 由协议解析器从明确的线格式派生，不再另算一遍。
+        merged_info.pop("supports_reasoning", None)
     mode["model_info"] = merged_info
     return result

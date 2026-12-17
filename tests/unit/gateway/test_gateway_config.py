@@ -25,9 +25,7 @@ from app.gateway.routes.health_config import gateway_config_sources
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.port_forwarding import PortForwardManager
 from app.gateway.runtime_proof import (
-    _apply_gateway_runtime_config,
     _gateway_pending_consumer_health_digests,
-    _gateway_runtime_consumer_stages,
     _should_preserve_gateway_generation_for_handoff,
 )
 from app.schemas.internal_v2.common import APIResponse
@@ -113,16 +111,9 @@ def test_additive_local_skill_namespace_does_not_require_gateway_restart() -> No
 
 @pytest.mark.asyncio
 async def test_gateway_runtime_apply_rolls_back_consumers_on_partial_failure(
-    tmp_path: Path,
+    runtime_config_consumers_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "workspaces.json")
-    catalog = GatewaySessionCatalogSearchService(
-        registry=registry,
-        http_client=SimpleNamespace(),  # 仅测试配置提交，不启动目录请求
-        cache_dir=tmp_path / "indexes",
-        gateway_id="gateway_catalog_test",
-    )
     initial = GatewayConfig(
         payload={"logging": {"runtime": {"level": "info", "pretty": True}}},
         session_catalog_refresh_interval_seconds=30,
@@ -135,11 +126,10 @@ async def test_gateway_runtime_apply_rolls_back_consumers_on_partial_failure(
         session_catalog_max_concurrency=2,
         session_catalog_request_timeout_seconds=6,
     )
-    app = SimpleNamespace(
-        state=SimpleNamespace(
-            gateway_config=initial,
-            session_catalog_search_service=catalog,
-        )
+    snapshot = SimpleNamespace(config=initial)
+    consumers = runtime_config_consumers_factory(
+        config=initial, read_snapshot=lambda: snapshot.config,
+        write_snapshot=lambda config: setattr(snapshot, "config", config),
     )
 
     def fail_catalog_health(self, **kwargs):
@@ -147,73 +137,40 @@ async def test_gateway_runtime_apply_rolls_back_consumers_on_partial_failure(
 
     monkeypatch.setattr(GatewaySessionCatalogSearchService, "runtime_health_proof", fail_catalog_health)
     with pytest.raises(RuntimeError, match="模拟 catalog health 失败"):
-        await _apply_gateway_runtime_config(app, candidate, initial)
+        await consumers.apply(candidate, initial)
 
-    assert app.state.gateway_config is initial
-    assert catalog._refresh_interval_seconds == 30
-    assert catalog._max_concurrency == 8
-    assert catalog._request_timeout_seconds == 30
+    assert snapshot.config is initial
+    assert consumers.catalog._refresh_interval_seconds == 30
+    assert consumers.catalog._max_concurrency == 8
+    assert consumers.catalog._request_timeout_seconds == 30
 
 
 def test_gateway_runtime_consumer_generation_is_unique_for_same_config(
-    tmp_path: Path,
+    runtime_config_consumers_factory,
 ) -> None:
-    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "workspaces.json")
-    catalog = GatewaySessionCatalogSearchService(
-        registry=registry,
-        http_client=SimpleNamespace(),
-        cache_dir=tmp_path / "indexes",
-        gateway_id="gateway_catalog_test",
-    )
-    app = SimpleNamespace(
-        state=SimpleNamespace(
-            session_catalog_search_service=catalog,
-            workspace_runtime_controller=None,
-        )
-    )
     config = GatewayConfig(revision="same-digest", payload={"logging": {"runtime": {"level": "info", "pretty": True}}})
+    consumers = runtime_config_consumers_factory(config=config, read_snapshot=lambda: config, write_snapshot=lambda _: None)
 
-    first = _gateway_runtime_consumer_stages(app, config, config)
-    second = _gateway_runtime_consumer_stages(app, config, config)
+    first = consumers.stages(config, config)
+    second = consumers.stages(config, config)
 
-    assert len(first) == 2
-    assert len(second) == 2
-    assert {stage.consumer_id for stage in first} == {"session-catalog", "gateway-config-snapshot"}
+    assert {stage.consumer_id for stage in first} == {
+        "session-catalog", "health-controller", "federation-policy", "gateway-config-snapshot",
+    }
     assert first[0].generation != second[0].generation
-    assert registry.registry_revision == 0
-    registry.close()
+    assert consumers.registry.registry_revision == 0
 
 
 def test_gateway_runtime_consumer_health_proof_carries_fencing_digest(
-    tmp_path: Path,
+    runtime_config_consumers_factory,
 ) -> None:
-    registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "workspaces.json")
-    catalog = GatewaySessionCatalogSearchService(
-        registry=registry,
-        http_client=SimpleNamespace(),
-        cache_dir=tmp_path / "indexes",
-        gateway_id="gateway_catalog_test",
-    )
-    catalog._task = SimpleNamespace(done=lambda: False)  # type: ignore[assignment]
-    app = SimpleNamespace(
-        state=SimpleNamespace(
-            session_catalog_search_service=catalog,
-            workspace_runtime_controller=None,
-        )
-    )
+    config = GatewayConfig(revision="previous", payload={"logging": {"runtime": {"level": "info", "pretty": True}}})
+    consumers = runtime_config_consumers_factory(config=config, read_snapshot=lambda: config, write_snapshot=lambda _: None)
+    stages = consumers.stages(replace(config, revision="fenced-digest"), config, fencing_token="fence-token")
 
-    stages = _gateway_runtime_consumer_stages(
-        app,
-        GatewayConfig(revision="fenced-digest", payload={"logging": {"runtime": {"level": "info", "pretty": True}}}),
-        GatewayConfig(revision="previous", payload={"logging": {"runtime": {"level": "info", "pretty": True}}}),
-        fencing_token="fence-token",
-    )
-
-    assert len(stages) == 2
     proof = stages[0].health()
     assert proof.fencing_token_digest is not None
     assert proof.fencing_token_digest == stages[0].fencing_token_digest
-    registry.close()
 
 
 def test_gateway_pending_proof_collects_all_runtime_consumer_digests(
@@ -224,7 +181,6 @@ def test_gateway_pending_proof_collects_all_runtime_consumer_digests(
         registry=registry,
         http_client=SimpleNamespace(),
         cache_dir=tmp_path / "indexes",
-        gateway_id="gateway_catalog_test",
     )
     catalog._task = SimpleNamespace(done=lambda: False)  # type: ignore[assignment]
     controller = GatewayWorkspaceRuntimeController(
@@ -237,17 +193,8 @@ def test_gateway_pending_proof_collects_all_runtime_consumer_digests(
         storage_path=tmp_path / "port-forwards.json",
         log_dir=tmp_path / "logs",
     )
-    app = SimpleNamespace(
-        state=SimpleNamespace(
-            registry=registry,
-            session_catalog_search_service=catalog,
-            workspace_runtime_controller=controller,
-            port_forward_manager=port_forward_manager,
-        )
-    )
-
     digests = _gateway_pending_consumer_health_digests(
-        app,
+        registry=registry, catalog=catalog, controller=controller, port_forward_manager=port_forward_manager,
         generation="gateway-generation",
         fencing_token_digest="f" * 64,
     )
@@ -288,10 +235,6 @@ def test_load_gateway_config_accepts_remote_gateway(tmp_path: Path) -> None:
     assert workspace.remote_pair_command == "boxteam gateway issue-federation-token"
     assert workspace.remote_gateway_port == 9014
     assert workspace.activate is False
-    assert result.default_workspace_skill_groups == (
-        "gateway-context",
-        "web-search-fetch",
-    )
 
 
 def test_load_gateway_config_accepts_ssh_config_host_without_private_key_path(tmp_path: Path) -> None:
@@ -474,69 +417,6 @@ def test_load_gateway_config_skips_disabled_workspace(tmp_path: Path) -> None:
         ).workspaces
         == ()
     )
-
-
-def test_gateway_history_loading_config_is_nested_and_uses_anchor_window(
-    tmp_path: Path,
-) -> None:
-    config_path, schema_path = _write_gateway_config(tmp_path, [])
-    config_path.write_text(
-        json.dumps(
-            {
-                "$schema": "./gateway_schema.jsonc",
-                "config_version": 6,
-                "extends": "builtin:gateway",
-                "settings": {"gateway": {"features": {
-                    "session_history": {
-                        "loading": {
-                            "progressive": {
-                                "initial": {
-                                    "turns": 1,
-                                    "include": [
-                                        "user",
-                                        "tool_summary",
-                                        "final_response",
-                                    ],
-                                },
-                                "anchor": {
-                                    "before_turns": 2,
-                                    "after_turns": 5,
-                                    "include": ["user", "final_response"],
-                                },
-                            }
-                        }
-                    }
-                }}},
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    result = load_gateway_config(config_path=config_path, schema_path=schema_path)
-
-    assert result.history_loading.initial_turns == 1
-    assert result.history_loading.anchor_before_turns == 2
-    assert result.history_loading.anchor_after_turns == 5
-    assert result.history_loading.anchor_limit("before") == 2
-    assert result.history_loading.anchor_limit("after") == 5
-    assert result.history_loading.initial_include == ("user", "tool_summary", "final_response")
-    assert result.history_loading.anchor_include == ("user", "final_response")
-
-
-def test_gateway_history_loading_defaults_use_five_initial_and_three_sided_turns(
-    tmp_path: Path,
-) -> None:
-    config_path, schema_path = _write_gateway_config(tmp_path, [])
-
-    result = load_gateway_config(config_path=config_path, schema_path=schema_path)
-
-    assert result.history_loading.initial_turns == 5
-    assert result.history_loading.anchor_before_turns == 3
-    assert result.history_loading.anchor_after_turns == 3
-    assert "internal" in result.history_loading.initial_include
-    assert "internal" in result.history_loading.anchor_include
-    assert "metadata" in result.history_loading.initial_include
-    assert "metadata" in result.history_loading.anchor_include
 
 
 def test_load_gateway_config_follows_explicit_local_entry_and_records_sources(

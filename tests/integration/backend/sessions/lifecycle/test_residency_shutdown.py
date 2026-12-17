@@ -14,8 +14,8 @@ from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceBusyError,
     AttachmentMaintenanceLock,
 )
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from tests.support.resource_owners.workspace_lifespan import (
@@ -71,14 +71,14 @@ def residency_scan_boundary(
         else:
             await original_sleep(delay)
 
-    async def empty_snapshot(_client: TerminalManagerClient | BrowserManagerClient, **query) -> list[dict[str, object]]:
+    async def empty_snapshot(_client: TerminalPluginClient | BrowserPluginClient, **query) -> list[dict[str, object]]:
         return []
 
     monkeypatch.setattr(ThreadResidencyTracker, "sweep", sweep)
     monkeypatch.setattr(asyncio, "sleep", sleep)
     # 外设传输不访问共享debug；扫描、原关闭owner、Session及存储仍用真实实现。
-    monkeypatch.setattr(TerminalManagerClient, "list_resources", empty_snapshot)
-    monkeypatch.setattr(BrowserManagerClient, "list_resources", empty_snapshot)
+    monkeypatch.setattr(TerminalPluginClient, "list_resources", empty_snapshot)
+    monkeypatch.setattr(BrowserPluginClient, "list_resources", empty_snapshot)
     return entered, finish, failures, calls
 
 
@@ -93,14 +93,14 @@ async def test_residency_shutdown_keeps_owner_and_dependencies_until_original_sc
     _main_lifespan_state = await lifetime.__aenter__()
     await _main_lifespan_state["after_http_startup"]()
     closing = observer = None
-    selected = maintenance_case.containers[-1]
+    peer_container, selected = maintenance_case.containers
     service = selected.agent_execution_service
     worker = service._sweep_task
     assert isinstance(worker, asyncio.Task)
     try:
         backend = main.app.state.workspace_lifespan
-        workspace = next(item for item in backend.workspaces if item.container is selected)
-        peer = next(item for item in backend.workspaces if item.container is not selected)
+        workspace = backend.workspaces[selected.workspace_id]
+        peer = backend.workspaces[peer_container.workspace_id]
         owner = workspace._owner
         await asyncio.wait_for(entered.wait(), 3)
         with workspace_context(selected.workspace_id, selected.workspace_root,

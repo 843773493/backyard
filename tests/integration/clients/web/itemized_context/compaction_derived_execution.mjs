@@ -120,7 +120,8 @@ try {
   ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
   await testControl({ action: 'arm', operation_id: planned[2], phase: 'model.response_ready' }); gates.add(planned[2]);
   result.phase = 'history-from-real-composer';
-  await done(await send('历史事实与约束：' + 'HISTORICAL_RULE_'.repeat(4000)), '历史约束已记录。');
+  // 给当前工具与初始上下文留足余量，第二轮再按实际请求估算进入后台准备阈值。
+  await done(await send('历史事实与约束：' + 'HISTORICAL_RULE_'.repeat(2300)), '历史约束已记录。');
   const initialForkSource = await api(`${base}/fork-source-point`, { headers });
   // 用原预算估算器决定第二轮输入长度，模型容量从后端实际配置取得。
   const capture = JSON.parse(await readFile(join(process.env.BOXTEAM_BROWSER_MODEL_ARTIFACTS, `${planned[0]}.json`), 'utf8'));
@@ -294,7 +295,9 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   const capacityNotice = surface().locator('[data-status-panel="system"]');
   await expect(capacityNotice).toBeVisible();
   await expect(capacityNotice.getByText('上下文准备受阻', { exact: true })).toBeVisible();
-  await expect(capacityNotice.getByText('本次模型请求在发出前被拦截。', { exact: true })).toBeVisible();
+  await expect(capacityNotice.getByText(/必须保留的内容已超出当前模型的有效输入预算/)).toBeVisible();
+  await expect(capacityNotice.getByText(/切换到有效输入预算更大的模型/)).toBeVisible();
+  await expect(capacityNotice.getByRole('button', { name: '切换模型方案' })).toBeVisible();
   await capacityNotice.getByText('查看预算明细', { exact: true }).click();
   const estimate = /input_estimate=(\d+), input_budget=(\d+)/.exec(failedJob.error_message);
   assert(estimate, failedJob.error_message);

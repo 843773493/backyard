@@ -12,7 +12,7 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.prompting import PromptSection, internal_message_factory
-from app.schemas.internal_v2.common import MessageRole
+from app.schemas.internal_v2.common import JobStatus, MessageRole
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.job.service import JobService
@@ -90,12 +90,6 @@ async def test_thread_pending_reads_keep_exact_active_slot_and_session_controls(
     assert main.thread_id == main_thread
     assert main.active_job_id == jobs["msg_main_active"].job_id
     assert [(item.message_id, item.position) for item in main.requests] == [("msg_main_queued", 0)]
-    summaries = await service.list_pending_summaries(session_id, thread_id=main_thread, limit=1)
-    assert summaries.thread_id == main_thread
-    assert summaries.active_job_id == main.active_job_id
-    assert summaries.request_count == 1 and summaries.truncated is False
-    assert [(item.message_id, item.thread_id) for item in summaries.requests] == [("msg_main_queued", main_thread)]
-
     # 策略修改只返回目标 Thread；聚合读取不成为它的 CAS 依据。
     child = await service.list_pending(session_id, thread_id=child_thread)
     with pytest.raises(ValueError, match="不属于目标 Thread"):
@@ -152,6 +146,11 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
     assert [item.message_id for item in snapshot.requests] == ["msg_queued", "msg_tail"]
     assert [item.enqueue_sequence for item in snapshot.requests] == [2, 3]
     assert all(item.status == "queued" for item in snapshot.requests)
+    summaries = await service.list_pending_summaries(session_id, thread_id=thread_id, limit=1)
+    assert summaries.thread_id == thread_id
+    assert summaries.active_job_id == active.job_id
+    assert summaries.request_count == 2 and summaries.truncated is True
+    assert [(item.message_id, item.thread_id) for item in summaries.requests] == [("msg_queued", thread_id)]
     changed = await service.update_pending_policy(
         session_id, "msg_tail", queue_dispatch_policy="after_execution_interrupt",
         thread_id=thread_id, expected_thread_revision=snapshot.thread_revision,
@@ -172,8 +171,9 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
     assert [item.input.message_id for item in (await store.load(session_id)).records] == ["msg_tail"]
     extra = await accepted("also queued", "msg_extra")
     assert len((await service.list_pending(session_id)).requests) == 2
-    cleared = await service.clear_pending(session_id)
-    assert cleared.requests == [] and cleared.active_job_id == active.job_id
+    withdrawn = await service.withdraw_pending(session_id, thread_id, message_ids=("msg_tail", "msg_extra"))
+    assert withdrawn.outcomes == {"msg_tail": "withdrawn", "msg_extra": "withdrawn"}
+    assert withdrawn.snapshot.requests == [] and withdrawn.snapshot.active_job_id == active.job_id
     assert (await store.load(session_id)).records == ()
     cancelled_jobs = {queued.job_id, tail.job_id, extra.job_id}
     with saver._storage.storage.read_connection(session_id, thread_id, "") as connection:
@@ -197,52 +197,29 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
 
 
 @pytest.mark.asyncio
-async def test_job_service_returns_frozen_execution_binding(job_service_factory,
-    monkeypatch, session_lifecycle_guard
+async def test_job_service_selects_interruptible_execution_by_exact_active_slot(
+    job_service_factory, monkeypatch, session_lifecycle_guard,
 ):
     service = _service(monkeypatch, session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
-    user_job = await service.start_job(
-        "session_execution_binding",
-        "user turn",
-        thread_id="thr_session_execution_binding",
-        message_id="msg_user_binding",
-        message_created_at="2026-07-17T00:00:00+00:00",
-        message_metadata=_MODEL_PLAN_METADATA,
-    )
-    user_binding = service.get_execution_binding(user_job.job_id)
-    assert isinstance(user_binding, TurnExecutionIdentity)
-    assert user_binding.job_id == user_job.job_id
-    assert user_binding.turn_id
-    assert user_binding.admission_idempotency_key
-    assert (
-        len(
-            {
-                user_binding.job_id,
-                user_binding.turn_id,
-                user_binding.admission_idempotency_key,
-            }
-        )
-        == 3
-    )
+    session_id = "session_execution_binding"
+    main = "thr_main_binding"
+    sibling = "thr_sibling_binding"
+    jobs = []
+    for thread_id in (main, main, sibling):
+        index = len(jobs)
+        jobs.append(await service.start_job(
+            session_id, f"input {index}", thread_id=thread_id, message_id=f"msg_binding_{index}",
+            message_created_at="2026-07-17T00:00:00+00:00", message_metadata=_MODEL_PLAN_METADATA,
+        ))
+    original, successor, neighbor = jobs
+    assert service.interruptible_execution(session_id, main).job_id == original.job_id
+    assert service.interruptible_execution(session_id, sibling).job_id == neighbor.job_id
+    assert service.interruptible_execution("other_session", main) is None
 
-    internal_binding = InternalExecutionIntent(
-        message_id="msg_internal_binding",
-        execution_id="intr_execution_binding",
-        admission_idempotency_key="adm_execution_binding",
-    )
-    internal_job = await service.start_job(
-        "session_execution_binding",
-        "internal message",
-        thread_id="thr_session_execution_binding",
-        execution_binding=internal_binding,
-        message_id=internal_binding.message_id,
-        message_created_at="2026-07-17T00:00:01+00:00",
-        message_metadata=_MODEL_PLAN_METADATA,
-    )
-    assert service.get_execution_binding(internal_job.job_id) is internal_binding
-
-    with pytest.raises(KeyError, match="execution binding 不存在"):
-        service.get_execution_binding("job_missing")
+    service._jobs[original.job_id].status = JobStatus.interrupt_pending
+    assert service.interruptible_execution(session_id, main) is None
+    assert service.interruptible_execution(session_id, sibling).job_id == neighbor.job_id
+    assert service._jobs[successor.job_id].status == JobStatus.queued
 
 
 @pytest.mark.asyncio
@@ -339,10 +316,12 @@ async def test_pending_request_projects_nullable_turn_id_from_execution_binding(
         message_created_at="2026-07-17T00:00:00+00:00",
         message_metadata=_MODEL_PLAN_METADATA,
     )
+    user_binding = service.reserve_user_execution_identity()
     user_job = await service.start_job(
         session_id,
         "queued user message",
         thread_id=f"thr_{session_id}",
+        execution_binding=user_binding,
         message_id="msg_user_turn_projection",
         message_created_at="2026-07-17T00:00:01+00:00",
         message_metadata=_MODEL_PLAN_METADATA,
@@ -369,9 +348,6 @@ async def test_pending_request_projects_nullable_turn_id_from_execution_binding(
     internal_request = next(
         item for item in snapshot.requests if item.job_id == internal_job.job_id
     )
-    user_binding = service.get_execution_binding(user_job.job_id)
-
-    assert isinstance(user_binding, TurnExecutionIdentity)
     assert user_request.turn_id == user_binding.turn_id
     assert user_request.turn_id != user_job.job_id
     assert internal_request.turn_id is None
@@ -475,7 +451,7 @@ async def test_promoted_pending_head_exposes_no_waiting_reason(job_service_facto
 
     改前 ``_bump`` 用「已有理由 or 新理由」计算位置理由，写过的「等待队首」
     永不失效：撤回原队首后，接替者在其 DTO.waiting_reason 里仍对外宣称
-    「等待队首」，前端 PendingQueueBar 会把它渲染成 hover 提示，而此时它恰恰
+    「等待队首」，前端 PendingQueueDetails 会把它渲染成 hover 提示，而此时它恰恰
     就是可立即投递的队首。
     """
     service = _service(monkeypatch, session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
@@ -575,7 +551,11 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
             )
     before = await service.list_pending(session_id, thread_id=main)
     sibling = await service.list_pending(session_id, thread_id=child)
-    cleared = await service.clear_pending(session_id, thread_id=main)
+    withdrawn = await service.withdraw_pending(
+        session_id, main, message_ids=("msg_main_queued", "msg_main_tail", "msg_child_queued"),
+    )
+    assert withdrawn.outcomes == {"msg_main_queued": "withdrawn", "msg_main_tail": "withdrawn", "msg_child_queued": "not_pending"}
+    cleared = withdrawn.snapshot
     assert cleared.thread_id == main and cleared.requests == []
     assert cleared.active_job_id == jobs["msg_main_active"].job_id
     assert cleared.snapshot_version > before.snapshot_version
@@ -593,8 +573,7 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
         assert {row[0] for row in connection.execute("SELECT job_id FROM executions WHERE outcome='cancelled'")} == {
             jobs["msg_main_queued"].job_id, jobs["msg_main_tail"].job_id,
         }
-    # 原 Session 级入口仍显式清空所有余下 Thread，不取消当前执行。
-    all_cleared = await service.clear_pending(session_id)
-    assert all_cleared.thread_id is None and all_cleared.requests == []
+    child_withdrawn = await service.withdraw_pending(session_id, child, message_ids=("msg_child_queued", "msg_child_tail"))
+    assert child_withdrawn.snapshot.thread_id == child and child_withdrawn.snapshot.requests == []
     assert (await store.load(session_id)).records == ()
     assert service._jobs[jobs["msg_child_active"].job_id].status == "running"

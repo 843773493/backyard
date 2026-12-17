@@ -16,7 +16,7 @@ storage/
 
 # 可修改内容
 
-- `app/core/atomic_fs.py`、`app/core/file_permissions.py` 与 `app/core/sqlite_state.py` 的底层持久化测试。
+- `app/core/filesystem/` 与 `app/core/sqlite_state.py` 的底层持久化测试。
 - 这些测试使用的临时数据库、临时文件和进程替身。
 
 # 不可修改内容

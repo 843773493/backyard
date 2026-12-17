@@ -358,13 +358,6 @@ class RolloutInternalExecutionAdmissionMixin(RolloutExecutionAdmissionReadMixin)
             )
             if materialized is None or materialized[0] != notice_message_sequence:
                 raise RuntimeError("internal admission notice 未生成唯一 message projection")
-            commit_update = connection.execute(
-                "UPDATE storage_commits SET first_message_sequence = ?, "
-                "last_message_sequence = ? WHERE commit_id = ?",
-                (notice_message_sequence, notice_message_sequence, commit_id),
-            )
-            if commit_update.rowcount != 1:
-                raise RuntimeError("internal admission commit message sequence 更新失败")
             meta_update = connection.execute(
                 "UPDATE database_meta SET last_message_sequence = ?, "
                 "history_view_revision = history_view_revision + 1, updated_at = ? "

@@ -11,6 +11,7 @@ src/
 ├── logging/                Launcher 输出和服务日志
 ├── cli.mjs                 命令分发与 runtime 消费
 ├── config-bootstrap.mjs    用户级配置初始化
+├── runtime-command.mjs     通过本机运行时捕获有限命令输出
 ├── detached-process.mjs    detached 子进程创建与终止
 ├── doctor.mjs              安装和运行时诊断
 ├── federation-token.mjs    配对凭证签发命令
@@ -45,7 +46,7 @@ gateway/
 
 `config-bootstrap.test.mjs`和`federation-token.test.mjs`的路径输入分别位于各自`out/tests/packages/launcher/src/<测试名>/workspace/`下，包含中文和空格。输入和预期均按宿主路径规则构造；spawn为替身，只验证命令接线与返回值，不创建这些目录、不初始化用户配置或签发真实令牌。
 
-两个Python命令入口将子进程创建失败与命令非零退出分开：`spawnSync`返回的`error`作为包装异常的`cause`原样保留，供调用方定位错误码、路径和底层堆栈；原有文案及stderr处理保持。对应测试注入ENOENT、EACCES和ETIMEDOUT，断言异常身份和完整文案，不执行Python、不证明原生平台的权限或超时行为，也不为这些命令新增超时预算。
+配置初始化、配对凭证签发和 Node 版本诊断使用 Launcher 运行代的公共监督器，等待实际退出和有限标准流读完。npm 切换恢复预检使用原代配置源码。两个 Python 命令保留启动失败的原始异常，以及非零退出的退出码和 stderr。
 
 `configuration/runtime-discovery.test.mjs`用宿主路径规则构造虚拟路径、注入resolver，验证显式manifest优先级和Linux/Windows目标包选择；`configuration/runtime-manifest.test.mjs`用内存manifest和虚拟路径核字段校验、相对路径解析与Node来源。两者不创建目录、不加载发行包或读写运行时资源。
 
@@ -86,7 +87,7 @@ out/tests/packages/launcher/src/instance-lock-errors/
 
 锁与停止入口共用的`processIsAlive`只把`ESRCH`视为不存在、`EPERM`视为目标存在但无权发信号；其它查询异常原样传播，不能伪报实例冲突或继续进入终止升级。锁测试核原锁字节保持；停止测试从默认探针进入，仅替换`process.kill`，验证停止前及SIGTERM后的查询失败不再发后续信号或删锁。detached终止的探针仍在信号权限错误时直接失败，不与锁获取的权限判断混为同一合同。
 
-`stop.mjs`分别观察原进程是否退出和锁token是否仍属原实例；锁消失不等于进程退出，替换后的锁不能删除。优雅/强制观察共用各自的单调预算，只由明确的超时结果触发升级，不能根据异常文案决定强杀。`stop.test.mjs`使用锁、进程与时钟替身验证状态转换，不向宿主PID发送信号或创建工作区。
+`stop.mjs`分别观察原进程是否退出和锁token是否仍属原实例；锁消失不等于进程退出，替换后的锁不能删除。Linux 停止观察以 procfs 明确报告的 zombie 为已退出，不等待父进程回收 PID；其它平台与原预算不变。优雅/强制观察共用各自的单调预算，只由明确的超时结果触发升级，不能根据异常文案决定强杀。`stop.test.mjs`用替身验证一般状态转换，Linux 专项只对本次创建的隔离父子进程发信号。
 
 `terminateProcessWithEscalation`的`nowImpl`参数表示单调毫秒时钟，默认使用`performance.now`；两段期限各自固定，轮询只消费剩余预算。系统墙钟校时不提前强制终止或拖长等待，剩余时间耗尽不向sleep传入负数，亚毫秒余量向上取整避免Bun.sleep空转；PID存在性、信号与权限异常仍由原入口处理。
 

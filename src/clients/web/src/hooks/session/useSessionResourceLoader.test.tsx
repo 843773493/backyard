@@ -83,7 +83,7 @@ async function mountResourceLoader() {
     loader = useSessionResourceLoader({
       apiPort: 49_409,
       currentSession,
-      workspaceId,
+      workspaceRequestKey: workspaceId,
       setState: (update) => {
         currentState = typeof update === "function" ? update(currentState) : update;
       },

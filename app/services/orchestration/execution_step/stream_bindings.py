@@ -9,6 +9,7 @@ from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
     TurnTerminalStatusWriter,
 )
+from app.agents.extension_dispatch_batch import current_extension_dispatch_batch
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
@@ -44,7 +45,8 @@ class CanonicalItemSink:
         thread_id: str,
         checkpoint_ns: str,
         committed_item_observer: Callable[[str, str, Sequence[CanonicalItemRecord]], None] | None = None,
-        on_history_changed: Callable[[], Awaitable[None]] | None = None,
+        on_history_changed: Callable[[], None] | None = None,
+        on_items_committed: Callable[[Sequence[CanonicalItemRecord]], Awaitable[None]] | None = None,
     ) -> None:
         append_items = getattr(checkpointer, "append_items", None)
         if not callable(append_items):
@@ -59,6 +61,7 @@ class CanonicalItemSink:
         self._checkpoint_ns = checkpoint_ns
         self._committed_item_observer = committed_item_observer
         self._on_history_changed = on_history_changed
+        self._on_items_committed = on_items_committed
 
     async def append(self, items: Sequence[object]) -> None:
         typed_items = tuple(
@@ -79,8 +82,12 @@ class CanonicalItemSink:
 
         # 提交与原账本确认共用一次 worker，取消不能留下仍在锁外写盘的原任务。
         await run_sync_shielded(commit)
+        if batch := current_extension_dispatch_batch.get():
+            batch.acknowledge(typed_items)
+        if self._on_items_committed is not None:
+            await self._on_items_committed(typed_items)
         if typed_items and self._on_history_changed is not None:
-            await self._on_history_changed()
+            self._on_history_changed()
 
     async def complete_tool_result(self, completion: ToolResultCompletion) -> CanonicalItemRecord:
         """实时完成只提交原 admission 的通知；payload 创建权归 Saver。"""
@@ -100,8 +107,12 @@ class CanonicalItemSink:
             return item
 
         item = await run_sync_shielded(commit)
+        if batch := current_extension_dispatch_batch.get():
+            batch.acknowledge((item,))
+        if self._on_items_committed is not None:
+            await self._on_items_committed((item,))
         if self._on_history_changed is not None:
-            await self._on_history_changed()
+            self._on_history_changed()
         return item
 
     def _observe_committed(self, items: Sequence[CanonicalItemRecord]) -> None:

@@ -1,14 +1,9 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import type {
-  AttachmentRef,
-  MessageReplayRequest,
-} from "../../../types/backend";
+import type { AttachmentRef } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { errorMessage } from "../../../utils/errorMessage";
 import type { ChatTurnHandlers } from "./types";
-
-export type ReplayConfirmation = "retry_failed" | "regenerate" | null;
 
 function internalMessageLabel(
   metadata: Record<string, unknown> | undefined,
@@ -23,18 +18,13 @@ function internalMessageLabel(
 export interface ChatTurnActions {
   canReplay: boolean;
   editing: boolean;
-  confirmAction: ReplayConfirmation;
   actionRunning: boolean;
   actionError: string | null;
   internalLabel: string | null;
   isInternalDisplayMessage: boolean;
   startEditing: () => void;
   cancelEditing: () => void;
-  setConfirmAction: (action: ReplayConfirmation) => void;
-  executeReplay: (
-    action: MessageReplayRequest["action"],
-    edit?: { content: string; attachments: AttachmentRef[]; skillRefs?: string[] },
-  ) => Promise<void>;
+  submitEdit: (edit: { content: string; attachments: AttachmentRef[]; skillRefs?: string[] }) => Promise<void>;
 }
 
 export function useChatTurnActions({
@@ -46,9 +36,9 @@ export function useChatTurnActions({
   sessionBusy: boolean;
 }): ChatTurnActions {
   const [editing, setEditing] = React.useState(false);
-  const [confirmAction, setConfirmAction] = React.useState<ReplayConfirmation>(null);
   const [actionRunning, setActionRunning] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
+  const { turnId } = conversation;
   const userMessage = conversation.userMessage;
   const summaryOnly = conversation.turnItemsView === "summary";
   const internalLabel = internalMessageLabel(userMessage?.metadata);
@@ -57,6 +47,7 @@ export function useChatTurnActions({
   const startEditing = React.useCallback(() => {
     if (
       !onReplayTurn
+      || !turnId
       || !userMessage
       || summaryOnly
       || isInternalDisplayMessage
@@ -64,7 +55,6 @@ export function useChatTurnActions({
       || conversation.pending
     ) return;
     setActionError(null);
-    setConfirmAction(null);
     setEditing(true);
   }, [
     conversation.pending,
@@ -72,44 +62,42 @@ export function useChatTurnActions({
     onReplayTurn,
     sessionBusy,
     summaryOnly,
+    turnId,
     userMessage,
   ]);
 
-  const executeReplay = React.useCallback(async (
-    action: MessageReplayRequest["action"],
-    edit?: { content: string; attachments: AttachmentRef[]; skillRefs?: string[] },
+  const submitEdit = React.useCallback<ChatTurnActions["submitEdit"]>(async (
+    { content, attachments, skillRefs },
   ) => {
     if (
       !onReplayTurn
+      || !turnId
       || !userMessage
       || summaryOnly
       || actionRunning
-      || (sessionBusy && action !== "retry_failed")
+      || sessionBusy
     ) return;
     setActionRunning(true);
     setActionError(null);
     try {
       await onReplayTurn(
-        userMessage.message_id,
-        action,
-        userMessage.content,
-        edit?.content,
-        edit?.attachments ?? userMessage.attachments,
-        edit?.skillRefs,
+        turnId,
+        "edit_and_continue",
+        content,
+        attachments,
+        skillRefs,
       );
       setEditing(false);
-      setConfirmAction(null);
     } catch (error) {
       setActionError(errorMessage(error));
     } finally {
       setActionRunning(false);
     }
-  }, [actionRunning, onReplayTurn, sessionBusy, summaryOnly, userMessage]);
+  }, [actionRunning, onReplayTurn, sessionBusy, summaryOnly, turnId, userMessage]);
 
   return {
-    canReplay: Boolean(onReplayTurn),
-    editing: Boolean(onReplayTurn) && editing,
-    confirmAction: onReplayTurn ? confirmAction : null,
+    canReplay: Boolean(onReplayTurn && turnId),
+    editing,
     actionRunning,
     actionError,
     internalLabel,
@@ -119,7 +107,6 @@ export function useChatTurnActions({
       setEditing(false);
       setActionError(null);
     }, []),
-    setConfirmAction,
-    executeReplay,
+    submitEdit,
   };
 }

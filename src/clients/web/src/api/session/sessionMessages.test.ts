@@ -4,7 +4,8 @@ import {
   getLLMRequestLogs,
   getSessionAttachmentTextPreview,
   listMessages,
-  replayMessageTurn,
+  MessageSubmissionRejectedError,
+  rewindAndReplaceTurn,
   sendUserMessage,
   reconcileMessageSubmissions,
   uploadSessionAttachment,
@@ -214,29 +215,6 @@ describe("发送按原操作对账，重放保留原执行准入", () => {
     execution_id: null,
     assembly_id: null,
   } as const;
-  const replayAccepted = {
-    operation_id: MESSAGE_OPERATION_ID,
-    message_id: "message-accepted",
-    job_id: "job-accepted",
-    turn_id: "turn-accepted",
-    thread_id: "thread-accepted",
-    status: "queued",
-    dispatch: {
-      session_id: "session-accepted",
-      thread_id: "thread-accepted",
-      job_id: "job-accepted",
-      job_status: "queued",
-      queued_jobs_ahead: 0,
-      queued_job_count: 1,
-      pending_job_count: 1,
-      queue_snapshot_version: 11,
-    },
-    session_id: "session-accepted",
-    action: "regenerate",
-    replaced_message_id: "message-original",
-    workspace_changes_reverted: false,
-    notice: "已准入重放",
-  } as const;
   test.each(["accepted", "unknown"] as const)("恢复查询避让本页面的在途提交，结束后恢复原查询：%s", async outcome => {
     const owner = { workspaceKey: WORKSPACE_KEY, sessionId: "session-accepted", threadId: "thread-accepted" };
     let finish!: (response: Response) => void;
@@ -329,39 +307,87 @@ describe("发送按原操作对账，重放保留原执行准入", () => {
     await discardSessionAttachment(48_311, "session-accepted", "thread-accepted", WORKSPACE_KEY, uploaded.file_id);
     expect(requests.map(request => request.split(" ")[0])).toEqual(["POST", "POST", "POST", "POST", "POST", "GET", "POST", "DELETE"]);
   });
-  const replay = () => replayMessageTurn(48_311, "session-accepted", "message-original", { action: "regenerate" }, WORKSPACE_KEY);
-  test(`重放消息保留后端独立的 message/Job/Turn/thread`, async () => {
-    installFetchMock(() => Response.json({ data: replayAccepted, request_id: "req-admission-valid" }));
-    await expect(replay()).resolves.toEqual(replayAccepted);
+  test("异步附件准备后失去确认时不提交消息，也不留下结果未知记录", async () => {
+    const root = "/api/v1/workspace/files/transfers";
+    const owner = { workspaceKey: WORKSPACE_KEY, sessionId: "session-accepted", threadId: "thread-accepted" };
+    let ready = true;
+    installSessionApiFetchMock(({ path }) => {
+      if (path === root + "/attachments/from-file") return Response.json({
+        data: { state: "committed" }, request_id: "req-attachment-committed",
+      });
+      expect(path.startsWith(root + "/")).toBe(true);
+      ready = false;
+      return Response.json({ data: { result: {
+        file_id: "boxteam://gateway-test/workspaces/ws/attachments/att_test/original/content",
+        directory_uri: "boxteam://gateway-test/workspaces/ws/attachments/att_test",
+      } }, request_id: "req-attachment-reference" });
+    });
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => "test-transfer-client" } });
+    try {
+      await expect(sendUserMessage(48_311, owner.sessionId, "不应派发", undefined, [{ file_id: "example.txt" }],
+        owner.workspaceKey, "after_execution", owner.threadId, MESSAGE_OPERATION_ID, 4, [], () => {
+          if (!ready) throw new Error("精确 Thread 确认已失效");
+        })).rejects.toThrow("精确 Thread 确认已失效");
+      expect(businessRequests).toHaveLength(2);
+      expect(await loadMessageSubmissions(owner)).toEqual([]);
+    } finally {
+      restoreGlobalDescriptor("sessionStorage", storage);
+    }
   });
-  for (const field of ["message_id", "job_id", "turn_id", "thread_id"] as const) {
-    test(`重放消息拒绝缺失 ${field}`, async () => {
-      const data: Record<string, unknown> = { ...replayAccepted };
+  test("发送准入通过后若后端明确拒绝，保留原输入及拒绝原因，不自动重发", async () => {
+    const owner = { workspaceKey: WORKSPACE_KEY, sessionId: "session-accepted", threadId: "thread-accepted" };
+    installSessionApiFetchMock(({ path }) => {
+      expect(path).toBe("/api/v1/sessions/session-accepted/threads/thread-accepted/messages");
+      return Response.json({ detail: "Thread 已归档，不能发送消息" }, { status: 400 });
+    });
+    await expect(sendUserMessage(48_313, owner.sessionId, "拒绝后仍可取回的草稿", undefined, [],
+      owner.workspaceKey, "after_execution", owner.threadId, MESSAGE_OPERATION_ID, 4, [], () => {}))
+      .rejects.toBeInstanceOf(MessageSubmissionRejectedError);
+    const [retained] = await loadMessageSubmissions(owner);
+    expect(retained.state).toBe("rejected");
+    expect(retained.error).toContain("Thread 已归档");
+    expect(retained.request.message.content).toBe("拒绝后仍可取回的草稿");
+    expect(retained.request.operation_id).toBe(MESSAGE_OPERATION_ID);
+    await reconcileMessageSubmissions(48_313, owner);
+    expect(businessRequests).toHaveLength(2);
+  });
+  const replayOwner = { workspaceKey: WORKSPACE_KEY, sessionId: queued.session_id, threadId: queued.thread_id };
+  const replay = () => rewindAndReplaceTurn(48_311, replayOwner, "turn-original",
+    { action: "regenerate", acknowledge_context_only: true, operation_id: MESSAGE_OPERATION_ID });
+
+  test("回退可以只接收替换输入，尚未分配 Job 或 Turn", async () => {
+    installSessionApiFetchMock(({ path, init }) => {
+      expect(path).toBe("/api/v1/sessions/session-accepted/threads/thread-accepted/turns/turn-original/replay");
+      expect(JSON.parse(String(init?.body)).operation_id).toBe(MESSAGE_OPERATION_ID);
+      return Response.json({ data: queued, request_id: "req-replay" });
+    });
+    await expect(replay()).resolves.toEqual(queued);
+  });
+
+  test.each(["message_id", "thread_id", "operation_id", "revision"] as const)(
+    "回退拒绝缺失 %s 的回执，再以原操作查询", async field => {
+      const data: Record<string, unknown> = { ...queued };
       delete data[field];
-      installFetchMock(() => Response.json({ data, request_id: "req-admission-missing" }));
-      await expect(replay()).rejects.toThrow(`重放消息响应缺少${field === "turn_id" ? "独立的 turn_id" : ` ${field}`}`);
+      installFetchMock(() => Response.json({ data, request_id: "req-replay-incomplete" }));
+      await expect(replay()).rejects.toMatchObject({ operationId: MESSAGE_OPERATION_ID });
+      expect(businessRequests.at(-1)).toEndWith(`/message-submissions/${MESSAGE_OPERATION_ID}`);
+    },
+  );
+
+  test("回退响应丢失后确认原输入，未再次提交", async () => {
+    const paths: string[] = [];
+    installSessionApiFetch(({ path }) => {
+      paths.push(path);
+      if (path.endsWith("/replay")) return Response.json({ detail: "连接中断" }, { status: 502 });
+      return Response.json({ data: {
+        session_id: queued.session_id, thread_id: queued.thread_id, operation_id: queued.operation_id,
+        status: "accepted", accepted: queued,
+      }, request_id: "req-replay-recovered" });
     });
-  }
-  for (const [field, value] of [
-    ["job_id", "job_other"],
-    ["thread_id", "thread_other"],
-    ["job_status", "running"],
-    ["session_id", ""],
-    ["queue_snapshot_version", -1],
-    ["queue_snapshot_version", 1.5],
-  ] as const) {
-    test(`重放消息拒绝 dispatch 的无效 ${field}`, async () => {
-      const data = {
-        ...replayAccepted,
-        dispatch: { ...replayAccepted.dispatch, [field]: value },
-      };
-      installFetchMock(() => Response.json({ data, request_id: "req-admission-dispatch-owner" }));
-      await expect(replay()).rejects.toThrow(`重放消息响应缺少对应 Job／Thread 的权威队列水位`);
-    });
-  }
-  test(`重放消息拒绝以 Job 代替 Turn`, async () => {
-    installFetchMock(() => Response.json({ data: { ...replayAccepted, turn_id: replayAccepted.job_id }, request_id: "req-admission-alias" }));
-    await expect(replay()).rejects.toThrow(`重放消息响应缺少独立的 turn_id`);
+    await expect(replay()).resolves.toEqual(queued);
+    businessRequests.push(...paths);
+    expect(paths).toHaveLength(2);
   });
 
   test("发送请求与接受回执保留同一个 operation_id 及精确 owner", async () => {

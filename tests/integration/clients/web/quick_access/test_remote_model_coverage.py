@@ -7,11 +7,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from boxteam_process_runtime import bounded_command_args
 from starlette.types import ASGIApp
 
 from tests.harness.python.run_context import TestRunContext
@@ -29,17 +29,18 @@ from tests.support.workbench.file_identity import (
 
 
 def create_coverage_gateway_app() -> ASGIApp:
+    from app.gateway.registry.routes import WorkspaceQueryRoute
     from app.gateway.search import service
     from app.gateway.search.scheduler import SearchBranchError, SearchJob
     from app.gateway.search.transport import SearchTransport
     from app.schemas.internal_v2.search import WorkspaceSearchResultDTO
 
     class RetryReadFailure(SearchTransport):
-        async def _read(self, job: SearchJob, url: str, headers: dict[str, str]) -> WorkspaceSearchResultDTO:
+        async def _read(self, job: SearchJob, route: WorkspaceQueryRoute) -> WorkspaceSearchResultDTO:
             # 只在具名查询的本地出站边界失败；远端 B、匹配、调度和 SSE 仍走产品。
             if job.request.query == "retrycoverage" and job.key.owner is not None and job.key.owner.gateway_id == self.gateway_id:
                 raise SearchBranchError("owner_http_error", "模型代际验收的具名出站读取失败", retryable=True)
-            return await super()._read(job, url, headers)
+            return await super()._read(job, route)
 
     service.SearchTransport = RetryReadFailure
     return gateway_support.create_gateway_app()
@@ -94,8 +95,7 @@ def test_remote_model_coverage_precedes_quota_and_keeps_query_generation(
     registered.raise_for_status()
     assert registered.json()["request_id"] == registered.headers["X-Request-ID"]
     result_path = context.artifacts_dir / "remote-model-coverage.json"
-    supervisor = context.project_root / "app/runtime" / ("windows_job.py" if sys.platform == "win32" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
                "node", "tests/integration/clients/web/quick_access/remote_model_coverage.mjs"]
     fixture = {"baseUrl": str(network.clients[0].base_url).rstrip("/"), "gatewayIds": network.gateway_ids,
                "workspaceId": network.workspace_id, "resultPath": str(result_path),

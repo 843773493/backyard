@@ -25,7 +25,7 @@ from app.services.business.session_navigation.operations_service import (
 )
 from app.services.business.terminal_resources.operations import TerminalOperations
 from app.services.business.workspace_resources import owner as owner_module
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.browser_plugin_runtime import (
     resource_client as resource_client,  # noqa: PLC0414
@@ -46,7 +46,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_thread_admission_and_delete(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
     _client, root, run = resource_client
@@ -198,7 +198,7 @@ async def test_real_thread_admission_and_delete(
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_real_admission_io_settles_before_cancellation_releases_gates(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext], resource_owner_mount: MountedWorkspace,
     monkeypatch: pytest.MonkeyPatch, resource_api, kind: str,
 ) -> None:
     _client, root, run = resource_client

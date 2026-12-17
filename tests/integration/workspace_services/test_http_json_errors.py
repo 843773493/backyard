@@ -12,9 +12,9 @@ import pytest
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import MountedWorkspace
-from app.services.infrastructure.browser_manager_client import BrowserManagerClient
+from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
-from app.services.infrastructure.terminal_manager_client import TerminalManagerClient
+from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
 from tests.harness.python.run_context import TestRunContext
 from tests.support.browser_plugin_runtime import (
     resource_client as resource_client,  # noqa: PLC0414
@@ -26,11 +26,11 @@ from tests.support.browser_plugin_runtime import (
 
 @pytest.fixture
 async def json_terminal_client(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace,
-) -> AsyncIterator[TerminalManagerClient]:
+) -> AsyncIterator[TerminalPluginClient]:
     browser, root, _run = resource_client
-    client = TerminalManagerClient(workspace_id=browser._workspace_id,
+    client = TerminalPluginClient(workspace_id=browser._workspace_id,
                                    config_service=ConfigService(workspace_root=root))
     try:
         yield client
@@ -40,9 +40,9 @@ async def json_terminal_client(
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
 async def test_invalid_json_keeps_native_input_in_diagnostics_and_allows_retry(
-    resource_client: tuple[BrowserManagerClient, Path, TestRunContext],
+    resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, kind: str, request: pytest.FixtureRequest,
-    json_terminal_client: TerminalManagerClient,
+    json_terminal_client: TerminalPluginClient,
 ) -> None:
     browser, root, run = resource_client
     config = ConfigService(workspace_root=root)

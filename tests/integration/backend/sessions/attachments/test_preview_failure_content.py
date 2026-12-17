@@ -16,7 +16,7 @@ from PIL import Image
 
 from app.core.path_utils import workspace_context
 from app.domain.itemized.serialization import normalize_wire_request
-from app.schemas.internal_v2.message import AttachmentRef, MessageRunAccepted
+from app.schemas.internal_v2.message import AttachmentRef, ComposerInputAccepted
 from app.services.business.job.service import JobService
 from app.services.infrastructure import attachment_content_service
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -35,6 +35,7 @@ from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 - 原预览异常触发真实 ENOTDIR。
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.parametrize("media", ["image", "video"])
@@ -104,7 +105,8 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
         }))
         assert response.status_code == 200, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
-        accepted = MessageRunAccepted.model_validate(response.json()["data"])
+        accepted = ComposerInputAccepted.model_validate(response.json()["data"])
+        assert accepted.job_id is not None
         await _job(case, accepted.job_id)
         await jobs.drain_finalizations()
     saver = container.checkpointer
@@ -128,18 +130,20 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
         assert f"errno={errno.EACCES}" in detail
     assert manifest["metadata"]["preview_status"] == "failed" and uri in manifest["text"]
     assert "preview_error=" in manifest["text"] and detail in manifest["text"]
-    logs = [record for record in caplog.records if record.exc_info and private in str(record.exc_info[1])]
+    logs = [record for record in caplog.records if record.name == "app.core.failures"
+            and "附件预览生成失败" in record.getMessage() and private in record.getMessage()]
     (log,) = logs
-    assert log.exc_info and private in str(log.exc_info[1])
-    primary = log.exc_info[1]
-    assert isinstance(primary, BaseException)
+    assert log.exc_info is None
     if media == "image":
+        (primary,) = failures
         assert isinstance(primary, PermissionError)
-        assert failures == [primary] and primary.filename == private
-    assert log.exc_text and private in log.exc_text
+        assert primary.filename == private
     if failed_log:
         assert detail.endswith(", diagnostic_sink_error=NotADirectoryError")
-        assert diagnostic_sink.primary is primary
+        primary = diagnostic_sink.primary
+        assert primary is not None and private in str(primary)
+        if media == "image":
+            assert failures == [primary]
         assert diagnostic_sink.errors and all(error.errno == errno.ENOTDIR for error in diagnostic_sink.errors)
         assert any(str(diagnostic_sink.errors[0]) in note for note in primary.__notes__)
     else:
@@ -183,7 +187,8 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
         # 后继输入仍走同一产品入口；不补写旧消息、assembly 或预览结果。
         diagnostic_sink.primary = None
         second_call, = await case.plan(session_id, [{"content": "已保留原预览失败事实。"}])
-        successor = MessageRunAccepted.model_validate(await _send(case, session_id, "继续读取已保留的附件事实"))
+        successor = ComposerInputAccepted.model_validate(await _send(case, session_id, "继续读取已保留的附件事实"))
+        assert successor.job_id is not None
         await _job(case, successor.job_id)
         await jobs.drain_finalizations()
         assert case.call_count(session_id, accepted.thread_id) == 2
@@ -192,7 +197,7 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
             session_id, thread_id=accepted.thread_id, job_id=accepted.job_id, message_id=accepted.message_id,
         )[1] == frozen
         assert saver.read_canonical_items(session_id, accepted.thread_id)[:len(originals)] == originals
-        assemblies = saver._storage.assemblies.list_context_assemblies(session_id, accepted.thread_id)
+        assemblies = read_retained_request_snapshots(saver._storage, session_id, accepted.thread_id)
         assert {entry.model_call_id for entry in assemblies} == {first_call, second_call}
         for entry in assemblies:
             assert entry.model_call_id is not None

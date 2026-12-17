@@ -43,6 +43,9 @@ function installGatewayFetch(...[handler, options]: Parameters<typeof installGat
     expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER_A.workspaceId);
     businessRequests.push(request.path);
     const response = await handler(request);
+    if (response === undefined && request.path.startsWith(SUBMISSION_QUERY_PREFIX)) {
+      return unknownSubmissionResponse(request.path);
+    }
     if (request.method !== "POST" || !request.path.endsWith("/messages") || !response?.ok) return response;
     const body = JSON.parse(String(request.init?.body)) as MessageRunRequest;
     const envelope = await response.clone().json() as { data?: Record<string, unknown> };
@@ -89,15 +92,16 @@ function session(): Session {
 const selection = (sessionId: string, threadId: string) => ({
   session_id: sessionId, thread_id: threadId, revision: 1, agent_id: "default", model_plan_id: "default",
   session_archived_at: undefined, archived_at: undefined, session_archive_operation: undefined, thread_archive_operation: undefined,
+  thread_delete_operation: undefined,
 });
 
 /** 会话级镜像：只保留本文件断言涉及的字段，其余沿用生产初始状态。 */
 function state(currentSession: Session | null): AppState {
   return {
     ...INITIAL_APP_STATE,
-    eventQueuesBySession: new Map(),
+    eventQueuesByThreadScope: new Map(),
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
     sessionGatewayWorkspaceById: new Map(),
@@ -114,7 +118,7 @@ function state(currentSession: Session | null): AppState {
 /** 种一个「后端仍在运行」的 job，用于验收失败路径不得乐观清空运行态。 */
 function stateWithActiveJob(currentSession: Session, jobId: string): AppState {
   const initial = state(currentSession);
-  initial.activeJobIdsBySession.set(CACHE_KEY, jobId);
+  initial.activeJobIdsByThreadScope.set(CACHE_KEY, jobId);
   return initial;
 }
 
@@ -176,19 +180,11 @@ function pendingRequestsResponse(overrides: {
 }
 
 /** 重新生成成功响应（replay 用例共用同一份替换消息事实）。 */
-function replayResponse(): Response {
-  return apiSuccessResponse({
-    message_id: "msg_replay_new",
-    job_id: "job_replay_new",
-          turn_id: "turn_replay_new",
-          thread_id: "thr_run_actions",
-    session_id: SESSION_ID,
-    action: "regenerate",
-    status: "running",
-    replaced_message_id: "msg_original",
-    notice: "已移除目标消息及其后的会话上下文；工作区文件修改不会被撤销。",
-    dispatch: dispatchFacts({ job_id: "job_replay_new", active_job_id: "job_replay_new" }),
-  });
+function replayResponse(operationId: string): Response {
+  return apiSuccessResponse(composerReceipt("msg_replay_new", {
+    operation_id: operationId, disposition: "opened", job_id: "job_replay_new", turn_id: "turn_replay_new",
+    execution_id: "exec_replay_new", assembly_id: null,
+  }));
 }
 
 function composerReceipt(messageId: string, overrides: Partial<ComposerInputAccepted> = {}) {
@@ -199,7 +195,7 @@ function composerReceipt(messageId: string, overrides: Partial<ComposerInputAcce
 const PENDING_PATH = `/api/v1/sessions/${SESSION_ID}/main-thread/pending-requests`;
 const MESSAGES_PATH = `/api/v1/sessions/${SESSION_ID}/threads/thr_run_actions/messages`;
 const SUBMISSION_QUERY_PREFIX = `/api/v1/sessions/${SESSION_ID}/threads/thr_run_actions/message-submissions/`;
-const REPLAY_PATH = `/api/v1/sessions/${SESSION_ID}/messages/msg_original/replay`;
+const REPLAY_PATH = `/api/v1/sessions/${SESSION_ID}/threads/thr_run_actions/turns/turn_original/replay`;
 const COMPACT_PATH = `/api/v1/sessions/${SESSION_ID}/compact`;
 
 function unknownSubmissionResponse(path: string, sessionId = SESSION_ID, threadId = "thr_run_actions"): Response {
@@ -404,27 +400,19 @@ describe("发送消息状态更新", () => {
 
     expect(mounted.state().status).toBe("消息已接收");
     expect(mounted.state().sessionHistoryReloadNonce).toBe(0);
-    expect(mounted.state().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
+    expect(mounted.state().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
     expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
   });
 
-  test("重新生成成功后保留可见的乐观运行回合", async () => {
-    const currentSession = session();
-    installGatewayFetch(({ path }) => {
-      if (path === REPLAY_PATH) return replayResponse();
+  test("重新生成成功后更新历史，等待原队列和执行观察收敛", async () => {
+    installGatewayFetch(({ path, init }) => {
+      if (path === REPLAY_PATH) return replayResponse(JSON.parse(String(init?.body)).operation_id);
       return undefined;
     }, { token: "test-replay-token" });
-
-    const mounted = runActions(currentSession);
-
-    await mounted.actions.replayTurn("msg_original", "regenerate", "原始回复");
-
-    const replay = mounted.state().pendingConversations.get(CACHE_KEY)?.[0];
-    expect(replay?.conversationId).toBe("msg_replay_new");
-    expect(replay?.activeJobOverlay).toBe(true);
-    expect(replay?.userMessage?.metadata?.replay_action).toBe("regenerate");
-    expect(mounted.state().activeJobIdsBySession.get(CACHE_KEY))
-      .toBe("job_replay_new");
+    const mounted = runActions(session());
+    await mounted.actions.replayTurn("turn_original", "regenerate");
+    expect(mounted.state().pendingConversations.get(CACHE_KEY)).toBeUndefined();
+    expect(mounted.state().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
     expect(mounted.state().sessionHistoryReloadNonce).toBe(1);
   });
 
@@ -437,7 +425,7 @@ describe("发送消息状态更新", () => {
     await mounted.actions.sendMessage("已进入队列");
     expect(mounted.state().status).toBe("已加入待发队列");
     expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
-    expect(mounted.state().activeJobIdsBySession.get(CACHE_KEY)).toBe("job_observed");
+    expect(mounted.state().activeJobIdsByThreadScope.get(CACHE_KEY)).toBe("job_observed");
   });
 
   test("发送结果未知时显示原始原因并保留冻结操作，不发起队列猜测", async () => {
@@ -476,13 +464,14 @@ describe("发送消息状态更新", () => {
 
     const mounted = runActions(currentSession);
 
-    const replay = mounted.actions.replayTurn("msg_original", "regenerate", "原始回复");
+    const replay = mounted.actions.replayTurn("turn_original", "regenerate");
     await expect(replay).rejects.toThrow("上下文窗口已失效");
     await expect(replay).rejects.toMatchObject({ status: 409, path: REPLAY_PATH });
     expect(errorDiagnostic(await replay.catch(error => error))).toContain("HTTP: 409");
 
-    // 轮次回放失败会改动后端历史投影，必须触发一次历史 bootstrap 重载。
+    // 是否改变历史只能由权威 bootstrap 判断，失败本身不能先卸载编辑窗口。
     expect(mounted.state().sessionHistoryReloadNonce).toBe(1);
+    expect(mounted.state().sessionHistoryReconcileNonce).toBe(mounted.state().sessionHistoryReloadNonce);
     expect(mounted.state().status).toBe("轮次操作失败: 上下文窗口已失效");
     // 此错误属于单次轮次操作，不能写入工作区初始化失败通道并替换整个聊天区。
     expect(mounted.state().error).toBeNull();
@@ -509,11 +498,11 @@ describe("发送消息状态更新", () => {
     );
 
     await expect(
-      mounted.actions.replayTurn("msg_original", "regenerate", "原始回复"),
+      mounted.actions.replayTurn("turn_original", "regenerate"),
     ).rejects.toThrow("上下文窗口已失效");
 
     // 后端真值（仍在运行的 job）绝不被 replay 失败路径覆盖或抹掉。
-    expect(mounted.state().activeJobIdsBySession.get(CACHE_KEY)).toBe(
+    expect(mounted.state().activeJobIdsByThreadScope.get(CACHE_KEY)).toBe(
       "job_still_running",
     );
     // 失败侧显式可见：状态串带原始原因，且触发一次历史 bootstrap 承接权威收敛。
@@ -602,6 +591,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     switchedSession: Session;
     switchedWorkspaceId?: string;
     initialState?: AppState;
+    requireThreadAction?: Parameters<typeof useSessionRunActions>[0]["requireThreadAction"];
   }): {
     mirror: { current: () => AppState };
     actions: ReturnType<typeof useSessionRunActions>;
@@ -619,9 +609,10 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
         apiPort: 8014,
         currentSession: options.startedSession,
         threadSelection: mirror.current().threadSelection,
+        requireThreadAction: options.requireThreadAction,
         activeGatewayWorkspaceId: startedWorkspaceId,
         currentSessionGatewayWorkspaceId: startedWorkspaceId,
-        currentSessionCacheKey: sessionScopeKey(
+        currentThreadScopeKey: sessionScopeKey(
           startedWorkspaceId,
           options.startedSession.session_id,
         ),
@@ -651,6 +642,19 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
       },
     };
   }
+
+  test("直接调用运行动作时仍须检查当前 Thread 准入，不建立提交或访问后端", async () => {
+    const { actions, mirror } = mountWithSessionSwitch({
+      startedSession: session(),
+      switchedSession: otherSession(),
+      requireThreadAction: () => { throw new Error("Thread 观察已断开"); },
+    });
+    const before = mirror.current();
+    await expect(actions.sendMessage("需要明确提交")).rejects.toThrow("Thread 观察已断开");
+    await expect(actions.replayTurn("old-turn", "regenerate")).rejects.toThrow("Thread 观察已断开");
+    await expect(actions.withdrawPendingRequests([{ messageId: "message" }])).rejects.toThrow("Thread 观察已断开");
+    expect(mirror.current()).toBe(before);
+  });
 
   test("发送失败回填不得把上一个会话的失败文案写进新会话状态栏", async () => {
     const started = session();
@@ -700,8 +704,8 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     await sending;
 
     expect(mirror.current().status).toBe("新 owner 状态");
-    expect(mirror.current().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
-    expect(mirror.current().activeJobIdsBySession.has(
+    expect(mirror.current().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
+    expect(mirror.current().activeJobIdsByThreadScope.has(
       sessionScopeKey(WORKSPACE_B, started.session_id),
     )).toBe(false);
     const frozen = await loadMessageSubmissions({ workspaceKey: WORKSPACE_A, sessionId: SESSION_ID, threadId: "thr_run_actions" });
@@ -730,8 +734,8 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
 
     expect(mirror.current().status).toBe("新 owner 状态");
     expect(mirror.current().pendingConversations.get(CACHE_KEY)).toEqual([]);
-    expect(mirror.current().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
-    expect(mirror.current().activeJobIdsBySession.has(
+    expect(mirror.current().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
+    expect(mirror.current().activeJobIdsByThreadScope.has(
       sessionScopeKey(WORKSPACE_B, started.session_id),
     )).toBe(false);
   });
@@ -789,7 +793,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     });
 
     const replaying = actions
-      .replayTurn("msg_original", "regenerate", "原始回复")
+      .replayTurn("turn_original", "regenerate")
       .catch(() => undefined);
     switchAway();
     expect(mirror.current().currentSession?.session_id).toBe(OTHER_SESSION_ID);
@@ -828,7 +832,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
 
     expect(mirror.current().status).toBe("新 owner 状态");
     expect(mirror.current().compactLoading).toBe(false);
-    expect(mirror.current().eventQueuesBySession.has(CACHE_KEY)).toBe(true);
+    expect(mirror.current().eventQueuesByThreadScope.has(CACHE_KEY)).toBe(true);
   });
 
   test("同 Session ID 切到另一工作区后，压缩失败不得覆盖新 owner 状态", async () => {
@@ -850,26 +854,32 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     expect(mirror.current().compactLoading).toBe(false);
   });
 
-  test("同 Session ID 切到另一工作区后，回放成功保留来源队列但不改新状态", async () => {
+  test("同 Session ID 切到另一工作区后，回放成功由来源队列收敛但不改新状态", async () => {
     const started = session();
     const { promise: replayResponsePromise, release: releaseReplay } =
       createDeferredResult<Response>();
-    installGatewayFetch(({ path }) => {
-      if (path === REPLAY_PATH) return replayResponsePromise;
+    let operationId = "";
+    const requestArrived = createDeferredResult<void>();
+    installGatewayFetch(({ path, init }) => {
+      if (path === REPLAY_PATH) {
+        operationId = JSON.parse(String(init?.body)).operation_id;
+        requestArrived.release();
+        return replayResponsePromise;
+      }
       return undefined;
     }, { token: "test-run-actions-same-id-replay-success" });
 
     const { mirror, actions, switchAway } = mountWithSameSessionInOtherWorkspace(started);
-    const replaying = actions.replayTurn("msg_original", "regenerate", "原始回复");
+    const replaying = actions.replayTurn("turn_original", "regenerate");
+    await requestArrived.promise;
     switchAway();
-    releaseReplay(replayResponse());
+    releaseReplay(replayResponse(operationId));
     await replaying;
 
     expect(mirror.current().status).toBe("新 owner 状态");
-    expect(mirror.current().pendingConversations.get(CACHE_KEY)?.[0]?.conversationId)
-      .toBe("msg_replay_new");
-    expect(mirror.current().activeJobIdsBySession.get(CACHE_KEY)).toBe("job_replay_new");
-    expect(mirror.current().activeJobIdsBySession.has(
+    expect(mirror.current().pendingConversations.get(CACHE_KEY)).toBeUndefined();
+    expect(mirror.current().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
+    expect(mirror.current().activeJobIdsByThreadScope.has(
       sessionScopeKey(WORKSPACE_B, started.session_id),
     )).toBe(false);
   });
@@ -884,7 +894,7 @@ describe("在途运行动作的迟到回写不得污染已切到的会话", () =
     }, { token: "test-run-actions-same-id-replay-failure" });
 
     const { mirror, actions, switchAway } = mountWithSameSessionInOtherWorkspace(started);
-    const replaying = actions.replayTurn("msg_original", "regenerate", "原始回复")
+    const replaying = actions.replayTurn("turn_original", "regenerate")
       .catch(() => undefined);
     switchAway();
     releaseReplay(apiErrorResponse(409, "上下文窗口已失效"));
@@ -905,7 +915,7 @@ test("子 Thread 手动压缩传递精确目标，回执保留 scheduled 与原�
       apiPort: 0, currentSession: session(), currentThreadId: child,
       threadSelection: selection(SESSION_ID, child),
       activeGatewayWorkspaceId: WORKSPACE_A, currentSessionGatewayWorkspaceId: WORKSPACE_A,
-      currentSessionCacheKey: cacheKey, defaultGatewayWorkspaceId: WORKSPACE_A,
+      currentThreadScopeKey: cacheKey, defaultGatewayWorkspaceId: WORKSPACE_A,
       contentView: "default", setState: mirror.setState, refreshAgentStateSnapshot: async () => undefined,
       createSession: async () => { throw new Error("固定 Thread 不应创建替代会话"); },
     });
@@ -926,7 +936,7 @@ test("子 Thread 手动压缩传递精确目标，回执保留 scheduled 与原�
   expect(targets).toEqual([child]);
   expect(result.status).toBe("scheduled");
   expect(mirror.current().lastCompactResult).toEqual(result);
-  const event = mirror.current().eventQueuesBySession.get(cacheKey)?.at(-1);
+  const event = mirror.current().eventQueuesByThreadScope.get(cacheKey)?.at(-1);
   expect(event?.kind).toBe("frontend");
   if (event?.kind !== "frontend") throw new Error("缺少压缩登记事件");
   expect(event.payload?.thread_id).toBe(child);
@@ -944,7 +954,7 @@ test("显式子 Thread 发送始终冻结目标，不改写主线程 metadata", 
       apiPort: 0, currentSession: session(), currentThreadId: child,
       threadSelection: selection(SESSION_ID, child),
       activeGatewayWorkspaceId: WORKSPACE_A, currentSessionGatewayWorkspaceId: WORKSPACE_A,
-      currentSessionCacheKey: cacheKey, defaultGatewayWorkspaceId: WORKSPACE_A,
+      currentThreadScopeKey: cacheKey, defaultGatewayWorkspaceId: WORKSPACE_A,
       contentView: "default", setState: mirror.setState, refreshAgentStateSnapshot: async () => undefined,
       createSession: async () => { throw new Error("固定 Thread 不应创建替代会话"); },
     });
@@ -963,7 +973,7 @@ test("显式子 Thread 发送始终冻结目标，不改写主线程 metadata", 
   expect(requests).toEqual([
     `POST /api/v1/sessions/${SESSION_ID}/threads/${child}/messages`,
   ]);
-  expect(mirror.current().activeJobIdsBySession.has(cacheKey)).toBe(false);
+  expect(mirror.current().activeJobIdsByThreadScope.has(cacheKey)).toBe(false);
   expect(mirror.current().currentSession?.thread_id).toBe("thr_run_actions");
 });
 
@@ -991,7 +1001,7 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
   function Harness() {
     useSessionRunActions({
       apiPort: 8014, currentSession: session(), activeGatewayWorkspaceId: WORKSPACE_A,
-      currentSessionGatewayWorkspaceId: WORKSPACE_A, currentSessionCacheKey: CACHE_KEY,
+      currentSessionGatewayWorkspaceId: WORKSPACE_A, currentThreadScopeKey: CACHE_KEY,
       defaultGatewayWorkspaceId: WORKSPACE_A, contentView: "default", setState: mirror.setState,
       refreshAgentStateSnapshot: async () => undefined,
       createSession: async () => { throw new Error("恢复不得创建新会话"); },
@@ -1009,7 +1019,7 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
       await flushReactEffects();
     });
     expect(await loadMessageSubmissions(owner)).toEqual([record]);
-    expect(mirror.current().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
+    expect(mirror.current().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
     await act(async () => {
       visibility.visibilityState = "visible";
       visibility.dispatchEvent(new Event("visibilitychange"));
@@ -1017,7 +1027,7 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
     });
     expect(reads).toBe(2);
     expect(await loadMessageSubmissions(owner)).toEqual([]);
-    expect(mirror.current().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
+    expect(mirror.current().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
   } finally { unmount(); }
 });
 
@@ -1034,5 +1044,5 @@ test("补充提交与普通输入使用同一路径，不猜目标执行", async
   });
   await mounted.actions.sendMessage("补充本次执行", [], "supplement");
   expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
-  expect(mounted.state().activeJobIdsBySession.has(CACHE_KEY)).toBe(false);
+  expect(mounted.state().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
 });

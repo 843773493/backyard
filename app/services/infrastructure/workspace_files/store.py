@@ -8,7 +8,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 
 from pydantic import ValidationError
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.hashing import sha256_hex
 from app.core.sqlite_state import load_sql, sqlite_file_uri, validate_sqlite_path_budget
 from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS, upload_chunk_size
@@ -41,6 +41,16 @@ logger = logging.getLogger(__name__)
 WORKSPACE_FILES_SCHEMA_VERSION: Annotated[
     int, "boxteam.version:workspace.files.sqlite", "boxteam.contract-files:migrations/*.sql",
 ] = 5
+def preview_schema_version(workspace: Path) -> int | None:
+    """只读预检：库缺失返回 None；不创建、不迁移、不建表。"""
+    path = workspace.expanduser() / ".boxteam" / "navigation" / "workspace-files.sqlite"
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        return int(connection.execute("PRAGMA user_version").fetchone()[0])
+
+
 _TRANSFER_ITEM_BYTES = 128 * 1024
 _TRANSFER_PAGE_BYTES = 2 * 1024 * 1024
 _TRANSFER_INDEXES = ("file_transfers_recent.sql", "file_transfers_actor_recent.sql")
@@ -199,12 +209,14 @@ class WorkspaceFileStore:
         for key, uri, signature, present in observations:
             identity = canonical_json(key.model_dump())
             row = db.execute("SELECT * FROM directories WHERE key=?", (identity,)).fetchone()
-            revision = 1 if row is None else int(row["revision"]) + int((row["signature"], bool(row["present"])) != (signature, present))
             if row is not None and row["uri"] != uri:
                 raise WorkspaceFileOperationConflictError(f"目录 URI 发生变化: {key.path}")
-            db.execute("INSERT INTO directories VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
-                       "revision=excluded.revision,signature=excluded.signature,present=excluded.present",
-                       (identity, uri, revision, signature, present))
+            changed = row is None or (row["signature"], bool(row["present"])) != (signature, present)
+            revision = 1 if row is None else int(row["revision"]) + int(changed)
+            if changed:
+                db.execute("INSERT INTO directories VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
+                           "revision=excluded.revision,signature=excluded.signature,present=excluded.present",
+                           (identity, uri, revision, signature, present))
             results.append(WorkspaceDirectoryRevisionDTO(directory_key=key, directory_revision=revision, exists=present))
         return results
 

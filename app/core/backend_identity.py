@@ -8,7 +8,7 @@ from uuid import UUID
 
 import portalocker
 
-from app.core.atomic_fs import atomic_write_bytes, native_io_path
+from app.core.filesystem import atomic_write, native_io_path
 from app.core.identifier import create_uuid_hex
 
 
@@ -50,5 +50,5 @@ def load_or_create_backend_id(boxteam_home: Path) -> str:
             return read_backend_id(boxteam_home)
         except FileNotFoundError:
             backend_id = str(UUID(create_uuid_hex(namespace="backend")))
-            atomic_write_bytes(path, (json.dumps({"schema_version": 1, "backend_id": backend_id}) + "\n").encode())
+            atomic_write(path, (json.dumps({"schema_version": 1, "backend_id": backend_id}) + "\n").encode())
             return backend_id

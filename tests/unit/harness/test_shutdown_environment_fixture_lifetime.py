@@ -43,7 +43,7 @@ def shutdown_lifetime(
     original_config_bytes = b"// Preserve original formatting\n{}\n"
     config_path.write_bytes(original_config_bytes)
     config = {
-        "config_version": 6,
+        "config_version": 7,
         "settings": {"workspace": {
             "llm": {
                 "providers": {"primary": {"models": {"default": {"model": "chat-fixture"}}}},

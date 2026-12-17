@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -9,15 +10,17 @@ import sys
 from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
+from app.protocol.federation import WORKSPACE_ERROR_DISCLOSURE_HEADER
 from app.schemas.internal_v2.communication import ContextQueryRequest
 from app.schemas.search_federation import GatewayContextSearchRequest
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     gateway_session_inventory_identity,
     gateway_session_inventory_uri,
     session_resource_identity,
@@ -43,6 +46,25 @@ from tests.support.processes.workspace import (
 from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 
 resource_stub_app = FastAPI()
+BACKEND_ID = str(uuid4())
+
+
+@resource_stub_app.middleware("http")
+async def observe_catalog_upstream(request: Request, call_next):
+    if request_id := request.headers.get("X-Request-ID"):
+        row = {
+            "workspace_id": request.headers.get("X-BoxTeam-Workspace-Id"),
+            "request_id": request_id,
+            "path": request.url.path,
+        }
+
+        def record() -> None:
+            control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
+            with Path(control["requests_path"]).open("a") as output:
+                output.write(json.dumps(row) + "\n")
+
+        await asyncio.to_thread(record)
+    return await call_next(request)
 
 
 def create_catalog_diagnostic_failure_app() -> FastAPI:
@@ -62,8 +84,10 @@ def create_catalog_diagnostic_failure_app() -> FastAPI:
 def stub_context_read(request: Request, query: dict[str, object]) -> JSONResponse:
     control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
     request_id = request.headers["X-Request-ID"]
-    with Path(control["requests_path"]).open("a") as output:
-        output.write(json.dumps({"workspace_id": request.headers["X-BoxTeam-Workspace-Id"], "request_id": request_id}) + "\n")
+    if control["mode"] == "read_error":
+        return JSONResponse({"request_id": request_id, "detail": control["detail"]},
+                            status_code=control["status"], headers={"X-Request-ID": request_id,
+                                WORKSPACE_ERROR_DISCLOSURE_HEADER: control["disclosure"]})
     reference = {
         "display_uri": control.get("display_uri"), "resource_kind": "mcp_catalog", "owner_scope": "workspace",
         "facet": "catalog", "revision": "sha256:jcs:v1:" + "a" * 64, "availability": "available",
@@ -86,7 +110,12 @@ def stub_context_read(request: Request, query: dict[str, object]) -> JSONRespons
 
 @resource_stub_app.get("/api/v1/health")
 async def stub_health(workspace_id: str | None = Header(default=None, alias="X-BoxTeam-Workspace-Id")) -> object:
-    return {"status": "ok", "workspace_id": workspace_id or os.environ["BOXTEAM_TEST_CATALOG_OWNER"]}
+    return {
+        "status": "ok",
+        "workspace_id": workspace_id or os.environ["BOXTEAM_TEST_CATALOG_OWNER"],
+        "backend_id": BACKEND_ID,
+        "process_id": os.getpid(),
+    }
 
 
 @resource_stub_app.get("/api/v1/config/reload-status")
@@ -104,8 +133,6 @@ def stub_context_search(request: Request, query: dict[str, object]) -> JSONRespo
     control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
     owner = request.headers["X-BoxTeam-Workspace-Id"]
     request_id = request.headers["X-Request-ID"]
-    with Path(control["requests_path"]).open("a") as output:
-        output.write(json.dumps({"workspace_id": owner, "request_id": request_id}) + "\n")
     result = {
         "resource_identity": str(workspace_session_inventory_identity(owner)),
         "uri": workspace_session_inventory_uri(owner, gateway_authority=request.headers["X-BoxTeam-Gateway-Id"]),
@@ -125,6 +152,15 @@ def stub_context_search(request: Request, query: dict[str, object]) -> JSONRespo
             result["uri"] = control["native_path"]
         elif control["mode"] == "match_uri":
             result["matches"][0]["uri"] = control["native_path"]
+        elif control["mode"] == "scope_mismatch":
+            result["scope"] = "gateway"
+        elif control["mode"] == "wrong_identity":
+            result["matches"][0]["resource_identity"] = str(session_resource_identity(control["native_path"], SESSION_A))
+        elif control["mode"] == "wrong_owner":
+            result["matches"][0].update({
+                "uri": session_resource_uri(control["native_path"], SESSION_A),
+                "resource_identity": str(session_resource_identity(control["native_path"], SESSION_A)),
+            })
     return JSONResponse({"request_id": request_id, "data": {
         "provider_id": "session-context", "workspace_id": owner, "category": "context", "operation": "content",
         "contract_version": 1, "state": "complete", "context": result,
@@ -135,8 +171,6 @@ def stub_context_search(request: Request, query: dict[str, object]) -> JSONRespo
 def stub_resources(request: Request) -> JSONResponse:
     control = json.loads(Path(os.environ["BOXTEAM_TEST_CATALOG_CONTROL"]).read_text())
     owner = request.headers["X-BoxTeam-Workspace-Id"]
-    with Path(control["requests_path"]).open("a") as output:
-        output.write(json.dumps({"workspace_id": owner, "request_id": request.headers["X-Request-ID"]}) + "\n")
     resource = {
         "resource_id": f"browser-{owner}", "workspace_id": owner, "kind": "browser", "retention_scope": "workspace",
         "source_thread": {"session_id": SESSION_A, "thread_id": THREAD_A}, "thread_associations": [],
@@ -161,7 +195,7 @@ def stub_resources(request: Request) -> JSONResponse:
 @pytest.fixture
 def catalog_upstream(
     request: pytest.FixtureRequest, integration_workspace_root_path: str,
-) -> Iterator[tuple[TestRunContext, Path, str, int, int]]:
+) -> Iterator[tuple[TestRunContext, Path, str, int, int, subprocess.Popen[str]]]:
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     workspace = Path(integration_workspace_root_path)
     owner = workspace_backend_id_for_root(workspace)
@@ -181,15 +215,15 @@ def catalog_upstream(
         )
         lifetime.callback(terminate_process, process)
         wait_for_http_ok(f"http://127.0.0.1:{ports.port(0)}/api/v1/health", process)
-        yield context, control, owner, ports.port(0), ports.port(1)
+        yield context, control, owner, ports.port(0), ports.port(1), process
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sink_fails", [False, True], ids=["log-ok", "log-failed"])
 async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
-    catalog_upstream: tuple[TestRunContext, Path, str, int, int], sink_fails: bool,
+    catalog_upstream: tuple[TestRunContext, Path, str, int, int, subprocess.Popen[str]], sink_fails: bool,
 ) -> None:
-    context, control, failed_owner, upstream_port, gateway_port = catalog_upstream
+    context, control, failed_owner, upstream_port, gateway_port, _ = catalog_upstream
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     sibling = context.workspace_root / f"catalog-sibling-{'log-failed' if sink_fails else 'log-ok'}"
     sibling.mkdir()
@@ -223,11 +257,22 @@ async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
                 (target["gateway_id"], target["workspace_id"]) for target in targets.values()
             }
             assert all(item["gateway_connection_id"] is None for item in initial.json()["data"]["items"])
+            assert all(
+                item["session_id"] == SESSION_A and item["session_title"] is None
+                for item in initial.json()["data"]["items"]
+            )
+            state = json.loads(control.read_text())
+            initial_reads = [
+                row for line in Path(state["requests_path"]).read_text().splitlines()
+                if (row := json.loads(line))["request_id"] == initial.headers["X-Request-ID"]
+            ]
+            assert sorted((row["workspace_id"], row["path"]) for row in initial_reads) == [
+                (owner, "/api/v1/resources") for owner in sorted(targets)
+            ]
             healthy_resource, = [item for item in initial.json()["data"]["items"]
                                  if item["resource"]["workspace_id"] == sibling_owner]
             if sink_fails:
                 sink_control.touch()
-            state = json.loads(control.read_text())
             for mode in ("envelope", "validation", "http-status", "owner-envelope", "owner-item"):
                 for index, native_path in enumerate(("/private/catalog-marker/state.sqlite", r"C:\private\catalog-marker\state.sqlite", r"\\server\catalog-marker\state.sqlite", sibling_owner)):
                     state.update(mode=mode, native_path=native_path)
@@ -268,7 +313,11 @@ async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
                 assert len(records) == 20
                 assert [record["request_id"] for record in records] == [body["request_id"] for body in evidence[:-1]]
                 assert all(record["workspace_id"] == failed_scope for record in records)
-                assert all(record["error_type"] in {"ValueError", "ValidationError", "HTTPStatusError"} for record in records)
+                for record, response in zip(records, evidence[:-1], strict=True):
+                    public_summary = response["data"]["errors"][0]["message"].split(", diagnostic_sink_error=")[0]
+                    error_type = public_summary.split(": ", 1)[1].split(",", 1)[0]
+                    assert record["message"].startswith(f"{public_summary}\n{error_type}:")
+                    assert "in _load_workspace" in record["message"]
                 assert "catalog-marker" in audit.read_text(encoding="utf-8")
                 # 下游恢复后即使日志故障尚未解除，也不应再产生失败记录或影响资源查询。
                 sink_control.unlink()
@@ -276,16 +325,16 @@ async def test_resource_catalog_errors_keep_healthy_scope_and_recover(
                 assert log_recovered.status_code == 200 and log_recovered.json()["data"] == recovered.json()["data"]
                 assert len(audit.read_text(encoding="utf-8").splitlines()) == 20
         logs = (audit if sink_fails else context.artifacts_dir / "gateway.stderr.log").read_text(encoding="utf-8")
-        assert "catalog-marker" in logs and "Traceback" in logs
+        assert "catalog-marker" in logs and "ValidationError:" in logs and "in _load_workspace" in logs
         assert "catalog-validation-1" in logs
         (context.artifacts_dir / "catalog-errors.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
 
 
 @pytest.mark.asyncio
 async def test_context_search_validation_errors_keep_healthy_results_and_recover(
-    catalog_upstream: tuple[TestRunContext, Path, str, int, int],
+    catalog_upstream: tuple[TestRunContext, Path, str, int, int, subprocess.Popen[str]],
 ) -> None:
-    context, control, failed_owner, upstream_port, gateway_port = catalog_upstream
+    context, control, failed_owner, upstream_port, gateway_port, _ = catalog_upstream
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     sibling = context.workspace_root / "search-sibling"
     sibling.mkdir()
@@ -320,6 +369,7 @@ async def test_context_search_validation_errors_keep_healthy_results_and_recover
             faults = [(mode, path) for mode in ("validation", "search_uri", "match_uri") for path in (
                 "/private/context-marker/state.sqlite", r"C:\private\context-marker\state.sqlite", r"\\server\context-marker\state.sqlite",
             )]
+            faults.extend((mode, sibling_owner) for mode in ("scope_mismatch", "wrong_identity", "wrong_owner"))
             for index, (mode, native_path) in enumerate(faults):
                 state.update(mode=mode, native_path=native_path)
                 control.write_text(json.dumps(state))
@@ -361,16 +411,17 @@ async def test_context_search_validation_errors_keep_healthy_results_and_recover
             assert healthy_page["revision"] == previous_page["revision"] == "query-fixture-1"
             evidence.append(recovered.json())
         logs = (context.artifacts_dir / "gateway.stderr.log").read_text()
-        assert "context-marker" in logs and "ValidationError" in logs and "Traceback" in logs
+        assert "ValidationError:" in logs and "transport.py" in logs
+        assert "('data', 'context', 'total_matches')" in logs and "('data', 'context', 'matches', 0, 'uri')" in logs
         assert all(f"context-validation-{index}" in logs for index in range(len(faults)))
         (context.artifacts_dir / "context-search-errors.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
 
 
 @pytest.mark.asyncio
 async def test_context_read_rejects_invalid_addresses_and_preserves_null_and_dangling_uri(
-    catalog_upstream: tuple[TestRunContext, Path, str, int, int],
+    catalog_upstream: tuple[TestRunContext, Path, str, int, int, subprocess.Popen[str]],
 ) -> None:
-    context, control, owner, upstream_port, gateway_port = catalog_upstream
+    context, control, owner, upstream_port, gateway_port, upstream = catalog_upstream
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     evidence = []
     with ExitStack() as lifetime:
@@ -394,6 +445,24 @@ async def test_context_read_rejects_invalid_addresses_and_preserves_null_and_dan
             })
             payload = {"operation": "read", "resource_target": query.resource_target.to_payload(), "body": query.model_dump(mode="json")}
             state = json.loads(control.read_text())
+            for status, disclosure, owner_detail, code in (
+                (418, "public", {"owner": "future_reader", "code": "future_rejection", "reason": "future_reason",
+                                 "message": "读取失败 /tmp/build.log", "recovery": {"revision": "r3"}},
+                 "federation-target-owner-rejected"),
+                (403, "hidden", {"message": "private-target-marker"}, "target_not_resolvable"),
+                (404, "hidden", {"message": "private-target-marker"}, "target_not_resolvable"),
+            ):
+                request_id = f"context-error-{status}"
+                state.update(mode="read_error", status=status, disclosure=disclosure, detail=owner_detail)
+                control.write_text(json.dumps(state))
+                rejected = await client.post("/api/gateway/federation/relay", json=payload, headers={"X-Request-ID": request_id})
+                assert rejected.status_code == 409, rejected.text
+                body = rejected.json()
+                assert body["request_id"] == rejected.headers["X-Request-ID"] == request_id
+                assert body["detail"]["code"] == code
+                assert body["detail"]["detail"] == ({**owner_detail, "workspace_status": status} if disclosure == "public" else {})
+                assert "private-target-marker" not in rejected.text
+                evidence.append(body)
             faults = [(field, path) for field in ("read_uri", "item_uri", "display_uri") for path in (
                 "/private/context-marker/source.json", r"C:\private\context-marker\source.json",
                 r"\\server\context-marker\source.json", "", "file:///private/context-marker/source.json",
@@ -427,6 +496,16 @@ async def test_context_read_rejects_invalid_addresses_and_preserves_null_and_dan
                 evidence.append(recovered.json())
             observed = [json.loads(line) for line in Path(state["requests_path"]).read_text().splitlines()]
             assert {row["request_id"] for row in observed}.issuperset(f"context-address-{index}" for index in range(len(faults)))
+            assert {"context-error-418", "context-error-403", "context-error-404"} <= {row["request_id"] for row in observed}
+            await asyncio.to_thread(terminate_process, upstream)
+            request_id = "context-upstream-disconnected"
+            lost = await client.post("/api/gateway/federation/relay", json=payload, headers={"X-Request-ID": request_id})
+            assert lost.status_code == 409, lost.text
+            lost_body = lost.json()
+            assert lost_body["request_id"] == lost.headers["X-Request-ID"] == request_id
+            assert lost_body["detail"]["code"] == "federation-session-main-unavailable"
+            assert lost_body["detail"]["detail"] == {}
+            evidence.append(lost_body)
         logs = (context.artifacts_dir / "gateway.stderr.log").read_text()
         assert "context-marker" in logs and "ValidationError" in logs
         (context.artifacts_dir / "context-addresses.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")

@@ -32,6 +32,7 @@ class WorkspaceStateStoreRestartMixin:
         *,
         candidate_ref: str,
         target_generation: str,
+        expected_generation: str | None = None,
     ) -> ConfigPendingCandidateRecord:
         """复用 pending candidate 重试，且为新 generation 轮换 fencing token。"""
 
@@ -42,7 +43,7 @@ class WorkspaceStateStoreRestartMixin:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """
-                SELECT candidate_id, state, base_active_revision
+                SELECT candidate_id, state, base_active_revision, target_generation
                 FROM config_pending_candidate
                 WHERE config_domain = 'workspace' AND candidate_ref = ?
                 """,
@@ -57,6 +58,8 @@ class WorkspaceStateStoreRestartMixin:
                     "Workspace pending retry 只允许 pending_restart/recovery_required: "
                     f"state={row[1]}"
                 )
+            if expected_generation is not None and (row[3] != expected_generation or row[1] != "recovery_required"):
+                raise ConfigConflictError("Workspace 重启候选代次或重试资格已变化")
             active = connection.execute(
                 "SELECT active_revision FROM config_active_snapshot WHERE config_domain = 'workspace'"
             ).fetchone()

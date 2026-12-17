@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,9 +14,13 @@ import pytest
 
 from app.agents.model_retry_policy import ModelCooldowns
 from app.agents.policy import ToolPolicyResolver
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.path_utils import get_session_catalog_components
 from app.core.session_control_store.contracts import ThreadSelection
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.domain.itemized.derived_execution import NamingAdoption
 from app.domain.itemized.hashing import sha256_jcs
 from app.runtime.derived_tools import build_derived_tools
 from app.runtime.network_proxy import ProxyRoutes
@@ -35,6 +39,12 @@ from app.services.infrastructure.resource_platform.sources.resource_navigation i
 )
 from app.services.infrastructure.rollout_context.activation.body import (
     ResourceActivationBodyStore,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.projections import (
+    _READ_VIEW_TEXT,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    append_members,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.tool_output_store import ToolOutputStore
@@ -65,6 +75,7 @@ from tests.integration.backend.sessions.rollout_context.test_derived_summary_req
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414
 )
+from tests.support.rollout.view_mutations import insert_unreadable_layout_items
 
 pytestmark = [
     pytest.mark.parametrize("registry_db", ["protected"], indirect=True),
@@ -113,15 +124,15 @@ async def derived_preparation_case(production_context, summary_model, request, m
                   "config_revision": config.get_snapshot().revision,
                   **config.get_agent_runtime_config("default")}
 
-    async def prepare_frozen_model_plan(frozen):
+    async def prepare_frozen_model_plan_binding(frozen):
         assert frozen == model_plan
         return frozen, {}
 
     def expand_llm_model(model):
         return {**model, "api_key": "test-key", "proxy_routes": ProxyRoutes.from_configuration(DirectProxy())}
 
-    config.freeze_model_plan = lambda *_: model_plan
-    config.prepare_frozen_model_plan = prepare_frozen_model_plan
+    config.freeze_model_plan_binding = lambda *_: model_plan
+    config.prepare_frozen_model_plan_binding = prepare_frozen_model_plan_binding
     config.expand_llm_model = expand_llm_model
     config.use_llm_credentials = nullcontext
     settings = AgentToolSettingsService(
@@ -395,3 +406,100 @@ async def test_public_default_empty_authorization_pairs_denial_without_loading_o
         (case.handler.execution_id(frozen),)).fetchall() == [(1,), (2,)]
     assert case.connection.execute("SELECT COUNT(*) FROM context_compaction_candidates").fetchone() == (0,)
     assert case.connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchone() == original_view
+
+
+@pytest.mark.asyncio
+async def test_naming_uses_bounded_text_without_parent_context_or_tools(derived_preparation_case, monkeypatch):
+    case = derived_preparation_case
+    history = case.saver._storage.storage
+    case.append("source-question", "给工作区的文件上传加进度显示。")
+    cut = history.published_fork_text_cut(case.session, case.thread)
+    case.append("later-question", "这条消息在截止点之后，不应发送。")
+    selected = history.read_bounded_view_text(case.session, case.thread, recent_context=True, cut=cut)
+    assert selected is not None
+    assert [(field.name, field.text) for field in selected.fields] == [
+        ("question", "给工作区的文件上传加进度显示。"),
+    ]
+    case.responses()
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("有界文本不能读父选集或构造父工具")
+
+    monkeypatch.setattr(type(case.saver._storage.checkpoints), "committed_context_items", unexpected)
+    monkeypatch.setattr(case.handler, "_tool_runtime", unexpected)
+    handoffs = []
+
+    async def interrupted_handoff(session_id, thread_id, task_id, adoption, items, under_admission):
+        handoffs.append((session_id, thread_id, task_id, adoption, items, under_admission))
+        if len(handoffs) == 1:
+            raise RuntimeError("命名结果已发布，模拟首次目录交接被中断")
+
+    monkeypatch.setattr(case.handler, "_adopt_title", interrupted_handoff)
+    adoption = NamingAdoption(expected_revision=1, expected_title="新会话")
+    token = set_current_gateway_id(case.gateway)
+    try:
+        operation = DerivedExecutionSubmitRequest(
+            session_id=case.session, thread_id=case.thread, idempotency_key="bounded-naming-text",
+            instruction="只给出会话标题", model_plan_id="summary", timeout_seconds=30, max_model_calls=2,
+        )
+        await case.service.submit(operation, bounded_text=selected, naming_adoption=adoption)
+        # 模拟调用方没拿到首次受理回执，重放原请求再观察同一任务。
+        replayed = await case.service.submit(operation, bounded_text=selected, naming_adoption=adoption)
+        settled = await case.service.get(case.session, case.thread, replayed.task_id, wait_seconds=20)
+    finally:
+        reset_current_gateway_id(token)
+    assert settled.status == "completed", settled.error
+    first_handoff, recovered_handoff = handoffs
+    assert first_handoff[:-1] == recovered_handoff[:-1]
+    assert not first_handoff[-1] and recovered_handoff[-1]
+    assert len(case.requests) == 1
+    request = case.requests[0]
+    assert not request.get("tools")
+    assert [message["role"] for message in request["messages"]] == ["user", "user"]
+    assert json.loads(request["messages"][0]["content"]) == {"question": "给工作区的文件上传加进度显示。"}
+    assert "只给出会话标题" in request["messages"][1]["content"]
+
+
+def test_naming_seeks_across_sparse_history(derived_preparation_case, monkeypatch):
+    case = derived_preparation_case
+    history = case.saver._storage.storage
+    text = "中" * 683
+    case.append("long-utf8-question", text)
+    view, cutoff = history.published_fork_text_cut(case.session, case.thread)
+    assert cutoff is not None
+    open_read = type(history).read_connection
+
+    def read():
+        return history.read_bounded_view_text(case.session, case.thread, recent_context=True)
+
+    steps = []
+
+    @contextmanager
+    def counted(connection_owner, *args, **kwargs):
+        with open_read(connection_owner, *args, **kwargs) as connection:
+            connection.set_progress_handler(lambda: steps.append(1) or 0, 1)
+            yield connection
+
+    monkeypatch.setattr(type(history), "read_connection", counted)
+    short = read()
+    baseline = len(steps)
+    assert short is not None and short.fields[0].text == "中" * 682
+    # 在真实 owner 写出的正文后放 32,768 个无命名资格的布局成员，只扩大索引搜索空间。
+    with case.connection:
+        case.connection.execute("BEGIN IMMEDIATE")
+        insert_unreadable_layout_items(
+            case.connection, (f"non-candidate-{ordinal}" for ordinal in range(cutoff + 1, cutoff + 32769)),
+        )
+        append_members(case.connection, view, (
+            (f"non-candidate-{ordinal}", ordinal, 0, "local", 0, None)
+            for ordinal in range(cutoff + 1, cutoff + 32769)
+        ))
+    plan = case.connection.execute("EXPLAIN QUERY PLAN " + _READ_VIEW_TEXT["question"],
+        {"view": view, "facet": "question", "cutoff": cutoff + 32768, "limit": 2048}).fetchall()
+    print("naming query plan:", [row[3] for row in plan])
+    assert any("SEARCH" in row[3] and "block_directory_question_seek" in row[3] for row in plan)
+    steps.clear()
+    sparse = read()
+    print(f"naming SQLite VM steps, short={baseline}, sparse={len(steps)}")
+    assert sparse is not None and sparse.fields == short.fields
+    assert len(steps) <= baseline + 120

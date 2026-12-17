@@ -13,6 +13,7 @@ import pytest
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
+from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     read_captured_snapshot,
 )
@@ -43,7 +44,7 @@ def _release_match(case: RestartRuntimeSourceCase, barrier: str) -> None:
     })
 
 
-@pytest.mark.parametrize("restart_source_case", [{"plugin_ids": ("terminal", "browser"), "managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("restart_source_case", [{"managed_gateway": True}], indirect=True)
 @pytest.mark.parametrize("phase", [
     "copy.source.before_captured_cas", "copy.target.published", "thread.initial.admitted_before_bound",
 ], ids=["capture", "published", "admitted"])
@@ -79,7 +80,7 @@ async def test_task_prefix_hard_restart_reuses_frozen_owner_and_initial_job(
     if phase == "thread.initial.admitted_before_bound":
         case.control.arm_match("task-admission", phase, {"session_id": session})
     case.control.arm_match("task-child", "thread.runtime.acquired", {
-        "session_id": session, "execution_origin": "internal",
+        "session_id": session, "task_trigger": "seed",
     })
     resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
     session_dir = resolver.resolve_session_node(session)
@@ -101,15 +102,18 @@ async def test_task_prefix_hard_restart_reuses_frozen_owner_and_initial_job(
             "ORDER BY context_ordinal", (frozen.source_view_id, frozen.source_view_id, item))
         visible = await deadline.wait(case.client.get(f"/api/v1/sessions/{session}/child-threads"), "未发布child不可见")
         assert visible.status_code == 200 and visible.json()["data"]["items"] == [], visible.text
-        # 真实消息入口先提交queued root；不能由测试拼接候选view或历史。
+        # 真实消息入口受理排队输入，领取前不会写入上下文视图。
         queued = await deadline.wait(_send(case, session, "task-restart-queued-question"), "冻结后追加排队输入")
+        assert queued["disposition"] == "queued" and queued["job_id"] is None
         latest_response = await deadline.wait(case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
             "thread_id": thread, "item_id": item,
         }), "核对冻结后的候选")
         assert latest_response.status_code == 200, latest_response.text
         latest = latest_response.json()["data"]
         case.write_actual("task-prefix-later-candidate", {"frozen": frozen.model_dump(), "latest": latest, "queued": queued})
-        assert latest["source_view_revision"] > frozen.source_view_revision
+        assert (latest["source_view_id"], latest["source_view_revision"]) == (
+            frozen.source_view_id, frozen.source_view_revision,
+        )
         if phase != capture_phase:
             case.control.release(key, capture_phase)
             if phase == "copy.target.published":
@@ -163,10 +167,10 @@ async def test_task_prefix_hard_restart_reuses_frozen_owner_and_initial_job(
         assert restored.state == "materialized"
         assert (restored.snapshot_id, restored.preimage_hash, restored.marker_sha256) == (capture.snapshot_id, capture.preimage_hash, marker)
         assert restored.captured_point == frozen
+        # fork 基础视图保留冻结成员。活动视图可以追加 seed、更新 provider 投影。
         inherited = _sql(case, session, child,
-            "SELECT member.item_id FROM checkpoint_namespace_state namespace JOIN branches branch "
-            "ON branch.branch_id=namespace.active_branch_id JOIN context_view_items member ON member.view_id=branch.head_view_id "
-            "WHERE namespace.checkpoint_ns='' AND member.visible=1 AND member.context_selected=1 ORDER BY member.context_ordinal")
+            "SELECT member.item_id FROM context_views view JOIN context_view_items member USING(view_id) "
+            "WHERE view.view_kind='fork' AND member.visible=1 AND member.context_selected=1 ORDER BY member.context_ordinal")
         assert inherited == expected
         materializations = _sql(case, session, child,
             "SELECT materialization_id,source_session_id,source_thread_id,source_view_id,status FROM fork_materializations")
@@ -178,19 +182,23 @@ async def test_task_prefix_hard_restart_reuses_frozen_owner_and_initial_job(
         if phase == "thread.initial.admitted_before_bound":
             assert intent == {**before_binding["intent"], "state": "bound"}
             assert bound["child"]["admissions"] == before_binding["child"]["admissions"]
-            assert bound["child"]["admission_commits"] == before_binding["child"]["admission_commits"]
+            assert bound["child"]["acceptance_commits"] == before_binding["child"]["acceptance_commits"]
         with closing(SessionControlStore(session_dir / CONTROL_DATABASE_NAME)) as control:
             assert control.connection.execute("SELECT COUNT(*) FROM thread_creation_records").fetchone()[0] == 1
-            assert control.connection.execute("SELECT COUNT(*) FROM collaboration_members").fetchone()[0] == 1
-            member = control.get_collaboration_member(key)
-            assert (member.coordinator_thread_id, member.child_thread_id, member.state) == (thread, child, "published")
+            assert not control.list_team_memberships()
+            record = control.get_thread_creation_record(key)
+            assert (record.delegating_thread_id, record.child_thread_id, record.state) == (thread, child, "published")
         child_call, = await case.plan(session, [{"content": "task-restart-child-result"}], thread_id=child)
     finally:
         _release_match(case, "task-child")
     await _job(case, intent["job_id"])
     await _job(case, (await wait_for_opened_message(case.client, queued))["job_id"])
-    await _wait_until(lambda: bool(_sql(case, session, thread,
-        "SELECT execution_id FROM executions WHERE execution_origin='internal' AND outcome='completed'")))
+    digest = runtime_source_operation_digest(session, thread, f"subagent-result:{key}")
+    await _wait_until(lambda: _sql(case, session, thread,
+        "SELECT e.outcome FROM execution_queue q JOIN executions e "
+        "ON e.execution_id=COALESCE(q.execution_id,q.composer_target_execution_id) "
+        "WHERE q.composer_operation_id=? AND q.composer_result IN ('opened','applied')",
+        (f"result:{digest}",)) == [("completed",)])
     wire = _wire_text(case.request(child_call)["messages"])
     for required in ("task-restart-frozen-question", "task-restart-frozen-answer", "task-restart-private-seed", session, thread, key):
         assert required in wire, required
@@ -206,20 +214,7 @@ async def test_task_prefix_hard_restart_reuses_frozen_owner_and_initial_job(
     await case.restart(hard=False)
     second = case.snapshot(session_dir)
     case.write_actual("task-prefix-restart-snapshots", {"completed": completed, "second": second})
-    assert second["intent"] == completed["intent"] and second["child"] == completed["child"]
-    assert {name: rows for name, rows in second["parent"].items() if name != "wakeups"} == {
-        name: rows for name, rows in completed["parent"].items() if name != "wakeups"
-    }
-    before_wakeup, = completed["parent"]["wakeups"]
-    after_wakeup, = second["parent"]["wakeups"]
-    assert after_wakeup[:6] == before_wakeup[:6] and after_wakeup[5] == "dispatched"
-    # 启动对账会把原dispatch的排队/运行回执推进到已完成，身份保持不变。
-    before_receipt, after_receipt = json.loads(before_wakeup[6]), json.loads(after_wakeup[6])
-    for field in ("message_id", "job_id", "thread_id", "turn_id"):
-        assert after_receipt[field] == before_receipt[field]
-    assert after_receipt["status"] == after_receipt["dispatch"]["job_status"] == "completed"
-    assert after_receipt["dispatch"]["job_id"] == after_wakeup[3]
-    assert after_receipt["dispatch"]["thread_id"] == thread
+    assert second == completed
     assert (case.call_count(session, child), case.call_count(session, thread)) == (1, calls)
     assert _record(case, session, key, True) == recovered
     case.write_actual("task-prefix-after-second-restart", {

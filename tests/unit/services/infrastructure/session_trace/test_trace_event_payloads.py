@@ -28,7 +28,7 @@ from app.schemas.event import (
 
 
 @pytest.mark.asyncio
-async def test_store_reads_only_target_message_job_lifecycle(
+async def test_store_reads_persisted_diagnostic_event_payloads(
     tmp_path: Path,
     trace_event_store_factory,
 ):
@@ -92,12 +92,9 @@ async def test_store_reads_only_target_message_job_lifecycle(
     for event in (job_created, text_end, tool_start, tool_end, agent_start, failed, unrelated):
         await store.append(session_id, event)
 
-    all_events = store.read_events(session_id)
-    assert len(all_events) == 7
-
-    assert [e.event_id for e in store.iter_message_job_events(session_id, "target")] == ["evt_job", "evt_failed"]
-    assert [e.event_id for e in store.iter_message_job_events(session_id, "other")] == ["evt_other"]
-    assert list(store.iter_message_job_events(session_id, "absent")) == []
+    assert store.read_events(session_id) == [
+        job_created, text_end, tool_start, tool_end, agent_start, failed, unrelated,
+    ]
 
     assert (session_dir / "logs/traces/trace.sqlite").exists()
     assert not (session_dir / "logs/traces/messages.jsonl").exists()

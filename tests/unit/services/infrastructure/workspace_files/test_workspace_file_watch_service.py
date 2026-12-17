@@ -14,14 +14,14 @@ from watchfiles._rust_notify import WatchfilesRustInternalError
 import app.services.infrastructure.workspace_file_watch_service as watch_module
 from app.services.infrastructure.workspace_file_watch_service import (
     FILE_WATCH_QUEUE_SIZE,
-    WORKSPACE_FILE_WATCH_FILTER,
     WorkspaceFileChange,
     WorkspaceFileChangeBatch,
     WorkspaceFileWatchService,
 )
+from app.services.infrastructure.workspace_files.watch_runtime import FileWatchRuntime
 
 _WorkspaceWatchStarter = Callable[
-    [],
+    [Path],
     Awaitable[asyncio.Task[WorkspaceFileChangeBatch]],
 ]
 
@@ -93,7 +93,7 @@ async def test_watch_failure_publishes_original_error_and_releases_subscribers(
         await service.shutdown()
 
 
-def test_watch_roots_deduplicate_nested_shortcuts(tmp_path: Path) -> None:
+def test_watch_roots_keep_nested_shortcuts_for_shallow_registration(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     nested = workspace / "nested"
     external = tmp_path / "external"
@@ -103,7 +103,7 @@ def test_watch_roots_deduplicate_nested_shortcuts(tmp_path: Path) -> None:
 
     roots = service.resolve_watch_roots([str(nested), str(external), str(external)])
 
-    assert roots == (external.resolve(), workspace.resolve())
+    assert roots == (external.resolve(), workspace.resolve(), nested.resolve())
 
 
 async def test_native_initialization_error_survives_process_transport(tmp_path: Path, caplog) -> None:
@@ -118,6 +118,39 @@ async def test_native_initialization_error_survives_process_transport(tmp_path: 
     finally:
         await stream.aclose()
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_watch_start_stops_only_the_published_native_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = FileWatchRuntime()
+    waiting_to_send = asyncio.Event()
+    allow_send = asyncio.Event()
+    transitions: list[str] = []
+
+    async def start_runtime() -> None:
+        pass
+
+    async def send(command: str, token: int, _payload: object = None) -> None:
+        if command == "start":
+            waiting_to_send.set()
+            await allow_send.wait()
+        transitions.append(command)
+        if command == "stop":
+            await runtime._queues[token].put(("stopped", token, None))
+
+    monkeypatch.setattr(runtime, "_start", start_runtime)
+    monkeypatch.setattr(runtime, "_send", send)
+    watch = runtime.watch(tmp_path)
+    pending = asyncio.create_task(anext(watch))
+    await asyncio.wait_for(waiting_to_send.wait(), 1)
+    pending.cancel()
+    allow_send.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert transitions == ["start", "stop"]
+    assert runtime._queues == {}
 
 
 def test_native_extension_error_preserves_type_and_diagnostic_across_transport() -> None:
@@ -158,13 +191,12 @@ async def test_native_process_death_is_reported_and_reaped(tmp_path: Path, caplo
         await asyncio.gather(service.shutdown(), return_exceptions=True)
 
 
-def test_watch_roots_reject_filesystem_root(tmp_path: Path) -> None:
+def test_watch_roots_allow_shallow_filesystem_root_and_reject_relative_path(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     service = WorkspaceFileWatchService(workspace_root=workspace)
 
-    with pytest.raises(ValueError, match="禁止递归监听文件系统根目录"):
-        service.resolve_watch_roots([str(Path(tmp_path.anchor))])
+    assert service.resolve_watch_roots([tmp_path.anchor], include_workspace=False) == (Path(tmp_path.anchor),)
 
     with pytest.raises(ValueError, match="必须是绝对目录"):
         service.resolve_watch_roots(["relative/path"])
@@ -182,13 +214,13 @@ async def live_workspace_watch(
     streams: list[AsyncIterator[WorkspaceFileChangeBatch]] = []
     pending_batches: list[asyncio.Task[WorkspaceFileChangeBatch]] = []
 
-    async def start_watching() -> asyncio.Task[WorkspaceFileChangeBatch]:
-        stream = service.subscribe([])
+    async def start_watching(root: Path) -> asyncio.Task[WorkspaceFileChangeBatch]:
+        stream = service.subscribe_roots((root,))
         streams.append(stream)
         next_batch = asyncio.create_task(anext(stream))
         pending_batches.append(next_batch)
         await asyncio.wait_for(
-            service.wait_until_ready(service.resolve_watch_roots([])),
+            service.wait_until_ready((root,)),
             timeout=10,
         )
         return next_batch
@@ -203,15 +235,6 @@ async def live_workspace_watch(
         for stream in streams:
             await stream.aclose()
         await service.shutdown()
-
-
-def test_watcher_filters_boxteam_runtime_before_watch_batches(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    internal_file = workspace / ".boxteam" / "sessions" / "stream.state.json"
-    source_file = workspace / "parry_arena" / "main.gd"
-
-    assert WORKSPACE_FILE_WATCH_FILTER(Change.modified, str(internal_file)) is False
-    assert WORKSPACE_FILE_WATCH_FILTER(Change.modified, str(source_file)) is True
 
 
 def test_queue_overflow_is_reported_instead_of_silently_dropping() -> None:
@@ -240,58 +263,15 @@ def test_queue_overflow_is_reported_instead_of_silently_dropping() -> None:
     assert queue.get_nowait().error == "watch stopped"
 
 
-def test_internal_path_filter_is_shared_across_subscribers(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    internal_root = tmp_path / ".boxteam"
-    internal_change = WorkspaceFileChange(
-        kind="edit",
-        path=str(internal_root / "state.json"),
-    )
-    workspace_change = WorkspaceFileChange(
-        kind="edit",
-        path=str(tmp_path / "main.py"),
-    )
-    batch = WorkspaceFileChangeBatch(changes=(internal_change, workspace_change))
-    public_queue_a = _watch_queue()
-    public_queue_b = _watch_queue()
-    internal_queue = _watch_queue()
-    subscribers = {
-        public_queue_a: False,
-        public_queue_b: False,
-        internal_queue: True,
-    }
-    path_checks: list[str] = []
-    is_path_under = watch_module._is_path_under
-
-    def count_path_check(path: str, root: Path) -> bool:
-        path_checks.append(path)
-        return is_path_under(path, root)
-
-    monkeypatch.setattr(watch_module, "_is_path_under", count_path_check)
-
-    WorkspaceFileWatchService._publish(
-        subscribers,
-        batch,
-        internal_root=internal_root,
-    )
-
-    public_batch_a = public_queue_a.get_nowait()
-    public_batch_b = public_queue_b.get_nowait()
-    assert path_checks == [internal_change.path, workspace_change.path]
-    assert public_batch_a is public_batch_b
-    assert public_batch_a.changes == (workspace_change,)
-    assert internal_queue.get_nowait() is batch
-
-
+@pytest.mark.parametrize("path", ["external.txt", ".boxteam/state.json"])
 @pytest.mark.asyncio
 async def test_live_watcher_delivers_external_file_change(
-    live_workspace_watch: tuple[Path, _WorkspaceWatchStarter],
+    live_workspace_watch: tuple[Path, _WorkspaceWatchStarter], path: str,
 ) -> None:
     workspace, start_watching = live_workspace_watch
-    next_batch = await start_watching()
-    changed_file = workspace / "external.txt"
+    changed_file = workspace / path
+    changed_file.parent.mkdir(exist_ok=True)
+    next_batch = await start_watching(changed_file.parent)
     changed_file.write_text("changed", encoding="utf-8")
     batch = await asyncio.wait_for(next_batch, timeout=2)
 
@@ -301,52 +281,24 @@ async def test_live_watcher_delivers_external_file_change(
     )
 
 
+@pytest.mark.parametrize("path", ["same-name.txt", ".boxteam/same-name.txt"])
 @pytest.mark.asyncio
 async def test_live_watcher_preserves_lexical_path_when_file_becomes_symlink(
-    live_workspace_watch: tuple[Path, _WorkspaceWatchStarter],
+    live_workspace_watch: tuple[Path, _WorkspaceWatchStarter], path: str,
 ) -> None:
     workspace, start_watching = live_workspace_watch
-    source = workspace / "same-name.txt"
+    source = workspace / path
+    source.parent.mkdir(exist_ok=True)
     source.write_text("original", encoding="utf-8")
     target = workspace.parent / "external-target.txt"
     target.write_text("external", encoding="utf-8")
-    next_batch = await start_watching()
+    next_batch = await start_watching(source.parent)
     source.unlink()
     source.symlink_to(target)
     batch = await asyncio.wait_for(next_batch, timeout=2)
 
     assert any(change.path == str(source) for change in batch.changes)
     assert all(change.path != str(target) for change in batch.changes)
-
-
-@pytest.mark.asyncio
-async def test_live_watcher_hides_internal_symlink_to_external_target(
-    live_workspace_watch: tuple[Path, _WorkspaceWatchStarter],
-) -> None:
-    workspace, start_watching = live_workspace_watch
-    internal = workspace / ".boxteam"
-    internal.mkdir(parents=True)
-    target = workspace.parent / "external-target.txt"
-    target.write_text("external", encoding="utf-8")
-    next_batch = await start_watching()
-    (internal / "external-link.txt").symlink_to(target)
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(next_batch, timeout=0.5)
-
-
-@pytest.mark.asyncio
-async def test_live_watcher_ignores_workspace_internal_state(
-    live_workspace_watch: tuple[Path, _WorkspaceWatchStarter],
-) -> None:
-    workspace, start_watching = live_workspace_watch
-    internal = workspace / ".boxteam"
-    internal.mkdir(parents=True)
-    first_batch = await start_watching()
-    internal_file = internal / "rollout" / "index.sqlite-shm"
-    internal_file.parent.mkdir()
-    internal_file.write_bytes(b"internal")
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(first_batch, timeout=0.5)
 
 
 def _watch_queue() -> asyncio.Queue[WorkspaceFileChangeBatch]:
@@ -365,12 +317,12 @@ async def test_same_root_subscribers_share_single_watcher_task(
     queue_a = _watch_queue()
     queue_b = _watch_queue()
     try:
-        await service._acquire(roots, queue_a, include_internal_paths=False)
+        await service._acquire(roots, queue_a)
         await service.wait_until_ready(roots)
-        key = service._watcher_key(roots[0], True, None)
+        key = service._watcher_key(roots[0], None)
         task_a = service._watchers[key].task
 
-        await service._acquire(roots, queue_b, include_internal_paths=False)
+        await service._acquire(roots, queue_b)
 
         assert len(service._watchers) == 1
         assert service._watchers[key].task is task_a
@@ -391,10 +343,10 @@ async def test_last_subscriber_release_stops_underlying_watcher(
     queue_a = _watch_queue()
     queue_b = _watch_queue()
     try:
-        await service._acquire(roots, queue_a, include_internal_paths=False)
+        await service._acquire(roots, queue_a)
         await service.wait_until_ready(roots)
-        await service._acquire(roots, queue_b, include_internal_paths=False)
-        key = service._watcher_key(roots[0], True, None)
+        await service._acquire(roots, queue_b)
+        key = service._watcher_key(roots[0], None)
         task_a = service._watchers[key].task
 
         await service._release(roots, queue_b)
@@ -422,15 +374,15 @@ async def test_different_roots_do_not_share_watcher(tmp_path: Path) -> None:
     external_roots = service.resolve_watch_roots([str(external)])
     try:
         await service._acquire(
-            workspace_roots, _watch_queue(), include_internal_paths=False
+            workspace_roots, _watch_queue()
         )
         await service.wait_until_ready(workspace_roots)
-        workspace_key = service._watcher_key(workspace_roots[0], True, None)
+        workspace_key = service._watcher_key(workspace_roots[0], None)
         await service._acquire(
-            external_roots, _watch_queue(), include_internal_paths=False
+            external_roots, _watch_queue()
         )
         await service.wait_until_ready(external_roots)
-        external_key = service._watcher_key(external_roots[0], True, None)
+        external_key = service._watcher_key(external_roots[0], None)
 
         assert len(service._watchers) == 2
         assert (
@@ -447,26 +399,18 @@ async def test_watcher_options_define_sharing_boundary(tmp_path: Path) -> None:
     workspace.mkdir()
     service = WorkspaceFileWatchService(workspace_root=workspace)
     root = workspace.resolve()
-    queue_recursive = _watch_queue()
     queue_shallow = _watch_queue()
     queue_filtered = _watch_queue()
     def root_filter(change: WorkspaceFileChange) -> bool:
         return change.path.endswith("wanted.txt")
 
     try:
-        await service._acquire((root,), queue_recursive, include_internal_paths=False)
-        await service._acquire(
-            (root,), queue_shallow, include_internal_paths=False, recursive=False,
-        )
-        await service._acquire(
-            (root,), queue_filtered, include_internal_paths=False,
-            recursive=True, change_filter=root_filter,
-        )
+        await service._acquire((root,), queue_shallow)
+        await service._acquire((root,), queue_filtered, change_filter=root_filter)
 
-        assert len(service._watchers) == 3
-        assert service._watcher_key(root, True, None) in service._watchers
-        assert service._watcher_key(root, False, None) in service._watchers
-        assert service._watcher_key(root, True, root_filter) in service._watchers
+        assert len(service._watchers) == 2
+        assert service._watcher_key(root, None) in service._watchers
+        assert service._watcher_key(root, root_filter) in service._watchers
     finally:
         await service.shutdown()
 
@@ -495,9 +439,38 @@ async def test_change_filter_drops_irrelevant_changes_before_queue_overflow(
 
     service = WorkspaceFileWatchService(workspace_root=root)
     await service._watch_root(
-        root.resolve(), {queue: True}, asyncio.Event(),
-        recursive=False, change_filter=only_kept_changes,
+        root.resolve(), {queue}, asyncio.Event(),
+        change_filter=only_kept_changes,
     )
 
     assert queue.qsize() == 1
     assert queue.get_nowait() is queued_batch
+
+
+@pytest.mark.asyncio
+async def test_paused_git_observation_does_not_block_another_native_subscription(tmp_path: Path) -> None:
+    service = WorkspaceFileWatchService(workspace_root=tmp_path)
+    busy, peer = tmp_path / "busy", tmp_path / "peer"
+    busy.mkdir()
+    peer.mkdir()
+    git = service.watch_git_plan((busy,))
+    files = service.watch_git_plan((peer,))
+    try:
+        async with asyncio.timeout(8):
+            assert (await anext(git)).ready
+            assert (await anext(files)).ready
+            queue = service._runtime._queues[1]
+            (busy / "one").touch()
+            while queue.empty():
+                await asyncio.sleep(0.01)
+            (busy / "two").touch()
+            # 第二批可以塞满暂停的观察方；另一个 token 仍须收到自己的真实事件。
+            await asyncio.sleep(0.15)
+            (peer / "visible").touch()
+            batch = await anext(files)
+            assert any(change.path == str(peer / "visible") for change in batch.changes)
+            assert (await anext(git)).overflow
+    finally:
+        await files.aclose()
+        await git.aclose()
+        await service.shutdown()

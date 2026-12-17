@@ -23,7 +23,9 @@ import {
 } from "./runtime-release-assets.mjs";
 import { downloadPinnedPosixPython, downloadPinnedPosixNode } from "./pinned-archive-download.mjs";
 import { copyApplicationSources, writeApplicationNodeManifest } from "./application-sources.mjs";
+import { buildProcessRuntime } from "../../scripts/build-process-runtime.mjs";
 import { stageBundledPlugins } from "./bundled-plugins.mjs";
+import { packLocalRuntimeNpmPackages } from "./component-npm.mjs";
 import { buildComponentRelease } from "./component-release.mjs";
 import { finalizePythonStaging } from "./python-staging.mjs";
 import {
@@ -238,6 +240,7 @@ async function main() {
   await extractTar({ file: nodeArchive, cwd: bundledNodeRoot, strip: 1, strict: true }, [
     `node-v${pinned.node.version}-${pinned.nodePlatform}/bin/node`,
     `node-v${pinned.node.version}-${pinned.nodePlatform}/LICENSE`,
+    ...(targetPlatform === "linux-x64" ? [`node-v${pinned.node.version}-${pinned.nodePlatform}/lib/node_modules/npm`] : []),
   ]);
   const nodeExecutable = path.join(bundledNodeRoot, "bin", "node");
   if (!existsSync(nodeExecutable)) throw new Error(`Node 压缩包缺少 bin/node: ${nodeArchive}`);
@@ -245,6 +248,7 @@ async function main() {
   const applicationRoot = path.join(runtimePackageRoot, "application");
   mkdirSync(applicationRoot, { recursive: true });
   copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow: !isMac });
+  buildProcessRuntime({ projectRoot, outputRoot: applicationRoot });
   // 内建 SQLite 不导出 C 符号；探针只使用连接注入的 SQLite extension API。
   run("cc", [
     isMac ? "-dynamiclib" : "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -269,7 +273,6 @@ async function main() {
   installNodeDependencies(applicationRoot, nodeExecutable);
   const pluginBuild = {
     projectRoot, nodeExecutable, bunExecutable, uvExecutable, pythonExecutable,
-    nodeGypEntrypoint: path.join(projectRoot, "node_modules/node-gyp/bin/node-gyp.js"),
     target: {
       os: isMac ? "macos" : "linux", architecture: process.arch,
       system_baseline: isMac ? `macos-${run("sw_vers", ["-productVersion"], { capture: true })}` : `glibc-${nodeRuntime.glibc}`,
@@ -311,12 +314,15 @@ async function main() {
   writeFileSync(installedPackage, JSON.stringify(packageJson, null, 2) + "\n");
   run("bun", ["install", "--production", "--ignore-scripts"], { cwd: installedLauncher });
   const launcherTarball = npmPack(launcherPackageRoot, tarballRoot);
-  const npmTarballs = [launcherTarball];
   finalizePythonStaging(path.join(runtimePackageRoot, "python"), targetPlatform);
   const release = await buildComponentRelease({
     root: runtimePackageRoot, output: releaseAssetRoot, target: targetPlatform,
     version: BOXTEAM_VERSION, commit: process.env.BOXTEAM_RELEASE_COMMIT,
   });
+  const { platformTarball, componentTarballs } = await packLocalRuntimeNpmPackages({
+    projectRoot, source: releaseAssetRoot, stage: path.join(stageRoot, "npm"), destination: tarballRoot,
+  });
+  const npmTarballs = [launcherTarball, platformTarball, ...componentTarballs];
   const releaseAssets = release.components.map((entry) => ({
     filename: path.basename(entry.archive), path: path.join(releaseAssetRoot, entry.archive), sha256: entry.archive_sha256,
   }));
@@ -337,7 +343,14 @@ async function main() {
           filename: path.basename(launcherTarball),
           sha256: await sha256File(launcherTarball),
         },
+        runtime: {
+          filename: path.basename(platformTarball),
+          sha256: await sha256File(platformTarball),
+        },
       },
+      npm_components: await Promise.all(componentTarballs.map(async file => ({
+        filename: path.basename(file), sha256: await sha256File(file),
+      }))),
       npm_tarballs: npmTarballs,
       component_manifest: path.join(releaseAssetRoot, "manifest.unsigned.json"),
       release_assets: releaseAssets,

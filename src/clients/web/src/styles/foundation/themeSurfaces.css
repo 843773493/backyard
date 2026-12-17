@@ -47,7 +47,7 @@ body {
 .agent-sessions-session-menu,
 .workspace-action-menu,
 .workspace-dialog,
-.session-name-dialog,
+.compact-dialog,
 .warm-confirm-dialog,
 .gateway-connection-dialog,
 .gateway-workspace-menu > div {
@@ -58,7 +58,7 @@ body {
 /* 表面角色由宿主固定映射；主题只填写参数，未填写的继续使用原样式。 */
 .workspace-dialog,
 .warm-confirm-dialog,
-.session-name-dialog,
+.compact-dialog,
 .gateway-connection-dialog {
   background: var(--boxteam-theme-dialog-tint, var(--bt-floating-surface));
   backdrop-filter: var(--boxteam-theme-dialog-filter, var(--bt-surface-backdrop-filter));

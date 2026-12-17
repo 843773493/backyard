@@ -5,11 +5,11 @@ import asyncio
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -56,7 +56,7 @@ async def test_packaged_electron_management_save_and_restart(
     credential = await client.get("/api/gateway/auth/local-credential")
     credential.raise_for_status()
     runtime, artifacts = context.runtime_root_for_node(request.node.nodeid), context.artifacts_dir
-    command = [sys.executable, str(context.project_root / "app/runtime/posix_job.py"),
+    command = [*bounded_command_args(context.project_root),
         "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--", "xvfb-run", "-a",
         node, "tests/integration/clients/electron/native_management_closure.mjs"]
     with chromium_temporary_environment(runtime / "native-tmp") as temporary:

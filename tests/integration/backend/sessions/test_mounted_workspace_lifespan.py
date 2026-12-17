@@ -49,6 +49,28 @@ from tests.support.rollout.execution import (
 
 
 @pytest.mark.asyncio
+async def test_cold_mount_reports_invalid_business_directory(
+    mounted_case: MountedCase, caplog: pytest.LogCaptureFixture,
+) -> None:
+    first, second = mounted_case.roots.values()
+    metadata = second / ".boxteam"
+    original = second / ".boxteam-original"
+    metadata.rename(original)
+    try:
+        metadata.write_bytes(b"preserve")
+        with pytest.raises(NotADirectoryError, match="工作区运行时目录不是目录"):
+            async with main.lifespan(main.app):
+                pytest.fail("业务目录错误时不能开始接收请求")
+        assert str(metadata) in caplog.text
+        assert not mounted_case.containers
+        assert (first / ".boxteam").is_dir()
+        assert metadata.read_bytes() == b"preserve"
+    finally:
+        metadata.unlink(missing_ok=True)
+        original.rename(metadata)
+
+
+@pytest.mark.asyncio
 async def test_real_double_mount_requests_compilation_and_reverse_cleanup(
     mounted_case: MountedCase, inprocess_model_replay,
 ):
@@ -332,7 +354,7 @@ async def test_shutdown_waits_for_real_goal_terminal_state_before_catalog_close(
     # 本用例只规划一次失败请求；使用真实配置关闭候选模型切换，保持原次数和期限断言。
     for root in mounted_case.roots.values():
         config_path = root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+        payload = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
             "llm": {"model_plans": {"default": {"fallbacks": []}}},
         }}}
         config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -766,7 +788,7 @@ async def test_double_mount_consumes_each_explicit_candidate_and_ignores_process
             prompt = f"仅挂载工作区 {identity} 的候选说明"
             # 由候选应用器要求重启，两个工作区分别消费自己的说明候选。
             (root / ".boxteam/workspace.jsonc").write_text(json.dumps({
-                "config_version": 6, "extends": "builtin:workspace", "settings": {"workspace": {
+                "config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
                     "agents": {agent_id: {"instructions": {"system_prompt": prompt}}},
                 }},
             }))

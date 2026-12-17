@@ -10,6 +10,7 @@ import { Perf } from "../../../harness/js/performance.mjs";
 import { observePage } from "../../../harness/js/browser-performance.mjs";
 import { planChatCalls, testControl } from "../../../support/e2e_control/browser_client.mjs";
 import { countFileIntentReads, observeRealtime } from "../../../support/workbench/realtime.mjs";
+import { observeThreadAvailabilityWire, verifyThreadActionAvailability } from "./thread_action_availability.mjs";
 import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
 
 const required = name => { assert(process.env[name], `缺少 ${name}`); return process.env[name]; };
@@ -21,13 +22,17 @@ const headers = { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Wor
 const context = await TestRunContext.fromTestFile(fileURLToPath(import.meta.url)).prepare();
 const perf = new Perf(context, { mode: "core" });
 const scope = required("BOXTEAM_SYNC_SCOPE");
+const contrastPort = process.env.BOXTEAM_SYNC_CHROMIUM_CDP_PORT;
 const result = { status: "running", phase: "launch", owner, scope,
-  fault: scope === "messages" ? "真实 POST 已提交后丢弃响应，并暂时阻断原身份 GET；不伪造业务响应" : "第二观察者真实断网后重连；不伪造业务响应" };
+  fault: scope === "thread_availability" ? "真正停止目标 Backend，并仅延迟精确 Thread 的真实选择帧"
+    : scope === "messages" ? "真实 POST 已提交后丢弃响应，并暂时阻断原身份 GET；不伪造业务响应" : "第二观察者真实断网后重连；不伪造业务响应" };
 const errors = [];
 const pages = [];
 const closeObservers = [];
 const transcriptFrames = [[], []];
 const transcriptSubscriptions = [[], []];
+const selectionFrames = [[], []];
+const noticeWire = { frames: [[], []], ended: [[], []], active: [] };
 const transcriptRequests = { initialize: [], activity: [], recovery: [] };
 let transcriptPhase = "initialize";
 
@@ -78,7 +83,7 @@ async function api(page, pathname, init = {}, expectedStatus = 200) {
     const text = await response.text();
     return { status: response.status, body: JSON.parse(text), requestId: response.headers.get("x-request-id"), bytes: new TextEncoder().encode(text).length, ms: performance.now() - start };
   }, { pathname, init, ownerHeaders: headers, token });
-  assert.equal(value.status, expectedStatus, JSON.stringify(value.body));
+  assert([expectedStatus].flat().includes(value.status), JSON.stringify(value.body));
   assert(value.requestId);
   if (value.body.request_id) assert.equal(value.body.request_id, value.requestId);
   return value;
@@ -104,6 +109,7 @@ async function thread(page) {
 async function slash(pane, command) {
   const input = pane.getByTestId("composer-input");
   await input.fill(command);
+  await expect(pane.getByTestId("composer-send")).toBeEnabled();
   await input.press("Enter");
   await expect(input).toHaveValue("");
 }
@@ -138,8 +144,12 @@ async function navigation(page, kind, fields, targetThread = owner.threadId) {
 }
 
 let failure;
+let availabilityWire;
 try {
-  const browser = await chromium.launch({ executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), headless: true });
+  const browser = await chromium.launch({
+    executablePath: required("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"), headless: true,
+    args: contrastPort ? [`--remote-debugging-port=${contrastPort}`] : [],
+  });
   context.addCleanup("同步验收 Chromium", () => browser.close());
   for (let index = 0; index < 2; index++) {
     const profile = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
@@ -157,6 +167,22 @@ try {
     context.addCleanup(`独立观察者 ${index}`, () => profile.close());
     const page = await profile.newPage();
     pages.push(page);
+    if (scope === "thread_availability" && index === 0) availabilityWire = await observeThreadAvailabilityWire(page);
+    if (scope === "composer_notices") {
+      const isNotice = request => request.path.endsWith("/status-notices/events");
+      const monitor = observeRealtime(page, {
+        data(request, frame) {
+          if (isNotice(request) && frame.event === "notice_state") noticeWire.frames[index].push(frame.data);
+        },
+        end(request, frame) {
+          if (isNotice(request)) noticeWire.ended[index].push({
+            request, type: frame?.type ?? "unsubscribe", status: frame?.status,
+          });
+        },
+      });
+      noticeWire.active[index] = monitor.active;
+      context.addCleanup(`提示观察 ${index}`, monitor.dispose);
+    }
     if (scope === "transcript") {
       page.on("request", request => {
         const pathname = new URL(request.url()).pathname;
@@ -173,6 +199,11 @@ try {
         },
         data(request, frame) {
           if (isTranscript(request) && frame.type === "event") transcriptFrames[index].push(frame);
+          if (frame.event === "thread_selection" && request.headers["x-boxteam-workspace-id"] === owner.workspaceId
+            && frame.data.session_id === owner.sessionId && frame.data.thread_id === owner.threadId
+            && frame.data.session_node_revision != null && frame.data.thread_catalog_revision != null) {
+            selectionFrames[index].push(frame);
+          }
         },
       });
       context.addCleanup(`正文流观察 ${index}`, monitor.dispose);
@@ -286,9 +317,9 @@ try {
     const secondGoal = await showTasks(second);
     await expect(firstGoal).toContainText("待编辑的暂停目标", { timeout: 35_000 });
     await slash(first, "/goal edit");
-    const editor = pages[0].getByRole("dialog", { name: "编辑 Goal", exact: true });
+    const editor = pages[0].getByRole("dialog", { name: "编辑会话目标", exact: true });
     await editor.getByRole("textbox").fill("跨 Gateway 同步目标");
-    await editor.getByRole("button", { name: "保存 Goal", exact: true }).click();
+    await editor.getByRole("button", { name: "保存会话目标", exact: true }).click();
     await expect(editor).toHaveCount(0);
     for (const row of [firstGoal, secondGoal]) await expect(row).toContainText("跨 Gateway 同步目标", { timeout: 35_000 });
     await expect(secondGoal).toContainText("暂停", { timeout: 35_000 });
@@ -440,6 +471,7 @@ try {
     const send = async tag => {
       const input = first.getByTestId("composer-input");
       await input.fill(tag);
+      await expect(first.getByTestId("composer-send")).toBeEnabled();
       const posted = pages[0].waitForResponse(response => response.request().method() === "POST"
         && new URL(response.url()).pathname === root + "/messages");
       await input.press("Enter");
@@ -503,23 +535,32 @@ try {
     await pages[1].context().setOffline(true);
     await pages[1].evaluate(() => window.observedRealtimeSocket.close());
     const frameCount = transcriptFrames[1].length;
+    const disconnectedJobs = [];
     for (const number of [1, 2]) {
       const reply = `断线期间权威结果 ${number}`;
       await plan(`断线期间消息 ${number}`, reply);
       const job = await send(`断线期间消息 ${number}`);
+      disconnectedJobs.push(job.job_id);
       await settled(0, job.job_id);
       await display(first, reply);
     }
     assert.equal(transcriptFrames[1].length, frameCount);
-    await expect.poll(() => transcriptFrames[0].at(-1)?.data?.active_turn_stream_id).toBeNull();
-    const idleVersion = transcriptFrames[0].at(-1);
+    const latestVersion = frames => frames.findLast(frame => frame.event === "transcript.history_version");
+    const scheduleSettlements = (index, jobId) => transcriptFrames[index].filter(frame =>
+      frame.event === "transcript.settled" && frame.data.job_id === jobId);
+    await expect.poll(() => latestVersion(transcriptFrames[0])?.data.active_turn_stream_id).toBeNull();
+    const lastJobId = disconnectedJobs.at(-1);
+    await expect.poll(() => scheduleSettlements(0, lastJobId).length).toBe(1);
+    const idleVersion = latestVersion(transcriptFrames[0]);
     transcriptPhase = "recovery";
     await pages[1].context().setOffline(false);
     await Promise.all([display(second, "断线期间权威结果 1"), display(second, "断线期间权威结果 2")]);
     assert(transcriptSubscriptions[1].length >= 2);
     assert(transcriptRequests.recovery.every(request => !request.pathname.endsWith("/bootstrap")),
       "已确认的 Thread 衔接历史窗口，不重新初始化整个会话");
-    result.transcriptRecovery = { idleVersion: idleVersion?.data, requests: [...transcriptRequests.recovery] };
+    await expect.poll(() => scheduleSettlements(1, lastJobId).length).toBe(1);
+    assert.equal(scheduleSettlements(0, lastJobId).length, 1);
+    result.transcriptRecovery = { idleVersion: idleVersion.data, lastJobId, requests: [...transcriptRequests.recovery] };
 
     result.phase = "transcript-resume-same-turn";
     const phase = "model.response_ready";
@@ -529,6 +570,16 @@ try {
     ], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
     await testControl({ action: "arm", operation_id: lostCall, phase });
     await testControl({ action: "arm", operation_id: nextCall, phase });
+    const composer = first.getByTestId("composer-input");
+    const sendButton = first.getByTestId("composer-send");
+    const attachment = first.locator("#attachButton");
+    const draft = "后端离线时编辑的草稿";
+    const submissionRequests = [];
+    pages[0].on("request", request => {
+      if (request.method() === "POST" && [root + "/messages", root + "/attachments",
+        `${root}/threads/${owner.threadId}/messages`, "/api/v1/workspace/files/transfers/attachments", "/api/v1/jobs/control"]
+        .includes(new URL(request.url()).pathname)) submissionRequests.push(request);
+    });
     let resumed;
     try {
       const original = await send("跨进程继续的原消息");
@@ -542,12 +593,60 @@ try {
         action, expected_execution_id: execution,
       }) });
       await change("pause", oldStream.execution_id);
-      const restart = await testControl({ action: "process", name: "b", operation: "restart" });
+      await expect(attachment).toBeEnabled();
+      await composer.fill("停机前草稿");
+      const mountedComposer = await composer.elementHandle();
+      const killed = await testControl({ action: "process", name: "b", operation: "kill" });
+      const status = first.locator('[data-status-section="availability"]:not(:has(.codicon-lock))');
+      await expect(status).toHaveText("会话状态", { timeout: 20_000 });
+      await expect(first.locator('[data-status-panel="availability"] p')).toContainText("仍可编辑草稿");
+      await expect(first.locator('[data-status-section="availability"]:has(.codicon-lock)')).toHaveCount(0);
+      await expect(composer).toBeEditable();
+      await expect(composer).toHaveValue("停机前草稿");
+      await expect(attachment).toBeDisabled();
+      await expect(sendButton).toHaveAttribute("aria-disabled", "true");
+      await api(pages[0], "/api/gateway/health");
+      const beforeDraftAttempt = submissionRequests.length;
+      await composer.fill(draft);
+      await composer.press("Enter");
+      await composer.press("Control+Enter");
+      await sendButton.evaluate(button => button.click());
+      await expect(composer).toHaveValue(draft);
+      const oldSelectionCount = selectionFrames[0].length;
+      const started = await testControl({ action: "process", name: "b", operation: "start" });
+      const restart = { ...started, before_pid: killed.before_pid };
       assert.notEqual(restart.before_pid, restart.after_pid);
-      const control = (await api(pages[0], controlPath)).body.data;
+      // 可恢复传输靠原 WS 重订阅；终止的观察则使用 Composer 中明确的重试入口。
+      if (await status.isVisible() && await status.getAttribute("aria-expanded") === "false") await status.click();
+      const retry = first.locator('[data-status-panel="availability"]').getByRole("button", { name: "重试同步" });
+      await expect.poll(async () => selectionFrames[0].length > oldSelectionCount || await retry.isVisible(),
+        { timeout: 25_000 }).toBe(true);
+      if (await retry.isVisible()) await retry.click();
+      await expect.poll(() => selectionFrames[0].length, { timeout: 25_000 }).toBeGreaterThan(oldSelectionCount);
+      await expect(status).toHaveCount(0);
+      await expect(attachment).toBeEnabled();
+      await expect(composer).toHaveValue(draft);
+      assert(await composer.evaluate((element, original) => element === original, mountedComposer),
+        "后端掉线和恢复不得替换输入框");
+      assert.equal(submissionRequests.length, beforeDraftAttempt, "离线发送或重连后自动提交了草稿");
+      await mountedComposer.dispose();
+      const firstRead = await api(pages[0], controlPath);
+      const control = firstRead.body.data;
+      assert.equal(control.session_id, owner.sessionId);
+      assert.equal(control.thread_id, owner.threadId);
       assert.equal(control.execution_id, oldStream.execution_id);
       assert.equal(control.state, "paused");
       assert.equal(control.job_id, null);
+      // 计时到浏览器读完并解析真实 Gateway 的响应。暂停门保持原执行，使暖读的负载一致。
+      const warm = [];
+      for (let index = 0; index < 20; index++) {
+        const { body, ...sample } = await api(pages[0], controlPath);
+        assert.deepEqual(body.data, control);
+        warm.push(sample);
+      }
+      const { body: _firstBody, ...firstSample } = firstRead;
+      result.threadControlReads = { first: firstSample, warm, owner,
+        state: control.state, pendingSteers: control.pending_steers.length };
       await change("resume", oldStream.execution_id);
       await testControl({ action: "acknowledged", operation_id: nextCall, phase });
       resumed = (await api(pages[0], controlPath)).body.data;
@@ -570,6 +669,22 @@ try {
     }
     await Promise.all([display(first, "继续原轮次完成"), display(second, "继续原轮次完成")]);
     await Promise.all([settled(0, resumed.job_id), settled(1, resumed.job_id)]);
+    result.phase = "transcript-send-recovered-draft";
+    await plan(draft, "断线草稿已手动发送");
+    await expect(sendButton).toBeEnabled();
+    const countPosts = () => submissionRequests.filter(request => new URL(request.url()).pathname === root + "/messages").length;
+    const beforeManualSend = countPosts();
+    const receipt = pages[0].waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === root + "/messages");
+    await composer.press("Enter");
+    const posted = await receipt;
+    assert.equal(posted.status(), 200, await posted.text());
+    const payload = await posted.json();
+    assert.equal(posted.headers()["x-request-id"], payload.request_id);
+    await Promise.all([display(first, "断线草稿已手动发送"), display(second, "断线草稿已手动发送")]);
+    await Promise.all([settled(0, payload.data.job_id), settled(1, payload.data.job_id)]);
+    assert.equal(countPosts(), beforeManualSend + 1);
+    result.offlineComposer = { draft, recoveredJob: payload.data.job_id, requestId: payload.request_id, postedOnce: true };
 
     result.phase = "transcript-goal-before-first-item";
     transcriptPhase = "activity";
@@ -597,6 +712,132 @@ try {
     await display(second, "Goal 正文已交付");
     result.transcriptRequests = transcriptRequests;
     result.transcriptSubscriptions = transcriptSubscriptions;
+  }
+  if (scope === "thread_availability") {
+    result.phase = "thread-action-availability";
+    result.availability = await verifyThreadActionAvailability({
+      page: pages[0], first, owner, api, openThread: thread, wire: availabilityWire,
+      interactions: JSON.parse(required("BOXTEAM_SYNC_MODEL_INTERACTIONS")),
+      local: { gatewayId: required("BOXTEAM_SYNC_LOCAL_GATEWAY"), workspaceId: required("BOXTEAM_SYNC_LOCAL_WORKSPACE") },
+    });
+  }
+  if (scope === "composer_notices") {
+    result.phase = "composer-notices-confirm";
+    const root = `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}`;
+    const summary = pane => pane.locator('[data-status-section="system"]');
+    const failure = pane => pane.locator('[data-status-panel="system"]').getByText('子 Agent 执行 · 处理失败');
+    const produceNotice = async label => {
+      const reply = `${label} 已完成`;
+      await planChatCalls(owner.sessionId, owner.threadId, [
+        { label, calls: [{ id: label, name: "task", arguments: { description: "验证跨 Gateway 失败提示", agent_id: "missing-test-agent" } }] },
+        { label: `${label}-completed`, text: reply },
+      ], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
+      const accepted = pages[0].waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === root + "/messages");
+      await slash(first, label);
+      const response = await accepted;
+      assert.equal(response.status(), 200, await response.text());
+      const { job_id: job } = (await response.json()).data;
+      assert(job, "提示场景必须启动自己的 Job");
+      // 回复字节在终态之前就可见；归档前先核对执行已完成，避免中断最后一轮。
+      await expect.poll(async () => (await api(pages[0], "/api/v1/jobs/" + job)).body.data.status,
+        { timeout: 35_000 }).toBe("completed");
+      await expect(first.getByText(reply, { exact: true })).toBeVisible({ timeout: 35_000 });
+      for (const pane of [first, second]) await expect(summary(pane)).toHaveText("提示 1", { timeout: 25_000 });
+    };
+    await produceNotice("notice-across-gateways");
+    await summary(first).click();
+    const confirmed = pages[0].waitForResponse(response => response.request().method() === "PUT"
+      && new URL(response.url()).pathname === root + "/status-notices/acknowledged");
+    await first.locator('[data-status-panel="system"]').getByRole("button", { name: "关闭提示" }).click();
+    const response = await confirmed;
+    assert.equal(response.status(), 200, await response.text());
+    const receipt = (await response.json()).data;
+    assert.equal(receipt.acknowledged_ids.length, 1);
+    for (const pane of [first, second]) await expect(summary(pane)).toHaveCount(0);
+    await expect.poll(() => noticeWire.frames[1].at(-1)?.acknowledged_ids).toEqual(receipt.acknowledged_ids);
+    const body = JSON.stringify({ notice_ids: receipt.acknowledged_ids });
+    await produceNotice("notice-readable-while-archived");
+    await summary(first).click();
+    await expect(failure(first)).toBeVisible();
+    await navigation(pages[1], "archive_session", { target_node_id: owner.sessionId });
+    await expect(first.getByTestId("composer-input")).toBeHidden();
+    await expect(first.getByText("notice-readable-while-archived 已完成", { exact: true })).toBeVisible();
+    await expect(summary(first)).toHaveText("提示 1");
+    if (await summary(first).getAttribute("aria-expanded") === "false") await summary(first).click();
+    await expect(failure(first)).toBeVisible();
+    await expect(first.locator('[data-status-panel="system"]').getByRole("button", { name: "关闭提示" })).toHaveCount(0);
+    const archived = await api(pages[1], root + "/status-notices/state", { method: "POST", body });
+    assert.deepEqual(archived.body.data.acknowledged_ids, receipt.acknowledged_ids);
+    await navigation(pages[1], "restore_session", { target_node_id: owner.sessionId });
+    for (const pane of [first, second]) {
+      await expect(pane.getByTestId("composer-input")).toBeEditable();
+      await expect(summary(pane)).toHaveText("提示 1");
+    }
+
+    result.phase = "composer-notices-revoke";
+    await produceNotice("notice-authorization-revoked");
+    if (await summary(first).getAttribute("aria-expanded") !== "true") await summary(first).click();
+    await expect(failure(first)).toBeVisible();
+    const path = "/api/gateway/config/sources/gateway_mutable_override";
+    const native = required("BOXTEAM_SYNC_NATIVE_URL");
+    const credential = await fetch(native + "/api/gateway/auth/local-credential");
+    assert(credential.ok);
+    const nativeHeaders = { "X-Local-Token": (await credential.json()).data.token };
+    const readSource = async () => {
+      const config = await fetch(native + path, { headers: nativeHeaders });
+      assert(config.ok);
+      return (await config.json()).data;
+    };
+    const writeSource = async (source, jsonc, idempotency_key) => {
+      const changed = await fetch(native + path, { method: "PUT", headers: { ...nativeHeaders, "Content-Type": "application/json" }, body: JSON.stringify({
+        gateway_id: owner.gatewayId, source_key: source.source_key, jsonc,
+        base_file_digest: source.file_digest, base_layer_revision: source.layer_revision, base_layer_digest: source.layer_digest,
+        expected_active_revision: source.active_revision, expected_active_digest: source.active_digest,
+        idempotency_key,
+      }) });
+      assert(changed.ok, changed.ok ? undefined : await changed.text());
+      assert.equal((await changed.json()).data.edit.state, "active");
+    };
+    const source = await readSource();
+    const jsonc = applyEdits(source.jsonc, modify(source.jsonc, ["settings", "gateway", "permissions", "federation"], {
+      default_effect: "allow", rules: [{ capability: "read", effect: "deny", principal_ref: required("BOXTEAM_SYNC_ENTRY_PRINCIPAL") }],
+    }, { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
+    const activeNoticeRequests = [...noticeWire.active[0].keys()].filter(request => request.path === root + "/status-notices/events");
+    assert(activeNoticeRequests.length, "撤权前必须已建立真实提醒订阅");
+    await writeSource(source, jsonc, "composer-notices-revoke-entry-read");
+    const read = await api(pages[0], root + "/status-notices/state", { method: "POST", body }, 403);
+    const write = await api(pages[0], root + "/status-notices/acknowledged", { method: "PUT", body }, 403);
+    // 选择观察和提示观察可任一先收到撤权。前者先到时客户端会主动释放同一逻辑订阅。
+    await expect.poll(() => activeNoticeRequests.every(request => noticeWire.ended[0].some(event =>
+      event.request === request && (event.status === 403 || event.type === "unsubscribe"))), { timeout: 20_000 }).toBe(true);
+    await expect(failure(first)).toHaveCount(0);
+    await expect(first.getByText("notice-authorization-revoked 已完成", { exact: true })).toHaveCount(0);
+    await expect(second.getByText("notice-authorization-revoked 已完成", { exact: true })).toBeVisible();
+    await expect(summary(second)).toHaveText("提示 1");
+
+    result.phase = "composer-notices-restore-authorization";
+    await writeSource(await readSource(), source.jsonc, "composer-notices-restore-entry-read");
+    const availability = first.locator('[data-status-section="availability"]');
+    const retry = first.locator('[data-status-panel="availability"]').getByRole("button", { name: "重试同步" });
+    if (await availability.isVisible() && await availability.getAttribute("aria-expanded") === "false") await availability.click();
+    if (await retry.isVisible()) await retry.click();
+    await expect(first.getByText("notice-authorization-revoked 已完成", { exact: true })).toBeVisible({ timeout: 25_000 });
+    await expect(summary(first)).toHaveAttribute("aria-expanded", "false");
+    await expect(failure(first)).toBeHidden();
+    const restoredSummary = await summary(first).innerText();
+    if (restoredSummary !== "提示 1") {
+      await summary(first).click();
+      const panel = first.locator('[data-status-panel="system"]');
+      result.restoredNoticeDetails = { text: await panel.innerText(), accessibility: await panel.ariaSnapshot() };
+      await summary(first).click();
+    }
+    await expect(summary(first)).toHaveText("提示 1");
+    result.composerNotices = { confirmedRequestId: response.headers()["x-request-id"], archivedAndRestored: true,
+      revokedRead: read.status, revokedWrite: write.status, revokedObservation: true, survivingObservation: true,
+      observationSettlement: noticeWire.ended[0].filter(event => activeNoticeRequests.includes(event.request))
+        .map(({ type, status }) => ({ type, status })),
+      recoveredWithoutReopeningDetail: true };
   }
   if (scope === "archive") {
     const pageSize = 24;
@@ -626,8 +867,8 @@ try {
       for (const endpoint of endpoints) {
         const samples = [];
         for (let index = 0; index <= 20; index++) {
-          const { ms, bytes, requestId } = await api(pages[0], endpoint);
-          samples.push({ ms, bytes, requestId });
+          const { ms, bytes, requestId, status } = await api(pages[0], endpoint);
+          samples.push({ ms, bytes, requestId, status });
         }
         result.samples[endpoint] = { first: samples[0], warm: samples.slice(1) };
       }
@@ -651,6 +892,9 @@ try {
     await expect(quickPane).toContainText("待归档的原消息");
     await expect(quickPane).not.toContainText("原身份消息只执行一次。");
     await thread(pages[0]);
+    // 先归档真实 Fork 生成的子会话，父会话操作仍遵循目录的后代约束。
+    const { session_id: forkedSession } = quickResult.session;
+    await navigation(pages[0], "archive_session", { target_node_id: forkedSession }, quickResult.thread_id);
     const point = (await api(pages[0], root + "/fork-source-point")).body.data;
     const fork = async key => (await api(pages[0], root + "/fork-context", { method: "POST", body: JSON.stringify({
       idempotency_key: key, source_uri: point.source_uri, source_view_id: point.source_view_id,
@@ -690,7 +934,7 @@ try {
     assert(saved);
     result.phase = "archive-thread-picker";
     await pages[0].setViewportSize({ width: 760, height: 850 });
-    const menu = pages[0].locator(".action-widget:visible");
+    const menu = pages[0].locator(".boxteam-search-dropdown");
     const filter = menu.getByRole("combobox");
     const firstMenu = await timed(async () => {
       await first.locator(".native-thread-picker").click();
@@ -736,7 +980,7 @@ try {
     const oldHit = quick.locator(`[data-quick-input-id^="${threadUri}#"]`).filter({ hasText: childMessage });
     await expect(oldHit).toHaveCount(1);
     await remote.getByRole("button", { name: "切换会话资源", exact: true }).click();
-    await remote.getByRole("tab", { name: "Thread", exact: true }).click();
+    await remote.getByRole("tab", { name: "线程", exact: true }).click();
     const archivalRoute = `**${root}/threads/${child}/archival`;
     let droppedArchiveResponse = false;
     await pages[1].route(archivalRoute, async route => {
@@ -746,8 +990,8 @@ try {
       await route.abort("failed");
     }, { times: 1 });
     await remote.locator(`article[data-thread-id="${child}"] .child-thread-main`).click({ button: "right" });
-    await pages[1].getByRole("menuitem", { name: "归档 Thread", exact: true }).click({ delay: 150 });
-    await expect(remote).toContainText("Thread 已归档", { timeout: 15_000 });
+    await pages[1].getByRole("menuitem", { name: "归档线程", exact: true }).click({ delay: 150 });
+    await expect(remote).toContainText("线程已归档", { timeout: 15_000 });
     assert(droppedArchiveResponse);
     await remote.getByRole("button", { name: "切换会话资源", exact: true }).click();
     await oldHit.click();
@@ -758,7 +1002,7 @@ try {
     });
     assert.deepEqual(freshSearch.body.data.items, []);
     for (const pane of [picked.value, remote]) {
-      await expect(pane).toContainText("Thread 已归档");
+      await expect(pane).toContainText("线程已归档");
       await expect(pane.getByTestId("composer-input")).toBeHidden();
       await expect(pane.locator(".native-thread-picker .codicon-archive")).toBeVisible();
     }
@@ -769,16 +1013,18 @@ try {
     const summaries = (await api(pages[0], root + "/child-threads")).body.data.items;
     assert.deepEqual(summaries.map(item => item.thread_id), [sibling]);
     // 在丢失响应的同一标签上反向操作，必须一次恢复而非重发归档。
-    await remote.getByRole("button", { name: "恢复 Thread", exact: true }).click();
+    await remote.getByRole("button", { name: "恢复线程", exact: true }).click();
     await expect(remote.getByTestId("composer-input")).toHaveValue("另一个浏览器的独立草稿");
     await setArchive(child, true);
-    await expect(remote).toContainText("Thread 已归档");
+    await expect(remote).toContainText("线程已归档");
     result.phase = "archive-scale-setup";
-    const archivedThreads = [], archivedSessions = [];
+    const archivedThreads = [], archivedSessions = [forkedSession];
     for (let index = 0; index <= pageSize; index++) {
       const threadId = await fork("archive-scale-thread-" + index);
       await setArchive(threadId, true, pages[0], false);
       archivedThreads.push(threadId);
+    }
+    for (let index = 1; index <= pageSize; index++) {
       const session = (await api(pages[0], "/api/v1/sessions", {
         method: "POST", body: JSON.stringify({ title: `归档分页样本 ${index}` }),
       })).body.data;
@@ -791,10 +1037,10 @@ try {
     assert.deepEqual((await api(pages[0], root + "/child-threads")).body.data.items.map(item => item.thread_id), [sibling]);
     result.phase = "archive-thread-pagination";
     await picked.value.getByRole("button", { name: "切换会话资源", exact: true }).click();
-    await picked.value.getByRole("tab", { name: "Thread", exact: true }).click();
+    await picked.value.getByRole("tab", { name: "线程", exact: true }).click();
     const threads = picked.value.locator(".child-thread-panel");
     const threadPage = await timed(async () => {
-      await threads.getByRole("button", { name: "已归档 Thread", exact: true }).click();
+      await threads.getByRole("button", { name: "已归档线程", exact: true }).click();
       await expect(threads.locator("article[data-thread-id]")).toHaveCount(pageSize);
     });
     const nextThreads = await timed(async () => {
@@ -810,7 +1056,7 @@ try {
     await expect.poll(() => pages[1].evaluate(async () => {
       try { await fetch("/api/gateway/health"); return false; } catch { return true; }
     })).toBe(true);
-    await picked.value.getByRole("button", { name: "恢复 Thread", exact: true }).click();
+    await picked.value.getByRole("button", { name: "恢复线程", exact: true }).click();
     await expect(picked.value.getByTestId("composer-input")).toHaveValue("归档期间保留的草稿");
     await pages[1].context().setOffline(false);
     await expect(remote.getByTestId("composer-input")).toHaveValue("另一个浏览器的独立草稿", { timeout: 35_000 });
@@ -860,6 +1106,194 @@ try {
       reopenedThroughSameLabel: true, recoveredAfterLostArchiveResponse: true };
     await thread(pages[1]);
   }
+
+  if (scope === "archive_route") {
+    result.phase = "archive-connection-fixtures";
+    const pageSize = 24;
+    const archivedSessions = [];
+    for (let index = 0; index <= pageSize; index++) {
+      const { session_id, thread_id } = (await api(pages[0], "/api/v1/sessions", {
+        method: "POST", body: JSON.stringify({ title: `归档分页样本 ${index}` }),
+      })).body.data;
+      await navigation(pages[0], "archive_session", { target_node_id: session_id }, thread_id);
+      archivedSessions.push(session_id);
+    }
+    result.phase = "archive-connection-selection";
+    const page = pages[0];
+    const workspaceKey = JSON.stringify([owner.gatewayId, owner.workspaceId]);
+    const localKey = JSON.stringify([required("BOXTEAM_SYNC_LOCAL_GATEWAY"), required("BOXTEAM_SYNC_LOCAL_WORKSPACE")]);
+    const workspace = page.getByTestId(`workspace-node-${workspaceKey}`);
+    const archive = page.locator(".archive-session-list");
+    const archiveHeader = page.locator(".pane-header").filter({ hasText: "已归档会话" });
+    const workspaceDirectory = (await api(page, "/api/gateway/workspaces")).body.data.items;
+    const originalWorkspace = workspaceDirectory.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
+    const [originalConnection] = originalWorkspace.remote_gateways;
+    const catalogRoots = "/api/v1/session-catalog/roots";
+    await expect.poll(async () => (await api(page, catalogRoots)).body.data.sync.source).toBe("gateway_mirror");
+    const added = await api(page, "/api/gateway/remote-gateways", { method: "POST", body: JSON.stringify({
+      name: "归档第二条连接", connection_id: originalConnection.gateway_connection_id, remote_gateway_port: originalConnection.remote_gateway_port,
+    }) });
+    const projection = added.body.data.items.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
+    const alternate = projection.remote_gateways.find(item => item.gateway_connection_id !== originalConnection.gateway_connection_id);
+    assert(alternate);
+    const connectionId = alternate.gateway_connection_id;
+    const routeHeader = "x-boxteam-gateway-connection-id";
+    const explicitCatalog = await api(page, catalogRoots, { headers: { [routeHeader]: connectionId } });
+    assert.equal(explicitCatalog.body.data.sync.workspace_id, owner.workspaceId);
+    result.explicitCatalogRequestId = explicitCatalog.requestId;
+    const selection = archive.getByRole("combobox");
+    const sessionRoute = connection => JSON.stringify([owner.gatewayId, owner.workspaceId, connection]);
+    const readMatches = response => new URL(response.url()).pathname === "/api/v1/session-catalog/archived";
+    const firstPageOn = connection => page.waitForResponse(response =>
+      readMatches(response) && response.request().headers()[routeHeader] === connection && response.ok());
+    const receipts = [];
+    const mutations = request => {
+      if (new URL(request.url()).pathname !== "/api/v1/session-catalog/operations:enqueue") return;
+      for (const intent of request.postDataJSON().intents) {
+        receipts.push({ kind: intent.kind, node: intent.target_node_id, connection: request.headers()[routeHeader] });
+      }
+    };
+    page.on("request", mutations);
+    const ambiguous = page.waitForResponse(response => readMatches(response) && !response.request().headers()[routeHeader]);
+    await workspace.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "已归档会话", exact: true }).click();
+    const ambiguity = await ambiguous;
+    assert.equal(ambiguity.status(), 404);
+    assert.match((await ambiguity.json()).detail, /工作区远端连接不能唯一确定/);
+    await expect(archive.getByRole("alert")).toBeVisible();
+    await expect(selection.locator("option").filter({ hasText: "归档第二条连接" })).toHaveCount(1);
+
+    const select = async connection => {
+      const read = firstPageOn(connection);
+      await selection.selectOption(sessionRoute(connection));
+      return read;
+    };
+    await select(originalConnection.gateway_connection_id);
+    const rows = archive.locator(".archive-session-row");
+    const originalTitle = await rows.first().locator("button").first().innerText();
+    const openOn = (sessionId, connection) => page.waitForResponse(response =>
+      new URL(response.url()).pathname === `/api/v1/sessions/${sessionId}` &&
+      response.request().headers()[routeHeader] === connection && response.ok());
+    const originalOpen = openOn(archivedSessions.at(-1), originalConnection.gateway_connection_id);
+    await rows.first().locator("button").first().click();
+    await originalOpen;
+    await select(connectionId);
+    const alternateOpen = openOn(archivedSessions.at(-2), connectionId);
+    await rows.nth(1).locator("button").first().click();
+    await alternateOpen;
+    const originalTab = page.getByRole("tab", { name: originalTitle, exact: false });
+    await originalTab.click();
+    await expect(selection).toHaveValue(sessionRoute(connectionId));
+    const nextRead = page.waitForResponse(response => readMatches(response)
+      && new URL(response.url()).searchParams.has("cursor") && response.request().headers()[routeHeader] === connectionId);
+    await archive.getByRole("button", { name: "加载更多", exact: true }).click();
+    assert((await nextRead).ok());
+    await expect(rows).toHaveCount(archivedSessions.length);
+
+    if (contrastPort) {
+      await archive.evaluate(element => { element.getRootNode().host.dataset.archiveContrastScope = ""; });
+      for (const [name, scheme] of [["Light Modern", "light"], ["Dark Modern", "dark"]]) {
+        const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+        const picker = page.locator(".quick-input-widget");
+        await picker.locator("input").fill(name);
+        await picker.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
+        await selection;
+        const contrast = Bun.spawn([
+          "timeout", "35", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
+          "bun", "run", "check:theme-contrast", "--", page.url(),
+          "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", "[data-archive-contrast-scope] >> .archive-session-list",
+        ], { stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, exit] = await Promise.all([
+          new Response(contrast.stdout).text(), new Response(contrast.stderr).text(), contrast.exited,
+        ]);
+        await writeFile(path.join(artifacts, `archive-contrast-${scheme}.log`), stdout + stderr);
+        assert.equal(exit, 0, stderr);
+        await page.screenshot({ path: path.join(artifacts, `archive-${scheme}.png`) });
+      }
+    }
+
+    const archiveSamples = [];
+    for (let index = 0; index <= 20; index++) {
+      const { body, ms, bytes, requestId } = await api(page, "/api/v1/session-catalog/archived?limit=24",
+        { headers: { [routeHeader]: connectionId } });
+      assert.equal(body.data.items.length, pageSize);
+      assert.equal(body.data.items[0].session_id, archivedSessions.at(-1));
+      archiveSamples.push({ ms, bytes, requestId });
+    }
+    result.archiveSamples = { rows: archivedSessions.length, first: archiveSamples[0], warm: archiveSamples.slice(1) };
+
+    result.phase = "archive-connection-late-page";
+    const requested = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const settled = Promise.withResolvers();
+    const holdOldPage = async route => {
+      const response = await route.fetch();
+      assert(response.ok());
+      requested.resolve();
+      await release.promise;
+      try {
+        await route.fulfill({ response });
+      } catch (error) {
+        if (!/aborted|already handled|invalid interception/i.test(String(error))) throw error;
+      } finally {
+        settled.resolve();
+      }
+    };
+    const heldPath = "**/api/v1/session-catalog/archived?limit=24&query=late-archive-route";
+    await page.route(heldPath, holdOldPage, { times: 1 });
+    await archive.getByRole("searchbox").fill("late-archive-route");
+    try {
+      await requested.promise;
+      await selection.selectOption(localKey);
+      await expect(archive).toContainText("没有归档会话");
+    } finally {
+      release.resolve();
+    }
+    await settled.promise;
+    await expect(selection).toHaveValue(localKey);
+    await expect(archive).toContainText("没有归档会话");
+    await expect(rows).toHaveCount(0);
+    await select(connectionId);
+
+    result.phase = "archive-connection-rejoin";
+    const reconnectRead = firstPageOn(connectionId);
+    await api(page, `/api/gateway/remote-gateways/${connectionId}/reconnect`, { method: "POST" });
+    await reconnectRead;
+    await expect(rows).toHaveCount(pageSize);
+    await rows.nth(1).getByRole("button", { name: "恢复会话", exact: true }).click();
+    await expect.poll(() => receipts).toContainEqual({ kind: "restore_session", node: archivedSessions.at(-2), connection: connectionId });
+    await expect(rows.filter({ hasText: `归档分页样本 ${pageSize - 1}` })).toHaveCount(0);
+
+    result.phase = "archive-connection-delete-confirmation";
+    await rows.first().getByRole("button", { name: "删除会话", exact: true }).click();
+    const confirmation = page.getByRole("dialog", { name: "永久删除会话" });
+    await expect(confirmation).toBeVisible();
+    // 模态确认仍打开时交付改选事件，验证提交沿确认发起时冻结的归属。
+    await selection.evaluate((element, value) => {
+      element.value = value;
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    }, sessionRoute(originalConnection.gateway_connection_id));
+    await expect(selection).toHaveValue(sessionRoute(originalConnection.gateway_connection_id));
+    await confirmation.getByRole("button", { name: "删除", exact: true }).click();
+    await expect.poll(() => receipts).toContainEqual({ kind: "delete_session", node: archivedSessions.at(-1), connection: connectionId });
+    await expect(rows.filter({ hasText: originalTitle })).toHaveCount(0);
+
+    result.phase = "archive-connection-revoked";
+    await select(connectionId);
+    await expect.poll(async () => {
+      const removed = await api(page, `/api/gateway/remote-gateways/${connectionId}`, { method: "DELETE" }, [200, 409]);
+      if (removed.status === 409) assert.match(removed.body.detail, /连接仍有活动请求|仍有代理引用的工作区运行时/);
+      return removed.status;
+    }, { timeout: 10_000 }).toBe(200);
+    await archive.getByRole("searchbox").fill("检查原连接失效");
+    await expect(archive.getByRole("alert")).toBeVisible();
+    await expect(selection).toHaveValue(sessionRoute(connectionId));
+    await archiveHeader.click();
+    await expect(archive).toHaveCount(0);
+    page.off("request", mutations);
+    result.archiveRoutes = { workspaceKey, connectionId, original: originalConnection.gateway_connection_id, receipts,
+      ambiguousRejected: true, reopened: true, appliedAfterSelectionChanged: true, selectedRouteRevoked: true, latePageIgnored: true };
+  }
   if (scope === "queue_configuration") {
     result.phase = "queue-sync";
     const controlPath = `/api/v1/jobs/control?session_id=${owner.sessionId}&thread_id=${owner.threadId}`;
@@ -872,6 +1306,7 @@ try {
       for (const pane of [first, second]) await expect(queue(pane).last()).toContainText(message);
     }
     for (const pane of [first, second]) await expect(queue(pane)).toHaveCount(3);
+    for (const pane of [first, second]) await pane.locator('[data-status-section="queue"]').click();
     const order = pane => queue(pane).locator('.chat-pending-composer-item-content').allTextContents();
     const lostReorder = async route => {
       const request = route.request(), pathname = new URL(request.url()).pathname;

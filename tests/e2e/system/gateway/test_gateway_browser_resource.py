@@ -173,13 +173,10 @@ gateway_id, repository, package_path, port, home = sys.argv[1:]
 Path(package_path).parent.mkdir(parents=True, exist_ok=True)
 node = os.environ.get('BOXTEAM_NODE_BIN') or shutil.which('node')
 bun = shutil.which('bun')
-python = os.environ.get('BOXTEAM_PYTHON_BIN') or sys.executable
-node_gyp = str(Path(repository) / 'node_modules/node-gyp/bin/node-gyp.js')
-if not node or not bun or not Path(node_gyp).is_file():
-    raise RuntimeError('目标机缺少 Node、Bun 或 node-gyp')
+if not node or not bun:
+    raise RuntimeError('目标机缺少 Node 或 Bun')
 subprocess.run([bun, 'scripts/plugins/pack-developer-tools.mjs', '--out', package_path,
-    '--target-json', json.dumps(native_plugin_target('node')), '--bun', bun, '--node', node,
-    '--node-gyp', node_gyp, '--python', python],
+    '--target-json', json.dumps(native_plugin_target('node')), '--bun', bun, '--node', node],
     cwd=repository, check=True, timeout=60, capture_output=True, text=True)
 token = (Path(home) / 'state/gateway/credentials/local-token').read_text(encoding='utf-8').strip()
 with httpx.Client(base_url=f'http://127.0.0.1:{port}', headers={'X-Local-Token': token}, trust_env=False) as client:
@@ -726,10 +723,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             username=docker_target.username,
             remote_gateway_port=remote_gateway_port,
             private_key_path=install_gateway_ssh_assets_for_e2e(docker_e2e_paths.artifacts),
-            remote_pair_command=build_remote_pair_command(
-                docker_target,
-                remote_boxteam_home=remote_boxteam_home,
-            ),
+            remote_pair_command=build_remote_pair_command(docker_target),
         )
         remote_gateway_declared = True
         gateway_env = {

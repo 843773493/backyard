@@ -10,11 +10,12 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.core.atomic_fs import native_io_path
 from app.core.failures import file_access, mark_public_failure
+from app.core.filesystem import native_io_path
 from app.core.hashing import sha256_hex
 from app.core.path_utils import (
     get_workspace_root,
@@ -46,6 +47,7 @@ from app.services.infrastructure.workspace_files.attachment_transfers import (
 from app.services.infrastructure.workspace_files.filesystem import (
     PreparedFileDownload,
 )
+from app.services.infrastructure.workspace_files.git_workspace import WorkspaceGit
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
 )
@@ -117,6 +119,7 @@ class WorkspaceService:
         self._attachment_uploads = attachment_uploads
         self._file_operations: WorkspaceFileOperations | None = None
         self.file_paths = WorkspaceFilePaths(workspace=self._workspace_root, workspace_id=self.workspace_id, bindings=native_directories, attachments=attachments)
+        self.git = WorkspaceGit(self.file_paths)
 
     @property
     def file_operations(self) -> WorkspaceFileOperations:
@@ -208,7 +211,7 @@ class WorkspaceService:
 
         def snapshot():
             with self.file_paths.access(path):
-                target_path, display_path = self.file_paths.resolve(path, scope=scope, allow_empty=True)
+                target_path, display_path = self.file_paths.resolve(path, scope=scope)
                 physical = native_io_path(target_path)
                 if not physical.exists():
                     error = FileNotFoundError(f"文件树路径不存在: {display_path or '.'}")
@@ -216,10 +219,10 @@ class WorkspaceService:
                 if not physical.is_dir():
                     error = NotADirectoryError(f"文件树路径不是目录: {display_path or '.'}")
                     raise mark_public_failure(error, str(error))
-                key, _ = owner.directory_key(display_path, scope)
+                key = owner.directory_key_for_uri(display_path)
                 with owner.observation_lock:
                     items, next_key, signature = self._scan_directory(
-                        target_path, display_path, scope, resolved_limit, cursor_key,
+                        target_path, display_path, resolved_limit, cursor_key,
                     )
                     revision = owner.store.observe([(key, key.path, signature, True)])[0].directory_revision
                 return items, next_key, revision, key, display_path
@@ -244,6 +247,15 @@ class WorkspaceService:
         return WorkspaceFileRootsDTO(workspace_uri=self.file_paths.workspace_uri,
                                      filesystem_uri=filesystem_uri, filesystem_label=native.anchor)
 
+    async def file_display_path(self, uri: str, *, relative: bool) -> str:
+        """仅供用户复制；资源操作和持久引用仍使用原 URI。"""
+        def resolve() -> str:
+            with self.file_paths.access(uri):
+                native, _ = self.file_paths.resolve(uri, materialize=False)
+                return str(native.relative_to(self._workspace_root) if relative else native)
+
+        return await asyncio.to_thread(resolve)
+
     async def file_references(self, paths: list[str]) -> WorkspaceFileReferencesDTO:
         def resolve():
             return [self.file_paths.resolve(path, allow_empty=False, materialize=False)[1] for path in paths]
@@ -253,51 +265,46 @@ class WorkspaceService:
         self,
         target_path: Path,
         display_path: str,
-        scope: WorkspaceFileScope,
         limit: int | None,
         cursor_key: tuple[bool, str, str] | None,
     ) -> tuple[list[WorkspaceFileNodeDTO], tuple[bool, str, str] | None, str]:
-        def entry_key(entry: dict) -> tuple[bool, str, str]:
-            return (
-                entry["kind"] != "directory",
-                entry["name"].lower(),
-                entry["name"],
-            )
-
         fingerprint = 0
         count = 0
+
         def observed_entries(directory_entries):
             nonlocal fingerprint, count
             for entry in directory_entries:
                 child = target_path / entry.name
-                if (self._file_operations is not None and self._file_operations.is_staging_change(child)) or is_private(
-                    child, Path(os.path.realpath(child))
-                    if os.name == "nt" or entry.is_symlink() else resolved_directory / entry.name,
-                ):
+                if self._file_operations is not None and self._file_operations.is_staging_change(child):
                     continue
-                node = self._entry_to_file_node(entry, display_path, scope=scope)
-                fingerprint ^= int(digest({field: node[field] for field in ("name", "kind", "size", "modified_at")}), 16)
+                uri = file_uri_child(display_path, entry.name)
+                kind = ("directory" if entry.is_dir(follow_symlinks=False) else
+                        "symlink" if entry.is_symlink() else
+                        "file" if entry.is_file(follow_symlinks=False) else "other")
+                # 目录版本反映成员变化，不因已列出的文件（包括观察账本）更新正文而推进。
+                fingerprint ^= int(digest((entry.name, kind)), 16)
                 count += 1
-                if cursor_key is None or entry_key(node) > cursor_key:
-                    yield node
+                key = (kind != "directory", entry.name.lower(), entry.name)
+                if cursor_key is None or key > cursor_key:
+                    yield key, entry, uri, kind
         with (file_access(display_path, "目录扫描"),
-              self.file_paths.private_path_filter(root_uri=display_path) as is_private,
               os.scandir(native_io_path(target_path)) as directory_entries):
-            # 普通 POSIX 成员只拼接本次已解析的父目录；链接及 Windows reparse point 仍完整解析。
             resolved_directory = Path(os.path.realpath(target_path))
-            # 分页 revision 仍消费全部公开成员；响应模型只为当前页构造。
-            entries = (sorted(observed_entries(directory_entries), key=entry_key) if limit is None
-                       else heapq.nsmallest(limit + 1, observed_entries(directory_entries), key=entry_key))
+            # 全目录只校验名字和成员类型，大小与修改时间只读取响应页。
+            entries = (sorted(observed_entries(directory_entries), key=lambda row: row[0]) if limit is None
+                       else heapq.nsmallest(limit + 1, observed_entries(directory_entries), key=lambda row: row[0]))
+            page = entries[:limit]
+            items = [WorkspaceFileNodeDTO(**self._entry_to_file_node(entry, uri, kind))
+                     for _, entry, uri, kind in page]
             if Path(os.path.realpath(target_path)) != resolved_directory:
                 raise WorkspaceFileOperationConflictError("目录扫描期间路径发生改变，请重新读取目录")
-        page = entries[:limit]
         next_cursor = (
-            entry_key(page[-1])
+            page[-1][0]
             if limit is not None and len(entries) > limit and page
             else None
         )
         return (
-            [WorkspaceFileNodeDTO(**node) for node in page],
+            items,
             next_cursor,
             digest({"count": count, "members": f"{fingerprint:064x}"}),
         )
@@ -307,7 +314,7 @@ class WorkspaceService:
         if physical.is_symlink() or target.resolve() != target or not physical.is_dir():
             return (key, key.path, digest({"directory_missing": True}), False), None
         limit = self._config_service.get_workspace_file_default_limit() if include_snapshot else 0
-        items, after, signature = self._scan_directory(target, key.path, key.scope, limit, None)
+        items, after, signature = self._scan_directory(target, key.path, limit, None)
         snapshot = ({"root_path": key.root,
                      "path": key.path, "items": [item.model_dump() for item in items],
                      "limit": limit, "after": after} if include_snapshot else None)
@@ -316,28 +323,14 @@ class WorkspaceService:
     def _entry_to_file_node(
         self,
         entry: os.DirEntry[str],
-        parent_path: str,
-        *,
-        scope: WorkspaceFileScope,
+        uri: str,
+        kind: str,
     ) -> dict:
-        is_directory = entry.is_dir(follow_symlinks=False)
-        is_symlink = entry.is_symlink()
+        is_directory = kind == "directory"
         stat_result = None if is_directory else entry.stat(follow_symlinks=False)
-        # 非当前页的非法文件名也必须立即报错。
-        relative_path = file_uri_child(parent_path, entry.name)
-
-        if is_symlink:
-            kind = "symlink"
-        elif is_directory:
-            kind = "directory"
-        elif entry.is_file(follow_symlinks=False):
-            kind = "file"
-        else:
-            kind = "other"
-
         return {
             "name": entry.name,
-            "path": relative_path,
+            "path": uri,
             "kind": kind,
             "has_children": is_directory,
             "size": None if stat_result is None else stat_result.st_size,
@@ -391,10 +384,15 @@ class WorkspaceService:
         expected_revision: str,
         scope: WorkspaceFileScope = "workspace",
     ) -> WorkspaceFileContentDTO:
-        return await run_sync_shielded(self._update_file_content, path, content, expected_revision, scope)
+        loop = asyncio.get_running_loop()
+
+        def committed(target: Path) -> None:
+            loop.call_soon_threadsafe(self.git.files_changed, (target,))
+
+        return await run_sync_shielded(self._update_file_content, path, content, expected_revision, scope, committed)
 
     def _update_file_content(self, path: str, content: str, expected_revision: str,
-                             scope: WorkspaceFileScope) -> WorkspaceFileContentDTO:
+                             scope: WorkspaceFileScope, committed: Callable[[Path], None]) -> WorkspaceFileContentDTO:
         with self.file_paths.access(path, for_write=True), workspace_file_mutation_lock(self._workspace_root):
             target_path, reference = self.file_paths.resolve(path, scope=scope, allow_empty=False, reject_symlink=True, for_write=True)
             observed = read_file_preimage(target_path, reference=reference,
@@ -410,6 +408,7 @@ class WorkspaceService:
                 raise ValueError(f"文件过大，暂不允许保存: {reference} ({len(encoded)} bytes)")
             if encoded != observed.content:
                 observed = publish_file_content(target_path, encoded, before=observed, reference=reference)
+                committed(target_path)
             return self._file_content_dto(target_path, reference, observed)
 
     async def create_file_entry(self, *, directory_path: str, scope: WorkspaceFileScope,

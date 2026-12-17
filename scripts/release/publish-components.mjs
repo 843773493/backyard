@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { componentChannelObject, githubReleaseAssetName } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { publishComponentRelease } from "../../packaging/runtime/component-release.mjs";
-import { packComponentNpmPackage, stageComponentNpmPackage } from "../../packaging/runtime/component-npm.mjs";
+import { packRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
 import { assertReleaseSource, migrationComparison } from "./source-policy.mjs";
 import { repositoryContext } from "../launch/worktree/repository.mjs";
 
@@ -11,7 +12,7 @@ const { values } = parseArgs({ options: {
   "component-output": { type: "string" },
   "destination": { type: "string" },
   "signing-key": { type: "string" },
-  "npm-component-url": { type: "string" },
+  "npm": { type: "boolean" },
   "channel": { type: "string" },
   "sequence": { type: "string" },
   "expires-at": { type: "string" },
@@ -36,6 +37,7 @@ if (!values.channel && (values.sequence || values["expires-at"] || values.from |
     values["isolated-channel"] || values["compatibility-evidence"])) {
   throw new Error("发布序号、有效期及允许来源需要显式指定 --channel");
 }
+if (values.npm && manifest.product !== "runtime") throw new Error("--npm 只接受后台运行时组件");
 if (values["isolated-channel"] && values.channel === "stable") {
   throw new Error("隔离签名渠道不能使用 stable 名称");
 }
@@ -50,6 +52,8 @@ if (values.channel) {
   }
   for (const from of values.from ?? []) {
     if (!/^[a-f\d]{40}$/.test(from)) throw new Error(`在线来源必须是完整提交 SHA：${from}`);
+    // 发行自身用于首次发布或只允许完整包升级的渠道索引。
+    if (from === release.commit) continue;
     const comparison = migrationComparison(context, { source: from, candidate: release.commit });
     if (!values["isolated-channel"] && !comparison.source_in_release_window) {
       throw new Error(`在线来源不在最近两次已验收发布中：${from}`);
@@ -83,12 +87,15 @@ const signed = await publishComponentRelease({
     sources: values.from ?? [],
   },
 });
-let platformTarball;
-if (values["npm-component-url"]) {
-  const packageRoot = await stageComponentNpmPackage({
-    projectRoot: root, directory: path.join(source, "npm-stage"), signed, baseUrl: values["npm-component-url"],
-  });
-  platformTarball = await packComponentNpmPackage(packageRoot, path.join(source, "npm-tarballs"));
+if (values.npm) {
+  const { platformTarball, componentTarballs } = await packRuntimeNpmPackages({
+    projectRoot: root, directory: path.join(source, "npm-stage"), signed, storage: destination, channel: values.channel,
+  }, path.join(source, "npm-tarballs"));
+  console.log(JSON.stringify({ commit: release.commit, version, platform_tarball: platformTarball, component_tarballs: componentTarballs }));
+} else {
+  const objects = [signed.object, ...signed.manifest.components.map(component => component.archive)];
+  if (signed.manifest.executor) objects.push(signed.manifest.executor.archive);
+  if (values.channel) objects.push(componentChannelObject(manifest.target, values.channel));
+  console.log(JSON.stringify({ commit: release.commit, version, destination, manifest: signed.object, sha256: signed.digest,
+    github_assets: objects.map(object => ({ object, name: githubReleaseAssetName(object) })) }));
 }
-console.log(JSON.stringify({ commit: release.commit, version, destination, manifest: signed.object,
-  sha256: signed.digest, platform_tarball: platformTarball }));

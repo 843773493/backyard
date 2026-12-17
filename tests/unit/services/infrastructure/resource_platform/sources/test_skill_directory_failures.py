@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import app.core.failures as failure_module
 import app.services.infrastructure.workspace_file_watch_service as watch_module
 from app.services.infrastructure.resource_platform.sources.observed_source import (
     StableSourceReadError,
@@ -27,6 +28,12 @@ def diagnostic_sink(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca
     blocked = tmp_path / "blocked-log-parent"
     blocked.write_text("不是目录", encoding="utf-8")
     original = logging.Logger.callHandlers
+    format_diagnostic = failure_module.format_failure_diagnostic
+    errors: list[BaseException] = []
+
+    def record_diagnostic(error: BaseException, **options) -> str:
+        errors.append(error)
+        return format_diagnostic(error, **options)
 
     def call_handlers(logger: logging.Logger, record: logging.LogRecord) -> None:
         original(logger, record)
@@ -39,8 +46,9 @@ def diagnostic_sink(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca
                 pass
 
     caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(failure_module, "format_failure_diagnostic", record_diagnostic)
     monkeypatch.setattr(logging.Logger, "callHandlers", call_handlers)
-    return bool(request.param), blocked
+    return bool(request.param), blocked, errors
 
 
 @pytest.mark.parametrize("failure_kind", ["read", "symlink"])
@@ -78,8 +86,8 @@ def test_initial_directory_failure_publishes_and_recovers(
         assert registry.skill_directory_snapshot(rejected.directory_id) is rejected
         assert not rejected.available and rejected.entries == ()
         assert rejected.error is not None
-        assert str(root) not in rejected.error and str(external) not in rejected.error
-        failed_logging, blocked = diagnostic_sink
+        assert str(external) not in rejected.error
+        failed_logging, blocked, errors = diagnostic_sink
         assert str(blocked) not in rejected.error
         if failed_logging:
             assert "diagnostic_sink_error=NotADirectoryError" in rejected.error
@@ -87,11 +95,12 @@ def test_initial_directory_failure_publishes_and_recovers(
         assert len(observations) == 1
         assert observations[0].directory_id == rejected.directory_id
         assert observations[0].available is False
-        errors = [record.exc_info[1] for record in caplog.records if record.exc_info]
-        assert len(errors) == 1
+        assert len(errors) == 1 + failed_logging
+        assert f"{type(errors[0]).__name__}: {errors[0]}" in caplog.text
         if failure_kind == "read":
             assert errors[0] is native_error and reads == [root]
             assert "PermissionError" in rejected.error and f"errno={errno.EACCES}" in rejected.error
+            assert str(native_error) in rejected.error
             monkeypatch.setattr(Path, "iterdir", original_iterdir)
         else:
             assert "Skill 根目录不允许 symlink: scope=workspace, scope_id=test" in rejected.error
@@ -152,8 +161,9 @@ async def test_upstream_watch_failure_reaches_file_and_directory_snapshots(
         assert file.content == original.content and file.revision == original.revision
         assert file.error == directory.error
         assert file.error is not None and "PermissionError" in file.error
-        broken_logging, blocked = diagnostic_sink
-        assert str(root) not in file.error and str(blocked) not in file.error
+        broken_logging, blocked, errors = diagnostic_sink
+        assert str(failure) in file.error and str(blocked) not in file.error
+        assert errors[0] is failure
         if broken_logging:
             assert "diagnostic_sink_error=NotADirectoryError" in file.error
             assert str(blocked) in "\n".join(failure.__notes__)
@@ -185,15 +195,14 @@ def test_native_symlink_loop_does_not_publish_filesystem_location(
     rejected = registry.register_skill_directory(root=root, scope=scope, scope_id=scope_id)
     assert not rejected.available and rejected.error is not None
     assert str(parent) not in rejected.error
-    originals = [record.exc_info[1] for record in caplog.records if record.exc_info]
-    assert len(originals) == 1 and isinstance(originals[0], RuntimeError)
-    assert str(parent) in str(originals[0])
+    broken_logging, blocked, errors = diagnostic_sink
+    assert len(errors) == 1 + broken_logging and isinstance(errors[0], RuntimeError)
+    assert str(parent) in str(errors[0]) and f"RuntimeError: {errors[0]}" in caplog.text
     assert "error=RuntimeError" in rejected.error and "stage=skill-directory-reconcile" in rejected.error
-    broken_logging, blocked = diagnostic_sink
     assert str(blocked) not in rejected.error
     if broken_logging:
         assert "diagnostic_sink_error=NotADirectoryError" in rejected.error
-        assert str(blocked) in "\n".join(originals[0].__notes__)
+        assert str(blocked) in "\n".join(errors[0].__notes__)
     parent.unlink()
     source = root / "demo" / "SKILL.md"
     source.parent.mkdir(parents=True)
@@ -223,6 +232,8 @@ def test_unmarked_failures_keep_original_diagnostics_without_public_text(
     )
     # 同一业务前缀不能使下游异常取得公开原文的许可。
     message = f"Skill 根目录不允许 symlink: {root}; C:\\private\\SKILL.md; \\\\server\\share\\SKILL.md"
+    secret = "sensitive-test-value"
+    message += f"; token={secret}"
     failure = error_type(message)
     args = failure.args
     with monkeypatch.context() as faults:
@@ -253,9 +264,12 @@ def test_unmarked_failures_keep_original_diagnostics_without_public_text(
     assert str(root) not in rejected.error and "C:\\private" not in rejected.error
     assert "\\\\server\\share" not in rejected.error and "reason=" not in rejected.error
     assert f"error={error_type.__name__}" in rejected.error
-    assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
+    assert secret not in rejected.error and secret not in caplog.text
+    assert f"{error_type.__name__}: {message.replace(secret, '[redacted]')}" in caplog.text
+    assert not any(record.exc_info for record in caplog.records)
     assert type(failure) is error_type and failure.args == args and str(failure) == message
-    broken_logging, blocked = diagnostic_sink
+    broken_logging, blocked, errors = diagnostic_sink
+    assert len(errors) == 1 + broken_logging and errors[0] is failure
     assert str(blocked) not in rejected.error
     if broken_logging:
         assert "diagnostic_sink_error=NotADirectoryError" in rejected.error
@@ -359,13 +373,14 @@ def test_owner_rejections_preserve_rules_and_exception_categories(
     assert reason in rejected.error
     assert str(workspace) not in rejected.error and str(distribution) not in rejected.error
     assert str(external) not in rejected.error
-    originals = [record.exc_info[1] for record in caplog.records if record.exc_info]
-    assert len(originals) == 1 and isinstance(originals[0], error_type)
+    broken_logging, blocked, errors = diagnostic_sink
+    assert len(errors) == 1 + broken_logging and isinstance(errors[0], error_type)
     if case != "uri-grammar":
-        assert type(originals[0]) is error_type
-    assert str(originals[0]) == reason
-    broken_logging, blocked = diagnostic_sink
+        assert type(errors[0]) is error_type
+    assert str(errors[0]) == reason
+    assert f"{type(errors[0]).__name__}: {reason}" in caplog.text
+    assert rejected.error.count(reason) == 1
     assert str(blocked) not in rejected.error
     if broken_logging:
         assert "diagnostic_sink_error=NotADirectoryError" in rejected.error
-        assert str(blocked) in "\n".join(originals[0].__notes__)
+        assert str(blocked) in "\n".join(errors[0].__notes__)

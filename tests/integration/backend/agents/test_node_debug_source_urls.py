@@ -128,14 +128,8 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             assert main.status_code == 200, main.text
             owner = {"session_id": session_id, "thread_id": main.json()["data"]["thread_id"]}
             for scope, form, source, code, entry in cases:
-                configured = await client.post("/api/v1/debug/node/configurations", json={
-                    **owner, "name": f"{scope}-{form}", "script_path": str(entry),
-                })
-                assert configured.status_code == 200, configured.text
-                configuration_id = configured.json()["data"]["active_configuration_id"]
-                assert configuration_id
                 started = await client.post("/api/v1/debug/node/start", json={
-                    **owner, "path": str(entry), "configuration_id": configuration_id,
+                    **owner, "path": str(entry),
                     "debugger_registration_id": registration_id,
                 })
                 assert started.status_code == 200, started.text
@@ -147,7 +141,6 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
                     )
                     assert state["status"] == "paused", state
                     assert state["script_path"] == entry.name
-                    assert state["active_configuration_id"] == configuration_id
                     top = state["call_stack"][0]
                     assert top["function_name"] == "uriSourceMarker"
                     assert top["url"].startswith("boxteam://"), top

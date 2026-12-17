@@ -50,13 +50,14 @@
   min-height: 32px;
 }
 
+.composer-tool-menu-header > small { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-tool-menu-header small,
 .composer-tool-group-toggle small {
   color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
 }
 
-.composer-tool-menu button,
+.composer-tool-menu button:not(.panel-feedback-toggle),
 .composer-tool-test-actions button {
   display: inline-flex;
   align-items: center;
@@ -243,6 +244,7 @@
   font-weight: 600;
 }
 
+.composer-tool-save-status > .panel-feedback-toggle { width: 14px; min-width: 14px; height: 14px; }
 .composer-tool-save-status {
   display: inline-flex;
   flex: 0 0 14px;

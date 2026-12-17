@@ -15,7 +15,10 @@ from boxteam_plugin_sdk.request_context import (
 )
 
 from app.abstractions.session_context import WorkspaceSessionContextAccessError
-from app.core.trace_middleware import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.gateway.routes.search import _encode_search_sse
 from app.schemas.gateway.search import GatewaySearchScopeResolutionDTO
 from app.schemas.search_federation import (
@@ -23,17 +26,17 @@ from app.schemas.search_federation import (
     FederatedSearchRequest,
     GatewayContextSearchRequest,
 )
-from app.services.business.session_context_query.resources import (
-    gateway_session_inventory_identity,
-    gateway_session_inventory_uri,
-    workspace_session_inventory_identity,
-    workspace_session_inventory_uri,
-)
 from app.services.infrastructure.gateway_search.client import (
     IncompleteSearchStreamError,
 )
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    gateway_session_inventory_identity,
+    gateway_session_inventory_uri,
+    workspace_session_inventory_identity,
+    workspace_session_inventory_uri,
 )
 
 REQUEST_ID = "req_resource_search"

@@ -21,7 +21,6 @@ from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import workspace_context
 from app.core.session_lifecycle_gate import NavigationTopologyGate
 from app.core.shielded_cleanup import run_sync_shielded
-from app.runtime.agent_runtime import preload_agent_dependencies
 from app.schemas.event import Event
 from app.schemas.gateway.service_plugin import WorkspacePluginConfigurationDTO
 from app.schemas.internal_v2.common import APIResponse
@@ -34,7 +33,6 @@ from app.services.infrastructure.config.contracts import (
     ConfigPublication,
 )
 from app.services.infrastructure.config.policy import workspace_config_policy
-from app.services.infrastructure.config.state import changed_json_paths
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_bindings_for_root,
 )
@@ -97,10 +95,12 @@ async def _expire_draft_attachments(container: AppContainer) -> None:
         logger.info("清理 Workspace 过期未发送附件: removed=%s", removed)
 
 
-async def _prune_context_plan_details(container: AppContainer) -> None:
-    removed = await container.rollout_checkpoint_runtime.prune_context_plan_details()
+async def _prune_rollout_history_storage(container: AppContainer) -> None:
+    removed = await container.rollout_checkpoint_runtime.prune_rollout_history_storage(
+        background_tasks=container.background_task_registry,
+    )
     if removed:
-        logger.info("清理 Workspace 过期且无引用的 context detail: removed=%s", removed)
+        logger.info("回收 Workspace rollout 的旧运行载荷与无引用详情: removed=%s", removed)
 
 
 def _report_maintenance_failure(task_id: str, identity: object, elapsed_ms: float, error: Exception) -> None:
@@ -137,25 +137,29 @@ class WorkspaceLifespan:
         self._business_ready: asyncio.Future[None] | None = None
         self._closing_before_activation = False
         self._owner: asyncio.Task[None] | None = None
+        team_fanout = container.team_fanout_service
         self._steps: deque[tuple[str, CloseAction]] = deque([
             ("search.close", container.workspace_search_service.aclose),
             ("navigation_operations.stop", container.session_catalog_service.operations.stop),
             ("thread_archives.close", container.session_service.close_thread_archives),
+            ("thread_deletion.close", container.thread_deletion.close),
             ("jobs.close_admission", partial(_drain_workspace_jobs, container)),
             ("jobs.drain_finalizations", container.job_service.drain_finalizations),
             ("persistent_tasks.stop", container.persistent_task_runtime.stop),
             ("node_debug.close", container.node_debug_service.close),
             ("terminal_completion_notification.shutdown", container.terminal_completion_notification_service.shutdown),
             ("activity.unregister", partial(container.job_event_bus.unregister_durable_listener, self.record_session_activity)),
-            ("thread_initial_execution.unregister", partial(container.job_event_bus.unregister_durable_listener, container.thread_initial_execution_service.on_event)),
-            ("thread_initial_execution.stop", container.thread_initial_execution_service.stop),
+            ("delegated_result_delivery.unregister", partial(container.job_event_bus.unregister_durable_listener, container.delegated_result_delivery.on_event)),
+            ("delegated_result_delivery.stop", container.delegated_result_delivery.stop),
             ("communication.unregister", partial(container.job_event_bus.unregister_durable_listener, container.session_communication_service.observations.on_event)),
             ("communication.stop", container.session_communication_service.stop),
             ("config.close", container.config_service.close),
             ("background_tasks.stop", container.background_task_registry.stop),
-            ("team_fanout.stop", container.team_fanout_service.stop),
+            *([("team_fanout.stop", team_fanout.stop)] if team_fanout is not None else []),
             ("runtime.shutdown", container.agent_execution_service.shutdown),
             ("compaction_policy.close", container.summarization_compactor.close),
+            ("memory.close", container.memory_store.close),
+            ("workspace_git.stop", container.workspace_service.git.stop),
             ("resource_platform.close", container.resource_platform.close),
             ("tool_test.shutdown", container.tool_test_service.shutdown),
             ("trace_recorder.stop", container.trace_event_recorder.stop),
@@ -165,8 +169,8 @@ class WorkspaceLifespan:
             ("mcp_catalog.shutdown", container.mcp_catalog_owner.shutdown),
             ("workspace_service.stop", container.workspace_service.stop),
             ("context_transport.close", container.workspace_session_context_transport.aclose),
-            ("terminal_transport.close", container.terminal_manager_client.aclose),
-            ("browser_transport.close", container.browser_manager_client.aclose),
+            ("terminal_transport.close", container.terminal_plugin_client.aclose),
+            ("browser_transport.close", container.browser_plugin_client.aclose),
             ("workspace_service.close", partial(run_sync_shielded, container.workspace_service.close)),
             ("workspace_source.close", container.workspace_source_owner.close),
             ("attachments.close_admission", container.attachment_blob_store.close_admission),
@@ -382,8 +386,8 @@ class WorkspaceLifespan:
             ) -> ConfigPublication:
                 previous_config = container.config_service.config_from_snapshot(previous)
                 candidate_config = container.config_service.config_from_snapshot(candidate)
-                changed_paths = changed_json_paths(previous_config, candidate_config)
-                restart_paths = workspace_config_policy().restart_paths(changed_paths)
+                policy = workspace_config_policy()
+                restart_paths = policy.restart_paths(policy.changed_paths(previous_config, candidate_config))
                 restart_sections = tuple(dict.fromkeys(
                     path.strip("/").split("/")[0]
                     for path in restart_paths
@@ -415,9 +419,12 @@ class WorkspaceLifespan:
                     )
                 container.config_service.validate_candidate(candidate, mcp_tool_names=mcp_tool_names)
 
+                watch_worktrees = candidate_config.get("runtime", {}).get("workspace", {}).get("git", {}).get("realtime_worktrees", [])
+
                 def activate() -> None:
                     activate_mcp()
                     container.config_service.set_mcp_tool_names(mcp_tool_names)
+                    container.workspace_service.git.configure_watches(watch_worktrees)
 
                 return activate
 
@@ -426,16 +433,24 @@ class WorkspaceLifespan:
                     candidate_applier=apply_config_candidate,
                     shadow_reconcile=container.resource_platform.prepare_config,
                 )
+            config = container.config_service.config_from_snapshot(container.config_service.get_active_snapshot())
+            git = container.workspace_service.git
+            git.configure_watches(config.get("runtime", {}).get("workspace", {}).get("git", {}).get("realtime_worktrees", []))
+            git.start(container.workspace_file_watch_service, container.workspace_service.file_operations)
+            with _workspace_startup_stage(container, "trace_event_store.validate_storage_formats"):
+                await run_sync_shielded(container.trace_event_store.validate_storage_formats)
             with _workspace_startup_stage(container, "trace_event_recorder.start"):
                 await container.trace_event_recorder.start()
             with _workspace_startup_stage(container, "job_event_bus.register_durable_listeners"):
-                await container.job_event_bus.register_durable_listener(container.thread_initial_execution_service.on_event)
+                await container.job_event_bus.register_durable_listener(container.delegated_result_delivery.on_event)
                 await container.job_event_bus.register_durable_listener(self.record_session_activity)
             with _workspace_startup_stage(container, "runtime_service.reconcile_stale_executions"):
                 await container.checkpointer.recover_internal_interrupts()
                 reconciled = await container.runtime_service.reconcile_stale_executions()
             if reconciled:
                 logger.warning("已收敛 %s 项遗留 Job 与消息流执行状态", reconciled)
+            with _workspace_startup_stage(container, "agent_memory_service.recover_history_rewrites"):
+                await container.agent_memory_service.recover_history_rewrites()
             with _workspace_startup_stage(container, "session_service.recover_context_controls"):
                 controls = await container.session_service.recover_context_controls()
             if controls:
@@ -461,11 +476,6 @@ class WorkspaceLifespan:
                 logger.info("已按目录基线释放 %s 个无修改附件工作副本", len(released))
             with _workspace_startup_stage(container, "agent_execution_service.start"):
                 await container.agent_execution_service.start()
-            # 固定执行依赖在就绪前加载；自定义工具仍按原目录／执行入口构建和报错。
-            with _workspace_startup_stage(container, "agent_runtime.load_factory"):
-                await run_sync_shielded(preload_agent_dependencies)
-            with _workspace_startup_stage(container, "team_fanout_service.start"):
-                await container.team_fanout_service.start()
             with _workspace_startup_stage(container, "background_mailbox.reconcile"):
                 await container.background_mailbox.reconcile(container.checkpointer)
             with _workspace_startup_stage(container, "background_task_registry.start"):
@@ -488,15 +498,20 @@ class WorkspaceLifespan:
                 resumed = await container.job_service.start_restored_executions() if container.job_service.accepting_jobs else 0
             if resumed:
                 logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
+            with _workspace_startup_stage(container, "thread_deletion.recover"):
+                await container.thread_deletion.recover()
             with _workspace_startup_stage(container, "thread_archives.recover"):
                 await container.session_service.recover_thread_archives()
             with _workspace_startup_stage(container, "navigation_operations.start"):
                 await operations.start()
+            if container.team_fanout_service is not None:
+                container.team_fanout_service.start()
             logger.info(
                 "导航 queue worker 已取得 owner 并完成恢复: workspace_id=%s state=%s",
                 container.workspace_id,
                 operations.worker_state,
             )
+            await container.agent_memory_service.observe_remote_history(self._maintenance_scope)
             interval_ms = 3_600_000
             start_maintenance(
                 [
@@ -521,12 +536,19 @@ class WorkspaceLifespan:
                         container.session_context_fork_service.workspace_copy.collect_abandoned,
                     ),
                     MaintenanceTask(
-                        "workspace-context-plan-detail-prune", interval_ms, False,
-                        partial(_prune_context_plan_details, container),
+                        "workspace-rollout-history-storage-prune", 300_000, False,
+                        partial(_prune_rollout_history_storage, container),
                     ),
                     MaintenanceTask(
                         "workspace-compaction-policy-prune", interval_ms, False,
                         container.summarization_compactor.prune_policy,
+                    ),
+                    MaintenanceTask(
+                        "workspace-message-stream-retire", 60_000, False,
+                        partial(
+                            container.message_stream_store.retire_settled_streams,
+                            container.checkpointer, container.session_service.message_stream_retirement_admission,
+                        ),
                     ),
                     MaintenanceTask(
                         "browser-orphan-sweep", 1000, True,

@@ -11,7 +11,7 @@ afterEach(() => { act(() => renderer?.unmount()); restores.splice(0).forEach(res
 test('任务编辑首次保留原版本，冲突重读后保留草稿并允许用户用最新版本重试', async () => {
   const initial: api.PersistentTaskDTO = {
     task_id: 'task-edit', workspace_id: 'backend', revision: 1, definition_revision: 1, tokens_used: 0, time_used_seconds: 0, sync_version: 1,
-    application_type: 'automation', application_version: '1', lifecycle: 'active', phase: 'waiting_trigger',
+    application_type: 'persistent_task', application_version: '1', lifecycle: 'active', phase: 'waiting_trigger',
     recovering: false, created_at: '2026-10-29T00:00:00Z', updated_at: '2026-10-29T00:00:00Z',
     configuration: {
       name: '编辑目标', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
@@ -40,7 +40,7 @@ test('任务编辑首次保留原版本，冲突重读后保留草稿并允许�
   restores.push(() => watch.mockRestore(), () => list.mockRestore(), () => history.mockRestore(), () => update.mockRestore());
   await act(async () => {
     renderer = create(<WarmConfirmProvider><PersistentTasks apiPort={0} target={{ gateway_id: "gateway-test", workspace_id: 'backend' }}
-      onAction={(action, source, configuration) => source.run(action, configuration)} sessionId="session" goalSessionId="session" onOpenSession={async () => {}} onOpenThread={async () => {}} onStatusChange={() => {}} /></WarmConfirmProvider>);
+      onAction={(action, source, configuration) => source.run(action, configuration)} sessionId="session" goalSessionId="session" onOpenSession={async () => {}} onOpenThread={async () => {}} /></WarmConfirmProvider>);
   });
   const root = () => renderer!.root;
   const button = (text: string) => root().findAllByType('button').find(node => node.children.includes(text))!;

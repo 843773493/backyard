@@ -16,9 +16,10 @@ function View({ owner = target, revision = 0 }: { owner?: ChannelGatewayTarget; 
   return <span>{state.snapshot?.revision}</span>;
 }
 async function flush() { for (let index = 0; index < 8; index++) await Promise.resolve(); }
-function observe() {
+function observe(initialError?: string) {
   const subscriptions: Array<{ signal: AbortSignal; publish: (value: ChannelSnapshotDTO) => void }> = [];
   const spy = spyOn(api, 'watchChannelSnapshot').mockImplementation(async (_target, signal, publish) => { subscriptions.push({ signal, publish }); });
+  if (initialError) spy.mockRejectedValueOnce(new Error(initialError));
   restores.push(() => spy.mockRestore());
   return subscriptions;
 }
@@ -57,5 +58,23 @@ test('失败只补读同一owner，不重投；显式刷新保留订阅并且离
     expect(subscriptions[0].signal.aborted).toBe(true); expect(subscriptions).toHaveLength(2);
     await act(async () => { subscriptions[0].publish(snapshot('5')); });
     expect(state.snapshot).toBeUndefined();
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test('首次观察失败后，重试读回快照并恢复观察；再次读失败时保留上一份快照', async () => {
+  const subscriptions = observe('观察失败');
+  const get = spyOn(api, 'getChannelSnapshot').mockResolvedValueOnce(snapshot('4')).mockRejectedValueOnce(new Error('读取失败'));
+  restores.push(() => get.mockRestore());
+  const renderer = await mount();
+  try {
+    expect(state.error).toBe('观察失败');
+    await act(async () => { await state.retry?.(); });
+    expect(state.error).toBeUndefined();
+    expect(state.snapshot?.revision).toBe('4');
+    expect(subscriptions).toHaveLength(1);
+    await act(async () => { await state.retry?.(); });
+    expect(state.error).toBe('读取失败');
+    expect(state.snapshot?.revision).toBe('4');
+    expect(subscriptions).toHaveLength(1);
   } finally { await act(async () => renderer.unmount()); }
 });

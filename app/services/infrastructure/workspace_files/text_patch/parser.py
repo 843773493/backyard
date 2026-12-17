@@ -18,14 +18,10 @@ from app.services.infrastructure.workspace_files.text_patch.matcher import (
 from app.services.infrastructure.workspace_files.text_patch.models import (
     ActionType,
     Chunk,
-    Commit,
     DiffError,
-    FileChange,
     Fuzz,
     InvalidContextError,
     InvalidPatchFormatError,
-    Patch,
-    PatchAction,
 )
 
 PATCH_PREFIX = "*** Begin Patch"
@@ -35,6 +31,8 @@ DELETE_FILE_PREFIX = "*** Delete File: "
 UPDATE_FILE_PREFIX = "*** Update File: "
 MOVE_FILE_TO_PREFIX = "*** Move to: "
 END_OF_FILE_PREFIX = "*** End of File"
+FILE_HEADERS = {UPDATE_FILE_PREFIX: ActionType.UPDATE, DELETE_FILE_PREFIX: ActionType.DELETE,
+                ADD_FILE_PREFIX: ActionType.ADD}
 CHUNK_DELIMITER = "@@"
 AVOID_EXPLICIT_TABS_REGEX = re.compile(r"\.(tex|latex|sty|cls|bib|bst|ins)$", re.IGNORECASE)
 
@@ -55,64 +53,18 @@ class _Mode(StrEnum):
 
 
 class _Parser:
-    def __init__(self, current_files: dict[str, str], lines: list[str]) -> None:
-        self.current_files = current_files
+    def __init__(self, lines: list[str]) -> None:
         self.lines = lines
         self.index = 0
-        self.patch = Patch()
         self.fuzz = Fuzz.NONE
-        self.indent_styles = {
-            path: guess_indentation(content.split("\n"))
-            for path, content in current_files.items()
-        }
-
-    def parse(self) -> None:
-        while not self._is_done((PATCH_SUFFIX,)):
-            path = self._read_prefixed(UPDATE_FILE_PREFIX)
-            if path:
-                self._reject_duplicate(path, "Update")
-                move_to = self._read_prefixed(MOVE_FILE_TO_PREFIX)
-                if path not in self.current_files:
-                    raise DiffError(f"Update File Error: Missing File: {path}")
-                action = self._parse_update_file(
-                    path,
-                    self.current_files[path],
-                    self.indent_styles[path],
-                )
-                action.move_path = move_to or None
-                self.patch.actions[path] = action
-                continue
-
-            path = self._read_prefixed(DELETE_FILE_PREFIX)
-            if path:
-                self._reject_duplicate(path, "Delete")
-                if path not in self.current_files:
-                    raise DiffError(f"Delete File Error: Missing File: {path}")
-                self.patch.actions[path] = PatchAction(type=ActionType.DELETE)
-                continue
-
-            path = self._read_prefixed(ADD_FILE_PREFIX)
-            if path:
-                self._reject_duplicate(path, "Add")
-                if path in self.current_files:
-                    raise DiffError(f"Add File Error: File already exists: {path}")
-                self.patch.actions[path] = self._parse_add_file()
-                continue
-
-            current = self.lines[self.index] if self.index < len(self.lines) else "<EOF>"
-            raise DiffError(f"Unknown Line: {current}")
-
-        if not self._starts_with(PATCH_SUFFIX):
-            raise InvalidPatchFormatError("Missing End Patch")
-        self.index += 1
 
     def _parse_update_file(
         self,
         path: str,
         text: str,
         target_indent: IndentStyle,
-    ) -> PatchAction:
-        action = PatchAction(type=ActionType.UPDATE)
+    ) -> list[Chunk]:
+        chunks = []
         file_lines = text.split("\n")
         matcher = ContextMatcher(path, file_lines)
         should_replace_explicit_tabs = not AVOID_EXPLICIT_TABS_REGEX.search(path.rstrip())
@@ -127,7 +79,9 @@ class _Parser:
                 END_OF_FILE_PREFIX,
             )
         ):
-            section_line = self._read_prefixed(CHUNK_DELIMITER, return_entire=True)
+            section_line = self.lines[self.index] if self.lines[self.index].startswith(CHUNK_DELIMITER) else ""
+            if section_line:
+                self.index += 1
             section_hint = section_line[len(CHUNK_DELIMITER) :].strip()
             if not section_line and search_index != 0:
                 current = self.lines[self.index] if self.index < len(self.lines) else "<EOF>"
@@ -198,23 +152,24 @@ class _Parser:
                 ]
                 if match.fuzz & Fuzz.NORMALIZED_EXPLICIT_TAB:
                     chunk.del_lines = [replace_explicit_tabs(line) for line in chunk.del_lines]
-                action.chunks.append(chunk)
+                chunks.append(chunk)
 
             search_index = match.line + len(section.context)
             self.index = section.end_index
 
-        return action
+        return chunks
 
-    def _parse_add_file(self) -> PatchAction:
+    def _parse_add_file(self) -> list[str]:
         content: list[str] = []
         while not self._is_done(
             (PATCH_SUFFIX, UPDATE_FILE_PREFIX, DELETE_FILE_PREFIX, ADD_FILE_PREFIX)
         ):
-            line = self._read_prefixed("", return_entire=True)
+            line = self.lines[self.index]
+            self.index += 1
             if not line.startswith("+"):
                 raise InvalidPatchFormatError(f"Invalid Add File Line: {line}")
             content.append(line[1:])
-        return PatchAction(type=ActionType.ADD, new_file="\n".join(content))
+        return content
 
     def _is_done(self, prefixes: tuple[str, ...]) -> bool:
         if self.index >= len(self.lines):
@@ -222,47 +177,31 @@ class _Parser:
         current = self.lines[self.index]
         return any(current.startswith(prefix.strip()) for prefix in prefixes)
 
-    def _starts_with(self, prefix: str) -> bool:
-        return self.index < len(self.lines) and self.lines[self.index].startswith(prefix)
+@dataclass(frozen=True, slots=True)
+class PatchFile:
+    name: str
+    kind: ActionType
+    move_to: str | None
+    lines: list[str]
 
-    def _read_prefixed(self, prefix: str, *, return_entire: bool = False) -> str:
-        if self.index >= len(self.lines):
-            raise DiffError(f"Index {self.index} exceeds patch length {len(self.lines)}")
-        current = self.lines[self.index]
-        if not current.startswith(prefix):
-            return ""
-        self.index += 1
-        return current if return_entire else current[len(prefix) :]
-
-    def _reject_duplicate(self, path: str, operation: str) -> None:
-        if path in self.patch.actions:
-            raise DiffError(f"{operation} File Error: Duplicate Path: {path}")
-
-
-def parse_patch(text: str, current_files: dict[str, str]) -> Commit:
-    if not isinstance(text, str) or not text.startswith(PATCH_PREFIX + "\n"):
-        raise InvalidPatchFormatError("Patch must start with *** Begin Patch\\n")
-    lines = text.strip().split("\n")
-    if len(lines) < 2:
-        raise InvalidPatchFormatError("Invalid patch text")
-    if not lines[0].startswith(PATCH_PREFIX):
-        raise InvalidPatchFormatError(f"Patch must start with {PATCH_PREFIX}")
-    if lines[-1] != PATCH_SUFFIX:
-        lines.append(PATCH_SUFFIX)
-
-    parser = _Parser(current_files, lines)
-    parser.index = 1
-    parser.parse()
-    return _patch_to_commit(parser.patch, current_files, parser.fuzz)
+    def match(self, previous: str | None) -> tuple[str | None, Fuzz]:
+        parser = _Parser(self.lines)
+        if self.kind is ActionType.ADD:
+            content = "\n".join(parser._parse_add_file())
+        elif previous is None:
+            raise DiffError(f"{self.kind.name.title()} File Error: Missing File: {self.name}")
+        elif self.kind is ActionType.UPDATE:
+            chunks = parser._parse_update_file(self.name, previous, guess_indentation(previous.split("\n")))
+            content = _get_updated_file(previous, chunks, self.name)
+        else:
+            content = None
+        if parser.index != len(self.lines) - 1:
+            raise DiffError(f"Unknown Line: {self.lines[parser.index]}")
+        return content, parser.fuzz
 
 
 def identify_files_affected(text: str) -> list[str]:
-    prefixes = (
-        UPDATE_FILE_PREFIX,
-        DELETE_FILE_PREFIX,
-        MOVE_FILE_TO_PREFIX,
-        ADD_FILE_PREFIX,
-    )
+    prefixes = (*FILE_HEADERS, MOVE_FILE_TO_PREFIX)
     result: dict[str, None] = {}
     for line in text.strip().split("\n"):
         for prefix in prefixes:
@@ -272,51 +211,37 @@ def identify_files_affected(text: str) -> list[str]:
     return list(result)
 
 
-def identify_files_needed(text: str) -> list[str]:
-    result: dict[str, None] = {}
-    for line in text.strip().split("\n"):
-        for prefix in (UPDATE_FILE_PREFIX, DELETE_FILE_PREFIX):
-            if line.startswith(prefix):
-                result.setdefault(line[len(prefix) :], None)
-                break
-    return list(result)
+def split_patch_files(text: str) -> list[PatchFile]:
+    """按文件保留补丁段，执行时可用同一匹配器重新定位该文件。"""
+    if not text.startswith(PATCH_PREFIX + "\n"):
+        raise InvalidPatchFormatError("Patch must start with *** Begin Patch\\n")
+    lines = text.strip().split("\n")
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.startswith(PATCH_SUFFIX)), len(lines))
+    starts = [(i, prefix, kind) for i in range(1, end) for prefix, kind in FILE_HEADERS.items()
+              if lines[i].startswith(prefix) or lines[i] == prefix.rstrip()]
+    if not starts or starts[0][0] != 1:
+        raise InvalidPatchFormatError("补丁缺少文件操作头")
+    sections = []
+    seen = set()
+    for index, (start, prefix, kind) in enumerate(starts):
+        name = lines[start][len(prefix):]
+        if name in seen:
+            raise DiffError(f"{kind.name.title()} File Error: Duplicate Path")
+        seen.add(name)
+        stop = starts[index + 1][0] if index + 1 < len(starts) else end
+        move = (lines[start + 1][len(MOVE_FILE_TO_PREFIX):]
+                if kind is ActionType.UPDATE and stop > start + 1 and lines[start + 1].startswith(MOVE_FILE_TO_PREFIX)
+                else None)
+        body_start = start + (1 if move is None else 2)
+        sections.append(PatchFile(name, kind, move, [*lines[body_start:stop], PATCH_SUFFIX]))
+    return sections
 
 
-def identify_files_added(text: str) -> list[str]:
-    return [
-        line[len(ADD_FILE_PREFIX) :]
-        for line in text.strip().split("\n")
-        if line.startswith(ADD_FILE_PREFIX)
-    ]
-
-
-def _patch_to_commit(
-    patch: Patch,
-    current_files: dict[str, str],
-    fuzz: Fuzz,
-) -> Commit:
-    changes: dict[str, FileChange] = {}
-    for path, action in patch.actions.items():
-        if action.type == ActionType.DELETE:
-            changes[path] = FileChange(type=ActionType.DELETE, old_content=current_files[path])
-        elif action.type == ActionType.ADD:
-            changes[path] = FileChange(type=ActionType.ADD, new_content=action.new_file or "")
-        else:
-            old_content = current_files[path]
-            changes[path] = FileChange(
-                type=ActionType.UPDATE,
-                old_content=old_content,
-                new_content=_get_updated_file(old_content, action, path),
-                move_path=action.move_path,
-            )
-    return Commit(changes=changes, fuzz=fuzz)
-
-
-def _get_updated_file(text: str, action: PatchAction, path: str) -> str:
+def _get_updated_file(text: str, chunks: list[Chunk], path: str) -> str:
     source = text.split("\n")
     destination: list[str] = []
     source_index = 0
-    for chunk in action.chunks:
+    for chunk in chunks:
         if chunk.orig_index > len(source):
             raise DiffError(
                 f"{path}: chunk.origIndex {chunk.orig_index} > len(lines) {len(source)}"

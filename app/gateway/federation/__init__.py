@@ -4,7 +4,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,15 +15,17 @@ from typing import Literal, cast
 import httpx
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.core.identifier import create_prefixed_id
+from app.core.identifier import create_prefixed_id, validate_gateway_id
+from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.credentials import FederationCredential
 from app.gateway.proxy_upstream import send_upstream_request
+from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.gateway.runtime.process_ports import allocate_ssh_tunnel_port
 from app.gateway.runtime.ssh_process import start_ssh_tunnel_process
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.runtime.workspace_process import wait_for_http_ok
 from app.gateway.service_types import LocalForwardSpec
-from app.gateway.ssh_command import build_ssh_command
+from app.gateway.ssh_command import build_ssh_command, capture_ssh_command
 from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FederationError,
@@ -31,18 +35,31 @@ from app.schemas.gateway.federation import FederationWorkspaceDTO
 logger = logging.getLogger(__name__)
 
 FEDERATION_PROTOCOL_VERSION = 2
-#: SSH 配对是有界等待：对端 TCP 吞包时必须在有限时间内响亮失败，绝不无限挂起
-#: （``to_thread`` 不可被取消，故上界必须落在 subprocess 自身）。
+#: SSH 配对的两次尝试共享同一有限期限。
 PAIRING_SSH_TIMEOUT_SECONDS = 30.0
 DEFAULT_REMOTE_PAIR_COMMAND = "boxteam gateway issue-federation-token"
 WINDOWS_SOURCE_PAIR_COMMAND = (
     "powershell -NoProfile -Command "
-    "\"$env:BOXTEAM_HOME=Join-Path $env:USERPROFILE '.boxteams-dev'; "
-    "Set-Location (Join-Path $env:LOCALAPPDATA 'boxteam-windows\\source'); "
+    "\"Set-Location (Join-Path $env:LOCALAPPDATA 'boxteam-windows\\source'); "
     "& (Join-Path $env:LOCALAPPDATA "
     "'boxteam-windows\\venv\\Scripts\\python.exe') "
     '-m app.gateway.federation_pairing {pairing_args}"'
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ReverseGatewayAccess:
+    fingerprint: str
+    revision: str
+    status: Literal["unconfirmed", "pending", "allowed", "blocked"]
+
+    @classmethod
+    def from_registry_record(cls, value: object) -> ReverseGatewayAccess:
+        if isinstance(value, dict):
+            fingerprint, revision, status = (value.get(key) for key in ("fingerprint", "revision", "status"))
+            if isinstance(fingerprint, str) and isinstance(revision, str) and status in ("unconfirmed", "pending", "allowed", "blocked"):
+                return cls(fingerprint, revision, status)
+        raise ValueError("Gateway registry 反向访问授权记录无效")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +82,7 @@ class RemoteGatewayConnection:
     remote_restart_required: bool = False
     remote_candidate_ref: str | None = None
     enabled: bool = True
+    reverse_access: ReverseGatewayAccess | None = None
 
     @classmethod
     def from_registry_record(cls, item: dict[str, object]) -> RemoteGatewayConnection:
@@ -134,6 +152,8 @@ class RemoteGatewayConnection:
             remote_restart_required=remote_restart_required,
             remote_candidate_ref=cast(str | None, item.get("remote_candidate_ref")),
             enabled=enabled,
+            reverse_access=(ReverseGatewayAccess.from_registry_record(item["reverse_access"])
+                            if item.get("reverse_access") is not None else None),
         )
 
 
@@ -156,10 +176,12 @@ def obtain_pairing_credential_over_ssh(
     local_gateway_id: str,
     host: str,
     port: int,
+    remote_gateway_port: int,
     username: str,
     private_key_path: Path | None,
     ssh_config_host: str | None,
     remote_pair_command: str | None = None,
+    expected_gateway_id: str | None = None,
 ) -> FederationCredential:
     # Windows 源码开发目标未安装发行命令，因此使用其固定 Python 运行时启动配对模块。
     pairing_command = (
@@ -174,29 +196,42 @@ def obtain_pairing_credential_over_ssh(
     if not pairing_command:
         raise ValueError("远端 Gateway 配对命令不能为空")
     pairing_args = (
-        f"--connection-id {connection_id}:{local_gateway_id} "
+        f"--gateway-port {remote_gateway_port} --connection-id {connection_id}:{local_gateway_id} "
         f"--peer-gateway-id {local_gateway_id} --json"
     )
+    if expected_gateway_id is not None:
+        pairing_args += f" --expected-gateway-id {validate_gateway_id(expected_gateway_id)}"
     remote_command = pairing_command.replace("{pairing_args}", pairing_args)
     if remote_command == pairing_command:
         remote_command = f"{pairing_command} {pairing_args}"
+    command = build_ssh_command(
+        host=host,
+        port=port,
+        username=username,
+        private_key_path=str(private_key_path) if private_key_path is not None else None,
+        ssh_config_host=ssh_config_host,
+        extra_arguments=["-n", "-o", "ClearAllForwardings=yes"],
+    )
+    deadline = time.monotonic() + PAIRING_SSH_TIMEOUT_SECONDS
     try:
-        result = subprocess.run(
-            build_ssh_command(
-                host=host,
-                port=port,
-                username=username,
-                private_key_path=(
-                    str(private_key_path) if private_key_path is not None else None
-                ),
-                ssh_config_host=ssh_config_host,
-                remote_command=remote_command,
-            ),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=PAIRING_SSH_TIMEOUT_SECONDS,
-        )
+        result = capture_ssh_command([*command, remote_command], timeout=PAIRING_SSH_TIMEOUT_SECONDS)
+        if (
+            remote_pair_command is None
+            and pairing_command == DEFAULT_REMOTE_PAIR_COMMAND
+            and result.returncode == 127
+            and not result.stdout.strip()
+            and re.search(
+                r"(?:^|: )(?:boxteam: (?:command )?not found|command not found: boxteam)$",
+                result.stderr.strip(),
+                re.MULTILINE,
+            )
+        ):
+            # 默认发行安装可能不在非交互 PATH 中。仅在远端 shell 未启动 CLI 时尝试安装位置。
+            installed_command = remote_command.replace("boxteam ", '"$HOME/.local/bin/boxteam" ', 1)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, PAIRING_SSH_TIMEOUT_SECONDS)
+            result = capture_ssh_command([*command, installed_command], timeout=remaining)
     except subprocess.TimeoutExpired as error:
         # 复用联邦既有稳定错误码，与 channel 超时同一口径；不新造第二条超时语义。
         raise FederationError(
@@ -208,7 +243,8 @@ def obtain_pairing_credential_over_ssh(
             },
         ) from error
     if result.returncode != 0:
-        detail = result.stderr.strip() or result.stdout.strip() or "SSH 命令无输出"
+        # stdout 是签发结果通道，失败时也可能含有未完成输出的凭据。
+        detail = result.stderr.strip() or f"退出码 {result.returncode}，无 SSH 错误输出"
         raise RuntimeError(f"远程 Gateway SSH 配对失败: {detail}")
     try:
         payload = json.loads(result.stdout)
@@ -236,20 +272,28 @@ async def start_remote_gateway_tunnel(
         remote_host="127.0.0.1",
         remote_port=connection.remote_gateway_port,
     )
-    tunnel = start_ssh_tunnel_process(
-        host=connection.host,
-        port=connection.port,
-        username=connection.username,
-        private_key_path=(
-            Path(connection.private_key_path)
-            if connection.private_key_path is not None
-            else None
-        ),
-        ssh_config_host=connection.ssh_config_host,
-        forwards=(forward,),
-        log_dir=log_dir,
-    )
+    tunnel: ManagedProcess | None = None
+
+    def spawn_owned() -> None:
+        nonlocal tunnel
+        # worker 结算前记录句柄，等待期间取消时仍由当前调用回收。
+        tunnel = start_ssh_tunnel_process(
+            host=connection.host,
+            port=connection.port,
+            username=connection.username,
+            private_key_path=(
+                Path(connection.private_key_path)
+                if connection.private_key_path is not None
+                else None
+            ),
+            ssh_config_host=connection.ssh_config_host,
+            forwards=(forward,),
+            log_dir=log_dir,
+        )
+
     try:
+        await run_sync_shielded(spawn_owned)
+        assert tunnel is not None
         await wait_for_http_ok(
             f"{forward.local_url}/api/gateway/health",
             tunnel.process,
@@ -257,10 +301,11 @@ async def start_remote_gateway_tunnel(
             poll_interval_seconds=health_poll_interval_seconds,
         )
     except BaseException as failure:
-        try:
-            tunnel.close()
-        except BaseException as cleanup_error:
-            raise failure from cleanup_error
+        if tunnel is not None:
+            try:
+                await run_cleanup_shielded(lambda: asyncio.to_thread(tunnel.close))
+            except BaseException as cleanup_error:
+                raise failure from cleanup_error
         raise
     return WorkspaceRuntime(
         service_urls={"workspace_api": forward.local_url},

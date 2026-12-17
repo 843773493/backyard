@@ -55,13 +55,14 @@ def reset_gateway_persistent_state(*, workspace_root: Path, boxteam_home: Path |
         shutil.rmtree(boxteam_home)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class GatewayProcess:
     process: subprocess.Popen[str]
     stdout_file: IO[str]
     stderr_file: IO[str]
     port: int
     shutdown_children: list[psutil.Process] = field(default_factory=list)
+    closed: bool = field(default=False, init=False)
 
 
 def read_gateway_json(
@@ -161,10 +162,11 @@ def start_gateway_process(
     env.pop("BOXTEAM_DEFAULT_BACKEND_URL", None)
     env["PYTHONUNBUFFERED"] = "1"
     env["BOXTEAM_PYTHON_BIN"] = overrides.get("BOXTEAM_PYTHON_BIN", str(python_executable))
-    node_executable = overrides.get("BOXTEAM_NODE_BIN") or shutil.which("node", path=env.get("PATH"))
-    if node_executable is None:
-        raise RuntimeError("Gateway 测试需要 PATH 中存在 node")
-    env["BOXTEAM_NODE_BIN"] = node_executable
+    if "BOXTEAM_NODE_BIN" not in overrides:
+        node_executable = shutil.which("node", path=env.get("PATH"))
+        if node_executable is None:
+            raise RuntimeError("Gateway 测试需要 PATH 中存在 node")
+        env["BOXTEAM_NODE_BIN"] = node_executable
     gateway_root = boxteam_home / "state" / "gateway"
     credential_path = gateway_root / "credentials" / "local-token"
     credential_path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,7 +227,8 @@ def start_gateway_process(
         wait_for_gateway_ready(port, process)
     except BaseException as startup_error:
         try:
-            close_gateway_process(handle)
+            # 就绪检查已报告退出码；已退出的候选只需结清已登记的资源。
+            close_gateway_process(handle, force=process.poll() is not None)
         except BaseException as cleanup_error:  # noqa: BLE001 - 启动和清理错误一并保留
             raise BaseExceptionGroup(
                 "Gateway 测试进程启动失败且清理已启动进程失败",
@@ -236,6 +239,8 @@ def start_gateway_process(
 
 
 def close_gateway_process(handle: GatewayProcess, *, force: bool = False) -> None:
+    if handle.closed:
+        return
     errors: list[BaseException] = []
     for cleanup in (
         # 管理停机总期限120秒，另留普通HTTP连接drain余量；非慢浏览器整组回收上界。
@@ -252,6 +257,7 @@ def close_gateway_process(handle: GatewayProcess, *, force: bool = False) -> Non
             errors.append(error)
     if errors:
         raise BaseExceptionGroup("Gateway 测试进程及日志清理失败", errors)
+    handle.closed = True
     unregister_test_process(handle)
 
 

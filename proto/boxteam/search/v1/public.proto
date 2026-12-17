@@ -68,6 +68,8 @@ message FederatedSearchBranchDTO {
   // 仅真实 HTTP 拒绝携带；本地调度、取消或网络失败不伪造状态码。
   optional int32 http_status = 12;
   repeated boxteam.workspace.v2.SearchDiagnosticDTO diagnostics = 13;
+  // 原查询 owner 已拒绝续点，只能从该分支首屏重新查询。
+  optional bool requery = 14;
 }
 
 message FederatedSearchSummaryDTO {

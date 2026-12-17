@@ -20,6 +20,7 @@ from tests.integration.backend.sessions.test_itemized_dispatch_contract import (
     dispatch_bridge,
     toolset_dispatch_case,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = [
     "dispatch_bridge", "dispatch_saver", "native_dispatch_workspace",
@@ -78,7 +79,7 @@ async def test_rebase_rejects_unprojectable_old_tool_history_without_rewriting_f
 
     assert set(rejected_groups) == unsupported_ids
     assert case.controller.transport.call_count == len(case.dispatches) == 1
-    assert case.saver.list_context_assemblies(case.session, case.thread) == (first,)
+    assert read_retained_request_snapshots(case.saver._storage, case.session, case.thread) == (first,)
     assert _sealed_contract_rows(case) == sealed_rows
     assert case.saver._storage.storage.read_items(case.session, case.thread) == items
     assert case.saver.load_context_source_control_states(owner) == controls

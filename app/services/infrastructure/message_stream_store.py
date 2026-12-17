@@ -9,6 +9,7 @@ import sys
 import zlib
 from collections import OrderedDict, deque
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -16,11 +17,17 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import aclosing
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    ExitStack,
+    aclosing,
+    asynccontextmanager,
+)
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from boxteam_plugin_sdk.tool_ui import ToolUi
@@ -29,11 +36,13 @@ from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
     TurnTerminalStatusWriter,
 )
-from app.core.atomic_fs import atomic_write_bytes, native_io_path
 from app.core.bounded_json import bound_json_value
+from app.core.exceptions import NotFoundError
 from app.core.failures import report_failure
+from app.core.filesystem import atomic_write, fsync_directory, native_io_path
 from app.core.identifier import create_prefixed_id, validate_thread_id
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
+from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
@@ -51,13 +60,85 @@ from app.schemas.internal_v2.message_stream import (
     TranscriptPositionDTO,
     TranscriptSettledDTO,
 )
+from app.schemas.internal_v2.thread_notices import ThreadActivityNoticePage
+from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
+from app.services.infrastructure.message_stream_index import (
+    MessageStreamIndex,
+    StreamRecord,
+)
 
 logger = logging.getLogger(__name__)
+_ReadError = TypeVar("_ReadError", bound=RuntimeError)
+_Frame = TypeVar("_Frame")
+
+
+class MessageStreamRead:
+    """一次公开读取的原占用，长订阅可由存储 owner 主动结清。"""
+
+    def __init__(self) -> None:
+        self.scope = ExitStack()
+        self.ready = asyncio.Event()
+        self.scope.callback(self.ready.set)
+        self._close_observation: Callable[[], Awaitable[None]] | None = None
+
+    def observe(self, source: AsyncGenerator[_Frame, None]) -> _PublicObservation[_Frame]:
+        observation = _PublicObservation(source, self.scope)
+        self._close_observation = observation.aclose
+        self.ready.set()
+        return observation
+
+    async def drain(self) -> None:
+        # 有限读取自然释放。尚在构造的订阅一旦交付，也能立即由服务端结束。
+        await self.ready.wait()
+        if self._close_observation is not None:
+            await self._close_observation()
+
+
+class _PublicObservation(AsyncIterator[_Frame], Generic[_Frame]):
+    def __init__(self, source: AsyncGenerator[_Frame, None], scope: ExitStack) -> None:
+        self._source = source
+        self._scope = scope
+        self._next: asyncio.Task[object] | None = None
+        self._closed = False
+        self._closing = asyncio.Lock()
+
+    def __aiter__(self) -> _PublicObservation[_Frame]:
+        return self
+
+    async def __anext__(self) -> _Frame:
+        if self._closed:
+            raise StopAsyncIteration
+        self._next = asyncio.current_task()
+        try:
+            return await anext(self._source)
+        except asyncio.CancelledError:
+            if self._closed:
+                raise StopAsyncIteration from None
+            raise
+        finally:
+            self._next = None
+
+    async def aclose(self) -> None:
+        async with self._closing:
+            if self._closed:
+                return
+            self._closed = True
+
+            async def finish() -> None:
+                try:
+                    if self._next is not None:
+                        self._next.cancel()
+                        await asyncio.gather(self._next, return_exceptions=True)
+                    await self._source.aclose()
+                finally:
+                    self._scope.close()
+
+            await run_cleanup_shielded(finish)
 
 
 def _report_read_failure(
-    error: MessageStreamError, *, diagnostic: str, cause: BaseException | None = None,
-) -> MessageStreamError:
+    error: _ReadError, *, diagnostic: str, cause: BaseException | None = None,
+) -> _ReadError:
     """读取拒绝共用诊断出口，日志次错不能替换原校验或原生错误。"""
     original = cause if cause is not None else error
     original.add_note(diagnostic)
@@ -77,15 +158,20 @@ MESSAGE_STREAM_INDEX_LOCK_SHARDS = 64
 # 消息事件日志逐事件持久化；状态快照只是恢复加速索引，不需要逐 token 写入。
 MESSAGE_STREAM_SNAPSHOT_INTERVAL_EVENTS = 32
 MESSAGE_STREAM_REPLAY_BATCH_EVENTS = 256
+MESSAGE_STREAM_MAINTENANCE_SESSIONS = 32
+MESSAGE_STREAM_MAINTENANCE_STREAMS = 64
+MESSAGE_STREAM_MAINTENANCE_SECONDS = 1.0
 TRANSCRIPT_SETTLED_CACHE_MAX_THREADS = 256
 RECOVERED_TOOL_RESULT_UNKNOWN = "工作区后端重启，工具执行结果未知；未确认执行完成，不会自动重放。"
 INTERRUPTING_ALLOWED_EVENT_TYPES = frozenset(
     {
         "block.completed",
         "model.completed",
+        "model.usage",
         "model.failed",
         "tool_call.completed",
         "tool.completed",
+        "tool.items_committed",
         "stream.interrupted",
         "stream.failed",
         "stream.snapshot",
@@ -96,6 +182,16 @@ INTERRUPTING_ALLOWED_EVENT_TYPES = frozenset(
 
 class MessageStreamNotFoundError(MessageStreamError):
     """请求的消息流不存在。"""
+
+
+class MessageStreamExpiredError(MessageStreamError):
+    def __init__(self, turn_stream_id: str) -> None:
+        self.turn_stream_id = turn_stream_id
+        super().__init__(f"消息流原始过程已过期: turn_stream_id={turn_stream_id}")
+
+
+class MessageStreamMissingProcessError(RuntimeError):
+    """仍应存在的原过程文件缺失。"""
 
 
 class MessageStreamCursorGoneError(MessageStreamError):
@@ -141,10 +237,51 @@ class MessageStreamSubscriptionOverflowError(MessageStreamError):
 
 
 @dataclass(slots=True)
+class _StreamLock:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+
+
+@dataclass(slots=True)
+class MessageStreamRetirementBatch:
+    catalog_nodes: int = 0
+    sessions: int = 0
+    candidates: int = 0
+    expired: int = 0
+    cleaned: int = 0
+    released_bytes: int = 0
+
+
+@dataclass(slots=True)
 class _ThreadObservation:
     listeners: set[asyncio.Event] = field(default_factory=set)
     generation: int = 0
+    internal_execution_id: str | None = None
     history_read: asyncio.Task[TranscriptHistoryVersionDTO | None] | None = None
+    pending_reads: set[asyncio.Task[object]] = field(default_factory=set)
+
+    # 活动观察者共用定点投影；不是事件账本，完整重放仍从原历史按流帧读取。
+    notice_reads: OrderedDict[tuple[str, int, str], asyncio.Task[TranscriptContextNoticesDTO | None]] = field(default_factory=OrderedDict)
+
+    async def read_notices(
+        self, event: dict[str, Any],
+        read: Callable[[dict[str, Any]], Awaitable[TranscriptContextNoticesDTO | None]],
+    ) -> TranscriptContextNoticesDTO | None:
+        key = (str(event["turn_stream_id"]), int(event["event_seq"]), str(event["type"]))
+        task = self.notice_reads.get(key)
+        if task is None:
+            task = asyncio.create_task(read(event))
+            self.pending_reads.add(task)
+            task.add_done_callback(self.pending_reads.discard)
+            def finish(finished: asyncio.Task[TranscriptContextNoticesDTO | None]) -> None:
+                if (finished.cancelled() or finished.exception() is not None) and self.notice_reads.get(key) is finished:
+                    del self.notice_reads[key]
+
+            task.add_done_callback(finish)
+            self.notice_reads[key] = task
+            if len(self.notice_reads) > 4:
+                self.notice_reads.popitem(last=False)
+        return await asyncio.shield(task)
 
     async def read_version(
         self, read: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
@@ -158,6 +295,8 @@ class _ThreadObservation:
                 return version if self.generation == generation else None
 
             task = asyncio.create_task(read_once())
+            self.pending_reads.add(task)
+            task.add_done_callback(self.pending_reads.discard)
             task.add_done_callback(self._finish_read)
             self.history_read = task
         return await asyncio.shield(task)
@@ -257,7 +396,7 @@ class MessageStreamWriter:
         """返回不消耗 event_seq 的 snapshot 控制帧。"""
         return await self._store.snapshot_event(self.turn_stream_id)
 
-    async def close_from_execution(self, owner: TurnTerminalStatusWriter, admission: ExecutionAdmission) -> dict[str, Any]:
+    async def close_from_execution(self, owner: TurnTerminalStatusWriter, admission: ExecutionAdmission) -> dict[str, Any] | None:
         """收尾只消费 rollout 已提交事实，失败落盘失败时不会发布成功镜像。"""
         terminal = await run_sync_shielded(owner.execution_terminal_result, admission)
         if terminal is None:
@@ -277,16 +416,21 @@ class MessageStreamStore:
         self._path_resolver = path_resolver
         self._workspace_id = workspace_id
         self._subscriber_queue_size = subscriber_queue_size
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, _StreamLock] = {}
         self._index_locks: tuple[asyncio.Lock, ...] = tuple(
             asyncio.Lock() for _ in range(MESSAGE_STREAM_INDEX_LOCK_SHARDS)
         )
+        self._failed_activity_indexes: set[str] = set()
         self._pending_snapshots: dict[str, Mapping[str, Any]] = {}
         self._snapshot_tasks: dict[str, asyncio.Task[None]] = {}
         self._states: dict[str, dict[str, Any]] = {}
         # 终态统一核算快照与幂等/重放共用的事件正文，只在发布新版本时计费。
         self._terminal_state_sizes: dict[str, tuple[dict[str, Any], int]] = {}
         self._subscriptions: dict[str, set[MessageStreamSubscription]] = {}
+        self._readers: dict[str, int] = {}
+        self._public_reads: dict[tuple[str, str], set[MessageStreamRead]] = {}
+        self._maintenance_after_session = ""
+        self._maintenance_after_stream: tuple[str, int, str] | None = None
         self._active_thread_streams: dict[tuple[str, str], str] = {}
         self._thread_observers: dict[tuple[str, str], _ThreadObservation] = {}
         # 只为短暂断线保留每个近期 Thread 的最后一次实时收敛，不是历史或未读存储。
@@ -329,7 +473,7 @@ class MessageStreamStore:
         # 锁被持有时说明仍有协程在提交或等待同一 Turn，此时绝不能移除，否则
         # 等待者与新锁会并行进入同一临界区，重新破坏 event_seq 串行性。
         lock = self._locks.get(turn_stream_id)
-        if lock is not None and not lock.locked():
+        if lock is not None and not lock.users:
             self._locks.pop(turn_stream_id, None)
 
     def _touch_cached_state(
@@ -372,6 +516,7 @@ class MessageStreamStore:
                     for index, (stream_id, _) in enumerate(terminal_entries)
                     if stream_id != protected_stream_id
                     and not self._subscriptions.get(stream_id)
+                    and not self._readers.get(stream_id)
                 ),
                 None,
             )
@@ -383,8 +528,19 @@ class MessageStreamStore:
             self._evict_stream_cache(stream_id)
 
 
-    def _lock_for(self, turn_stream_id: str) -> asyncio.Lock:
-        return self._locks.setdefault(turn_stream_id, asyncio.Lock())
+    @asynccontextmanager
+    async def _lock_for(self, turn_stream_id: str) -> AsyncIterator[None]:
+        state = self._locks.get(turn_stream_id)
+        if state is None:
+            state = self._locks[turn_stream_id] = _StreamLock()
+        state.users += 1
+        try:
+            async with state.lock:
+                yield
+        finally:
+            state.users -= 1
+            if not state.users and turn_stream_id not in self._states:
+                del self._locks[turn_stream_id]
 
     def _index_lock_for(self, session_id: str) -> asyncio.Lock:
         # 分片锁池：同一 session_id 恒得同一把锁（保住互斥），数量恒为分片数
@@ -481,6 +637,23 @@ class MessageStreamStore:
     def _index_path(self, session_id: str) -> Path:
         return self._stream_dir(session_id) / "index.json"
 
+    def _stream_index(self, session_id: str) -> MessageStreamIndex:
+        return MessageStreamIndex(self._stream_dir(session_id))
+
+    def _publish_current_stream(
+        self, session_id: str, mapping: Mapping[str, dict[str, str]], state: Mapping[str, Any],
+    ) -> None:
+        activities = self._stream_index(session_id)
+        if not activities.available():
+            activities.prepare()
+        self._write_index(session_id, mapping)
+        try:
+            activities.recover(state, current=True)
+        except Exception:
+            # 原定位已发布，索引失效时不能把旧候选或空页当作新流的事实。
+            self._failed_activity_indexes.add(session_id)
+            raise
+
     def _applied_event_ids_path(self, session_id: str, turn_stream_id: str) -> Path:
         self._validate_stream_id(turn_stream_id, context=f"session_id={session_id} artifact=applied_event_ids")
         return self._stream_dir(session_id) / f"{turn_stream_id}.applied-event-ids.json"
@@ -537,7 +710,7 @@ class MessageStreamStore:
         entries: Mapping[str, Mapping[str, Any]],
     ) -> None:
         path = self._applied_event_ids_path(session_id, turn_stream_id)
-        atomic_write_bytes(path, json.dumps(
+        atomic_write(path, json.dumps(
             dict(entries), ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8"))
 
@@ -1061,16 +1234,14 @@ class MessageStreamStore:
             ) from error
         return threads
 
-    async def _load_state(self, session_id: str, turn_stream_id: str) -> dict[str, Any]:
-        """内部加载只读版本；已发布状态由提交整体替换。"""
-        async with self._lock_for(turn_stream_id):
-            cached = self._states.get(turn_stream_id)
-            if cached is None:
-                await self._load_state_from_disk(session_id, turn_stream_id)
-                cached = self._states[turn_stream_id]
-            else:
-                self._touch_cached_state(turn_stream_id, cached)
-            return cached
+    async def _load_state_locked(self, session_id: str, turn_stream_id: str) -> dict[str, Any]:
+        cached = self._states.get(turn_stream_id)
+        if cached is None:
+            await self._load_state_from_disk(session_id, turn_stream_id)
+            cached = self._states[turn_stream_id]
+        else:
+            self._touch_cached_state(turn_stream_id, cached)
+        return cached
 
     async def _load_state_from_disk(self, session_id: str, turn_stream_id: str) -> None:
         # 调用方持有原 Turn 锁；worker 完整校验后，缓存只在事件循环中统一发布。
@@ -1214,14 +1385,30 @@ class MessageStreamStore:
         if turn_stream_id is not None:
             self._validate_stream_id(turn_stream_id, context=f"session_id={session_id} artifact=request")
         async with self._index_lock_for(session_id):
-            index = self._read_index(session_id)
-            resolved_stream_id = turn_stream_id if turn_stream_id is not None else index.get(thread_id, {}).get(turn_id)
-            if resolved_stream_id is not None and execution_id is not None:
-                previous = await self._load_state(session_id, resolved_stream_id)
-                if previous.get("execution_id") != execution_id:
-                    if turn_stream_id is not None or previous["stream_status"] not in TERMINAL_STREAM_STATUSES:
-                        raise MessageStreamError("前序消息流尚未结束或指定流属于其它 execution")
-                    resolved_stream_id = None
+            index = await run_sync_shielded(self._read_index, session_id)
+            activities = self._stream_index(session_id)
+            exact = None
+            if execution_id is not None and turn_stream_id is None and activities.available():
+                exact = await run_sync_shielded(activities.execution_stream, thread_id, turn_id, execution_id)
+            resolved_stream_id = turn_stream_id or (exact.stream_id if exact else index.get(thread_id, {}).get(turn_id))
+            if resolved_stream_id is not None:
+                async with self._lock_for(resolved_stream_id):
+                    record = await run_sync_shielded(activities.stream, resolved_stream_id) if activities.available() else None
+                    if record is not None and record.expired:
+                        self._require_stream_scope(record, thread_id, turn_id, execution_id if turn_stream_id else None)
+                        if turn_stream_id or execution_id is None or record.execution_id == execution_id:
+                            raise MessageStreamExpiredError(resolved_stream_id)
+                        # 回收前已由原执行 owner 核验精确终态。新准入只创建自己的流。
+                        resolved_stream_id = None
+                    else:
+                        previous = await self._load_retained_state(session_id, resolved_stream_id, record)
+                        if (previous["session_id"], previous["thread_id"], previous["turn_id"]) != (session_id, thread_id, turn_id):
+                            raise MessageStreamError("消息流关联键不匹配")
+                        previous_execution = record.execution_id if record else previous.get("execution_id")
+                        if execution_id is not None and previous_execution != execution_id:
+                            if turn_stream_id is not None or previous["stream_status"] not in TERMINAL_STREAM_STATUSES:
+                                raise MessageStreamError("前序消息流尚未结束或指定流属于其它 execution")
+                            resolved_stream_id = None
             if resolved_stream_id is None:
                 resolved_stream_id = create_prefixed_id("strm")
                 self._validate_stream_id(resolved_stream_id, context=f"session_id={session_id} artifact=generated")
@@ -1248,26 +1435,64 @@ class MessageStreamStore:
                     opened["started_at"] = started_at
                 await writer.commit("stream.opened", opened)
                 index.setdefault(thread_id, {})[turn_id] = resolved_stream_id
-                self._write_index(session_id, index)
+                await run_sync_shielded(self._publish_current_stream, session_id, index, self._cached_state(resolved_stream_id))
                 self._set_active_thread_stream(session_id, thread_id, resolved_stream_id)
                 return writer
-        state = await self._load_state(session_id, resolved_stream_id)
-        if (state["session_id"], state["thread_id"], state["turn_id"]) != (session_id, thread_id, turn_id):
-            raise MessageStreamError(
-                "消息流关联键不匹配: "
-                "turn_stream_id="
-                f"{resolved_stream_id} session_id={session_id} turn_id={turn_id}"
+            if not self._is_terminal_snapshot(previous):
+                self._set_active_thread_stream(session_id, thread_id, resolved_stream_id)
+            return MessageStreamWriter(
+                self, session_id=session_id, thread_id=thread_id, turn_id=turn_id,
+                turn_stream_id=resolved_stream_id, job_id=job_id or previous.get("job_id"),
             )
-        if not self._is_terminal_snapshot(state):
-            self._set_active_thread_stream(session_id, thread_id, resolved_stream_id)
-        return MessageStreamWriter(
-            self,
-            session_id=session_id,
-            thread_id=thread_id,
-            turn_id=turn_id,
-            turn_stream_id=resolved_stream_id,
-            job_id=job_id or state.get("job_id"),
-        )
+
+    @staticmethod
+    def _require_stream_scope(record: StreamRecord, thread_id: str, turn_id: str | None, execution_id: str | None) -> None:
+        if (record.thread_id, record.turn_id) != (thread_id, turn_id) or (
+            execution_id is not None and record.execution_id != execution_id
+        ):
+            raise MessageStreamNotFoundError("消息流关联键不匹配，请核对 Thread、Turn 和执行身份")
+
+    async def _load_retained_state(
+        self, session_id: str, stream_id: str, record: StreamRecord | None,
+    ) -> dict[str, Any]:
+        if record is not None and record.expired:
+            raise MessageStreamExpiredError(stream_id)
+        if record is not None and stream_id not in self._states:
+            await run_sync_shielded(self._require_process_files, session_id, stream_id, record.process_files or 1)
+        return await self._load_state_locked(session_id, stream_id)
+
+    def _pin_stream(self, stream_id: str, scope: ExitStack) -> None:
+        self._readers[stream_id] = self._readers.get(stream_id, 0) + 1
+
+        def release() -> None:
+            self._readers[stream_id] -= 1
+            if not self._readers[stream_id]:
+                del self._readers[stream_id]
+
+        scope.callback(release)
+
+    async def admit_public_read(
+        self, session_id: str, thread_id: str, read: MessageStreamRead, *,
+        admission: AbstractAsyncContextManager[None],
+    ) -> None:
+        """逻辑可读性检查和登记占用共用原目录准入，随后才读取正文。"""
+        key = session_id, thread_id
+        async with admission:
+            await run_sync_shielded(self._path_resolver.resolve_readable_thread_node, session_id, thread_id)
+            readers = self._public_reads.setdefault(key, set())
+            readers.add(read)
+
+            def release() -> None:
+                readers.remove(read)
+                if not readers:
+                    del self._public_reads[key]
+
+            read.scope.callback(release)
+
+    async def drain_thread_reads(self, session_id: str, thread_id: str) -> None:
+        """目录拒绝新读后，结束目标订阅并等待原有限读取完成。"""
+        readers = tuple(self._public_reads.get((session_id, thread_id), ()))
+        await asyncio.gather(*(read.drain() for read in readers))
 
     async def open_existing(
         self,
@@ -1277,49 +1502,58 @@ class MessageStreamStore:
         turn_id: str,
         turn_stream_id: str | None = None,
         execution_id: str | None = None,
+        read_scope: ExitStack | None = None,
     ) -> MessageStreamWriter:
         """只读取已持久化的消息流，不为历史查询创建空流。"""
         validate_thread_id(thread_id)
         self._path_resolver.resolve_thread_node(session_id, thread_id)
         if turn_stream_id is not None:
             self._validate_stream_id(turn_stream_id, context=f"session_id={session_id} artifact=request")
+        activities = self._stream_index(session_id)
         async with self._index_lock_for(session_id):
-            index = self._read_index(session_id)
-            resolved_stream_id = turn_stream_id if turn_stream_id is not None else index.get(thread_id, {}).get(turn_id)
+            available = activities.available()
+            exact = None
+            if turn_stream_id is None and execution_id is not None and available:
+                exact = await run_sync_shielded(activities.execution_stream, thread_id, turn_id, execution_id)
+            resolved_stream_id = turn_stream_id or (exact.stream_id if exact else None)
+            if resolved_stream_id is None:
+                index = await run_sync_shielded(self._read_index, session_id)
+                resolved_stream_id = index.get(thread_id, {}).get(turn_id)
         if resolved_stream_id is None:
             raise MessageStreamNotFoundError(
                 f"消息流不存在: session_id={session_id} turn_id={turn_id}"
             )
-        state = await self._load_state(session_id, resolved_stream_id)
-        if execution_id is not None and state.get("execution_id") != execution_id:
-            raise MessageStreamNotFoundError(f"execution 消息流尚未建立: execution_id={execution_id}")
-        if (state["session_id"], state["thread_id"], state["turn_id"]) != (session_id, thread_id, turn_id):
-            raise MessageStreamError(
-                "消息流关联键不匹配: "
-                "turn_stream_id="
-                f"{resolved_stream_id} session_id={session_id} turn_id={turn_id}"
+        async with self._lock_for(resolved_stream_id):
+            record = await run_sync_shielded(activities.stream, resolved_stream_id) if available else None
+            if record is not None:
+                self._require_stream_scope(record, thread_id, turn_id, execution_id)
+                if record.expired:
+                    raise MessageStreamExpiredError(resolved_stream_id)
+            state = await self._load_retained_state(session_id, resolved_stream_id, record)
+            if record is None and execution_id is not None and state.get("execution_id") != execution_id:
+                raise MessageStreamNotFoundError(f"execution 消息流尚未建立: execution_id={execution_id}")
+            if (state["session_id"], state["thread_id"], state["turn_id"]) != (session_id, thread_id, turn_id):
+                raise MessageStreamError("消息流关联键不匹配")
+            if read_scope is not None:
+                self._pin_stream(resolved_stream_id, read_scope)
+            return MessageStreamWriter(
+                self, session_id=session_id, thread_id=thread_id, turn_id=turn_id,
+                turn_stream_id=resolved_stream_id, job_id=state.get("job_id"),
             )
-        return MessageStreamWriter(
-            self,
-            session_id=session_id,
-            thread_id=thread_id,
-            turn_id=turn_id,
-            turn_stream_id=resolved_stream_id,
-            job_id=state.get("job_id"),
-        )
 
     async def requested_interrupt_id(self, admission: ExecutionAdmission) -> str | None:
         """冷恢复读取原 execution 的中断请求，无流时不创建记录。"""
         if admission.turn_id is None:
             return None
-        try:
-            stream = await self.open_existing(
-                session_id=admission.session_id, thread_id=admission.thread_id,
-                turn_id=admission.turn_id, execution_id=admission.execution_id,
-            )
-        except MessageStreamNotFoundError:
-            return None
-        state = await self.get_state(stream.turn_stream_id)
+        with ExitStack() as scope:
+            try:
+                stream = await self.open_existing(
+                    session_id=admission.session_id, thread_id=admission.thread_id,
+                    turn_id=admission.turn_id, execution_id=admission.execution_id, read_scope=scope,
+                )
+            except (MessageStreamNotFoundError, MessageStreamExpiredError):
+                return None
+            state = await self.get_state(stream.turn_stream_id)
         interrupt = state.get("interrupt_state")
         return interrupt["request_id"] if isinstance(interrupt, Mapping) and interrupt.get("status") == "requested" else None
 
@@ -1329,10 +1563,16 @@ class MessageStreamStore:
         turn_id = admission.turn_id
         if turn_id is None:
             raise ValueError("中断终态消息流需要真实 Turn")
-        stream = await self.open_existing(
-            session_id=admission.session_id, thread_id=admission.thread_id,
-            turn_id=turn_id, execution_id=admission.execution_id,
-        )
+        try:
+            stream = await self.open_existing(
+                session_id=admission.session_id, thread_id=admission.thread_id,
+                turn_id=turn_id, execution_id=admission.execution_id,
+            )
+        except MessageStreamExpiredError as expired:
+            stream = MessageStreamWriter(
+                self, session_id=admission.session_id, thread_id=admission.thread_id, turn_id=turn_id,
+                turn_stream_id=expired.turn_stream_id, job_id=admission.job_id,
+            )
         await stream.close_from_execution(owner, admission)
 
     async def get_event(self, turn_stream_id: str, event_id: str) -> dict[str, Any] | None:
@@ -1571,6 +1811,7 @@ class MessageStreamStore:
             applied_event=event if event_id is not None else None,
         )
         session_id = str(state["session_id"])
+        affects_notices = event_type.startswith("activity.") or self._is_terminal_event(event)
         try:
             append_task = asyncio.create_task(
                 self._persist_event(session_id, turn_stream_id, record)
@@ -1581,6 +1822,8 @@ class MessageStreamStore:
 
             try:
                 snapshot_persisted = await asyncio.shield(append_task)
+                if affects_notices:
+                    await run_sync_shielded(self._stream_index(session_id).update, state, next_state, payload.get("activity_id"))
                 size_bytes = (
                     await run_sync_shielded(self._cached_stream_size_bytes, next_state, {
                         **self._event_ids.get(turn_stream_id, {}), event["event_id"]: event,
@@ -1590,7 +1833,7 @@ class MessageStreamStore:
                 # 持有 Turn 锁直到追加、必要快照和裁剪全部结算；重复取消
                 # 也不能让下一提交复用旧 checkpoint 的序号。
                 await run_cleanup_shielded(settle_append)
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as error:
             # append/fsync 失败或取消后，磁盘可能已经包含完整记录，也可能只包含
             # 半条记录。重新扫描并截断未完成尾部，避免进程内继续沿用旧
             # checkpoint，下一次提交复用已经写过的 event_seq。
@@ -1599,7 +1842,18 @@ class MessageStreamStore:
             self._event_ids.pop(turn_stream_id, None)
             self._event_ids_loaded.discard(turn_stream_id)
             self._replay_events.pop(turn_stream_id, None)
-            await run_cleanup_shielded(lambda: self._load_state_from_disk(session_id, turn_stream_id))
+
+            async def recover_append() -> None:
+                await self._load_state_from_disk(session_id, turn_stream_id)
+                if affects_notices:
+                    await run_sync_shielded(self._stream_index(session_id).recover, self._states[turn_stream_id])
+
+            try:
+                await run_cleanup_shielded(recover_append)
+            except Exception as recovery_error:
+                if affects_notices:
+                    self._failed_activity_indexes.add(session_id)
+                raise error from recovery_error
             raise
         self._event_ids.setdefault(turn_stream_id, {})[event["event_id"]] = event
         self._event_ids_loaded.add(turn_stream_id)
@@ -1778,178 +2032,493 @@ class MessageStreamStore:
         self._touch_cached_state(turn_stream_id, cached)
         return cached
 
+    def _readable_stream_index(self, session_id: str) -> MessageStreamIndex | None:
+        index = self._stream_index(session_id)
+        available = index.available()
+        if session_id in self._failed_activity_indexes or not available and self._index_path(session_id).is_file():
+            raise MessageStreamError(f"消息流活动索引不可用，需重启工作区后端恢复: session_id={session_id}")
+        return index if available else None
+
+    async def failed_activity_notices(
+        self, session_id: str, thread_id: str, turn_id: str, *,
+        execution_id: str | None = None,
+    ) -> ThreadActivityNoticePage:
+        index = self._readable_stream_index(session_id)
+        if index is None:
+            return ThreadActivityNoticePage()
+        return await run_sync_shielded(index.first_page, thread_id, turn_id, execution_id)
+
+    async def adjacent_activity_notices(
+        self, session_id: str, thread_id: str, notice_id: str, *, newer: bool,
+    ) -> ThreadActivityNoticePage:
+        kind, _, source = notice_id.partition(":")
+        stream_id, separator, activity_id = source.partition(":")
+        if kind != "activity" or not separator or not activity_id:
+            raise MessageStreamNotFoundError("活动提醒位置不存在")
+        try:
+            self._validate_stream_id(stream_id, context=f"session_id={session_id} artifact=request")
+        except MessageStreamError as error:
+            raise MessageStreamNotFoundError("活动提醒位置不存在") from error
+        index = self._readable_stream_index(session_id)
+        page = await run_sync_shielded(index.adjacent_page, thread_id, stream_id, notice_id, newer=newer) if index else None
+        if page is None:
+            raise MessageStreamNotFoundError("活动提醒位置不存在")
+        return page
+
+    async def verify_activity_notices(
+        self, session_id: str, thread_id: str, stream_id: str, notice_ids: set[str],
+    ) -> set[str]:
+        # 重试可能已替换 Turn 的当前流。确认仍须查点击时那次运行。
+        try:
+            self._validate_stream_id(stream_id, context=f"session_id={session_id} artifact=request")
+        except MessageStreamError:
+            return set()
+        index = self._readable_stream_index(session_id)
+        if index is None or not notice_ids:
+            return set()
+        return await run_sync_shielded(index.verify, thread_id, stream_id, notice_ids)
+
     async def get_state(self, turn_stream_id: str) -> dict[str, Any]:
         # 提交整体替换缓存状态；线程复制捕获的版本，不阻塞事件循环或重复复制控制帧。
         return await asyncio.to_thread(copy.deepcopy, self._cached_state(turn_stream_id))
 
     async def reconcile_job_tools(
-        self, *, session_id: str, thread_id: str, job_id: str,
-        terminal_status_writer: TurnTerminalStatusWriter,
+        self, *, admission: ExecutionAdmission, terminal_status_writer: TurnTerminalStatusWriter,
     ) -> int:
         """先持久化原 attempt 的真实终态，再闭合它的消息流镜像。"""
-        validate_thread_id(thread_id)
+        if admission.turn_id is None:
+            return 0
+        session_id, thread_id, job_id = admission.session_id, admission.thread_id, admission.job_id
+        try:
+            stream = await self.open_existing(
+                session_id=session_id, thread_id=thread_id,
+                turn_id=admission.turn_id, execution_id=admission.execution_id,
+            )
+        except (MessageStreamNotFoundError, MessageStreamExpiredError):
+            return 0
+        stream_id = stream.turn_stream_id
+        state = await self.get_state(stream_id)
+        if state["job_id"] != job_id:
+            raise MessageStreamError("工具恢复的持久消息流与原 Job owner 不一致")
+        if state["stream_status"] in TERMINAL_STREAM_STATUSES:
+            return 0
         reconciled = 0
-        for turn_id, stream_id in self._read_index(session_id).get(thread_id, {}).items():
-            state = await self._load_state(session_id, stream_id)
-            if state.get("job_id") != job_id:
+        for attempt in state["tool_executions"]:
+            if attempt["status"] != "running":
                 continue
-            if (state.get("session_id"), state.get("thread_id"), state.get("turn_id")) != (session_id, thread_id, turn_id):
-                raise MessageStreamError("工具恢复的持久消息流与原 Job owner 不一致")
-            if state["stream_status"] in TERMINAL_STREAM_STATUSES:
-                continue
-            for attempt in state["tool_executions"]:
-                if attempt["status"] != "running":
-                    continue
-                completion = ToolResultCompletion(
-                    model_call_id=attempt.get("model_call_id"),
-                    tool_call_id=attempt.get("tool_call_id"),
-                    tool_invocation_id=attempt.get("tool_invocation_id"),
-                    tool_attempt_id=attempt.get("tool_attempt_id"),
-                    tool_name=attempt.get("tool_name"), content=RECOVERED_TOOL_RESULT_UNKNOWN,
-                    tool_outcome="unknown",
-                    tool_execution=replace(
-                        ToolExecutionEvidence.from_started_snapshot(state, attempt),
-                        status="failed", outcome="outcome_unknown",
+            completion = ToolResultCompletion(
+                model_call_id=attempt.get("model_call_id"),
+                tool_call_id=attempt.get("tool_call_id"),
+                tool_invocation_id=attempt.get("tool_invocation_id"),
+                tool_attempt_id=attempt.get("tool_attempt_id"),
+                tool_name=attempt.get("tool_name"), content=RECOVERED_TOOL_RESULT_UNKNOWN,
+                tool_outcome="unknown",
+                tool_execution=replace(
+                    ToolExecutionEvidence.from_started_snapshot(state, attempt),
+                    status="failed", outcome="outcome_unknown",
+                ),
+            )
+            if completion.tool_attempt_id != attempt.get("tool_execution_id"):
+                raise MessageStreamError("工具恢复的 execution/attempt 身份不一致")
+            item = await asyncio.to_thread(
+                terminal_status_writer.commit_tool_result,
+                session_id=session_id, thread_id=thread_id, job_id=job_id,
+                completion=completion, recovery=True,
+            )
+            payload = item.payload
+            outcome = payload["tool_outcome"]
+            stream_outcome = (
+                "outcome_unknown" if outcome == "unknown"
+                else "success" if outcome == "success"
+                else "provider_error"
+            )
+            evidence = item.tool_execution
+            await self.commit(
+                stream_id, "tool.completed", {
+                    **({"execution_completed_at": evidence.execution_completed_at}
+                       if evidence is not None else {}),
+                    "tool_execution_id": completion.tool_attempt_id,
+                    "tool_call_id": completion.tool_call_id,
+                    "tool_invocation_id": completion.tool_invocation_id,
+                    "tool_attempt_id": completion.tool_attempt_id,
+                    "tool_name": attempt["tool_name"],
+                    "status": "completed" if outcome in {"success", "unknown"} else "failed",
+                    "outcome": stream_outcome,
+                    "completion_reason": (
+                        "execution_lost" if outcome == "unknown"
+                        else "user_interrupt" if outcome == "cancelled"
+                        else "tool_completed"
                     ),
-                )
-                if completion.tool_attempt_id != attempt.get("tool_execution_id"):
-                    raise MessageStreamError("工具恢复的 execution/attempt 身份不一致")
-                item = await asyncio.to_thread(
-                    terminal_status_writer.commit_tool_result,
-                    session_id=session_id, thread_id=thread_id, job_id=job_id,
-                    completion=completion, recovery=True,
-                )
-                payload = item.payload
-                outcome = payload["tool_outcome"]
-                stream_outcome = (
-                    "outcome_unknown" if outcome == "unknown"
-                    else "success" if outcome == "success"
-                    else "provider_error"
-                )
-                evidence = item.tool_execution
-                await self.commit(
-                    stream_id, "tool.completed", {
-                        **({"execution_completed_at": evidence.execution_completed_at}
-                           if evidence is not None else {}),
-                        "tool_execution_id": completion.tool_attempt_id,
-                        "tool_call_id": completion.tool_call_id,
-                        "tool_invocation_id": completion.tool_invocation_id,
-                        "tool_attempt_id": completion.tool_attempt_id,
-                        "tool_name": attempt["tool_name"],
-                        "status": "completed" if outcome in {"success", "unknown"} else "failed",
-                        "outcome": stream_outcome,
-                        "completion_reason": (
-                            "execution_lost" if outcome == "unknown"
-                            else "user_interrupt" if outcome == "cancelled"
-                            else "tool_completed"
-                        ),
-                        "result": payload["content"],
-                    }, model_call_id=completion.model_call_id,
-                    tool_execution_id=completion.tool_attempt_id,
-                    tool_call_id=completion.tool_call_id,
-                    tool_invocation_id=completion.tool_invocation_id,
-                    tool_attempt_id=completion.tool_attempt_id, job_id=job_id,
-                    event_id=f"tool-terminal:{item.item_id}",
-                )
-                reconciled += 1
+                    "result": payload["content"],
+                }, model_call_id=completion.model_call_id,
+                tool_execution_id=completion.tool_attempt_id,
+                tool_call_id=completion.tool_call_id,
+                tool_invocation_id=completion.tool_invocation_id,
+                tool_attempt_id=completion.tool_attempt_id, job_id=job_id,
+                event_id=f"tool-terminal:{item.item_id}",
+            )
+            reconciled += 1
         return reconciled
+
+    def _process_paths(self, session_id: str, stream_id: str) -> tuple[Path, Path, Path]:
+        events = native_io_path(self._stream_path(session_id, stream_id))
+        return (
+            events, events.with_suffix(".state.json"), events.with_suffix(".applied-event-ids.json"),
+        )
+
+    def _require_process_files(self, session_id: str, stream_id: str, files: int) -> None:
+        for bit, path in enumerate(self._process_paths(session_id, stream_id)):
+            if files & (1 << bit) and (not path.is_file() or path.stat().st_size == 0):
+                raise _report_read_failure(
+                    MessageStreamMissingProcessError(f"保留期内消息流原件缺失: session_id={session_id} turn_stream_id={stream_id}"),
+                    diagnostic=f"消息流原件缺失: path={path}",
+                )
+
+    def _settle_stream(
+        self, activities: MessageStreamIndex, stream_id: str, admission: ExecutionAdmission,
+        terminal: ExecutionTerminalResult,
+    ) -> None:
+        files = sum(1 << bit for bit, path in enumerate(self._process_paths(admission.session_id, stream_id))
+                    if path.is_file())
+        self._require_process_files(admission.session_id, stream_id, 1)
+        settled_at = int(datetime.now(UTC).timestamp() * 1_000_000)
+        activities.settle(stream_id, admission.execution_id, admission.job_id, terminal.commit_id,
+                          terminal.outcome, settled_at, files)
 
     async def mirror_terminal_result(
         self, turn_stream_id: str, admission: ExecutionAdmission, terminal: ExecutionTerminalResult,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         """只把原 convergence 已提交结果镜像为原消息事件，稳定 ID 绑定提交。"""
-        state = await self.get_state(turn_stream_id)
-        if (state["session_id"], state["thread_id"], state.get("job_id")) != (
-            admission.session_id, admission.thread_id, admission.job_id,
-        ):
-            raise MessageStreamError("消息流与 terminal execution admission 归属冲突")
-        if state.get("execution_id") not in (None, admission.execution_id):
-            raise MessageStreamError("消息流与 terminal execution identity 不一致")
-        if admission.turn_id is not None and state["turn_id"] != admission.turn_id:
-            raise MessageStreamError("消息流与 terminal Turn 归属冲突")
-        payload: dict[str, Any] = {
-            "terminal_commit_id": terminal.commit_id, "terminal_outcome": terminal.outcome,
-        }
-        if terminal.outcome in {"completed", "completed_empty"}:
-            event_type = "stream.completed"
-            payload["status"] = "completed"
-        elif terminal.outcome in {"cancelled", "interrupted"}:
-            event_type = "stream.interrupted"
-            interrupt = state.get("interrupt_state")
-            if isinstance(interrupt, Mapping) and interrupt.get("request_id"):
-                payload["interrupt_request_id"] = interrupt["request_id"]
-            payload["status"] = "interrupted"
-        else:
-            event_type = "stream.failed"
-            payload.update(terminal.failure or {"code": terminal.outcome, "message": "此执行未记录失败详情"})
-            payload["resumable"] = False
-            interrupt = state.get("interrupt_state")
-            payload["after_interrupt_requested"] = terminal.after_interrupt_requested or (
-                isinstance(interrupt, Mapping) and interrupt.get("status") == "requested"
+        async with self._lock_for(turn_stream_id):
+            activities = self._stream_index(admission.session_id)
+            record = await run_sync_shielded(activities.stream, turn_stream_id)
+            if record is not None and record.expired:
+                self._require_stream_scope(record, admission.thread_id, admission.turn_id, admission.execution_id)
+                if (record.job_id != admission.job_id or record.terminal_commit_id is None
+                        or terminal.commit_id < record.terminal_commit_id):
+                    raise MessageStreamError("迟到结算与已经回收的原执行提交冲突")
+                # 终态仍由 rollout 持有，过期后不生成新的过程事件或序号。
+                return None
+            state = await self._load_retained_state(admission.session_id, turn_stream_id, record)
+            if (state["session_id"], state["thread_id"], state.get("job_id")) != (
+                admission.session_id, admission.thread_id, admission.job_id,
+            ):
+                raise MessageStreamError("消息流与 terminal execution admission 归属冲突")
+            if state.get("execution_id") not in (None, admission.execution_id):
+                raise MessageStreamError("消息流与 terminal execution identity 不一致")
+            if admission.turn_id is not None and state["turn_id"] != admission.turn_id:
+                raise MessageStreamError("消息流与 terminal Turn 归属冲突")
+            event_id = f"terminal:{admission.execution_id}:{terminal.commit_id}"
+            previous = self._event_ids.get(turn_stream_id, {}).get(event_id)
+            payload: dict[str, Any] = {
+                "terminal_commit_id": terminal.commit_id, "terminal_outcome": terminal.outcome,
+            }
+            if terminal.outcome in {"completed", "completed_empty"}:
+                event_type = "stream.completed"
+                payload["status"] = "completed"
+            elif terminal.outcome in {"cancelled", "interrupted"}:
+                event_type = "stream.interrupted"
+                interrupt = state.get("interrupt_state")
+                # 已提交镜像保留当时的中断身份，迟到的 rejected 不能改写它。
+                request_id = (previous["payload"].get("interrupt_request_id") if previous is not None else
+                              terminal.interrupt_request_id or (interrupt.get("request_id") if isinstance(interrupt, Mapping) else None))
+                if request_id:
+                    payload["interrupt_request_id"] = request_id
+                payload["status"] = "interrupted"
+            else:
+                event_type = "stream.failed"
+                payload.update(terminal.failure or {"code": terminal.outcome, "message": "此执行未记录失败详情"})
+                payload["resumable"] = False
+                interrupt = state.get("interrupt_state")
+                payload["after_interrupt_requested"] = terminal.after_interrupt_requested or (
+                    bool(previous["payload"].get("after_interrupt_requested")) if previous is not None else
+                    isinstance(interrupt, Mapping) and interrupt.get("status") == "requested"
+                )
+            if record is None:
+                current = self._read_index(admission.session_id).get(admission.thread_id, {}).get(state["turn_id"])
+                await run_sync_shielded(activities.recover, state, current=current == turn_stream_id)
+            event = await self._commit_locked(
+                turn_stream_id, event_type, payload, job_id=admission.job_id, event_id=event_id,
             )
-        return await self.commit(
-            turn_stream_id, event_type, payload, job_id=admission.job_id,
-            event_id=f"terminal:{admission.execution_id}:{terminal.commit_id}",
-        )
+            if (admission.turn_id is not None and admission.session_id not in self._failed_activity_indexes
+                    and (record is None or record.terminal_commit_id != terminal.commit_id)):
+                # 裁剪所需快照已经随事件提交；可选快照仍沿原异步 writer。
+                await run_sync_shielded(self._settle_stream, activities, turn_stream_id, admission, terminal)
+            return event
 
-    async def reconcile_unfinished_streams(self, *, terminal_status_writer: TurnTerminalStatusWriter | None = None, resumed_job_ids: frozenset[str] | set[str] = frozenset()) -> int:
-        """在后端重启时把没有终态的消息流标记为 execution_lost。"""
-        reconciled = 0
+    def _indexes_to_prepare(self) -> Iterator[tuple[str, MessageStreamIndex]]:
         for node in self._path_resolver.list_nodes(kind="session"):
-            stream_dir = (
-                self._path_resolver.resolve_session_node(node.node_id)
-                / "message_streams"
-            )
-            if not stream_dir.is_dir():
-                continue
-            for path in sorted(stream_dir.glob("*.jsonl")):
-                turn_stream_id = path.stem
+            activities = self._stream_index(node.node_id)
+            if activities.available() or activities.path.parent.is_dir():
+                yield node.node_id, activities
+
+    def preview_stream_index_upgrade(self) -> int | None:
+        """由原索引预检报告仍需迁移的最早版本。"""
+        return min((version for _, index in self._indexes_to_prepare()
+                    if (version := index.preview()) is not None), default=None)
+
+    async def prepare_activity_indexes(self) -> list[str]:
+        """在恢复任何执行前预检全部版本，再准备已知索引，保留过程原件。"""
+        def prepare() -> list[str]:
+            indexes = list(self._indexes_to_prepare())
+            for _, index in indexes:
+                index.preview()
+            for _, index in indexes:
+                index.prepare()
+            return [session_id for session_id, _ in indexes]
+
+        return await run_sync_shielded(prepare)
+
+    def _recovery_stream_ids(
+        self, session_id: str, activities: MessageStreamIndex, locations: Mapping[str, Mapping[str, str]],
+    ) -> list[tuple[str, StreamRecord | None]]:
+        retained = activities.retained_streams()
+        paths = {path.stem for path in native_io_path(activities.path.parent).glob("*.jsonl")}
+        missing = {sid for turns in locations.values() for sid in turns.values()} - paths
+        expired = activities.expired_streams((paths | missing) - retained.keys())
+        for stream_id, stream in retained.items():
+            self._require_process_files(session_id, stream_id, stream.process_files or 1)
+        for stream_id in missing - expired - retained.keys():
+            self._require_process_files(session_id, stream_id, 1)
+        return [(stream_id, retained.get(stream_id)) for stream_id in sorted(paths - expired)]
+
+    @staticmethod
+    def _canonical_settlement(
+        owner: TurnTerminalStatusWriter, session_id: str, thread_id: str, job_id: str,
+    ) -> tuple[ExecutionAdmission | None, ExecutionTerminalResult | None]:
+        admission = owner.execution_admission_for_job(session_id, thread_id=thread_id, job_id=job_id)
+        terminal = owner.execution_terminal_result(admission) if admission is not None else None
+        return admission, terminal
+
+    async def reconcile_unfinished_streams(
+        self, *, terminal_status_writer: TurnTerminalStatusWriter | None = None,
+        resumed_job_ids: frozenset[str] | set[str] = frozenset(),
+        prepared_sessions: list[str] | None = None,
+    ) -> int:
+        """启动恢复只打开仍保留的流，结算未结束的执行并交接已核实的旧流。"""
+        reconciled = 0
+        sessions = await self.prepare_activity_indexes() if prepared_sessions is None else prepared_sessions
+        for session_id in sessions:
+            locations = await run_sync_shielded(self._read_index, session_id)
+            activities = self._stream_index(session_id)
+            for turn_stream_id, indexed in await run_sync_shielded(
+                self._recovery_stream_ids, session_id, activities, locations,
+            ):
                 try:
                     async with self._lock_for(turn_stream_id):
-                        await self._load_state_from_disk(str(node.node_id), turn_stream_id)
+                        await self._load_state_from_disk(session_id, turn_stream_id)
                         state = self._states[turn_stream_id]
+                        current = locations.get(state["thread_id"], {}).get(state["turn_id"]) == turn_stream_id
+                        await run_sync_shielded(activities.recover, state, current=current)
                 except MessageStreamNotFoundError:
-                    # 创建中断留下的空日志没有已提交事件，保持原有跳过行为。
-                    logger.info("启动恢复跳过空消息流: session_id=%s turn_stream_id=%s", node.node_id, turn_stream_id)
+                    # 创建中断留下的空日志没有已提交事件。
+                    logger.info("启动恢复跳过空消息流: session_id=%s turn_stream_id=%s", session_id, turn_stream_id)
                     continue
-                # 已闭合历史无需再次镜像；只有 execution_lost 仍允许权威控制纠正。
-                if state["stream_status"] in TERMINAL_STREAM_STATUSES and state.get("terminal_outcome") != "execution_lost":
+                closed = state["stream_status"] in TERMINAL_STREAM_STATUSES
+                if (closed and indexed is not None and indexed.terminal_commit_id is not None
+                        and indexed.terminal_commit_id == state.get("terminal_commit_id")
+                        and indexed.terminal_outcome != "execution_lost"):
                     self._evict_stream_cache(turn_stream_id)
                     continue
-                terminal = None
-                admission = None
+                terminal = admission = None
                 if terminal_status_writer is not None and state.get("job_id"):
-                    admission = await run_sync_shielded(
-                        terminal_status_writer.execution_admission_for_job,
-                        state["session_id"], thread_id=state["thread_id"], job_id=state["job_id"],
-                    )
-                    if admission is not None:
-                        terminal = await run_sync_shielded(terminal_status_writer.execution_terminal_result, admission)
-                if terminal is not None and admission is not None:
+                    try:
+                        admission, terminal = await run_sync_shielded(
+                            self._canonical_settlement, terminal_status_writer, session_id, state["thread_id"], state["job_id"],
+                        )
+                    except KeyError:
+                        if not closed:
+                            raise
+                if terminal is not None and admission is not None and (not closed or admission.turn_id == state["turn_id"]) and (
+                    not closed or state.get("terminal_commit_id") == terminal.commit_id
+                    or state.get("terminal_outcome") == "execution_lost" and terminal.outcome in {"cancelled", "interrupted"}
+                ):
                     await self.mirror_terminal_result(turn_stream_id, admission, terminal)
                     reconciled += int(state.get("terminal_commit_id") != terminal.commit_id)
+                elif closed:
+                    logger.warning("保留无法确认精确结算交接的消息流: session_id=%s turn_stream_id=%s", session_id, turn_stream_id)
+                elif state.get("job_id") in resumed_job_ids:
+                    continue
+                else:
+                    if terminal_status_writer is None or admission is None:
+                        raise RuntimeError("未闭合消息流恢复缺少精确 canonical execution admission")
+                    await run_sync_shielded(
+                        terminal_status_writer.mark_job_terminal_status,
+                        session_id=admission.session_id, thread_id=admission.thread_id,
+                        job_id=admission.job_id, status="execution_lost",
+                    )
+                    terminal = await run_sync_shielded(terminal_status_writer.execution_terminal_result, admission)
+                    if terminal is None:
+                        raise RuntimeError("消息流恢复未取得已提交 terminal convergence")
+                    await self.mirror_terminal_result(turn_stream_id, admission, terminal)
+                    reconciled += 1
+                if closed:
                     self._evict_stream_cache(turn_stream_id)
-                    continue
-                if state["stream_status"] in TERMINAL_STREAM_STATUSES:
-                    # 启动扫描只需要识别未完成执行；终态历史已经在磁盘上，不能
-                    # 因一次全仓恢复扫描永久占用内存。
-                    self._evict_stream_cache(turn_stream_id)
-                    continue
-                if state.get("job_id") in resumed_job_ids:
-                    continue
-                if terminal_status_writer is None or admission is None:
-                    raise RuntimeError("未闭合消息流恢复缺少精确 canonical execution admission")
-                await run_sync_shielded(
-                    terminal_status_writer.mark_job_terminal_status,
-                    session_id=admission.session_id, thread_id=admission.thread_id,
-                    job_id=admission.job_id, status="execution_lost",
-                )
-                terminal = await run_sync_shielded(terminal_status_writer.execution_terminal_result, admission)
-                if terminal is None:
-                    raise RuntimeError("消息流恢复未取得已提交 terminal convergence")
-                await self.mirror_terminal_result(turn_stream_id, admission, terminal)
-                reconciled += 1
+            self._failed_activity_indexes.discard(session_id)
         return reconciled
+
+    async def retire_settled_streams(
+        self, owner: TurnTerminalStatusWriter, admit_session: Callable[[str], AbstractAsyncContextManager[None]],
+    ) -> MessageStreamRetirementBatch:
+        """按两级持久索引推进，每周期只访问有限目录节点和候选。"""
+        batch = MessageStreamRetirementBatch()
+        errors: list[Exception] = []
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MESSAGE_STREAM_MAINTENANCE_SECONDS
+        nodes = await run_sync_shielded(
+            self._path_resolver.maintenance_node_range,
+            after=self._maintenance_after_session, limit=MESSAGE_STREAM_MAINTENANCE_SESSIONS,
+        )
+        batch.catalog_nodes = len(nodes)
+        for session_id, active in nodes:
+            if loop.time() >= deadline or batch.candidates >= MESSAGE_STREAM_MAINTENANCE_STREAMS:
+                break
+            partial_session = False
+            if active:
+                batch.sessions += 1
+                try:
+                    async with AsyncExitStack() as scope:
+                        try:
+                            # 让忙碌的 Session 让出本批次，原删会话流程继续持有其准入。
+                            async with asyncio.timeout_at(min(deadline, loop.time() + 0.05)):
+                                await scope.enter_async_context(admit_session(session_id))
+                        except (TimeoutError, NotFoundError, SessionDeletionPendingError):
+                            self._maintenance_after_session = session_id
+                            self._maintenance_after_stream = None
+                            continue
+                        index = self._readable_stream_index(session_id)
+                        if index is not None:
+                            partial_session = await self._retire_session_candidates(
+                                owner, session_id, index, deadline, batch, errors,
+                            )
+                except Exception as error:  # noqa: BLE001 — 单个 Session 故障不阻塞后续候选。
+                    error.add_note(f"消息流回收无法读取 Session 候选: session_id={session_id}")
+                    errors.append(error)
+            if partial_session:
+                break
+            self._maintenance_after_session = session_id
+            self._maintenance_after_stream = None
+        else:
+            if len(nodes) < MESSAGE_STREAM_MAINTENANCE_SESSIONS:
+                self._maintenance_after_session = ""
+                self._maintenance_after_stream = None
+        logger.info(
+            "消息流回收批次: catalog_nodes=%d sessions=%d candidates=%d expired=%d cleaned=%d released_bytes=%d",
+            batch.catalog_nodes, batch.sessions, batch.candidates, batch.expired, batch.cleaned, batch.released_bytes,
+        )
+        if errors:
+            raise ExceptionGroup("消息流回收存在失败，保留现场并继续后续批次", errors)
+        return batch
+
+    async def _retire_session_candidates(
+        self, owner: TurnTerminalStatusWriter, session_id: str, index: MessageStreamIndex,
+        deadline: float, batch: MessageStreamRetirementBatch, errors: list[Exception],
+    ) -> bool:
+        cursor = self._maintenance_after_stream
+        after = (cursor[1], cursor[2]) if cursor is not None and cursor[0] == session_id else (-1, "")
+        remaining = MESSAGE_STREAM_MAINTENANCE_STREAMS - batch.candidates
+        rows = await run_sync_shielded(index.retirement_candidates, after=after, limit=remaining)
+        loop = asyncio.get_running_loop()
+        for retire_after, stream_id in rows:
+            if loop.time() >= deadline:
+                return True
+            batch.candidates += 1
+            try:
+                await self._retire_stream(owner, session_id, index, stream_id, batch)
+            except Exception as error:  # noqa: BLE001 — 故障沿原维护入口集中报告。
+                error.add_note(f"消息流回收失败: session_id={session_id} turn_stream_id={stream_id}")
+                errors.append(error)
+            self._maintenance_after_stream = (session_id, retire_after, stream_id)
+        return len(rows) == remaining
+
+    async def _retire_stream(
+        self, owner: TurnTerminalStatusWriter, session_id: str, index: MessageStreamIndex,
+        stream_id: str, batch: MessageStreamRetirementBatch,
+    ) -> None:
+        lock = self._locks.get(stream_id)
+        if lock is not None and lock.users:
+            return
+        async with self._lock_for(stream_id):
+            if (self._readers.get(stream_id) or self._subscriptions.get(stream_id)
+                    or stream_id in self._snapshot_tasks or stream_id in self._pending_snapshots):
+                return
+            record = await run_sync_shielded(index.stream, stream_id)
+            if record is None or record.retirement_state == 2 or record.retire_after is None:
+                return
+            if not record.expired:
+                if self._active_thread_streams.get((session_id, record.thread_id)) == stream_id:
+                    return
+                if record.job_id is None or record.execution_id is None or record.terminal_commit_id is None:
+                    raise MessageStreamError("回收候选缺少精确的结算交接身份")
+                admission, terminal = await run_sync_shielded(
+                    self._canonical_settlement, owner, session_id, record.thread_id, record.job_id,
+                )
+                if (admission is None or terminal is None or
+                        (admission.session_id, admission.thread_id, admission.job_id, admission.turn_id, admission.execution_id)
+                        != (session_id, record.thread_id, record.job_id, record.turn_id, record.execution_id)
+                        or (terminal.commit_id, terminal.outcome) != (record.terminal_commit_id, record.terminal_outcome)):
+                    raise MessageStreamError("回收候选与原执行权威终态不一致")
+                await run_sync_shielded(self._require_process_files, session_id, stream_id, record.process_files or 1)
+                try:
+                    await run_sync_shielded(index.publish_expiry, record)
+                    batch.expired += 1
+                finally:
+                    # 取消也可能已提交过期，原缓存不得继续接受迟到写入。
+                    self._evict_stream_cache(stream_id)
+        # 过期已持久可见。继续持有 Session 删除等待的 holder，物理删除只访问旧流文件。
+        released, errors = await run_sync_shielded(self._remove_process_files, session_id, stream_id)
+        batch.released_bytes += released
+        if errors:
+            raise ExceptionGroup("消息流原件部分清理失败", errors)
+        await run_sync_shielded(index.finish_cleanup, stream_id)
+        batch.cleaned += 1
+
+    async def delete_thread(self, session_id: str, thread_id: str) -> None:
+        """原执行排空后，结算目标在 Session 共享目录中的流和索引。"""
+        async with self._index_lock_for(session_id):
+            locations = await run_sync_shielded(self._read_index, session_id)
+            activities = self._readable_stream_index(session_id)
+            if activities is None:
+                return
+            streams = await run_sync_shielded(activities.begin_thread_cleanup, thread_id)
+            if not set(locations.get(thread_id, {}).values()) <= streams:
+                raise MessageStreamError(f"Thread 删除缺少已登记的流身份: {thread_id}")
+            self._set_active_thread_stream(session_id, thread_id, None)
+            self._settled_threads.pop((session_id, thread_id), None)
+            for stream_id in sorted(streams):
+                if task := self._snapshot_tasks.get(stream_id):
+                    await asyncio.shield(task)
+                async with self._lock_for(stream_id):
+                    if self._readers.get(stream_id) or self._subscriptions.get(stream_id):
+                        raise MessageStreamError(f"Thread 消息流仍有读者: {stream_id}")
+                    _, errors = await run_sync_shielded(self._remove_process_files, session_id, stream_id)
+                    if errors:
+                        raise ExceptionGroup("Thread 消息流原件清理失败", errors)
+                    self._evict_stream_cache(stream_id)
+            if locations.pop(thread_id, None) is not None:
+                await run_sync_shielded(self._write_index, session_id, locations)
+                await run_sync_shielded(fsync_directory, self._stream_dir(session_id))
+            await run_sync_shielded(activities.finish_thread_cleanup, thread_id)
+
+    def _remove_process_files(self, session_id: str, stream_id: str) -> tuple[int, list[OSError]]:
+        paths = self._process_paths(session_id, stream_id)
+        released = 0
+        errors = []
+        for path in paths:
+            try:
+                size = path.lstat().st_size
+                path.unlink()
+                released += size
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                errors.append(error)
+        if not errors:
+            try:
+                fsync_directory(paths[0].parent)
+            except OSError as error:
+                errors.append(error)
+        return released, errors
 
     async def list_events(
         self,
@@ -1963,7 +2532,9 @@ class MessageStreamStore:
         # 原 Turn 锁覆盖选页、正文复制及取消结算，不与裁剪或后续追加交错。
         async with self._lock_for(turn_stream_id):
             if turn_stream_id not in self._states:
-                await self._load_state_from_disk(session_id, turn_stream_id)
+                activities = self._stream_index(session_id)
+                record = await run_sync_shielded(activities.stream, turn_stream_id) if activities.available() else None
+                await self._load_retained_state(session_id, turn_stream_id, record)
             state = self._cached_state(turn_stream_id)
             if state["session_id"] != session_id:
                 raise MessageStreamError(f"消息流关联键不匹配: session_id={session_id} turn_stream_id={turn_stream_id}")
@@ -2041,6 +2612,18 @@ class MessageStreamStore:
             self._active_thread_streams[key] = stream_id
             self._settled_threads.pop(key, None)
         if observation := self._thread_observers.get(key):
+            if stream_id is not None:
+                observation.internal_execution_id = None
+            observation.generation += 1
+            observation.notice_reads.clear()
+            for observer in observation.listeners:
+                observer.set()
+
+    def publish_history_changed(
+        self, session_id: str, thread_id: str, *, internal_execution_id: str | None = None,
+    ) -> None:
+        if observation := self._thread_observers.get((session_id, thread_id)):
+            observation.internal_execution_id = internal_execution_id
             observation.generation += 1
             for observer in observation.listeners:
                 observer.set()
@@ -2058,7 +2641,9 @@ class MessageStreamStore:
     async def thread_records(
         self, *, session_id: str, thread_id: str, turn_stream_id: str | None, after_seq: int,
         read_history_version: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
-    ) -> AsyncIterator[dict[str, Any] | TranscriptPositionDTO | TranscriptSettledDTO]:
+        read_context_notices: Callable[[dict[str, Any]], Awaitable[TranscriptContextNoticesDTO | None]] | None = None,
+        history_only: bool = False,
+    ) -> AsyncGenerator[dict[str, Any] | TranscriptPositionDTO | TranscriptSettledDTO | TranscriptContextNoticesDTO, None]:
         """交付 Thread 历史位置、所选正文流和调度收敛。"""
         key = (session_id, thread_id)
         changed = asyncio.Event()
@@ -2066,6 +2651,12 @@ class MessageStreamStore:
         observation.listeners.add(changed)
         previous_position: TranscriptPositionDTO | None = None
         previous_settled: TranscriptSettledDTO | None = None
+
+        async def frame_notices(event: dict[str, Any]) -> TranscriptContextNoticesDTO | None:
+            if read_context_notices is None or event["type"] not in {"model.started", "stream.snapshot"}:
+                return None
+            return await observation.read_notices(event, read_context_notices)
+
         try:
             while True:
                 changed.clear()
@@ -2076,12 +2667,16 @@ class MessageStreamStore:
                 position = TranscriptPositionDTO(
                     projection_epoch=version.projection_epoch, history_view_revision=version.history_view_revision,
                     active_turn_stream_id=current,
+                    internal_execution_id=None if history_only else observation.internal_execution_id,
                 )
                 if position != previous_position:
                     previous_position = position
                     yield position
                 # 版本读取和投递都可能与开始或结算交错。
                 if changed.is_set():
+                    continue
+                if history_only:
+                    await changed.wait()
                     continue
                 if current is None:
                     settled = self._settled_threads.get(key)
@@ -2092,21 +2687,33 @@ class MessageStreamStore:
                     continue
                 if current != turn_stream_id:
                     turn_stream_id, after_seq = current, 0
-                try:
-                    async with aclosing(self.stream_records(
-                        session_id=session_id, turn_stream_id=current, after_seq=after_seq,
-                    )) as records:
-                        async for event in records:
-                            after_seq = int(event["event_seq"])
-                            yield event
-                except MessageStreamSubscriptionOverflowError:
-                    snapshot, _ = await self._recovery_snapshot(current)
-                    after_seq = int(snapshot["event_seq"])
-                    yield snapshot
+                # 当前流在版本交付后仍有效，重放与溢出快照共用同一读取占用。
+                with ExitStack() as read_scope:
+                    self._pin_stream(current, read_scope)
+                    try:
+                        async with aclosing(self.stream_records(
+                            session_id=session_id, turn_stream_id=current, after_seq=after_seq,
+                        )) as records:
+                            async for event in records:
+                                after_seq = int(event["event_seq"])
+                                if notices := await frame_notices(event):
+                                    yield notices
+                                yield event
+                    except MessageStreamSubscriptionOverflowError:
+                        snapshot, _ = await self._recovery_snapshot(current)
+                        after_seq = int(snapshot["event_seq"])
+                        if notices := await frame_notices(snapshot):
+                            yield notices
+                        yield snapshot
         finally:
             observation.listeners.remove(changed)
             if not observation.listeners:
                 del self._thread_observers[key]
+                if observation.pending_reads:
+                    async def settle_reads() -> None:
+                        await asyncio.gather(*observation.pending_reads, return_exceptions=True)
+
+                    await run_cleanup_shielded(settle_reads)
 
     async def stream_records(
         self,
@@ -2114,7 +2721,7 @@ class MessageStreamStore:
         session_id: str,
         turn_stream_id: str,
         after_seq: int = 0,
-    ) -> AsyncIterator[dict[str, Any]]:
+    ) -> AsyncGenerator[dict[str, Any], None]:
         subscription = await self.subscribe(turn_stream_id)
         last_seq = after_seq
         try:

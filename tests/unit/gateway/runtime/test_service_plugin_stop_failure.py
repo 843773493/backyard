@@ -9,9 +9,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import httpx
+import psutil
 import pytest
 from pydantic import JsonValue
 
+from app.core.filesystem import atomic_write_private
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.gateway.runtime.service_plugins.runtime import (
@@ -86,8 +88,10 @@ async def blocked_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     finally:
         for process in processes:
             process.close.side_effect = None
-        await owner.close()
-        await skills.close()
+        try:
+            await owner.close()
+        finally:
+            await skills.close()
 
 
 async def test_status_reads_use_exit_notification_without_polling_process(
@@ -239,9 +243,9 @@ async def test_failed_stop_keeps_actual_version_and_does_not_retry_unchanged_des
     assert owner.references("stop.probe", "1.0.0"), "旧进程未结清仍保护原版本"
     assert owner.references("stop.probe", "2.0.0") == [], "期望版本由配置引用保护，运行引用只保护实际未结清的进程"
     with pytest.raises(LookupError):
-        owner.service(original, service_id="echo", instance_id="instance-1")
+        owner.service_endpoint(original, service_id="echo", instance_id="instance-1")
     with pytest.raises(LookupError):
-        owner.service(desired, service_id="echo", instance_id="instance-1")
+        owner.service_endpoint(desired, service_id="echo", instance_id="instance-1")
     unchanged = await owner.apply_binding(desired, revision="unrelated", parameters={})
     assert unchanged["state"] == "failed" and unchanged["instance"] == result["instance"]
     assert len(processes) == 1 and processes[0].close.call_count == 1
@@ -259,57 +263,58 @@ async def test_failed_stop_keeps_actual_version_and_does_not_retry_unchanged_des
         assert owner.references("stop.probe", "1.0.0") == []
 
 
-async def test_adopted_channel_slot_reconciles_unchanged_accounts_once(
+async def test_scope_removal_closes_instance_installed_while_waiting_for_binding_lock(
+    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, processes, original = blocked_plugin
+    processes[0].close.side_effect = None
+    entered_stop = asyncio.Event()
+    finish_stop = asyncio.Event()
+    stop = owner._stop
+
+    async def wait_before_stopping(key, slot: PluginSlot) -> None:
+        entered_stop.set()
+        await finish_stop.wait()
+        await stop(key, slot)
+
+    monkeypatch.setattr(owner, "_stop", wait_before_stopping)
+    desired = original.model_copy(update={"package_version": "2.0.0"})
+    async with asyncio.TaskGroup() as tasks:
+        replacing = tasks.create_task(owner.apply_binding(desired, revision="replace", parameters={}))
+        await entered_stop.wait()
+        removing = tasks.create_task(owner.apply_scope([], revision="remove", workspace_id=None))
+        await asyncio.sleep(0)
+        assert not removing.done()
+        finish_stop.set()
+
+    assert replacing.result()["state"] == "ready"
+    removed, = removing.result()
+    assert removed.state == "stopped" and removed.binding == desired and removed.revision == "remove"
+    assert len(processes) == 2
+    for process in processes:
+        process.close.assert_called_once()
+    assert not owner.slots
+
+
+async def test_adopted_instance_reconciles_current_contribution_once(
     blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner, _, binding = blocked_plugin
     slot = owner.slots[owner.key(binding)]
-    declaration = ServicePluginManifest.model_validate({
-        "id": "probe",
-        "name": "Probe",
-        "instance_scope": "gateway",
-        "runtime": "python",
-        "entrypoint": ["entry.py"],
-        "management_protocol_version": 1,
-        "requires": [
-            {"extension_point": "configuration", "version": 1},
-            {"extension_point": "services", "version": 1},
-            {"extension_point": "channels", "version": 1},
-        ],
-        "contributes": {
-            "configuration": {"type": "object", "additionalProperties": False},
-            "services": [{
-                "service_id": "channels",
-                "service_type": "channel",
-                "protocol": "http",
-            }],
-            "channels": [{
-                "id": "probe.mock",
-                "name": "Probe",
-                "service_id": "channels",
-                "contract_version": 1,
-                "registration_methods": ["credentials"],
-                "capabilities": ["direct_text"],
-            }],
-        },
-    })
-    slot.declaration = declaration
-    slot.channel_registrations = {"probe.mock": object()}
-    slot.channel_configuration_revision = None
     hooks = Mock()
+    hooks.needs_adoption_reconcile.side_effect = [True, False]
     hooks.reconcile = AsyncMock()
     hooks.deactivate = AsyncMock()
-    owner.channel_hooks = hooks
-    monkeypatch.setattr(owner, "declaration", lambda _binding: declaration)
+    owner.contribution_hooks = hooks
     persist = Mock()
     monkeypatch.setattr(owner, "_persist_record", persist)
 
     await owner.apply_binding(binding, revision="adopted-current", parameters={})
     await owner.apply_binding(binding, revision="unrelated", parameters={})
 
-    hooks.reconcile.assert_awaited_once_with(slot, {}, "adopted-current")
-    assert slot.channel_configuration_revision == "adopted-current"
+    hooks.reconcile.assert_awaited_once_with(slot.runtime_view(), {}, "adopted-current")
     assert slot.revision == "unrelated"
     persist.assert_called_once_with(owner.key(binding), slot)
 
@@ -338,7 +343,7 @@ async def test_failed_replacement_reports_stage_and_does_not_restore_or_repeat(
     else:
         assert failed.instance is not None and failed.instance.package_version == "2.0.0"
         with pytest.raises(LookupError):
-            owner.service(desired, service_id="echo", instance_id=failed.instance.instance_id)
+            owner.service_endpoint(desired, service_id="echo", instance_id=failed.instance.instance_id)
     unchanged = await owner.apply_binding(desired, revision="unrelated", parameters={})
     assert unchanged["error"] == failed.error and len(processes) == (1 if stage == "start" else 2)
 
@@ -393,15 +398,15 @@ async def test_committed_binding_failure_retires_old_access_without_blocking_oth
     previous = owner.slots[owner.key(original)]
     if failure == "missing-plugin":
         processes[0].close.side_effect = None
-    await owner.apply_scope([desired], revision="committed", workspace_id=None,
+    results = await owner.apply_scope([desired], revision="committed", workspace_id=None,
         parameters={desired.package_id: {desired.plugin_id: parameters}})
-    failed = PluginSlotStatusDTO.model_validate(owner.slots[owner.key(desired)].describe())
+    failed, = [result for result in results if result.binding == desired]
     assert failed.binding == desired and failed.revision == "committed" and failed.state == "failed"
     assert failed.error and "绑定不可用" in failed.error
     assert previous.stopped.is_set()
     assert len(processes) == 1
     with pytest.raises(LookupError):
-        owner.service(original, service_id="echo", instance_id="instance-1")
+        owner.service_endpoint(original, service_id="echo", instance_id="instance-1")
     assert owner.command_snapshot(None).publications == []
     if failure != "missing-plugin":
         assert owner.references("stop.probe", "1.0.0"), "旧进程仍未结清时保护真实运行版本"
@@ -415,8 +420,9 @@ async def test_committed_binding_failure_retires_old_access_without_blocking_oth
 
 
 @pytest.mark.parametrize("scope", [None, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"])
+@pytest.mark.parametrize("enabled", [False, True])
 async def test_missing_saved_package_keeps_failed_slot_and_recovers_remaining_scope(
-    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding], scope: str | None, tmp_path: Path,
+    blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding], scope: str | None, enabled: bool, tmp_path: Path,
 ) -> None:
     owner, processes, original = blocked_plugin
     processes[0].close.side_effect = None
@@ -431,14 +437,15 @@ async def test_missing_saved_package_keeps_failed_slot_and_recovers_remaining_sc
     owner.packages.install_directory(source)
     missing = original.model_copy(update={"package_id": "missing.probe", "workspace_id": scope})
     healthy = PluginBinding(package_id="healthy.probe", plugin_id="settings", package_version="1.0.0",
-        enabled=False, workspace_id=scope)
-    await owner.apply_scope([missing, healthy], revision="cold-recovery", workspace_id=scope)
-    failed = PluginSlotStatusDTO.model_validate(owner.slots[owner.key(missing)].describe())
+        enabled=enabled, workspace_id=scope)
+    results = await owner.apply_scope([missing, healthy], revision="cold-recovery", workspace_id=scope)
+    failed, = [result for result in results if result.binding == missing]
     assert failed.binding == missing and failed.state == "failed" and failed.instance is None
     assert failed.error and "missing.probe@1.0.0" in failed.error
     assert failed.instance_scope == ("workspace" if scope else "gateway")
     assert failed.declarative is False, "缺失声明不能伪称纯声明插件"
-    assert owner.slots[owner.key(healthy)].describe()["state"] == "stopped"
+    valid, = [result for result in results if result.binding == healthy]
+    assert valid.state == "stopped" and valid.declarative and valid.error is None
     if scope is None:
         await owner.apply({"plugins": {"runtime": {"entries": [healthy.model_dump(mode="json")]},
             "workspace_defaults": {"entries": [missing.model_dump(mode="json")]}}}, revision="unrelated-template")
@@ -461,23 +468,24 @@ async def test_adoption_checks_process_identity_before_loading_saved_package(
         base_url="http://127.0.0.1:12346", token="private")
     path = owner._record(owner.key(binding))
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(record.model_dump_json(), encoding="utf-8")
-    process = Mock()
-    process.is_alive.return_value = process_state != "exited"
-    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.AdoptedManagedProcess", Mock(return_value=process))
+    atomic_write_private(path, record.model_dump_json().encode("utf-8"))
+    adopt_process = Mock()
+    adopt_process.return_value.is_alive.return_value = True
+    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.AdoptedManagedProcess", adopt_process)
     identity = Mock()
     identity.create_time.return_value = 2.0 if process_state == "reused-pid" else record.created_at
     inspect_identity = Mock(return_value=identity)
-    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.psutil.Process", inspect_identity)
     if process_state == "exited":
+        inspect_identity.side_effect = psutil.NoSuchProcess(record.process_id)
+    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.psutil.Process", inspect_identity)
+    if process_state != "alive-missing-package":
         await owner.adopt()
-        assert not path.exists(), "已退出实例的旧发现记录不要求包仍存在"
-        inspect_identity.assert_not_called()
+        assert not path.exists(), "原实例已退出，接管记录可以退役"
+        adopt_process.assert_not_called()
     else:
-        error = RuntimeError if process_state == "reused-pid" else FileNotFoundError
-        with pytest.raises(error, match="PID 已复用" if process_state == "reused-pid" else "missing.probe"):
+        with pytest.raises(FileNotFoundError, match="missing.probe"):
             await owner.adopt()
-        assert path.exists(), "不能清理仍存活或身份不符的原发现记录"
+        assert path.exists(), "不能清理仍存活的原实例发现记录"
     assert owner.key(binding) not in owner.slots
     assert owner.slots[owner.key(original)].state == "ready"
     assert len(processes) == 1 and processes[0].close.call_count == 0

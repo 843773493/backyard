@@ -318,8 +318,9 @@ async def test_product_progress_then_disconnect_keeps_unknown_in_cold_history(
     ledger = read_lease_snapshot(workspace / ".boxteam/resources.sqlite")
     qualifications = [lease for lease in ledger["leases"] if lease["holder_session_id"] == session
                       and lease["lease_id"].startswith("mcp-prepared:")]
-    assert len(qualifications) == len(records)
-    assert {lease["operation_id"] for lease in qualifications} == {record["identity"]["model_call_id"] for record in records}
+    # 断线后的最后一个模型请求仍能说明失败；失效连接已无新的执行资格。
+    assert len(qualifications) == 2
+    assert {lease["operation_id"] for lease in qualifications} == {record["identity"]["model_call_id"] for record in records[:2]}
     assert {lease["status"] for lease in qualifications} == {"released"}
     assert all(lease["expires_at"] and lease["holder_thread_id"] == thread for lease in qualifications)
     leases = {lease["operation_id"]: lease for lease in ledger["leases"] if lease["holder_session_id"] == session

@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import os
-import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -20,9 +17,9 @@ from app.agents.agents_md_publication import (
 )
 from app.core.distribution_identity import load_distribution_id
 from app.core.env import get_project_root
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import failure_detail
 from app.core.path_utils import get_workspace_root
-from app.core.trace_middleware import get_current_gateway_id
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 from app.services.business.resource_derivations.skills import (
@@ -46,37 +43,12 @@ from app.services.infrastructure.resource_platform.sources.configured_skill_sour
 from app.services.infrastructure.resource_platform.sources.gateway_skill_sources import (
     GatewaySkillSources,
 )
+from app.services.infrastructure.resource_platform.sources.skill_source_identity import (
+    CODEX_WORKSPACE_SKILL_ROOT,
+)
 from app.services.infrastructure.resource_platform.sources.workspace_file_resources import (
     WorkspaceFileResourceRegistry,
 )
-
-BUNDLED_SKILL_GROUP_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
-
-def resolve_bundled_skill_groups(
-    configured_groups: Sequence[str] | None = None,
-) -> tuple[str, ...]:
-    """解析 Gateway 传入的发行包 Skill 组，并拒绝不安全的路径标识。"""
-    raw_groups: object = configured_groups
-    if configured_groups is None:
-        raw_value = os.environ.get("BOXTEAM_DEFAULT_SKILL_GROUPS")
-        if raw_value is None:
-            return ()
-        try:
-            raw_groups = json.loads(raw_value)
-        except json.JSONDecodeError as error:
-            raise ValueError(
-                "BOXTEAM_DEFAULT_SKILL_GROUPS 必须是 JSON 数组"
-            ) from error
-    if not isinstance(raw_groups, list | tuple):
-        raise TypeError("默认 Skill 组必须是字符串数组")
-    normalized: list[str] = []
-    for group in raw_groups:
-        if not isinstance(group, str) or not BUNDLED_SKILL_GROUP_PATTERN.fullmatch(group):
-            raise ValueError(f"默认 Skill 组 ID 无效: {group!r}")
-        if group in normalized:
-            raise ValueError(f"默认 Skill 组 ID 重复: {group}")
-        normalized.append(group)
-    return tuple(normalized)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +86,7 @@ class SkillCatalogSource:
     directory_id: str
     priority: int = 0
     plugin: PluginSkillSourceDTO | None = None
+    codex_frontmatter: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +145,7 @@ def build_workspace_skill_catalog(
     *,
     registry: ResourceRegistry,
     file_registry: WorkspaceFileResourceRegistry,
-    bundled_skill_groups: Sequence[str] | None = None,
+    bundled_skill_groups: tuple[str, ...] = (),
     project_root: Path | None = None,
     gateway_id: str | None = None,
     gateway_sources: GatewaySkillSources | None = None,
@@ -185,7 +158,6 @@ def build_workspace_skill_catalog(
     层覆盖低优先级层,origin provenance 保留在 entry identity 中。
     """
     resolved_workspace_root = workspace_root or get_workspace_root()
-    resolved_groups = resolve_bundled_skill_groups(bundled_skill_groups)
     workspace_id = load_or_create_workspace_id(resolved_workspace_root)
     agents_md_file_uris = ()
     if include_agents_md:
@@ -193,15 +165,17 @@ def build_workspace_skill_catalog(
         publish_agents_md_chain(registry=registry, file_registry=file_registry, file_uris=agents_md_file_uris)
     roots: dict[str, tuple[Path, str | None, tuple[str, ...] | None]] = {
         "workspace": (resolved_workspace_root / ".boxteam" / "skills", workspace_id, None),
+        "workspace-codex": (resolved_workspace_root / CODEX_WORKSPACE_SKILL_ROOT, workspace_id, None),
     }
-    if resolved_groups:
+    if bundled_skill_groups:
         roots["inline"] = (
             (project_root or get_project_root()) / "resources" / "skills",
-            load_distribution_id(), tuple(resolved_groups),
+            load_distribution_id(), bundled_skill_groups,
         )
     directory_ids = {
         layer: file_registry.register_skill_directory(
-            root=root, scope=layer, scope_id=scope_id, declared_entries=names,
+            root=root, scope="workspace" if layer == "workspace-codex" else layer,
+            scope_id=scope_id, declared_entries=names,
         ).directory_id
         for layer, (root, scope_id, names) in roots.items()
     }
@@ -274,6 +248,7 @@ def _accepted_skill_sources(
                         f"Skill 来源不可用: uri={entry.display_uri} error={entry.error_code}" if not entry.available or entry.revision is None else None,
                     )
         else:
+            codex = layer == "workspace-codex"
             directory = file_registry.skill_directory_snapshot(directory_id)
             if not directory.available:
                 diagnostics.append(f"Skill 固定目录不可用: layer={layer} error={directory.error}")
@@ -283,8 +258,9 @@ def _accepted_skill_sources(
             )
             for entry in directory.entries:
                 source = SkillCatalogSource(
-                    layer, entry.name, entry.path, entry.uri,
+                    "workspace" if codex else layer, entry.name, entry.path, entry.uri,
                     entry.entry_identity, entry.source_id, directory_id,
+                    priority=-1 if codex else 0, codex_frontmatter=codex,
                 )
                 sources.append(source)
                 raw = file_registry.snapshot(entry.uri)
@@ -316,7 +292,7 @@ def _publish_workspace_skill_catalog(
     """唯一 Skill 发布链：accepted vector → graph facets → catalog。"""
     derivations = tuple(SkillDerivationEntry(
         source.name, source.layer, source.entry_identity, source.source_id, source.display_uri,
-        source.priority, source.plugin,
+        source.priority, source.plugin, codex_frontmatter=source.codex_frontmatter,
     ) for source in batch.sources)
     catalog_id = "skill-entry:workspace:catalog:catalog"
     with registry.publication():

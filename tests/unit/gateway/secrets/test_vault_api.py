@@ -19,6 +19,7 @@ from app.gateway.main import gateway_http_exception_handler
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes.secrets import router
 from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
+from app.gateway.secrets import vault as vault_module
 from app.gateway.secrets.vault import SecretConflictError, SecretVault
 from app.protocol.codecs.http_validation import request_validation_error_response
 
@@ -84,6 +85,26 @@ def test_encrypted_roundtrip_and_revision_conflict(vault: SecretVault) -> None:
 def test_empty_list_has_no_storage_side_effect(vault: SecretVault) -> None:
     assert vault.list() == []
     assert not vault.directory.exists()
+
+
+def test_permission_failure_preserves_committed_vault(
+    vault: SecretVault, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item = vault.create(secret_id=SECRET_ID, name="key", value="before")
+    path = vault.directory / "vault.json"
+    original = path.read_bytes()
+    denied = PermissionError("私有目录权限不可用")
+
+    def reject_directory(path: Path, *, is_directory: bool) -> None:
+        assert path == vault.directory and is_directory
+        raise denied
+
+    monkeypatch.setattr(vault_module, "restrict_private_path_access", reject_directory)
+    with pytest.raises(PermissionError) as caught:
+        vault.update(item.id, expected_revision=1, name="key", value="after")
+    assert caught.value is denied
+    assert path.read_bytes() == original
+    assert vault.resolve([item.id])[item.id].value.get_secret_value() == "before"
 
 
 def test_missing_master_key_never_rebuilds_existing_vault(vault: SecretVault) -> None:

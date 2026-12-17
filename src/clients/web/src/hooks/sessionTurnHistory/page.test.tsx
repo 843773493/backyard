@@ -42,7 +42,7 @@ function installWindow(port: number): void {
 
 function state(timeline?: ReturnType<typeof createSessionTurnTimeline>): AppState {
   return {
-    turnTimelinesBySession: new Map([[SCOPE_KEY, {
+    turnTimelinesByThreadScope: new Map([[SCOPE_KEY, {
       ...(timeline ?? {
         ...createSessionTurnTimeline(SCOPE_KEY, 1),
         threadId: THREAD_ID,
@@ -113,7 +113,7 @@ function aroundHarness(port: number, respond: (request: AroundRequest) => Respon
   }, { preconnect: originalFetch.preconnect });
   function Harness() {
     load = useAroundTurnLoader({ apiPort: port, sessionId: SESSION_ID, workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY,
-      getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+      getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
       generationRef, requestSignal: controller.signal,
       setState: (update) => { currentState = typeof update === "function" ? update(currentState) : update; },
     });
@@ -124,9 +124,9 @@ function aroundHarness(port: number, respond: (request: AroundRequest) => Respon
     load: ((...args) => load(...args)) as LoadAroundTurn,
     requests, generationRef, controller,
     state: () => currentState,
-    timeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY)!,
+    timeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)!,
     replaceTimeline(timeline: ReturnType<typeof createSessionTurnTimeline>) {
-      currentState = { ...currentState, turnTimelinesBySession: new Map([[SCOPE_KEY, timeline]]) };
+      currentState = { ...currentState, turnTimelinesByThreadScope: new Map([[SCOPE_KEY, timeline]]) };
     },
   };
 }
@@ -397,7 +397,7 @@ async function runPageCase({
       sessionId: SESSION_ID,
       workspaceId: WORKSPACE_KEY,
       sessionCacheKey: SCOPE_KEY,
-      getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+      getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
       generationRef,
       requestSignal: requestController.signal,
       setState: reactState
@@ -490,7 +490,7 @@ describe("Turn 历史分页 epoch 协调", () => {
       await loadInitial!("job_latest");
     });
 
-    const timeline = currentState.turnTimelinesBySession.get(SCOPE_KEY);
+    const timeline = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY);
     expect(historyRequests).toBe(2);
     expect(timeline?.loadingBefore).toBe(false);
     expect(timeline?.error).toBeNull();
@@ -559,9 +559,9 @@ describe("Turn 历史分页 epoch 协调", () => {
     });
 
     expect(requestBody).toEqual({ direction: "tail", turns: 5 });
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.beforeCursor)
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.beforeCursor)
       .toBe("cursor-before-five");
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore).toBe(true);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.hasBefore).toBe(true);
     renderer!.unmount();
   });
 
@@ -582,8 +582,8 @@ describe("Turn 历史分页 epoch 协调", () => {
       updated_at: "2026-08-30T18:00:00Z",
       items_view: "summary",
     } as const;
-    const timeline = currentState.turnTimelinesBySession.get(SCOPE_KEY)!;
-    currentState.turnTimelinesBySession.set(SCOPE_KEY, {
+    const timeline = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
+    currentState.turnTimelinesByThreadScope.set(SCOPE_KEY, {
       ...timeline,
       orderedTurnIds: [activeTurn.turn_id],
       turnsById: { [activeTurn.turn_id]: activeTurn },
@@ -659,9 +659,9 @@ describe("Turn 历史分页 epoch 协调", () => {
 
     expect(requestCount).toBe(1);
     expect(missingTurnIds).toEqual([]);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.orderedTurnIds)
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.orderedTurnIds)
       .toEqual([activeTurn.turn_id]);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.error).toBeNull();
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.error).toBeNull();
     renderer!.unmount();
   });
 
@@ -683,7 +683,7 @@ describe("Turn 历史分页 epoch 协调", () => {
       }),
     });
 
-    const timeline = result.turnTimelinesBySession.get(SCOPE_KEY);
+    const timeline = result.turnTimelinesByThreadScope.get(SCOPE_KEY);
     expect(timeline?.projectionEpoch).toBe(2);
     expect(timeline?.hasBefore).toBe(true);
     expect(timeline?.loadingBefore).toBe(false);
@@ -710,7 +710,7 @@ describe("Turn 历史分页 epoch 协调", () => {
 
     expect(result.sessionHistoryReloadNonce).toBe(1);
     expect(result.status).toBe("Turn 投影已更新，正在重新加载");
-    expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.projectionEpoch).toBe(2);
+    expect(result.turnTimelinesByThreadScope.get(SCOPE_KEY)?.projectionEpoch).toBe(2);
   });
 
   test("409 stale cursor 显式触发 bootstrap 校准", async () => {
@@ -729,7 +729,7 @@ describe("Turn 历史分页 epoch 协调", () => {
 
     expect(result.sessionHistoryReloadNonce).toBe(1);
     expect(result.status).toBe("Turn 历史游标已失效，正在重新校准");
-    expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.loadingBefore).toBe(false);
+    expect(result.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingBefore).toBe(false);
   });
 
   test("请求被取消时也必须清除 loadingBefore", async () => {
@@ -751,7 +751,7 @@ describe("Turn 历史分页 epoch 协调", () => {
       }),
     });
 
-    expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.loadingBefore).toBe(false);
+    expect(result.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingBefore).toBe(false);
   });
 
   test("React 异步批处理 setState 时仍使用当前游标发起请求", async () => {
@@ -761,7 +761,7 @@ describe("Turn 历史分页 epoch 协调", () => {
       port: 9114,
       reactState: true,
       historyRequests,
-      beforeApply: state => captured.push([historyRequests.count, state.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore]),
+      beforeApply: state => captured.push([historyRequests.count, state.turnTimelinesByThreadScope.get(SCOPE_KEY)?.hasBefore]),
       response: () => Response.json({
         code: 0,
         message: "ok",
@@ -778,8 +778,8 @@ describe("Turn 历史分页 epoch 协调", () => {
     });
 
     expect(captured).toEqual([[1, true]]);
-    expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore).toBe(false);
-    expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.loadingBefore).toBe(false);
+    expect(result.turnTimelinesByThreadScope.get(SCOPE_KEY)?.hasBefore).toBe(false);
+    expect(result.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingBefore).toBe(false);
   });
 
   test("around 触顶后 before 方向不再发起陈旧游标请求", async () => {
@@ -832,8 +832,8 @@ describe("Turn 历史分页 epoch 协调", () => {
     // around 触顶后 hasBefore/beforeCursor 都为空，loadOlder 必须直接短路，
     // 不得用陈旧值再发一次请求。
     expect(historyRequests.count).toBe(0);
-    expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.beforeCursor).toBeNull();
-    expect(result.turnTimelinesBySession.get(SCOPE_KEY)?.hasBefore).toBe(false);
+    expect(result.turnTimelinesByThreadScope.get(SCOPE_KEY)?.beforeCursor).toBeNull();
+    expect(result.turnTimelinesByThreadScope.get(SCOPE_KEY)?.hasBefore).toBe(false);
   });
 });
 
@@ -862,7 +862,7 @@ test("上下文续读使用原 history 入口且不自动排空、不推进 Turn
   function Harness() {
     load = useContextNoticeLoader({ apiPort: 9178, sessionId: SESSION_ID, workspaceId: WORKSPACE_KEY,
       sessionCacheKey: SCOPE_KEY, generationRef, requestSignal: controller.signal,
-      getCurrentTimeline: () => current.turnTimelinesBySession.get(SCOPE_KEY)!, refreshTurnHistory: refresh,
+      getCurrentTimeline: () => current.turnTimelinesByThreadScope.get(SCOPE_KEY)!, refreshTurnHistory: refresh,
       setState: update => { current = typeof update === "function" ? update(current) : update; } });
     return null;
   }
@@ -870,7 +870,7 @@ test("上下文续读使用原 history 入口且不自动排空、不推进 Turn
   expect(requests).toHaveLength(0);
   await act(async () => { await load("context-page-next"); });
   expect(requests).toEqual([{ context_cursor: "context-page-next" }]);
-  const timeline = current.turnTimelinesBySession.get(SCOPE_KEY)!;
+  const timeline = current.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
   expect(timeline.beforeCursor).toBe("turn-page-before");
   expect(timeline.hasBefore).toBe(true);
   expect(timeline.turnsById[initial.turn_id].response_items?.map(part => part.id)).toEqual(["context-page-1", "context-page-2"]);

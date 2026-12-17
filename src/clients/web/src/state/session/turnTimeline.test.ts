@@ -76,9 +76,6 @@ test("同一 execution 按 item 释放正文，定点补读只恢复可视 item 
   const execution: InternalExecutionHistory = {
     execution_id: "execution-body", job_id: "job-body", session_id: SESSION_ID, thread_id: THREAD_ID,
     status: "completed", created_at: "2026-07-28T00:00:00Z", updated_at: "2026-07-28T00:00:01Z",
-    display_items: Array.from({ length: 12 }, (_, index) => ({ kind: "generated_session_result",
-      text: `display-secret-${index}`, item_id: `item-${index}`, item_sequence: index + 1,
-      logical_item_ordinal: index, created_at: "2026-07-28T00:00:00Z", provenance: {} })),
     response_items: Array.from({ length: 12 }, (_, index) => ({ id: `part-${index}`, kind: "text",
       projection: "detail", text: `response-secret-${index}`, source: { message_sequence: index + 1,
         item_id: `item-${index}`, item_sequence: index + 1, logical_item_ordinal: index, } })),
@@ -92,8 +89,8 @@ test("同一 execution 按 item 释放正文，定点补读只恢复可视 item 
   const store = (current: typeof timeline) => writeTurnTimelineCache(new Map(), SCOPE_KEY, current).get(SCOPE_KEY)!;
   const compacted = store({ ...timeline, bodyWindowTurnIds: [], bodyWindowExecutionItemIds: ["item-0"] });
   expect(compacted.orderedTurnIds).toEqual([]);
-  expect(compacted.internalExecutions[0].display_items[0].text).toBe("display-secret-0");
-  expect(compacted.internalExecutions[0].display_items[1].bodyEvicted).toBe(true);
+  expect(compacted.internalExecutions[0].response_items[0].text).toBe("response-secret-0");
+  expect(compacted.internalExecutions[0].response_items[1].bodyEvicted).toBe(true);
   expect(compacted.internalExecutions[0].response_items[1].source.item_id).toBe("item-1");
   expect(compacted.internalExecutions[0].response_items[1]).toMatchObject({
     kind: "tool_result", status: "completed", tool_outcome: "failure", completion_reason: "upstream_completed",
@@ -104,15 +101,15 @@ test("同一 execution 按 item 释放正文，定点补读只恢复可视 item 
   expect(JSON.stringify(compacted)).not.toContain("secret-1");
   const restored = store(applyTurnHistoryPage({ ...compacted, bodyWindowExecutionItemIds: ["item-1"] },
     { ...page, before_cursor: null, has_before: false, internal_executions: [{ ...execution,
-      display_items: [execution.display_items[1]], response_items: [execution.response_items[1]] }] }, "details"));
+      response_items: [execution.response_items[1]] }] }, "details"));
   expect(restored.beforeCursor).toBe("older");
   expect(restored.hasBefore).toBe(true);
   expect(restored.internalExecutions[0].response_items[1].text).toBe("response-secret-1");
-  expect(restored.internalExecutions[0].display_items[0].bodyEvicted).toBe(true);
-  expect(restored.internalExecutions[0].display_items[1].bodyEvicted).toBeUndefined();
+  expect(restored.internalExecutions[0].response_items[0].bodyEvicted).toBe(true);
+  expect(restored.internalExecutions[0].response_items[1].bodyEvicted).toBeUndefined();
   const active = store({ ...timeline, bodyWindowTurnIds: [], bodyWindowExecutionItemIds: ["item-0"],
     internalExecutions: [{ ...execution, status: "unknown" }] });
-  expect(active.internalExecutions[0].display_items.filter(part => !part.bodyEvicted).map(part => part.item_id))
+  expect(active.internalExecutions[0].response_items.filter(part => !part.bodyEvicted).map(part => part.source.item_id))
     .toEqual(["item-0", "item-10", "item-11"]);
   expect(active.internalExecutions[0].response_items[1].text).toBeUndefined();
   const stale = applyTurnHistoryPage({ ...compacted, historyViewRevision: 2,
@@ -568,7 +565,6 @@ describe("Turn timeline revision 合并", () => {
         status: "completed",
         created_at: "2026-07-28T00:00:01Z",
         updated_at: "2026-07-28T00:00:01Z",
-        display_items: [],
         response_items: [],
       }],
       before_cursor: "older-internal",
@@ -581,11 +577,8 @@ describe("Turn timeline revision 合并", () => {
       projection_epoch: 1,
     }, "around");
 
-    const resumed = applyTurnBootstrap(populated, 0, {
-      ...bootstrap(summary("latest", 1)),
-      latest_turn: null,
-      older_cursor: null,
-    });
+    const latest = summary("latest", 1);
+    const resumed = applyTurnBootstrap(populated, 0, bootstrap(latest), true);
 
     expect(resumed.orderedTurnIds).toEqual([]);
     expect(resumed.internalExecutions).toHaveLength(1);
@@ -593,6 +586,7 @@ describe("Turn timeline revision 合并", () => {
     expect(resumed.afterCursor).toBe("newer-internal");
     expect(resumed.hasBefore).toBe(true);
     expect(resumed.hasAfter).toBe(true);
+    expect(resumed.latestTurn).toEqual(latest);
   });
 
   test("跨 COW view 的旧 history page 不回退 Turn、internal execution 或游标", () => {
@@ -606,7 +600,6 @@ describe("Turn timeline revision 合并", () => {
       status,
       created_at: "2026-07-28T00:00:01Z",
       updated_at: "2026-07-28T00:00:02Z",
-      display_items: [],
       response_items: [],
     });
     const page = (
@@ -1087,7 +1080,7 @@ describe("Turn timeline revision 合并", () => {
     expect(timeline.turnsById.job_page_9.items_view).toBe("full");
   });
 
-  test("分页合并独立 internal execution 时按 membership ordinal 排序", () => {
+  test("分页合并独立 internal execution 时合并 response items 并恢复规范顺序", () => {
     const responsePart = (
       itemId: string,
       itemSequence: number,
@@ -1112,8 +1105,6 @@ describe("Turn timeline revision 合并", () => {
       executionId: string,
       createdAt: string,
       status: InternalExecutionHistory["status"],
-      itemSequence: number,
-      logicalItemOrdinal: number,
       responseItems: InternalExecutionHistory["response_items"] = [],
     ): InternalExecutionHistory => ({
       execution_id: executionId,
@@ -1124,17 +1115,6 @@ describe("Turn timeline revision 合并", () => {
       created_at: createdAt,
       updated_at: createdAt,
       response_items: responseItems,
-      display_items: [
-        {
-          kind: "generated_session_result",
-          text: "子任务已完成。",
-          item_id: `item-${executionId}-${itemSequence}`,
-          item_sequence: itemSequence,
-          logical_item_ordinal: logicalItemOrdinal,
-          created_at: createdAt,
-          provenance: {},
-        },
-      ],
     });
     const timeline = applyTurnHistoryPage(
       applyTurnHistoryPage(
@@ -1146,11 +1126,9 @@ describe("Turn timeline revision 合并", () => {
               "execution-2",
               "2026-07-28T00:00:02Z",
               "unknown",
-              2,
-              80,
               [responsePart("output-2", 20, 90, "摘要文本", "summary")],
             ),
-            execution("execution-3", "2026-07-28T00:00:03Z", "completed", 3, 100),
+            execution("execution-3", "2026-07-28T00:00:03Z", "completed"),
           ],
           thread_id: "thr_main",
           source_view_id: "view_history_fixture",
@@ -1162,13 +1140,11 @@ describe("Turn timeline revision 合并", () => {
       {
           items: [],
           internal_executions: [
-            execution("execution-1", "2026-07-28T00:00:01Z", "completed", 1, 60),
+            execution("execution-1", "2026-07-28T00:00:01Z", "completed"),
             execution(
               "execution-2",
               "2026-07-28T00:00:02Z",
               "completed",
-              4,
-              40,
               [
                 responsePart("output-2", 20, 90, "补全后的文本", "detail"),
                 responsePart("tool-2", 21, 70, "工具结果", "detail"),
@@ -1187,62 +1163,11 @@ describe("Turn timeline revision 合并", () => {
       ({ execution_id }) => execution_id === "execution-2",
     );
     expect(execution2?.status).toBe("completed");
-    expect(execution2?.display_items.map(({ logical_item_ordinal }) => logical_item_ordinal))
-      .toEqual([40, 80]);
     expect(execution2?.response_items.map(({ id }) => id))
       .toEqual(["tool-2:part:0", "output-2:part:0"]);
     expect(execution2?.response_items[1]?.text).toBe("补全后的文本");
   });
 
-  test("重页 display identity 的物理坐标变化明确报 projection integrity", () => {
-    const execution: InternalExecutionHistory = {
-      execution_id: "execution-1",
-      job_id: "job-1",
-      session_id: SESSION_ID,
-      thread_id: "thr_main",
-      status: "completed",
-      created_at: "2026-07-28T00:00:01Z",
-      updated_at: "2026-07-28T00:00:01Z",
-      display_items: [{
-        kind: "generated_session_result",
-        text: "子任务已完成。",
-        item_id: "item-display-1",
-        item_sequence: 10,
-        logical_item_ordinal: 20,
-        created_at: "2026-07-28T00:00:01Z",
-        provenance: {},
-      }],
-      response_items: [],
-    };
-    const timeline = applyTurnHistoryPage(
-      createSessionTurnTimeline(SCOPE_KEY),
-      {
-        thread_id: "thr_main",
-        source_view_id: "view_history_fixture",
-        source_view_revision: 1,
-        items: [],
-        internal_executions: [execution],
-        projection_epoch: 1,
-      },
-      "before",
-    );
-
-    expect(() => applyTurnHistoryPage(
-      timeline,
-      {
-        items: [],
-        internal_executions: [{
-          ...execution,
-          display_items: [{ ...execution.display_items[0], item_sequence: 11 }],
-        }],
-        thread_id: "thr_main",
-        source_view_id: "view_history_fixture",
-        source_view_revision: 1,
-        projection_epoch: 1,
-      },
-      "before",
-    )).toThrow("history projection integrity");
-  });
 
   test("重页 response part 的 membership 坐标变化明确报 projection integrity", () => {
     const responsePart: InternalExecutionHistory["response_items"][number] = {
@@ -1267,7 +1192,6 @@ describe("Turn timeline revision 合并", () => {
       status: "completed",
       created_at: "2026-07-28T00:00:01Z",
       updated_at: "2026-07-28T00:00:01Z",
-      display_items: [],
       response_items: [responsePart],
     };
     const timeline = applyTurnHistoryPage(

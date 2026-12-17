@@ -27,11 +27,11 @@ export {
 } from "./api/toolTesting";
 export {
   addSessionFileTreeShortcut,
-  applyFileTreeShortcutToWorkspace,
   copyWorkspaceFileEntry,
   createWorkspaceFileDownloadRequest,
   createWorkspaceFileEntry,
   decodeFileTreePath,
+  getWorkspaceFileDisplayPath,
   getWorkspaceFileRoots,
   getSessionFileTreeSettings,
   getWorkspaceFileContent,
@@ -88,16 +88,13 @@ export {
   getSessionAttachmentBlob,
   getSessionAttachmentTextPreview,
   listMessages,
-  replayMessageTurn,
+  rewindAndReplaceTurn,
   sendMessage,
   sendUserMessage,
 } from "./api/session/sessionMessages";
 export {
   controlSessionResource,
-  getSessionChangeset,
-  getSessionChangesets,
   getSessionResources,
-  reviewSessionChangeFile,
 } from "./api/session/sessionResources";
 export { streamWorkspaceFileEvents } from "./api/stream/workspaceFileEvents";
 export { getJob } from "./api/jobs";

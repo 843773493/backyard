@@ -18,7 +18,6 @@ import type { LoadAroundTurn } from "../../api/session/sessionTurnHistory";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 import {
   requestTurnFollowLatestFrame,
-  turnFollowOutput,
   useTranscriptVirtualScroller,
   type TranscriptViewportController,
 } from "./useTranscriptVirtualScroller";
@@ -85,7 +84,7 @@ function navigationHarness(initial: ChatTranscriptItem[], loader: LoadAroundTurn
   const positions: TranscriptViewportPosition[] = [];
   const statuses: string[] = [];
   const turnAnimation = mock(() => ({} as Animation));
-  let resize = () => {};
+  const resizeCallbacks = new Set<() => void>();
   let measuredNodes: HTMLElement[] | undefined;
   const windowListeners = new Map<string, (event: { type: string; button: number; buttons: number; clientX: number; clientY: number; target: Scroller }) => void>();
   class Scroller {
@@ -124,9 +123,9 @@ function navigationHarness(initial: ChatTranscriptItem[], loader: LoadAroundTurn
   childIcon.parentElement = childButton;
   Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: Scroller });
   Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: class {
-    constructor(callback: () => void) { resize = callback; }
-    observe() {}
-    disconnect() {}
+    constructor(private readonly callback: () => void) {}
+    observe() { resizeCallbacks.add(this.callback); }
+    disconnect() { resizeCallbacks.delete(this.callback); }
   } });
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
     addEventListener(name: string, callback: (event: { type: string; button: number; buttons: number; clientX: number; clientY: number; target: Scroller }) => void) { windowListeners.set(name, callback); },
@@ -187,7 +186,7 @@ function navigationHarness(initial: ChatTranscriptItem[], loader: LoadAroundTurn
       viewState = position;
       act(() => mounted!.update(render()));
     },
-    resize: () => { act(() => resize()); settle(); },
+    resize: () => { act(() => { for (const callback of resizeCallbacks) callback(); }); settle(); },
     toggleTurn(id: string) {
       scroller.mountedId = id;
       const heading = Object.assign(new Scroller(), {
@@ -287,22 +286,72 @@ describe("语义节点导航与虚拟列表", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5100)); });
     expect(h.state().navigation).toBeNull();
     expect(h.state().viewportAnchored).toBe(true);
-    expect(h.state().followOutput(true)).toBe(false);
+    expect(h.viewport().capture()?.follow_latest ?? false).toBe(false);
     expect(h.positions).toEqual([]);
   }, 10000);
-  test("只有跟随意图及实际到底同时成立时自动跟随", () => {
-    expect(turnFollowOutput(true,true)).toBe("auto");
-    expect(turnFollowOutput(true,false)).toBe(false);
-    expect(turnFollowOutput(false,true)).toBe(false);
+  test("已排队的跟尾不覆盖新的阅读意图", () => {
     let follow = true; let calls = 0; let callback!: FrameRequestCallback;
     requestTurnFollowLatestFrame(cb => {callback=cb; return 1;},()=>follow,()=>calls++);
     follow=false; callback(0); expect(calls).toBe(0);
+  });
+  test("正文和视口尺寸改变时由实际容器跟尾，不排队虚拟定位", () => {
+    const items = [turn("one", 1), turn("two", 2), turn("three", 3)];
+    const h = navigationHarness(items);
+    h.settle();
+    expect(h.scroller.scrollTop).toBe(250);
+    h.heights.set("three", 250);
+    act(() => h.state().handleListHeightChanged());
+    expect(h.scroller.scrollTop).toBe(350);
+    h.scroller.clientHeight = 250;
+    h.resize();
+    expect(h.scroller.scrollTop).toBe(300);
+    h.userScroll(100, "wheel");
+    h.scroller.clientHeight = 300;
+    h.resize();
+    expect(h.scroller.scrollTop).toBe(100);
+    expect(h.scrolls).toEqual([]);
+  });
+  test("阅读上文时前插保持已有阅读节点，不强行对齐新的用户气泡", () => {
+    const h = navigationHarness([turn("one", 1), turn("two", 2), turn("three", 3)]);
+    h.settle();
+    h.userScroll(40, "wheel");
+    let olderTop = 55;
+    let bubbleTop = 150;
+    const makeNode = (id: string, position: () => number) => ({
+      dataset: {transcriptNode: encodeNode(nodeKey({kind:"turn",id},"header"))},
+      getBoundingClientRect() {
+        const top = position() - h.scroller.scrollTop;
+        return {top, bottom: top + 50, height: 50};
+      },
+      querySelectorAll: () => [],
+    }) as unknown as HTMLElement;
+    const older = makeNode("one", () => olderTop);
+    const bubble = makeNode("two", () => bubbleTop);
+    h.setNodes([older, bubble]);
+    Object.assign(h.scroller, {contains: (element: HTMLElement) => element === older || element === bubble});
+    const row = {
+      isConnected: true,
+      closest: () => h.scroller,
+      querySelector: () => bubble,
+      getBoundingClientRect: () => ({height: 166}),
+    } as unknown as HTMLElement;
+    const before = older.getBoundingClientRect().top;
+    const restore = h.state().captureContextInsertion(row);
+    expect(restore).toBeDefined();
+    // 列表布局补齐 8px，虚线仅在气泡上方另占 16px。
+    olderTop += 8;
+    bubbleTop += 24;
+    restore?.();
+    act(() => h.state().handleListHeightChanged());
+    expect(older.getBoundingClientRect().top).toBe(before);
+    expect(h.scroller.scrollTop).toBe(48);
+    expect(h.scrolls).toEqual([]);
   });
   test("手动展开不改变跟随意图，返回同一 owner 仍恢复其阅读记录", () => {
     const items = [turn("one",1),turn("two",2),turn("three",3)];
     const h = navigationHarness(items);
     h.toggleTurn("three");
-    expect(h.state().followOutput(true)).toBe("auto");
+    expect(h.viewport().capture()?.follow_latest).toBe(true);
     h.restore(position("two",35)); h.settle();
     h.update(items,"another-thread"); h.settle();
     h.update(items,"workspace/session/thread"); h.settle();
@@ -313,7 +362,7 @@ describe("语义节点导航与虚拟列表", () => {
     const h=navigationHarness([turn("only",1)]);
     h.restore(position("only")); h.settle();
     expect(h.state().showJumpToLatest).toBe(false);
-    expect(h.state().followOutput(true)).toBe(false);
+    expect(h.viewport().capture()?.follow_latest ?? false).toBe(false);
   });
   test("明确定位持有节点，前插与上方增高不改变屏幕位置", () => {
     const h=navigationHarness([turn("one",1),turn("two",2),turn("three",3)]);
@@ -326,7 +375,7 @@ describe("语义节点导航与虚拟列表", () => {
     h.heights.set("one",250); h.resize();
     expect(h.scroller.scrollTop).toBe(400);
     expect(h.positions.at(-1)?.reading_anchor?.node_key).toEqual(key);
-    expect(h.state().followOutput(true)).toBe(false);
+    expect(h.viewport().capture()?.follow_latest ?? false).toBe(false);
   });
   test("手动折叠结束显式定位，但保留点击捕获的布局锚点", () => {
     const h = navigationHarness([turn("one",1),turn("two",2),turn("three",3)]);
@@ -414,7 +463,7 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.state().navigation?.phase).toBe("error");
     expect(h.state().navigation?.message).toContain("req-7");
     expect(h.statuses).toEqual([]);
-    expect(h.state().followOutput(true)).toBe(false);
+    expect(h.viewport().capture()?.follow_latest ?? false).toBe(false);
     expect(h.positions).toEqual([]);
   });
   test.each([true, false])("只有来源明确的 Item 不可用才结束普通恢复，带来源=%s", async verified => {
@@ -549,37 +598,16 @@ describe("语义节点导航与虚拟列表", () => {
     expect(animate).toHaveBeenCalledTimes(1);
     expect(loader).not.toHaveBeenCalled();
   });
-  test("无 Turn 的独立回报定位使用真实 notice 部位", async () => {
-    const location: ThreadItemLocationDTO = {item_id:"notice-item",semantic_kind:"runtime_notice",execution_id:"exec",content_hash:"hash",byte_length:20};
-    const pending = deferred();
-    const loader = mock<LoadAroundTurn>(async () => { await pending.promise; return location; });
-    const h = navigationHarness([turn("one",1)],loader);
-    const key = nodeKey({kind:"item",id:"notice-item"},"notice");
-    h.setNodes([{dataset:{transcriptNode:encodeNode(key)},getAttribute:()=>null,querySelectorAll:()=>[],
-      getBoundingClientRect:()=>({top:20,bottom:60,height:40})} as unknown as HTMLElement]);
-    act(() => h.state().navigateToTurn("",false,undefined,undefined,location));
-    h.update([{kind:"internal_execution", key:"notice",executionId:"exec",displayPart:{
-      kind:"generated_session_result",text:"回报",item_id:"notice-item",item_sequence:100,logical_item_ordinal:100,
-      created_at:"2026-11-23T00:00:00Z",provenance:{},
-    }}]);
-    await act(async () => { pending.resolve(); });
-    await act(async()=>{}); h.settle();
-    expect(h.state().navigation?.phase).toBe("located");
-    expect(h.positions.at(-1)?.reading_anchor?.node_key).toEqual(key);
-  });
-  test.each(["tail", "notice", "header"] as const)("同 execution 的 %s 不替代早期分段，按真实段首 Item 恢复", async initialKind => {
+  test.each(["tail", "header"] as const)("同 execution 的 %s 不替代早期分段，按真实段首 Item 恢复", async initialKind => {
     const segment = (id: string): Extract<ChatTranscriptItem, {kind: "execution_response"}> => ({
       kind: "execution_response", key: `response:${id}`, executionId: "exec", itemId: id, bodyEvicted: false, firstSegment: true,
       parts: [{id:`part:${id}`,kind:"reasoning",projection:"detail",text:id,
         source:{message_sequence:1,item_id:id,execution_id:"exec"}}],
     });
     const tail = segment("tail-item");
-    const notice: ChatTranscriptItem = {kind:"internal_execution",key:"notice",executionId:"exec",displayPart:{
-      kind:"generated_session_result",text:"回报",item_id:"notice-item",item_sequence:100,logical_item_ordinal:100,created_at:"2026-11-23T00:00:00Z",provenance:{},
-    }};
     const pending = deferred();
     const loader = mock<LoadAroundTurn>(async () => pending.promise);
-    const initial: ChatTranscriptItem = initialKind === "tail" ? tail : initialKind === "notice" ? notice
+    const initial: ChatTranscriptItem = initialKind === "tail" ? tail
       : {kind:"execution_header",key:"execution:exec",executionId:"exec",status:"completed_empty",empty:true};
     const h = navigationHarness([initial],loader);
     const key = nodeKey({kind:"execution",id:"exec"},"header:early-item");
@@ -588,7 +616,7 @@ describe("语义节点导航与虚拟列表", () => {
     expect(loader).toHaveBeenCalledTimes(1);
     expect(loader.mock.calls[0]).toEqual(["",expect.any(AbortSignal),undefined,undefined,{item_id:"early-item",heading:true},undefined,undefined]);
     expect(h.scrolls).toEqual([]);
-    h.update([segment("early-item"),tail,notice]);
+    h.update([segment("early-item"),tail]);
     await act(async () => { pending.resolve(); });
     h.settle();
     expect(h.scrolls[0]?.index).toBe(0);
@@ -701,7 +729,7 @@ describe("语义节点导航与虚拟列表", () => {
     const h=navigationHarness([turn("one",1)],undefined,true,undefined,{hasNewerMessages:true,loadLatestMessages:async()=>{throw new Error("网络中断");}});
     await act(async()=>h.state().scrollToLatest());
     expect(h.statuses.at(-1)).toContain("网络中断");
-    expect(h.state().followOutput(true)).toBe(false);
+    expect(h.viewport().capture()?.follow_latest ?? false).toBe(false);
     expect(h.positions).toEqual([]);
   });
   test("后台布局滑到本页末尾不读下一页，用户滚到底才读取", async () => {
@@ -740,12 +768,12 @@ describe("语义节点导航与虚拟列表", () => {
   });
   test("原生滚动条按下未移动保持跟随，只在拖到真正尾端时恢复跟随",()=>{
     const h=navigationHarness([turn("one",1),turn("two",2),turn("three",3)]);h.settle();
-    h.scrollbarDown();expect(h.state().followOutput(true)).toBe(false);
-    h.scrollbarUp();expect(h.state().followOutput(true)).toBe("auto");
+    h.scrollbarDown();expect(h.viewport().capture()?.follow_latest ?? false).toBe(false);
+    h.scrollbarUp();expect(h.viewport().capture()?.follow_latest).toBe(true);
     h.scrollbarDown();h.userScroll(40);h.scrollbarUp();
-    expect(h.state().followOutput(true)).toBe(false);
+    expect(h.viewport().capture()?.follow_latest ?? false).toBe(false);
     h.scrollbarDown();h.userScroll(h.scroller.scrollHeight - h.scroller.clientHeight);h.scrollbarUp();
-    expect(h.state().followOutput(true)).toBe("auto");
+    expect(h.viewport().capture()?.follow_latest).toBe(true);
   });
   test("拖动期间前插冻结索引，释放只补偿一次",()=>{
     const h=navigationHarness([turn("two",2),turn("three",3),turn("four",4)]);h.settle();

@@ -40,7 +40,7 @@ def _has_queued_user_input(connection: sqlite3.Connection, checkpoint_ns: str) -
     return connection.execute(
         "SELECT 1 FROM execution_queue q LEFT JOIN executions e ON e.execution_id=q.execution_id "
         "WHERE q.checkpoint_ns=? AND q.phase='queued' AND q.priority=0 "
-        "AND (q.composer_operation_id IS NOT NULL OR "
+        "AND ((q.composer_operation_id IS NOT NULL AND q.result_batch IS NULL) OR "
         "(e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL)) LIMIT 1",
         (checkpoint_ns,),
     ).fetchone() is not None
@@ -97,7 +97,7 @@ class RolloutExecutionSteeringMixin:
             raise SteerConflictError("operation_id 已用于普通执行输入")
         return None
 
-    def execution_steer(self, session_id: str, thread_id: str, operation_id: str,
+    def get_execution_steer_receipt(self, session_id: str, thread_id: str, operation_id: str,
                         *, checkpoint_ns: str = "") -> ExecutionSteerReceipt | None:
         """只读原操作，不借查询恢复或应用输入。"""
         try:
@@ -158,7 +158,7 @@ class RolloutExecutionSteeringMixin:
                                operation_id: str, message_id: str, submission_hash: str,
                                payload: object, payload_kind: str,
                                extensions: Mapping[str, object] | None = None,
-                               source_execution_id: str | None = None,
+                               source_invocation_id: str | None = None,
                                source_kind: str | None = None,
                                checkpoint_ns: str = "") -> ExecutionSteerReceipt:
         for name, value in (("operation_id", operation_id), ("message_id", message_id),
@@ -203,12 +203,12 @@ class RolloutExecutionSteeringMixin:
             ).fetchone()[0]
             item = CanonicalItemRecord.create(
                 item_sequence=sequence, item_id=f"item-{message_id}",
-                semantic_kind="user_input" if source_execution_id is None else "runtime_notice",
+                semantic_kind="user_input" if source_invocation_id is None else "runtime_notice",
                 payload_kind=payload_kind, status="completed", payload=payload,
                 producer_ref={"producer_kind": "user", "producer_id": message_id, "invocation_id": execution_id}
-                if source_execution_id is None else {
+                if source_invocation_id is None else {
                     "producer_kind": "runtime", "producer_id": strict_text(source_kind, field="steer source_kind"),
-                    "invocation_id": source_execution_id,
+                    "invocation_id": source_invocation_id,
                 },
                 projection_identity=ItemProjectionIdentity(projection_message_id=message_id),
                 turn_id=turn_id, turn_scope=TurnScope.TURN_MEMBER, wire_role="user", extensions=extensions,
@@ -234,10 +234,6 @@ class RolloutExecutionSteeringMixin:
             self._context.checkpoints._materialize_canonical_message_projection(
                 connection, item, session_id=session_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns,
                 commit_id=commit_id, message_sequence=message_sequence, timestamp=timestamp,
-            )
-            connection.execute(
-                "UPDATE storage_commits SET first_message_sequence=?,last_message_sequence=? WHERE commit_id=?",
-                (message_sequence, message_sequence, commit_id),
             )
             connection.execute(
                 "UPDATE database_meta SET last_message_sequence=?,history_view_revision=history_view_revision+1,"

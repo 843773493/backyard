@@ -43,7 +43,6 @@ def prepare_source_workspace(
             }, **({"supports_reasoning": {"reasoning_content": True}} if protocol == "chat_completions" else {})},
         }
         provider["models"]["default"]["model"] = "e2e-stub-model"
-    workspace_settings.setdefault("runtime", {}).setdefault("agent", {}).setdefault("run", {})["mode"] = "team"
     workspace_settings["llm"]["model_plans"]["default"].update(
         primary={"provider_id": "primary", "model_id": "default"},
         fallbacks=[{"provider_id": "backup_1", "model_id": "default"}] if fallback_protocol else [],

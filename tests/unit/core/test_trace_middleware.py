@@ -21,13 +21,13 @@ from fastapi.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
 from app.core import failures
-from app.core.trace_middleware import (
-    GATEWAY_ID_HEADER,
-    TraceMiddleware,
+from app.core.execution_identity import (
     get_current_gateway_id,
     get_current_navigation_actor,
     require_current_gateway_id,
 )
+from app.core.trace_middleware import TraceMiddleware
+from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.schemas.internal_v2.common import APIResponse
 
 

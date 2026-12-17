@@ -6,7 +6,9 @@ import asyncio
 import hashlib
 import json
 import os
+import select
 import signal
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,6 +20,7 @@ import httpx
 import psutil
 import pytest
 
+from app.core.resource_uri import resource_display_uri
 from app.services.infrastructure.file_transfers.up2k import wire_chunk_hash
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import create_session
@@ -29,9 +32,19 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
+from tests.support.processes.workspace import ensure_local_port_available
 
 TRANSFER = "/api/v1/workspace/files/transfers"
 CHUNKS = (b"a" * 2**20, b"b" * 2**20, "最后一片".encode())
+
+
+def upload_receiver(gateway: GatewayProcess) -> psutil.Process:
+    # 原生命令位于监督器之下，通过实际 Python 模块参数辨别。
+    (receiver,) = [
+        child for child in psutil.Process(gateway.process.pid).children(recursive=True)
+        if child.cmdline()[1:5] == ["-B", "-u", "-m", "copyparty"]
+    ]
+    return receiver
 
 
 async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
@@ -59,7 +72,8 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
 
         async def post(path: str, **kwargs):
             reply = await via.post(path, **kwargs)
-            return reply.raise_for_status().json()["data"]
+            assert reply.is_success, reply.text
+            return reply.json()["data"]
 
         async def edit_policy(*denied: str) -> None:
             path = "/api/gateway/config/sources/gateway_mutable_override"
@@ -80,8 +94,7 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
 
         async def restart_receiver() -> None:
             assert target.gateway is not None
-            receiver, = [child for child in psutil.Process(target.gateway.process.pid).children()
-                         if "copyparty" in child.cmdline()]
+            receiver = upload_receiver(target.gateway)
             receiver.send_signal(signal.SIGKILL)
             async with asyncio.timeout(8):
                 while receiver.is_running() and receiver.status() != psutil.STATUS_ZOMBIE:
@@ -97,6 +110,8 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
 
         await edit_policy("file_write")
         assert (await via.post(task + "/claim", json=claim)).status_code == 403
+        assert (await via.post(parts + "chunk", content=CHUNKS[1],
+                               headers={**initial, "X-BoxTeam-Upload-Hash": hashes[1]})).status_code == 403
         assert (await via.get(task, headers=private)).status_code == 403
         await edit_policy()
         await restart_receiver()
@@ -108,7 +123,12 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
         for content, digest in zip(CHUNKS, hashes, strict=True):
             if digest in remaining:
                 await post(parts + "chunk", content=content, headers={**changed, "X-BoxTeam-Upload-Hash": digest})
+        await edit_policy("file_write")
+        assert (await via.post(task + "/complete", headers=changed)).status_code == 403
+        await edit_policy()
         assert (await post(task + "/complete", headers=changed))["state"] == "committed"
+        assert (await other.client.get(task, headers=private)).status_code == 404
+        assert (await via.get(task, headers={"X-BoxTeam-Attachment-Result-Key": uuid4().hex})).status_code == 403
         reference = (await via.get(task, headers=private)).raise_for_status().json()["data"]["result"]["file_id"]
         for relay in (source, other):
             assert not (relay.workspace / ".boxteam/navigation/workspace-up2k" / operation_id).exists()
@@ -129,16 +149,70 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
                      "session_id": session, "thread_id": thread, "result_key": uuid4().hex,
                      "name": native_source.name, "source": str(native_source), "content_type": "text/plain"}
         assert (await post(TRANSFER + "/attachments/from-file", json=from_file))["state"] == "committed"
+
+        # 服务器源由源 Backend 启动真实 u2c，源端与目标端均走原发布入口。
+        server_file = source.workspace / "source-to-remote.bin"
+        server_bytes = b"".join(CHUNKS)
+        server_file.write_bytes(server_bytes)
+        source_headers = {"X-BoxTeam-Target-Gateway-Id": source.gateway_id,
+                          "X-BoxTeam-Workspace-Id": source.workspace_id}
+        target_listing = (await local.get("/api/v1/workspace/files")).raise_for_status().json()["data"]
+        server_operation = "op_" + uuid4().hex
+        server_receipt = await post(TRANSFER + "/server", headers=source_headers, json={
+            "source_uri": resource_display_uri(scope="workspace", scope_id=source.workspace_id, kind="files",
+                                                tail_segments=("root", server_file.name),
+                                                gateway_authority=source.gateway_id),
+            "target_gateway": target.gateway_id, "client_id": uuid4().hex,
+            "intent": {"client_operation_id": server_operation, "client_sequence": 1,
+                       "directory_key": target_listing["directory_key"],
+                       "expected_directory_revision": target_listing["directory_revision"]},
+        })
+        assert server_receipt["operation_id"] == server_operation
+        async with asyncio.timeout(25):
+            while server_receipt["state"] in {"receiving", "applying", "accepted", "queued", "running"}:
+                await asyncio.sleep(0.1)
+                server_receipt = (await via.get(f"{TRANSFER}/{server_operation}")).raise_for_status().json()["data"]
+        assert server_receipt["state"] == "committed", server_receipt
+        assert (target.workspace / server_file.name).read_bytes() == server_file.read_bytes() == server_bytes
+
         await edit_policy("read")
         assert (await via.get(first)).status_code == 403
         assert (await via.get(bind, params=query)).status_code == 403
         assert (await via.get(TRANSFER)).status_code == 403
         assert (await via.post(TRANSFER + "/attachments/from-file",
                                json={**from_file, "operation_id": "op_" + uuid4().hex})).status_code == 403
+        shutdown = {}
+        if sys.platform == "linux":
+            assert target.gateway is not None and source.gateway is not None
+            receiver = upload_receiver(target.gateway)
+            command = receiver.cmdline()
+            port = int(command[command.index("-p") + 1])
+            exit_fd = os.pidfd_open(receiver.pid)
+            started = time.monotonic()
+            try:
+                target.gateway.process.kill()
+                assert await asyncio.to_thread(target.gateway.process.wait, 5) == -signal.SIGKILL
+                ready, _, _ = await asyncio.to_thread(select.select, [exit_fd], [], [], 5)
+                assert ready == [exit_fd], "Gateway 被强杀后，私有上传进程未退出"
+                ensure_local_port_available(port, service_name="Gateway 私有上传监听")
+                assert source.gateway.process.poll() is None
+                shutdown = {"gateway_killed": target.gateway.process.pid, "receiver_exited": receiver.pid,
+                            "listener_port": port, "rebind_ms": (time.monotonic() - started) * 1000}
+            finally:
+                os.close(exit_fd)
+                try:
+                    if receiver.status() != psutil.STATUS_ZOMBIE:
+                        receiver.kill()
+                        await asyncio.to_thread(receiver.wait, 5)
+                except psutil.NoSuchProcess:
+                    pass
+                if target.gateway.process.returncode == -signal.SIGKILL:
+                    await asyncio.to_thread(close_gateway_process, target.gateway, force=True)
         (context.artifacts_dir / "ssh-attachment.json").write_text(json.dumps({
             "target": destination, "operation_id": operation_id, "confirmed_after_restart": remaining,
             "bytes": len(content.content), "sha256": hashlib.sha256(content.content).hexdigest(),
             "request_id": content.headers["X-Request-ID"],
+            "shutdown": shutdown,
         }), encoding="utf-8")
 
 
@@ -206,8 +280,7 @@ def test_up2k_restart_and_exclusive_publication(
             assert post(part_url + "handshake", headers=sender)["missing"] == hashes
             post(part_url + "chunk", headers={**sender, "X-BoxTeam-Upload-Hash": hashes[0]}, content=CHUNKS[0])
             assert not target_path.exists()
-            receiver, = [child for child in psutil.Process(gateway.process.pid).children()
-                         if "copyparty" in child.cmdline()]
+            receiver = upload_receiver(gateway)
             assert "--no-fpool" in receiver.cmdline()
             receiver.send_signal(stopped_by)
             stop_deadline = time.monotonic() + 8

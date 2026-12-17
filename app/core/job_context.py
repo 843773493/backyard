@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextvars
 from collections.abc import Mapping
 
-_current_model_plan = contextvars.ContextVar[Mapping[str, object] | None]("current_model_plan", default=None)
+_current_model_plan_binding = contextvars.ContextVar[Mapping[str, object] | None]("current_model_plan_binding", default=None)
 _current_job_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_job_id", default=None)
 _current_agent_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_agent_id", default=None)
 _current_active_tool_name: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -73,13 +73,13 @@ def reset_interruptible_phase(token: contextvars.Token[str | None]) -> None:
     _current_interruptible_phase.reset(token)
 
 
-def get_current_model_plan() -> Mapping[str, object] | None:
-    return _current_model_plan.get()
+def get_current_model_plan_binding() -> Mapping[str, object] | None:
+    return _current_model_plan_binding.get()
 
 
-def set_current_model_plan(plan: Mapping[str, object]) -> contextvars.Token[Mapping[str, object] | None]:
-    return _current_model_plan.set(plan)
+def set_current_model_plan_binding(plan: Mapping[str, object]) -> contextvars.Token[Mapping[str, object] | None]:
+    return _current_model_plan_binding.set(plan)
 
 
-def reset_current_model_plan(token: contextvars.Token[Mapping[str, object] | None]) -> None:
-    _current_model_plan.reset(token)
+def reset_current_model_plan_binding(token: contextvars.Token[Mapping[str, object] | None]) -> None:
+    _current_model_plan_binding.reset(token)

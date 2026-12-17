@@ -101,7 +101,7 @@ def test_ambiguous_or_non_object_ancestor_is_rejected(text: str) -> None:
 @pytest.mark.parametrize("preparsed", [False, True])
 def test_model_key_reference_stays_visible_when_connection_is_edited(reference: str, scope: str, preparsed: bool) -> None:
     options = {"endpoint": "https://model.example/old", "api_key": reference}
-    original = json.dumps({"config_version": 6, "settings": {}, "profiles": {
+    original = json.dumps({"config_version": 7, "settings": {}, "profiles": {
         scope: {"settings": {"model_options": options}},
     }})
     public = redact_source_text(original, payload=parse_source_text(original) if preparsed else None)
@@ -112,7 +112,7 @@ def test_model_key_reference_stays_visible_when_connection_is_edited(reference: 
 
 @pytest.mark.parametrize("preparsed", [False, True])
 def test_literal_model_key_and_arbitrary_headers_remain_secret(preparsed: bool) -> None:
-    original = json.dumps({"config_version": 6, "settings": {}, "profiles": {"provider": {"settings": {"model_options": {
+    original = json.dumps({"config_version": 7, "settings": {}, "profiles": {"provider": {"settings": {"model_options": {
         "api_key": "literal-key-must-stay-hidden", "endpoint": "https://model.example/old",
         "request_options": {"default_headers": {"X-Custom": "header-must-stay-hidden"}},
     }}}}})

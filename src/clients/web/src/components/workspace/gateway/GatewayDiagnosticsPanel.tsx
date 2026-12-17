@@ -1,31 +1,39 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { useActionFeedback } from '../../feedback/ActionButton.js';
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t } from "../../../../../shared/core/i18n/index.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { getGatewayDiagnostics, type GatewayLogTarget } from "../../../gatewayApi";
 import type { GatewayRequestTarget } from "../../../api/workspaceIdentity";
 import type {
   GatewayDiagnostics,
 } from "../../../types/backend";
-import { formatLocalTimestamp } from "../../../utils/format";
+import { formatByteSize, formatLocalTimestamp } from "../../../utils/format";
 import {
-  diagnosticLogStatusLabel,
+  diagnosticLogStatusLabel, diagnosticLogUnavailableHint,
 } from "../../panels/gatewayLogPresentation";
 import { errorDiagnostic, errorSummary } from "../../../utils/errorMessage";
 import { copyTextToClipboard } from "../../../utils/clipboard";
+import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import GatewayRuntimeObservation from "./GatewayRuntimeObservation";
 import GatewayInstanceResourcesView from "./GatewayInstanceResourcesView";
 
 interface GatewayDiagnosticsPanelProps {
   apiPort: number;
   target?: GatewayRequestTarget;
-  onOpenRetention?: (target: GatewayRequestTarget) => Promise<void>;
-  onOpenLog: (target: GatewayLogTarget & { log_id: string }) => Promise<void>;
+  scopeControl?: ReactNode;
+  onOpenRetention?: (target: GatewayRequestTarget) => void | Promise<void>;
+  onOpenLog: (target: GatewayLogTarget & { log_id: string }) => void;
 }
 
 function formatTime(value: string | null): string {
   if (!value) return t("gateway.diagnostics.noTime");
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : formatLocalTimestamp(value);
+}
+
+function logPriority(status: string): number {
+  return status === "available" ? 0 : status === "empty" ? 1 : 2;
 }
 
 function diagnosticsStatusLabel(status: GatewayDiagnostics["status"]): string {
@@ -37,7 +45,7 @@ function diagnosticsStatusLabel(status: GatewayDiagnostics["status"]): string {
 export default function GatewayDiagnosticsPanel({
   apiPort,
   target,
-  onOpenRetention,
+  scopeControl, onOpenRetention,
   onOpenLog,
 }: GatewayDiagnosticsPanelProps) {
   const gatewayId = target?.gateway_id;
@@ -46,20 +54,22 @@ export default function GatewayDiagnosticsPanel({
   const [diagnostics, setDiagnostics] = useState<GatewayDiagnostics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [copyNotice, setCopyNotice] = useState<string | null>(null);
-  const [observeResources, setObserveResources] = useState(false);
+  const [copyNotice, setCopyNotice] = useActionFeedback();
+  const [page, setPage] = useState<"logs" | "process" | "monitor" | "storage">("logs");
+  const [query, setQuery] = useState("");
+  const [actionError, setActionError] = useState<unknown>(null);
   // 诊断范围可被连续切换；只有最后一次发起的响应才允许写入展示态，否则先发后到的
   // 旧范围响应会覆盖新范围，用户看到与当前选择不符的工作区/日志。
   const requestRef = useRef<AbortController | null>(null);
-  // 上一次渲染的诊断范围。范围一变化必须在同一提交内作废旧快照：仅取消请求
-  // 只能阻止旧响应发布，但「新范围选择 + 旧 diagnostics」仍会让 selectedLog
-  // 回退到 diagnostics.logs[0]，在新响应到达前继续渲染旧工作区/旧日志入口的 tail。
+  // 切换范围时，同一提交内清除旧快照和操作反馈。
   const scopeKey = JSON.stringify([gatewayId, gatewayConnectionId, workspaceId]);
   const lastScopeRef = useRef(scopeKey);
   if (lastScopeRef.current !== scopeKey) {
     lastScopeRef.current = scopeKey;
     requestRef.current?.abort();
     setDiagnostics(null);
+    setCopyNotice(undefined);
+    setActionError(null);
     setError(null);
     setLoading(true);
   }
@@ -71,6 +81,8 @@ export default function GatewayDiagnosticsPanel({
       requestRef.current = controller;
       setLoading(true);
       setError(null);
+      setActionError(null);
+      setCopyNotice(undefined);
       try {
         const next = await getGatewayDiagnostics(apiPort, {
           target: gatewayId ? { gateway_id: gatewayId, gateway_connection_id: gatewayConnectionId, workspace_id: workspaceId } : undefined,
@@ -93,10 +105,12 @@ export default function GatewayDiagnosticsPanel({
     return () => requestRef.current?.abort();
   }, [loadDiagnostics]);
 
+
   const availableLogCount = diagnostics?.logs.filter((log) => log.status === "available").length ?? 0;
   const offlineWorkspaceCount = diagnostics?.workspaces.filter((item) => item.status === "offline").length ?? 0;
   const copyDiagnosticSummary = async () => {
     if (!diagnostics) return;
+    setActionError(null);
     // 默认复制只选身份与状态；原始日志仍由用户在单独的“复制”操作中明确取得。
     const summary = {
       gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id,
@@ -110,83 +124,66 @@ export default function GatewayDiagnosticsPanel({
     };
     try {
       await copyTextToClipboard(JSON.stringify(summary, null, 2));
-      setCopyNotice(t("gateway.diagnostics.summaryCopied"));
-    } catch (copyError) { setCopyNotice(errorSummary(copyError)); }
+      setCopyNotice({ id: scopeKey, message: t("gateway.diagnostics.summaryCopied") });
+    } catch (copyError) { setActionError(copyError); }
   };
 
+  const term = query.trim().toLowerCase();
+  const logs = diagnostics?.logs.filter(log => !term ||
+    [log.label, log.service, log.workspace_name, diagnosticLogStatusLabel(log)].some(value => value?.toLowerCase().includes(term)))
+    .sort((a, b) => logPriority(a.status) - logPriority(b.status));
+  const problem = actionError ?? error;
   return (
     <div className="gateway-diagnostics-panel" data-testid="gateway-diagnostics-panel">
       <section className="gateway-diagnostics-toolbar" aria-label={t("gateway.diagnostics.scope")}>
+        <nav aria-label={t("gateway.control.diagnostics")}>
+          {([
+            ["logs", "gateway.diagnostics.logEntries"], ["process", "gateway.diagnostics.processLogSettings"],
+            ["monitor", "gateway.observation.title"], ["storage", "gateway.storage.title"],
+          ] as const).map(([id, label]) => (
+            <TooltipButton key={id} type="button" aria-label={t(label)} tooltip={t(label)}
+              aria-pressed={page === id} onClick={() => setPage(id)}>
+              {t(`gateway.diagnostics.${id}`)}
+            </TooltipButton>
+          ))}
+        </nav>
+        {page === "logs" && <input type="search" className="gateway-panel-search" value={query}
+          aria-label={t("gateway.diagnostics.filter")} placeholder={t("gateway.diagnostics.filter")}
+          onChange={event => setQuery(event.currentTarget.value)} />}
+        {scopeControl}
         <div className="gateway-diagnostics-toolbar-actions">
-          <span className="gateway-diagnostics-readonly"><span className="codicon codicon-lock" aria-hidden="true" />{t("gateway.diagnostics.readOnly")}</span>
-          <button type="button" className="gateway-compact-button" disabled={!diagnostics || loading}
-            title={t("gateway.diagnostics.copySummaryHint")} onClick={() => void copyDiagnosticSummary()}>
-            {t("gateway.diagnostics.copySummary")}
-          </button>
-          <button type="button" className="gateway-compact-button" disabled={loading} onClick={() => void loadDiagnostics()}>
+          {Boolean(problem) && <PanelFeedback
+            message={[error && t(diagnostics ? "gateway.diagnostics.refreshFailed" : "gateway.diagnostics.readFailedTitle"), errorSummary(problem)].filter(Boolean).join("\n")}
+            diagnostic={errorDiagnostic(problem)} retry={() => void loadDiagnostics()} retrying={loading} />}
+          {copyNotice && <span className="feedback-announcement" role="status">{copyNotice.message}</span>}
+          <TooltipButton type="button" disabled={!diagnostics || loading} aria-label={t("gateway.diagnostics.copySummary")}
+            tooltip={copyNotice?.message ?? t("gateway.diagnostics.copySummaryHint")} onClick={() => void copyDiagnosticSummary()}>
+            <span className={copyNotice ? "codicon codicon-check" : "codicon codicon-copy"} aria-hidden="true" />
+          </TooltipButton>
+          <TooltipButton type="button" disabled={loading} onClick={() => void loadDiagnostics()}
+            aria-label={t("gateway.diagnostics.refreshLogs")} tooltip={t("gateway.diagnostics.refreshLogs")}>
             <span className={`codicon codicon-refresh${loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />
-            {loading ? t("gateway.diagnostics.loading") : t("gateway.diagnostics.refreshLogs")}
-          </button>
+          </TooltipButton>
         </div>
       </section>
 
-      <div className="gateway-console-feedback-slot">
-        {Boolean(error) ? (
-          <div
-            className="gateway-console-feedback error"
-            role="alert"
-          >
-            <span className="codicon codicon-error" aria-hidden="true" />
-            <strong>{diagnostics ? t("gateway.diagnostics.refreshFailed") : t("gateway.diagnostics.readFailedTitle")}</strong>
-            <span className="gateway-console-feedback-message failure-summary">{errorSummary(error)}</span>
-            <button type="button" className="gateway-compact-button bt-error-action" onClick={() => {
-              void copyTextToClipboard(errorDiagnostic(error)).then(() => setCopyNotice(t('gateway.diagnostics.summaryCopied')))
-                .catch(cause => setCopyNotice(errorSummary(cause)));
-            }}>{t('shell.copyDiagnostic')}</button>
-          </div>
-        ) : null}
-        {copyNotice ? (
-          <div className="gateway-console-feedback notice" role="status" title={copyNotice}>
-            <span className="codicon codicon-pass-filled" aria-hidden="true" />
-            <span className="gateway-console-feedback-message">{copyNotice}</span>
-          </div>
-        ) : null}
-      </div>
-
       {diagnostics ? (
         <>
-          <section className="gateway-diagnostics-summary" aria-label={t("gateway.diagnostics.summary")}>
-            <article>
-              <span className="codicon codicon-server-process" aria-hidden="true" />
-              <div><small>{t("gateway.diagnostics.gatewayStatus")}</small><strong>{diagnosticsStatusLabel(diagnostics.status)}</strong><span>{diagnostics.gateway_name}</span></div>
-            </article>
-            <article>
-              <span className="codicon codicon-briefcase" aria-hidden="true" />
-              <div><small>{t("gateway.diagnostics.workspace")}</small><strong>{diagnostics.workspaces.length}</strong><span>{offlineWorkspaceCount ? t("gateway.diagnostics.offlineCount", offlineWorkspaceCount) : t("gateway.diagnostics.allReachable")}</span></div>
-            </article>
-            <article>
-              <span className="codicon codicon-output" aria-hidden="true" />
-              <div><small>{t("gateway.diagnostics.readableLogs")}</small><strong>{availableLogCount}</strong><span>{t("gateway.diagnostics.logEntryCount", diagnostics.logs.length)}</span></div>
-            </article>
-            <article>
-              <span className="codicon codicon-clock" aria-hidden="true" />
-              <div><small>{t("gateway.diagnostics.lastCheck")}</small><strong>{formatTime(diagnostics.checked_at)}</strong><span>{t("gateway.diagnostics.readOnlyRuntime")}</span></div>
-            </article>
-          </section>
-
-          <details className="gateway-diagnostics-runtime">
-            <summary>{t("gateway.storage.title")}</summary>
+          <div className="gateway-diagnostics-content" key={page}>
+          {page === "storage" && <section className="gateway-diagnostics-runtime" aria-label={t("gateway.storage.title")}>
+            <h3>{t("gateway.storage.title")}</h3>
             <p>{t("gateway.storage.controlDirectory")} <code>{diagnostics.control_directory ?? t("gateway.storage.unreported")}</code></p>
             <p>{t("gateway.storage.logDirectory")} <code>{diagnostics.log_directory ?? t("gateway.storage.unreported")}</code></p>
             <p>{t("gateway.storage.pathBoundary")}</p>
             <p>{t("gateway.storage.retentionBoundary")}</p>
-            {onOpenRetention ? <button type="button" className="gateway-compact-button" onClick={() => {
-              void onOpenRetention({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined }).catch(cause => setError(cause));
+            {onOpenRetention ? <button type="button" className="gateway-compact-button" onClick={async () => {
+              setActionError(null);
+              try { await onOpenRetention({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined }); }
+              catch (cause) { setActionError(cause); }
             }}>{t("gateway.storage.retentionSettings")}</button> : null}
-          </details>
-
-          <details className="gateway-diagnostics-runtime">
-            <summary>{t("gateway.diagnostics.processLogSettings")}</summary>
+          </section>}
+          {page === "process" && <section className="gateway-diagnostics-runtime" aria-label={t("gateway.diagnostics.processLogSettings")}>
+            <h3>{t("gateway.diagnostics.processLogSettings")}</h3>
             {diagnostics.processes.map((process) => (
               <div key={`${process.service}:${process.state?.runtime_instance_id ?? process.workspace_ids.join(",")}`}>
                 <strong>{process.service}</strong>
@@ -202,16 +199,15 @@ export default function GatewayDiagnosticsPanel({
                 {process.workspace_ids.length ? <p>{t("gateway.diagnostics.mountedWorkspaces")}{process.workspace_ids.join(", ")}</p> : null}
               </div>
             ))}
-          </details>
-
-          <details className="gateway-diagnostics-runtime" onToggle={event => setObserveResources(event.currentTarget.open)}>
-            <summary>{t("gateway.observation.title")}</summary>
+          </section>}
+          {page === "monitor" && <section className="gateway-diagnostics-runtime" aria-label={t("gateway.observation.title")}>
+            <h3>{t("gateway.observation.title")}</h3>
             <p>{t("gateway.observation.scope", diagnostics.gateway_id)}</p>
-            {observeResources ? <GatewayInstanceResourcesView
+            <GatewayInstanceResourcesView
               key={JSON.stringify([apiPort, diagnostics.gateway_id, diagnostics.gateway_connection_id])}
               port={apiPort} gatewayId={diagnostics.gateway_id}
               connectionId={diagnostics.gateway_connection_id ?? undefined}
-            /> : null}
+            />
             {diagnostics.observation ? <GatewayRuntimeObservation observation={diagnostics.observation} />
               : <p>{t("gateway.observation.unavailable")}</p>}
             {diagnostics.plugin_observations.map((plugin, index) => <div key={plugin.instance?.instance_id ?? index}>
@@ -220,18 +216,27 @@ export default function GatewayDiagnosticsPanel({
               {plugin.observation ? <GatewayRuntimeObservation observation={plugin.observation} /> : null}
               {plugin.error ? <p className="failure-summary" role="alert">{failureSummary(plugin.error)}</p> : null}
             </div>)}
-          </details>
-
-          <section className="gateway-diagnostics-log-list" aria-label={t("gateway.diagnostics.logEntries")}>
-            {diagnostics.logs.map(log => <div key={log.log_id}>
-              <strong>{log.label}</strong><span>{diagnosticLogStatusLabel(log)}</span>
-              <button type="button" className="gateway-compact-button" disabled={log.status === 'unavailable'} onClick={() => {
-                void onOpenLog({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined,
-                  workspace_id: log.source === 'workspace' ? log.workspace_id ?? undefined : undefined, log_id: log.log_id })
-                  .catch(cause => setError(cause));
-              }}>{t('gateway.settings.openOutput')}</button>
+          </section>}
+          {page === "logs" && <section className="gateway-diagnostics-log-list" aria-label={t("gateway.diagnostics.logEntries")}>
+            {!logs?.length && <p role="status">{t(term ? "gateway.diagnostics.noMatch" : "gateway.diagnostics.noLogs")}</p>}
+            {logs?.map(log => <div key={log.log_id}>
+              <TooltipText className="gateway-log-label" tooltip={[log.label, log.service, log.workspace_name, formatByteSize(log.size_bytes), formatTime(log.updated_at)].filter(Boolean).join(" · ")}>{log.label}</TooltipText>
+              <span className="gateway-log-size">{formatByteSize(log.size_bytes)}</span>
+              <span className="gateway-log-time">{formatTime(log.updated_at)}</span>
+              <TooltipText tooltip={log.status === "unavailable" ? diagnosticLogUnavailableHint(log) : undefined}>{diagnosticLogStatusLabel(log)}</TooltipText>
+              <TooltipButton type="button" disabled={log.status === "unavailable"} aria-label={t("gateway.diagnostics.openOutput")}
+                tooltip={t("gateway.diagnostics.openOutput")} onClick={() => {
+                  onOpenLog({ gateway_id: diagnostics.gateway_id, gateway_connection_id: diagnostics.gateway_connection_id ?? undefined,
+                    workspace_id: log.source === "workspace" ? log.workspace_id ?? undefined : undefined, log_id: log.log_id });
+                }}><span className="codicon codicon-go-to-file" aria-hidden="true" />{t("gateway.diagnostics.openOutput")}</TooltipButton>
             </div>)}
-          </section>
+          </section>}
+          </div>
+          <footer className="gateway-diagnostics-summary" aria-label={t("gateway.diagnostics.summary")}>
+            <span>{diagnostics.gateway_name} · {diagnosticsStatusLabel(diagnostics.status)}</span>
+            {offlineWorkspaceCount > 0 && <strong>{t("gateway.diagnostics.offlineCount", offlineWorkspaceCount)}</strong>}
+            <span>{t("gateway.diagnostics.checked", t("gateway.diagnostics.readOnly"), diagnostics.workspaces.length, availableLogCount, formatTime(diagnostics.checked_at))}</span>
+          </footer>
         </>
       ) : (
         Boolean(error) ? (

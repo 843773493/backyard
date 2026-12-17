@@ -42,13 +42,21 @@ _MIGRATION_FILES: Annotated[
     "boxteam.version:compaction-policy.sqlite",
     "boxteam.contract-files:migrations/*.sql",
 ] = ("migrations/001.sql",)
-_SCHEMA_VERSION = len(_MIGRATION_FILES)
+COMPACTION_POLICY_SCHEMA_VERSION = len(_MIGRATION_FILES)
 
 RETENTION_DAYS = 30
 MAX_OBSERVATIONS_PER_GROUP = 64
 MAX_OBSERVATIONS_WORKSPACE = 4096
 MAX_CATALOG_PREVIEWS = 8
 MAX_MATCH_PREVIEWS = 16
+
+
+def preview_schema_version(workspace_root: Path) -> int | None:
+    """只读预检：库缺失返回 None；不创建、不迁移、不加锁。"""
+    return SQLiteStateDatabase.preview_upgrade(
+        workspace_root.expanduser().resolve() / ".boxteam" / "state" / "compaction-policy.sqlite",
+        _migrations(),
+    )
 
 
 class CatalogConflictError(RuntimeError):
@@ -127,7 +135,7 @@ class CompactionPolicyStore:
         self.path = root / ".boxteam/state/compaction-policy.sqlite"
         self._database = SQLiteStateDatabase(
             path=self.path,
-            schema_version=_SCHEMA_VERSION,
+            schema_version=COMPACTION_POLICY_SCHEMA_VERSION,
             migrations=_migrations(),
         )
 

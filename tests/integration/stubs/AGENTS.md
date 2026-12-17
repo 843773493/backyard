@@ -5,7 +5,7 @@
 ```text
 http_stubs.py
 ├── HTTPStubState                      请求记录与响应回调
-├── generation_target_stub              Gateway 下游身份与会话生成协议
+├── generation_target_stub              Gateway 下游身份与会话目录协议
 ├── openai_chat_stub                    Chat 文本响应及可控失败
 └── openai_chat_tool_loop_stub          Chat 工具调用与工具结果续写
 ```

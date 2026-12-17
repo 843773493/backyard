@@ -1,3 +1,4 @@
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import { useState, useSyncExternalStore } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import GatewayBackgroundAssets from '../../../../web/src/components/workspace/gateway/GatewayBackgroundAssets.js';
@@ -52,7 +53,11 @@ export function BackgroundSettings({ gatewayId, settings, inventory, inventoryEr
       <div className="appearance-background-heading">
         <div>
           <h3>{t('appearance.backgroundSource')}</h3>
-          <p aria-live="polite">{mode}</p>
+          <div className="appearance-background-mode">
+            <span aria-live="polite">{mode}</span>
+            {statusLabel && <PanelFeedback kind={status === 'failed' || status === 'unavailable' ? 'error' : 'info'} message={t(statusLabel)} />}
+            {error ? <PanelFeedback message={errorSummary(error)} /> : null}
+          </div>
         </div>
         <div className="appearance-actions">
           <button type="button" className="button-with-icon" disabled={busy || (!scene && image === undefined)}
@@ -61,7 +66,6 @@ export function BackgroundSettings({ gatewayId, settings, inventory, inventoryEr
             onClick={() => void save({ image: '', scene: undefined })}>{t('appearance.noBackground')}</button>
         </div>
       </div>
-      {statusLabel && <p role={status === 'failed' || status === 'unavailable' ? 'alert' : 'status'}>{t(statusLabel)}</p>}
       {isScene && <div className="appearance-display-fields">
         <label className="appearance-field">
           <span>{t('appearance.scenePlayback')}</span>
@@ -92,7 +96,6 @@ export function BackgroundSettings({ gatewayId, settings, inventory, inventoryEr
         </label>
         <button type="submit" className="button-with-icon" disabled={busy}>{t('appearance.applyImage')}</button>
       </form>
-      {error ? <p className="bt-error-notice" role="alert">{errorSummary(error)}</p> : null}
     </section>
     <details className="appearance-section" data-appearance-anchor="display" open={displayOpen} onToggle={event => setDisplayOpen(event.currentTarget.open)}>
       <summary>{t('appearance.display')}</summary>

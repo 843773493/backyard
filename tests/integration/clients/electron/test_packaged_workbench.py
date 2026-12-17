@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 from contextlib import ExitStack
 from pathlib import Path
 from typing import cast
@@ -16,6 +17,7 @@ import pytest
 
 from app.gateway.runtime.workspace_process import resolve_backend_workspace_id
 from app.testing.model_stream import build_cassette, chat_completion_frames
+from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
@@ -58,6 +60,7 @@ async def test_packaged_electron_chat_files_and_restart_cache(
     artifacts = context.artifacts_dir
     workspace = Path(integration_workspace_root_path)
     expected_workspace_id = resolve_backend_workspace_id(context.project_root, workspace)
+    await asyncio.to_thread(subprocess.run, ("git", "init"), cwd=workspace, check=True, capture_output=True, timeout=10)
     (workspace / "AGENTS.md").write_text("NATIVE_READONLY_AGENT_SPEC\n", encoding="utf-8")
     (workspace / "native-cache.png").write_bytes(base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
@@ -79,6 +82,14 @@ async def test_packaged_electron_chat_files_and_restart_cache(
         browser_temporary = services.enter_context(chromium_temporary_environment(temporary))
         server_home = runtime / "server-home"
         seed_developer_tools_package(prepared_developer_tools_package, server_home)
+        theme_archive = artifacts / "alpine-lake.zip"
+        theme_version = json.loads((context.project_root / "plugins/alpine-lake/plugin.jsonc").read_text())["version"]
+        packed = await asyncio.to_thread(subprocess.run, ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(theme_archive)],
+            cwd=context.project_root, capture_output=True, text=True, timeout=30, check=False)
+        assert packed.returncode == 0, packed.stderr
+        assert install_bundled_plugins(boxteam_home=server_home, packages=[{
+            "package_id": "boxteam.alpine-lake", "package_version": theme_version, "archive": str(theme_archive),
+        }]) == [f"boxteam.alpine-lake@{theme_version}"]
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None,
             port=ports.port(20), boxteam_home=server_home, artifacts_dir=artifacts,
@@ -137,7 +148,7 @@ async def test_packaged_electron_chat_files_and_restart_cache(
                      "cacheBeforeSync", "cacheReadOnly", "liveAfterSync", "profileIsolation", "fileSaved",
                      "imageRevalidated", "imageCacheSurvivesRestart", "imageProfileIsolation",
                      "readonlyDiffShared", "readonlyDocumentsRestored", "readonlyProfileIsolation",
-                     "themeAndOverlay", "auxiliaryTheme", "attachedTheme", "themeRestored", "attachedResourcesRestored"):
+                     "themeAndOverlay", "pluginPresetAndContrast", "auxiliaryTheme", "attachedTheme", "themeRestored", "attachedResourcesRestored"):
             assert result["checks"][name] is True, name
         owner = result["owner"]
         assert owner["workspace_id"] == expected_workspace_id

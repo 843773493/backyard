@@ -86,7 +86,7 @@ async def _source_request(
             raise HTTPException(status_code=409, detail=error.to_wire()) from error
     status = result.get("status")
     if status not in {200, 304}:
-        if status not in {400, 403, 404, 409}:
+        if status not in {400, 403, 404, 409, 503}:
             raise ValueError("Gateway Skill source 回执 status 无效")
         raise HTTPException(status_code=status, detail=result.get("detail"))
     return result

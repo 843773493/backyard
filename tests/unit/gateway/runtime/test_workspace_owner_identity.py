@@ -77,10 +77,10 @@ def test_remote_group_request_preserves_uuid_and_checks_native_owner(
 ) -> None:
     target = owner_registry.resolve((REMOTE_GATEWAY, WORKSPACE_ID))
     request = GatewayRuntimeGroupRequest(expected_backend_generation="generation", expected_workspace_ids=[WORKSPACE_ID])
-    assert owner_controller._remote_group_request(target, request) == request.model_dump()
+    assert owner_controller._remote_group_request(target, request, connection_id="remote-1") == request.model_dump()
     unknown = request.model_copy(update={"desired_workspace_ids": [OTHER_WORKSPACE_ID]})
     with pytest.raises(LookupError):
-        owner_controller._remote_group_request(target, unknown)
+        owner_controller._remote_group_request(target, unknown, connection_id="remote-1")
     assert owner_registry.resolve(WORKSPACE_ID).gateway_id == LOCAL_GATEWAY
 
 
@@ -105,7 +105,7 @@ async def test_delegated_result_preserves_owner_and_rejects_cross_gateway_blocke
             "resource_id": "job-1", "session_id": "session-1", "status": "running",
         }],
     }
-    result = await owner_controller._delegated_result(target, data)
+    result = await owner_controller._delegated_result(target, data, connection_id="remote-1")
     assert (result.gateway_id, result.workspace_id) == (REMOTE_GATEWAY, WORKSPACE_ID)
     assert result.affected_workspace_ids == [WORKSPACE_ID]
     assert result.blockers[0].gateway_id == REMOTE_GATEWAY
@@ -113,7 +113,7 @@ async def test_delegated_result_preserves_owner_and_rejects_cross_gateway_blocke
     assert result.workspaces.active_workspace.gateway_id == LOCAL_GATEWAY
     data["blockers"][0]["gateway_id"] = OTHER_GATEWAY
     with pytest.raises(RuntimeError, match="Gateway 归属不匹配"):
-        await owner_controller._delegated_result(target, data)
+        await owner_controller._delegated_result(target, data, connection_id="remote-1")
 
 
 def test_legacy_port_forwards_require_explicit_conversion_without_rewrite(

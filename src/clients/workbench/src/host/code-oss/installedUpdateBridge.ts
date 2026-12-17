@@ -1,0 +1,21 @@
+import type { InstalledUpdateState } from '../../../../electron/main/installed-updates.mjs';
+
+export interface InstalledUpdateSource {
+  defaultUrl: string;
+  sourceUrl: string | null;
+}
+
+interface InstalledUpdateBridge {
+  state(): Promise<InstalledUpdateState>;
+  check(): Promise<void>;
+  download(): Promise<void>;
+  install(): Promise<void>;
+  cancel(): Promise<void>;
+  source(): Promise<InstalledUpdateSource>;
+  setSource(value: string | null): Promise<InstalledUpdateSource>;
+  observe(receive: (value: InstalledUpdateState) => void): () => void;
+}
+
+export function updateBridge() {
+  return (globalThis.window as (Window & { boxteamInstalledUpdates?: InstalledUpdateBridge }) | undefined)?.boxteamInstalledUpdates;
+}

@@ -60,6 +60,11 @@ from app.gateway.control.gateway_state.restart_apply import (
 from app.gateway.control.gateway_state.restart_intent import (
     GatewayRestartIntentMixin,
 )
+from app.services.infrastructure.config.diagnostics import (
+    config_diagnostic_rows,
+    config_state_projection,
+    inspect_config_database,
+)
 from app.services.infrastructure.config.state import (
     dump_json,
     prepare_config_for_persistence,
@@ -87,6 +92,25 @@ class GatewayStateStore(
     GatewayRestartApplyMixin,
     PluginInstallOperationMixin,
 ):
+    @staticmethod
+    def inspect_configuration(path: Path) -> dict[str, object]:
+        """停机诊断沿当前 Gateway 状态库投影，无需构造运行时 store。"""
+        def project(connection: sqlite3.Connection) -> dict[str, object]:
+            return {
+                **config_state_projection(connection, include_fanout=False),
+                "restart_intents": config_diagnostic_rows(connection, "gateway_restart_intent",
+                    "intent_id candidate_ref candidate_id base_active_revision old_generation target_generation fencing_token state "
+                    "requested_by last_error requested_at updated_at", order_by="updated_at"),
+                "runtime_generations": config_diagnostic_rows(connection, "gateway_runtime_generation",
+                    "config_domain generation_id process_id loaded_source candidate_id active_revision pending_revision candidate_digest "
+                    "effective_digest secret_binding_digest fencing_token listener_state state created_at updated_at", order_by="updated_at"),
+                "registry": config_diagnostic_rows(connection, "registry_meta", "registry_key revision"),
+                "registry_apply_journals": config_diagnostic_rows(connection, "registry_apply_journal",
+                    "apply_id owner base_revision target_revision state payload_digest last_error created_at updated_at", order_by="updated_at"),
+            }
+
+        return inspect_config_database(path, project, migrations=_GATEWAY_MIGRATIONS)
+
     def __init__(self, *, path: Path, allow_shared_processes: bool = False) -> None:
         self._database = SQLiteStateDatabase(
             path=path,

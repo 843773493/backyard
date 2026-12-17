@@ -8,11 +8,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from uuid import uuid4
 
 import httpx
 import pytest
+from boxteam_process_runtime import bounded_command_args
 
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -50,8 +50,7 @@ async def _run_workbench(case: SharedBackendCase, request: pytest.FixtureRequest
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "默认工作区 Workbench 验收需要 Chromium"
     root = case.context.artifacts_dir
-    supervisor = case.context.project_root / "app/runtime" / ("windows_job.py" if os.name == "nt" else "posix_job.py")
-    command = [sys.executable, str(supervisor), "--memory-limit-kb", "4194304", "--timeout-seconds", "120",
+    command = [*bounded_command_args(case.context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120",
                "--", "bun", "tests/integration/clients/web/default_workspace_selection.mjs"]
     receipt_path = root / "workbench-observation.json"
     with chromium_temporary_environment(case.context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
@@ -85,6 +84,17 @@ async def _change_archive(client: httpx.AsyncClient, session_id: str, kind: str)
     assert accepted.status_code == 202, accepted.text
     receipt = await wait_for_navigation_operation(client, operation)
     assert receipt["state"] == "committed", receipt
+
+
+async def _wait_for_copy_target(case: SharedBackendCase, target_headers: dict[str, str]) -> None:
+    async with asyncio.timeout(30):
+        while True:
+            response = await case.client.get("/api/v1/workspace", headers=target_headers)
+            if response.status_code != 503:
+                assert response.status_code == 200, response.text
+                assert response.json()["data"]["workspace_id"] == target_headers["X-BoxTeam-Workspace-Id"]
+                return
+            await asyncio.sleep(0.1)
 
 
 @pytest.mark.asyncio
@@ -235,6 +245,11 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     assert internal.status_code == 404, internal.text
 
     source_base = f"{original['backend_url']}/api/internal/workspaces/{original['workspace_id']}/session-catalog"
+    summary = await case.data("GET", source_base + "/copy-preview")
+    assert summary == {
+        "workspace_id": original["workspace_id"], "catalog_revision": before_source["catalog_revision"],
+        "session_count": 3, "archived_session_count": 3, "unavailable_session_count": 0, "folder_count": 1,
+    }
     scope = await case.data("GET", source_base + "/copy-scope", params={"expected_catalog_revision": before_source["catalog_revision"]})
     source_nodes = {node["node_id"]: node for node in scope["nodes"]}
     assert set(source_nodes) == {parent["session_id"], folder["created_node_id"], child["session_id"], pinned["session_id"]}
@@ -243,7 +258,7 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     assert source_nodes[child["session_id"]]["parent_node_id"] == folder["created_node_id"]
     for node, has_history in ((source_nodes[parent["session_id"]], False), (source_nodes[child["session_id"]], True)):
         capture_plan = f"{source_base}/copy-source/{node['node_id']}"
-        plan = await case.data("GET", capture_plan, params={"expected_node_revision": node["revision"]})
+        plan = (await case.data("GET", capture_plan, params={"expected_node_revision": node["revision"]}))["result"]
         by_kind = {entry["kind"]: entry for entry in plan["threads"]}
         entry = by_kind["main"]
         assert entry["thread_id"] == node["main_thread_id"] and entry["kind"] == "main"
@@ -258,8 +273,8 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
             assert entry["rollout"] is None
             thread_path, = list((case.roots[0] / ".boxteam/sessions").glob(f"*/*/*/{node['node_id']}/threads/{entry['thread_id']}"))
             assert not (thread_path / "rollout").exists()
-        stale = await case.client.get(capture_plan, params={"expected_node_revision": node["revision"] + 1})
-        assert stale.status_code == 409, stale.text
+        rejected = await case.data("GET", capture_plan, params={"expected_node_revision": node["revision"] + 1})
+        assert rejected["result"]["source_node_id"] == node["node_id"] and rejected["result"]["retryable"] is False
     from_browser = await case.client.get(source_base + "/copy-scope", headers={"Origin": str(case.client.base_url).rstrip("/")})
     assert from_browser.status_code == 403, from_browser.text
 
@@ -274,9 +289,8 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     roots_path = "/api/v1/session-catalog/roots"
     async with asyncio.timeout(20):
         while True:
-            old_page = await case.data("GET", roots_path, headers=target_headers,
-                                       params={"limit": 1, "minimum_catalog_revision": target_before})
-            if old_page["sync"]["source"] == "gateway_mirror":
+            old_page = await case.data("GET", roots_path, headers=target_headers, params={"limit": 1})
+            if old_page["sync"]["source"] == "gateway_mirror" and old_page["catalog_revision"] == target_before:
                 break
             await asyncio.sleep(0.1)
     assert old_page["cursor"] and old_page["total"] == 2
@@ -319,6 +333,9 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     threads = await case.data("GET", f"/api/v1/sessions/{target_child}/child-threads", headers=target_headers)
     assert len(threads["items"]) == 1 and threads["items"][0]["thread_id"] != branch["thread_id"]
     target_thread = threads["items"][0]["thread_id"]
+    selection = await case.data("GET", f"/api/v1/sessions/{target_child}/threads/{target_thread}/selection",
+                                headers=target_headers)
+    assert threads["items"][0]["title"] == selection["display_title"] == "子 Thread"
     assert rows[child["session_id"]]["captured_at"] and breadcrumb["items"][-1]["archived_at"]
     active_matches = await case.data("GET", "/api/v1/session-catalog/search", headers=target_headers, params={"query": "子会话"})
     assert [item["node"]["node_id"] for item in active_matches["items"]] == [existing["session_id"]]
@@ -336,7 +353,7 @@ async def test_workspace_copy_keeps_archived_history_and_attachments_after_sourc
     assert removed.status_code == 404, removed.text
     assert source_marker.is_file() and not (case.roots[1] / source_marker.name).exists()
     await case.restart_gateway(bootstrap_workspace=False)
-    assert (await case.data("GET", "/api/v1/workspace", headers=target_headers))["workspace_id"] == target["workspace_id"]
+    await _wait_for_copy_target(case, target_headers)
     target_session = f"/api/v1/sessions/{target_child}"
     fork_session = f"/api/v1/sessions/{target_pinned}"
     for session_url, thread_suffix in ((target_session, ""), (target_session, f"/threads/{target_thread}"), (fork_session, "")):
@@ -382,6 +399,24 @@ async def test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_par
     )}
     key = f"copy_{uuid4().hex}"
     url = f"{base}/migrations/{key}"
+    source_scope_url = (
+        f"{source['backend_url']}/api/internal/workspaces/{source['workspace_id']}/session-catalog/copy-scope"
+    )
+    rejected_read = await case.client.get(source_scope_url, params={"expected_catalog_revision": initial["source_catalog_revision"]},
+                                          headers={"X-Local-Token": "invalid"})
+    assert rejected_read.status_code == 401, rejected_read.text
+    wrong_connection = await case.client.put(
+        url, params=params, json=confirmation, headers={"X-BoxTeam-Gateway-Connection-Id": "remote"},
+    )
+    assert wrong_connection.status_code == 400, wrong_connection.text
+    target_command_url = f"{target['backend_url']}/api/internal/workspaces/{target['workspace_id']}/session-catalog/copies/{key}"
+    rejected_write = await case.client.put(target_command_url, headers={"X-Local-Token": "invalid"}, json={
+        "source_workspace_id": source["workspace_id"],
+        "target": {"workspace_id": target["workspace_id"], "generation": target["backend_generation"], "revision": 0},
+        "confirmation": confirmation,
+    })
+    assert rejected_write.status_code == 401, rejected_write.text
+    assert (await case.client.get(url, params=params)).status_code == 404
     control = case.replay.control
     expected_node = None
     for phase in ("workspace.copy.before_publish", "workspace.copy.published"):
@@ -402,14 +437,23 @@ async def test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_par
             ended, = await asyncio.gather(run, return_exceptions=True)
             assert isinstance(ended, httpx.HTTPError) or not ended.is_success
             # Gateway 先开放控制面；用正常工作区读取等待目标 owner 恢复，而不是轮询迁移接口。
-            assert (await case.data("GET", "/api/v1/workspace", headers=target_headers))["workspace_id"] == target["workspace_id"]
+            await _wait_for_copy_target(case, target_headers)
             assert await case.data("GET", url, params=params) == state
         finally:
             control.release(key, phase)
             if not run.done():
                 run.cancel()
                 await asyncio.gather(run, return_exceptions=True)
-    finished = await case.data("PUT", url, params=params)
+    new_preview = await case.data("GET", base + "/migration-preview", params=params)
+    assert new_preview["source_backend_generation"] != confirmation["source_backend_generation"]
+    stale_url = f"{base}/migrations/copy_{uuid4().hex}"
+    stale = await case.client.put(stale_url, params=params, json=confirmation)
+    assert stale.status_code == 409, stale.text
+    assert (await case.client.get(stale_url, params=params)).status_code == 404
+    finished, replay = await asyncio.gather(
+        case.data("PUT", url, params=params), case.data("PUT", url, params=params),
+    )
+    assert finished == replay
     assert [entry["status"] for entry in finished["entries"]] == ["published", "published"]
     assert finished["entries"][0]["target_node_id"] == expected_node
     history = await case.data("POST", f"/api/v1/sessions/{expected_node}/history", headers=target_headers,

@@ -8,20 +8,15 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from copy import copy
+from typing import TYPE_CHECKING
 
 import httpx
+from boxteam_plugin_sdk.failures import PUBLIC_ERROR_BYTES, bounded_failure_text
 from boxteam_plugin_sdk.request_context import require_current_request_id
 from pydantic import ValidationError
 
-from app.abstractions.session_context import (
-    ForkTargetAgentUnavailableError,
-    SessionContextCursorError,
-    SessionContextSearchBudgetError,
-    SessionContextSearchPatternError,
-)
-from app.abstractions.state_conflict import ARCHIVE_ADMISSION_CODES
-from app.core.trace_middleware import require_current_gateway_id
-from app.domain.communication_observation import observation_error_code
+from app.abstractions.session_context import SessionContextCursorError
+from app.core.execution_identity import require_current_gateway_id
 from app.gateway.auth import LOCAL_TOKEN
 from app.gateway.federation.rpc import FederationSpoke
 from app.gateway.proxy_upstream import load_proxy_gateway_id
@@ -34,6 +29,7 @@ from app.protocol.federation import (
     FEDERATION_SESSION_MAIN_UNAVAILABLE,
     FEDERATION_TARGET_NOT_RESOLVABLE,
     FEDERATION_TARGET_OWNER_REJECTED,
+    WORKSPACE_ERROR_DISCLOSURE_HEADER,
     FederationError,
 )
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
@@ -43,27 +39,27 @@ from app.schemas.internal_v2.session_context import (
     SessionContextSearchRequest,
     SessionContextSearchResultDTO,
 )
+from app.schemas.internal_v2.session_navigation.models import SessionCatalogDiscoveryDTO
 from app.schemas.search_federation import (
     MAX_SEARCH_OUTPUT_BYTES,
     GatewayContextSearchRequest,
     GatewayContextSearchResultDTO,
 )
-from app.services.business.communication.errors import DIRECTED_TARGET_INELIGIBLE
 from app.services.business.session_context_query.gateway import (
     GatewayContextQueryService,
     require_gateway_inventory,
 )
-from app.services.business.session_context_query.resources import (
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     parse_session_context_ref,
-)
-from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
-    RESOURCE_URI_RESOLVE_REASON_CODES,
 )
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from app.gateway.registry import GatewayWorkspaceRegistry
+    from app.gateway.registry.routes import WorkspaceQueryRoute
+
 #: 复用工作区后端已提供的权威 main pointer 合同路径。
-SESSION_MAIN_THREAD_ENDPOINT = "/api/v1/sessions/{session_id}/main-thread"
 
 
 class FederationSpokeDirectory:
@@ -76,108 +72,6 @@ class FederationSpokeDirectory:
         return self._provider()
 
 
-class WorkspaceCatalogPort:
-    """按 backend_url 只读查询各本地工作区的 cold session catalog。"""
-
-    def __init__(
-        self, *, http_client: httpx.AsyncClient, request_timeout: float = 5.0
-    ) -> None:
-        self._http_client = http_client
-        self._request_timeout = request_timeout
-        self._backend_urls: dict[str, str] = {}
-
-    def project_workspaces(
-        self,
-        workspaces: tuple[tuple[str, str], ...],
-    ) -> None:
-        """整体重建本地工作区路由表；远端子工作区不参与。"""
-
-        self._backend_urls = {workspace_id: backend_url.rstrip("/") for workspace_id, backend_url in workspaces}
-
-
-    async def _fetch_session_catalog_export(
-        self, *, workspace_id: str
-    ) -> dict[str, object]:
-        request_id = require_current_request_id("联邦 cold catalog")
-        backend_url = self._backend_urls.get(workspace_id)
-        if backend_url is None:
-            raise FederationError(
-                FEDERATION_SESSION_MAIN_UNAVAILABLE,
-                "本地工作区后端未连接，无法查询 cold catalog: "
-                f"{workspace_id}",
-                detail={"workspace_id": workspace_id},
-            )
-        response = await self._http_client.get(
-            f"{backend_url}/api/v1/session-catalog/export",
-            headers={
-                "X-Local-Token": LOCAL_TOKEN,
-                "X-BoxTeam-Workspace-Id": workspace_id,
-                "X-Request-ID": request_id,
-                # 按请求注入 Gateway 自身稳定身份，取值与两条 HTTP 代理同源。
-                "X-BoxTeam-Gateway-Id": load_proxy_gateway_id(),
-            },
-            timeout=self._request_timeout,
-        )
-        if response.status_code >= 400:
-            logger.error("cold catalog HTTP 拒绝: workspace_id=%s, request_id=%s, status=%s；原始响应=%s", workspace_id, request_id, response.status_code, response.text[:2000])
-            raise FederationError(
-                FEDERATION_SESSION_MAIN_UNAVAILABLE,
-                f"工作区 cold catalog 查询失败: status={response.status_code}",
-                detail={"workspace_id": workspace_id},
-            )
-        try:
-            body = response.json()
-        except json.JSONDecodeError as error:
-            detail = f"cold catalog 响应不是 JSON: workspace_id={workspace_id}, request_id={request_id}, stage=response_json, error_type={type(error).__name__}"
-            logger.error("%s；原始响应=%s", detail, response.text[:2000], exc_info=error)
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, detail) from error
-        data = body.get("data") if isinstance(body, dict) else None
-        if not isinstance(body, dict) or body.get("request_id") != request_id or response.headers.get("X-Request-ID") != request_id:
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "cold catalog 响应 request_id 漂移")
-        if not isinstance(data, dict):
-            raise FederationError(
-                FEDERATION_SESSION_MAIN_UNAVAILABLE,
-                "工作区 cold catalog 导出响应缺少 data",
-            )
-        return data
-
-    async def local_session_workspaces(self, session_id: str) -> tuple[str, ...]:
-        """返回包含该 session 的本地工作区；未授权与不存在不可区分。"""
-
-        backend_workspace_ids: list[str] = []
-        for workspace_id in sorted(
-            self._backend_urls
-        ):
-            try:
-                data = await self._fetch_session_catalog_export(
-                    workspace_id=workspace_id
-                )
-            except FederationError:
-                raise
-            except Exception as error:  # 不可达即显式失败，不静默
-                detail = (
-                    f"本地工作区 cold catalog 不可达: workspace_id={workspace_id}, "
-                    f"request_id={require_current_request_id('联邦 cold catalog 失败')}, stage=catalog_request, error_type={type(error).__name__}"
-                )
-                logger.error("%s；完整诊断见异常链", detail, exc_info=error)
-                raise FederationError(
-                    FEDERATION_SESSION_MAIN_UNAVAILABLE,
-                    detail,
-                ) from error
-            items = data.get("items")
-            if not isinstance(items, list):
-                raise FederationError(
-                    FEDERATION_SESSION_MAIN_UNAVAILABLE,
-                    "工作区 cold catalog 导出缺少 items 数组",
-                )
-            if any(
-                isinstance(item, dict) and item.get("session_id") == session_id
-                for item in items
-            ):
-                backend_workspace_ids.append(workspace_id)
-        return tuple(backend_workspace_ids)
-
-
 class WorkspaceSessionMainPort:
     """只调用注册工作区的权威 HTTP 端点，不读业务盘或创建 Job。"""
 
@@ -186,12 +80,14 @@ class WorkspaceSessionMainPort:
         inventory_provider: Callable[[], Awaitable[GatewayWorkspaceListDTO]] | None = None,
         skill_source_owner: GatewaySkillSourceOwner | None = None,
         search_service: GatewaySearchService | None = None,
+        registry: GatewayWorkspaceRegistry | None = None,
     ) -> None:
         self._request_timeout = request_timeout
         self._http_client = http_client
         self._inventory_provider = inventory_provider
         self._skill_source_owner = skill_source_owner
         self._search_service = search_service
+        self._registry = registry
         self._context_query = GatewayContextQueryService(transport=self)
         self._backend_urls: dict[str, str] = {}
 
@@ -219,16 +115,16 @@ class WorkspaceSessionMainPort:
             raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "origin 不属于当前 Gateway 注册的本地 workspace")
 
     async def _request(self, *, workspace_id: str, method: str, path: str, origin: str, body: dict[str, object] | None = None, timeout: float | None = None,
-                       navigation_deadline_at: float | None = None) -> dict[str, object]:
+                       navigation_deadline_at: float | None = None, route: WorkspaceQueryRoute | None = None) -> dict[str, object]:
         request_id = require_current_request_id("联邦 workspace HTTP port")
-        url = self._backend_urls.get(workspace_id)
+        url = route.base_url if route is not None else self._backend_urls.get(workspace_id)
         if url is None:
             raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, f"本地 workspace 不可达: {workspace_id}")
-        headers = {
+        headers = dict(route.headers) if route is not None else {
             "X-Local-Token": LOCAL_TOKEN, "X-BoxTeam-Workspace-Id": workspace_id,
             "X-BoxTeam-Gateway-Id": load_proxy_gateway_id(), "X-Request-ID": request_id,
-            "X-BoxTeam-Communication-Origin": origin,
         }
+        headers["X-BoxTeam-Communication-Origin"] = origin
         if navigation_deadline_at is not None:
             from app.services.infrastructure.resource_platform.navigation_contract import (
                 NAVIGATION_DEADLINE_HEADER,
@@ -244,75 +140,36 @@ class WorkspaceSessionMainPort:
             projected.args = (detail,)
             raise projected from error
         if response.status_code >= 400:
+            status = response.status_code
+            diagnostic = (f"工作区 HTTP 拒绝: workspace_id={workspace_id}, method={method}, path={path}, "
+                          f"request_id={request_id}, stage=http_response, status={status}")
+            logger.error("%s；原始响应=%s", diagnostic,
+                         bounded_failure_text(response.text[:2000], secrets=(LOCAL_TOKEN,), max_bytes=2000))
             payload = None
-            if response.headers.get("content-type", "").startswith("application/json"):
+            if (len(response.content) <= PUBLIC_ERROR_BYTES
+                    and response.headers.get("content-type", "").startswith("application/json")):
                 try:
                     payload = response.json()
                 except ValueError:
-                    # 畸形错误正文仍按原 HTTP 拒绝分类；原文保留在诊断中。
                     payload = None
-            detail = payload.get("detail") if isinstance(payload, dict) else None
-            logger.error("工作区 HTTP 拒绝: workspace_id=%s, method=%s, path=%s, request_id=%s, stage=http_response, status=%s；原始响应=%s", workspace_id, method, path, request_id, response.status_code, response.text[:2000])
-            if response.headers.get("X-Request-ID") != request_id or not isinstance(payload, dict) or payload.get("request_id") != request_id:
-                raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, f"工作区错误响应 request_id 漂移或信封无效: workspace_id={workspace_id}, method={method}, path={path}, request_id={request_id}, stage=http_response, status={response.status_code}")
-            if response.status_code == 409 and path.endswith("/inter-agent-messages") and isinstance(detail, dict):
-                code, reason = detail.get("code"), detail.get("reason")
-                if isinstance(code, str) and (code in ARCHIVE_ADMISSION_CODES or code == DIRECTED_TARGET_INELIGIBLE) and isinstance(reason, str):
-                    raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, reason, detail=detail)
-            if (path == "/api/v1/resources/navigation" and response.status_code == 404
-                    and isinstance(detail, dict) and detail.get("owner") == "resource_file_operations"
-                    and detail.get("code") == "file_not_found" and detail.get("reason") == "not_found"):
-                raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标文件不存在", detail=detail)
-            if path == "/api/v1/sessions/fork-transfer" and response.status_code == 409 and isinstance(detail, dict) and detail.get("owner") == "fork_source_capture" and detail.get("code") == "fork_source_capture_incomplete":
-                raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标工作区拒绝 fork 来源捕获", detail=detail)
-            if (path == "/api/v1/sessions/fork-transfer" and response.status_code == 409
-                    and isinstance(detail, dict) and detail.get("owner") == ForkTargetAgentUnavailableError.owner
-                    and detail.get("code") == ForkTargetAgentUnavailableError.code):
-                raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标工作区拒绝 fork Agent", detail=detail)
-            if path in {"/api/v1/context/read", "/api/v1/context/search", "/api/v1/resources/navigation"}:
-                if response.status_code in {403, 404}:
-                    raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "上下文资源未共享或不存在")
-                if isinstance(payload, dict):
-                    if path == "/api/v1/resources/navigation" and isinstance(detail, dict) and detail.get("owner") == "resource_file_operations":
-                        raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标文件操作失败", detail=detail)
-                    if (path == "/api/v1/context/search" and response.status_code == 400
-                            and isinstance(detail, dict) and any(
-                                detail.get("owner") == error_type.owner and detail.get("code") == error_type.code
-                                and detail.get("reason") == error_type.reason
-                                for error_type in (SessionContextSearchPatternError, SessionContextSearchBudgetError))):
-                        raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标工作区拒绝上下文查询", detail=detail)
-                    if (path in {"/api/v1/context/read", "/api/v1/context/search"} and response.status_code == 400
-                            and isinstance(detail, dict) and detail.get("owner") == SessionContextCursorError.owner
-                            and detail.get("code") == SessionContextCursorError.code):
-                        raise FederationError(FEDERATION_TARGET_OWNER_REJECTED, "目标工作区拒绝上下文续点", detail=detail)
-                    code = detail.get("code") if isinstance(detail, dict) else None
-                    if isinstance(code, str) and (
-                        code in RESOURCE_URI_RESOLVE_REASON_CODES or code == "snapshot_changed"
-                    ):
-                        raise FederationError(
-                            FEDERATION_TARGET_OWNER_REJECTED,
-                            "目标工作区拒绝上下文查询",
-                            detail={
-                                "owner": (
-                                    "resource_uri_resolver"
-                                    if code in RESOURCE_URI_RESOLVE_REASON_CODES
-                                    else "context_revision"
-                                ),
-                                "code": code,
-                            },
-                        )
-                raise FederationError(
-                    FEDERATION_SESSION_MAIN_UNAVAILABLE,
-                    f"工作区上下文 HTTP 失败: status={response.status_code}",
-                )
-            code = observation_error_code(payload)
-            if code is not None:
-                raise FederationError(
-                    FEDERATION_TARGET_OWNER_REJECTED,
-                    "目标工作区拒绝通信 observation",
-                    detail={"owner": "communication_observation", "code": code},
-                )
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, f"工作区通信 HTTP 失败: workspace_id={workspace_id}, method={method}, path={path}, request_id={request_id}, stage=http_response, status={response.status_code}")
+            if (response.headers.get("X-Request-ID") != request_id
+                    or not isinstance(payload, dict) or payload.get("request_id") != request_id):
+                raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, f"{diagnostic}；错误信封或请求身份无效")
+            disclosure = response.headers.get(WORKSPACE_ERROR_DISCLOSURE_HEADER)
+            if disclosure == "hidden" and status in {403, 404}:
+                raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "资源未共享或不存在")
+            if disclosure == "public" and status < 500:
+                detail = payload.get("detail")
+                if isinstance(detail, str):
+                    detail = {"message": detail}
+                if isinstance(detail, dict):
+                    message = detail.get("message") or detail.get("reason")
+                    raise FederationError(
+                        FEDERATION_TARGET_OWNER_REJECTED,
+                        message if isinstance(message, str) and message else "目标工作区拒绝操作",
+                        detail={**detail, "workspace_status": status},
+                    )
+            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, diagnostic)
         try:
             data = response.json()
         except json.JSONDecodeError as error:
@@ -363,17 +220,37 @@ class WorkspaceSessionMainPort:
         )
         return SessionContextSearchResultDTO.model_validate(data)
 
-    async def resolve_main_thread(self, *, gateway_id: str, workspace_id: str, session_id: str) -> str:
-        from app.core.identifier import validate_session_id, validate_thread_id
+    async def discover_local_sessions(
+        self, *, gateway_id: str, session_id: str, workspace_id: str | None,
+    ) -> dict[str, str]:
+        from app.core.identifier import validate_session_id
+
         validate_session_id(session_id)
-        data = await self._request(workspace_id=workspace_id, method="GET", path=SESSION_MAIN_THREAD_ENDPOINT.format(session_id=session_id), origin=gateway_id)
-        if data.get("session_id") != session_id:
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "main-thread 响应 Session 身份漂移")
-        thread_id = data.get("thread_id")
-        if not isinstance(thread_id, str):
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "main-thread 响应缺少 thread_id")
-        validate_thread_id(thread_id)
-        return thread_id
+        candidates = (
+            sorted(self._backend_urls) if workspace_id is None
+            else [workspace_id] if workspace_id in self._backend_urls else []
+        )
+        matches: dict[str, str] = {}
+        for candidate in candidates:
+            try:
+                data = await self._request(
+                    workspace_id=candidate, method="GET", origin=gateway_id,
+                    path=f"/api/internal/workspaces/{candidate}/session-catalog/discovery/{session_id}",
+                )
+                result = SessionCatalogDiscoveryDTO.model_validate(data)
+            except (httpx.RequestError, ValidationError) as error:
+                raise FederationError(
+                    FEDERATION_SESSION_MAIN_UNAVAILABLE, "工作区目录发现未返回有效结果",
+                    detail={"workspace_id": candidate},
+                ) from error
+            if result.workspace_id != candidate or result.session_id != session_id:
+                raise FederationError(
+                    FEDERATION_SESSION_MAIN_UNAVAILABLE, "工作区目录发现响应身份不一致",
+                    detail={"workspace_id": candidate},
+                )
+            if result.main_thread_id is not None:
+                matches[candidate] = result.main_thread_id
+        return matches
 
     async def execute(self, *, operation: str, target: dict[str, object], body: dict[str, object], origin: str, timeout: float) -> dict[str, object]:
         execution_deadline = time.monotonic() + timeout
@@ -444,14 +321,18 @@ class WorkspaceSessionMainPort:
                         result = ResourceNavigationResultDTO.model_validate(data)
                     elif resource.scope == "gateway" and resource.scope_id == gateway_id:
                         if resource.kind == "files":
-                            # 与本机导航使用相同的稳定选择；URI 根始终由 Gateway binding 解析。
-                            if not self._backend_urls:
-                                raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "原生目录没有可用的同机文件 owner")
-                            data = await self._request(
-                                workspace_id=min(self._backend_urls), method="POST", path="/api/v1/resources/navigation",
-                                origin=origin, body=navigation.model_dump(mode="json"), timeout=timeout,
-                                navigation_deadline_at=navigation_deadline_at(execution_deadline),
-                            )
+                            if self._registry is None:
+                                raise RuntimeError("联邦原生目录导航尚未装配工作区路由")
+                            request_id = require_current_request_id("联邦原生目录导航")
+                            try:
+                                with self._registry.native_directory_query_route(query.workspace_id, request_id=request_id) as route:
+                                    data = await route.read(lambda: self._request(
+                                        workspace_id=route.lease.workspace_id, method="POST", path="/api/v1/resources/navigation",
+                                        origin=origin, body=navigation.model_dump(mode="json"), timeout=timeout,
+                                        navigation_deadline_at=navigation_deadline_at(execution_deadline), route=route,
+                                    ))
+                            except LookupError as error:
+                                raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "原生目录没有可用的同机文件服务") from error
                             result = ResourceNavigationResultDTO.model_validate(data)
                         else:
                             if self._skill_source_owner is None:
@@ -569,7 +450,7 @@ class WorkspaceSessionMainPort:
         if not isinstance(source, dict) or source.get("gateway_id") != origin:
             raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "通信 source 与认证 channel origin 不一致")
         if body.get("target") != target:
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "通信 body target 与冻结 target main 不一致")
+            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "通信 body target 与冻结 Thread 地址不一致")
         session_id = address.session_id
         endpoint = {"send": "inter-agent-messages", "reply": "inter-agent-messages", "thread_steer": "inter-agent-messages", "thread_interrupt_then_send": "inter-agent-messages",
                     "thread_activity": "thread-activity", "thread_withdraw": "communication-withdrawals"}.get(operation, "communication-observations")
@@ -585,4 +466,4 @@ class WorkspaceSessionMainPort:
             ) from error
 
 
-__all__ = ["LOCAL_TOKEN", "SESSION_MAIN_THREAD_ENDPOINT", "FederationSpokeDirectory", "WorkspaceCatalogPort", "WorkspaceSessionMainPort"]
+__all__ = ["LOCAL_TOKEN", "FederationSpokeDirectory", "WorkspaceSessionMainPort"]

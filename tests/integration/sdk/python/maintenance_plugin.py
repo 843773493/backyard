@@ -15,11 +15,8 @@ from boxteam_plugin_sdk.commands import plugin_command_router
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from boxteam_plugin_sdk.logging import configure_application_logging
 from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
-from boxteam_plugin_sdk.request_context import (
-    reset_current_request_id,
-    set_current_request_id,
-)
-from fastapi import FastAPI, Request
+from boxteam_plugin_sdk.request_context import require_current_request_id
+from fastapi import FastAPI
 
 configure_application_logging(service="offline-sdk-probe")
 logger = logging.getLogger("offline-sdk-probe")
@@ -49,9 +46,10 @@ async def lifespan(app: FastAPI):
 
 
 async def inspect(arguments, context):
-    logger.debug("SDK_DEBUG_MARKER request=%s", context.request_id)
-    logger.warning("SDK_WARNING_MARKER request=%s", context.request_id)
-    return {"count": count, "request_id": context.request_id, "sdk": boxteam_plugin_sdk.__file__,
+    request_id = require_current_request_id("inspect")
+    logger.debug("SDK_DEBUG_MARKER request=%s", request_id)
+    logger.warning("SDK_WARNING_MARKER request=%s", request_id)
+    return {"count": count, "request_id": request_id, "sdk": boxteam_plugin_sdk.__file__,
         "contract": json.loads(files("boxteam_plugin_sdk").joinpath("resources/runtime-contract.json").read_text()),
         "cwd": str(Path.cwd())}
 
@@ -61,19 +59,6 @@ async def shutdown() -> None:
 
 
 app = FastAPI(lifespan=lifespan)
-
-
-@app.middleware("http")
-async def request_identity(request: Request, call_next):
-    # 此独立插件的 HTTP owner 接受调用方身份；不导入产品中间件或补造身份。
-    request.state.request_id = request.headers["X-Request-ID"]
-    token = set_current_request_id(request.state.request_id)
-    try:
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request.state.request_id
-        return response
-    finally:
-        reset_current_request_id(token)
 
 
 app.include_router(plugin_command_router({"inspect": inspect}, shutdown=shutdown))

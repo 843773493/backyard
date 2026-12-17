@@ -5,6 +5,7 @@
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type { JsonObject, Message } from "@bufbuild/protobuf";
 import type { PluginServiceUi } from "../../common/v1/tool_ui_pb.js";
+import type { ChannelCredentialField } from "./channels_pb.js";
 import type { Value } from "@bufbuild/protobuf/wkt";
 
 /**
@@ -425,6 +426,11 @@ export declare type PluginChannelContribution = Message<"boxteam.gateway.v2.Plug
    * @generated from field: repeated string capabilities = 6;
    */
   capabilities: string[];
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.ChannelCredentialField credential_fields = 7;
+   */
+  credentialFields: ChannelCredentialField[];
 };
 
 /**
@@ -463,6 +469,11 @@ export declare type PluginChannelDescriptor = Message<"boxteam.gateway.v2.Plugin
    * @generated from field: repeated string capabilities = 5;
    */
   capabilities: string[];
+
+  /**
+   * @generated from field: repeated boxteam.gateway.v2.ChannelCredentialField credential_fields = 6;
+   */
+  credentialFields: ChannelCredentialField[];
 };
 
 /**

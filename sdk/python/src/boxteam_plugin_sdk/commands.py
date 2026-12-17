@@ -6,11 +6,11 @@ import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
@@ -30,14 +30,16 @@ from boxteam_plugin_sdk.failures import (
     failure_message,
     format_failure_diagnostic,
 )
-from boxteam_plugin_sdk.http import (
-    get_request_id,
-    verify_local_control_request,
-    verify_runtime_control_token,
-)
+from boxteam_plugin_sdk.http import bind_managed_request_id
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.logging import runtime_logging_router, runtime_logging_state
-from boxteam_plugin_sdk.observation import plugin_observation_router
+from boxteam_plugin_sdk.management import (
+    PluginInstanceStatus,
+    PluginInstanceView,
+    PluginRuntimeIdentity,
+    PluginServiceDescriptor,
+    PluginShutdownDTO,
+    plugin_management_router,
+)
 from boxteam_plugin_sdk.tool_ui import PluginServiceUi
 
 
@@ -59,29 +61,6 @@ class PluginCommandContribution(PluginCommandDescriptor):
     category: str | None = None
     required_capabilities: list[str] = Field(default_factory=list)
     enablement: str | None = None
-
-
-class PluginServiceDescriptor(BaseModel):
-    """同一协议主版本允许增加可选字段；运行路由只消费已知字段。"""
-
-    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
-
-    service_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    service_type: Literal["mcp", "terminal", "browser", "debug", "channel"]
-    protocol: Literal["streamable-http", "http", "websocket", "dap"]
-
-    @model_validator(mode="after")
-    def protocol_matches_service(self) -> PluginServiceDescriptor:
-        allowed = {
-            "mcp": {"streamable-http"},
-            "terminal": {"http", "websocket"},
-            "browser": {"http", "websocket"},
-            "debug": {"dap"},
-            "channel": {"http"},
-        }
-        if self.protocol not in allowed[self.service_type]:
-            raise ValueError("服务协议与 service_type 不匹配")
-        return self
 
 
 class PluginServiceObservation(BaseModel):
@@ -131,40 +110,6 @@ class PluginCommandRegistrationsDTO(BaseModel):
 
     instance_id: str = Field(min_length=1)
     commands: list[PluginCommandRegistration]
-
-
-class PluginRuntimeIdentity(BaseModel):
-    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
-
-    gateway_id: str = Field(min_length=1)
-    package_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    package_version: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
-    plugin_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    instance_scope: Literal["gateway", "workspace"]
-    workspace_id: str | None = None
-    instance_id: str = Field(min_length=1)
-    management_protocol_version: Literal[1]
-    extension_contract_version: Literal[1]
-    services: list[PluginServiceDescriptor] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def identity_matches_scope(self) -> PluginRuntimeIdentity:
-        if (self.instance_scope == "workspace") != (self.workspace_id is not None):
-            raise ValueError("workspace 插件回执必须且只能绑定 workspace_id")
-        return self
-
-    @model_validator(mode="after")
-    def services_are_unique(self) -> PluginRuntimeIdentity:
-        ids = [service.service_id for service in self.services]
-        if len(ids) != len(set(ids)):
-            raise ValueError("运行服务标识不得重复")
-        return self
-
-
-class PluginInstanceView(PluginRuntimeIdentity):
-    status: Literal["stopped", "starting", "ready", "stopping", "failed"]
-    process_id: int = Field(gt=0)
-    capabilities: list[str] = Field(default_factory=list)
 
 
 class PluginCommandCancelRequest(BaseModel):
@@ -232,18 +177,6 @@ class PluginCommandEventDTO(BaseModel):
         return self
 
 
-class PluginShutdownDTO(BaseModel):
-    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
-
-    instance_id: str = Field(min_length=1)
-    process_id: int = Field(gt=0)
-    accepted: bool
-
-
-class PluginInstanceStatus(PluginInstanceView):
-    log_sink: dict[str, JsonValue] | None = None
-
-
 Progress = Callable[[float, float | None, str | None], Awaitable[None]]
 
 
@@ -264,11 +197,7 @@ def plugin_command_router(
 ) -> APIRouter:
     handlers = dict(handlers)
     parameters = TypeAdapter(dict[str, JsonValue]).validate_json(os.environ.get("BOXTEAM_PLUGIN_PARAMETERS", "{}"))
-    runtime_identity = PluginRuntimeIdentity.model_validate_json(os.environ["BOXTEAM_PLUGIN_INSTANCE"])
-    identity = PluginInstanceStatus.model_validate({
-        **runtime_identity.model_dump(),
-        "status": "ready", "process_id": os.getpid(), "capabilities": ["status", "shutdown", "commands", "observation"],
-    })
+    identity = PluginRuntimeIdentity.from_environment()
     declarations = TypeAdapter(list[PluginCommandDescriptor]).validate_json(os.environ["BOXTEAM_PLUGIN_COMMANDS"])
     if len({command.id for command in declarations}) != len(declarations):
         raise ValueError("运行命令标识不得重复")
@@ -281,24 +210,11 @@ def plugin_command_router(
         command_id=command.id, handler=command.handler, registration_id=uuid4().hex,
     ) for command in declarations}
     active: dict[str, tuple[PluginCommandCallRequest, asyncio.Task[None]]] = {}
-    router = APIRouter(include_in_schema=False,
-        dependencies=[Depends(verify_local_control_request), Depends(verify_runtime_control_token)])
-    router.include_router(runtime_logging_router(prefix="/internal/runtime-logging", verify_token=verify_runtime_control_token))
-    router.include_router(plugin_observation_router(instance_id=identity.instance_id, service=identity.plugin_id,
-        verify_local=verify_local_control_request, verify_token=verify_runtime_control_token))
-
-    @router.get("/internal/plugin/status")
-    async def status() -> PluginInstanceStatus:
-        return identity.model_copy(update={"log_sink": asdict(runtime_logging_state())["log_sink"]})
+    router = plugin_management_router(identity, shutdown=shutdown, extra_capabilities=["commands"])
 
     @router.get("/internal/plugin/commands")
     async def registered() -> PluginCommandRegistrationsDTO:
         return PluginCommandRegistrationsDTO(instance_id=identity.instance_id, commands=list(registrations.values()))
-
-    @router.post("/internal/plugin/shutdown")
-    async def stop(background: BackgroundTasks) -> PluginShutdownDTO:
-        background.add_task(shutdown)
-        return PluginShutdownDTO(accepted=True, process_id=os.getpid(), instance_id=identity.instance_id)
 
     def check(payload: PluginCommandCallRequest | PluginCommandCancelRequest) -> None:
         if (payload.gateway_id, payload.package_id, payload.package_version, payload.plugin_id,
@@ -311,7 +227,7 @@ def plugin_command_router(
         if registration is None or registration.registration_id != payload.registration_id:
             raise HTTPException(409, "具名命令注册已经失效")
 
-    @router.post("/internal/plugin/commands/cancel")
+    @router.post("/internal/plugin/commands/cancel", dependencies=[Depends(bind_managed_request_id)])
     async def cancel(payload: PluginCommandCancelRequest) -> PluginCommandCancelDTO:
         check(payload)
         current = active.get(payload.call_id)
@@ -325,7 +241,9 @@ def plugin_command_router(
                                       accepted=current is not None)
 
     @router.post("/internal/plugin/commands/call")
-    async def call(payload: PluginCommandCallRequest, request: Request) -> StreamingResponse:
+    async def call(
+        payload: PluginCommandCallRequest, request_id: str = Depends(bind_managed_request_id),
+    ) -> StreamingResponse:
         check(payload)
         try:
             arguments_validators[payload.command_id].validate(payload.arguments)
@@ -333,7 +251,6 @@ def plugin_command_router(
             raise HTTPException(422, failure_message(error)) from error
         if payload.call_id in active:
             raise HTTPException(409, "原命令调用仍在进行，不重复执行")
-        request_id = get_request_id(request)
         deadline = asyncio.get_running_loop().time() + payload.remaining_ms / 1000
 
         async def stream() -> AsyncIterator[bytes]:

@@ -170,7 +170,7 @@ export type WebUIWorkspaceBottomPanelSettingsDTO = Omit<
   OptionalFields<GatewayProtocol.WebUIWorkspaceBottomPanelSettingsDTO>,
   "tab" | "terminal_id"
 > & {
-  tab?: "terminal" | "output" | "ports" | "automation" | "mcp";
+  tab?: "terminal" | "output" | "ports" | "persistent_tasks" | "mcp";
   terminal_id?: string | null;
 };
 export type WebUILayoutSettingsDTO = Omit<
@@ -208,7 +208,9 @@ export type WebUISettingsUpdateDTO = OptionalFields<GatewayProtocol.WebUISetting
 export type WebUISettingsUpdate = WebUISettingsUpdateDTO;
 export type WebUIWorkspaceFileTreeSettingsDTO = OptionalFields<GatewayProtocol.WebUIWorkspaceFileTreeSettingsDTO>;
 
-export type GatewayResourceDTO = OptionalFields<GatewayProtocol.GatewayResourceDTO>;
+export type GatewayResourceDTO = NullableOptionalFields<
+  OptionalFields<GatewayProtocol.GatewayResourceDTO>, "session_id" | "session_title"
+>;
 export type GatewayResourceListDTO = OptionalFields<GatewayProtocol.GatewayResourceListDTO>;
 export type GatewayResourceScopeErrorDTO = OptionalFields<GatewayProtocol.GatewayResourceScopeErrorDTO>;
 export type WorkspaceNavigationNodeDTO = Omit<OptionalFields<GatewayProtocol.WorkspaceNavigationNodeDTO>, "kind" | "parent_node_id" | "workspace"> & {

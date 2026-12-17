@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.serialization import normalize_wire_request

@@ -7,7 +7,7 @@ import os
 from dataclasses import asdict
 from pathlib import Path
 
-from app.core.atomic_fs import atomic_write_bytes, fsync_directory
+from app.core.filesystem import atomic_write, fsync_directory
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.attachment_blob_catalog.directories import (
     protect_original,
@@ -101,7 +101,7 @@ def _verify_target(parent: Path, plan: DirectoryPlan, journal: dict[str, object]
 
 def _save(path: Path, journal: dict[str, object], state: str) -> None:
     journal["state"] = state
-    atomic_write_bytes(path, _json(journal))
+    atomic_write(path, _json(journal))
 
 
 def install_converted_catalog(workspace: Path, backup: Path) -> dict[str, object]:

@@ -1,7 +1,7 @@
 # managed-attachment-directories Specification
 
 ## Purpose
-将用户上传附件作为可由现有文件工具和 Shell 处理的独立工作区目录资源，在最后关联解除后按实际占用与目录修改决定保留或释放工作副本，同时保持原件可重新打开、历史请求可重建及 fork 来源身份一致。
+将用户上传附件作为可由现有文件工具和 Shell 处理的独立工作区目录资源，在最后关联解除后按实际占用与目录修改决定保留或释放工作副本，同时保持原件可重新打开、仍留存的精确请求可恢复及 Fork 来源身份一致。
 ## Requirements
 ### Requirement: 附件目录是工作区级资源与处理单位
 
@@ -109,11 +109,11 @@
 
 ### Requirement: 工作副本处理不改写历史请求或恢复依赖
 
-canonical 历史 SHALL 保留原资源身份、来源及实际使用的文件版本。已封存模型输入、预览和 request_hash SHALL 从原历史 owner 的冻结资产重建，MUST NOT 读取当前工作目录猜测过去输入。工作目录释放或修改 MUST NOT 删除 checkpoint/assembly 仍依赖的版本，也不得创建第二套完整消息/目录历史。
+canonical 历史 SHALL 保留原资源身份、来源及实际使用的文件版本。仍留存的封存模型输入和预览 SHALL 从原历史 owner 的冻结资产重建，精确请求恢复须核对原 request_hash。已退役请求按 `itemized-rollout-context` 的保留规则处理。工作目录释放或修改 MUST NOT 删除 checkpoint/assembly 仍依赖的版本，也不得创建第二套完整消息/目录历史。
 
 #### Scenario: 派生文件变化后恢复旧请求
 
-- **WHEN** 某文件已用于模型请求，之后被修改、删除或工作副本被释放
+- **WHEN** 某文件已用于仍留存的精确请求，之后被修改、删除或工作副本被释放
 - **THEN** 原请求仍从冻结版本重建并保持原 hash，当前文件状态不覆盖历史；真正缺失的当前派生文件不能用上传原件伪造
 
 ### Requirement: Fork 沿原资源合同处理目录与重建

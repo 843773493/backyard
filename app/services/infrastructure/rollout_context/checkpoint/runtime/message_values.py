@@ -73,8 +73,7 @@ def prepare_message_values(
             if not read_parent:
                 # None 继承冻结 selection；未消费正文时不顺便恢复和校验旧消息。
                 return None, state, parent_versions, parent_checkpoint_id
-            # 每个 checkpoint 已冻结完整 messages 选集；普通写入直接消费该选集，
-            # 不再经 get_tuple 解码无关通道并从祖先重放。公开恢复仍校验 Delta 依赖。
+            # 完整冻结选集作为父状态，本次 put 只应用父 checkpoint 自己的增量。
             current = parent_values["messages"]
             if delta and "messages" in new_versions:
                 writes = checkpoints.pending_writes(

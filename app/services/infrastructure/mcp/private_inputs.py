@@ -15,9 +15,10 @@ from pydantic import (
     model_validator,
 )
 
-from app.core.atomic_fs import atomic_write_bytes, native_io_path
-from app.core.file_permissions import (
-    require_private_file_access,
+from app.core.filesystem import (
+    atomic_write_private,
+    native_io_path,
+    open_private_file,
     restrict_private_path_access,
 )
 from app.core.identifier import create_uuid_hex
@@ -78,11 +79,8 @@ class McpPrivateInputStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         restrict_private_path_access(self._directory, is_directory=True)
         restrict_private_path_access(path.parent, is_directory=True)
-        if path.exists():
-            raise FileExistsError("MCP 私有输入版本已存在，不能覆盖")
         # 仅私有文件保留原值；原子写完成后才向调用方交付引用。
-        atomic_write_bytes(path, credential.model_dump_json().encode("utf-8"))
-        require_private_file_access(path)
+        atomic_write_private(path, credential.model_dump_json().encode("utf-8"), inherit=True, exclusive=True)
 
     def resolve(
         self, reference: McpPrivateHeaderRefDTO, *, server_id: str, header_name: str, endpoint: str,
@@ -93,8 +91,7 @@ class McpPrivateInputStore:
     def _load(self, reference: McpPrivateHeaderRefDTO) -> str:
         path = self._path(reference)
         try:
-            with path.open("rb") as file:
-                require_private_file_access(path, descriptor=file.fileno())
+            with open_private_file(path) as file:
                 credential = _PrivateInput.model_validate_json(file.read())
         except FileNotFoundError as error:
             raise ValueError(f"MCP 私有输入版本不存在: version={reference.version}") from error

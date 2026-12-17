@@ -14,7 +14,7 @@ import sqlite3
 from contextlib import nullcontext
 from datetime import UTC, datetime
 
-from app.core.identifier import validate_session_id
+from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.session_catalog_store._schema import _FORK_RETENTION_CLAIM_COLUMNS
 from app.core.session_catalog_store.contracts import (
     CatalogMaintenanceRequiredError,
@@ -344,6 +344,21 @@ class ForkRetentionMixin:
                 (source_session_id,),
             ).fetchall()
             return [self._fork_retention_claim_from_row(row) for row in rows]
+
+    def blocking_thread_retention_claim(self, session_id: str, thread_id: str) -> str | None:
+        """按冻结 Fork 来源判定删除阻断；来源缺失时保留原 Session 内的候选。"""
+        validate_session_id(session_id)
+        validate_thread_id(thread_id)
+        with self.read_transaction() as connection:
+            row = connection.execute(
+                "SELECT claim.fork_retention_claim_id FROM fork_retention_claims claim "
+                "LEFT JOIN fork_source_captures capture ON capture.fork_id=claim.fork_retention_claim_id "
+                "WHERE claim.source_session_id=? AND claim.state IN ('preparing','active') "
+                "AND (capture.fork_id IS NULL OR capture.source_session_id<>claim.source_session_id "
+                "OR capture.source_thread_id=?) ORDER BY claim.fork_retention_claim_id LIMIT 1",
+                (session_id, thread_id),
+            ).fetchone()
+        return None if row is None else str(row[0])
 
     @staticmethod
     def _raise_for_source_claims(

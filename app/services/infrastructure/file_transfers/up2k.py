@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from app.core.atomic_fs import native_io_path
+from app.core.filesystem import native_io_path
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.file_transfer import upload_chunk_size
 from app.services.infrastructure.file_transfers.content import (

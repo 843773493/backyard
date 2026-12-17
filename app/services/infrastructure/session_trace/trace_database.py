@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated
 
-from app.core.atomic_fs import fsync_directory, fsync_file, native_io_path
+from app.core.filesystem import fsync_directory, fsync_file, native_io_path
 from app.core.sqlite_state import SQLiteStateDatabase, load_sql, sqlite_file_uri
 from app.schemas.event import Event
 

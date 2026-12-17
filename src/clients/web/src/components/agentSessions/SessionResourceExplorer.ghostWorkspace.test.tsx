@@ -195,7 +195,7 @@ async function renderExplorer(options: {
         onOpenDiagnostic={(title, detail) => diagnostics.push({ title, detail })}
         onOpenWorkspaceMenu={() => undefined}
         onOpenSessionMenu={() => undefined}
-        activeJobIdsBySession={new Map()}
+        runningSessionKeys={new Set()}
         unreadSessionKeys={new Set()}
         onRequestAddWorkspace={() => undefined}
         onOpenConnectionManager={() => undefined}
@@ -209,7 +209,9 @@ async function renderExplorer(options: {
 }
 
 function viewDiagnostic(tree: ReactTestRenderer, index = 0): void {
-  const buttons = tree.root.findAllByType("button").filter((button) => button.props.children === "查看日志");
+  const toggle = tree.root.findAllByProps({ className: "navigation-problems" })[0];
+  if (toggle) act(() => toggle.findByType("button").props.onClick());
+  const buttons = tree.root.findAllByType("button").filter(button => button.children.includes("查看日志"));
   act(() => buttons[index].props.onClick());
 }
 
@@ -464,7 +466,7 @@ describe("会话目录更新保持树行稳定", () => {
       catalogItems: [...pages.values()].flatMap((page) => page.items),
     });
     await act(async () => {
-      tree.root.findByProps({ "aria-label": `展开${kind === "session" ? "会话" : "文件夹"} parent` }).props.onClick();
+      tree.root.findByProps({ "aria-label": `展开${kind === "session" ? "会话" : "分组"} parent` }).props.onClick();
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
     });
 
@@ -486,7 +488,7 @@ describe("会话目录更新保持树行稳定", () => {
     const toggle = () => tree.root.findByProps({ "aria-label": "折叠会话 parent" });
     expect(toggle().findByProps({ className: "codicon codicon-chevron-down" })).toBeDefined();
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(1);
-    expect(tree.root.findByProps({ "aria-label": "展开会话 stable" }).props['aria-expanded']).toBe(false);
+    expect(tree.root.findByProps({ "aria-label": "stable" }).props['aria-expanded']).toBeUndefined();
     await act(async () => toggle().props.onClick());
     const collapsed = tree.root.findByProps({ "aria-label": "展开会话 parent" });
     expect(collapsed.props["aria-expanded"]).toBe(false);
@@ -546,7 +548,7 @@ describe("会话目录更新保持树行稳定", () => {
     }
   });
 
-  test("首次展开会话在原行显示加载状态，空结果不插入子项", async () => {
+  test("首次展开会话在原行显示加载状态，权威空结果恢复为叶子", async () => {
     const deferred = createDeferredResult<Response>();
     const items = [catalogNode("parent", "session"), catalogNode("stable", "session")];
     let childReads = 0;
@@ -572,10 +574,8 @@ describe("会话目录更新保持树行稳定", () => {
     expect(tree.root.findByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-stable` })).toBe(stable);
     await act(async () => deferred.release(apiSuccessResponse(catalogPage("parent", []))));
     expect(toggle.props["aria-busy"]).toBeUndefined();
-    expect(item.findByProps({ role: "group" }).findAllByType("li")).toHaveLength(0);
-    act(() => toggle.props.onClick());
-    act(() => toggle.props.onClick());
-    expect(toggle.props["aria-busy"]).toBeUndefined();
+    expect(item.props["aria-expanded"]).toBeUndefined();
+    expect(item.findAllByProps({ role: "group" })).toHaveLength(0);
     expect(childReads).toBe(1);
     act(() => tree.unmount());
   });
@@ -613,22 +613,6 @@ describe("会话目录更新保持树行稳定", () => {
     act(() => tree.unmount());
   });
 
-  test("后端确认会话无子项后保留统一展开图标，不插入空态行", async () => {
-    const { tree } = await renderExplorer({
-      nodes: [navigationNode(WORKSPACE_ID, "gw_1")], workspaces: [gatewayWorkspace(WORKSPACE_ID, "ready")],
-      branchResponse: (parent, request) => catalogReadResponse(request, { ...catalogPage(parent, parent === null ? [catalogNode("parent", "session")] : []) }),
-      catalogItems: [catalogNode("parent", "session")],
-    });
-    await expandFirstWorkspace(tree);
-    await act(async () => {
-      tree.root.findByProps({ "aria-label": "展开会话 parent" }).props.onClick();
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
-    });
-    const toggle = tree.root.findByProps({ "aria-label": "折叠会话 parent" });
-    expect(toggle.props['aria-expanded']).toBe(true);
-    expect(toggle.parent!.parent!.findByProps({ role: "group" }).findAllByType("li")).toHaveLength(0);
-    act(() => tree.unmount());
-  });
 });
 
 describe("定位当前会话失败的错误归属", () => {
@@ -672,7 +656,7 @@ test("工作区行只展开和折叠，目录错误按工作区显示", async ()
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
     });
     expect(tree.root.findAllByProps({ role: "alert" })).toHaveLength(2);
-    expect(JSON.stringify(tree.toJSON())).not.toContain("session-resource-error-card global session-resource-error");
+    expect(tree.root.findAllByProps({ className: "navigation-problems" })).toHaveLength(0);
     act(() => tree.root.findByProps({ "aria-label": "折叠工作区 甲" }).props.onClick());
     expect(tree.root.findByProps({ "aria-label": "展开工作区 甲" }).props["aria-expanded"]).toBe(false);
     expect(tree.root.findByProps({ "aria-label": "折叠工作区 乙" }).props["aria-expanded"]).toBe(true);

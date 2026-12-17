@@ -30,7 +30,7 @@ async def test_queued_creation_does_not_start_new_lease_write_after_interruption
     occupying: asyncio.Future[None] | None = None
     run = operations_module.run_sync_shielded
     originals = {name: getattr(resource_owner.leases, name)
-                 for name in ("register_external", "acquire_operation", "mark_operation_dispatched")}
+                 for name in ("register_external", "acquire_operation", "record_operation_dispatch_intent")}
     calls: list[str] = []
 
     def occupy() -> None:

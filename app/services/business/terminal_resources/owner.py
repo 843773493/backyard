@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from asyncio import timeout
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from app.abstractions.terminal.resources import (
+    IndependentTerminalCommand,
     TerminalSnapshot,
     TerminalTransport,
     TerminalWorkingDirectories,
@@ -24,8 +26,15 @@ from app.core.resource_uri import parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.services.business.terminal_resources.operations import TerminalOperations
 from app.services.business.workspace_resources.creation import create_resource
-from app.services.business.workspace_resources.facts import STOPPED_STATUSES
-from app.services.business.workspace_resources.owner import WorkspaceResourceOwner
+from app.services.business.workspace_resources.facts import (
+    STOPPED_STATUSES,
+    index_resources,
+    resource_projection,
+)
+from app.services.business.workspace_resources.owner import (
+    ResourceConflict,
+    WorkspaceResourceOwner,
+)
 from app.services.business.workspace_resources.records import (
     OwnedResourceRecord,
 )
@@ -79,6 +88,27 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
             if connected:
                 self.notify_changed()
 
+    async def set_appearance(
+        self, resource_id: str, *, expected_revision: int, title: str | None, icon: str | None,
+    ) -> TerminalSnapshot:
+        async with timeout(30):
+            async with self._resource_lock(resource_id):
+                record = self._require_owned_resource_record(resource_id)
+                if record.owner_revision != expected_revision or record.status in {"deleted", "deleting"}:
+                    raise ResourceConflict("终端状态已改变，请刷新后修改外观")
+                selected = frozenset({resource_id})
+                runtime = index_resources(
+                    await self._list_runtime_resources(selected), self.workspace_id, selected, self.kind,
+                ).get(resource_id)
+                if title is not None:
+                    record.title = title
+                if icon is not None:
+                    record.terminal_icon = icon or None
+                # 外观只由工作区目录持久化，PTY 和附加授权继续使用原版本。
+                record.updated_at = self._now()
+                await self._store.save(record)
+                return resource_projection(record, runtime, self.kind)
+
     def _resolve_workdir(self, cwd: str | None) -> str:
         """目录 URI 复用固定文件 owner；原生 Shell 路径保持目标平台语义。"""
         uri_input = cwd if cwd and cwd.startswith("boxteam://") else None
@@ -102,7 +132,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
     async def create_terminal(
         self,
         *,
-        session_id: str,
+        session_id: str | None,
         thread_id: str | None = None,
         retention_scope: RetentionScope = "thread",
         title: str = "Terminal",
@@ -142,6 +172,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         cwd: str | None,
         cols: int,
         rows: int,
+        independent: IndependentTerminalCommand | None,
     ) -> TerminalSnapshot:
         # 原生路径及目录 URI 都可能等待文件系统或同机 Gateway；原 holder 覆盖 worker 结算。
         # TODO(5.4)：原生 I/O 抢占与整个 operation／shutdown 期限仍须分别核实。
@@ -159,9 +190,10 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
                             self._leases.register(resource_id=attachment_id, kind="attachment_directory", lifetime_scope="workspace")
                             # 绑定持久终端身份，工具调用/Turn 收尾不能释放此占用。
                             self._leases.acquire_operation(
-                                resource_id=attachment_id, turn_stream_id=record.resource_id,
+                                resource_id=attachment_id, holder_id=record.resource_id,
                                 operation_id=record.resource_id, lease_id=self._directory_lease_id(record.resource_id, uri),
-                                holder_session_id=operation._thread.session_id, holder_thread_id=operation._thread.thread_id,
+                                holder_session_id=record.source_thread.session_id if record.source_thread else None,
+                                holder_thread_id=record.source_thread.thread_id if record.source_thread else None,
                             )
 
                         # 原目录holder与资源锁覆盖排队、写盘和取消结算，不先标为外部已派发。
@@ -172,6 +204,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
             create=lambda record: self._transport.create_terminal(
                 terminal_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, agent_id=agent_id, cwd=resolved_cwd, cols=cols, rows=rows,
+                **({"independent": independent} if independent is not None else {}),
             ),
         )
 
@@ -195,17 +228,19 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
     async def operation(
         self,
         *,
-        session_id: str,
+        session_id: str | None,
         thread_id: str | None,
         holder_id: str,
         operation_id: str,
         created_by_turn_id: str | None = None,
+        source_execution_id: str | None = None,
     ) -> AsyncIterator[TerminalOperations]:
         async with AsyncExitStack() as admission:
-            ref = await admission.enter_async_context(self.admit_thread(session_id, thread_id))
+            ref = await admission.enter_async_context(self.admit_resource_source(session_id, thread_id, created_by_turn_id))
             await self.recover(())
             async with TerminalOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,
             ) as operations:
+                operations.source_execution_id = source_execution_id
                 yield operations
 

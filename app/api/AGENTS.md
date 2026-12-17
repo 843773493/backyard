@@ -4,12 +4,13 @@
 
 本目录只做请求解析、参数校验、依赖注入与响应封装，不承载业务规则：
 
-- `deps.py`：所有路由共享的工作区服务依赖提供者与产品 `verify_local_token`；通过当前请求的挂载范围取得容器。请求身份依赖直接使用 `boxteam_plugin_sdk.http.get_request_id`，不在产品中重导出。
+- `deps.py`：工作区服务依赖提供者与产品 `verify_local_token`，按当前请求的挂载范围取得容器。请求 ID 直接使用 `boxteam_plugin_sdk.http.get_request_id`。
+- `errors.py`：Workspace 业务异常到 HTTP 状态与响应正文的映射，由 `app/main.py` 注册统一异常处理入口。
 - canonical `session_id` / `thread_id` 的 `Annotated` 校验类型由 `app.schemas.canonical_params` 唯一定义，并复用 `app.core.session_catalog_store` 的唯一校验器。
 - 事件编码与心跳从 `app/protocol/` 读取；Gateway 和 Backend 不通过对方的 HTTP 路由模块访问这些规则。
 - Backend 与 Gateway 的进程级内部日志控制路由由 `boxteam_plugin_sdk.logging` 提供；不按工作区挂载，不依赖工作区容器，不按工作区复制共享 Backend 的日志设置。入口只接受无浏览器来源头的 loopback 请求，并核对原控制凭据；未显式配置凭据时拒绝管理，不接受固定开发 token。
 - `workspace_file_response.py`：复用 Starlette 文件响应的 Range 与头部实现，协调延迟 I/O 错误、发头时点和临时下载清理；普通 raw 完整 GET 按稳定 owner／规范 URI／stat 生成弱 ETag，当前读取权限通过后才可304，下载、临时及Range仍no-store。文件解析与归档准备仍归 Workspace 文件 owner，stat校验器不代替保存CAS。
-- 其余 `*.py`：按业务域（`sessions`、`messages`、`workspace`、`jobs`、`tools`、`mcp`、`node_debug`、`runtime` 等）拆分的路由实现。同层不再有前端 TS 文件；浏览器前端的 gateway API 客户端位于 `src/clients/web/src/gatewayApi.ts`，pending request 客户端位于 `src/clients/web/src/pendingRequestsApi.ts`，二者不属于本目录。
+- 其余 `*.py`：按业务域（`sessions`、`messages`、`workspace`、`jobs`、`tools`、`mcp`、`node_debug`、`runtime` 等）拆分的路由实现。
 - `messages.py` 与 `session_turns.py` 分别适配 `sessions/{session_id}/threads/{thread_id}/messages` 和同 thread 的 `/history`，复用消息准入和唯一历史 reader；Session-only 入口仍由业务 owner 解析 main thread。
 
 ## 按职责查找

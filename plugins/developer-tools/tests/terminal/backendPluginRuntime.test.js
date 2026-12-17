@@ -10,7 +10,7 @@ import test from "node:test";
 import { WebSocket } from "ws";
 
 const packageRoot = path.resolve(import.meta.dirname, "../..");
-const entrypoint = path.join(packageRoot, "src/terminal/server/backend.js");
+const entrypoint = path.join(packageRoot, "src/terminal/server/entry.js");
 
 async function reservePort() {
   const server = net.createServer();

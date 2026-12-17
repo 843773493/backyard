@@ -123,7 +123,7 @@ function mountHook(options: MountOptions = {}) {
       setSessionParent: async () => {},
     });
     return options.renderForkDialog ? <SessionContextForkDialog state={hook.forkDialog} workspaces={options.gatewayWorkspaces ?? []}
-      onCancel={hook.closeForkDialog} onSubmit={hook.submitForkDialog} onSelectionChange={hook.updateForkDialogSelection} /> : null;
+      showWorkspaceMenu={() => () => {}} onCancel={hook.closeForkDialog} onSubmit={hook.submitForkDialog} onSelectionChange={hook.updateForkDialogSelection} /> : null;
   }
 
   let renderer: ReactTestRenderer | undefined;
@@ -528,15 +528,32 @@ describe("上下文分支候选与冻结重试", () => {
       } }).then(() => { completed = true; });
     });
     let pending!: Promise<void>;
-    const request = forkRequest();
+    const request: SessionForkRequest = {
+      ...forkRequest(), creation_kind: "new_session_main",
+      target_container_uri: "boxteam://gateway-remote/workspace/ws-target/resources/session",
+    };
     await act(async () => { pending = mounted.hook().submitForkDialog(request); });
     invalidated = true;
     await act(async () => { mounted.hook().closeForkDialog(); });
     expect(mounted.hook().forkDialog!.submitting).toBe(true); expect(completed).toBe(false);
     await expect(mounted.hook().forkSession(workspaceKey("ws-other"), "other")).rejects.toThrow("正在提交");
-    const result = { thread_id: "published-child", title: "用户来源名称-1", resources: [] } as unknown as SessionForkResult;
+    const point = sourcePointFixture();
+    const sessionUri = "boxteam://gateway-remote/workspace/ws-target/resources/session/ses-target";
+    const result: SessionForkResult = {
+      thread_id: "published-thread", thread_uri: `${sessionUri}/threads/published-thread`,
+      title: "用户来源名称-1", resources: [], creation_kind: "new_session_main", target_gateway_id: "gateway-remote",
+      source_uri: point.source_uri, source_view_id: point.source_view_id, source_view_revision: point.source_view_revision,
+      anchor_item_id: point.anchor_item_id, mode: request.mode, goal_id: null,
+      session: {
+        session_id: "ses-target", thread_id: "published-thread", workspace_id: "ws-target",
+        resource_identity: "session:ws-target:ses-target", uri: sessionUri, scope: "workspace",
+        created_at: "2026-12-17T00:00:00Z", updated_at: "2026-12-17T00:00:00Z",
+        title: "用户来源名称-1", title_source: "default", kind: "normal", archived_at: undefined,
+      },
+    };
     await act(async () => { finish(result); await pending; });
     expect(submitted).toEqual([request]); expect(opened).toEqual([result]);
+    expect([...mounted.hook().sessionCatalogRefreshVersions]).toEqual([[JSON.stringify(["gateway-remote", "ws-target"]), 1]]);
     expect(completed).toBe(true); expect(mounted.hook().forkDialog).toBeNull();
   });
 
@@ -808,6 +825,7 @@ describe("上下文分支候选与冻结重试", () => {
         kind: "terminal", resource_id: "term-live", workspace_id: "ws-source", expected_revision: 7,
       } }]);
       expect(opened).toEqual([result]);
+      expect(mounted.hook().sessionCatalogRefreshVersions.size).toBe(0);
       expect(mounted.hook().forkDialog!.frozenRequest).toBe(selected);
       expect(mounted.renderer().root.findByProps({ role: "alert" }).children.join("")).toContain("目标已创建（tid-published），运行资源关联失败或待核实：term-live：关联回执待核实");
       await act(async () => { mounted.renderer().root.findByType("form").props.onSubmit({ preventDefault() {} }); });

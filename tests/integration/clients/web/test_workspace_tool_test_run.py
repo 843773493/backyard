@@ -9,12 +9,14 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from time import perf_counter
 
 import commentjson
 import httpx
 import pytest
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
+from tests.harness.performance.report import distribution
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -57,8 +59,8 @@ def tool_test_run_environment(request: pytest.FixtureRequest) -> Iterator[dict[s
     workspace_settings = payload["settings"]["workspace"]
     workspace_settings["llm"]["providers"] = {provider_id: {
         "config_ref": "#/profiles/provider.tool-test-replay",
-        "models": {model_id: {"model": model, "config_ref": f"context:provider/{provider_id}"},
-                   "catalog-only": {"model": model, "config_ref": f"context:provider/{provider_id}"}},
+        "models": {model_id: {"model": model, "name": "Tool test model", "config_ref": f"context:provider/{provider_id}"},
+                   "catalog-only": {"model": model, "name": "Catalog only", "config_ref": f"context:provider/{provider_id}"}},
     }}
     payload["profiles"]["provider.tool-test-replay"] = {
         "extends": "context:workspace",
@@ -123,5 +125,34 @@ def test_workspace_tool_model_run_restores_original_run_after_reload(tool_test_r
     result = json.loads((artifacts / "result.json").read_text())
     assert result["phase"] == "completed" and result["pageErrors"] == []
     assert len(result["starts"]) == 1 and result["run"]["status"] == "completed"
-    saved = json.loads((Path(fixture["workspace"]) / ".boxteam/tool_tests/edit_file/run.json").read_text())
+    run_id = result["run"]["run_id"]
+    samples = []
+    with httpx.Client(base_url=fixture["baseUrl"], headers={**LOCAL_TOKEN_HEADERS,
+            "X-BoxTeam-Target-Gateway-Id": fixture["gatewayId"], "X-BoxTeam-Workspace-Id": fixture["workspaceId"]},
+            timeout=8, trust_env=False) as client:
+        for _ in range(21):
+            started = perf_counter()
+            response = client.get(f"/api/v1/tools/tests/{run_id}")
+            body = response.raise_for_status().json()
+            elapsed_ms = (perf_counter() - started) * 1000
+            assert body["request_id"] == response.headers["X-Request-ID"]
+            assert body["data"]["run_id"] == run_id and body["data"]["attempts"] == result["run"]["attempts"]
+            samples.append({"elapsed_ms": elapsed_ms, "request_id": body["request_id"], "response_bytes": len(response.content)})
+    timings = distribution([sample["elapsed_ms"] for sample in samples[1:]])
+    (artifacts / "tool-diagnostic-latency.json").write_text(json.dumps({
+        "run_id": run_id, "attempt_count": len(result["run"]["attempts"]),
+        "first": samples[0], "samples": samples[1:], **timings,
+    }, indent=2) + "\n", encoding="utf-8")
+    assert timings["p95_ms"] <= 500 and timings["max_ms"] <= 1500, timings
+    tool_dir = Path(fixture["workspace"]) / ".boxteam/tool_tests/edit_file"
+    saved = json.loads((tool_dir / "run.json").read_text())
     assert saved["run_id"] == result["run"]["run_id"] and saved["attempts"] == result["run"]["attempts"]
+    for attempt in saved["attempts"]:
+        directory = tool_dir / saved["run_id"] / attempt["attempt_id"]
+        request_evidence = json.loads((directory / "request.json").read_text())
+        response_evidence = json.loads((directory / "response.json").read_text())
+        assert request_evidence["case_id"] == attempt["case_id"]
+        for evidence in (request_evidence, response_evidence):
+            assert evidence["run_id"] == saved["run_id"] and evidence["attempt_id"] == attempt["attempt_id"]
+        assert json.loads((directory / "result.json").read_text()) == attempt
+        assert (directory / "workspace").is_dir()

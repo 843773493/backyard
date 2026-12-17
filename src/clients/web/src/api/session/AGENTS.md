@@ -13,6 +13,7 @@
 
 ```text
 api/session/
+├── teams.ts                       会话团队目录、成员与任务控制
 ├── sessions.ts                    会话、主线程与 fork 来源查询
 ├── sessionGenerations.ts           目标工作区的生成命名与导航预览
 ├── sessionCatalog.ts               会话目录快照读取

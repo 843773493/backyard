@@ -1,6 +1,6 @@
 {
   "$schema": "../../workspace_schema.jsonc",
-  "config_version": 6,
+  "config_version": 7,
   "extends": "builtin:workspace",
   "settings": {
     "workspace": {
@@ -116,6 +116,10 @@
                 "tool_id": "large_test_output"
               },
               {
+                "tool_id": "create_skill",
+                "skills": ["skill-creator"]
+              },
+              {
                 "tool_id": "read_context"
               },
               {
@@ -138,6 +142,9 @@
               },
               {
                 "tool_id": "openBrowserPage"
+              },
+              {
+                "tool_id": "closeBrowser"
               },
               {
                 "tool_id": "readPage"
@@ -184,7 +191,7 @@
                 "options": {
                   "tool_name": "list_debug_configurations"
                 },
-                "description": "列出当前会话调试方案。"
+                "description": "按名称或入口搜索当前工作区的共享调试配置，按实际修改时间倒序返回，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "create_debug_configuration",
@@ -192,23 +199,7 @@
                 "options": {
                   "tool_name": "create_debug_configuration"
                 },
-                "description": "创建当前会话调试方案。"
-              },
-              {
-                "name": "activate_debug_configuration",
-                "factory": "app.agents.tools.debugging:create_debugging_tool",
-                "options": {
-                  "tool_name": "activate_debug_configuration"
-                },
-                "description": "激活当前会话调试方案。"
-              },
-              {
-                "name": "delete_debug_configuration",
-                "factory": "app.agents.tools.debugging:create_debugging_tool",
-                "options": {
-                  "tool_name": "delete_debug_configuration"
-                },
-                "description": "删除当前会话调试方案。"
+                "description": "保存工作区共享调试配置，不启动程序，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "start_debugging",
@@ -216,7 +207,7 @@
                 "options": {
                   "tool_name": "start_debugging"
                 },
-                "description": "源码调试扩展工具 start_debugging，必须通过 invoke_extension_tool 调用。"
+                "description": "按配置 ID 启动共享配置，或指定脚本临时调试；仅保存配置请用 create_debug_configuration，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "stop_debugging",
@@ -272,7 +263,7 @@
                 "options": {
                   "tool_name": "restart_debugging"
                 },
-                "description": "源码调试扩展工具 restart_debugging，必须通过 invoke_extension_tool 调用。"
+                "description": "重启当前所选的精确调试运行，或当前 Thread 的临时运行，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "add_breakpoint",
@@ -312,7 +303,7 @@
                 "options": {
                   "tool_name": "list_breakpoints"
                 },
-                "description": "源码调试扩展工具 list_breakpoints，必须通过 invoke_extension_tool 调用。"
+                "description": "查看断点及运行状态，不切换所选运行，必须通过 invoke_extension_tool 调用。"
               },
               {
                 "name": "list_variable_names",
@@ -336,7 +327,7 @@
                 "options": {
                   "tool_name": "evaluate_expression"
                 },
-                "description": "源码调试扩展工具 evaluate_expression，必须通过 invoke_extension_tool 调用。"
+                "description": "在暂停帧求值；可能有副作用，表达式抛错会明确返回失败，必须通过 invoke_extension_tool 调用。"
               }
             ]
           },
@@ -379,7 +370,7 @@
             "denylist": [
               "task",
               "create_team_member",
-              "send_message_to_session",
+              "send_message_to_thread",
               "edit_file"
             ],
             "confirmation_required": []

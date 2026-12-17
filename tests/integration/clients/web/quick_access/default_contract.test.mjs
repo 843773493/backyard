@@ -149,7 +149,7 @@ for (const category of ['会话', 'Thread']) test(`${category}命中缺少规范
 
 test('英文Trace候选侧开仍原样消费规范URI及独立位置', async () => {
   const result = await exercise('canonicalSearchContract', { category: 'Trace', locale: 'en' });
-  expect(result.errors).toEqual([]); expect(result.buttonTooltips).toEqual(['Open to the side', 'Copy resource URI']);
+  expect(result.errors).toEqual([]); expect(result.buttonTooltips).toEqual(['Open to the side', 'Copy resource link']);
   expect(result.labels).toContain('Trace'); expect(result.labels.some(label => label.endsWith(' · Search complete'))).toBe(true);
   expect(result.placeholder).toContain('Search content · Trace');
   expect(result.parses.map(parse => parse.uri)).toEqual([result.expectedUri, result.expectedUri]);
@@ -781,87 +781,12 @@ test('原帮助的确认和精确前缀转接都保留归属与接收者，返�
   expect(result.sourceHelpUnchanged).toBe(true);
 });
 
-test('部分窗口范围零符号查询，身份错误明确显示，原生调用保留原符号服务', async () => {
-  const result = await exercise('symbolContract');
-  expect(result.scopedLabel).toContain('内置符号 Provider 使用完整窗口工作区');
-  expect(result.errorLabel).toContain('原 Gateway 身份失效');
-  expect(result.multiLabel).toContain('内置符号 Provider 使用完整窗口工作区');
-  expect(result.multiPlaceholder).toBe('工作区符号 · workspace-a、workspace-c');
-  expect(result.scopedCalls).toEqual([]);
-  expect(result.nativeCalls).toEqual(['needle']);
-}, 10000);
-
-for (const mode of ['partial-sync', 'partial-async']) test(`明确完整窗口的 # 保留成功符号并呈现原 Provider 部分失败（${mode}）`, async () => {
-  const result = await exercise('symbolProviderFailuresContract', mode);
-  expect(result.busy).toBe(false);
-  expect(result.calls).toHaveLength(2);
-  expect(result.calls.every(call => call.query === 'needle')).toBe(true);
-  expect(result.items).toHaveLength(2);
-  expect(result.items.some(item => item.label === 'NeedleSymbol')).toBe(true);
-  const failure = result.items.find(item => item.label.includes('工作区符号不可用'));
-  expect(failure?.label).toContain(mode === 'partial-sync' ? 'provider-sync-owner-A' : 'provider-async-owner-A');
-  expect(failure?.description).toContain('["gateway-a","workspace-a"]、["gateway-a","workspace-b"]');
-  expect(failure?.description).toContain('Provider 2');
-});
-
-for (const mode of ['full-sync', 'full-async']) test(`明确完整窗口的 # 全部 Provider 失败仍显示逐 owner 原因且列表非空（${mode}）`, async () => {
-  const result = await exercise('symbolProviderFailuresContract', mode);
-  expect(result.busy).toBe(false);
-  expect(result.calls).toHaveLength(2);
-  expect(result.items).toHaveLength(2);
-  expect(result.items.every(item => item.label.includes('工作区符号不可用'))).toBe(true);
-  const reasonPrefix = mode === 'full-sync' ? 'provider-sync-owner-' : 'provider-async-owner-';
-  expect(result.items.map(item => item.label).sort()).toEqual([0, 1].map(index => `工作区符号不可用：${reasonPrefix}${index}`));
-  expect(result.items.every(item => item.description.includes('["gateway-a","workspace-a"]、["gateway-a","workspace-b"]'))).toBe(true);
-});
-
-test('完整窗口 # Provider 在取消后迟到 reject 不发布候选', async () => {
-  const result = await exercise('symbolProviderFailuresContract', 'cancel-late');
-  expect(result.calls).toEqual([{ provider: 'late', query: 'needle' }]);
-  expect(result.beforeDispose).toEqual(['正在查询工作区符号…']);
-  expect(result.afterLate).toEqual(result.afterDispose);
-  expect(result.afterLate.some(label => label.includes('late-provider-rejection'))).toBe(false);
-});
-
-
-for (const [mode, target] of [['open', 9], ['side', 10], ['background-side', 8], ['unscoped-open', 7], ['unscoped-side', 10]]) test(`符号 ${mode} 异步解析后仍由原生规则处理来源、锁定和焦点`, async () => {
-  const result = await exercise('symbolGroupContract', mode);
-  expect(result).toEqual([{ target, sourceGroup: 7 }]);
-});
-
-for (const mode of ['identity-after-hide', 'gateway-after-hide', 'group-closed-after-hide']) test(`符号确认后 ${mode} 拒绝迟到打开且不改投活动组`, async () => {
-  const result = await exercise('symbolGroupContract', mode);
-  expect(result.opened).toEqual([]); expect(result.sequence).toEqual(['hide']);
-  if (mode === 'group-closed-after-hide') expect(result.errors).toEqual(['Error: 发起快速访问的编辑器组已关闭']);
-  else expect(result.errors).toEqual([]);
-  expect(result.actionTokenCancelled).toBe(true);
-});
-
 test('文件符号侧开等待原预览恢复，再沿原生侧开意图进入目标', async () => {
   const result = await exercise('fileSymbolContract', 'side');
   expect(result.opened).toHaveLength(1);
   expect(result.opened[0]).toMatchObject({ group: -2, options: { sourceGroup: 1, selection: { startLineNumber: 3 } } });
   expect(result.sequence.slice(-2)).toEqual(['restore-end', 'open']);
   expect(result.restoredStates).toEqual([{ position: 'before-preview' }]);
-});
-
-
-test('符号行内侧开等异步解析完成才关闭 Picker，Esc 仍取消迟到打开', async () => {
-  const accepted = await exercise('symbolGroupContract', 'button');
-  expect(accepted.opened).toEqual([{ target: 8, sourceGroup: 7 }]);
-  expect(accepted.sequence).toEqual(['open', 'hide']);
-  const cancelled = await exercise('symbolGroupContract', 'button-cancel');
-  expect(cancelled.opened).toEqual([]);
-  expect(cancelled.sequence).toEqual(['hide']);
-});
-
-test('原符号Alt的attach fallback持有隐藏后异步打开，Shift仍只附加原上下文', async () => {
-  const alternate = await exercise('symbolGroupContract', 'attach-alt-hide');
-  expect(alternate.opened).toEqual([{ target: 8, sourceGroup: 7 }]);
-  expect(alternate.sequence).toEqual(['hide', 'open']);
-  const attached = await exercise('symbolGroupContract', 'attach-shift');
-  expect(attached.opened).toEqual([]); expect(attached.sequence).toEqual([]);
-  expect(attached.attached).toEqual([{ kind: 'symbol', name: 'group-symbol' }]);
 });
 
 

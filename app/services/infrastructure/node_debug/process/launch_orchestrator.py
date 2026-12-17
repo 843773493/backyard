@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from app.core.failures import failure_detail
-from app.core.identifier import create_prefixed_id
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.node_debug import (
     NodeDebugActionRecordDTO,
@@ -15,7 +14,6 @@ from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
     NodeDebugBreakpointRequest,
     NodeDebugConfigurationDTO,
-    NodeDebugSessionManifestDTO,
     NodeDebugWorkspaceActionRecordDTO,
 )
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
@@ -23,14 +21,10 @@ from app.services.infrastructure.node_debug.breakpoint.breakpoint_mutations impo
     NodeDebugBreakpointMutations,
 )
 from app.services.infrastructure.node_debug.breakpoint.breakpoints import (
-    portable_breakpoint,
     runtime_breakpoint,
 )
 from app.services.infrastructure.node_debug.configuration.configuration_factory import (
     NodeDebugConfigurationFactory,
-)
-from app.services.infrastructure.node_debug.configuration.configuration_registry import (
-    NodeDebugLaunchSelection,
 )
 from app.services.infrastructure.node_debug.configuration.runtime_config import (
     NodeDebugRuntimeConfig,
@@ -55,7 +49,6 @@ from app.services.infrastructure.node_debug.session.session_state import (
     NodeDebugSessionState,
 )
 from app.services.infrastructure.node_debug.session.thread_owner import (
-    NodeDebugOwner,
     NodeDebugRunOwner,
 )
 
@@ -72,25 +65,11 @@ class NodeDebugLaunchRequest:
     actor: Literal["human", "ai", "system"]
     tool_name: str | None
     tool_call_id: str | None
-    debugger_registration_id: str | None = None
     debugger_binding: NodeDebugBindingSnapshotDTO | None = None
     request_id: str | None = None
     expected_revision: int | None = None
+    restart_breakpoints: list[NodeDebugBreakpointDTO] | None = None
     replace_run_id: str | None = None
-
-
-class NodeDebugConfigurationSelector(Protocol):
-    def __call__(
-        self,
-        *,
-        session_id: str,
-        thread_id: str,
-        configuration_id: str | None,
-        path: str,
-        working_directory: str | None,
-        launch_profile_name: str | None,
-        args: list[str],
-    ) -> str: ...
 
 
 class NodeDebugLaunchConfigReader(Protocol):
@@ -114,28 +93,18 @@ class NodeDebugLaunchHandshakeTimeoutMessage(Protocol):
 
 
 class NodeDebugLaunchSessionLoader(Protocol):
-    def __call__(
-        self, session_id: str, thread_id: str
-    ) -> NodeDebugSessionManifestDTO | None: ...
+    def __call__(self, session_id: str, thread_id: str) -> None: ...
 
 
 class NodeDebugLaunchConfigurationReader(Protocol):
     def __call__(
         self,
-        session_id: str | None,
-        thread_id: str | None,
         configuration_id: str,
     ) -> NodeDebugConfigurationDTO: ...
 
 
 class NodeDebugLaunchStatePersister(Protocol):
     def __call__(self, session_id: str, thread_id: str) -> None: ...
-
-
-class NodeDebugLaunchSelectionWriter(Protocol):
-    def __call__(
-        self, owner: NodeDebugOwner, selection: NodeDebugLaunchSelection
-    ) -> None: ...
 
 
 class NodeDebugLaunchClaimMarker(Protocol):
@@ -157,13 +126,11 @@ class NodeDebugLaunchContext:
     lifecycle: NodeDebugProcessLifecycle
     runtimes: MutableMapping[NodeDebugRunOwner, NodeDebugRuntime]
     session_state: NodeDebugSessionState
-    save_configuration: Callable[[str | None, NodeDebugConfigurationDTO, str | None], NodeDebugConfigurationDTO]
     observe_sources: Callable[[list[NodeDebugBreakpointDTO], Iterable[str]], tuple[list[NodeDebugBreakpointDTO], dict[str, str | None]]]
-    set_selection: NodeDebugLaunchSelectionWriter
+    run_change_listener: Callable[[NodeDebugRuntime], Callable[[], None]]
     runtimes_lock: asyncio.Lock
     max_actions: int
     load_session: NodeDebugLaunchSessionLoader
-    select_configuration: NodeDebugConfigurationSelector
     read_configuration: NodeDebugLaunchConfigurationReader
     read_runtime_config: NodeDebugLaunchConfigReader
     persist_state: NodeDebugLaunchStatePersister
@@ -189,48 +156,37 @@ class NodeDebugLaunchOrchestrator:
             context.load_session(session_id, key)
         await context.lifecycle.assert_claim_recoverable(request.owner)
         previous = context.runtimes.get(request.owner)
-        if request.expected_revision is not None:
-            assert request.configuration_id is not None
-            selected_configuration = context.read_configuration(session_id, thread_id, request.configuration_id)
+        selected_configuration_id = request.configuration_id
+        selected_configuration = (
+            context.read_configuration(selected_configuration_id)
+            if selected_configuration_id is not None else None
+        )
+        if selected_configuration is not None:
+            if selected_configuration.revision != request.expected_revision:
+                raise RuntimeError("调试方案已被修改；请重新加载后再启动")
             if request.replace_run_id is not None:
                 if (previous is None or previous.run_id != request.replace_run_id
-                        or previous.target_exited or previous.configuration_id != request.configuration_id):
+                        or previous.target_exited):
                     raise RuntimeError("待重启的调试运行已结清或更换")
             elif previous is not None and not previous.target_exited:
                 if (previous.configuration_done and previous.status in {"running", "paused"}
-                        and previous.configuration_id == request.configuration_id
                         and previous.debugger_binding == request.debugger_binding):
                     return previous
-                raise RuntimeError(f"已有调试运行尚未结清: configuration_id={request.configuration_id}, run_id={previous.run_id}")
-            if selected_configuration.revision != request.expected_revision:
-                raise RuntimeError("调试方案已被修改；请重新加载后再启动")
-        if session_id is None:
-            selected_configuration_id = key
-            selected_configuration = context.read_configuration(None, None, key)
-        else:
-            selected_configuration_id = context.select_configuration(
-                session_id=session_id,
-                thread_id=key,
-                configuration_id=request.configuration_id,
-                path=request.path,
-                working_directory=request.working_directory,
-                launch_profile_name=request.launch_profile_name,
-                args=request.args,
-            )
-            selected_configuration = context.read_configuration(session_id, key, selected_configuration_id)
+                raise RuntimeError(f"已有调试运行尚未结清: configuration_id={selected_configuration_id}, run_id={previous.run_id}")
 
         def persist_thread_state() -> None:
             if session_id is not None:
                 context.persist_state(session_id, key)
 
-        if selected_configuration.script_path is None:
-            raise ValueError(f"调试方案没有目标文件: {selected_configuration.name}")
+        path = selected_configuration.script_path if selected_configuration is not None else request.path
+        if not path:
+            raise ValueError("调试启动缺少目标文件")
 
         runtime_config = context.read_runtime_config()
         if not runtime_config.enabled:
             raise RuntimeError("源码调试能力未启用: runtime.debug.enabled=false")
         profile_name, profile = runtime_config.resolve_profile(
-            selected_configuration.launch_profile_name
+            selected_configuration.launch_profile_name if selected_configuration is not None else request.launch_profile_name
         )
         if profile.adapter != "node_inspector":
             raise RuntimeError(
@@ -240,33 +196,29 @@ class NodeDebugLaunchOrchestrator:
             raise RuntimeError(
                 f"Node Inspector profile 的 runtime 必须是 node: {profile.runtime!r}"
             )
+        working_directory = selected_configuration.working_directory if selected_configuration is not None else request.working_directory
         resolved_working_directory = context.configuration_factory.resolve_working_directory(
-            selected_configuration.working_directory or profile.working_directory
+            working_directory or profile.working_directory
         )
         script_path, relative_path = context.configuration_factory.resolve_script_path(
-            selected_configuration.script_path
+            path
         )
         normalized_args = context.configuration_factory.normalize_args(
-            selected_configuration.args or profile.args
+            (selected_configuration.args if selected_configuration is not None else request.args) or profile.args
         )
         node_bin = runtime_config.node.executable.strip() or "node"
 
         thread_owner = (session_id, key) if session_id is not None else None
-        points = {
-            (item.path, item.line, item.column): item
-            for item in (
-                *(runtime_breakpoint(item) for item in selected_configuration.breakpoints),
-                *context.configuration_factory.create_breakpoints(request.breakpoints),
-            )
-        }
+        if selected_configuration is not None:
+            points = [runtime_breakpoint(item) for item in selected_configuration.breakpoints]
+        elif request.restart_breakpoints is not None:
+            points = request.restart_breakpoints
+        else:
+            points = context.configuration_factory.create_breakpoints(request.breakpoints)
+        points_by_location = {(point.path, point.line, point.column): point for point in points}
         requested_breakpoints, source_digests = await run_sync_shielded(
-            context.observe_sources, list(points.values()), (relative_path,),
+            context.observe_sources, list(points_by_location.values()), (relative_path,),
         )
-        normalized = [portable_breakpoint(item) for item in requested_breakpoints]
-        if normalized != selected_configuration.breakpoints:
-            context.save_configuration(session_id, selected_configuration.model_copy(update={
-                "breakpoints": normalized, "revision": selected_configuration.revision + 1,
-            }), thread_id)
         pending_actions = context.session_state.pending_actions(thread_owner) if thread_owner is not None else []
         async with context.runtimes_lock:
             previous = context.runtimes.get(request.owner)
@@ -303,19 +255,9 @@ class NodeDebugLaunchOrchestrator:
             runtime.actions.extend(action.model_copy(deep=True) for action in source_actions)
             del runtime.actions[:-context.max_actions]
             context.runtimes[request.owner] = runtime
+            runtime.on_changed = context.run_change_listener(runtime)
             if thread_owner is not None:
-                runtime.on_changed = lambda: context.session_state.notify(*thread_owner)
                 context.session_state.consume_pending_actions(thread_owner)
-                context.set_selection(thread_owner, NodeDebugLaunchSelection(
-                    script_path=relative_path,
-                    working_directory=(
-                        resolved_working_directory.relative_to(context.workspace_root).as_posix()
-                        if resolved_working_directory != context.workspace_root
-                        else ""
-                    ),
-                    launch_profile_name=profile_name,
-                    args=list(normalized_args),
-                ))
             runtime.loaded_source_digests = source_digests
             persist_thread_state()
 
@@ -354,7 +296,7 @@ class NodeDebugLaunchOrchestrator:
                 binding=runtime.debugger_binding,
                 workspace_id=context.workspace_id,
                 connection=context.gateway_connection,
-                request_id=request.request_id or create_prefixed_id("req"),
+                request_id=request.request_id,
                 run_id=runtime.run_id,
             )
             runtime.plugin_runtime = plugin_runtime
@@ -428,6 +370,7 @@ class NodeDebugLaunchOrchestrator:
                     tool_name=request.tool_name,
                     tool_call_id=request.tool_call_id,
                 )
+            runtime.on_changed()
             persist_thread_state()
         except Exception as error:
             if isinstance(error, OSError):
@@ -464,5 +407,4 @@ __all__ = [
     "NodeDebugLaunchContext",
     "NodeDebugLaunchOrchestrator",
     "NodeDebugLaunchRequest",
-    "NodeDebugLaunchSelection",
 ]

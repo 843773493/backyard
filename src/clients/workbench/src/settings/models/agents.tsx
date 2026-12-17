@@ -1,3 +1,6 @@
+import ListFeedback from '../../../../web/src/components/feedback/ListFeedback.js';
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
+import TooltipButton, { TooltipText } from '../../../../web/src/components/overlays/TooltipButton.js';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/ConfigurationEntities.js';
@@ -5,11 +8,12 @@ import { setWorkspaceDefaultAgent, setWorkspaceDefaultModelPlan } from '../../..
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import { AgentDirectory } from '../../../../web/src/state/agentDirectory.js';
-import { ModelPlanDirectory } from '../../../../web/src/state/modelPicker.js';
+import { ModelPlanDirectory } from '../../../../web/src/state/modelPlanState.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
-import { sourcePlanChoices } from './modelPlans.js';
+import { configuredModelLabel } from '../../../../web/src/utils/modelReference.js';
+import { sourcePlanOptions } from './modelPlans.js';
 import AgentToolSettings from '../../../../web/src/components/settings/AgentToolSettings.js';
-import { SettingDropdown, type OpenSettingDropdown, type SettingChoice } from './settingDropdown.js';
+import { SearchDropdownField, type PrepareSearchDropdownSelection, type SearchDropdownChoice } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 
 const string = (value: unknown): string => typeof value === 'string' ? value : '';
 const pointer = (id: string): string => id.replace(/~/g, '~0').replace(/\//g, '~1');
@@ -38,13 +42,11 @@ type Props = {
   document: ConfigSourceDocumentDTO;
   draft?: DefinitionObject;
   error?: string;
-  pendingSubmission?: string;
   selectedId?: string;
   toolReveal: number;
-  onQuerySubmission(): void;
   onSelect(id: string): void;
   onEdit(path: string[], value: unknown): void;
-  onChoose: OpenSettingDropdown;
+  prepareSelection: PrepareSearchDropdownSelection;
   onMore(id: string, anchor: HTMLElement): void;
   onFieldActions(anchor: HTMLElement, actions: FieldAction[]): void;
   onOpenInstructionFile(uri: string): void;
@@ -56,7 +58,7 @@ export function AgentSettings(props: Props) {
   const target = useMemo(() => ({ gateway_id, workspace_id, gateway_connection_id }), [gateway_id, workspace_id, gateway_connection_id]);
   const entries = sourceAgentEntries(draft, document);
   const selected = props.selectedId ? entries.find(entry => entry.id === props.selectedId) : entries[0];
-  const sourcePlans = sourcePlanChoices(draft, document);
+  const sourcePlans = sourcePlanOptions(draft, document);
   const directory = useMemo(() => AgentDirectory.forWorkspace(0, target),
     [target.gateway_id, target.workspace_id, target.gateway_connection_id]);
   const { agents, error: directoryError } = useSyncExternalStore(directory.subscribe, directory.getSnapshot);
@@ -65,7 +67,8 @@ export function AgentSettings(props: Props) {
   const planDirectory = useMemo(() => ModelPlanDirectory.forWorkspace(0, target),
     [target.gateway_id, target.workspace_id, target.gateway_connection_id]);
   const models = useSyncExternalStore(planDirectory.subscribe, planDirectory.getSnapshot);
-  const nameOfPlan = (id?: string | null) => models.value?.plans.find(plan => plan.model_plan_id === id)?.name ?? id;
+  const nameOfPlan = (id?: string | null) => id ? models.value?.plans.find(plan => plan.model_plan_id === id)?.name
+    ?? t(models.loading ? 'composer.model.loading' : models.error ? 'composer.plan.retry' : 'configuration.modelPicker.missingPlan') : undefined;
   const [query, setQuery] = useState('');
   const matches = entries.filter(entry => [entry.name, entry.description, entry.id].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const [detail, setDetail] = useState(Boolean(props.selectedId));
@@ -93,10 +96,10 @@ export function AgentSettings(props: Props) {
   const configuredDefault = string(ownDefault)
     || string(document.source_inherited?.default_agent);
   const writable = document.writable && Boolean(draft);
-  const choose = (label: string, items: SettingChoice[], current: string, apply: (id: string) => void, disabled = false, value?: string) => {
+  const choose = (label: string, items: SearchDropdownChoice[], current: string, apply: (id: string) => void, disabled = false, value?: string) => {
     const caption = value ?? items.find(item => item.id === current)?.label ?? (current || '—');
-    return <SettingDropdown label={label} caption={caption} choices={items} selected={current}
-      disabled={disabled} open={props.onChoose} onSelect={item => apply(item.id)} />;
+    return <SearchDropdownField className="configuration-setting-dropdown" label={label} caption={caption} items={items}
+      selected={current} focusSelected disabled={disabled} prepareSelection={props.prepareSelection} onSelect={item => apply(item.id)} />;
   };
   const edit = (path: string[], value: unknown) => {
     if (selected) props.onEdit(['agents', selected.id, ...path], value);
@@ -108,14 +111,14 @@ export function AgentSettings(props: Props) {
     const actions = items.filter(action => action !== undefined);
     if (!actions.length) return null;
     const title = t('configuration.agent.fieldActions', label);
-    return <button className="configuration-actions-button configuration-agent-field-actions" type="button"
-      aria-haspopup="menu" aria-label={title} title={title} onClick={event => props.onFieldActions(event.currentTarget, actions)}>
+    return <TooltipButton className="configuration-actions-button configuration-agent-field-actions" type="button"
+      aria-haspopup="menu" aria-label={title} tooltip={title} onClick={event => props.onFieldActions(event.currentTarget, actions)}>
       <span className="codicon codicon-ellipsis" aria-hidden="true" />
-    </button>;
+    </TooltipButton>;
   };
   const pickerField = (label: string, control: ReactNode, action?: FieldAction, hint?: string) =>
     <div className="configuration-agent-field configuration-agent-option">
-      <span title={hint ?? label}>{label}</span>
+      <TooltipText tooltip={hint ?? label}>{label}</TooltipText>
       {control}
       {fieldActions(label, action)}
     </div>;
@@ -142,10 +145,10 @@ export function AgentSettings(props: Props) {
   const reportLabel = t('configuration.agent.requireReport');
   const effectivePlan = nameOfPlan(active?.default_model_plan_id);
   return <section className={`configuration-entity-content configuration-plans configuration-agents${detail && selected ? ' configuration-plans-detail' : ''}`}>
-    {props.error && <p className="bt-error-notice" role="alert">{props.error}</p>}
-    {props.pendingSubmission && <p role="status">{t('settings.editor.originalSaveUnknown', props.pendingSubmission)}
-      {' '}<button type="button" onClick={props.onQuerySubmission}>{t('configuration.entities.querySave')}</button></p>}
     <div className="configuration-agent-defaults">
+      {Boolean(props.error || failure || directoryError || models.error) && <div className="configuration-agent-problem">
+        <PanelFeedback message={[props.error, failure, directoryError && errorMessage(directoryError), models.error && errorMessage(models.error)].filter(Boolean).join('\n')} />
+      </div>}
       {pickerField(sourceDefaultLabel,
         choose(sourceDefaultLabel, entries.map(entry => ({ id: entry.id, label: entry.name, description: entry.id })),
           configuredDefault, id => props.onEdit(['default_agent'], id), !writable),
@@ -155,21 +158,21 @@ export function AgentSettings(props: Props) {
         ...(workspaceDefault?.workspace_default_override ? [{ id: '', label: t('configuration.agent.clearOverride') }] : []),
         ...(agents?.map(agent => ({ id: agent.agent_id, label: agent.name, description: agent.agent_id })) ?? []),
       ], workspaceDefault?.agent_id ?? '', id => mutate(() => setWorkspaceDefaultAgent(0, id || null, target)), pending)
-        : <strong title={workspaceDefault?.name}>{workspaceDefault?.name ?? '—'}</strong>, undefined, t('configuration.agent.defaultHint'))}
+        : <strong><TooltipText tooltip={workspaceDefault?.name}>{workspaceDefault?.name ?? '—'}</TooltipText></strong>, undefined, t('configuration.agent.defaultHint'))}
     </div>
-    {Boolean(failure || directoryError || models.error) && <p className="bt-error-notice" role="alert">{failure ?? errorMessage(directoryError ?? models.error)}</p>}
     <div className="configuration-entity-columns">
       <aside className="configuration-agent-sidebar">
+        <div className="configuration-directory-heading">{t('configuration.entities.agentList')} · {entries.length}</div>
         {entries.length > 1 || query ? <input className="configuration-list-search" type="search"
           aria-label={t('configuration.entities.filterAgents')} placeholder={t('configuration.entities.filterAgents')}
           value={query} onChange={event => setQuery(event.target.value)} /> : null}
         <nav ref={list} aria-label={t('configuration.entities.agentList')}>
-          {matches.map(entry => <button type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
-            title={entry.description || entry.id} onClick={() => { props.onSelect(entry.id); setDetail(true); }}>
+          {matches.map(entry => <TooltipButton type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
+            tooltip={entry.description || entry.name} onClick={() => { props.onSelect(entry.id); setDetail(true); }}>
             <strong>{entry.name}</strong>
-            {workspaceDefault?.agent_id === entry.id && <span className="codicon codicon-star-full" role="img" aria-label={activeDefaultLabel} title={activeDefaultLabel} />}
-          </button>)}
-          {!matches.length && <p role="status">{t(entries.length ? 'configuration.catalog.noMatches' : 'configuration.entities.empty')}</p>}
+            {workspaceDefault?.agent_id === entry.id && <span className="codicon codicon-star-full" role="img" aria-label={activeDefaultLabel} />}
+          </TooltipButton>)}
+          {!matches.length && <ListFeedback kind="empty" icon="search" message={t(entries.length ? 'configuration.catalog.noMatches' : 'configuration.entities.empty')} />}
         </nav>
       </aside>
       <article>
@@ -185,15 +188,27 @@ export function AgentSettings(props: Props) {
           </div>
           {field(t('configuration.entities.name'), ['name'])}
           <div className="configuration-agent-plans">
-            {pickerField(defaultPlanLabel, choose(defaultPlanLabel, sourcePlans.map(plan => ({ id: plan.id, label: plan.name, description: plan.id })),
-              string(selected.read(['model_plan_id'])), id => edit(['model_plan_id'], id), !writable), restore(['model_plan_id']))}
+            {pickerField(defaultPlanLabel, choose(defaultPlanLabel, sourcePlans,
+              string(selected.read(['model_plan_id'])), id => edit(['model_plan_id'], id), !writable,
+              sourcePlans.find(plan => plan.id === selected.read(['model_plan_id']))?.label
+                ?? (selected.read(['model_plan_id']) ? t('configuration.modelPicker.missingPlan') : undefined)), restore(['model_plan_id']))}
             {pickerField(workspacePlanLabel, workspaceScope ? choose(workspacePlanLabel, [
               { id: '', label: t('configuration.plan.useAgent') },
-              ...(models.value?.plans.map(plan => ({ id: plan.model_plan_id, label: plan.name, description: plan.model_plan_id })) ?? []),
+              ...(models.value?.plans.map(plan => ({ id: plan.model_plan_id, label: plan.name, description: configuredModelLabel(plan.primary) })) ?? []),
             ], active?.workspace_default_model_plan_id ?? '',
             id => mutate(() => setWorkspaceDefaultModelPlan(0, selected.id, id || null, target)), pending || !active, effectivePlan ?? undefined)
-              : <strong title={effectivePlan ?? undefined}>{effectivePlan ?? '—'}</strong>,
+              : <strong><TooltipText tooltip={effectivePlan ?? undefined}>{effectivePlan ?? '—'}</TooltipText></strong>,
             undefined, t('configuration.plan.workspaceHint'))}
+            {pickerField(t('configuration.options.reasoningEffort'), choose(
+              t('configuration.options.reasoningEffort'),
+              [{ id: '', label: t('configuration.entities.inherit') },
+                ...['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map(value => ({
+                  id: value, label: t(`configuration.reasoningEffort.${value}`),
+                }))],
+              string(selected.read(['model', 'reasoning_effort'])),
+              id => edit(['model', 'reasoning_effort'], id || undefined), !writable),
+              restore(['model', 'reasoning_effort']),
+              t('configuration.options.reasoningEffortHint'))}
           </div>
           {field(t('configuration.entities.description'), ['description'], 2)}
           {workspaceScope && active

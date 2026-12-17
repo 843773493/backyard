@@ -112,7 +112,7 @@ export type SessionForkOwnerReference = Omit<WorkspaceProtocol.SessionForkOwnerR
   kind: "terminal" | "browser";
 };
 type SessionForkLiveResource = Omit<WorkspaceProtocol.WorkspaceResourceDTO, "source_thread" | "unattached_since" | "reclaim_at" | "error"> & {
-  source_thread: NonNullable<WorkspaceProtocol.WorkspaceResourceDTO["source_thread"]>;
+  source_thread: WorkspaceProtocol.WorkspaceResourceDTO["source_thread"] | null;
   unattached_since?: string | null;
   reclaim_at?: string | null;
   error?: string | null;
@@ -127,17 +127,18 @@ export type SessionForkResourceChoice = {
   action: "reuse_reference" | "omit";
 };
 export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
-  "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title" | "persistent_task_ids"
+  "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title" | "persistent_task_ids" | "naming_intent"
 > & {
   mode: SessionForkMode;
   anchor_mode: "inclusive" | "before";
   creation_kind: SessionForkCreationKind;
-  relationship: "detached" | "pinned";
+  relationship?: "detached" | "pinned";
   resources: SessionForkResourceChoice[];
   goal?: WorkspaceProtocol.SessionForkGoalSelection | null;
   anchor_item_id: string | null;
   title?: string | null;
   persistent_task_ids?: string[];
+  naming_intent?: "after_publish";
 };
 export type SessionForkOrigin = WorkspaceProtocol.SessionForkOriginDTO;
 export type SessionForkSourcePoint = Omit<WorkspaceProtocol.SessionForkSourcePointDTO,
@@ -178,10 +179,8 @@ export type ChildThreadSummary = Omit<
   WorkspaceProtocol.ChildThreadSummaryDTO,
   "created_at"
   | "delegation_id"
-  | "role"
   | "subagent_type"
   | "title"
-  | "collaboration_state"
   | "admission_state"
   | "status"
   | "runtime"
@@ -190,10 +189,8 @@ export type ChildThreadSummary = Omit<
 > & {
   created_at: string;
   delegation_id?: string | null;
-  role?: string | null;
   subagent_type?: string | null;
   title?: string | null;
-  collaboration_state?: string | null;
   admission_state?: string | null;
   status: ChildThreadStatus;
   runtime?: Omit<WorkspaceProtocol.ChildThreadRuntimeDTO, "last_activity_at" | "idle_deadline"> & {
@@ -355,47 +352,13 @@ export type NodeDebugConfiguration = Omit<WorkspaceProtocol.NodeDebugConfigurati
   updated_at: string;
 };
 export type NodeDebugConfigurationSummary = WorkspaceProtocol.NodeDebugConfigurationSummaryDTO;
-export type NodeDebugConfigurationActivateRequest = WorkspaceProtocol.NodeDebugConfigurationActivateRequest;
-export type NodeDebugConfigurationCopyRequest = Omit<
-  WorkspaceProtocol.NodeDebugConfigurationCopyRequest,
-  "name" | "source_thread_id" | "target_thread_id"
-> & {
-  source_thread_id?: string;
-  target_thread_id?: string;
-  name?: string | null;
-};
-export type NodeDebugConfigurationCreateRequest = Omit<
-  WorkspaceProtocol.NodeDebugConfigurationCreateRequest,
-  "script_path" | "launch_profile_name" | "args" | "breakpoints"
-> & {
-  script_path?: string | null;
-  launch_profile_name?: string | null;
-  args?: string[];
-  breakpoints?: NodeDebugBreakpointRequest[];
-};
-export type NodeDebugConfigurationImportRequest = Omit<
-  WorkspaceProtocol.NodeDebugConfigurationImportRequest,
-  "configuration"
-> & {
-  configuration: NodeDebugConfiguration;
-};
-export type NodeDebugConfigurationUpdateRequest = Omit<
-  WorkspaceProtocol.NodeDebugConfigurationUpdateRequest,
-  "script_path" | "launch_profile_name" | "args" | "breakpoints"
-> & {
-  script_path?: string | null;
-  launch_profile_name?: string | null;
-  args?: string[];
-  breakpoints?: NodeDebugBreakpointRequest[];
-};
 export type NodeDebugEvaluation = WorkspaceProtocol.NodeDebugEvaluationDTO;
 export type NodeDebugLaunchProfile = WorkspaceProtocol.NodeDebugLaunchProfileDTO;
 export type NodeDebugStackFrame = WorkspaceProtocol.NodeDebugStackFrameDTO;
 export type NodeDebugStartRequest = Omit<
   WorkspaceProtocol.NodeDebugStartRequest,
-  "configuration_id" | "working_directory" | "launch_profile_name" | "args" | "breakpoints"
+  "working_directory" | "launch_profile_name" | "args" | "breakpoints"
 > & {
-  configuration_id?: string | null;
   working_directory?: string | null;
   launch_profile_name?: string | null;
   args?: string[];
@@ -513,11 +476,9 @@ export type MessageReplayRequest = Omit<WorkspaceProtocol.MessageReplayRequest, 
   attachment_selection?: { attachments: AttachmentRef[] };
   skill_selection?: WorkspaceProtocol.MessageSkillSelection;
 };
-export type MessageReplayAccepted = Omit<WorkspaceProtocol.MessageReplayAccepted, "status" | "dispatch" | "action" | "turn_id"> & {
-  status: JobDispatchStatus;
-  dispatch: JobDispatchSnapshot;
-  action: "retry_failed" | "regenerate" | "edit_and_continue";
-  turn_id: string | null;
+export type MessageReplayAccepted = ComposerInputAccepted & Pick<WorkspaceProtocol.MessageReplayAccepted,
+  "replaced_message_id" | "workspace_changes_reverted" | "notice"> & {
+  action: MessageReplayRequest["action"];
 };
 export type AgentStateMessages = WorkspaceProtocol.AgentStateMessagesDTO;
 export type PendingRequest = Omit<
@@ -543,14 +504,13 @@ export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "
 };
 export type PendingRequestPolicyUpdateRequest = WorkspaceProtocol.PendingRequestPolicyUpdateRequest;
 
-export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "parent_session_id" | "context_source_session_id" | "kind" | "generation_origin"> & {
+export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "parent_session_id" | "context_source_session_id" | "kind"> & {
   created_at: string;
   updated_at: string;
   title_source?: "default" | "user" | "auto";
   parent_session_id?: string | null;
   context_source_session_id?: string | null;
   kind?: "normal" | "context_fork";
-  generation_origin?: WorkspaceProtocol.SessionGenerationOriginDTO | null;
 };
 export interface SessionMainThread {
   session_id: string;
@@ -620,12 +580,6 @@ export type SessionResourceControlResult = Omit<
   resource?: SessionResource | null;
 };
 
-export type SessionChangesSummaryDTO = WorkspaceProtocol.SessionChangesSummaryDTO;
-export type SessionChangesetDTO = WorkspaceProtocol.SessionChangesetDTO;
-export type SessionChangesetListDTO = WorkspaceProtocol.SessionChangesetListDTO;
-export type SessionChangesetListItemDTO = WorkspaceProtocol.SessionChangesetListItemDTO;
-export type SessionFileChangeDTO = WorkspaceProtocol.SessionFileChangeDTO;
-export type SessionFileReviewResultDTO = WorkspaceProtocol.SessionFileReviewResultDTO;
 
 export type TurnAttachment = Omit<WorkspaceProtocol.TurnAttachmentDTO, "name" | "content_type" | "availability"> & {
   name?: string | null;
@@ -642,7 +596,7 @@ export type TurnDetailBatchRequest = Omit<WorkspaceProtocol.TurnDetailBatchReque
   tool_call_ids?: string[] | null;
   include?: string[];
 };
-export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_items" | "items" | "activity_stats" | "last_model_request"> & {
+export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "assistant_text" | "thinking_blocks" | "tool_summary" | "response_items" | "items" | "activity_stats" | "last_model_request" | "first_model_request"> & {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
@@ -656,6 +610,7 @@ export type TurnDetail = Omit<WorkspaceProtocol.TurnDetailDTO, "created_at" | "u
   response_items?: TurnResponseItem[];
   items?: TraceEventDTO[];
   activity_stats?: TurnActivityStats;
+  first_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
   last_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
 };
 export type TurnHistoryLoadRequest = Omit<WorkspaceProtocol.TurnHistoryLoadRequest, "turn_ids" | "item_ids" | "tool_call_ids" | "include"> & {
@@ -676,15 +631,6 @@ export type TurnHistoryPage = Omit<
   before_cursor?: string | null;
   after_cursor?: string | null;
 };
-export type InternalDisplayProvenance = WorkspaceProtocol.InternalDisplayProvenanceDTO;
-export type InternalExecutionDisplayItem = Omit<
-  WorkspaceProtocol.InternalExecutionDisplayItemDTO,
-  "kind" | "created_at" | "provenance"
-> & {
-  kind: "generated_session_result";
-  created_at: string;
-  provenance: InternalDisplayProvenance;
-};
 export type InternalExecutionStatus =
   | "completed"
   | "completed_empty"
@@ -698,7 +644,6 @@ export type InternalExecutionHistory = Omit<
   WorkspaceProtocol.InternalExecutionHistoryDTO,
   | "created_at"
   | "updated_at"
-  | "display_items"
   | "response_items"
   | "status"
   | "logical_item_ordinal"
@@ -706,7 +651,6 @@ export type InternalExecutionHistory = Omit<
   created_at: string;
   updated_at: string;
   status: InternalExecutionStatus;
-  display_items: InternalExecutionDisplayItem[];
   response_items: TurnResponseItem[];
 };
 export type TurnJobSummary = WorkspaceProtocol.TurnJobSummaryDTO;
@@ -716,7 +660,7 @@ export type TurnPage = Omit<WorkspaceProtocol.TurnPageDTO, "items" | "next_curso
 };
 export type TurnSummary = Omit<
   WorkspaceProtocol.TurnSummaryDTO,
-  "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "last_model_request"
+  "created_at" | "updated_at" | "completed_at" | "started_at" | "source_message_ids" | "merged_job_ids" | "user_messages" | "thinking_blocks" | "tool_summary" | "response_items" | "activity_stats" | "last_model_request" | "first_model_request"
 > & {
   created_at: string;
   updated_at: string;
@@ -729,9 +673,12 @@ export type TurnSummary = Omit<
   tool_summary?: TurnToolSummary[];
   response_items?: TurnResponseItem[];
   activity_stats?: TurnActivityStats;
+  first_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
   last_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
 };
-export type TurnResponseSource = WorkspaceProtocol.TurnResponseSourceDTO;
+export type TurnResponseSource = WorkspaceProtocol.TurnResponseSourceDTO & {
+  fork_point?: { view_id: string; view_revision: number };
+};
 export type TurnResponseItem = Omit<WorkspaceProtocol.TurnResponseItemDTO, "kind" | "projection" | "status" | "source" | "carrier_type" | "tool_call_id" | "tool_name" | "arguments" | "result" | "context_cursor" | "tool_execution" | "tool_outcome" | "content"> & {
   content?: WorkspaceProtocol.TurnResponseItemDTO["content"] | null;
   tool_execution?: WorkspaceProtocol.ToolExecutionSummaryDTO | null;
@@ -783,11 +730,8 @@ export type FileTreeShortcut = Omit<WorkspaceProtocol.FileTreeShortcutDTO, "sour
 export type FileTreeShortcutRequest = Omit<WorkspaceProtocol.FileTreeShortcutRequest, "label"> & {
   label?: string | null;
 };
-export type SessionFileTreeSettings = Omit<WorkspaceProtocol.SessionFileTreeSettingsDTO, "session_shortcuts" | "workspace_shortcuts" | "default_shortcuts" | "effective_shortcuts"> & {
-  session_shortcuts?: FileTreeShortcut[];
-  workspace_shortcuts?: FileTreeShortcut[];
-  default_shortcuts?: FileTreeShortcut[];
-  effective_shortcuts?: FileTreeShortcut[];
+export type SessionFileTreeSettings = Omit<WorkspaceProtocol.SessionFileTreeSettingsDTO, "session_shortcuts"> & {
+  session_shortcuts: FileTreeShortcut[];
 };
 export type WorkspaceInfo = Omit<WorkspaceProtocol.WorkspaceDTO, "project_type" | "git" | "runtime"> & {
   project_type?: string | null;
@@ -851,20 +795,3 @@ export type TurnHistoryPageDTO = TurnHistoryPage;
 export type TurnPageDTO = TurnPage;
 export type WorkspaceFileListDTO = WorkspaceFileList;
 export type WorkspaceFileNodeDTO = WorkspaceFileNode;
-
-export type SessionGenerationPreviewRequest = Omit<
-  WorkspaceProtocol.SessionGenerationPreviewRequest,
-  "generated_at" | "placement_kind" | "session_strategy" | "placement_node_id" | "target_session_id"
-> & {
-  generated_at?: string | null;
-  placement_node_id?: string | null;
-  target_session_id?: string | null;
-  placement_kind?: "workspace" | "session" | "session_folder";
-  session_strategy?: "new_per_run" | "continue_existing" | "fork_new_and_report_back";
-};
-export type SessionGenerationPreviewDTO = Omit<
-  WorkspaceProtocol.SessionGenerationPreviewDTO, "physical_location" | "target_session_id"
-> & {
-  physical_location: "unallocated" | "existing_session";
-  target_session_id: string | null;
-};

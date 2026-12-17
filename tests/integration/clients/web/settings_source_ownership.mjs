@@ -28,7 +28,7 @@ try {
   const ownerA = { gatewayId: input.gatewayA, workspaceId: input.workspaceId };
   const ownerB = { gatewayId: input.gatewayB, workspaceId: input.workspaceId, connectionId: input.connectionId };
   const selectTarget = (page, name) => selectManagementTargetOption(page,
-    page.locator('.settings-editor:visible').getByRole('combobox', { name: /^运行目标 · / }), name);
+    page.locator('.settings-editor:visible').getByRole('button', { name: /^运行目标 · / }), name);
   const text = page => page.locator('.editor-instance:visible .monaco-editor .view-lines').last();
   const tab = page => page.locator('.tabs-container .tab.active:visible').last();
   const modal = page => page.locator('.monaco-dialog-box[role="dialog"]');
@@ -142,7 +142,7 @@ try {
   const agentLocation = (source_key, owner) => ({version: 2, source_key, name: owner === ownerB ? input.remoteName : '本地',
     gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, gateway_connection_id: owner.connectionId});
   const form = page => page.locator('.configuration-entities[data-definition-kind="agents"]:visible');
-  const choices = page => page.locator('.action-widget:visible');
+  const choices = page => page.locator('.boxteam-search-dropdown');
   await command(pageB, 'boxteam.settings.agents', agentLocation('workspace_root_mutable_override', ownerB), 'shared-review');
   await pageB.setViewportSize({width: 800, height: 900});
   await expect(form(pageB).getByRole('heading',{name:'共享审查 Agent'})).toBeVisible();
@@ -158,7 +158,7 @@ try {
   await expect(effectivePlan).toHaveText(effectiveBefore);
   await expect.poll(async () => (await api(pageB, '/api/v1/agents', ownerB))
     .find(agent => agent.agent_id === 'shared-review')?.workspace_default_model_plan_id).toBeNull();
-  const activeDefault = form(pageB).getByRole('button', {name:'工作区当前默认 Agent', exact:true});
+  const activeDefault = form(pageB).getByRole('button', {name:'此工作区实际使用的默认 Agent', exact:true});
   const activeBefore = await activeDefault.innerText();
   await activeDefault.click();
   await choices(pageB).getByText('共享审查 Agent', {exact:true}).click();

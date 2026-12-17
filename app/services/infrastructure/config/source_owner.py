@@ -437,10 +437,10 @@ class WorkspaceSourceOwner:
         return record
 
     @staticmethod
-    def plan_superseded_restarts(
+    def plan_superseded_deliveries(
         connection: sqlite3.Connection, workspace: sqlite3.Connection, workspace_id: str,
     ) -> tuple[tuple[str, int, str], ...]:
-        """只结算已被同一 Workspace 的 active 与已应用回执共同取代的待重启代次。"""
+        """只结算已被同一 Workspace 的 active 与已应用回执共同取代的失败或待重启投递。"""
         active = workspace.execute(
             "SELECT source_baseline_json FROM config_active_snapshot WHERE config_domain='workspace' AND state='active'"
         ).fetchone()
@@ -469,7 +469,8 @@ class WorkspaceSourceOwner:
                 JOIN config_source_journal AS active_source
                   ON active_source.source_key=applied.source_key AND active_source.source_generation=applied.source_generation
                 WHERE old.source_key=? AND old.workspace_id=? AND old.source_generation < applied.source_generation
-                  AND old.status='applying' AND old.result='restart_required'
+                  AND (old.status='applying' AND old.result='restart_required'
+                       OR old.status='failed' AND old.result='failed')
                   AND old.layer_digest IS journal.layer_digest
                   AND applied.layer_revision=? AND applied.layer_digest IS ?
                   AND applied.layer_digest IS active_source.layer_digest AND active_source.presence=?
@@ -483,22 +484,23 @@ class WorkspaceSourceOwner:
         return tuple(settlements)
 
     @staticmethod
-    def apply_superseded_restarts(
+    def apply_superseded_deliveries(
         connection: sqlite3.Connection, settlements: tuple[tuple[str, int, str], ...],
     ) -> None:
         result = connection.executemany(
-            "UPDATE config_source_fanout SET status='superseded',result='superseded',updated_at=? "
+            "UPDATE config_source_fanout SET status='superseded',result=CASE WHEN status='failed' THEN result ELSE 'superseded' END,"
+            "updated_at=CASE WHEN status='failed' THEN updated_at ELSE ? END "
             "WHERE source_key=? AND source_generation=? AND workspace_id=? "
-            "AND status='applying' AND result='restart_required'",
+            "AND (status='applying' AND result='restart_required' OR status='failed' AND result='failed')",
             [(utc_now_text(), key, generation, workspace_id) for key, generation, workspace_id in settlements],
         )
         if result.rowcount != len(settlements):
-            raise ConfigConflictError("待重启配置来源已变化，无法结算")
+            raise ConfigConflictError("待结算配置来源已变化")
 
-    def settle_superseded_restarts(self, workspace: sqlite3.Connection, workspace_id: str) -> None:
+    def settle_superseded_deliveries(self, workspace: sqlite3.Connection, workspace_id: str) -> None:
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            self.apply_superseded_restarts(connection, self.plan_superseded_restarts(connection, workspace, workspace_id))
+            self.apply_superseded_deliveries(connection, self.plan_superseded_deliveries(connection, workspace, workspace_id))
 
     def list_fanout(self, *, source_generation: int, source_key: str = SHARED_USER_WORKSPACE_SOURCE_KEY) -> tuple[SourceFanoutRecord, ...]:
         """历史消费者缺本代报告时明确未知；不据 Gateway 登记补造待应用成员。"""

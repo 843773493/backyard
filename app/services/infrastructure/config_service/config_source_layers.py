@@ -563,7 +563,7 @@ class ConfigSourceLayersMixin:
         if result in {"applied", "unchanged"} and service._workspace_state_store is not None:
             with closing(service._workspace_state_store.connection()) as workspace:
                 workspace.execute("BEGIN")
-                owner.settle_superseded_restarts(workspace, workspace_id)
+                owner.settle_superseded_deliveries(workspace, workspace_id)
 
     def _record_failed_source_read(self, graph: ConfigGraph, error: Exception) -> None:
         """无效文档不物化为可用配置，但实际共享来源的失败必须可查询。"""

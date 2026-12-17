@@ -23,7 +23,7 @@ def _retired_value_is_default(value: object, default: object) -> bool:
     return type(value) is type(default) and value == default
 
 
-def _retire(gateway: dict, *, source: str, skill_default: list[str]) -> None:
+def _retire(gateway: dict, *, source: str, skill_default: list[str], transfer_legacy_skills: bool) -> None:
     for path, default in zip(RETIRED_GATEWAY_V6_PATHS, (_HISTORY_DEFAULT, skill_default), strict=True):
         *parents, key = path.strip("/").split("/")
         branches = []
@@ -37,7 +37,9 @@ def _retire(gateway: dict, *, source: str, skill_default: list[str]) -> None:
         else:
             if key not in container:
                 continue
-            if not _retired_value_is_default(container[key], default):
+            transferred = (key == "default_skill_groups" and transfer_legacy_skills
+                           and container[key] == _FROZEN_0_0_65_SKILL_DEFAULT)
+            if not transferred and not _retired_value_is_default(container[key], default):
                 raise ValueError(f"旧 Gateway 配置包含自定义值，需要用户决定，保留原件: {source}{path}")
             del container[key]
             for parent, part in reversed(branches):
@@ -55,6 +57,14 @@ def _gateway_nodes(payload: dict) -> Iterator[dict]:
             yield gateway
 
 
+def _skill_groups(gateway: dict) -> tuple[bool, object]:
+    runtime = gateway.get("runtime")
+    workspace = runtime.get("workspace") if isinstance(runtime, dict) else None
+    if isinstance(workspace, dict) and "default_skill_groups" in workspace:
+        return True, workspace["default_skill_groups"]
+    return False, None
+
+
 def has_retired_gateway_v6_fields(payload: dict, *, document: bool) -> bool:
     for gateway in _gateway_nodes(payload) if document else (payload,):
         features, runtime = gateway.get("features"), gateway.get("runtime")
@@ -67,18 +77,20 @@ def has_retired_gateway_v6_fields(payload: dict, *, document: bool) -> bool:
 
 def migrate_v6_jsonc_to_v6_jsonc(
     payload: dict, *, source: str, skill_default: list[str] = _SKILL_DEFAULT,
+    transfer_legacy_skills: bool = False,
 ) -> dict:
     if not has_retired_gateway_v6_fields(payload, document=True):
         return payload
     result = deepcopy(payload)
     for gateway in _gateway_nodes(result):
-        _retire(gateway, source=source, skill_default=skill_default)
+        _retire(gateway, source=source, skill_default=skill_default, transfer_legacy_skills=transfer_legacy_skills)
     return result
 
 
 def retire_default_values(
     payload: dict, *, source: str, skill_default: list[str] = _SKILL_DEFAULT,
+    transfer_legacy_skills: bool = False,
 ) -> dict:
     result = deepcopy(payload)
-    _retire(result, source=source, skill_default=skill_default)
+    _retire(result, source=source, skill_default=skill_default, transfer_legacy_skills=transfer_legacy_skills)
     return result

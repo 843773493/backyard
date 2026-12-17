@@ -58,6 +58,8 @@ def workspace_v6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
         active = first.to_dict()
         active["config_version"] = 6
         active["runtime"]["agent"]["run"]["mode"] = "team"
+        active["agents"].pop("memory")
+        active["runtime"].pop("team")
         active.pop("session_history")
         active["resources"]["skill_sources"].pop("bundled_groups")
         source["config_version"] = 6
@@ -68,6 +70,8 @@ def workspace_v6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
             if detail["layer"] == "inline":
                 defaults = detail["document"]["settings"]["workspace"]
                 defaults["runtime"]["agent"]["run"]["mode"] = "single_agent"
+                defaults["agents"].pop("memory")
+                defaults["runtime"].pop("team")
                 defaults.pop("session_history")
                 defaults["resources"]["skill_sources"].pop("bundled_groups")
             if detail["layer"] == "source":
@@ -95,7 +99,7 @@ def workspace_v6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
     return home, root, parent
 
 
-@pytest.fixture(params=["current-inline", "frozen-0.0.65-inline"])
+@pytest.fixture(params=["current-inline", "frozen-0.0.65-inline", "explicit-0.0.75-local"])
 def gateway_v6(workspace_v6: tuple[Path, Path, Path], request: pytest.FixtureRequest) -> Path:
     home, _, _ = workspace_v6
     folder = home / "config"
@@ -116,6 +120,13 @@ def gateway_v6(workspace_v6: tuple[Path, Path, Path], request: pytest.FixtureReq
         for gateway in (inline, payload):
             gateway["features"]["session_history"] = deepcopy(_HISTORY_DEFAULT)
             gateway["runtime"]["workspace"] = {"default_skill_groups": list(skill_groups)}
+        if request.param == "explicit-0.0.75-local":
+            key = "gateway_local_mutable_override"
+            baseline[key]["document"]["settings"]["gateway"] = {
+                "runtime": {"workspace": {"default_skill_groups": _FROZEN_0_0_65_SKILL_DEFAULT}},
+            }
+            (folder / "gateway_local.jsonc").write_text(json.dumps(baseline[key]["document"]), encoding="utf-8")
+            payload["runtime"]["workspace"]["default_skill_groups"] = _FROZEN_0_0_65_SKILL_DEFAULT
         store.ensure_active_config_snapshot(
             config_domain="gateway", payload=payload, source_baseline=baseline, source_generation=generation,
             layer_revisions=revisions, layer_digests=digests, effective_digest=config_revision(payload),
@@ -127,6 +138,8 @@ def gateway_v6(workspace_v6: tuple[Path, Path, Path], request: pytest.FixtureReq
 def test_workspace_v6_upgrade_and_restore(workspace_v6: tuple[Path, Path, Path], gateway_v6: Path) -> None:
     home, root, parent = workspace_v6
     original = parent.read_bytes()
+    original_gateway = (home / "config/gateway_local.jsonc").read_bytes()
+    transferred = b"default_skill_groups" in original_gateway
     gateway = home / "state/gateway"
     options = {"boxteam_home": home, "workspaces": (root,), "project_root": Path.cwd()}
     preview = prepare_startup_migrations(gateway_root=gateway, preview=True, **options)
@@ -157,6 +170,10 @@ def test_workspace_v6_upgrade_and_restore(workspace_v6: tuple[Path, Path, Path],
         for snapshot, steps in ((service.get_snapshot(), 31),
                                 (service._build_persisted_snapshot(pending, loaded_source="pending"), 37)):
             assert snapshot.to_dict()["config_version"] == 7
+            assert snapshot.to_dict()["runtime"]["team"]["enabled"]
+            assert "memory" in snapshot.to_dict()["agents"]
+            if transferred:
+                assert snapshot.to_dict()["resources"]["skill_sources"]["bundled_groups"] == _FROZEN_0_0_65_SKILL_DEFAULT
             assert snapshot.to_dict()["runtime"]["agent"]["run"] == {
                 "max_steps": steps, "timeout_seconds": 600, "async": True, "response_mode": "stream",
             }
@@ -164,6 +181,7 @@ def test_workspace_v6_upgrade_and_restore(workspace_v6: tuple[Path, Path, Path],
 
     commit_runtime_logging_migration(restore=True, **options)
     assert parent.read_bytes() == original
+    assert (home / "config/gateway_local.jsonc").read_bytes() == original_gateway
     with pytest.raises(RuntimeError, match="已显式回退"):
         prepare_startup_migrations(gateway_root=gateway, **options)
 

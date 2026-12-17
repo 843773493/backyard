@@ -27,7 +27,10 @@ from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
 from app.services.infrastructure.config.state import CONFIG_LIFECYCLE_STATES
 from configs import GATEWAY_CONFIG_VERSION, WORKSPACE_CONFIG_VERSION
 from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
+    _FROZEN_0_0_65_SKILL_DEFAULT,
     RETIRED_GATEWAY_V6_PATHS,
+    _gateway_nodes,
+    _skill_groups,
     has_retired_gateway_v6_fields,
 )
 
@@ -171,6 +174,7 @@ class RuntimeLoggingMigrationPlan:
     recoveries: tuple[dict[str, str], ...] = ()
     workspace_v7_defaults: dict | None = None
     source_settlements: tuple[tuple[str, int, str], ...] = ()
+    transfer_legacy_skills: bool = False
 
     @property
     def requires_upgrade(self) -> bool:
@@ -201,6 +205,7 @@ class RuntimeLoggingMigrationPlan:
             "validation_stage": "logging_preflight",
             "target_config_versions": dict(TARGET_CONFIG_VERSIONS),
             "retired_gateway_fields": ["/features/session_generators", "/ui/theme", *RETIRED_GATEWAY_V6_PATHS],
+            "transfer_legacy_skills": self.transfer_legacy_skills,
             "settings": self.settings,
             "preserve_gateway_layers": self.settings is None,
             "explicit_choices": self.choices,
@@ -361,21 +366,21 @@ def _read_shared_source_owner(
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as connection:
         connection.execute("BEGIN")
         settlements: set[tuple[str, int, str]] = set()
-        pending_restarts = {row[0] for row in connection.execute(
-            "SELECT DISTINCT workspace_id FROM config_source_fanout WHERE status='applying' AND result='restart_required'"
+        unsettled_workspaces = {row[0] for row in connection.execute(
+            "SELECT DISTINCT workspace_id FROM config_source_fanout WHERE (status='applying' AND result='restart_required' OR status='failed' AND result='failed')"
         )}
-        for root in workspaces if pending_restarts else ():
+        for root in workspaces if unsettled_workspaces else ():
             database = root / ".boxteam/state/workspace.sqlite"
             if not database.is_file() or not workspace_identity_path(root).is_file():
                 continue
             workspace_id = read_workspace_id(root)
-            if workspace_id not in pending_restarts:
+            if workspace_id not in unsettled_workspaces:
                 continue
             with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as workspace:
                 workspace.execute("BEGIN")
                 if workspace.execute("SELECT 1 FROM config_apply_claim WHERE config_domain='workspace'").fetchone():
                     continue
-                settlements.update(WorkspaceSourceOwner.plan_superseded_restarts(connection, workspace, workspace_id))
+                settlements.update(WorkspaceSourceOwner.plan_superseded_deliveries(connection, workspace, workspace_id))
         blockers = [
             {"source": str(path), "kind": "source_fanout", "id": f"{key}:{generation}:{workspace_id}", "state": state}
             for key, generation, workspace_id, state in connection.execute(
@@ -387,8 +392,46 @@ def _read_shared_source_owner(
         return blockers, tuple(sorted(settlements))
 
 
+def _transfers_gateway_skills(inputs: list[LoggingMigrationInput]) -> bool:
+    """迁移 0.0.75 使用的显式两组配置；有歧义的层和 profile 留给用户决定。"""
+    gateway_files = {item.key: item for item in inputs if item.kind == "file" and item.domain == "gateway"}
+    legacy = _FROZEN_0_0_65_SKILL_DEFAULT
+    if not any(
+        item.config_version == 6 and _skill_groups((item.payload or {}).get("settings", {}).get("gateway", {})) == (True, legacy)
+        for item in gateway_files.values()
+    ):
+        return False
+
+    def check(document: dict, source: str) -> None:
+        for gateway in _gateway_nodes(document):
+            present, value = _skill_groups(gateway)
+            if present and value != legacy:
+                raise ValueError(f"旧 Gateway default_skill_groups 覆盖不一致，需要用户决定，保留原件: {source}")
+        for profile in document.get("profiles", {}).values():
+            if any(_skill_groups(gateway)[0] for gateway in _gateway_nodes(profile)):
+                raise ValueError(f"旧 Gateway default_skill_groups 使用 profile，需要用户决定，保留原件: {source}")
+
+    for item in inputs:
+        if item.domain == "gateway" and item.config_version == 6 and item.payload is not None:
+            if item.kind in {"file", "source_layer"}:
+                check(item.payload, item.identity)
+            else:
+                if item.kind == "active" and _skill_groups(item.payload) != (True, legacy):
+                    raise ValueError(f"旧 Gateway default_skill_groups 与 active 不一致，需要用户决定，保留原件: {item.identity}")
+                for key, detail in (item.source_baseline or {}).items():
+                    if isinstance(detail, dict) and detail.get("layer") != "inline" and isinstance(document := detail.get("document"), dict):
+                        check(document, f"{item.identity}/{key}")
+    user, local = (gateway_files[key].payload for key in ("gateway.jsonc", "gateway_local.jsonc"))
+    if user is None or user.get("extends") != "builtin:gateway" or (
+        local is not None and local.get("extends") != "user:gateway"
+    ):
+        raise ValueError("旧 Gateway default_skill_groups 的父链不明确，需要用户决定，保留原件")
+    return True
+
+
 def _workspace_v6_dependencies(
     inputs: list[LoggingMigrationInput], *, home: Path, project_root: Path | None, defaults: dict,
+    transfer_legacy_skills: bool,
 ) -> list[LoggingMigrationInput]:
     """按当前配置 owner 的显式引用解析依赖文件，不扫描工作区。"""
     from app.core.workspace_identity import read_workspace_id, workspace_identity_path
@@ -398,6 +441,7 @@ def _workspace_v6_dependencies(
     from configs.migrations.workspace.v6_jsonc_to_v7_jsonc import (
         migrate_v6_jsonc_to_v7_jsonc,
         require_preserved_team_rules,
+        transfer_bundled_skill_source,
     )
 
     known = {item.path: item for item in inputs if item.domain == "workspace" and item.kind == "file"}
@@ -417,6 +461,8 @@ def _workspace_v6_dependencies(
             found[path] = LoggingMigrationInput("workspace", path, "file", path.name, document, snapshot.digest)
         if document.get("config_version") == 6:
             document = migrate_v6_jsonc_to_v7_jsonc(document, defaults=defaults)
+        if transfer_legacy_skills and path == user:
+            document = transfer_bundled_skill_source(document, groups=_FROZEN_0_0_65_SKILL_DEFAULT)
         # 解析器只读取转换后正文；发布仍使用 inputs 保存的原文件摘要。
         return StableConfigFile(path, "present", json.dumps(document).encode("utf-8"), None)
 
@@ -432,6 +478,8 @@ def _workspace_v6_dependencies(
             entry=path, read_source=read, schema_path=schema, workspace_id=workspace_id,
         )
         workspace = graph.resolve_scope().settings["workspace"]
+        if transfer_legacy_skills and thaw(workspace["resources"]["skill_sources"]["bundled_groups"]) != _FROZEN_0_0_65_SKILL_DEFAULT:
+            raise ValueError(f"Workspace bundled_groups 未继承迁移值，需要用户决定，保留原件: {path}")
         service.resolve_configured_models(graph, workspace)
         service._resolve_source_declarations(graph, validate=False)
         if any((source_input := known.get(source) or found.get(source)) is not None and source_input.config_version == 6
@@ -497,8 +545,9 @@ def preview_runtime_logging_migration(
         inputs.extend(stored)
         unsettled.extend(pending)
         recoveries.extend(recovery)
+    transfer_legacy_skills = _transfers_gateway_skills(inputs)
     workspace_defaults = None
-    if any(item.domain == "workspace" and item.config_version == 6 for item in inputs):
+    if transfer_legacy_skills or any(item.domain == "workspace" and item.config_version == 6 for item in inputs):
         from configs.installer import resolve_config_resource_source
         from configs.runtime import read_jsonc_object
 
@@ -506,8 +555,13 @@ def preview_runtime_logging_migration(
             "workspace_inline.jsonc", project_root=project_root,
         ))
         workspace_defaults = cast(dict, inline["settings"])["workspace"]
+        if transfer_legacy_skills and not any(
+            item.path == home / "config/workspace.jsonc" and item.payload is not None for item in inputs
+        ):
+            raise ValueError("旧 Gateway default_skill_groups 缺少 Workspace 用户层，需要用户决定，保留原件")
         inputs.extend(_workspace_v6_dependencies(
             inputs, home=home, project_root=project_root, defaults=workspace_defaults,
+            transfer_legacy_skills=transfer_legacy_skills,
         ))
     shared_blockers, settlements = _read_shared_source_owner(home / "config/workspace-source.sqlite", workspaces)
     unsettled.extend(shared_blockers)
@@ -554,4 +608,5 @@ def preview_runtime_logging_migration(
         tuple(recoveries),
         workspace_defaults,
         settlements,
+        transfer_legacy_skills,
     )

@@ -82,14 +82,25 @@ def require_preserved_team_rules(workspace: dict) -> None:
 
 
 def apply_v7_workspace_defaults(workspace: dict, defaults: dict) -> None:
-    # 0.0.76 早于这两项必需配置。只补新合同要求的默认值，保留来源里的显式值。
+    # 跟随当前内置来源新增的配置，避免首次启动因这些默认值另留一个重启候选。
     workspace.setdefault("session_history", deepcopy(defaults["session_history"]))
+    workspace.setdefault("agents", {}).setdefault("memory", deepcopy(defaults["agents"]["memory"]))
+    workspace.setdefault("runtime", {}).setdefault("team", deepcopy(defaults["runtime"]["team"]))
     resources = workspace.setdefault("resources", {})
     if isinstance(resources, dict):
         defaults_for_skills = defaults["resources"]["skill_sources"]
         skill_sources = resources.setdefault("skill_sources", deepcopy(defaults_for_skills))
         if isinstance(skill_sources, dict):
             skill_sources.setdefault("bundled_groups", deepcopy(defaults_for_skills["bundled_groups"]))
+
+
+def transfer_bundled_skill_source(document: dict, *, groups: list[str]) -> dict:
+    result = deepcopy(document)
+    workspace = result.setdefault("settings", {}).setdefault("workspace", {})
+    skill_sources = workspace.setdefault("resources", {}).setdefault("skill_sources", {})
+    if skill_sources.setdefault("bundled_groups", list(groups)) != groups:
+        raise ValueError("Workspace 已有不同的 bundled_groups，需要用户决定，保留原件")
+    return result
 
 
 def migrate_v6_jsonc_to_v7_jsonc(payload: dict[str, object], *, defaults: dict) -> dict[str, object]:

@@ -19,6 +19,7 @@ from configs.migrations.workspace.v6_jsonc_to_v7_jsonc import (
     migrate_v6_jsonc_to_v7_jsonc,
     remove_agent_run_mode,
     require_preserved_team_rules,
+    transfer_bundled_skill_source,
 )
 from configs.runtime import read_jsonc_object, validate_config_document_payload
 
@@ -29,6 +30,7 @@ def migrate_v6_sqlite_to_v7_sqlite(
     payload: dict[str, object], baseline: dict[str, object], *,
     workspace_root: Path, user: Path, defaults: dict, project_root: Path | None,
     file_digests: dict[str | None, str | None] | None = None,
+    bundled_groups: list[str] | None = None,
 ) -> tuple[dict[str, object], dict[str, object], str]:
     from app.services.infrastructure.config_service import ConfigService
 
@@ -45,6 +47,8 @@ def migrate_v6_sqlite_to_v7_sqlite(
             continue
         if document.get("config_version") == 6:
             document = migrate_v6_jsonc_to_v7_jsonc(document, defaults=defaults)
+            if bundled_groups is not None and key == "workspace_mutable_override":
+                document = transfer_bundled_skill_source(document, groups=bundled_groups)
             source["document"] = document
             if source["layer"] == "inline" and document == inline_document:
                 source["uri"] = inline_config_source_uri(logical_name=inline.stem)
@@ -59,6 +63,8 @@ def migrate_v6_sqlite_to_v7_sqlite(
     remove_agent_run_mode(candidate)
     migrate_team_tool_policy(candidate)
     apply_v7_workspace_defaults(candidate, defaults)
+    if bundled_groups is not None:
+        candidate["resources"]["skill_sources"]["bundled_groups"] = list(bundled_groups)
     candidate["config_version"] = 7
     read_workspace_id(workspace_root)
     service = ConfigService(config_path=user, workspace_root=workspace_root, inline_config_path=inline)

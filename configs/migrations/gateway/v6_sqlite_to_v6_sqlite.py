@@ -10,18 +10,11 @@ from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
     _FROZEN_0_0_65_SKILL_DEFAULT,
     _SKILL_DEFAULT,
     _gateway_nodes,
+    _skill_groups,
     has_retired_gateway_v6_fields,
     migrate_v6_jsonc_to_v6_jsonc,
     retire_default_values,
 )
-
-
-def _skill_groups(gateway: dict) -> tuple[bool, object]:
-    runtime = gateway.get("runtime")
-    workspace = runtime.get("workspace") if isinstance(runtime, dict) else None
-    if isinstance(workspace, dict) and "default_skill_groups" in workspace:
-        return True, workspace["default_skill_groups"]
-    return False, None
 
 
 def _snapshot_skill_default(baseline: dict[str, object]) -> list[str]:
@@ -48,21 +41,29 @@ def _snapshot_skill_default(baseline: dict[str, object]) -> list[str]:
     return _FROZEN_0_0_65_SKILL_DEFAULT
 
 
-def migrate_gateway_v6_snapshot_payload(payload: dict, *, source: str, baseline: dict[str, object]) -> dict:
+def migrate_gateway_v6_snapshot_payload(
+    payload: dict, *, source: str, baseline: dict[str, object], transfer_legacy_skills: bool = False,
+) -> dict:
     if not has_retired_gateway_v6_fields(payload, document=False):
         return payload
-    return retire_default_values(payload, source=source, skill_default=_snapshot_skill_default(baseline))
+    return retire_default_values(
+        payload, source=source, skill_default=_SKILL_DEFAULT if transfer_legacy_skills else _snapshot_skill_default(baseline),
+        transfer_legacy_skills=transfer_legacy_skills,
+    )
 
 
 def migrate_gateway_v6_baseline(
     baseline: dict[str, object], *, project_root: Path | None,
     file_digests: dict[str | None, str | None] | None = None,
+    transfer_legacy_skills: bool = False,
 ) -> dict[str, object]:
-    skill_default = _snapshot_skill_default(baseline)
+    skill_default = _SKILL_DEFAULT if transfer_legacy_skills else _snapshot_skill_default(baseline)
     for key, source in baseline.items():
         if not isinstance(source, dict) or not isinstance(document := source.get("document"), dict):
             continue
-        converted = migrate_v6_jsonc_to_v6_jsonc(document, source=key, skill_default=skill_default)
+        converted = migrate_v6_jsonc_to_v6_jsonc(
+            document, source=key, skill_default=skill_default, transfer_legacy_skills=transfer_legacy_skills,
+        )
         if converted is document:
             continue
         source["document"] = converted

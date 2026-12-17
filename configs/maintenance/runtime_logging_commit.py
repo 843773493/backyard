@@ -243,7 +243,10 @@ def validate_runtime_logging_plan(
             else:
                 validate_config_payload(candidate, schema=schemas["gateway"])
                 if item.retires_gateway_defaults:
-                    baseline = migrate_gateway_v6_baseline(deepcopy(item.source_baseline or {}), project_root=project_root)
+                    baseline = migrate_gateway_v6_baseline(
+                        deepcopy(item.source_baseline or {}), project_root=project_root,
+                        transfer_legacy_skills=plan.transfer_legacy_skills,
+                    )
                     for detail in baseline.values():
                         if isinstance(detail, dict) and isinstance(document := detail.get("document"), dict):
                             validate_config_document_payload(document, schema=schemas["gateway"])
@@ -288,7 +291,7 @@ def _prepare(
         with closing(_connection(after)) as target:
             target.execute("BEGIN IMMEDIATE")
             if path == home / "config/workspace-source.sqlite":
-                WorkspaceSourceOwner.apply_superseded_restarts(target, plan.source_settlements)
+                WorkspaceSourceOwner.apply_superseded_deliveries(target, plan.source_settlements)
             else:
                 domain: ConfigDomain = next(domain for domain, database in plan.databases if database == path)
                 migrate_database(

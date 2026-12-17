@@ -39,6 +39,9 @@ from configs.migrations.gateway.v5_sqlite_to_v6_sqlite import (
     prepare_v6_snapshot,
 )
 from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
+    _FROZEN_0_0_65_SKILL_DEFAULT,
+)
+from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
     migrate_v6_jsonc_to_v6_jsonc as migrate_gateway_v6_jsonc,
 )
 from configs.migrations.gateway.v6_sqlite_to_v6_sqlite import (
@@ -63,6 +66,7 @@ from configs.migrations.workspace.v6_jsonc_to_v7_jsonc import (
     # boxteam.source:_CONFIG_0_0_76_SOURCE
     # boxteam.artifact:jsonc
     migrate_v6_jsonc_to_v7_jsonc,
+    transfer_bundled_skill_source,
 )
 from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
     # boxteam.migrations:workspace.config:6:7
@@ -90,16 +94,20 @@ def migrated_payload(
     if domain == "workspace":
         if payload.get("config_version") == 6:
             assert plan.workspace_v7_defaults is not None
-            return migrate_v6_jsonc_to_v7_jsonc(payload, defaults=plan.workspace_v7_defaults)
-        if payload.get("config_version") == 3:
+            payload = migrate_v6_jsonc_to_v7_jsonc(payload, defaults=plan.workspace_v7_defaults)
+        elif payload.get("config_version") == 3:
             if source_key is None:
                 raise ValueError("Workspace v3 来源缺少明确层身份")
             return migrate_v3_jsonc_to_v4_jsonc(payload, source_key=source_key)
         require_current_workspace_config(payload)
+        if plan.transfer_legacy_skills and source_key in {"workspace.jsonc", "workspace_mutable_override"}:
+            return transfer_bundled_skill_source(payload, groups=_FROZEN_0_0_65_SKILL_DEFAULT)
         return payload
     if domain == "gateway" and payload.get("config_version") == 6:
         # TODO: 移出 0.0.76 支持窗口后删除 v6 同版退役。现行 loader 始终只接受目标字段。
-        result = migrate_gateway_v6_jsonc(payload, source=source_key or "Gateway 来源")
+        result = migrate_gateway_v6_jsonc(
+            payload, source=source_key or "Gateway 来源", transfer_legacy_skills=plan.transfer_legacy_skills,
+        )
         if plan.settings is not None:
             result = dict(result)
             settings = result.get("settings")
@@ -156,7 +164,9 @@ def migrated_active_payload(
             raise ValueError("Gateway 旧 active/pending 快照缺少可恢复的逐层来源文档，保留原件并阻断升级")
         if plan.settings is not None:
             raise ValueError("Gateway v6 active/pending 已冻结；日志取舍需重新生成来源快照，保留原件")
-        return migrate_gateway_v6_snapshot_payload(payload, source="Gateway active/pending", baseline=baseline)
+        return migrate_gateway_v6_snapshot_payload(
+            payload, source="Gateway active/pending", baseline=baseline, transfer_legacy_skills=plan.transfer_legacy_skills,
+        )
     require_current_workspace_config(payload)
     return payload
 
@@ -173,6 +183,7 @@ def prepare_workspace_v7_snapshot(
     return migrate_v6_sqlite_to_v7_sqlite(
         payload, baseline, workspace_root=source_path.parents[2], user=user,
         defaults=plan.workspace_v7_defaults, project_root=project_root, file_digests=file_digests,
+        bundled_groups=_FROZEN_0_0_65_SKILL_DEFAULT if plan.transfer_legacy_skills else None,
     )
 
 
@@ -311,7 +322,10 @@ def migrate_database(
         changed, baseline, effective_digest = convert_workspace_snapshot(payload, baseline)
         digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
     if retiring_gateway_defaults:
-        migrate_gateway_v6_baseline(baseline, project_root=project_root, file_digests=dict(file_digests.values()))
+        migrate_gateway_v6_baseline(
+            baseline, project_root=project_root, file_digests=dict(file_digests.values()),
+            transfer_legacy_skills=plan.transfer_legacy_skills,
+        )
         digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
     allocator = connection.execute(
         "SELECT next_revision FROM config_revision_meta WHERE config_domain=?", (domain,),
@@ -371,7 +385,10 @@ def _migrate_pending(
         if convert_workspace_snapshot is not None and converting_workspace:
             payload, baseline, digest = convert_workspace_snapshot(original, baseline)
         if domain == "gateway" and original.get("config_version") == 6:
-            migrate_gateway_v6_baseline(baseline, project_root=project_root, file_digests=dict(file_digests.values()))
+            migrate_gateway_v6_baseline(
+                baseline, project_root=project_root, file_digests=dict(file_digests.values()),
+                transfer_legacy_skills=plan.transfer_legacy_skills,
+            )
         source_edit = json.loads(row["source_edit_json"]) if row["source_edit_json"] is not None else None
         if source_edit is not None:
             old_file_digest = source_edit["file_digest"]

@@ -250,9 +250,9 @@ Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验�
 
 已安装的 Windows 桌面从「设置 → 界面与编辑器 → 更新」修改或恢复下载地址。本机 Home 只保存地址，应用同一安装的公钥、稳定渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
-在 `out/worktrees/release` 的 `.env` 设置 `BOXTEAM_UPDATE_MIRROR_PORT` 和原 `BOXTEAM_COMPONENT_PUBLIC_KEY`（PEM），再从该目录运行 `bun run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
+在固定 release 的 `out/update-mirror/.env` 设置 `BOXTEAM_UPDATE_MIRROR_PORT` 和原 `BOXTEAM_COMPONENT_PUBLIC_KEY`（PEM），从 release 根目录运行 `bun --env-file=out/update-mirror/.env run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
 
-本地发行可设置 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 为 `release:components` 的签名输出目录。先把对应版本的完整安装包及其 `.sha256` 放入该目录，再签发渠道索引。镜像使用同一公钥和渠道序号校验产物。
+将 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 指向 `release:components` 的签名输出目录。先把对应版本的完整安装包及其 `.sha256` 放入该目录，再签发渠道索引。镜像使用同一公钥和渠道序号校验产物。镜像隔离验收产物时，在同一配置文件用 `BOXTEAM_UPDATE_MIRROR_CHANNEL` 指定已签发的测试渠道。
 
 首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。首次发布可留空在线来源，填写序号与有效期，签名索引仅允许本候选。后续在线发布填写已验收来源，发布前先核对其持久化格式与目标版本兼容。
 

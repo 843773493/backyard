@@ -178,13 +178,14 @@ if (import.meta.main) {
   const project = process.cwd();
   assertReleaseSource(project);
   const port = Number(process.env.BOXTEAM_UPDATE_MIRROR_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("请在 release 的 .env 中设置 BOXTEAM_UPDATE_MIRROR_PORT");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("请在镜像的 out/update-mirror/.env 中设置 BOXTEAM_UPDATE_MIRROR_PORT");
   const publicKey = process.env.BOXTEAM_COMPONENT_PUBLIC_KEY;
-  if (!publicKey) throw new Error("请在 release 的 .env 中设置原发行公钥 BOXTEAM_COMPONENT_PUBLIC_KEY");
+  if (!publicKey) throw new Error("请在镜像的 out/update-mirror/.env 中设置原发行公钥 BOXTEAM_COMPONENT_PUBLIC_KEY");
   const localRelease = process.env.BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE;
   const mirror = await serveUpdateMirror({
     root: path.join(project, "out", "update-mirror"), publicKey, host: "0.0.0.0", port,
     localRelease: localRelease ? path.resolve(project, localRelease) : undefined,
+    channel: localRelease ? process.env.BOXTEAM_UPDATE_MIRROR_CHANNEL?.trim() || undefined : undefined,
   });
   console.log(`内网更新源 ${mirror.url}，Windows 完整安装包 ${new URL("installers/latest.exe", mirror.url)}`);
 }

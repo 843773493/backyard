@@ -48,7 +48,7 @@ GitHub 正式发布标签必须属于 `main` 历史。先在同一 Draft Release
 
 Windows 桌面打包沿用 `--windows-channel-url`、`--windows-channel-name` 和 `--windows-channel-public-key`，只接受 Ed25519 SPKI 公钥作为安装包的信任根。`release:components --signing-key` 读取发布端独立保管的 Ed25519 私钥，签署渠道索引与版本清单，归档大小和摘要由已签名清单绑定。首次离线安装从经受信方式交付的 EXE 引入后续在线更新的公钥。EXE 自身的 Windows 发布者身份由 Authenticode 独立验证。在线安装始终以旧安装登记的公钥核验目标及受保护副本，渠道响应不能替换信任根。
 
-正式内网镜像从 GitHub 或本地签名产物目录读取 Windows 桌面版附件，校验后原样提供原签名索引、清单、组件及执行器。本地发布先放置完整包与其校验文件，再公布签名渠道索引。镜像收齐并验证产物后切换索引和完整包入口，清理上一份镜像完整包并继续提供已公布的摘要对象。固定 release 的 `bun run release:mirror` 从本地 `.env` 取得端口、可选本地发布目录及原发行公钥，监听 `0.0.0.0`，仅提供专属镜像目录里的公开对象。隔离验收继续使用测试信任根。
+正式内网镜像从 GitHub 或本地签名产物目录读取 Windows 桌面版附件，校验后原样提供原签名索引、清单、组件及执行器。本地发布先放置完整包与其校验文件，再公布签名渠道索引。镜像收齐并验证产物后切换索引和完整包入口，清理上一份镜像完整包并继续提供已公布的摘要对象。固定 release 通过 `bun --env-file=out/update-mirror/.env run release:mirror` 加载镜像配置，监听 `0.0.0.0`，仅提供专属镜像目录里的公开对象。隔离验收使用已签发的测试渠道和测试信任根。
 
 本机安装 owner 以 Home 中受管的 `installations/update-source.json` 保存单独的下载地址。Windows 桌面版通过原生工作台设置修改。npm 发行使用用户的 npm registry 和缓存。使用显式 HTTP 内网地址时仍进行原公钥验签及防降级，HTTP 可原地址重定向，HTTPS 传输只能重定向到 HTTPS。工作区配置与 Gateway 的目标选择不参与本机下载。自动更新沿原调度，切换后的检查使用新地址，正在下载或提交时先结算原操作。
 

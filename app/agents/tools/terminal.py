@@ -121,6 +121,7 @@ async def _terminal_operation(
             session_id=binding.session_id, thread_id=binding.thread_id,
             holder_id=scope.turn_stream_id, operation_id=context.require_tool_call_id(),
             created_by_turn_id=admission.turn_id,
+            source_execution_id=admission.execution_id,
         ) as operations:
             yield operations
     except _TERMINAL_SERVICE_ERRORS as error:

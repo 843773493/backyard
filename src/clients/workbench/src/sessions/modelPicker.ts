@@ -8,9 +8,10 @@ import { configuredModelLabel } from '../../../web/src/utils/modelReference.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { Action } from '../../upstream/src/vs/base/common/actions.js';
+import { SearchDropdown, type DropdownContent, type SearchDropdownChoice } from '../controls/searchDropdown.js';
+import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
+import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { AnchorPosition } from '../../upstream/src/vs/base/browser/ui/contextview/contextview.js';
-import { ActionListItemKind, type IActionListItem } from '../../upstream/src/vs/platform/actionWidget/browser/actionList.js';
-import { IActionWidgetService } from '../../upstream/src/vs/platform/actionWidget/browser/actionWidget.js';
 import { Disposable, DisposableStore } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { ThemeIcon } from '../../upstream/src/vs/base/common/themables.js';
 import { IQuickInputService, type IQuickPickItem } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
@@ -20,6 +21,7 @@ import { workspaceContext } from '../workspace/workspaceContext.js';
 
 interface PlanPick extends IQuickPickItem { choice: Choice }
 type Choice = { action: 'select'; id: string } | { action: 'manage' | 'retry'; id: string };
+type PlanChoice = SearchDropdownChoice & { plan: ModelPlan };
 
 function planHover(document: Document, plan: ModelPlan): HTMLElement {
   const content = document.createElement('div');
@@ -49,11 +51,15 @@ function planHover(document: Document, plan: ModelPlan): HTMLElement {
 }
 
 export class ComposerModelPicker extends Disposable {
-  private current?: { hide(): void };
+  private current?: { hide(restoreFocus?: boolean): void };
+  private readonly dropdown: SearchDropdown;
 
   constructor(@IQuickInputService private readonly quick: IQuickInputService,
     @IStorageService private readonly storage: IStorageService,
-    @IActionWidgetService private readonly widget: IActionWidgetService) { super(); }
+    @ILayoutService layout: ILayoutService, @IHoverService hover: IHoverService) {
+    super();
+    this.dropdown = this._register(new SearchDropdown(layout, hover));
+  }
 
   async show({ gatewayId, workspaceId, gatewayConnectionId }: WorkspaceRouteOwner, request: ModelPickerRequest): Promise<void> {
     await workspaceContext.ensureReady();
@@ -67,13 +73,17 @@ export class ComposerModelPicker extends Disposable {
     const lifetime = createManagementTargetLifecycle(t('composer.model.sourceGone'));
     const bindings = new DisposableStore();
     const picker = anchor ? undefined : this.quick.createQuickPick<PlanPick>();
-    let open = true, shown = false, showHidden = false, submitting = false;
+    let open = true, showHidden = false, submitting = false;
+    let update: ((content: DropdownContent<PlanChoice>, preserveScroll?: boolean) => void) | undefined;
     let selectionError: string | undefined;
     let finish!: () => void;
-    const current = this.current = { hide: () => {
+    const current = this.current = { hide: (restoreFocus?: boolean) => {
       if (!open) return;
       if (picker) picker.hide();
-      else this.widget.hide();
+      else {
+        this.dropdown.close(anchor);
+        if (restoreFocus && anchor?.isConnected) anchor.focus({ preventScroll: true });
+      }
     } };
     const load = () => this.storage.getObject<ModelPreferences>(key, StorageScope.WORKSPACE, EMPTY_MODEL_PREFERENCES);
     const save = (id: string, action: 'favorite' | 'hide' | 'use') => {
@@ -83,7 +93,7 @@ export class ComposerModelPicker extends Disposable {
     const changePreference = (id: string, action: 'favorite' | 'hide') => {
       try {
         save(id, action);
-        current.hide();
+        current.hide(true);
       } catch (error) {
         selectionError = errorMessage(error);
         render();
@@ -101,7 +111,7 @@ export class ComposerModelPicker extends Disposable {
       if (!open || submitting) return;
       if (choice.action === 'retry') { selectionError = undefined; await request.directory.refresh(); return; }
       if (choice.action === 'manage') { current.hide(); request.onManage?.(); return; }
-      if (choice.id === request.currentPlanId) { current.hide(); return; }
+      if (choice.id === request.currentPlanId) { current.hide(true); return; }
       if (!request.directory.getSnapshot().value?.plans.some(plan => plan.model_plan_id === choice.id)) return;
       submitting = true;
       selectionError = undefined;
@@ -111,7 +121,7 @@ export class ComposerModelPicker extends Disposable {
         const planId = choice.id === agentDefault() ? null : choice.id;
         await request.onSelect(planId);
         if (planId !== null) save(planId, 'use');
-        current.hide();
+        current.hide(true);
       } catch (error) {
         selectionError = errorMessage(error);
       } finally {
@@ -154,45 +164,45 @@ export class ComposerModelPicker extends Disposable {
         if (focused) picker.activeItems = [focused];
         return;
       }
-      const items: IActionListItem<Choice>[] = plans.map(plan => {
-        const id = plan.model_plan_id;
-        const favorite = preferences.favorites.includes(id);
-        const hidden = preferences.hidden.includes(id);
-        return { kind: ActionListItemKind.Action, item: { action: 'select', id }, label: planLabel(plan),
-          disabled: submitting, filterText: modelPlanSearch(plan),
-          group: { title: '', icon: id === request.currentPlanId ? Codicon.check : Codicon.blank },
-          hover: {
-            content: () => planHover(anchor!.ownerDocument, plan), expandable: true, tabThroughPanel: true, showIndicator: false,
+      const rows = plans.map((plan): PlanChoice => ({
+        id: plan.model_plan_id, label: planLabel(plan), plan,
+        description: configuredModelLabel(plan.primary), disabled: submitting,
+      }));
+      const content = {
+        items: rows,
+        selected: request.currentPlanId ?? undefined,
+        message: problem ?? (plans.length ? undefined : t(loading || agentsLoading ? 'composer.model.loading' : 'composer.plan.empty')),
+        actions: [
+          { label: toggle.label, run: () => void toggle.run() },
+          ...(error ? [{ label: t('composer.plan.retry'), run: () => void choose(retry) }] : []),
+          ...(manageAction ? [{ label: manageAction.label, run: () => void choose(manage) }] : []),
+        ],
+      };
+      if (update) { update(content, true); return; }
+      if (!anchor) return;
+      update = this.dropdown.toggle<PlanChoice>(anchor, {
+        ...content, label: t('composer.plan.search'), searchLabel: t('composer.plan.search'),
+        width: 246, position: AnchorPosition.ABOVE, focusSelected: true,
+        searchText: row => modelPlanSearch(row.plan),
+        keepOpen: () => true,
+        onSelect: row => void choose({ action: 'select', id: row.id }),
+        hover: ({ id, plan, disabled }) => {
+          if (disabled) return undefined;
+          const currentPreferences = load();
+          const favorite = currentPreferences.favorites.includes(id);
+          const hidden = currentPreferences.hidden.includes(id);
+          return {
+            content: planHover(anchor.ownerDocument, plan),
             actions: [
               { commandId: 'boxteam.modelPlan.favorite', label: t(favorite ? 'composer.model.unfavorite' : 'composer.model.favorite'),
                 iconClass: ThemeIcon.asClassName(favorite ? Codicon.starFull : Codicon.starEmpty), run: () => changePreference(id, 'favorite') },
-              ...(id !== defaultId ? [{ commandId: 'boxteam.modelPlan.hide', label: t(hidden ? 'composer.model.unhide' : 'composer.model.hide'),
+              ...(id !== agentDefault() ? [{ commandId: 'boxteam.modelPlan.hide', label: t(hidden ? 'composer.model.unhide' : 'composer.model.hide'),
                 iconClass: ThemeIcon.asClassName(hidden ? Codicon.eye : Codicon.eyeClosed), run: () => changePreference(id, 'hide') }] : []),
             ],
-          },
-        };
+          };
+        },
+        onHide: () => { open = false; finish(); },
       });
-      if (problem || !plans.length) items.unshift({ kind: ActionListItemKind.Action,
-        item: { ...retry, id: ':status' }, disabled: true, hideIcon: true,
-        label: problem ?? t(loading || agentsLoading ? 'composer.model.loading' : 'composer.plan.empty'), tooltip: problem });
-      if (error) items.push({ kind: ActionListItemKind.Action, item: retry, label: t('composer.plan.retry') });
-      if (shown) {
-        this.widget.updateItems(items, this.widget.getFocusedElement<Choice>()?.item?.id, { preserveScrollPosition: true });
-      } else {
-        const width = Math.min(246, anchor!.ownerDocument.documentElement.clientWidth * 0.8 - 12);
-        this.widget.show('boxteam-model-plan-picker', false, items, {
-          onSelect: choice => { void choose(choice); },
-          onHide: () => { open = false; finish(); if (anchor?.isConnected) anchor.focus(); },
-        }, anchor!, undefined, undefined, { getWidgetAriaLabel: () => t('composer.plan.search') }, {
-          widgetClassName: 'boxteam-picker-menu',
-          showFilter: true, filterAsCombobox: true, filterPlaceholder: t('composer.plan.search'), focusFilterOnOpen: true,
-          filterActions: manageAction ? [toggle, manageAction] : [toggle],
-          preferredAnchorPosition: AnchorPosition.ABOVE, hideDefaultKeybindingTooltip: true,
-          minWidth: width, maxWidth: width, maxVisibleItems: 10,
-          multipleSelectionSupport: false,
-        });
-        shown = true;
-      }
     };
 
     try {

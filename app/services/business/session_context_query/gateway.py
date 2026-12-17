@@ -11,6 +11,10 @@ from app.abstractions.session_context import (
 )
 from app.core.execution_identity import require_current_gateway_id
 from app.schemas.gateway.workspaces import GatewayWorkspaceDTO, GatewayWorkspaceListDTO
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+)
 from app.schemas.internal_v2.session_context import (
     SessionContextItemDTO,
     SessionContextReadRequest,
@@ -60,6 +64,11 @@ class GatewayContextQueryService:
 
     async def list_gateway_workspaces(self) -> GatewayWorkspaceListDTO:
         return await self._transport.list_gateway_workspaces()
+
+    async def read_history_evidence(
+        self, thread_uri: str, request: HistoryEvidenceRequest, connection_id: str | None,
+    ) -> HistoryEvidencePage:
+        return await self._transport.read_history_evidence(thread_uri, request, connection_id)
 
     async def read_resource_context(
         self, request: SessionContextReadRequest,

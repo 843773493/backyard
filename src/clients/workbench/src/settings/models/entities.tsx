@@ -10,8 +10,7 @@ import { ThemeIcon } from '../../../upstream/src/vs/base/common/themables.js';
 import { ActionViewItem } from '../../../upstream/src/vs/base/browser/ui/actionbar/actionViewItems.js';
 import { ToolBar } from '../../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
 import { IContextMenuService } from '../../../upstream/src/vs/platform/contextview/browser/contextView.js';
-import { IActionWidgetService } from '../../../upstream/src/vs/platform/actionWidget/browser/actionWidget.js';
-import { ActionListItemKind } from '../../../upstream/src/vs/platform/actionWidget/browser/actionList.js';
+import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IStorageService } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import { Disposable } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
@@ -29,9 +28,10 @@ import { createManagementTargetLifecycle } from '../../workspace/managementTarge
 import type { ModelReference } from '../../../../web/src/types/backend.js';
 import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sessionNamingPath, sourcePlanChoices, sourcePlanOptions } from './modelPlans.js';
 import { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { SaveStatus } from '../saveStatus.js';
 import { ProviderSettings } from './providers.js';
 import { AgentSettings, agentDraftPath, sourceAgentEntries } from './agents.js';
-import type { OpenSettingDropdown } from './settingDropdown.js';
+import type { PrepareSearchDropdownSelection } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 import { parse } from '../../../upstream/src/vs/base/common/json.js';
 import { settingsSourceScope } from '../sources/sourceOwner.js';
 import type { SourceSettings } from '../sources/editor.js';
@@ -54,12 +54,9 @@ export class ConfigurationEntityView extends Disposable {
   private readonly surface: ReactSurface;
   private readonly toolbar: ToolBar;
   private readonly heading: HTMLElement;
-  private readonly agentSaveStatus: HTMLElement;
+  private readonly saveStatus = this._register(new SaveStatus());
   private readonly addAction = this._register(new Action('settings.definition.add', '', ThemeIcon.asClassName(Codicon.add), false, () => this.run(() => this.create())));
-  private readonly saveAction = this._register(new Action('settings.definition.save', t('configuration.entities.save'), ThemeIcon.asClassName(Codicon.save), false, () => this.run(async () => {
-    // 原文本文件保存链负责报告错误；取消或失败时保留草稿，不再弹出第二条笼统提示。
-    await this.source.model.save();
-  })));
+  private readonly saveAction = this._register(new Action('settings.definition.save', t('configuration.entities.save'), ThemeIcon.asClassName(Codicon.save), false, () => this.run(() => this.source.saveOrQuery())));
   private readonly restoreAction = this._register(new Action('settings.definition.restore', t('configuration.entities.restoreProviders'), '', false, () => this.run(() => this.providers.restoreProviders())));
   private readonly secretsAction = this._register(new Action('settings.definition.secrets', t('settings.secrets.manage'), ThemeIcon.asClassName(Codicon.key), true,
     () => this.run(() => manageSecrets(this.source.location, this.quick, this.dialogs, this.storage))));
@@ -71,7 +68,6 @@ export class ConfigurationEntityView extends Disposable {
   private selectedId?: string;
   private toolReveal = 0;
   private visible = true;
-  private dropdownAnchor?: HTMLButtonElement;
 
   private readonly providers: ProviderSettings;
   constructor(private readonly element: HTMLElement, private readonly source: SourceSettings, private readonly groupId: number,
@@ -83,7 +79,7 @@ export class ConfigurationEntityView extends Disposable {
     @ICommandService private readonly commands: ICommandService,
     @IStorageService private readonly storage: IStorageService,
     @IContextMenuService private readonly menus: IContextMenuService,
-    @IActionWidgetService private readonly actionWidget: IActionWidgetService,
+    @ILayoutService layout: ILayoutService,
     @ILogService private readonly log: ILogService,
     @IInstantiationService instantiation: IInstantiationService) {
     super();
@@ -96,18 +92,14 @@ export class ConfigurationEntityView extends Disposable {
     this.heading.className = 'settings-group-title-label settings-group-level-1';
     this.heading.style.cssText = 'min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
     const actions = document.createElement('div'); actions.className = 'settings-management-actions';
-    this.agentSaveStatus = document.createElement('small');
-    this.agentSaveStatus.style.cssText = 'flex:0 0 auto;margin-inline-start:auto;max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-text-muted)';
-    this.agentSaveStatus.setAttribute('role', 'status');
-    header.append(this.heading, this.agentSaveStatus, actions);
+    header.append(this.heading, this.saveStatus.element, actions);
     this.toolbar = this._register(new ToolBar(actions, this.menus, {
       actionViewItemProvider: (action, options) => action === this.addAction || action === this.saveAction
         ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
     }));
     const body = document.createElement('div'); body.style.cssText = 'flex:1;min-height:0';
     container.append(header, body); element.replaceChildren(container);
-    this.surface = this._register(new ReactSurface(body, [styles, toolStyles], diagnostic => this.log.error(diagnostic)));
-    this._register({ dispose: () => { if (this.dropdownAnchor) this.actionWidget.hide(true); } });
+    this.surface = this._register(new ReactSurface(body, [styles, toolStyles], diagnostic => this.log.error(diagnostic), layout));
 
     this.providers = this._register(instantiation.createInstance(ProviderSettings, source, this.lifetime, {
       refresh: () => this.render(),
@@ -133,10 +125,7 @@ export class ConfigurationEntityView extends Disposable {
   setVisible(visible: boolean): void {
     this.visible = visible;
     if (visible) this.render();
-    else {
-      if (this.dropdownAnchor) this.actionWidget.hide(true);
-      this.surface.render(null);
-    }
+    else this.surface.render(null);
   }
   focus(): void {
     if (this.kind === 'agents' && this.toolReveal && this.surface.focus('.configuration-agent-tools > summary')) return;
@@ -155,12 +144,9 @@ export class ConfigurationEntityView extends Disposable {
     try { draft = this.source.readDraft(); } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
     this.element.dataset.definitionKind = this.kind;
     this.heading.textContent = t(this.kind === 'providers' ? 'workbench.settings.modelsProviders' : this.kind === 'agents' ? 'configuration.entities.agentsTitle' : 'workbench.settings.modelPlans');
-    const agentStatus = this.kind === 'agents' && (this.source.model.isDirty() ? 'configuration.plan.unsaved'
-      : document.status?.restart_required ? 'configuration.plan.pending' : undefined);
-    this.agentSaveStatus.textContent = agentStatus ? t(agentStatus) : '';
-    this.agentSaveStatus.hidden = !agentStatus;
+    this.saveStatus.update(this.source, this.saveAction, Boolean(draft));
     this.addAction.label = t(this.kind === 'providers' ? 'configuration.entities.addProvider' : this.kind === 'agents' ? 'configuration.entities.addAgent' : 'configuration.plan.add');
-    this.addAction.enabled = this.saveAction.enabled = document.writable && Boolean(draft);
+    this.addAction.enabled = document.writable && Boolean(draft);
     this.restoreAction.enabled = this.addAction.enabled;
     const localProviders = Object.keys(definitionObject(definitionValue(draft, ['settings', 'workspace', 'llm', 'providers']))).length > 0;
     const toolbarMode = `${this.kind}:${localProviders}`;
@@ -173,14 +159,14 @@ export class ConfigurationEntityView extends Disposable {
     if (this.kind === 'modelPlans') {
       this.surface.render(<ModelPlanSettings document={document} draft={draft} error={error}
         draftKey={this.source.workspaceDraftKey(document)}
-        dirty={this.source.model.isDirty()} selectedId={this.selectedId}
+        selectedId={this.selectedId}
         onSelect={id => { this.selectedId = id; this.render(); }}
         onEdit={(id, path, value) => this.run(() => {
           if (path[0] === 'primary' || path[0] === 'fallbacks') this.assertDraftParent();
           this.source.editPath([...modelPlansPath, id, ...path], value);
         })}
         onEditNaming={(field, value) => this.run(() => this.source.editPath([...sessionNamingPath, field], value))}
-        onChoose={this.showSettingDropdown}
+        prepareSelection={this.prepareDropdownSelection}
         prepareModelChoice={apply => this.guardDropdownSelection(apply)}
         inspectPlanModels={this.inspectPlanModels}
         onRemove={id => this.run(() => this.removePlan(id))}
@@ -195,10 +181,9 @@ export class ConfigurationEntityView extends Disposable {
         target={target} workspaceScope={settingsSourceScope(this.source.location, {
           layer: document.layer, uri: document.source_baseline[document.source_key]?.uri,
         }) === 'workspace'} selectedId={this.selectedId} toolReveal={this.toolReveal}
-        pendingSubmission={this.source.pendingSubmission} onQuerySubmission={() => this.run(() => this.source.querySubmission())}
         onSelect={id => { if (this.selectedId !== id) this.toolReveal = 0; this.selectedId = id; this.render(); }}
         onEdit={(path, value) => this.run(() => this.source.editPath(path, value))}
-        onChoose={this.showSettingDropdown}
+        prepareSelection={this.prepareDropdownSelection}
         onMore={(id, anchor) => this.run(() => this.showAgentActions(id, anchor))}
         onFieldActions={(anchor, actions) => this.menus.showContextMenu({
           getAnchor: () => anchor,
@@ -244,43 +229,8 @@ export class ConfigurationEntityView extends Disposable {
       apply(value);
     });
   }
-  private readonly showSettingDropdown: OpenSettingDropdown = (anchor, { label, choices, selected, onSelect }) => this.run(() => {
-    if (this.dropdownAnchor === anchor) { this.actionWidget.hide(true); return; }
-    const apply = this.guardDropdownSelection(onSelect, item => item.label);
-    const maxWidth = Math.min(380, anchor.ownerDocument.documentElement.clientWidth - 16);
-    const filter = choices.length > 8;
-    this.dropdownAnchor = anchor;
-    anchor.setAttribute('aria-expanded', 'true');
-    this.actionWidget.show('boxteam-settings-dropdown', false, choices.map(item => ({
-      kind: ActionListItemKind.Action,
-      item,
-      label: item.label,
-      description: item.description,
-      filterText: `${item.id} ${item.description ?? ''}`,
-      group: { title: '', icon: item.id === selected ? Codicon.check : Codicon.blank },
-    })), {
-      onSelect: item => {
-        this.actionWidget.hide();
-        if (anchor.isConnected) apply(item);
-      },
-      onHide: () => {
-        if (this.dropdownAnchor === anchor) this.dropdownAnchor = undefined;
-        anchor.setAttribute('aria-expanded', 'false');
-        queueMicrotask(() => {
-          if (this.visible && anchor.isConnected && anchor.ownerDocument.activeElement === anchor.ownerDocument.body) {
-            anchor.focus({ preventScroll: true });
-          }
-        });
-      },
-    }, anchor, undefined, undefined, { getWidgetAriaLabel: () => label }, {
-      widgetClassName: 'boxteam-picker-menu',
-      initialFocusItemId: selected,
-      showFilter: filter, focusFilterOnOpen: filter, filterAsCombobox: filter,
-      filterPlaceholder: t('navigation.filter.title'),
-      minWidth: Math.min(maxWidth, Math.max(184, anchor.offsetWidth)), maxWidth,
-      inlineDescription: true, maxVisibleItems: 8, hideDefaultKeybindingTooltip: true,
-    });
-  });
+  private readonly prepareDropdownSelection: PrepareSearchDropdownSelection = apply =>
+    this.guardDropdownSelection(apply, item => item.label);
   private showAgentActions(id: string, anchor: HTMLElement): void {
     const document = this.source.document;
     if (!('workspace_id' in document)) return;

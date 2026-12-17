@@ -240,13 +240,13 @@ export function useSessionMessageStream({
           completePendingForJob(next.pendingConversations, sessionId, jobId,
             stream.streamStatus === "completed" ? "completed" : stream.streamStatus === "interrupted" ? "cancelled" : "failed",
             sessionCacheKey, threadId);
-          if (next.activeJobIdsBySession.get(sessionCacheKey) === jobId) {
-            next.activeJobIdsBySession.delete(sessionCacheKey);
+          if (next.activeJobIdsByThreadScope.get(sessionCacheKey) === jobId) {
+            next.activeJobIdsByThreadScope.delete(sessionCacheKey);
           }
-          const displayedThread = previous.turnTimelinesBySession.get(sessionCacheKey)?.threadId
+          const displayedThread = previous.turnTimelinesByThreadScope.get(sessionCacheKey)?.threadId
             ?? previous.currentSession?.thread_id;
           const displayedWorkspace = previous.currentSessionWorkspaceId ?? previous.activeGatewayWorkspaceId;
-          const activeJob = previous.activeJobIdsBySession.get(sessionCacheKey);
+          const activeJob = previous.activeJobIdsByThreadScope.get(sessionCacheKey);
           if (previous.currentSession?.session_id === sessionId && displayedThread === threadId
             && displayedWorkspace === workspaceId && (!activeJob || activeJob === jobId)) {
             if (stream.streamStatus === "failed" && stream.failure) next.status = "任务失败: " + stream.failure.message;

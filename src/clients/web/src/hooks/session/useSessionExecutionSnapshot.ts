@@ -13,14 +13,14 @@ import type { SetAppState } from "../contentViewLoaderTypes";
 
 /** 执行队列的确认独立于 Goal；只在初始化、可见性恢复和原事件流恢复时读取。 */
 export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId, currentThreadId,
-  currentSessionCacheKey, currentWorkspaceId, setState, readState, refreshTurnInputs }: {
+  currentThreadScopeKey, currentWorkspaceId, setState, readState, refreshTurnInputs }: {
   active: boolean; apiPort: number; currentSessionId: string | null; currentThreadId: string | null;
-  currentSessionCacheKey: string | null; currentWorkspaceId: string | null; setState: SetAppState;
+  currentThreadScopeKey: string | null; currentWorkspaceId: string | null; setState: SetAppState;
   readState: () => AppState;
   refreshTurnInputs: (turnId: string) => Promise<void>;
 }) {
   const reads = useRef(createSnapshotReadCoordinator());
-  const owner = useMemo(() => ({}), [apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey]);
+  const owner = useMemo(() => ({}), [apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentThreadScopeKey]);
   const ownerRef = useRef(owner); ownerRef.current = owner;
   const activeRef = useRef(active); activeRef.current = active;
   const observed = useRef<{ owner: typeof owner; control?: ThreadExecutionControlDTO; pending?: PendingRequestList }>();
@@ -31,11 +31,11 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       && !current.pending.active_job_id && !current.pending.requests?.length;
   }, [owner]);
   const currentThreadIdRef = useRef(currentThreadId); currentThreadIdRef.current = currentThreadId;
-  const currentSessionCacheKeyRef = useRef(currentSessionCacheKey); currentSessionCacheKeyRef.current = currentSessionCacheKey;
+  const currentThreadScopeKeyRef = useRef(currentThreadScopeKey); currentThreadScopeKeyRef.current = currentThreadScopeKey;
   const confirmExecutionSnapshot = useCallback(async () => {
-    if (!activeRef.current || ownerRef.current !== owner || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentSessionCacheKey) return;
+    if (!activeRef.current || ownerRef.current !== owner || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentThreadScopeKey) return;
     const target = { sessionId: currentSessionId, threadId: currentThreadId, workspaceId: currentWorkspaceId,
-      cacheKey: currentSessionCacheKey };
+      cacheKey: currentThreadScopeKey };
     const executionKey = `${apiPort}:${target.workspaceId}:${target.sessionId}:${target.threadId}`;
     try {
       const { snapshot, signal } = await reads.current.read(executionKey, async (signal) => ({
@@ -45,10 +45,10 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         if (signal.aborted || ownerRef.current !== owner || !activeRef.current || previous.currentSession?.session_id !== target.sessionId
           || previous.currentSessionWorkspaceId !== target.workspaceId
           || currentThreadIdRef.current !== target.threadId
-          || currentSessionCacheKeyRef.current !== target.cacheKey) return previous;
+          || currentThreadScopeKeyRef.current !== target.cacheKey) return previous;
         const next = cloneMaps(previous);
         writePendingSnapshot(
-          next.pendingConversations, next.activeJobIdsBySession, snapshot,
+          next.pendingConversations, next.activeJobIdsByThreadScope, snapshot,
           target.cacheKey, next.pendingQueueVersions,
         );
         next.sessionExecutionSyncError = null;
@@ -59,13 +59,13 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       setState((previous) => ownerRef.current !== owner || !activeRef.current || previous.currentSession?.session_id !== target.sessionId
         || previous.currentSessionWorkspaceId !== target.workspaceId
         || currentThreadIdRef.current !== target.threadId
-        || currentSessionCacheKeyRef.current !== target.cacheKey
+        || currentThreadScopeKeyRef.current !== target.cacheKey
         ? previous : { ...previous, sessionExecutionSyncError: errorMessage(error) });
     }
-  }, [apiPort, currentSessionCacheKey, currentSessionId, currentThreadId, currentWorkspaceId, owner, setState]);
+  }, [apiPort, currentThreadScopeKey, currentSessionId, currentThreadId, currentWorkspaceId, owner, setState]);
 
   useEffect(() => {
-    if (!active || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentSessionCacheKey) return;
+    if (!active || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentThreadScopeKey) return;
     const controller = new AbortController();
     const current: NonNullable<typeof observed.current> = { owner };
     observed.current = current;
@@ -74,7 +74,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
     let activeExecutionId: string | null = null;
     let activeTurnId: string | undefined;
     let pendingSteers = new Map<string, ExecutionSteerReceiptDTO>();
-    for (const turn of Object.values(readState().turnTimelinesBySession?.get(currentSessionCacheKey)?.turnsById ?? {})) {
+    for (const turn of Object.values(readState().turnTimelinesByThreadScope?.get(currentThreadScopeKey)?.turnsById ?? {})) {
       for (const input of turn.user_messages ?? []) {
         if (input.steer?.status === "pending") pendingSteers.set(input.steer.operation_id, input.steer);
       }
@@ -84,7 +84,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         setState(previous => ({ ...previous, sessionExecutionSyncError: errorMessage(error) }));
     };
     const refreshInputs = async (turnId: string, received = false) => {
-      const turn = readState().turnTimelinesBySession?.get(currentSessionCacheKey)?.turnsById[turnId];
+      const turn = readState().turnTimelinesByThreadScope?.get(currentThreadScopeKey)?.turnsById[turnId];
       // 已接收回执可先于活动 Turn 的首次读回；离开窗口的历史仍按需加载。
       if (turn?.bodyEvicted || (!turn && (!received || turnId !== activeTurnId))) return;
       try { await refreshTurnInputs(turnId); }
@@ -92,7 +92,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
     };
     const receiveSteer = async (receipt: ExecutionSteerReceiptDTO) => {
       if (controller.signal.aborted || ownerRef.current !== owner) return;
-      const input = readState().turnTimelinesBySession?.get(currentSessionCacheKey)
+      const input = readState().turnTimelinesByThreadScope?.get(currentThreadScopeKey)
         ?.turnsById[receipt.turn_id]?.user_messages?.find(item => item.message_id === receipt.message_id);
       const known = input?.steer ?? pendingSteers.get(receipt.operation_id);
       if (known && known.revision > receipt.revision) {
@@ -105,13 +105,13 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       if (!input) await refreshInputs(receipt.turn_id, true);
       setState(previous => {
         if (controller.signal.aborted || ownerRef.current !== owner) return previous;
-        const current = previous.turnTimelinesBySession?.get(currentSessionCacheKey);
+        const current = previous.turnTimelinesByThreadScope?.get(currentThreadScopeKey);
         const turn = current?.turnsById[receipt.turn_id];
         if (!current || !turn || turn.bodyEvicted) return previous;
         const users = turn.user_messages?.map(item => item.message_id === receipt.message_id
           && (!item.steer || item.steer.revision < receipt.revision) ? { ...item, steer: receipt } : item);
-        return { ...previous, turnTimelinesBySession: new Map(previous.turnTimelinesBySession)
-          .set(currentSessionCacheKey, { ...current, turnsById: { ...current.turnsById,
+        return { ...previous, turnTimelinesByThreadScope: new Map(previous.turnTimelinesByThreadScope)
+          .set(currentThreadScopeKey, { ...current, turnsById: { ...current.turnsById,
             [turn.turn_id]: { ...turn, user_messages: users } as typeof turn } }) };
       });
     };
@@ -141,10 +141,10 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
           setState(previous => {
             if (controller.signal.aborted || ownerRef.current !== owner) return previous;
             const next = cloneMaps(previous);
-            const pending = next.pendingConversations.get(currentSessionCacheKey) ?? [];
+            const pending = next.pendingConversations.get(currentThreadScopeKey) ?? [];
             const row = pending.find(item => item.jobId === jobId);
-            next.activeJobIdsBySession.set(currentSessionCacheKey, jobId);
-            next.pendingConversations.set(currentSessionCacheKey, [...pending.filter(item => item.turnId !== nextTurnId && item.jobId !== jobId), {
+            next.activeJobIdsByThreadScope.set(currentThreadScopeKey, jobId);
+            next.pendingConversations.set(currentThreadScopeKey, [...pending.filter(item => item.turnId !== nextTurnId && item.jobId !== jobId), {
               conversationId: nextTurnId, sessionId: currentSessionId, threadId: currentThreadId,
               displayMode: "live", userMessage: null, assistantMessages: [], events: [], source: "pending",
               ...row, turnId: nextTurnId, jobId, executionId: nextExecutionId, status: "running",
@@ -162,7 +162,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         const previous = pendingSteers;
         pendingSteers = new Map(snapshot.pending_steers.map(item => [item.operation_id, item]));
         for (const item of previous.values()) {
-          const known = readState().turnTimelinesBySession?.get(currentSessionCacheKey)?.turnsById[item.turn_id]
+          const known = readState().turnTimelinesByThreadScope?.get(currentThreadScopeKey)?.turnsById[item.turn_id]
             ?.user_messages?.find(input => input.message_id === item.message_id)?.steer;
           if (known && known.revision >= item.revision && known.status !== "pending") continue;
           if (pendingSteers.has(item.operation_id)) continue;
@@ -172,7 +172,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         for (const item of snapshot.pending_steers) void receiveSteer(item);
       },
       steer: receipt => {
-        const known = readState().turnTimelinesBySession?.get(currentSessionCacheKey)?.turnsById[receipt.turn_id]
+        const known = readState().turnTimelinesByThreadScope?.get(currentThreadScopeKey)?.turnsById[receipt.turn_id]
           ?.user_messages?.find(input => input.message_id === receipt.message_id)?.steer;
         if (receipt.status === "pending" && (!known || known.revision < receipt.revision)
           && receipt.revision <= snapshotRevision && !pendingSteers.has(receipt.operation_id))
@@ -185,7 +185,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         setState(previous => {
           if (controller.signal.aborted || ownerRef.current !== owner || !activeRef.current) return previous;
           const next = cloneMaps(previous);
-          writePendingSnapshot(next.pendingConversations, next.activeJobIdsBySession, snapshot, currentSessionCacheKey, next.pendingQueueVersions);
+          writePendingSnapshot(next.pendingConversations, next.activeJobIdsByThreadScope, snapshot, currentThreadScopeKey, next.pendingQueueVersions);
           next.sessionExecutionSyncError = null;
           return next;
         });
@@ -200,6 +200,6 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       controller.abort();
       reads.current.dispose();
     };
-  }, [active, apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentSessionCacheKey, owner, setState, readState, refreshTurnInputs]);
+  }, [active, apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentThreadScopeKey, owner, setState, readState, refreshTurnInputs]);
   return { confirmExecutionSnapshot, isConfirmedIdle };
 }

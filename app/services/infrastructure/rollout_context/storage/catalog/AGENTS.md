@@ -15,7 +15,7 @@
 # 规范
 
 - catalog 与提交链及 JSONL 必须一致；损坏时明确报错。
-- 摘要读取只访问 SQLite，不打开 JSONL 正文。
+- 摘要坐标只从 SQLite 定位；需要展示正文时可按本页已选 Item 补读有字节上限的 canonical 正文。
 
 - item轻量投影读取必须显式传入`(session_id, thread_id)`；不得用Session ID冒充Thread或隐式查询main，且冷读不得物化未初始化的rollout。
 

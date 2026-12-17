@@ -12,10 +12,13 @@ export async function verifyInstalledWorkspace(url) {
   const health = await json("/api/gateway/health");
   const { data: credential } = await json("/api/gateway/auth/local-credential", { "Sec-Fetch-Site": "same-origin" });
   const headers = { "X-Local-Token": credential.token };
-  const { data: catalog } = await json("/api/gateway/workspaces", headers);
-  const active = catalog.items?.find((item) => item.workspace_id === health.data.active_workspace?.workspace_id);
+  // 工作区列表先等待挂载恢复，目标就绪由随后实际发给该工作区的请求确认。
+  const { data: catalog } = await json("/api/gateway/workspaces?check_health=false", headers);
+  const selected = health.data.active_workspace;
+  const active = catalog.items?.find((item) => item.workspace_id === selected?.workspace_id && item.gateway_id === selected?.gateway_id);
   if (!active?.workspace_id) throw new Error("实际 Gateway 没有可用工作区");
-  const workspace = await json("/api/v1/workspace", { ...headers, "X-BoxTeam-Workspace-Id": active.workspace_id });
+  const workspace = await json("/api/v1/workspace", { ...headers,
+    "X-BoxTeam-Workspace-Id": active.workspace_id, "X-BoxTeam-Target-Gateway-Id": active.gateway_id });
   const page = await fetch(new URL("/", url), { signal });
   if (!page.ok || !(await page.text()).includes('id="workbench"')) {
     throw new Error(`Gateway 未提供内置工作台: HTTP ${page.status}`);

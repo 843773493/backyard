@@ -1,12 +1,12 @@
 # 目录用途
 
-`components/workspace/` 存放 Web 工作区工作台的组件：工作区辅助标签、共享文件树、内容与运行时预览、Gateway 控制面板。该目录既包含组合外壳，也包含按功能拆分的子目录。
+`components/workspace/` 存放 Web 工作区工作台的组件：Thread 编辑器右侧资源标签、共享文件树、内容与运行时预览、Gateway 控制面板。该目录既包含组合外壳，也包含按功能拆分的子目录。
 
 ## 代码树
 
 ```text
-WorkspaceEditorHeader
-└── WorkspaceAuxiliaryPanel                 辅助标签导航与视图组合
+SessionResourceTabs                         会话资源标签导航
+SessionResourcePanel                        Thread 编辑器右侧资源视图组合
     ├── fileTree/                            工作区文件树、目录缓存、操作入口
     └── 外部注入的资源、Thread 索引、任务、调试、附件视图
 
@@ -23,6 +23,8 @@ WorkspaceAddDialog.tsx                      添加对话框轻量入口与延迟
 └── workspaceAddDialog/                     设备选项与添加流程
 GatewayDirectoryPicker.tsx                 添加工作区的 Gateway 主机目录浏览
 WorkspaceRenameDialog                       工作区重命名对话框
+workspaceOptions.ts                         工作区选项和选中标题的同名区分
+SessionCopyDialog                           跨工作区批量复制会话
 ```
 
 子目录分别用自己的 `AGENTS.md` 说明细节；维护时先按上面的职责树定位 owner，再遵守对应子目录规范。`gateway/` 展示 Gateway 控制面数据，不因此变成工作区业务状态的 owner。

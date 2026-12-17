@@ -1,10 +1,9 @@
 import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { RunOnceScheduler } from '../../upstream/src/vs/base/common/async.js';
-import { append, $ } from '../../upstream/src/vs/base/browser/dom.js';
+import { addDisposableListener, append, $, getActiveElement } from '../../upstream/src/vs/base/browser/dom.js';
 import type { IContextMenuDelegate } from '../../upstream/src/vs/base/browser/contextmenu.js';
 import { getDefaultHoverDelegate } from '../../upstream/src/vs/base/browser/ui/hover/hoverDelegateFactory.js';
 import { ActionBar } from '../../upstream/src/vs/base/browser/ui/actionbar/actionbar.js';
-import { Button } from '../../upstream/src/vs/base/browser/ui/button/button.js';
 import { InputBox } from '../../upstream/src/vs/base/browser/ui/inputbox/inputBox.js';
 import type { IListRenderer } from '../../upstream/src/vs/base/browser/ui/list/list.js';
 import { Separator, toAction, type IAction } from '../../upstream/src/vs/base/common/actions.js';
@@ -20,8 +19,9 @@ import { IInstantiationService } from '../../upstream/src/vs/platform/instantiat
 import { IKeybindingService } from '../../upstream/src/vs/platform/keybinding/common/keybinding.js';
 import { WorkbenchList } from '../../upstream/src/vs/platform/list/browser/listService.js';
 import { IOpenerService } from '../../upstream/src/vs/platform/opener/common/opener.js';
-import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
-import { defaultButtonStyles, defaultInputBoxStyles } from '../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
+import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
+import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { defaultInputBoxStyles } from '../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../upstream/src/vs/platform/theme/common/themeService.js';
 import { ViewPane, ViewPaneShowActions, type IViewPaneOptions } from '../../upstream/src/vs/workbench/browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../upstream/src/vs/workbench/common/views.js';
@@ -38,6 +38,7 @@ import { gateway } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import type { DebugTarget } from './adapter.js';
 import { breakpointSelectionLabel, onBreakpointSelectionChanged } from './breakpoints.js';
+import { appendSearchTrigger, SearchDropdown } from '../controls/searchDropdown.js';
 import './configurationPane.css';
 
 export const CONFIGURATION_VIEW_ID = 'boxteam.debug.configurations';
@@ -63,9 +64,8 @@ function workspaceRunsByConfiguration(runs: NodeDebugRunReferenceDTO[]) {
   return new Map(runs.flatMap(run => run.configuration_id ? [[run.configuration_id, run] as const] : []));
 }
 
-export async function pickDebugWorkspace(quick: IQuickInputService, activeKey?: string) {
-  const { workspaces, gatewayId, activeId } = await workspaceContext.ensureReady();
-  const options = workspaces.flatMap(workspace => {
+function debugWorkspaceChoices({ workspaces, gatewayId }: ReturnType<typeof workspaceContext.getSnapshot>) {
+  return workspaces.flatMap(workspace => {
     const workspaceKey = gatewayWorkspaceKey(workspace);
     const owner: DebugTarget = { ...gatewayWorkspaceOwner(workspace), workspaceKey, title: workspace.name };
     const routes = workspace.remote_gateways;
@@ -75,7 +75,12 @@ export async function pickDebugWorkspace(quick: IQuickInputService, activeKey?: 
     })) : [{ owner, label: workspace.name, description: workspace.gateway_id === gatewayId
       ? t('workbench.debug.localGateway') : workspace.connection_kind }];
   });
-  const activeItem = options.find(option => workspaceRequestKey(option.owner) === (activeKey ?? activeId));
+}
+
+export async function pickDebugWorkspace(quick: IQuickInputService, activeKey?: string) {
+  const snapshot = await workspaceContext.ensureReady();
+  const options = debugWorkspaceChoices(snapshot);
+  const activeItem = options.find(option => workspaceRequestKey(option.owner) === (activeKey ?? snapshot.activeId));
   return (await quick.pick(options, { title: t('workbench.debug.chooseWorkspace'), matchOnDescription: true, activeItem }))?.owner;
 }
 
@@ -86,7 +91,8 @@ export class DebugConfigurationPane extends ViewPane {
   private rows: Row[] = [];
   private list?: WorkbenchList<Row>;
   private root?: HTMLElement;
-  private workspaceButton?: Button;
+  private workspaceTrigger?: ReturnType<typeof appendSearchTrigger>;
+  private readonly workspaceMenu: SearchDropdown;
   private filter?: InputBox;
   private status?: HTMLElement;
   private breakpointStatus?: HTMLElement;
@@ -110,13 +116,14 @@ export class DebugConfigurationPane extends ViewPane {
     @IOpenerService opener: IOpenerService,
     @IThemeService themes: IThemeService,
     @IHoverService private readonly hover: IHoverService,
-    @IQuickInputService private readonly quick: IQuickInputService,
+    @ILayoutService layout: ILayoutService,
     @ICommandService private readonly commands: ICommandService,
   ) {
     super({ ...options, showActions: ViewPaneShowActions.Always }, keybindings, menus, configuration, contexts, views, instantiation, opener, themes, hover);
+    this.workspaceMenu = this._register(new SearchDropdown(layout));
     this._register(this.onDidChangeBodyVisibility(visible => {
       if (visible) void this.refresh();
-      else { this.search.cancel(); this.request?.abort(); this.request = undefined; }
+      else { this.workspaceMenu.close(); this.search.cancel(); this.request?.abort(); this.request = undefined; }
     }));
     this._register(onBreakpointSelectionChanged(() => this.renderBreakpointStatus()));
     this._register({ dispose: subscribeBrowserViews(key => {
@@ -136,10 +143,8 @@ export class DebugConfigurationPane extends ViewPane {
     this.root = container;
     container.classList.add('boxteam-debug-configurations');
     const tools = append(container, $('.debug-config-tools'));
-    this.workspaceButton = this._register(new Button(tools, { ...defaultButtonStyles, secondary: true }));
-    this.workspaceButton.element.classList.add('debug-config-workspace');
-    this.workspaceButton.element.setAttribute('aria-haspopup', 'listbox');
-    this._register(this.workspaceButton.onDidClick(() => void this.changeWorkspace()));
+    const { button } = this.workspaceTrigger = appendSearchTrigger(tools, t('workbench.debug.chooseWorkspace'));
+    this._register(addDisposableListener(button, 'click', () => void this.changeWorkspace(button)));
     const searchLabel = t('workbench.debug.searchConfigurations');
     this.filter = this._register(new InputBox(tools, undefined, { inputBoxStyles: defaultInputBoxStyles, placeholder: searchLabel, ariaLabel: searchLabel }));
     this._register(this.filter.onDidChange(() => {
@@ -257,14 +262,31 @@ export class DebugConfigurationPane extends ViewPane {
     await this.refresh();
   }
 
-  private async changeWorkspace(): Promise<void> {
+  private async changeWorkspace(anchor: HTMLButtonElement): Promise<void> {
     try {
-      const owner = await pickDebugWorkspace(this.quick, this.owner && workspaceRequestKey(this.owner));
-      if (owner && (!this.owner || workspaceRequestKey(owner) !== workspaceRequestKey(this.owner))) await this.showWorkspace(owner);
-    } catch (error) {
-      this.failure = errorMessage(error);
-      this.renderStatus();
-    }
+      anchor.focus({ preventScroll: true });
+      const snapshot = await workspaceContext.ensureReady();
+      if (!anchor.isConnected || !this.isBodyVisible() || getActiveElement() !== anchor) return;
+      const items = debugWorkspaceChoices(snapshot).map(item => ({ ...item, id: workspaceRequestKey(item.owner) }));
+      this.workspaceMenu.toggle(anchor, {
+        label: t('workbench.debug.chooseWorkspace'), searchLabel: t('workbench.workspace.search'), items,
+        selected: this.owner ? workspaceRequestKey(this.owner) : snapshot.activeId ?? undefined,
+        onSelect: ({ id }) => {
+          const current = workspaceContext.getSnapshot();
+          const choice = current.gatewayId === snapshot.gatewayId
+            ? debugWorkspaceChoices(current).find(item => workspaceRequestKey(item.owner) === id) : undefined;
+          if (!choice) this.showWorkspaceError(new Error(t('workbench.managementTarget.accessChanged')));
+          else if (!this.owner || workspaceRequestKey(this.owner) !== id) {
+            void this.showWorkspace(choice.owner).catch(error => this.showWorkspaceError(error));
+          }
+        },
+      });
+    } catch (error) { this.showWorkspaceError(error); }
+  }
+
+  private showWorkspaceError(error: unknown): void {
+    this.failure = errorMessage(error);
+    this.renderStatus();
   }
 
   private pinKey(owner: DebugTarget): string {
@@ -388,11 +410,11 @@ export class DebugConfigurationPane extends ViewPane {
   }
 
   private renderStatus(rowCount = this.list?.length): void {
-    const { status, workspaceButton } = this;
-    if (!status || !workspaceButton) return;
-    workspaceButton.label = this.owner?.title ?? t('workbench.debug.chooseWorkspace');
-    workspaceButton.setTitle(t('workbench.debug.chooseWorkspace'));
-    workspaceButton.element.setAttribute('aria-label', t('workbench.debug.workspaceScope', workspaceButton.label));
+    const { status, workspaceTrigger } = this;
+    if (!status || !workspaceTrigger) return;
+    const name = this.owner?.title ?? t('workbench.debug.chooseWorkspace');
+    workspaceTrigger.text.textContent = name;
+    workspaceTrigger.button.setAttribute('aria-label', t('workbench.debug.workspaceScope', name));
     status.textContent = this.failure || (this.pending ? t('debug.panel.loading')
       : this.busy ? t('workbench.debug.configurationApplying')
       : !this.owner ? t('workbench.debug.chooseWorkspace')

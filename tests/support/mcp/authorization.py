@@ -39,13 +39,13 @@ def wait_mount(product_workspace):
 
 @pytest.fixture
 def wait_plan():
-    def plan(replay, session, thread, continuation, operation_id=None, *, interleaved_user=False):
+    def plan(replay, session, thread, continuation, operation_id=None, *, interleaved_user=False, keep_origin=False):
         request = {"operation": "connect", "server_id": "secure", "continuation": continuation} if operation_id is None else {
             "operation": "status", "operation_id": operation_id, "continuation": continuation,
         }
         operations = [
             ("invoke_extension_tool", {"tool_name": "connections.manage", "arguments": {"request": request}}),
-            None,
+            ("search_tools", {"tool_ids": ["mcp__schema__probe"]}) if keep_origin else None,
             ("search_tools", {"tool_ids": ["mcp__secure__probe"]}),
             ("invoke_extension_tool", {"tool_name": "mcp__secure__probe", "arguments": {"proof": "authorized-continuation"}}),
             None,

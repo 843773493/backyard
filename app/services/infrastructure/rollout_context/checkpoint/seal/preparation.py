@@ -40,7 +40,11 @@ from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.execution_steering import SteerPendingError
-from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
+from app.domain.itemized.hashing import (
+    canonical_json_bytes,
+    contribution_content_hash,
+    sha256_jcs,
+)
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import (
     ContextRef,
@@ -60,11 +64,19 @@ from app.domain.itemized.resource_activation import (
 from app.domain.itemized.serde.registry import parse_context_ref
 from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.mcp.extension_catalog import (
+    MCP_TOOL_CATALOG_RESOURCE_ID,
     ExtensionCatalogUnavailableError,
 )
 from app.services.infrastructure.mcp.frozen_catalog import (
     FrozenToolDefinition,
     restore_frozen_tool_catalog,
+)
+from app.services.infrastructure.rollout_context.activation.body import (
+    BODY_UNAVAILABLE_CODE,
+)
+from app.services.infrastructure.rollout_context.activation.common import (
+    LINEAGE_BODY_UNAVAILABLE_CODE,
+    ResourceActivationStoreError,
 )
 from app.services.infrastructure.rollout_context.assembly.manifest import (
     _frozen_source_refs,
@@ -80,7 +92,6 @@ from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protoc
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_commit.compaction import (
     build_candidate_summary_item,
-    read_summary_sources,
 )
 from app.services.infrastructure.rollout_context.checkpoint.owner.context_projection import (
     ContextProjectionInput,
@@ -98,6 +109,10 @@ from app.services.infrastructure.rollout_context.runtime.composer import (
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
     install_frozen_resource_sources,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
+    install_memory_context_source,
+    withdrawn_memory_frame_refs,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.agents_md_context import (
     install_frozen_agents_md_chain,
@@ -256,8 +271,7 @@ def _validate_provider_tool_boundary(
                 if scoped_boundary.is_safe(len(sequences)):
                     return
     # 首次封存和真实重建校验完整选集。尾部冲突沿同一 validator 找全选集安全锚点。
-    full_sequences = owner._storage.checkpoints.selected_context_message_sequences(snapshot, items=items)
-    ToolProtocolBoundary(snapshot.connection, full_sequences).validate(len(full_sequences))
+    owner._storage.checkpoints.validate_selected_tool_boundary(snapshot, items=items)
     if scoped_boundary is not None:
         # 当前完整投影可能已经改变，不能推翻实际尾部已确认的冲突。
         scoped_boundary.validate(len(sequences))
@@ -276,6 +290,7 @@ def prepare_context_or_reuse_seal(
     target_format: str, checkpoint_ns: str,
     model_call_id: str,
     activation_snapshot: ResourceActivationSnapshotRef,
+    authorize_frozen_sources: Callable[[tuple[ResourceProvenanceRef, ...]], frozenset[str]] | None = None,
     frozen_plan: ContextRequestPlan | None = None,
     context_preparation: ContextSealPreparation | None = None,
     request_only_content: Mapping[str, object] | None = None,
@@ -400,6 +415,19 @@ def prepare_context_or_reuse_seal(
                     raise TypeError("Tool producer 必须返回正向 ToolSetSnapshot")
                 # context-control gate 内先接受权威 tracking/CAS，再消费本次冻结来源。
                 context_source_manager.refresh_control_states()
+                rebuild = owner.load_context_source_rebuild_state(
+                    ContextSourceOwnerKey(session_id, thread_id), checkpoint_ns=checkpoint_ns,
+                    validated_predecessors=validated_predecessors,
+                )
+                context_source_manager.refresh_context_rebuild_state(rebuild)
+                @cache
+                def previous_activation_identity() -> tuple[str, str, str] | None:
+                    if previous is not None:
+                        return previous.assembly_id, previous.plan_hash, previous.request_hash
+                    return owner._storage.assemblies.latest_context_activation_identity(
+                        session_id, thread_id, checkpoint_ns=checkpoint_ns,
+                    )
+
                 with ExitStack() as activation_reads:
                     activation_read_snapshot = None
 
@@ -418,18 +446,33 @@ def prepare_context_or_reuse_seal(
                     frozen_skills = skill_catalog_from_activation(activation_snapshot, read_catalog_payload)
                     guidance = MCP_GUIDANCE_CONTEXT_SOURCE.read(activation_snapshot, read_catalog_payload)
                     guidance_content, _ = guidance
-                    frozen_sources = ((MCP_GUIDANCE_CONTEXT_SOURCE, guidance), *(
-                        (source, source.read(activation_snapshot, read_catalog_payload))
-                        for source in owner.frozen_context_sources
-                    ))
+                    activation_kinds = {binding.resource_kind for binding in activation_snapshot.bindings}
+                    families = tuple(
+                        (family, known) for family in owner.frozen_context_sources
+                        if (known := context_source_manager.tracked_source_ids(family.source_kind))
+                        or family.source_kind in activation_kinds
+                    )
+                    frozen_sources = ((MCP_GUIDANCE_CONTEXT_SOURCE, guidance),)
+                    if families:
+                        if authorize_frozen_sources is None:
+                            raise RuntimeError("冻结贡献来源缺少当前资格读取入口")
+                        kinds = {family.source_kind for family, _ in families}
+                        visible = authorize_frozen_sources(tuple(
+                            binding for binding in activation_snapshot.bindings if binding.resource_kind in kinds
+                        ))
+                        frozen_sources += tuple(
+                            entry for family, known in families for entry in family.select(
+                                activation_snapshot, known, visible, read_catalog_payload,
+                            )
+                        )
                     pending_catalog = None
-                    if frozen_skills is not None and previous is not None and context_source_manager.pending_skill_selection_ids():
+                    if (frozen_skills is not None and context_source_manager.pending_skill_selection_ids()
+                            and (identity := previous_activation_identity()) is not None):
                         # 待封存的显式选择来自上一已封存调用，新目录不能覆盖原选择。
                         # 没有待选择正文时不恢复旧目录，避免每次新请求重复读取全部旧来源。
                         original = owner.load_sealed_resource_activation(
-                            session_id, thread_id=thread_id, assembly_id=previous.assembly_id,
-                            plan_hash=previous.plan_hash, request_hash=previous.request_hash,
-                            checkpoint_ns=checkpoint_ns,
+                            session_id, thread_id=thread_id, assembly_id=identity[0],
+                            plan_hash=identity[1], request_hash=identity[2], checkpoint_ns=checkpoint_ns,
                         )
                         pending_catalog = skill_catalog_from_activation(original, read_catalog_payload)
                 # 关闭正文读取快照后才安装 CSM 状态，避免持读锁进入控制状态写事务。
@@ -439,22 +482,26 @@ def prepare_context_or_reuse_seal(
                         include_instructions="skill_load" in tool_set.tool_names,
                         pending_catalog=pending_catalog,
                     )
-                rebuild = owner.load_context_source_rebuild_state(
-                    ContextSourceOwnerKey(session_id, thread_id), checkpoint_ns=checkpoint_ns,
-                    validated_predecessors=validated_predecessors,
-                )
-                context_source_manager.refresh_context_rebuild_state(rebuild)
                 owner.install_runtime_context_sources(session_id, thread_id, context_source_manager)
+                memory_view = owner.read_memory_view() if owner.read_memory_view is not None else None
+                if memory_view is not None:
+                    install_memory_context_source(context_source_manager, memory_view, rebuild)
 
                 @cache
                 def read_committed_activation() -> ResourceActivationSnapshotRef:
-                    source_assembly = rebuild.source_assembly if rebuild is not None else previous
-                    if source_assembly is None:
+                    if rebuild is None:
+                        identity = previous_activation_identity()
+                    elif rebuild.source_assembly is not None:
+                        source = rebuild.source_assembly
+                        identity = (source.assembly_id, source.plan_hash, source.request_hash)
+                    else:
+                        identity = rebuild.retired_source_identity
+                    if identity is None:
                         raise RuntimeError("resource-activation-unavailable: 已 applied 的来源缺少封存前驱")
+                    assembly_id, plan_hash, request_hash = identity
                     return owner.load_sealed_resource_activation(
-                        session_id, thread_id=thread_id, assembly_id=source_assembly.assembly_id,
-                        plan_hash=source_assembly.plan_hash, request_hash=source_assembly.request_hash,
-                        checkpoint_ns=checkpoint_ns,
+                        session_id, thread_id=thread_id, assembly_id=assembly_id,
+                        plan_hash=plan_hash, request_hash=request_hash, checkpoint_ns=checkpoint_ns,
                     )
 
                 def read_source_payload(frozen: ResourceActivationSnapshotRef, binding: ResourceProvenanceRef) -> object:
@@ -462,11 +509,21 @@ def prepare_context_or_reuse_seal(
                         frozen, binding, checkpoint_ns=checkpoint_ns, storage_owner=(session_id, thread_id),
                     )
 
+                def read_committed_source(read: Callable[[ResourceActivationSnapshotRef], str]) -> str | None:
+                    try:
+                        return read(read_committed_activation())
+                    except ResourceActivationStoreError as error:
+                        retired = rebuild.retired_source_identity is not None if rebuild is not None else previous is None
+                        if not retired or error.code not in {BODY_UNAVAILABLE_CODE, LINEAGE_BODY_UNAVAILABLE_CODE}:
+                            raise
+                        # 已退役资源的 diff 基准丢失时，继续从 canonical 历史和本次来源组装。
+                        return None
+
                 install_frozen_agents_md_chain(
-                    context_source_manager, activation_snapshot, read_source_payload, read_committed_activation,
+                    context_source_manager, activation_snapshot, read_source_payload, read_committed_source,
                 )
                 install_frozen_resource_sources(
-                    context_source_manager, frozen_sources, read_source_payload, read_committed_activation,
+                    context_source_manager, frozen_sources, read_source_payload, read_committed_source,
                     rebuild=rebuild,
                 )
                 frozen = context_source_manager.prepare_sources(rebuild)
@@ -510,6 +567,9 @@ def prepare_context_or_reuse_seal(
                         if steer_input.projection_identity.projection_message_id not in {message.id for message in request_messages}:
                             raise SteerPendingError("请求准备尚未绑定最新 steer 候选身份")
                         items = (*items, steer_input)
+                    missing_calls = owner._context_reader.frozen_missing_tool_calls(read_snapshot, tuple(
+                        item.item_id for item in items if item.semantic_kind == "tool_call"
+                    ))
                     retained_items = owner._storage.checkpoints.precompaction_context_items(read_snapshot)
                     canonical_manifest = read_snapshot.manifest
                     item_sequence = read_snapshot.connection.execute(
@@ -529,6 +589,16 @@ def prepare_context_or_reuse_seal(
                         (ref_id, identity[1]) for ref_id, identity in _frozen_source_refs(retained)[0].items()
                     ) if retained is not None else frozenset()
                     rewind_refs = rebuild.rewind_source_refs if rebuild is not None else frozenset()
+                    memory_predecessors = (previous,) if retained is previous else (previous, retained)
+                    withdrawn_memory_refs = (
+                        withdrawn_memory_frame_refs(
+                            (frame for source in memory_predecessors
+                             if source is not None and source.seal_binding is not None
+                             for frame in source.seal_binding.prefix.state.frames), memory_view,
+                        ) if memory_view is not None else frozenset()
+                    )
+                    retained_refs -= withdrawn_memory_refs
+                    rewind_refs -= withdrawn_memory_refs
                     def resolve_discoveries(
                         refs: Sequence[DiscoveredToolRef],
                     ) -> dict[DiscoveredToolRef, FrozenToolDefinition]:
@@ -572,7 +642,21 @@ def prepare_context_or_reuse_seal(
                         resolve_discoveries=resolve_discoveries, policies_for=extension_policy_resolver,
                         automatic_tool_ids=automatic, restoring=rebuild is not None or initial_assembly,
                     )
-                bodies = {}
+                receipt_bodies = {}
+                for item in items:
+                    if item.item_id not in missing_calls:
+                        continue
+                    identity = f"fork-tool-receipt:{item.item_id}"
+                    body = {"call_item_id": item.item_id}
+                    owner.register_context_contribution(
+                        session_id, thread_id, ContextContribution(
+                            contribution_id=identity, source_kind="fork_tool_receipt", source_revision="1",
+                            contribution_kind="fork_tool_receipt", body=body,
+                            content_hash=contribution_content_hash("fork_tool_receipt", body),
+                        ), checkpoint_ns=checkpoint_ns,
+                    )
+                    receipt_bodies[identity] = body
+                bodies = dict(receipt_bodies)
                 for contribution in source_contributions(batch):
                     owner.register_context_contribution(
                         session_id, thread_id, contribution, checkpoint_ns=checkpoint_ns,
@@ -592,6 +676,12 @@ def prepare_context_or_reuse_seal(
                         read_snapshot, plan_id=plan_id, tool_set=tool_set, committed_items=items,
                         predecessor=previous,
                     )
+                    if receipt_bodies:
+                        full_plan = replace(full_plan, contributions=tuple(
+                            replace(source, body=receipt_bodies[source.contribution_id])
+                            if source.contribution_id in receipt_bodies else source
+                            for source in full_plan.contributions
+                        ))
                     overlay_bodies = {}
                     contribution_resolver = ContributionResolver(full_plan.contributions)
                     for ref in full_plan.refs:
@@ -631,6 +721,7 @@ def prepare_context_or_reuse_seal(
                             provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
                             allow_provider_reprojection=allow_provider_reprojection,
                             deselected_source_ids=context_source_manager.deselected_skill_source_ids(),
+                            withdrawn_memory_refs=withdrawn_memory_refs,
                         )
                     compile_plan = full_plan
                     plan, preparation = compile_for(compile_plan, items)
@@ -641,8 +732,24 @@ def prepare_context_or_reuse_seal(
                     # 查找真实队首；仅在本次请求有完整工具边界后才能开始选入正文。
                     insert_at = next((index for index, ref in enumerate(full_plan.refs)
                                       if ref.ref_type != "canonical_item"), len(full_plan.refs))
+
+                    def has_catalog_member(server_id: str, revision: str) -> bool:
+                        return "invoke_extension_tool" in tool_set.tool_names and any(
+                            member.server_id == server_id and member.revision == revision
+                            for binding in activation_snapshot.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID
+                            for member in binding.members
+                        )
+
+                    def has_source_revision(resource_id: str, source_id: str, minimum: int) -> bool:
+                        return any(
+                            binding.resource_id == resource_id
+                            and int(dict(binding.source_lineage_ref.sources).get(source_id, "0")) >= minimum
+                            for binding in activation_snapshot.bindings
+                        )
+
                     for item in owner._storage.executions.composer_supplement_items(
                         read_snapshot, execution_id=execution_id, turn_id=turn_id, after_sequence=item_sequence,
+                        has_catalog_member=has_catalog_member, has_source_revision=has_source_revision,
                     ):
                         trial_items = (*items, item)
                         trial = replace(compile_plan, refs=(*compile_plan.refs[:insert_at],
@@ -717,7 +824,8 @@ def prepare_context_or_reuse_seal(
                     ),
                     retained_source_assembly=previous,
                     retained_source_refs=frozenset((ref_id, identity[1]) for ref_id, identity
-                                                  in _frozen_source_refs(previous)[0].items()) if previous is not None else frozenset(),
+                                                  in _frozen_source_refs(previous)[0].items()) - withdrawn_memory_refs
+                    if previous is not None else frozenset(),
                     retained_source_bodies=previous_bodies,
                     provider_profile=f"{target_format}:{provider_version}", turn_id=turn_id,
                     allow_provider_reprojection=allow_provider_reprojection,
@@ -731,15 +839,11 @@ def prepare_context_or_reuse_seal(
                     raise ValueError("compaction-coverage-mismatch: 模拟范围与冻结候选不一致")
                 replacing_ids = set(replacing)
                 coverage = tuple(ref for ref in canonical if ref.ref_id in replacing_ids)
-                summary_sources = {}
-                if any(ref.semantic_kind == "compaction_summary" for ref in frozen.refs):
-                    with owner._storage.storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
-                        summary_sources = read_summary_sources(connection, frozen)
                 summary = build_candidate_summary_item(
-                    frozen, result, item_sequence=max((item.item_sequence for item in items), default=0) + 1,
+                    frozen, result, covered_item_ids=replacing,
+                    item_sequence=max((item.item_sequence for item in items), default=0) + 1,
                     checkpoint_id=f"preview:{frozen.candidate_id}", execution_id=execution_id,
                     turn_id=turn_id, timestamp="1970-01-01T00:00:00Z",
-                    summary_sources=summary_sources,
                 )
                 return project_replacement(coverage, summary, frozen.candidate_id)
 

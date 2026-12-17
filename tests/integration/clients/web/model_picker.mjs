@@ -45,9 +45,9 @@ async function open(session) {
   result.composerOpenMs.push({ sessionId: session.session_id, elapsedMs: performance.now() - started });
   return thread;
 }
-const menu = () => page.locator('.action-widget:not(.action-list-submenu-panel)');
+const menu = () => page.locator('.boxteam-search-dropdown');
 const modelLabels = { default: '默认', backup: '备用方案' };
-const row = model => menu().locator('.monaco-list-row').filter({ has: page.locator('.title', { hasText: new RegExp(`^${modelLabels[model] ?? `picker-${model}`}$`) }) });
+const row = model => menu().getByRole('option').filter({ has: page.locator('.search-dropdown-label', { hasText: new RegExp(`^${modelLabels[model] ?? `picker-${model}`}$`) }) });
 async function picker(thread) {
   await thread.locator('.composer-model-pill').click();
   await expect(menu()).toBeVisible();
@@ -72,7 +72,7 @@ async function choose(thread, model) {
   await expect(thread.locator('.composer-model-label')).toHaveText(modelLabels[model]);
 }
 const quick = () => page.locator('.quick-input-widget');
-const preference = name => page.locator('.action-list-submenu-panel .action-container').getByText(name, { exact: true });
+const preference = name => menu().locator('.monaco-hover .action-container').getByText(name, { exact: true });
 async function itemAction(thread, plan, name) {
   if (!await menu().isVisible()) await picker(thread);
   await row(plan).hover();
@@ -308,9 +308,18 @@ async function verifyPicker() {
   if (await menu().isVisible()) await page.keyboard.press('Escape');
   await choose(thread, 'backup');
   await choose(thread, 'default');
-  await picker(thread);
-  await page.screenshot({ path: path.join(fixture.artifacts, 'composer-model-menu.png') });
-  await page.keyboard.press('Escape');
+  for (const theme of ['initial', 'toggled']) {
+    if (theme === 'toggled') await command('workbench.action.toggleLightDarkThemes');
+    await picker(thread);
+    const scan = execFileSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+      `http://127.0.0.1:${fixture.cdpPort}`, '--selector', '.boxteam-search-dropdown'], {
+      encoding: 'utf8', timeout: 25000,
+    });
+    await writeFile(path.join(fixture.artifacts, `composer-model-contrast-${theme}.log`), scan);
+    await page.screenshot({ path: path.join(fixture.artifacts, `composer-model-menu-${theme}.png`) });
+    await page.keyboard.press('Escape');
+  }
+  await command('workbench.action.toggleLightDarkThemes');
   if (await page.locator('.part.sidebar').isVisible()) await command('workbench.action.toggleSidebarVisibility');
   await page.setViewportSize({ width: 460, height: 650 });
   await picker(thread);

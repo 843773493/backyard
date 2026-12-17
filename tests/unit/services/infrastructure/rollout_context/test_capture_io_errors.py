@@ -70,14 +70,21 @@ def frozen(capture_files: CaptureFiles) -> CaptureFiles:
     return seal_capture_files(capture_files)
 
 
-def seal_capture_files(item: CaptureFiles) -> CaptureFiles:
-    marker = capture.publish_captured_snapshot(item.record, item.snapshot)
+def seal_capture_files(item: CaptureFiles, *, export: bool = True) -> CaptureFiles:
+    marker = capture.publish_captured_snapshot(item.record, item.snapshot, export=export)
     return replace(item, record=replace(
         item.record, state="source_captured", marker_sha256=marker, snapshot_sha256=item.snapshot.snapshot_sha256,
         source_point_json=item.snapshot.source_point.frozen_json(
             preimage_hash=item.record.preimage_hash, snapshot_sha256=item.snapshot.snapshot_sha256, marker_sha256=marker,
         ),
     ))
+
+
+def test_local_capture_recovers_without_export_index(capture_files: CaptureFiles) -> None:
+    item = seal_capture_files(capture_files, export=False)
+    assert not (item.root / capture.TRANSFER_INDEX_NAME).exists()
+    restored, marker = capture.read_captured_snapshot(item.sessions, item.record)
+    assert restored == item.snapshot and marker == item.record.marker_sha256
 
 
 @pytest.mark.parametrize("phase", ["scan", "file_fsync", "write", "replace", "final_fsync"])
@@ -108,7 +115,7 @@ def test_publication_native_failure_keeps_original_and_never_claims_a_new_hash(
     with monkeypatch.context() as patch:
         patch.setattr(owner, operation, fail)
         with pytest.raises(PermissionError) as caught:
-            capture.publish_captured_snapshot(item.record, item.snapshot)
+            capture.publish_captured_snapshot(item.record, item.snapshot, export=False)
     assert caught.value.__cause__ is native and caught.value.errno == errno.EACCES
     assert caught.value.filename is None and str(item.root) not in str(caught.value)
     assert "artifact=fork_capture stage=publication" in str(caught.value) and str(item.root) in caplog.text
@@ -168,7 +175,7 @@ def test_marker_publication_rejects_symbolic_directory_without_publishing(captur
     link = item.root / "private-symlink"
     link.symlink_to(item.snapshot.captured_root, target_is_directory=True)
     with pytest.raises(RuntimeError, match="含符号链接目录"):
-        capture.publish_captured_snapshot(item.record, item.snapshot)
+        capture.publish_captured_snapshot(item.record, item.snapshot, export=False)
     assert link.is_symlink() and not (item.root / "captured.json").exists()
 
 

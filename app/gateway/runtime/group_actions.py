@@ -42,6 +42,7 @@ from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
     """由 controller 共享同一注册表、启动参数和配置 owner 调用。"""
 
+    _installation_stopping: bool
     _registry: GatewayWorkspaceRegistry
     _project_root: Path
     _log_dir: Path
@@ -87,6 +88,8 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
         workspace_id = target.workspace_id
         # 拓扑操作先串行，随后在唯一 owner 锁内重核合同；成员不能各拿 shard 锁。
         async with self._registry.backend_topology_lock:
+            if self._installation_stopping:
+                raise RuntimeError("本机正在关闭以应用组件更新")
             target = self._registry.resolve(workspace_id)
             if remove_target:
                 self._registry.validate_target_removal(workspace_id, owner="manual_crud")

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import io
 import json
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
@@ -31,7 +32,6 @@ from app.core.execution_identity import (
     set_current_gateway_id,
 )
 from app.core.identifier import create_prefixed_id, create_uuid_hex
-from app.core.job_event_bus import JobEventBus
 from app.core.phase_observer import observe_phase_sync
 from app.core.resource_uri import resource_display_uri
 from app.core.session_control_store.contracts import ThreadSelection
@@ -42,7 +42,6 @@ from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
-    TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.domain.itemized.hashing import canonical_json_bytes, content_hash, sha256_jcs
@@ -50,7 +49,6 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import RuntimeNoticePayload
 from app.domain.itemized.serialization import normalize_wire_request
 from app.prompting import PromptSection, internal_message_factory
-from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.message import (
     AttachmentRef,
     MessageCreateRequest,
@@ -108,7 +106,7 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
         buffer = io.BytesIO()
         Image.new("RGB", (4, 4), color=(240, 30, 20)).save(buffer, format="PNG")
         body = buffer.getvalue()
-    message = await case.messages.create(owner.session_id, MessageCreateRequest(
+    message = await case.messages.prepare_user_input(owner.session_id, MessageCreateRequest(
         content=prepared.content, metadata=prepared.metadata,
         attachments=[AttachmentRef(file_id="inline:internal", name="input", content_type=media_type,
             data_url=f"data:{media_type};base64," + base64.b64encode(body).decode())],
@@ -264,7 +262,6 @@ class MessageLifetimeCase:
     messages: MessageService
     orchestrator: SessionMessageOrchestrator
     owner: MutationIntentOwner
-    identity: TurnExecutionIdentity
     started_jobs: list[str]
 
     async def delete_thread(self) -> None:
@@ -286,10 +283,6 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
     store = AttachmentBlobStore(root, leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite"))
     resolver = store._path_resolver
     thread_id = resolver.main_thread_id(session_id)
-    identity = TurnExecutionIdentity(
-        job_id=create_prefixed_id("job"), turn_id=create_prefixed_id("turn"),
-        admission_idempotency_key=create_prefixed_id("adm"),
-    )
     started_jobs = []
 
     async def resolve_input_selection(selected_session_id, selected_thread_id, *, expected_revision=None, agent_id=None):
@@ -301,25 +294,19 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
     async def resolve_main_thread(_session_id):
         return thread_id
 
-    async def run_preparation(_session_id, operation):
+    async def run_preparation(_session_id, operation, *, thread_id):
         return await operation()
 
-    async def start_job(_session_id, _content, **kwargs):
-        queued_input = SimpleNamespace(
-            session_id=_session_id, message=_content, job_id=identity.job_id,
-            **kwargs,
-        )
-        messages.accept_job_input(queued_input, queue_input=ExecutionQueueInput(
-            execution_binding=queued_input.execution_binding, message_id=queued_input.message_id,
-            agent_id=queued_input.agent_id, model_plan_id=queued_input.message_metadata["boxteam_model_plan_id"],
-            queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=queued_input.message_created_at,
-        ))
-        started_jobs.append(kwargs["message_id"])
-        return JobDispatchSnapshotDTO(
-            session_id=session_id, thread_id=thread_id, job_id=identity.job_id,
-            job_status="running", active_job_id=identity.job_id,
-            queued_jobs_ahead=0, queued_job_count=0, pending_job_count=1,
-        )
+    @asynccontextmanager
+    async def write_admission(_session_id, *, thread_id):
+        yield
+
+    async def dispatch_composer_input(session_id, thread_id):
+        head = saver.composer_queue_head(session_id, thread_id)
+        if head is not None:
+            saver.claim_composer_root(session_id, thread_id, operation_id=head.operation_id,
+                                      claim_owner="attachment-test", completed_execution_id=None)
+            started_jobs.append(head.message_id)
 
     with RolloutCheckpointSaver(sessions, attachment_store=store) as saver:
         messages = MessageService(
@@ -331,19 +318,18 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
             message_service=messages,
             session_service=SimpleNamespace(
                 resolve_thread_input_selection=resolve_input_selection,
-                resolve_main_thread=resolve_main_thread, path_resolver=resolver,
+                resolve_main_thread=resolve_main_thread, path_resolver=resolver, session_write_admission=write_admission,
             ),
             job_service=SimpleNamespace(
                 thread_input_admission=ThreadInputAdmission().hold,
-                run_session_preparation=run_preparation, start_job=start_job,
-                reserve_user_execution_identity=lambda: identity,
+                run_session_preparation=run_preparation, dispatch_composer_input=dispatch_composer_input,
             ),
-            job_event_bus=JobEventBus(), attachment_holder=store.deletion_holder,
+            attachment_holder=store.deletion_holder,
         )
         yield MessageLifetimeCase(
             store, saver, messages, orchestrator,
             MutationIntentOwner(session_id=session_id, thread_id=thread_id),
-            identity, started_jobs,
+            started_jobs,
         )
     store.close()
 
@@ -401,7 +387,7 @@ async def test_message_http_retry_accepts_same_attachment_after_failed_upload(
         envelope = response.json()
         assert envelope["request_id"] == response.headers["x-request-id"]
         accepted = envelope["data"]
-        assert accepted["dispatch"]["session_id"] == session_id
+        assert accepted["session_id"] == session_id
         assert accepted["thread_id"] == thread_id
         assert case.started_jobs == [accepted["message_id"]]
         assert dict(case.store._catalog.connection.execute(
@@ -429,71 +415,49 @@ async def test_message_http_retry_accepts_same_attachment_after_failed_upload(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("entry", "pause_at", "cancel"),
-    [
-        ("create", "after_upload", False),
-        ("create", "acceptance", False),
-        ("create", "acceptance", True),
-        ("prepared", "acceptance", False),
-        ("prepared", "acceptance", True),
-    ],
-)
+@pytest.mark.parametrize(("pause_at", "cancel"), [
+    ("after_upload", False), ("acceptance", False), ("acceptance", True),
+])
 async def test_thread_delete_drains_message_before_releasing_real_attachment(
-    message_lifetime_case, monkeypatch, entry, pause_at, cancel,
+    message_lifetime_case, monkeypatch, pause_at, cancel,
 ):
     case = message_lifetime_case
     session_id, thread_id = case.owner.session_id, case.owner.thread_id
-    prepared = None
     attachment = AttachmentRef(
         file_id="inline:message-race", name="race.txt", content_type="text/plain",
         data_url="data:text/plain;base64," + base64.b64encode(BODY).decode(),
     )
-    if entry == "prepared":
-        prepared = await case.messages.create(
-            session_id, MessageCreateRequest(role="user", content="读取附件", attachments=[attachment]),
-            thread_id=thread_id,
-        )
 
     paused = Event()
     release = Event()
     accepted = []
-    create = case.messages.create
-    accept = case.messages.accept_user_message
+    prepare = case.messages.prepare_user_input
+    enqueue = case.messages.enqueue_composer_input
 
-    async def paused_create(*args, **kwargs):
-        message = await create(*args, **kwargs)
+    async def paused_prepare(*args, **kwargs):
+        message = await prepare(*args, **kwargs)
         paused.set()
         await asyncio.to_thread(release.wait, 5)
         return message
 
-    def paused_accept(message, *, execution_identity, queue_input):
+    def paused_enqueue(message, **kwargs):
         if pause_at == "acceptance":
             paused.set()
             assert release.wait(5), "测试未释放真实 acceptance worker"
-        record = accept(message, execution_identity=execution_identity, queue_input=queue_input)
-        canonical = case.saver.accepted_user_message(
-            session_id, thread_id=thread_id,
-            job_id=execution_identity.job_id, message_id=message.message_id,
-        )[1]
+        receipt = enqueue(message, **kwargs)
         data = case.store.read(session_id, message.attachments[0].file_id).data
-        accepted.append((message, canonical, data))
-        return record
+        accepted.append((message, data))
+        return receipt
 
     if pause_at == "after_upload":
-        monkeypatch.setattr(case.messages, "create", paused_create)
-    monkeypatch.setattr(case.messages, "accept_user_message", paused_accept)
-    if prepared is None:
-        operation = case.orchestrator.submit_user_message(
-            session_id,
-            MessageRunRequest(run=RunOptions(), message=MessageCreateRequest(
-                role="user", content="读取附件", attachments=[attachment],
-            ), operation_id=new_message_operation_id()),
-        )
-    else:
-        operation = case.orchestrator.dispatch_prepared_message(
-            session_id, prepared, execution_binding=case.identity,
-        )
+        monkeypatch.setattr(case.messages, "prepare_user_input", paused_prepare)
+    monkeypatch.setattr(case.messages, "enqueue_composer_input", paused_enqueue)
+    operation = case.orchestrator.submit_user_message(
+        session_id,
+        MessageRunRequest(run=RunOptions(), message=MessageCreateRequest(
+            role="user", content="读取附件", attachments=[attachment],
+        ), operation_id=new_message_operation_id()),
+    )
     dispatch = asyncio.create_task(operation)
     deletion = None
     try:
@@ -519,12 +483,10 @@ async def test_thread_delete_drains_message_before_releasing_real_attachment(
             result = await dispatch
             assert result.thread_id == thread_id
         await deletion
-        ((message, canonical, data),) = accepted
-        assert canonical.response_metadata["attachments"][0]["file_id"] == file_id
+        ((message, data),) = accepted
+        assert message.attachments[0].file_id == file_id
         assert message.attachments[0].data_url is None
-        assert file_id in str(canonical.content)
         assert data == BODY
-        assert case.started_jobs == ([] if cancel else [message.message_id])
         assert case.store._catalog.connection.execute(
             "SELECT attachment_id FROM attachment_directory_associations WHERE session_id=? AND state='active'", (session_id,),
         ).fetchall() == []
@@ -555,25 +517,17 @@ async def test_native_attachment_ingress_freezes_one_uri_for_dispatch_and_cold_h
         value = {"relative": f"assets/{asset.name}", "absolute": str(asset), "uri": expected_uri}[entry]
         # 用户正文保留原字节，只有系统生成的资源字段归一。
         text = f"请阅读 {asset}"
-        prepared = await case.messages.create(
+        accepted = await case.orchestrator.submit_user_message(
             case.owner.session_id,
-            MessageCreateRequest(content=text, attachments=[AttachmentRef(file_id=value)]),
+            MessageRunRequest(message=MessageCreateRequest(content=text, attachments=[AttachmentRef(file_id=value)]),
+                              run=RunOptions(), operation_id=new_message_operation_id()),
+            thread_id=case.owner.thread_id,
         )
         expected = AttachmentRef(file_id=expected_uri, name=asset.name, content_type="application/pdf")
-        assert prepared.attachments == [expected]
-        queue = await case.orchestrator._job_event_bus.subscribe(case.identity.job_id, subscriber_kind="test_attachments")
-        accepted = await case.orchestrator.dispatch_prepared_message(
-            case.owner.session_id, prepared, execution_binding=case.identity,
-        )
-        assert case.started_jobs == [prepared.message_id]
-        event = queue.get_nowait()
-        assert event.type == "message_created"
-        event_attachments = event.model_dump(mode="json")["payload"]["attachments"]
-        assert event_attachments == [expected.model_dump(exclude={"data_url"})]
-        assert str(root) not in json.dumps(event_attachments, ensure_ascii=False)
+        assert case.started_jobs == [accepted.message_id]
         frozen = case.saver.accepted_user_message(
             case.owner.session_id, thread_id=case.owner.thread_id,
-            job_id=accepted.job_id, message_id=prepared.message_id,
+            job_id=accepted.job_id, message_id=accepted.message_id,
         )[1]
         assert frozen.content[0] == {"type": "text", "text": text}
         generated = frozen.content[1:]
@@ -586,7 +540,7 @@ async def test_native_attachment_ingress_freezes_one_uri_for_dispatch_and_cold_h
         with RolloutCheckpointSaver(root / ".boxteam" / "sessions", attachment_store=case.store) as cold:
             restored = cold.accepted_user_message(
                 case.owner.session_id, thread_id=case.owner.thread_id,
-                job_id=accepted.job_id, message_id=prepared.message_id,
+                job_id=accepted.job_id, message_id=accepted.message_id,
             )[1]
             assert restored == frozen
     finally:

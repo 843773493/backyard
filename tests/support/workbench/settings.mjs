@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
 import { pasteEditorText } from './file-preview.mjs';
 
+export async function chooseConfigurationScope(page, trigger, label) {
+  await trigger.click();
+  const list = page.locator('.boxteam-search-dropdown').getByRole('listbox');
+  await list.getByRole('option', { name: label, exact: true }).click();
+  await expect(list).toBeHidden();
+}
+
 /** 只读实际存储，用于核对产品保存结果，不替设置服务写入。 */
 export async function readSavedSettings(page) {
   return page.evaluate(async () => {

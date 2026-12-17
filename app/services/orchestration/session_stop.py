@@ -40,7 +40,7 @@ class SessionStopService:
         self, *, sessions: SessionService, jobs: JobServiceProtocol,
         interrupt: SessionInterruptService, resources: SessionResourceProviderRegistry,
         policy: Callable[[Literal["interrupt", "stop"]], SessionStopPolicy],
-        drain_collaboration: Callable[[str, str | None, bool], Awaitable[None]],
+        drain_collaboration: Callable[[str, str | None, bool, bool], Awaitable[None]],
         pause_goal: Callable[[str, str | None], Awaitable[None]],
         close_runtime: Callable[[str, str | None], Awaitable[None]],
         holders: tuple[OperationHolderGate, ...],
@@ -218,6 +218,6 @@ class SessionStopService:
     ) -> None:
         await self._resources.cleanup_session(session_id, policy=policy, thread_id=thread_id)
         if policy.collaboration == "stop":
-            await self._drain_collaboration(session_id, thread_id, archiving)
+            await self._drain_collaboration(session_id, thread_id, archiving, policy is DELETE_SESSION_POLICY)
         if policy.thread_runtime == "close":
             await self._close_runtime(session_id, thread_id)

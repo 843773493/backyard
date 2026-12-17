@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Protocol
 
 from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.phase_observer import observe_phase
-from app.core.session_control_primitives import validate_claim_fields
 from app.core.session_control_store import (
     CommunicationInboxRecord,
     SessionControlStore,
@@ -134,18 +133,15 @@ class InboxAdmissionWorker:
         lease_settlement: SessionLeaseSettlement,
         claim_owner: str,
         binder: InboxAdmissionBinder,
-        claim_generation: int = 1,
     ) -> None:
         if not isinstance(store, SessionControlStore):
             raise TypeError(f"store 必须是 SessionControlStore: {store!r}")
-        validate_claim_fields(claim_owner, claim_generation)
         if not callable(binder):
             raise TypeError("InboxAdmissionWorker 必须注入可调用的 binder")
         self._store = store
         self._session_id = session_id
         self._lease_settlement = lease_settlement
         self._claim_owner = claim_owner
-        self._claim_generation = claim_generation
         self._binder = binder
         self._started = False
 
@@ -192,6 +188,8 @@ class InboxAdmissionWorker:
     ) -> InboxAdmissionAttempt:
         """消费单条 inbox；claim 冲突按并发契约分类，binder 失败记录。"""
         communication_id = inbox.communication_id
+        # 领取代次只在当前收件内递增。定点处理无需读取其它收件。
+        claim_generation = (inbox.admission_claim_generation or 0) + 1
         lease = self._store.find_lease_by_operation("communication-target|" + communication_id)
         if lease is None or lease.operation_kind != "communication_target" or lease.preimage_hash != inbox.payload_hash:
             raise RuntimeError("通信 inbox 缺少同 identity/hash 的原 lifecycle lease")
@@ -202,7 +200,7 @@ class InboxAdmissionWorker:
                 self._store.claim_communication_inbox_admission(
                     communication_id,
                     claim_owner=self._claim_owner,
-                    claim_generation=self._claim_generation,
+                    claim_generation=claim_generation,
                 )
         except RuntimeError:
             current = self._store.get_communication_inbox(communication_id)
@@ -224,7 +222,9 @@ class InboxAdmissionWorker:
                 )
             raise
         try:
-            await observe_phase(communication_id, "communication.inbox.claimed")
+            await observe_phase(communication_id, "communication.inbox.claimed", details={
+                "session_id": inbox.session_id, "thread_id": inbox.target_thread_id,
+            })
             binding = await binder(InboxAdmissionTarget(inbox=inbox))
             if not isinstance(binding, InboxExecutionBinding):
                 raise TypeError(f"binder 返回类型非法: {type(binding).__name__}")
@@ -239,7 +239,7 @@ class InboxAdmissionWorker:
                     execution_id=binding.execution_id,
                     turn_id=binding.turn_id,
                     claim_owner=self._claim_owner,
-                    claim_generation=self._claim_generation,
+                    claim_generation=claim_generation,
                 )
                 current_lease = self._store.assert_lease_current(lease)
                 if current_lease.state == "settling":
@@ -261,7 +261,9 @@ class InboxAdmissionWorker:
                 reason = "target-archived" if isinstance(error, SessionArchiveConflictError) else "target-deleted"
                 return self._cancel_inbox(inbox, lease, reason=reason)
         except asyncio.CancelledError:
-            await self._record_failure(communication_id, lease, "inbox worker 已停止，原 admission 保留待恢复")
+            await self._record_failure(
+                communication_id, lease, claim_generation, "inbox worker 已停止，原 admission 保留待恢复",
+            )
             raise
         except Exception as error:
             if isinstance(error, RuntimeError) and (withdrawn := self._withdrawn_attempt(communication_id)) is not None:
@@ -275,7 +277,7 @@ class InboxAdmissionWorker:
                 if isinstance(system_code := getattr(error, name, None), int):
                     message += f", {name}={system_code}"
             logger.error("%s；完整诊断见异常链", message, exc_info=error)
-            return await self._record_failure(communication_id, lease, message)
+            return await self._record_failure(communication_id, lease, claim_generation, message)
         return InboxAdmissionAttempt(
             communication_id=communication_id,
             outcome="bound",
@@ -302,6 +304,7 @@ class InboxAdmissionWorker:
         self,
         communication_id: str,
         lease: SessionOperationLease,
+        claim_generation: int,
         message: str,
     ) -> InboxAdmissionAttempt:
         """记录 last_error 并保持 target_accepted 可恢复；返回失败 attempt。"""
@@ -310,7 +313,7 @@ class InboxAdmissionWorker:
                 self._store.record_communication_inbox_admission_failure(
                     communication_id,
                     claim_owner=self._claim_owner,
-                    claim_generation=self._claim_generation,
+                    claim_generation=claim_generation,
                     last_error=message,
                 )
         except (RuntimeError, KeyError, OSError, sqlite3.Error) as record_error:

@@ -22,6 +22,7 @@ from app.domain.itemized.enums import (
     TurnStatus,
 )
 from app.domain.itemized.errors import ItemSchemaError
+from app.domain.itemized.execution_admission import DISPATCH_REJECTED
 from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.records import (
     CanonicalItemRecord,
@@ -29,7 +30,11 @@ from app.domain.itemized.records import (
 from app.domain.itemized.validation import validate_turn_transition
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     execution_lost_tool_results,
+    has_execution_preparation,
     read_terminal_result,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    set_context_selection,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     load_committed_idempotency_commit,
@@ -187,7 +192,7 @@ class RolloutExecutionsMixin:
                     completion_deadline=completion_deadline,
                 )
             turn = connection.execute(
-                "SELECT status, final_item_id, last_execution_id, initial_execution_id FROM turn_records "
+                "SELECT status, final_item_id, last_execution_id, initial_execution_id, root_input_item_id FROM turn_records "
                 "WHERE session_id = ? AND thread_id = ? AND turn_id = ?",
                 (session_id, owner_thread_id, turn_id),
             ).fetchone()
@@ -516,19 +521,6 @@ class RolloutExecutionsMixin:
                             _now(),
                         )
             if new_message_sequences:
-                commit_update = connection.execute(
-                    "UPDATE storage_commits SET first_message_sequence = ?, "
-                    "last_message_sequence = ? WHERE commit_id = ?",
-                    (
-                        min(new_message_sequences),
-                        max(new_message_sequences),
-                        commit_id,
-                    ),
-                )
-                if commit_update.rowcount != 1:
-                    raise RuntimeError(
-                        "terminal convergence storage commit message sequence 更新失败"
-                    )
                 meta_update = connection.execute(
                     "UPDATE database_meta SET last_message_sequence = ?, "
                     "history_view_revision = history_view_revision + 1, "
@@ -550,6 +542,12 @@ class RolloutExecutionsMixin:
                 admission = self._read_execution_admission_connection(connection, session_id=session_id,
                     thread_id=owner_thread_id, execution_id=execution_id, checkpoint_ns=checkpoint_ns)
                 self._publish_queued_turn(connection, admission, checkpoint_ns=checkpoint_ns)
+            if failure is not None and failure.get("code") == DISPATCH_REJECTED and turn[3] == execution_id:
+                if outcome != ControlOutcome.CANCELLED.value or has_execution_preparation(connection, execution_id):
+                    raise ValueError("只有准备前拒绝派发可以从模型选取撤回原任务根")
+                # 取消历史仍可读，未派发任务正文不进入后续模型请求。
+                view_id = self._storage._writable_active_context_view_id(connection, checkpoint_ns)
+                set_context_selection(connection, view_id, turn[4], selected=False)
             timestamp = _now()
             execution_update = connection.execute(
                 "UPDATE executions SET outcome = ?, updated_at = ? "
@@ -602,6 +600,7 @@ class RolloutExecutionsMixin:
                     "json_extract(tail.projection_manifest_json,'$.projection_group.size')-1),item.item_id) "
                     "JOIN messages message ON message.jsonl_offset=anchor.jsonl_offset "
                     "AND message.jsonl_length=anchor.jsonl_length "
+                    "JOIN message_projections projection USING(message_sequence) "
                     "WHERE item.item_id=? AND message.turn_id=? AND message.role='assistant'",
                     (final_item_id, turn_id),
                 ).fetchall()
@@ -618,20 +617,13 @@ class RolloutExecutionsMixin:
                     final_message_row[1], field="messages.message_id"
                 )
                 item_projection_update = connection.execute(
-                    "UPDATE item_projections SET phase = 'final_answer', updated_at = ? WHERE item_id = ?",
+                    "UPDATE item_projections SET phase = 'final_answer', updated_at = ? "
+                    "WHERE item_sequence=(SELECT item_sequence FROM item_catalog WHERE item_id=?)",
                     (timestamp, final_item_id),
                 )
                 if item_projection_update.rowcount != 1:
                     raise RuntimeError(
                         "terminal convergence final item projection 更新失败"
-                    )
-                message_projection_update = connection.execute(
-                    "UPDATE message_projections SET phase = 'final_answer', updated_at = ? WHERE message_sequence = ?",
-                    (timestamp, final_message_sequence),
-                )
-                if message_projection_update.rowcount != 1:
-                    raise RuntimeError(
-                        "terminal convergence final message projection 更新失败"
                     )
                 turn_projection_update = connection.execute(
                     "UPDATE turns SET final_message_sequence = ?, "

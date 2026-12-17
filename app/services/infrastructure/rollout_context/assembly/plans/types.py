@@ -24,7 +24,7 @@ class ContextPlanRegistration:
     draft: ContextRequestPlan
     creation_hash: str
     draft_hash: str
-    draft_json: str = field(repr=False)
+    draft_manifest: bytes = field(repr=False)
     revision: int
     plan_state: str
     assembly_id: str | None

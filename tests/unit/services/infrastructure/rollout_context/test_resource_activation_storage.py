@@ -102,7 +102,7 @@ def _execution_snapshot(
         turn_id=turn_id, root_item_id=f"item-root-{turn_id}", initial_execution_id=execution_id,
     )
     return ResourceActivationSnapshotRef(
-        activation_snapshot_id=f"execution:{SESSION_ID}:{storage.storage.main_thread_id(SESSION_ID)}:{turn_id}",
+        activation_snapshot_id=f"activation-{turn_id}",
         snapshot_kind="execution",
         activation_policy_revision=POLICY.revision,
         activation_policy_hash=POLICY.hash,
@@ -123,7 +123,7 @@ def _model_call_snapshot(
     storage: RolloutContextStore,
 ) -> ResourceActivationSnapshotRef:
     return ResourceActivationSnapshotRef(
-        activation_snapshot_id=parent.activation_snapshot_id + ":call-1",
+        activation_snapshot_id=parent.activation_snapshot_id + "-call-1",
         snapshot_kind="model_call",
         activation_policy_revision=parent.activation_policy_revision,
         activation_policy_hash=parent.activation_policy_hash,
@@ -221,7 +221,7 @@ def test_cold_activation_read_shares_snapshot_with_parent_lineage(
         connections, snapshots, details, resolutions = [], [], [], []
         connect = backend._connect
         open_snapshot = backend.open_read_snapshot
-        resolve = SessionCatalogPathResolver.resolve_thread_node
+        open_threads = SessionCatalogPathResolver._open_published_threads
         read_detail = DetailFiles.read
 
         def observe_connect(*args, **kwargs):
@@ -234,9 +234,9 @@ def test_cold_activation_read_shares_snapshot_with_parent_lineage(
             snapshots.append(snapshot)
             return snapshot
 
-        def observe_resolve(resolver, session_id, thread_id):
-            resolutions.append((session_id, thread_id))
-            return resolve(resolver, session_id, thread_id)
+        def observe_open_threads(resolver, session_id, thread_ids, **kwargs):
+            resolutions.append((session_id, thread_ids))
+            return open_threads(resolver, session_id, thread_ids, **kwargs)
 
         def observe_detail(files, *args, **kwargs):
             details.append(kwargs.get("snapshot"))
@@ -256,7 +256,7 @@ def test_cold_activation_read_shares_snapshot_with_parent_lineage(
         with monkeypatch.context() as observe:
             observe.setattr(backend, "_connect", observe_connect)
             observe.setattr(backend, "open_read_snapshot", observe_snapshot)
-            observe.setattr(SessionCatalogPathResolver, "resolve_thread_node", observe_resolve)
+            observe.setattr(SessionCatalogPathResolver, "_open_published_threads", observe_open_threads)
             observe.setattr(DetailFiles, "read", observe_detail)
             for _ in range(2):
                 connections.clear()
@@ -509,7 +509,7 @@ def test_tampered_catalog_lineage_digest_is_rejected(
     activation_store.save_snapshot(snapshot)
     with closing(sqlite3.connect(storage.storage.index_path(SESSION_ID, ""))) as connection:
         connection.execute(
-            "UPDATE resource_activation_snapshots SET lineage_manifest_digest = ?",
+            "UPDATE resource_activation_snapshot_facts SET lineage_manifest_digest = ?",
             ("sha256:jcs:v1:" + "e" * 64,),
         )
         connection.commit()
@@ -531,7 +531,7 @@ def test_tampered_binding_count_is_rejected(
     activation_store.save_snapshot(snapshot)
     with closing(sqlite3.connect(storage.storage.index_path(SESSION_ID, ""))) as connection:
         connection.execute(
-            "UPDATE resource_activation_snapshots SET binding_count = 7"
+            "UPDATE resource_activation_snapshot_facts SET binding_count = 7"
         )
         connection.commit()
     with pytest.raises(ResourceActivationStoreError) as error:
@@ -564,7 +564,7 @@ def test_lineage_manifest_is_protected_and_absent_from_catalog(
     assert lineage_manifest_digest(snapshot) != snapshot.bindings[0].source_lineage_digest
     with closing(sqlite3.connect(storage.storage.index_path(SESSION_ID, ""))) as connection:
         stored_digest = connection.execute(
-            "SELECT lineage_manifest_digest FROM resource_activation_snapshots"
+            "SELECT lineage_manifest_digest FROM resource_activation_snapshot_headers"
         ).fetchone()[0]
     assert stored_digest == lineage_manifest_digest(snapshot)
 
@@ -583,10 +583,6 @@ def test_bind_assembly_requires_committed_snapshot(
             connection,
             snapshot=snapshot,
             assembly_id="assembly-1",
-            plan_id="plan-1",
-            plan_hash="plan-hash",
-            request_hash="request-hash",
-            selection_manifest_hash="selection-hash",
         )
     assert error.value.code == "resource-activation-hash-mismatch"
 
@@ -605,10 +601,6 @@ def test_bind_assembly_requires_committed_snapshot(
             connection,
             snapshot=snapshot,
             assembly_id="assembly-1",
-            plan_id="plan-1",
-            plan_hash="plan-hash",
-            request_hash="request-hash",
-            selection_manifest_hash="selection-hash",
         )
         connection.commit()
 
@@ -856,8 +848,12 @@ def test_old_protected_manifest_is_rejected_even_with_valid_catalog_digest(
     )
     with closing(sqlite3.connect(storage.storage.index_path(SESSION_ID, ""))) as connection:
         connection.execute(
-            "UPDATE resource_activation_snapshots SET lineage_detail_ref = ?, lineage_manifest_digest = ?",
-            (canonical_json_bytes(old_ref.to_dict()).decode(), sha256_jcs(old_body)),
+            "UPDATE resource_activation_snapshots SET lineage_detail_ref = ?",
+            (canonical_json_bytes(old_ref.to_dict()).decode(),),
+        )
+        connection.execute(
+            "UPDATE resource_activation_snapshot_facts SET lineage_manifest_digest = ?",
+            (sha256_jcs(old_body),),
         )
         connection.commit()
     with pytest.raises(ResourceActivationStoreError) as rejected:

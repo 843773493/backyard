@@ -110,7 +110,7 @@ async def test_late_creation_receipt_recovers_same_terminal(
 async def managed_terminal(terminal_runtime: WorkspaceToolRuntime):
     container, sid, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(sid, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(sid, MessageCreateRequest(
         content="回执验证目录", attachments=[upload(b"keep-original-receipt")],
     ))
     ref, = message.attachments

@@ -1,4 +1,6 @@
-import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import { TooltipText } from "../../overlays/TooltipButton";
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { useActionFeedback, useDelayedBusy } from '../../feedback/ActionButton.js';
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import { useEffect, useRef, useState } from "react";
 import type {
@@ -39,7 +41,7 @@ type ResourcePanelProps = {
   loadedAt: string | null;
   sessionId: string;
   workspaceKey: string | null;
-  mainThread: ResourceThreadRef | null;
+  currentThread: ResourceThreadRef | null;
   extensionWindow?: boolean;
   inlinePreview?: boolean;
   activePreviewPath: string | null;
@@ -94,7 +96,7 @@ function ResourcePanelForOwner({
   loadedAt,
   sessionId,
   workspaceKey,
-  mainThread,
+  currentThread,
   extensionWindow = false,
   inlinePreview = false,
   activePreviewPath,
@@ -108,8 +110,9 @@ function ResourcePanelForOwner({
   onCreateConnection,
 }: ResourcePanelProps) {
   const [busyOperation, setBusyOperation] = useState<PendingResourceOperation | null>(null);
-  const [notice, setNotice] = useState("");
-  const [noticeTechnicalDetails, setNoticeTechnicalDetails] = useState("");
+  const [notice, setNotice] = useActionFeedback();
+  const [problem, setProblem] = useState("");
+  const refreshing = useDelayedBusy(loading);
   const [openedTerminal, setOpenedTerminal] = useState<OpenedResource | null>(null);
   const [openedBrowser, setOpenedBrowser] = useState<OpenedResource | null>(null);
   const [openGroups, setOpenGroups] = useState(DEFAULT_GROUP_OPEN);
@@ -143,8 +146,8 @@ function ResourcePanelForOwner({
     technicalDetails = "",
   ) => {
     if (!isCurrentRequest(requestId)) return;
-    setNotice(message);
-    setNoticeTechnicalDetails(technicalDetails);
+    setNotice(technicalDetails ? undefined : { id: String(requestId), message });
+    setProblem(technicalDetails ? [message, technicalDetails].filter(Boolean).join("\n") : "");
   };
 
   useEffect(() => {
@@ -160,7 +163,7 @@ function ResourcePanelForOwner({
     }
     presentNotice(
       openedTerminal.requestId,
-      t("resources.panel.terminalUnavailable", openedTerminal.resourceId, statusLabel(terminal.status)),
+      "", t("resources.panel.terminalUnavailable", openedTerminal.resourceId, statusLabel(terminal.status)),
     );
     setOpenedTerminal((current) => current?.requestId === openedTerminal.requestId ? null : current);
   }, [openedTerminal, resources]);
@@ -178,7 +181,7 @@ function ResourcePanelForOwner({
     }
     presentNotice(
       openedBrowser.requestId,
-      t("resources.panel.browserUnavailable", openedBrowser.resourceId, statusLabel(browser.status)),
+      "", t("resources.panel.browserUnavailable", openedBrowser.resourceId, statusLabel(browser.status)),
     );
     setOpenedBrowser((current) => current?.requestId === openedBrowser.requestId ? null : current);
   }, [openedBrowser, resources]);
@@ -211,8 +214,8 @@ function ResourcePanelForOwner({
       }
     }
     setBusyOperation({ requestId, resourceId });
-    setNotice("");
-    setNoticeTechnicalDetails("");
+    setNotice(undefined);
+    setProblem("");
     setOpenedTerminal(null);
     setOpenedBrowser(null);
     try {
@@ -260,8 +263,8 @@ function ResourcePanelForOwner({
     if (!mountedRef.current || !onOwnerControl) return;
     const requestId = beginRequest();
     setBusyOperation({ requestId, resourceId });
-    setNotice("");
-    setNoticeTechnicalDetails("");
+    setNotice(undefined);
+    setProblem("");
     try {
       await onOwnerControl(resourceId, action, thread);
       presentNotice(requestId, action === "promote" ? t("resources.panel.promoted") : t("resources.panel.associationsUpdated"));
@@ -278,7 +281,7 @@ function ResourcePanelForOwner({
     if (!mountedRef.current) return;
     const requestId = beginRequest();
     if (!workspaceKey) {
-      presentNotice(requestId, t("resources.panel.terminalOwnerMissing"));
+      presentNotice(requestId, "", t("resources.panel.terminalOwnerMissing"));
       return;
     }
     setOpenedTerminal({ requestId, resourceId });
@@ -289,27 +292,27 @@ function ResourcePanelForOwner({
     if (!mountedRef.current) return;
     const requestId = existingRequestId ?? beginRequest();
     if (!workspaceKey) {
-      presentNotice(requestId, t("resources.panel.browserOwnerMissing"));
+      presentNotice(requestId, "", t("resources.panel.browserOwnerMissing"));
       return;
     }
     setOpenedBrowser({ requestId, resourceId });
     onOpenBrowserPreview(resourceId);
     presentNotice(requestId, inlinePreview ? t("resources.panel.browserInline") : t("resources.panel.browserExtension"));
   };
-  const createThread = mainThread?.session_id === sessionId && mainThread.thread_id
-    ? mainThread
+  const createThread = currentThread?.session_id === sessionId && currentThread.thread_id
+    ? currentThread
     : null;
   const handleCreateConnection = (kind: CreatableSessionConnectionKind) => {
     if (!mountedRef.current) return;
     const requestId = beginRequest();
     setCreateMenuOpen(false);
     if (!createThread) {
-      presentNotice(requestId, t("resources.panel.threadMissing"));
+      presentNotice(requestId, "", t("resources.panel.threadMissing"));
       return;
     }
     setCreatingOperation({ requestId, kind });
-    setNotice("");
-    setNoticeTechnicalDetails("");
+    setNotice(undefined);
+    setProblem("");
     void onCreateConnection(kind, createThread)
       .then(() => {
         presentNotice(
@@ -321,7 +324,7 @@ function ResourcePanelForOwner({
       })
       .catch((createError: unknown) => {
         const details = errorMessage(createError);
-        presentNotice(requestId, details);
+        presentNotice(requestId, "", details);
       })
       .finally(() => {
         if (mountedRef.current) {
@@ -332,6 +335,8 @@ function ResourcePanelForOwner({
   const handleRefresh = () => {
     if (!mountedRef.current) return;
     beginRequest();
+    setNotice(undefined);
+    setProblem("");
     onRefresh();
   };
   const connectionResources = resources.filter(
@@ -356,8 +361,12 @@ function ResourcePanelForOwner({
           className="panel-title"
           title={`${sessionId || t("resources.panel.noSession")}${loadedAt ? t("resources.panel.readAt", loadedAt) : ""}`}
         >
+          {notice && <TooltipText tooltip={notice.message}><span className="codicon codicon-check" /></TooltipText>}
           {t("resources.panel.total")} <span className="resource-total-count">{formatNumber(connectionResources.length)}</span>
         </div>
+        {notice && <span className="feedback-announcement" role="status">{notice.message}</span>}
+        {problem && <PanelFeedback message={problem} />}
+        {error && !waitingForFirstMessage && <PanelFeedback message={t("resources.panel.loadFailed", error)} retry={handleRefresh} retrying={loading} />}
         <div className="panel-header-meta">
           <span>{t("resources.panel.activeCount", formatNumber(activeCount))}</span>
           {historyCount > 0 ? <span>{t("resources.panel.historyCount", formatNumber(historyCount))}</span> : null}
@@ -371,7 +380,7 @@ function ResourcePanelForOwner({
           title={t("resources.panel.refresh")}
           aria-label={t("resources.panel.refresh")}
         >
-          <span className={`codicon codicon-refresh${loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />
+          <span className={`codicon codicon-refresh${refreshing ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />
         </button>
         {sessionId && workspaceKey ? <div ref={createMenuAnchorRef} className="resource-create-control">
           <button
@@ -414,20 +423,6 @@ function ResourcePanelForOwner({
       </div>
 
       {/* 这里只承载可重新 attach 的持久资源；一次性 Agent job 仍属于对话或事件视图。 */}
-      {notice || (error && !waitingForFirstMessage) ? (
-        <div className="resource-panel-notifications">
-          {notice ? <div className="resource-notice" role="status">
-            <span>{notice}</span>
-            {noticeTechnicalDetails ? (
-              <details>
-                <summary>{t("resources.panel.details")}</summary>
-                <code>{noticeTechnicalDetails}</code>
-              </details>
-            ) : null}
-          </div> : null}
-          {error && !waitingForFirstMessage ? <div className="resource-notice is-error failure-summary bt-error-notice" role="alert">{failureSummary(t("resources.panel.loadFailed", error))}</div> : null}
-        </div>
-      ) : null}
       {waitingForFirstMessage && !loading ? (
         <div className="empty-state">{t("resources.panel.firstMessage")}</div>
       ) : null}

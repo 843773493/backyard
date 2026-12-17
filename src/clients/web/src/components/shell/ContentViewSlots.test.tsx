@@ -46,7 +46,7 @@ function slotProps(overrides: SlotOverrides = {}): Parameters<typeof ContentView
     onRetryRequestLogs: () => {},
     conversations: [],
     activeTurnTimeline: null,
-    sessionViewStates: new Map(),
+
     onLoadOlderMessages: async () => {},
     onLoadNewerMessages: async () => {},
     onLoadLatestMessages: async () => {},

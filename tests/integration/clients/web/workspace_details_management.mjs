@@ -59,7 +59,7 @@ try {
     await page.getByRole('toolbar', { name: '会话操作', exact: true })
       .getByRole('button', { name: '添加工作区', exact: true }).click();
     await addDialog.getByRole('button').filter({ hasText: device }).click();
-    const address = directories.getByRole('textbox', { name: '目录地址', exact: true });
+    const address = directories.getByRole('textbox', { name: '目标主机目录路径', exact: true });
     await expect(address).toBeEnabled();
     const directoryPath = root + '/';
     await address.fill(directoryPath);
@@ -116,13 +116,16 @@ try {
   const remoteBinding = await chooseDirectory('详情目标 B', fixture.remoteRoot);
   const denied = await submitRegistration(remoteBinding);
   assert.equal(denied.status(), 403, await denied.text());
-  await expect(directories.getByRole('alert')).toContainText(denied.headers()['x-request-id']);
-  await expect(directories.getByRole('alert')).toContainText(fixture.connectionId);
+  await directories.locator('.workspace-add-path .panel-feedback-toggle').click();
+  const directoryError = page.locator('.panel-feedback-message');
+  await expect(directoryError).toContainText(denied.headers()['x-request-id']);
+  await expect(directoryError).toContainText(fixture.connectionId);
   // 原公开失败合同保留状态与阶段，不复制远端正文；真实目标拒绝由 Python 的 HTTP 旁路记录交叉核对。
-  await expect(directories.getByRole('alert')).toContainText('403 Forbidden');
-  await expect(directories.getByRole('alert')).toContainText('stage=workspace_create, error=HTTPStatusError');
+  await expect(directoryError).toContainText('403 Forbidden');
+  await expect(directoryError).toContainText('stage=workspace_create, error=HTTPStatusError');
   result.deniedRegistration = { requestId: denied.headers()['x-request-id'], status: denied.status(),
-    detail: (await denied.json()).detail, visibleError: await directories.getByRole('alert').innerText() };
+    detail: (await denied.json()).detail, visibleError: await directoryError.innerText() };
+  await page.keyboard.press('Escape');
   await directories.getByRole('button', { name: '取消', exact: true }).click();
 
   result.phase = 'local-registration-cancel';
@@ -166,7 +169,7 @@ try {
   await expect(details).toBeHidden();
   const header = page.locator('.settings-context-label:visible');
   await expect(header).toContainText(fixture.gatewayA);
-  await expect(page.locator('.settings-category-context:visible select[aria-label="配置范围"] option:checked')).toHaveText('详情注册工作区');
+  await expect(page.locator('.settings-category-context:visible .settings-scope-button')).toHaveText('详情注册工作区');
   await header.locator('summary').click();
   await expect(header.getByRole('combobox', { name: '配置来源', exact: true }).locator('option:checked')).toHaveText('工作区设置');
   result.phase = 'frozen-workspace-logs';
@@ -177,7 +180,7 @@ try {
   assert.equal(diagnostics.status(), 200, await diagnostics.text());
   assert.equal(diagnostics.request().headers()['x-boxteam-target-gateway-id'], fixture.gatewayA);
   const diagnosticPanel = page.locator('.settings-editor:visible');
-  await expect(diagnosticPanel.locator('.settings-category-context select[aria-label="配置范围"] option:checked')).toHaveText(registered.name);
+  await expect(diagnosticPanel.locator('.settings-category-context .settings-scope-button')).toHaveText(registered.name);
   await command('workbench.action.closeActiveEditor');
 
   result.phase = 'open-original-workspace-action';

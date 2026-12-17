@@ -18,6 +18,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
@@ -123,6 +124,10 @@ class _Sessions:
     async def resolve_main_thread(self, session_id: str) -> str:
         assert session_id == TARGET_SESSION
         return self.main
+
+    async def resolve_thread(self, session_id: str, thread_id: str) -> str:
+        self.path_resolver.resolve_thread_node(session_id, thread_id)
+        return thread_id
 
     def assert_session_active(self, session_id: str) -> None:
         assert session_id in {SOURCE_SESSION, TARGET_SESSION}
@@ -261,7 +266,7 @@ class _Harness:
             thread_id=SOURCE_THREAD,
             source_call_id=call_id,
             source_call_created_at=self.call_times.setdefault(call_id, self.clock.utc_now()),
-            target_session_id=TARGET_SESSION,
+            target_thread_uri=thread_resource_uri(WORKSPACE_ID, TARGET_SESSION, TARGET_THREAD),
             selector=selector,
             until=until,
             timeout_seconds=timeout,
@@ -635,7 +640,8 @@ async def test_restart_keeps_deadline_and_clock_rollback_expires(
     result = await asyncio.wait_for(harness.wait(), 2)
     assert result["status"] == "timed_out"
     assert harness.transport.requests[-1].query["deadline"] == before.query["deadline"]
-    assert harness.transport.resolves == 1
+    assert harness.transport.requests[-1].target == before.target
+    assert harness.transport.resolves == 0
 
 
 async def test_notification_before_subscription_and_deadline_terminal_race(
@@ -716,7 +722,8 @@ async def test_expired_operations_remove_every_payload_page_and_terminal_lease(h
                 assert store.connection.execute("SELECT count(*) FROM session_operation_leases WHERE operation_kind='remote_observation'").fetchone()[0] == 0
     with pytest.raises(ValueError, match="operation-retry-expired"):
         await harness.wait(call_id="cop_expiry_0")
-    assert harness.transport.resolves == 16
+    assert len(harness.transport.requests) == 16
+    assert harness.transport.resolves == 0
 
 
 async def test_live_wait_expiry_preserves_holder_until_original_result(harness: _Harness) -> None:

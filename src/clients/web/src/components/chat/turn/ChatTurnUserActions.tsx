@@ -1,3 +1,5 @@
+import { useDelayedBusy } from '../../feedback/ActionButton.js';
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { nodeAttributes } from "../../../state/timeline/transcriptNodes";
 import { turnUserNode } from "../transcriptItems";
@@ -7,8 +9,7 @@ import type { AttachmentRef } from "../../../types/backend";
 import type { ConversationView } from "../../../types/frontend";
 import { copyItemAction, forkItemActions, useChatHover, useChatItemMenu, type ChatHoverRow } from "../itemContextMenu";
 import ChatTurnEditForm from "./ChatTurnEditForm";
-import MessageAttachments from "./MessageAttachments";
-import ProgressiveUserMessage from "./ProgressiveUserMessage";
+import UserMessageContent from "./UserMessageContent";
 import MessageSkillSnapshots from "./MessageSkillSnapshots";
 import type { ChatTurnActions } from "./useChatTurnActions";
 import type { ChatTurnHandlers } from "./types";
@@ -30,7 +31,7 @@ export function ChatTurnUserSection({
   conversation: ConversationView;
   sessionBusy: boolean;
   actions: ChatTurnActions;
-  onLoadAgentStateMessageRawContent: (
+  onLoadAgentStateMessageRawContent?: (
     sessionId: string,
     messageId: string,
   ) => Promise<string>;
@@ -45,6 +46,7 @@ export function ChatTurnUserSection({
     ? { messageId: messageItemId } : undefined;
   const [rawMessageContent, setRawMessageContent] = React.useState<string | null>(null);
   const [rawMessageLoading, setRawMessageLoading] = React.useState(false);
+  const showRawLoading = useDelayedBusy(rawMessageLoading);
   const [rawMessageError, setRawMessageError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -55,7 +57,7 @@ export function ChatTurnUserSection({
 
   const summaryOnly = conversation.turnItemsView === "summary";
   const canInspectRawMessage = Boolean(
-    userMessage
+    onLoadAgentStateMessageRawContent && userMessage
     && (userMessage.metadata?.internal === true || (!userMessage.content.trim() && userAttachments.length === 0)),
   );
   const canEditUserMessage = Boolean(
@@ -69,7 +71,7 @@ export function ChatTurnUserSection({
     ? t("chat.turn.internalHint")
     : t("chat.turn.emptyHint");
   const toggleRawMessageDetails = React.useCallback(async () => {
-    if (!userMessage || !canInspectRawMessage || rawMessageLoading) return;
+    if (!userMessage || !canInspectRawMessage || !onLoadAgentStateMessageRawContent || rawMessageLoading) return;
     if (rawMessageContent !== null) {
       setRawMessageContent(null);
       setRawMessageError(null);
@@ -163,33 +165,16 @@ export function ChatTurnUserSection({
           <ChatTurnEditForm key={userMessage.message_id} apiPort={apiPort}
             workspaceId={workspaceId} message={userMessage} actions={actions} />
         ) : (
-          <>
-            {userMessage.content ? (
-              <ProgressiveUserMessage
-                content={userMessage.content}
-                internalLabel={actions.internalLabel}
-              />
-            ) : null}
-            {userAttachments.length > 0 ? (
-              <MessageAttachments
-                apiPort={apiPort}
-                workspaceId={workspaceId}
-                sessionId={conversation.sessionId}
-                attachments={userAttachments}
-                onOpenAttachment={onOpenAttachment
-                  ? (attachment) => onOpenAttachment(conversation.sessionId, attachment)
-                  : undefined}
-              />
-            ) : null}
-            <MessageSkillSnapshots metadata={userMessage.metadata} target={itemTarget} userNode={userNode} />
-          </>
+          <UserMessageContent content={userMessage.content} internalLabel={actions.internalLabel}
+            apiPort={apiPort} workspaceId={workspaceId} sessionId={conversation.sessionId} attachments={userAttachments}
+            onOpenAttachment={onOpenAttachment && (attachment => onOpenAttachment(conversation.sessionId, attachment))}
+            skills={<MessageSkillSnapshots metadata={userMessage.metadata} target={itemTarget} userNode={userNode} />} />
         )}
-        {canInspectRawMessage && rawMessageLoading ? (
-          <div className="chat-user-raw-status" role="status">{t("chat.turn.loadingRaw")}</div>
-        ) : null}
-        {canInspectRawMessage && rawMessageError ? (
-          <div className="chat-user-raw-error failure-summary bt-error-notice" role="alert">{failureSummary(rawMessageError)}</div>
-        ) : null}
+        {canInspectRawMessage && showRawLoading && <span className="chat-user-send-progress codicon codicon-loading codicon-modifier-spin"
+          role="status" aria-label={t("chat.turn.loadingRaw")} />}
+        {canInspectRawMessage && rawMessageError && <span className="chat-user-send-progress">
+          <PanelFeedback message={rawMessageError} summary={failureSummary(rawMessageError)} retry={toggleRawMessageDetails} />
+        </span>}
         {canInspectRawMessage && rawMessageContent !== null ? (
           <div className="chat-user-raw-details">
             <div className="chat-user-raw-details-title">{t("chat.turn.rawDetails")}</div>

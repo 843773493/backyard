@@ -50,13 +50,13 @@ export function applySessionListConvergence(
     ...(removedCacheKeys.size > 0
       ? {
           sessionAttachmentSummaries: new Map(state.sessionAttachmentSummaries),
-          eventQueuesBySession: new Map(state.eventQueuesBySession),
-          sessionTraceHistoryBySession: new Map(state.sessionTraceHistoryBySession),
+          eventQueuesByThreadScope: new Map(state.eventQueuesByThreadScope),
+          sessionTraceHistoryByThreadScope: new Map(state.sessionTraceHistoryByThreadScope),
           pendingConversations: new Map(state.pendingConversations),
           pendingQueueVersions: new Map(state.pendingQueueVersions),
-          activeJobIdsBySession: new Map(state.activeJobIdsBySession),
+          activeJobIdsByThreadScope: new Map(state.activeJobIdsByThreadScope),
           sessionGatewayWorkspaceById: new Map(state.sessionGatewayWorkspaceById),
-          turnTimelinesBySession: new Map(state.turnTimelinesBySession ?? []),
+          turnTimelinesByThreadScope: new Map(state.turnTimelinesByThreadScope ?? []),
           messageStreamsByTurnStream: new Map(state.messageStreamsByTurnStream ?? []),
         }
       : {}),
@@ -67,13 +67,13 @@ export function applySessionListConvergence(
   next.sessionsByWorkspace.set(workspaceId, remainingSessions);
   for (const cacheKey of removedCacheKeys) {
     next.sessionAttachmentSummaries.delete(cacheKey);
-    next.eventQueuesBySession.delete(cacheKey);
-    next.sessionTraceHistoryBySession.delete(cacheKey);
+    next.eventQueuesByThreadScope.delete(cacheKey);
+    next.sessionTraceHistoryByThreadScope.delete(cacheKey);
     next.pendingConversations.delete(cacheKey);
     next.pendingQueueVersions.delete(cacheKey);
-    next.activeJobIdsBySession.delete(cacheKey);
+    next.activeJobIdsByThreadScope.delete(cacheKey);
     next.sessionGatewayWorkspaceById.delete(cacheKey);
-    next.turnTimelinesBySession?.delete(cacheKey);
+    next.turnTimelinesByThreadScope?.delete(cacheKey);
   }
   if (removedCacheKeys.size > 0) {
     for (const [streamKey, stream] of next.messageStreamsByTurnStream ?? []) {

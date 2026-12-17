@@ -429,6 +429,15 @@ export function createSessionCatalogOutboxRuntime(
         broadcast: broadcast?.broadcaster,
         async reconcileFailure(outbox, catalogRevision, finalize, signal) {
           assertCurrentDriver(runtimeDriver);
+          // 拒绝已由后端确认。刷新失败时仍保留待对账记录，但不能延后告知用户。
+          for (const operation of outbox.operations) {
+            if (!catalogOutboxOperationIsTerminal(operation) || operation.state === "committed") continue;
+            const key = `${partitionKey}\u0000${operation.client_operation_id}`;
+            if (!options.onError || reportedFailures.has(key)) continue;
+            reportedFailures.add(key);
+            reportError(`会话目录操作 ${operation.client_operation_id}未提交 (${operation.state})`
+              + `: ${operation.error_detail ?? operation.error_code ?? "后端未提供错误详情"}`);
+          }
           const owners = [...failureOwners];
           if (owners.length === 0) {
             throw new Error("会话目录失败对账缺少 confirmed 分支刷新 owner，保留 pending 等待恢复");
@@ -457,15 +466,6 @@ export function createSessionCatalogOutboxRuntime(
                 operationKey,
                 operation,
               );
-              if (operation.state !== "committed"
-                && isCurrentDriver(runtimeDriver)
-                && !reportedFailures.has(operationKey)) {
-                reportError(
-                  `会话目录操作 ${operation.client_operation_id}未提交 (${operation.state})`
-                  + `: ${operation.error_detail ?? operation.error_code ?? "后端未提供错误详情"}`,
-                );
-                if (options.onError) reportedFailures.add(operationKey);
-              }
             }
           }
           publish({ gatewayWorkspaceId, principal, partitionKey, outbox });

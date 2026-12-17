@@ -121,7 +121,7 @@ class DetailRegistryMixin(DetailRetentionMixin):
     def get_context_contribution_detail(
         self, snapshot: RolloutReadSnapshot, *, historical_owner: tuple[str, str],
         assembly_id: str, contribution_id: str,
-    ) -> tuple[DetailRecord, str, str]:
+    ) -> tuple[DetailRecord, str, str] | None:
         """按选入贡献定位原 request detail；不展开 assembly 或其它来源正文。"""
         assembly_id = strict_text(assembly_id, field="assembly_id")
         contribution_id = strict_text(contribution_id, field="contribution_id")
@@ -143,7 +143,7 @@ class DetailRegistryMixin(DetailRetentionMixin):
                 (assembly_id, contribution_id),
             ).fetchone()
             if row is None:
-                raise KeyError(f"detail-unavailable: assembly 没有选入该贡献: {assembly_id}/{contribution_id}")
+                return None
             if tuple(row[:2]) != historical_owner or row[2] not in {"sealed", "terminal"}:
                 raise ValueError("source-mismatch: contribution 历史 owner 或封存状态不一致")
             require_historical_scope(

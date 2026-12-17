@@ -2,15 +2,18 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { errorSummary } from '../../../web/src/utils/errorMessage.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { managementGateway } from '../workspace/managementTarget.js';
-import { getActiveElement, onDidUnregisterWindow } from '../../upstream/src/vs/base/browser/dom.js';
+import { addDisposableListener, getActiveElement, onDidUnregisterWindow } from '../../upstream/src/vs/base/browser/dom.js';
+import { AnchorAlignment } from '../../upstream/src/vs/base/browser/ui/contextview/contextview.js';
 import { DropdownMenuActionViewItem } from '../../upstream/src/vs/base/browser/ui/dropdown/dropdownActionViewItem.js';
+import { HoverPosition } from '../../upstream/src/vs/base/browser/ui/hover/hoverWidget.js';
 import { Separator, toAction, type IAction } from '../../upstream/src/vs/base/common/actions.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { IActionViewItemService } from '../../upstream/src/vs/platform/actions/browser/actionViewItemService.js';
 import { MenuId, MenuRegistry } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
-import { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import { IContextMenuService, IContextViewService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
+import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { IListService } from '../../upstream/src/vs/platform/list/browser/listService.js';
 import { IStorageService } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import { NEW_EMPTY_EDITOR_WINDOW_COMMAND_ID } from '../../upstream/src/vs/workbench/browser/parts/editor/editorCommands.js';
@@ -25,6 +28,7 @@ import { closedAuxiliaryWindows, forgetClosedAuxiliaryWindow, sameAuxiliaryWindo
 import './auxiliaryWindowMenu.css';
 
 const menuCommand = 'boxteam.window.menu';
+const menuClassName = 'boxteam-auxiliary-window-menu';
 const settingsCommand = 'boxteam.window.settings';
 const reopenCommand = 'boxteam.window.reopenLast';
 const moveToWindow = MenuId.for('BoxTeamMoveEditorToAuxiliaryWindow');
@@ -47,6 +51,8 @@ class AuxiliaryWindowMenu extends Disposable {
   constructor(
     @IActionViewItemService actionViews: IActionViewItemService,
     @IContextMenuService private readonly menus: IContextMenuService,
+    @IContextViewService views: IContextViewService,
+    @IHoverService hover: IHoverService,
     @ICommandService private readonly commands: ICommandService,
     @IEditorGroupsService private readonly groups: IEditorGroupsService,
     @IAuxiliaryWindowService private readonly windows: IAuxiliaryWindowService,
@@ -55,7 +61,8 @@ class AuxiliaryWindowMenu extends Disposable {
     super();
     this._register(actionViews.register(MenuId.TitleBarAdjacentCenter, menuCommand, (action, options) =>
       new DropdownMenuActionViewItem(action, { getActions: () => this.actions() }, menus, {
-        ...options, classNames: ['codicon-multiple-windows', 'boxteam-auxiliary-window-trigger'], menuClassName: 'boxteam-auxiliary-window-menu',
+        ...options, classNames: ['codicon-multiple-windows', 'boxteam-auxiliary-window-trigger'], menuClassName,
+        anchorAlignmentProvider: () => AnchorAlignment.RIGHT,
       })));
     // 标题栏已在恢复阶段创建；先注册下拉渲染器，再让原生工具栏收到入口加入事件。
     this._register(MenuRegistry.appendMenuItem(MenuId.TitleBarAdjacentCenter, {
@@ -63,8 +70,24 @@ class AuxiliaryWindowMenu extends Disposable {
     }));
     this._register(CommandsRegistry.registerCommand(menuCommand, () => {
       const anchor = getActiveElement();
-      this.menus.showContextMenu({ getAnchor: () => anchor instanceof HTMLElement ? anchor : { x: 0, y: 0 }, getActions: () => this.actions() });
+      this.menus.showContextMenu({ getAnchor: () => anchor instanceof HTMLElement ? anchor : { x: 0, y: 0 },
+        getActions: () => this.actions(), getMenuClassName: () => menuClassName, anchorAlignment: AnchorAlignment.RIGHT });
     }));
+    const rowHovers = this._register(new DisposableStore());
+    this._register(menus.onDidShowContextMenu(() => {
+      const container = views.getContextViewElement();
+      if (!container.classList.contains(menuClassName)) return;
+      for (const row of container.querySelectorAll<HTMLElement>('.action-menu-item[role="menuitem"]')) {
+        const label = row.querySelector<HTMLElement>('.action-label');
+        if (!label?.textContent || label.scrollWidth <= label.clientWidth) continue;
+        const options = { content: label.textContent, additionalClasses: ['boxteam-auxiliary-window-name-hover'],
+          position: { hoverPosition: HoverPosition.RIGHT },
+          persistence: { hideOnHover: true, hideOnKeyDown: true } };
+        rowHovers.add(hover.setupDelayedHover(row, options, { setupKeyboardEvents: false }));
+        rowHovers.add(addDisposableListener(row, 'focus', () => hover.showDelayedHover({ ...options, target: row }, {})));
+      }
+    }));
+    this._register(menus.onDidHideContextMenu(() => rowHovers.clear()));
     this._register(CommandsRegistry.registerCommand(settingsCommand, async () => {
       const gatewayId = (await workspaceContext.ensureReady()).gatewayId!;
       await commands.executeCommand('boxteam.settings.openTarget', managementGateway('settings', gatewayId),

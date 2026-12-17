@@ -45,7 +45,7 @@ interface DocumentedWindow {
   dispatch: (event: Event) => void;
 }
 
-function installWindow(port: number, promptValue: string | null = null): DocumentedWindow {
+function installWindow(port: number): DocumentedWindow {
   const listeners = new Map<string, Set<Listener>>();
   const dispatch = (event: Event) => {
     for (const listener of listeners.get(event.type) ?? []) {
@@ -61,7 +61,6 @@ function installWindow(port: number, promptValue: string | null = null): Documen
       location: { port: String(port), origin: `http://127.0.0.1:${port}` },
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
-      prompt: () => promptValue,
       ...OVERLAY_GLOBALS,
       addEventListener: (type: string, listener: Listener) => {
         const bucket = listeners.get(type) ?? new Set<Listener>();
@@ -99,9 +98,9 @@ interface Harness {
 }
 
 /** 每次 GET /workspace/files 都按 directoryItems 的当前快照返回，便于断言重载次数与被替换内容。 */
-async function mountTree(port: number, promptValue: string | null = null): Promise<Harness> {
+async function mountTree(port: number): Promise<Harness> {
   intentMocks.push(installWorkspaceFileIntentStoreMock());
-  const windowHandle = installWindow(port, promptValue);
+  const windowHandle = installWindow(port);
   const listingRequests: string[] = [];
   const identityRequests: string[] = [];
   const directoryItems = new Map<string, WorkspaceFileNode[]>([
@@ -205,8 +204,8 @@ async function mountTree(port: number, promptValue: string | null = null): Promi
 
 function titlesOf(renderer: ReactTestRenderer): string[] {
   return renderer.root
-    .findAll((node) => typeof node.props?.title === "string")
-    .map((node) => String(node.props.title));
+    .findAll((node) => node.type === "button" && typeof node.props?.["data-file-uri"] === "string")
+    .map((node) => String(node.props["data-file-uri"]));
 }
 
 async function settle(ms = 30): Promise<void> {
@@ -217,7 +216,7 @@ async function settle(ms = 30): Promise<void> {
 
 function findButton(renderer: ReactTestRenderer, title: string) {
   return renderer.root.find(
-    (node) => typeof node.props?.onClick === "function" && node.props.title === title,
+    (node) => node.type === "button" && typeof node.props?.onClick === "function" && node.props["data-file-uri"] === title,
   );
 }
 
@@ -231,7 +230,7 @@ function expand(renderer: ReactTestRenderer, title: string): void {
 function openMenu(renderer: ReactTestRenderer, title: string): void {
   const target = findButton(renderer, title);
   act(() => {
-    target.props.onContextMenu({ preventDefault: () => {}, stopPropagation: () => {}, currentTarget: {}, button: 2, pageX: 5, pageY: 6 });
+    target.props.onContextMenu({ preventDefault: () => {}, stopPropagation: () => {}, currentTarget: { ownerDocument: { defaultView: window } }, button: 2, pageX: 5, pageY: 6 });
   });
 }
 
@@ -263,7 +262,7 @@ afterEach(() => {
 describe("工作区文件树精确收敛", () => {
   test("单目录写操作成功后只替换该目录且不触发任何目录重拉", async () => {
     const port = 49_901;
-    const handle = await mountTree(port, "new.ts");
+    const handle = await mountTree(port);
     await settle();
     expand(handle.renderer, `${ROOT}/src`);
     await settle();
@@ -281,6 +280,9 @@ describe("工作区文件树精确收敛", () => {
     const request = handle.menu()!;
     const createFile = request.groups.flat().find(action => action.label === "新建文件")!;
     act(() => { request.onHide(); createFile.run(); });
+    const dialog = handle.renderer.root.findByType("dialog");
+    act(() => dialog.findByType("input").props.onChange({ target: { value: "new.ts" } }));
+    await act(async () => dialog.findByType("form").props.onSubmit({ preventDefault() {} }));
     for (let attempt = 0; attempt < 150 && !titlesOf(handle.renderer).includes(`${ROOT}/src/new.ts`); attempt += 1) {
       await settle(10);
     }

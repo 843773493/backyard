@@ -137,7 +137,7 @@ def _provider_requests(model: ModelStreamReplay) -> list[dict[str, object]]:
 async def _plan_replies(
     node: CommunicationNode, model: ModelStreamReplay, session_id: str,
     responses: list[dict[str, object]], *, thread_id: str | None = None,
-) -> None:
+) -> list[str]:
     if thread_id is None:
         main = await node.client.get(f"/api/v1/sessions/{session_id}/main-thread")
         assert main.status_code == 200, main.text
@@ -154,7 +154,7 @@ async def _plan_replies(
             usage={"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
         ),
     ).raw["interactions"][0] for response in responses]
-    model.control.plan_model_calls(session_id, thread_id, interactions)
+    return model.control.plan_model_calls(session_id, thread_id, interactions)
 
 
 async def _send(
@@ -600,6 +600,82 @@ async def test_same_backend_two_gateway_routes_fork_and_cold_replay(
     assert "同 owner 主线程附件历史" in wire and "同 owner 目标后继输入" in wire
     assert _capture_record(target, key) == capture and _attachment_claims(target, key) == claims
     (artifacts / "same-owner-successor-wire.json").write_text(wire)
+
+
+@pytest.mark.asyncio
+async def test_exact_tool_prefix_survives_remote_source_completion_and_target_restart(transfer_triad):
+    nodes, model, artifacts, control, fork_deadlines = transfer_triad
+    source, target = nodes["b"], nodes["c"]
+    session_id = await create_session(source.client, "跨端冻结运行中的工具")
+    source_base = f"/api/v1/sessions/{session_id}"
+    main = (await source.client.get(f"{source_base}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    tool_id = "fork-remote-pending"
+    later_reply = "源 Thread 完成后才提交的正文"
+    source_call, followup = await _plan_replies(source, model, session_id, [
+        {"tool_calls": [{
+            "index": 0, "id": tool_id, "type": "function",
+            "function": {"name": "read_file", "arguments": '{"path":"README.md"}'},
+        }]},
+        {"content": later_reply},
+    ], thread_id=main)
+    operation = f"{source_call}:tool-call:{tool_id}"
+    phase = "canonical.tool_result.before_commit"
+    control.arm(operation, phase)
+    try:
+        accepted = (await source.client.post(f"{source_base}/threads/{main}/messages", json=with_message_run_operation_id({
+            "message": {"content": "读取当前工作区的 README"}, "run": {},
+        }))).raise_for_status().json()["data"]
+        await asyncio.to_thread(control.acknowledged, operation, phase, 35)
+        snapshot = (await source.client.get(
+            f"{source_base}/turns/{accepted['turn_id']}/message-stream/snapshot", params={"thread_id": main},
+        )).raise_for_status().json()["data"]
+        tool, = (row for row in snapshot["tool_calls"] if row["tool_call_id"] == operation)
+        assert "result_anchor" not in tool
+        anchor = tool["arguments_anchor"]
+        point_response = (await source.client.get(f"{source_base}/fork-source-point", params={
+            "thread_id": main, "source_view_id": anchor["view_id"], "item_id": anchor["item_id"], "quick": True,
+        })).raise_for_status()
+        point = point_response.json()["data"]
+        assert point["anchor_item_id"] == anchor["item_id"]
+        request = {
+            "idempotency_key": "exact-tool-prefix-cross-end-cold",
+            "source_uri": thread_resource_uri(source.workspace_id, session_id, main, gateway_authority=source.gateway_id),
+            "target_container_uri": workspace_session_inventory_uri(target.workspace_id, gateway_authority=target.gateway_id),
+            "creation_kind": "new_session_main", "mode": "view_prefix_fork",
+            "source_view_id": point["source_view_id"], "anchor_item_id": point["anchor_item_id"],
+        }
+        created = await _post_fork(target, session_id, request, _fork_deadline(target, request, fork_deadlines),
+                                   stage="pending_remote_tool_fork")
+        frozen = created.raise_for_status().json()["data"]
+        assert frozen["source_uri"] == request["source_uri"]
+        assert created.headers["X-Request-ID"] == created.json()["request_id"]
+        assert not any(event["operation_id"] == followup and event["phase"] == "model.response_ready"
+                       for event in control.events)
+    finally:
+        control.release(operation, phase)
+    await _completed(source.client, accepted["job_id"])
+    key = "fork-" + hashlib.sha256(request["idempotency_key"].encode()).hexdigest()
+    capture = _capture_record(target, key)
+    assert capture is not None and capture["state"] == "materialized"
+    lifecycle = {"source_offline": source.restart_backend("kill"), "target_restart": target.restart_backend()}
+    replay = await _post_fork(target, session_id, request, _fork_deadline(target, request, fork_deadlines),
+                              stage="pending_remote_tool_fork_replay")
+    assert replay.raise_for_status().json()["data"] == frozen
+    assert _capture_record(target, key) == capture
+    target_session, target_thread = frozen["session"]["session_id"], frozen["thread_id"]
+    history = await target.client.post(f"/api/v1/sessions/{target_session}/threads/{target_thread}/history", json={})
+    assert history.status_code == 200 and later_reply not in history.text, history.text
+    assert "分支截点尚无结果" not in history.text, "请求回执不能成为公开历史中的真实工具结果"
+    await _send(target, target_session, "从原工具参数继续", model=model, reply="分支已回复", thread_id=target_thread)
+    wire = _provider_requests(model)[-1]["messages"]
+    calls = [call["id"] for message in wire for call in message.get("tool_calls", ())]
+    replies = [(message["tool_call_id"], message["content"]) for message in wire if message["role"] == "tool"]
+    assert calls == [tool_id] and replies == [(tool_id, "分支截点尚无结果")]
+    assert later_reply not in json.dumps(wire, ensure_ascii=False)
+    (artifacts / "exact-remote-tool-prefix.json").write_text(json.dumps({
+        "precheck": point_response.json(), "created": created.json(), "replay": replay.json(),
+        "lifecycle": lifecycle, "history": history.json(), "wire": wire,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _read_goal_ledger(node: CommunicationNode, session_id: str):

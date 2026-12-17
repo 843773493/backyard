@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Awaitable
 from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
@@ -10,7 +11,6 @@ from fastapi import (
     Depends,
     Header,
     HTTPException,
-    Path,
     Query,
     Request,
     Response,
@@ -65,8 +65,6 @@ from app.schemas.internal_v2.communication import (
     CommunicationReceipt,
     TargetCommunicationWithdrawRequest,
     TargetThreadActivityRequest,
-    TeamMessageReceipt,
-    TeamMessageRequest,
 )
 from app.schemas.internal_v2.message import (
     AgentStateMessagesDTO,
@@ -84,13 +82,11 @@ from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestPolicyUpdateRequest,
     PendingRequestReorderRequest,
+    PendingRequestWithdrawalDTO,
+    PendingRequestWithdrawalRequest,
 )
 from app.schemas.internal_v2.turn import ThreadAttachmentListDTO
-from app.services.business.communication.admission import CommunicationPayload
-from app.services.business.communication.errors import (
-    DIRECTED_TARGET_INELIGIBLE,
-    CommunicationContractError,
-)
+from app.services.business.communication.errors import DIRECTED_TARGET_INELIGIBLE
 from app.services.business.job.service import JobAdmissionClosedError
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.attachment_blob_catalog.store import (
@@ -108,32 +104,6 @@ from app.services.orchestration.session_turn_replay_service import (
 
 router = APIRouter(prefix="/sessions", tags=["messages"])
 logger = logging.getLogger(__name__)
-
-
-@router.post("/{session_id}/teams/{team_id}/messages", response_model=APIResponse[TeamMessageReceipt])
-async def send_team_message(
-    session_id: CanonicalSessionId,
-    team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
-    payload: TeamMessageRequest,
-    _: Annotated[str, Depends(verify_local_token)],
-    request_id: Annotated[str, Depends(get_request_id)],
-    sessions: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
-    communication: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
-):
-    try:
-        source = await sessions.resolve_main_thread(session_id)
-        receipt = await communication.send_team_member(
-            session_id=session_id, thread_id=source, team_id=team_id, target_thread_id=payload.target_thread_id,
-            operation_id=payload.operation_id, payload=CommunicationPayload(payload.content),
-            mode=payload.delivery, sender="user",
-        )
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
-    except PermissionError as error:
-        raise HTTPException(status_code=403, detail=str(error)) from error
-    except (ClientStateConflictError, CommunicationContractError, SessionDeletionPendingError, ValueError) as error:
-        raise state_conflict_http_error(error) from error
-    return APIResponse(data=receipt, request_id=request_id)
 
 
 @router.put("/{session_id}/threads/{thread_id}/pending-requests/order", response_model=APIResponse[PendingRequestListDTO])
@@ -226,24 +196,24 @@ async def remove_pending_request(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.delete(
-    "/{session_id}/pending-requests",
-    response_model=APIResponse[PendingRequestListDTO],
-    summary="清空会话待处理消息",
+@router.post(
+    "/{session_id}/threads/{thread_id}/pending-requests/withdraw",
+    response_model=APIResponse[PendingRequestWithdrawalDTO],
+    summary="撤回指定的排队消息",
 )
-async def clear_pending_requests(
+async def withdraw_pending_requests(
     session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    payload: PendingRequestWithdrawalRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     job_service: Annotated[JobServiceProtocol, Depends(get_job_service)],
     session_service: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
-    thread_id: CanonicalThreadId | None = None,
 ):
     try:
         async with session_service.session_read_admission(session_id):
-            if thread_id is not None:
-                thread_id = await session_service.resolve_thread(session_id, thread_id)
-        result = await job_service.clear_pending(session_id, thread_id=thread_id)
+            await session_service.resolve_thread(session_id, thread_id)
+        result = await job_service.withdraw_pending(session_id, thread_id, message_ids=tuple(payload.message_ids))
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -323,7 +293,7 @@ async def _submit_composer_message(
     response_model=APIResponse[ComposerInputAccepted],
     summary="按原操作身份接收 Composer 消息",
 )
-async def create_message_and_run(
+async def submit_session_composer_input(
     session_id: CanonicalSessionId,
     payload: MessageRunRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -339,7 +309,7 @@ async def create_message_and_run(
     response_model=APIResponse[ComposerInputAccepted],
     summary="接收发往精确 Thread 的 Composer 消息",
 )
-async def create_thread_message_and_run(
+async def submit_thread_composer_input(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: MessageRunRequest,
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     session_orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
@@ -465,7 +435,7 @@ async def withdraw_communication(
     if payload.target.session_id != session_id or payload.source.gateway_id != origin:
         raise HTTPException(status_code=400, detail="撤回 path/source 与认证 origin 不一致")
     try:
-        result = await service.withdraw_main(payload)
+        result = await service.withdraw_target(payload)
     except (KeyError, NotFoundError, PermissionError) as error:
         raise HTTPException(status_code=403, detail="当前 Thread 不可撤回该通信") from error
     except ValueError as error:
@@ -483,7 +453,7 @@ async def inspect_thread_activity(
     if payload.target.session_id != session_id or payload.source.gateway_id != origin:
         raise HTTPException(status_code=400, detail="活动查询 path/source 与认证 origin 不一致")
     try:
-        result = await service.inspect_main(payload)
+        result = await service.inspect_target(payload)
     except (KeyError, NotFoundError) as error:
         raise HTTPException(status_code=404, detail="没有可披露的 Thread 活动或回执") from error
     except ValueError as error:
@@ -749,22 +719,7 @@ async def replay_message_turn(
     request_id: Annotated[str, Depends(get_request_id)],
     replay_service: Annotated[SessionTurnReplayService, Depends(get_session_turn_replay_service)],
 ):
-    try:
-        result = await replay_service.replay_message(session_id, message_id, payload)
-    except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
-        raise state_conflict_error(error) from error
-    except (KeyError, NotFoundError) as exc:
-        # 回退入口先解析权威 main thread，缺失时由 owner 查询抛出明确错误。
-        raise not_found_http_error(exc) from exc
-    except ValueError as exc:
-        logger.exception(
-            "消息重放失败: session_id=%s message_id=%s action=%s",
-            session_id,
-            message_id,
-            payload.action,
-        )
-        raise state_conflict_http_error(exc) from exc
-    return APIResponse(data=result, request_id=request_id)
+    return await _replay_response(replay_service.replay_message(session_id, message_id, payload), request_id)
 
 
 @router.post(
@@ -780,19 +735,37 @@ async def replay_turn(
     request_id: Annotated[str, Depends(get_request_id)],
     replay_service: Annotated[SessionTurnReplayService, Depends(get_session_turn_replay_service)],
 ):
+    return await _replay_response(replay_service.replay_turn(session_id, turn_id, payload), request_id)
+
+
+@router.post(
+    "/{session_id}/threads/{thread_id}/turns/{turn_id}/replay",
+    response_model=APIResponse[MessageReplayAccepted],
+    summary="回退精确 Thread 中的 Turn 并接收替换输入",
+)
+async def replay_thread_turn(
+    session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    turn_id: str,
+    payload: MessageReplayRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    replay_service: Annotated[SessionTurnReplayService, Depends(get_session_turn_replay_service)],
+):
+    return await _replay_response(
+        replay_service.replay_turn(session_id, turn_id, payload, thread_id=thread_id), request_id,
+    )
+
+
+async def _replay_response(result: Awaitable[MessageReplayAccepted], request_id: str):
     try:
-        result = await replay_service.replay_turn(session_id, turn_id, payload)
+        accepted = await result
     except (SessionArchiveConflictError, ThreadSelectionChangedError) as error:
         raise state_conflict_error(error) from error
-    except (KeyError, NotFoundError) as exc:
-        # 会话缺失时由 message/job 链路的 catalog 解析抛 KeyError。
-        raise not_found_http_error(exc) from exc
-    except ValueError as exc:
-        logger.exception(
-            "Turn 重放失败: session_id=%s turn_id=%s action=%s",
-            session_id,
-            turn_id,
-            payload.action,
-        )
-        raise state_conflict_http_error(exc) from exc
-    return APIResponse(data=result, request_id=request_id)
+    except MessageSubmissionConflictError as error:
+        raise HTTPException(409, detail={"code": "message_submission_conflict", "message": str(error)}) from error
+    except (SessionDeletionPendingError, ValueError) as error:
+        raise state_conflict_http_error(error) from error
+    except (KeyError, NotFoundError) as error:
+        raise not_found_http_error(error) from error
+    return APIResponse(data=accepted, request_id=request_id)

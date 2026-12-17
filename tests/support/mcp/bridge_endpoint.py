@@ -27,7 +27,9 @@ def bridge_endpoint_factory(request: pytest.FixtureRequest, monkeypatch: pytest.
     async def endpoint(*, args: list[str] | None = None, page_size: int | None = None,
                        notify_changes: bool = False) -> AsyncIterator[tuple[HttpSchemaEndpoint, str]]:
         monkeypatch.setattr(AppStatus, "should_exit", False)
-        context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+        context = TestRunContext.from_test_file(Path(request.node.path))
+        context.workspace_root = context.runtime_root_for_node(request.node.nodeid) / "workspace"
+        context.prepare()
         definitions, receipts = (context.artifacts_dir / name for name in ("definitions.json", "receipts.jsonl"))
         definitions.write_text(json.dumps({"probe": {"type": "object"}}), encoding="utf-8")
         server_args = args if args is not None else [
@@ -40,6 +42,7 @@ def bridge_endpoint_factory(request: pytest.FixtureRequest, monkeypatch: pytest.
             server_args += ["--notify-changes"]
         token = uuid4().hex
         instance_id = uuid4().hex
+        monkeypatch.setenv("BOXTEAM_PROJECT_ROOT", str(context.project_root))
         monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", token)
         monkeypatch.setenv("BOXTEAM_PLUGIN_COMMANDS", "[]")
         monkeypatch.setenv("BOXTEAM_PLUGIN_INSTANCE", json.dumps({

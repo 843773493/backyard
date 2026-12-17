@@ -67,7 +67,11 @@ from app.services.orchestration.execution_step.model_call import StepModelCallAd
 from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.harness.python.run_context import TestRunContext
-from tests.support.rollout.view_mutations import mutate_view_members
+from tests.support.rollout.context_registry import mutate_seal_projection
+from tests.support.rollout.view_mutations import (
+    insert_unreadable_layout_items,
+    mutate_view_members,
+)
 from tests.support.workspaces import prepare_test_workspace
 
 SESSION_ID = "ses_019c205391bb7a4b81b6728df70f63e6"
@@ -200,9 +204,9 @@ def _assistant_item(
         ("status", lambda row: "prepared", "尚未 committed|未收敛"),
         ("metadata_json", lambda row: "[]", "metadata_json"),
         (
-            "jsonl_offset_after",
+            "jsonl_end_offset",
             lambda row: int(row) + 1,
-            "offset 字段不一致|与 end 冲突",
+            "JSONL offset 链断裂|与 end 冲突",
         ),
     ],
 )
@@ -736,18 +740,20 @@ def test_item_catalog_reads_fail_closed_on_missing_item_and_view_reference(
                 (view_id,),
             ).fetchone()[0]
         )
+        insert_unreadable_layout_items(connection, ("item-does-not-exist",))
         mutate_view_members(connection,
             "INSERT INTO context_view_items(view_id, item_id, logical_item_ordinal, "
             "visible, source_kind, context_selected, context_ordinal) VALUES (?, ?, ?, 1, 'canonical', 1, ?)",
             (view_id, "item-does-not-exist", next_ordinal, next_ordinal),
         )
+        connection.execute("DELETE FROM item_catalog WHERE item_id='item-does-not-exist'")
         connection.commit()
 
     with (
         saver._storage.storage.open_read_snapshot(
             SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID),
         ) as snapshot,
-        pytest.raises(KeyError, match="canonical item catalog 缺少请求的 item"),
+        pytest.raises(RuntimeError, match="context view 引用缺少 canonical item"),
     ):
         saver._storage.checkpoints.read_items_for_view(snapshot, view_id)
 
@@ -778,7 +784,7 @@ def test_index_validation_rejects_catalog_sequence_gaps_even_when_jsonl_matches(
         saver._storage.storage.validate_index(SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID))
 
 
-def test_item_projection_read_rejects_catalog_hash_drift(
+def test_item_projection_read_rejects_invalid_length(
     tmp_path: Path,
     session_bundle_factory,
 ) -> None:
@@ -788,44 +794,15 @@ def test_item_projection_read_rejects_catalog_hash_drift(
     _accept(saver, SESSION_ID)
     with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
         connection.execute(
-            "UPDATE item_projections SET content_hash = 'corrupted' WHERE item_id = ?",
+            "UPDATE item_projections SET content_length = 999 "
+            "WHERE item_sequence = (SELECT item_sequence FROM item_catalog WHERE item_id = ?)",
             ("item-user-1",),
         )
-        connection.commit()
 
-    with pytest.raises(RuntimeError, match="item projection 与 canonical catalog"):
-        saver._storage.storage.read_item_projections(SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID), item_ids=("item-user-1",))
-
-
-@pytest.mark.parametrize(
-    ("column", "value"),
-    [
-        ("status", "failed"),
-        ("content_length", 999),
-        ("content_truncated", 2),
-        ("projection_version", "broken"),
-        ("id", "projection-alias"),
-    ],
-)
-def test_item_projection_read_rejects_typed_or_identity_drift(
-    tmp_path: Path,
-    session_bundle_factory,
-    column: str,
-    value: object,
-) -> None:
-    sessions_dir = tmp_path / "sessions"
-    session_bundle_factory(sessions_dir, SESSION_ID)
-    saver = RolloutCheckpointSaver(sessions_dir)
-    _accept(saver, SESSION_ID)
-    with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
-        connection.execute(
-            f"UPDATE item_projections SET {column} = ? WHERE item_id = ?",
-            (value, "item-user-1"),
+    with pytest.raises(RuntimeError, match="item_projections.content_length"):
+        saver._storage.storage.read_item_projections(
+            SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID), item_ids=("item-user-1",),
         )
-        connection.commit()
-
-    with pytest.raises(RuntimeError, match="item_projections|item projection"):
-        saver._storage.storage.read_item_projections(SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID), item_ids=("item-user-1",))
 
 
 def test_execution_lost_resume_creates_execution_without_a_new_user_root(
@@ -861,7 +838,7 @@ def test_execution_lost_resume_creates_execution_without_a_new_user_root(
     assert resumed["job_id"] != resumed["turn_id"]
     with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
         metadata_only = connection.execute(
-            "SELECT commit_mode, jsonl_offset_before, jsonl_offset_after, "
+            "SELECT commit_mode, jsonl_start_offset, jsonl_end_offset, "
             "jsonl_record_count, outcome FROM storage_commits "
             "WHERE commit_id = ?",
             (lost["commit_id"],),
@@ -1621,13 +1598,12 @@ def test_item_bearing_terminal_convergence_materializes_output_and_restart(
             "FROM turn_records AS tr WHERE tr.turn_id = 'turn-user-1'"
         ).fetchone()
         commit = connection.execute(
-            "SELECT commit_id, commit_mode, jsonl_record_count, "
-            "first_message_sequence, last_message_sequence, status "
+            "SELECT commit_id, commit_mode, jsonl_record_count, status "
             "FROM storage_commits WHERE commit_id = ?",
             (commit_id,),
         ).fetchone()
         messages = connection.execute(
-            "SELECT message_sequence, message_id, turn_id, role FROM messages "
+            "SELECT message_sequence, message_id, turn_id, role, commit_id FROM messages "
             "ORDER BY message_sequence"
         ).fetchall()
         projected_turn = connection.execute(
@@ -1646,8 +1622,9 @@ def test_item_bearing_terminal_convergence_materializes_output_and_restart(
     )
     # acceptance 已在独立 commit 中投影 sequence 1 的用户 root；终态 commit
     # 只拥有本事务新增的 assistant sequence 2，不能把旧消息计入自身边界。
-    assert commit == (commit_id, "item_bearing", 1, 2, 2, "committed")
-    assert messages == [
+    assert commit == (commit_id, "item_bearing", 1, "committed")
+    assert messages[0][4] != commit_id and messages[1][4] == commit_id
+    assert [message[:4] for message in messages] == [
         (1, "user-1", "turn-user-1", "user"),
         (2, "output-without-projection", "turn-user-1", "assistant"),
     ]
@@ -1994,7 +1971,8 @@ def test_replay_as_new_turn_is_idempotent_after_saver_restart(
     assert (turn_count, root_count, acceptance_count, lineage_count) == (2, 2, 2, 1)
     if task_root:
         assert (ingress, trigger) == (None, "goal")
-        assert item_contents(replay) == []
+        (detail,) = item_contents(replay)
+        assert (detail.name, detail.content) == ("task", "私有任务提示")
     else:
         assert ingress is not None and trigger is None
 
@@ -2313,7 +2291,7 @@ def test_protected_request_only_detail_projects_after_restart_with_injected_key(
     [
         ("context_assemblies", "status", 1),
         ("context_assemblies", "history_view_revision", -1),
-        ("assembly_item_refs", "content_length", -1),
+        ("context_assembly_selections", "content_length", -1),
     ],
 )
 def test_sealed_assembly_restore_rejects_coerced_sqlite_manifest_values(frozen_provider_activation,
@@ -2342,10 +2320,10 @@ def test_sealed_assembly_restore_rejects_coerced_sqlite_manifest_values(frozen_p
     assembly_id = str(prepared["assembly_id"])
     where = "assembly_id = ?"
     parameters: tuple[object, ...] = (value, assembly_id)
-    if table == "assembly_item_refs":
-        where = "assembly_id = ? AND ref_ordinal = 0"
+    if table == "context_assembly_selections":
+        where = "assembly_id = ? AND plan_ordinal = 0"
     with sqlite3.connect(_rollout_db(sessions_dir, SESSION_ID)) as connection:
-        connection.execute(
+        mutate_seal_projection(connection,
             f"UPDATE {table} SET {column} = ? WHERE {where}",
             parameters,
         )

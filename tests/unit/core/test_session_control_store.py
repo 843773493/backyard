@@ -11,7 +11,6 @@ import json
 import sqlite3
 import subprocess
 import sys
-import threading
 import uuid
 from contextlib import closing
 from dataclasses import fields
@@ -21,7 +20,6 @@ from pathlib import Path
 import pytest
 
 from app.core.session_control_store import (
-    CollaborationMemberInput,
     SessionControlStore,
     ThreadCreationRecord,
     ThreadExecutionIntent,
@@ -31,7 +29,26 @@ from app.core.session_control_store import (
     validate_thread_relative_locator,
 )
 from app.core.session_control_store.contracts import ThreadSelection
+from app.core.session_control_thread_catalog.deletion import (
+    ThreadDeleteIntent,
+    ThreadDeleteReceipt,
+    committed_delete,
+    delete_receipt,
+    plan_thread_delete,
+    read_thread_delete_scope,
+    record_cleanup,
+    record_resources_drained,
+    register_thread_delete,
+    shared_fork_deletion_tree,
+)
+from app.core.session_control_thread_catalog.search import read_thread_name_page
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.core.thread_creation import ThreadCreationService
+from app.domain.session_catalog import (
+    SharedForkPrefix,
+    SharedForkSegment,
+    ThreadForkCompletion,
+)
 from tests.support.canonical_id_at import (
     session_id_at,
     thread_id_at,
@@ -207,17 +224,18 @@ def _assert_unsupported_schema_unchanged(target: Path, version: int) -> None:
     assert after == before
 
 
-def test_unknown_user_version_fails_closed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [16, 30, 31])
+def test_unsupported_user_version_fails_closed(tmp_path: Path, version: int) -> None:
     target = tmp_path / "session-control.sqlite"
     created = SessionControlStore(target)
     created.close()
     outside = sqlite3.connect(target)
     try:
-        outside.execute("PRAGMA user_version = 16")
+        outside.execute(f"PRAGMA user_version = {version}")
         outside.commit()
     finally:
         outside.close()
-    _assert_unsupported_schema_unchanged(target, 16)
+    _assert_unsupported_schema_unchanged(target, version)
 
 
 def test_v6_database_is_rejected_without_creating_missing_tables(tmp_path: Path) -> None:
@@ -952,17 +970,12 @@ def valid_thread_creation_kwargs(
 def delegated_thread_creation_kwargs(
     store: SessionControlStore, *, idempotency_key: str = "key-1",
     delegation_id: str = "del-1", owner_session_id: str = PUBLISHED_OWNER_SESSION_ID,
-    title: str = "委派：做一件事",
 ) -> dict[str, object]:
     """从真实同库 parent 构造原子 delegated prepare 请求。"""
     kwargs = valid_thread_creation_kwargs(store, idempotency_key=idempotency_key)
     parent = str(store.get_main_thread()["thread_id"])
     kwargs.update(
-        delegation_id=delegation_id, owner_session_id=owner_session_id,
-        collaboration_member=CollaborationMemberInput(
-            coordinator_session_id=owner_session_id, coordinator_thread_id=parent,
-            role="delegated_subagent", subagent_type="general-purpose", title=title,
-        ),
+        delegation_id=delegation_id,
         task_reference=json.dumps({"parent_session_id": owner_session_id,
                                    "parent_thread_id": parent, "delegation_id": delegation_id},
                                   ensure_ascii=False, sort_keys=True, separators=(",", ":")),
@@ -1015,7 +1028,6 @@ def test_create_or_get_record_freezes_identity(
     # owner fence generation 与 catalog precondition revision 冻结
     assert record.owner_session_lifecycle_generation == 1
     assert record.catalog_precondition_revision == 1  # 仅 main row
-    assert record.collaboration_precondition_revision is None
     # GraphBinding/capability/seed/reference 冻结为传入 canonical JSON
     graph_binding, capability_profile = make_thread_metadata_json()
     assert record.graph_binding == graph_binding
@@ -1349,6 +1361,140 @@ def test_publish_child_row_and_record_state_single_transaction(
     assert record.child_thread_id is not None
 
 
+def test_shared_fork_publication_and_delete_use_same_directory_commit(store: SessionControlStore) -> None:
+    source = prepare_record(store)
+    store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="a" * 64)
+    store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
+
+    def prepare(key: str, parent: str, *, dependencies: bool = True) -> ThreadCreationRecord:
+        kwargs = valid_thread_creation_kwargs(store, idempotency_key=key)
+        kwargs.update(initial_state="idle", purpose="fork", task_seed=None, request_intent_json=json.dumps({
+            "source_session_id": PUBLISHED_OWNER_SESSION_ID, "source_thread_id": parent, "storage_mode": "shared_prefix",
+            "display_title": "同名",
+            "request": {"mode": "view_prefix_fork", "anchor_item_id": "anchor", "anchor_mode": "before",
+                        "naming_intent": "after_publish"},
+        }, sort_keys=True, separators=(",", ":")))
+        record = store.create_or_get_thread_creation_record(**kwargs)
+        store.freeze_thread_creation_artifact_manifest(key, artifact_manifest="{}", artifact_manifest_hash="b" * 64)
+        completion = ThreadForkCompletion(
+            target_session_id=PUBLISHED_OWNER_SESSION_ID, target_thread_id=record.child_thread_id,
+            shared_prefix=SharedForkPrefix(
+                source_thread_id=parent, source_rollout_id="rollout", source_view_id="view",
+                source_view_revision=5, anchor_item_id="anchor", anchor_mode="before", has_dependencies=dependencies,
+                segments=(SharedForkSegment(thread_id=parent, rollout_id="rollout", view_id="view",
+                                            context_cutoff=0, commit_cutoff=1),)
+                if dependencies else (),
+            ),
+        )
+        store.freeze_thread_fork_completion(key, completion)
+        frozen = store.get_thread_creation_record(key)
+        assert frozen.fork_completion == completion
+        assert not ThreadCreationService._has_materialized_fork(frozen, PUBLISHED_OWNER_SESSION_ID)
+        return record
+
+    root = source.child_thread_id
+    child = prepare("reference-child", root).child_thread_id
+    held = store.retained_shared_fork_segments(root)
+    assert [(segment.thread_id, segment.view_id, segment.context_cutoff) for segment in held] == [(root, "view", 0)]
+    assert store.get_published_child_fork_completion(child) is None
+    assert [row["thread_id"] for row in shared_fork_deletion_tree(store.connection, root)] == [root]
+    with closing(sqlite3.connect(store.database_path, isolation_level=None)) as reader:
+        reader.row_factory = sqlite3.Row
+        observed = []
+
+        def observe(statement: str) -> None:
+            if "UPDATE thread_creation_records" in statement:
+                observed.append([row["thread_id"] for row in shared_fork_deletion_tree(reader, root)])
+
+        store.connection.set_trace_callback(observe)
+        try:
+            store.publish_thread_creation_record("reference-child", session_id=PUBLISHED_OWNER_SESSION_ID)
+        finally:
+            store.connection.set_trace_callback(None)
+        assert observed == [[root]]
+        assert [row["thread_id"] for row in shared_fork_deletion_tree(reader, root)] == [root, child]
+    assert store.get_published_child_fork_completion(child) == store.get_thread_creation_record("reference-child").fork_completion
+    assert store.retained_shared_fork_segments(root) == held
+
+    def remove(
+        target: str, key: str, preview: str | None = None, rejection: tuple[str, str] | None = None,
+    ) -> ThreadDeleteReceipt:
+        identity = ("gateway", "actor", key)
+        previous = delete_receipt(store, identity)
+        if previous is not None:
+            return previous
+        intent = ThreadDeleteIntent(identity, target, 1, store.get_thread_catalog_revision(), preview)
+        scope = read_thread_delete_scope(store, intent)
+        plan = plan_thread_delete(scope=scope, rejection=rejection)
+        receipt = register_thread_delete(
+            store, plan=plan, retired_queue_revision=len(scope.targets) if plan.state == "deleting" else 0,
+        )
+        assert receipt is not None
+        return receipt
+
+    preview = remove(root, "original-preview")
+    assert preview.state == "confirmation_required"
+    assert remove(root, "original-preview") == preview
+    assert committed_delete(store, root) is None
+    assert remove(child, "foreign-preview", "original-preview").error_code == "delete_preview_mismatch"
+
+    leaf = prepare("reference-leaf", child).child_thread_id
+    store.publish_thread_creation_record("reference-leaf", session_id=PUBLISHED_OWNER_SESSION_ID)
+    empty = prepare("reference-empty", child, dependencies=False).child_thread_id
+    store.publish_thread_creation_record("reference-empty", session_id=PUBLISHED_OWNER_SESSION_ID)
+    prepare("reference-still-preparing", root)
+    refreshed = remove(root, "new-preview", "original-preview")
+    assert refreshed.state == "confirmation_required"
+    impact = refreshed.impact_tree
+    assert [(item.thread_id, item.parent_thread_id) for item in impact] == [(root, None), (child, root), (leaf, child)]
+    assert impact[1].title == impact[2].title == "同名"
+    assert remove(root, "blocked", "new-preview", ("blocked", "测试阻断")).state == "rejected"
+
+    store.connection.execute(
+        f"CREATE TEMP TRIGGER fail_group BEFORE UPDATE OF deletion_revision ON thread_catalog "
+        f"WHEN NEW.thread_id='{leaf}' BEGIN SELECT RAISE(ABORT, 'injected'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="injected"):
+        remove(root, "confirmed", "new-preview")
+    assert all(committed_delete(store, target) is None for target in (root, child, leaf))
+    store.connection.execute("DROP TRIGGER fail_group")
+    intent = ThreadDeleteIntent(
+        ("gateway", "actor", "confirmed"), root, 1, store.get_thread_catalog_revision(), "new-preview",
+    )
+    scope = read_thread_delete_scope(store, intent)
+    plan = plan_thread_delete(scope=scope, rejection=None)
+    store.apply_auto_child_title(leaf, creation_key="reference-leaf", expected_title="同名", title="更新后的名称")
+    assert register_thread_delete(store, plan=plan, retired_queue_revision=3) is None
+    assert committed_delete(store, root) is None
+    accepted = remove(root, "confirmed", "new-preview")
+    assert accepted.state == "deleting"
+    assert accepted.impact_tree[-1].title == "更新后的名称"
+    for target in (root, child, leaf):
+        committed = committed_delete(store, target)
+        assert committed is not None
+        assert (committed.operation_id, committed.thread_id, committed.committed_revision) == (
+            accepted.operation_id, root, accepted.committed_revision,
+        )
+    assert committed_delete(store, empty) is None
+    preparing = store.get_thread_creation_record("reference-still-preparing")
+    assert preparing.fork_completion is not None
+    with pytest.raises(RuntimeError, match="thread_deleted"):
+        store.freeze_thread_fork_completion("reference-still-preparing", preparing.fork_completion)
+    with pytest.raises(RuntimeError, match="thread_deleted"):
+        store.publish_thread_creation_record("reference-still-preparing", session_id=PUBLISHED_OWNER_SESSION_ID)
+
+    identity = ("gateway", "actor", "confirmed")
+    for index in range(3):
+        record_resources_drained(store, identity, cleanup_index=index)
+        record_cleanup(store, identity, cleanup_index=index, last=index == 2, error=None)
+    completed = committed_delete(store, root)
+    assert completed is not None and completed.state == "completed"
+    assert store.retained_shared_fork_segments(root) == held
+    assert store.retained_shared_fork_segments(child) == ()
+    store.abort_thread_creation_record("reference-still-preparing", "来源 Thread 已删除")
+    assert store.retained_shared_fork_segments(root) == ()
+
+
 def test_publish_record_cas_fails_when_owner_fence_drifted(
     store: SessionControlStore,
 ) -> None:
@@ -1444,64 +1590,6 @@ def test_publish_record_requires_frozen_artifact_manifest(
     assert store.get_thread_creation_record("key-1").state == "preparing"
 
 
-def test_publish_record_rejects_collaboration_ledger_regression(store: SessionControlStore) -> None:
-    record = prepare_record(store, delegation_id="del-1")
-    store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64)
-    raw_execute(store, "UPDATE collaboration_ledger SET revision=revision-1 WHERE id=1")
-    with pytest.raises(RuntimeError, match="collaboration ledger revision 已回退"):
-        store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-    assert store.get_thread_creation_record("key-1").state == "preparing"
-    assert store.connection.execute("SELECT 1 FROM thread_catalog WHERE thread_id=?", (record.child_thread_id,)).fetchone() is None
-
-
-def test_publish_record_tolerates_sibling_delegation_growth(store: SessionControlStore) -> None:
-    record = prepare_record(store, delegation_id="del-1")
-    store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64)
-    own = store.get_collaboration_member("del-1")
-    sibling = store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(
-        store, idempotency_key="key-sibling", delegation_id="del-sibling", title="另一件事",
-    ))
-    assert sibling.collaboration_precondition_revision > record.collaboration_precondition_revision
-    again = store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(store))
-    assert again == store.get_thread_creation_record("key-1")
-    assert again.child_thread_id == record.child_thread_id
-    assert again.membership_preimage_hash == record.membership_preimage_hash
-    assert store.get_collaboration_member("del-1") == own
-    store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-    assert store.get_collaboration_member("del-1").state == "published"
-    assert store.get_collaboration_member("del-sibling").state == "registering"
-
-
-@pytest.mark.parametrize("state", ["published", "cancelled"])
-def test_publish_record_rejects_own_member_wrong_state(store: SessionControlStore, state: str) -> None:
-    record = prepare_record(store, delegation_id="del-1")
-    store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64)
-    raw_execute(store, "UPDATE collaboration_members SET state=? WHERE delegation_id='del-1'", (state,))
-    with pytest.raises(RuntimeError, match="publication 状态不一致"):
-        store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-    assert store.get_thread_creation_record("key-1").state == "preparing"
-    assert store.connection.execute("SELECT 1 FROM thread_catalog WHERE thread_id=?", (record.child_thread_id,)).fetchone() is None
-
-
-def test_publish_record_rejects_missing_own_member_row(store: SessionControlStore) -> None:
-    record = prepare_record(store, delegation_id="del-1")
-    store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64)
-    raw_execute(store, "DELETE FROM collaboration_members WHERE delegation_id='del-1'")
-    with pytest.raises(RuntimeError, match="member 缺失"):
-        store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-    assert store.get_thread_creation_record("key-1").state == "preparing"
-    assert store.connection.execute("SELECT 1 FROM thread_catalog WHERE thread_id=?", (record.child_thread_id,)).fetchone() is None
-
-
-def test_publish_record_rejects_delegated_without_collaboration_revision(store: SessionControlStore) -> None:
-    prepare_record(store, delegation_id="del-1")
-    store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64)
-    raw_execute(store, "UPDATE thread_creation_records SET collaboration_precondition_revision=NULL")
-    with pytest.raises(RuntimeError, match="缺少 collaboration"):
-        store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-    assert store.get_thread_creation_record("key-1").state == "preparing"
-
-
 def test_publish_record_rejects_published_and_aborted(
     store: SessionControlStore,
 ) -> None:
@@ -1559,6 +1647,33 @@ def _publish_child(store: SessionControlStore) -> ThreadCreationRecord:
         "key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64
     )
     return store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
+
+
+def test_thread_name_search_uses_catalog_without_reading_team_members(
+    store: SessionControlStore,
+) -> None:
+    record = _publish_child(store)
+    raw_execute(
+        store, "UPDATE thread_catalog SET display_title=? WHERE thread_id=?",
+        ("目录里的标题", record.child_thread_id),
+    )
+
+    def authorize(action, table, *_details):
+        if action == sqlite3.SQLITE_READ and table == "collaboration_team_memberships":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    store.connection.set_authorizer(authorize)
+    try:
+        page, more = read_thread_name_page(
+            store.connection, limit=1, after_thread_id=None, query="目录标题",
+        )
+    finally:
+        store.connection.set_authorizer(None)
+    assert [(row.thread_id, row.title) for row in page] == [
+        (record.child_thread_id, "目录里的标题"),
+    ]
+    assert not more
 
 
 def test_get_published_child_locator_returns_frozen_locator(
@@ -2226,64 +2341,6 @@ def test_record_failure_keeps_pending_recoverable(
         )
 
 
-def test_collaboration_prepare_freezes_identity_and_idempotent_member(store: SessionControlStore) -> None:
-    record = prepare_record(store, delegation_id="del-1")
-    member = store.get_collaboration_member("del-1")
-    assert record.collaboration_precondition_revision == member.registered_revision == 1
-    assert record.membership_preimage_hash == member.membership_preimage_hash
-    assert member.creation_idempotency_key == "key-1"
-    assert member.child_thread_id == record.child_thread_id
-    assert member.state == "registering"
-    assert store.connection.execute("SELECT COUNT(*) FROM thread_catalog").fetchone()[0] == 1
-    assert store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(store)) == record
-    assert store.get_collaboration_ledger_revision() == 1
-    kwargs = delegated_thread_creation_kwargs(store)
-    kwargs["collaboration_member"] = CollaborationMemberInput(
-        coordinator_session_id=member.coordinator_session_id, coordinator_thread_id=member.coordinator_thread_id,
-        role=member.role, subagent_type="other-type", title=member.title,
-    )
-    with pytest.raises(RuntimeError, match="preimage 冲突"):
-        store.create_or_get_thread_creation_record(**kwargs)
-    store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(
-        store, idempotency_key="key-2", delegation_id="del-2", title="另一件事",
-    ))
-    assert store.get_collaboration_ledger_revision() == 2
-    members = store.list_collaboration_members(coordinator_session_id=PUBLISHED_OWNER_SESSION_ID)
-    assert [item.delegation_id for item in members] == ["del-1", "del-2"]
-    assert store.list_collaboration_members() == members
-    with pytest.raises(KeyError):
-        store.get_collaboration_member("missing")
-
-
-
-def test_observer_failure_does_not_discard_committed_collaboration(
-    store: SessionControlStore, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    prepare_record(store, delegation_id="del-1")
-    published = []
-    store.bind_collaboration_publication(published.append, threading.RLock())
-    failure = RuntimeError("观察入口失败")
-
-    def fail_observation() -> None:
-        raise failure
-
-    request = delegated_thread_creation_kwargs(store, idempotency_key="key-2", delegation_id="del-2")
-    with monkeypatch.context() as faults:
-        faults.setattr(store, "_notify_committed", fail_observation)
-        with pytest.raises(RuntimeError) as caught:
-            store.create_or_get_thread_creation_record(**request)
-    assert caught.value is failure
-    assert any("已提交，提交后观察通知失败" in note for note in caught.value.__notes__)
-    assert not store.connection.in_transaction
-    assert published == [store.get_collaboration_fanout(2)]
-    with closing(SessionControlStore(store.database_path, read_only=True)) as reader:
-        receipt = reader.get_thread_creation_record("key-2")
-        assert receipt.collaboration_precondition_revision == 2
-        assert reader.get_collaboration_fanout(2) == published[0]
-    assert store.create_or_get_thread_creation_record(**request) == receipt
-    assert published == [store.get_collaboration_fanout(2)]
-
-
 def test_delegated_retry_rejects_reference_change_even_when_caller_reuses_hash(store: SessionControlStore) -> None:
     record = prepare_record(store, delegation_id="del-1")
     kwargs = delegated_thread_creation_kwargs(store)
@@ -2293,36 +2350,21 @@ def test_delegated_retry_rejects_reference_change_even_when_caller_reuses_hash(s
     with pytest.raises(RuntimeError, match="冻结请求 preimage 冲突"):
         store.create_or_get_thread_creation_record(**kwargs)
     assert store.get_thread_creation_record("key-1") == record
-    assert store.get_collaboration_ledger_revision() == 1
-
-
-@pytest.mark.parametrize("missing", ["collaboration_member", "owner_session_id", "task_seed", "task_reference"])
-def test_delegated_prepare_requires_complete_owner_request_before_writes(store: SessionControlStore, missing: str) -> None:
-    store.initialize_main_thread(make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING, agent_id="default", model_plan_id="default")
-    store.initialize_fence("active", 1)
-    kwargs = delegated_thread_creation_kwargs(store)
-    kwargs[missing] = None
-    with pytest.raises(ValueError, match="delegated creation"):
-        store.create_or_get_thread_creation_record(**kwargs)
     assert store.get_collaboration_ledger_revision() == 0
-    for table in ("thread_creation_records", "collaboration_members", "collaboration_fanouts", "session_operation_leases"):
-        assert store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
-def test_delegated_record_publish_and_member_atomic_visibility(store: SessionControlStore) -> None:
+
+def test_delegated_record_publishes_initial_intent_without_membership(store: SessionControlStore) -> None:
     record = prepare_record(store, delegation_id="del-1")
     store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64)
-    assert store.get_collaboration_member("del-1").child_thread_id == record.child_thread_id
-    assert store.connection.execute("SELECT COUNT(*) FROM thread_execution_intents").fetchone()[0] == 0
     store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-    assert store.get_collaboration_member("del-1").state == "published"
     assert store.get_initial_execution_intent("key-1").thread_id == record.child_thread_id
-    assert store.connection.execute("SELECT kind FROM thread_catalog WHERE thread_id=?", (record.child_thread_id,)).fetchone()[0] == "child"
+    assert store.get_collaboration_ledger_revision() == 0
 
 
 @pytest.mark.parametrize(("table", "operation"), [
-    ("collaboration_members", "UPDATE"),
+    ("thread_catalog", "INSERT"),
+    ("thread_owner_bindings", "INSERT"),
     ("thread_execution_intents", "INSERT"),
-    ("collaboration_fanouts", "INSERT"),
 ])
 def test_delegated_publish_failure_cold_reopens_without_partial_visibility(
     store: SessionControlStore, table: str, operation: str,
@@ -2331,10 +2373,9 @@ def test_delegated_publish_failure_cold_reopens_without_partial_visibility(
     record = store.freeze_thread_creation_artifact_manifest(
         "key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64,
     )
-    member = store.get_collaboration_member("del-1")
     tables = (
         "thread_catalog", "thread_creation_records", "thread_owner_bindings",
-        "collaboration_members", "collaboration_ledger", "thread_execution_intents",
+        "collaboration_team_memberships", "collaboration_ledger", "thread_execution_intents",
         "collaboration_fanouts", "collaboration_deliveries", "session_operation_leases",
     )
     before = {name: [tuple(row) for row in store.connection.execute(f"SELECT * FROM {name}")] for name in tables}
@@ -2350,12 +2391,11 @@ def test_delegated_publish_failure_cold_reopens_without_partial_visibility(
         after = {name: [tuple(row) for row in cold.connection.execute(f"SELECT * FROM {name}")] for name in tables}
         assert after == before
         assert cold.get_thread_creation_record("key-1") == record
-        assert cold.get_collaboration_member("del-1") == member
         assert cold.list_initial_execution_intents() == ()
-        assert cold.get_collaboration_ledger_revision() == 1
+        assert cold.get_collaboration_ledger_revision() == 0
         raw_execute(cold, "DROP TRIGGER fail_publication")
         published = cold.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-        assert published.state == cold.get_collaboration_member("del-1").state == "published"
+        assert published.state == "published"
         assert published.child_thread_id == record.child_thread_id
         assert published.preimage_hash == record.preimage_hash
         intent = cold.get_initial_execution_intent("key-1")
@@ -2363,128 +2403,24 @@ def test_delegated_publish_failure_cold_reopens_without_partial_visibility(
         cold.validate_initial_execution_readiness(intent)
         assert cold.list_initial_execution_intents() == (intent,)
         assert len(cold.list_child_thread_rows()) == 1
-        assert cold.get_collaboration_ledger_revision() == 2
-        fanouts = cold.list_collaboration_fanouts()
-        assert len(fanouts) == 2
-        assert json.loads(fanouts[-1].payload_json)["event"] == {
-            "type": "member.published", "delegation_id": "del-1",
-        }
+        assert cold.get_collaboration_ledger_revision() == 0
         with pytest.raises(RuntimeError, match="已发布"):
             cold.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-        assert cold.list_collaboration_fanouts() == fanouts
+        assert cold.list_collaboration_fanouts() == ()
         assert cold.list_initial_execution_intents() == (intent,)
 
 
-def test_abort_record_cancels_collaboration_member_no_rebind(store: SessionControlStore) -> None:
+def test_abort_delegated_record_does_not_rebind(store: SessionControlStore) -> None:
     prepare_record(store, delegation_id="del-1")
     aborted = store.abort_thread_creation_record("key-1", "定点清理完成")
     assert aborted.state == "aborted"
     assert store.abort_thread_creation_record("key-1", "其他原因") == aborted
-    member = store.get_collaboration_member("del-1")
-    assert member.state == "cancelled"
-    assert json.loads(store.get_collaboration_fanout(2).payload_json)["event"]["type"] == "member.cancelled"
+    assert store.list_collaboration_fanouts() == ()
     with pytest.raises(RuntimeError, match="delegation_id"):
         store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(store, idempotency_key="key-2"))
-    with pytest.raises(RuntimeError, match="已取消"):
-        store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(store))
+    assert store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(store)) == aborted
     assert store.connection.execute("SELECT COUNT(*) FROM thread_catalog").fetchone()[0] == 1
     assert store.connection.execute("SELECT COUNT(*) FROM thread_execution_intents").fetchone()[0] == 0
-
-
-@pytest.mark.parametrize(("table", "field", "value"), [
-    ("collaboration_members", "role", "other"),
-    ("collaboration_members", "subagent_type", "other"),
-    ("collaboration_members", "title", "改变标题"),
-    ("collaboration_members", "task_seed", '{"task":"改变任务"}'),
-    ("collaboration_members", "coordinator_session_id", session_id_at(JUNE_2)),
-    ("collaboration_members", "coordinator_thread_id", thread_id_at(JUNE_2)),
-    ("collaboration_members", "child_thread_id", thread_id_at(JUNE_2)),
-    ("collaboration_members", "creation_idempotency_key", "other-creation"),
-    ("collaboration_members", "membership_preimage_hash", "f" * 64),
-    ("collaboration_members", "registered_revision", 99),
-    ("thread_creation_records", "preimage_hash", "f" * 64),
-    ("thread_creation_records", "membership_preimage_hash", "f" * 64),
-    ("thread_creation_records", "task_seed", '{"task":"改变任务"}'),
-    ("thread_creation_records", "task_reference", '{}'),
-    ("thread_creation_records", "child_thread_id", thread_id_at(JUNE_2)),
-    ("thread_creation_records", "collaboration_precondition_revision", 99),
-])
-def test_membership_loader_and_publish_reject_frozen_drift_without_side_effects(
-    store: SessionControlStore, table: str, field: str, value: object,
-) -> None:
-    prepare_record(store, delegation_id="del-1")
-    store.freeze_thread_creation_artifact_manifest("key-1", artifact_manifest="{}", artifact_manifest_hash="c" * 64)
-    tables = ("thread_catalog", "thread_execution_intents", "collaboration_fanouts", "session_operation_leases")
-    before = {name: [tuple(row) for row in store.connection.execute(f"SELECT * FROM {name}")] for name in tables}
-    raw_execute(store, f"UPDATE {table} SET {field}=?", (value,))
-    with pytest.raises(RuntimeError, match="collaboration"):
-        store.get_collaboration_member("del-1")
-    publish_error = "最终 locator" if (table, field) == ("thread_creation_records", "child_thread_id") else "collaboration"
-    with pytest.raises(RuntimeError, match=publish_error):
-        store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
-    after = {name: [tuple(row) for row in store.connection.execute(f"SELECT * FROM {name}")] for name in tables}
-    assert after == before
-    assert store.get_thread_creation_record("key-1").state == "preparing"
-
-
-def test_damaged_membership_abort_commits_original_cancellation_and_rethrows(store: SessionControlStore) -> None:
-    prepare_record(store, delegation_id="del-1")
-    original_fanouts = store.list_collaboration_fanouts()
-    raw_execute(store, "UPDATE collaboration_members SET title='损坏内容'")
-    with pytest.raises(RuntimeError, match="abort 已终结.*完整性失败"):
-        store.abort_thread_creation_record("key-1", "publish 完整性失败")
-    assert store.get_thread_creation_record("key-1").state == "aborted"
-    assert store.connection.execute("SELECT state,title FROM collaboration_members").fetchone()[:] == ("cancelled", "损坏内容")
-    fanouts = store.list_collaboration_fanouts()
-    assert fanouts[:-1] == original_fanouts
-    cancelled = json.loads(fanouts[-1].payload_json)
-    assert cancelled["event"] == {"type": "member.cancelled", "delegation_id": "del-1"}
-    assert cancelled["members"][0]["title"] == "委派：做一件事"
-    assert cancelled["members"][0]["state"] == "cancelled"
-    assert "损坏内容" not in fanouts[-1].payload_json
-    assert store.get_collaboration_ledger_revision() == 2
-    for action in (
-        lambda: store.abort_thread_creation_record("key-1", "重入"),
-        lambda: store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(store)),
-        lambda: store.list_collaboration_members(coordinator_session_id=PUBLISHED_OWNER_SESSION_ID),
-    ):
-        with pytest.raises(RuntimeError, match="membership preimage"):
-            action()
-
-
-
-@pytest.mark.parametrize("damage", ["missing", "payload", "lease"])
-def test_abort_requires_original_registered_snapshot_before_any_terminal_write(
-    store: SessionControlStore, damage: str,
-) -> None:
-    record = prepare_record(store, delegation_id="del-1")
-    original = store.get_collaboration_fanout(1)
-    if damage == "missing":
-        store.connection.execute("DELETE FROM collaboration_deliveries WHERE ledger_revision=1")
-        store.connection.execute("DELETE FROM collaboration_fanouts WHERE ledger_revision=1")
-    elif damage == "payload":
-        payload = json.loads(original.payload_json)
-        payload["members"][0]["title"] = "伪造原快照"
-        store.connection.execute("UPDATE collaboration_fanouts SET payload_json=?", (json.dumps(payload),))
-    else:
-        store.connection.execute("UPDATE session_operation_leases SET preimage_hash=? WHERE lease_id=?", ("f" * 64, original.lease_id))
-    with pytest.raises((KeyError, RuntimeError), match="collaboration fanout"):
-        store.abort_thread_creation_record("key-1", "不能伪造取消快照")
-    assert store.get_thread_creation_record("key-1") == record
-    assert store.get_collaboration_member("del-1").state == "registering"
-    assert store.get_collaboration_ledger_revision() == 1
-    assert store.connection.execute("SELECT COUNT(*) FROM thread_catalog").fetchone()[0] == 1
-    assert store.connection.execute("SELECT COUNT(*) FROM thread_execution_intents").fetchone()[0] == 0
-
-def test_atomic_delegated_prepare_rolls_back_creation_and_member_on_fanout_failure(store: SessionControlStore) -> None:
-    store.initialize_main_thread(make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING, agent_id="default", model_plan_id="default")
-    store.initialize_fence("active", 1)
-    raw_execute(store, "CREATE TRIGGER fail_fanout BEFORE INSERT ON collaboration_fanouts BEGIN SELECT RAISE(ABORT,'fanout failure'); END")
-    with pytest.raises(sqlite3.IntegrityError, match="fanout failure"):
-        store.create_or_get_thread_creation_record(**delegated_thread_creation_kwargs(store))
-    assert store.get_collaboration_ledger_revision() == 0
-    for table in ("thread_creation_records", "collaboration_members", "collaboration_fanouts", "session_operation_leases"):
-        assert store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
 
 # ----------------------------------------------------------------------
@@ -3198,8 +3134,8 @@ def inbox_kwargs(
     return kwargs
 
 
-def test_inbox_create_or_get_binds_main_and_dedupes(tmp_path: Path) -> None:
-    """target main binding fresh 校验通过并幂等；身份漂移 fail closed。"""
+def test_inbox_freezes_thread_address_and_dedupes(tmp_path: Path) -> None:
+    """原 Thread 地址与正文绑定到同一通信身份。"""
     store = SessionControlStore(tmp_path / "inbox.sqlite")
     store.initialize_main_thread(
         make_thread_id(), DEFAULT_CREATED_AT, TEST_THREAD_GRAPH_BINDING,
@@ -3215,7 +3151,7 @@ def test_inbox_create_or_get_binds_main_and_dedupes(tmp_path: Path) -> None:
         assert first.state == second.state == "target_accepted"
         assert first.admission_id.startswith("cadm_")
         assert first.wakeup_key.startswith("cwake_")
-        with pytest.raises(RuntimeError, match="main binding 漂移"):
+        with pytest.raises(RuntimeError, match="身份漂移"):
             store.create_or_get_communication_inbox(
                 **dict(kwargs, target_thread_id=make_thread_id())
             )
@@ -3227,11 +3163,10 @@ def test_inbox_create_or_get_binds_main_and_dedupes(tmp_path: Path) -> None:
         store.close()
 
 
-def test_inbox_requires_unique_main_row(tmp_path: Path) -> None:
-    """无 main row 时拒绝建立 inbox（fail closed，不伪装成功）。"""
+def test_inbox_requires_registered_thread(tmp_path: Path) -> None:
     store = SessionControlStore(tmp_path / "inbox-nomain.sqlite")
     try:
-        with pytest.raises(RuntimeError, match="main row 缺失或不唯一"):
+        with pytest.raises(KeyError, match="通信目标不属于指定 Session"):
             store.create_or_get_communication_inbox(
                 **inbox_kwargs(make_comm_id(), make_thread_id())
             )

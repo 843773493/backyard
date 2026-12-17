@@ -13,6 +13,7 @@ from app.domain.itemized.execution_admission import (
 from app.domain.itemized.execution_queue import (
     ComposerDelivery,
     QueueDispatchBoundary,
+    QueueWithdrawalOutcome,
 )
 from app.domain.itemized.execution_queue import (
     QueueDispatchPolicy as QueueDispatchPolicy,  # noqa: PLC0414 — 原调度合同由现有调用方导入。
@@ -114,8 +115,25 @@ class PendingRequestListDTO(BaseModel):
     snapshot_version: int = Field(default=0, ge=0)
 
 
+class PendingRequestWithdrawalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_ids: list[str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_distinct_targets(self) -> PendingRequestWithdrawalRequest:
+        if not all(self.message_ids) or len(set(self.message_ids)) != len(self.message_ids):
+            raise ValueError("撤回目标必须是非空且不重复的消息身份")
+        return self
+
+
+class PendingRequestWithdrawalDTO(BaseModel):
+    snapshot: PendingRequestListDTO
+    outcomes: dict[str, QueueWithdrawalOutcome]
+
+
 class PendingRequestSummaryDTO(BaseModel):
-    job_id: str | None
+    job_id: str
     message_id: str
     thread_id: str
     enqueue_sequence: int = Field(ge=1)

@@ -1,3 +1,4 @@
+import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
@@ -81,8 +82,8 @@ class GatewayServiceView extends ViewPane {
     const snapshot = workspaceContext.getSnapshot();
     let body;
     if (!snapshot.gatewayId) body = snapshot.error
-      ? <p role="alert" className="bt-error-notice">{snapshot.error}</p>
-      : <p role="status">{t('gateway.control.loadingPage')}</p>;
+      ? <ListFeedback kind="error" message={snapshot.error} />
+      : <ListFeedback kind="loading" message={t('gateway.control.loadingPage')} />;
     else {
       const target = managementGateway('panel');
       let workspace;
@@ -94,8 +95,8 @@ class GatewayServiceView extends ViewPane {
           catch (error) { selectionError = errorSummary(error); }
         }
       }
-      const workspaceUnavailable = selectionError ? <p role="alert" className="bt-error-notice">{selectionError}</p>
-        : <p role="status">{t('gateway.control.loadingPage')}</p>;
+      const workspaceUnavailable = selectionError ? <ListFeedback kind="error" message={selectionError} />
+        : <ListFeedback kind="loading" message={t('gateway.control.loadingPage')} />;
       const scopeKey = JSON.stringify([target.gateway_id, target.gateway_connection_id]);
       if (this.id === runtimeViewId) {
         const runBackendCommand = async (kind: keyof typeof managedBackendCommands, workspaceKey: string) => {

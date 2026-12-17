@@ -245,6 +245,7 @@ def create_frozen_provider_prepare(
                     attempt=1,
                     provider="history-fixture",
                     assembly_id=snapshot.assembly_id,
+                    dispatch_state="dispatched",
                 )
             return snapshot
 

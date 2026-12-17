@@ -23,7 +23,7 @@ from app.core.job_context import (
 )
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.core.thread_creation import ThreadCreationService
+from app.core.thread_creation import ThreadCreationAbortedError, ThreadCreationService
 from app.schemas.internal_v2.session import SessionCreateRequest
 from tests.integration.backend.sessions.test_catalog_startup_identity import (
     startup_container as startup_container,  # noqa: PLC0414
@@ -281,7 +281,7 @@ async def test_child_budget_rejects_real_symlink_loop_without_freezing_record(
 
 
 @pytest.mark.parametrize("locator", ["/private/control.sqlite", r"C:\private\control.sqlite", r"\\server\private\control.sqlite"])
-@pytest.mark.parametrize("failure_kind", ["cas", "deletion", "membership"])
+@pytest.mark.parametrize("failure_kind", ["cas", "deletion"])
 async def test_delegated_publication_failure_keeps_safe_durable_reason(
     startup_container: AppContainer, child_creation, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture, locator: str, failure_kind: str,
@@ -291,22 +291,11 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
     selection = await startup_container.session_service.thread_selection(session_id, parent_thread_id)
     directory = startup_container.session_service.path_resolver.resolve_session_node(session_id)
     original_error = (SessionDeletionPendingError if failure_kind == "deletion" else RuntimeError)(f"发布冲突 {locator}")
-    member_error = RuntimeError(f"成员读取失败 {locator}")
-    get_member = SessionControlStore.get_collaboration_member
-    publishing = False
-
     def refuse_publish(*args, **kwargs):
-        nonlocal publishing
-        publishing = True
         raise original_error
 
-    def refuse_member(control, delegation_id):
-        if publishing and failure_kind == "membership":
-            raise member_error
-        return get_member(control, delegation_id)
-
     async def delegate():
-        # 创建、冻结身份和成员登记都由正式委派入口完成；故障先于 Job binding。
+        # 创建和冻结身份由正式委派入口完成；故障先于 Job binding。
         token = set_current_model_plan_binding({"model_plan_id": selection.model_plan_id})
         try:
             return await startup_container.session_subagent_service.delegate(
@@ -322,7 +311,6 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
     with monkeypatch.context() as failure, caplog.at_level(logging.ERROR):
         # 正式委派会打开自己的控制库连接。
         failure.setattr(SessionControlStore, "publish_thread_creation_record", refuse_publish)
-        failure.setattr(SessionControlStore, "get_collaboration_member", refuse_member)
         with pytest.raises(error_type) as caught:
             await delegate()
     record, = [service.control_store.get_thread_creation_record(row[0]) for row in
@@ -330,25 +318,21 @@ async def test_delegated_publication_failure_keeps_safe_durable_reason(
     assert record.state == "aborted" and record.abort_reason
     for detail in (str(caught.value), record.abort_reason):
         assert locator not in detail and str(directory) not in detail
-        assert session_id in detail or "stage=abort_membership" in detail
+        assert session_id in detail
         assert record.child_thread_id in detail
-    assert caught.value.__cause__ is (member_error if failure_kind == "membership" else original_error)
+    assert caught.value.__cause__ is original_error
     assert any(log.exc_info and log.exc_info[1] is original_error for log in caplog.records)
-    if failure_kind == "membership":
-        assert any(log.exc_info and log.exc_info[1] is member_error for log in caplog.records)
     if failure_kind == "deletion":
         assert "session_deletion_pending" in str(caught.value) and "session_deletion_pending" in record.abort_reason
     assert not (directory / record.staging_locator).exists()
     assert not (directory / record.final_relative_locator).exists()
     assert not service.control_store.list_child_thread_rows()
     assert not service.control_store.list_initial_execution_intents()
-    member = service.control_store.get_collaboration_member(record.delegation_id)
-    assert member.state == "cancelled" and member.child_thread_id == record.child_thread_id
     with closing(SessionControlStore(service.control_store.database_path)) as cold:
         assert cold.get_thread_creation_record(record.thread_creation_idempotency_key) == record
-        assert cold.get_collaboration_member(record.delegation_id) == member
-    # 委派重试首先校验不可重用的 cancelled member，不能换绑原 delegation。
-    with pytest.raises(RuntimeError, match="collaboration member.*已取消") as repeated:
+        assert not cold.list_team_memberships()
+    # 重试返回原终态和原位置。
+    with pytest.raises(ThreadCreationAbortedError, match="已中止") as repeated:
         await delegate()
     assert locator not in str(repeated.value)
     assert service.control_store.get_thread_creation_record(record.thread_creation_idempotency_key) == record

@@ -6,9 +6,6 @@ import hashlib
 import json
 import sqlite3
 
-from app.core.session_control_store.background_mailbox import (
-    BACKGROUND_CONSUMPTIONS_DDL,
-)
 from app.core.sqlite_state import _execute_migration_sql, load_sql
 
 # 来自固定旧产品实际建库的完整 DDL，不用当前 schema 改版本号伪造旧来源。
@@ -34,5 +31,4 @@ def upgrade_control_v18(connection: sqlite3.Connection) -> None:
     connection.execute("BEGIN IMMEDIATE")
     with connection:
         _execute_migration_sql(connection, load_sql(__package__, "v18_sqlite_to_v20_sqlite.sql"))
-        connection.execute(BACKGROUND_CONSUMPTIONS_DDL)
         connection.execute("PRAGMA user_version=20")

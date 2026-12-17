@@ -105,13 +105,14 @@ class AgentToolCatalog:
             job_service=dependencies.get_job_service(),
             session_context_query_service=dependencies.get_session_context_query_service(),
             workspace_session_context_client=dependencies.get_workspace_session_context_client(),
-            session_orchestrator=dependencies.get_session_orchestrator(),
             config_service=self._config_service,
             terminal_resource_owner=dependencies.get_terminal_resource_owner(),
             browser_resource_owner=dependencies.get_browser_resource_owner(),
             invocation_context=ToolInvocationContext(),
             session_communication_service=dependencies.get_session_communication_service(),
             team_service=dependencies.get_team_service(),
+            agent_memory_service=dependencies.get_agent_memory_service(),
+            session_turn_history_service=dependencies.get_session_turn_history_service(),
             node_debug_service=dependencies.get_node_debug_service(),
             mcp_connection_service=dependencies.get_mcp_connection_service(),
             gateway_channel_client=dependencies.get_gateway_channel_client(),
@@ -120,6 +121,7 @@ class AgentToolCatalog:
         specs = resolve_agent_custom_tool_specs(
             self._config_service.get_agent_tool_config(agent_id)["custom"],
             context=f"agent {agent_id} 的 tools.custom",
+            contributions=dependencies.get_contribution_tool_specs(),
         )
         custom = build_custom_tools(specs, context=context)
         default = build_default_tools(

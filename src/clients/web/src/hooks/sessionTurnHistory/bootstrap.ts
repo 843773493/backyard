@@ -130,13 +130,13 @@ export function useTurnBootstrap({
       // 的 event cursor 增量追赶，bootstrap 只用于首次进入和需要校准的场景。
       if (canReuseCachedTimeline) {
         const timeline = timelineForScope(
-          previous.turnTimelinesBySession,
+          previous.turnTimelinesByThreadScope,
           sessionCacheKey,
         );
         return {
           ...previous,
-          turnTimelinesBySession: writeTurnTimelineCache(
-            previous.turnTimelinesBySession,
+          turnTimelinesByThreadScope: writeTurnTimelineCache(
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
             {
               ...timeline,
@@ -150,7 +150,7 @@ export function useTurnBootstrap({
           status: "已从本地缓存恢复会话",
         };
       }
-      const previousTimeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+      const previousTimeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
       const timeline = shouldLoadInitialHistory && !cachedTimeline?.restoredFromCache && !checkingCurrentWindow
         // 清空历史窗口时保留已确认的 owner 与 epoch，供 bootstrap 识别真实回退。
         ? { ...createSessionTurnTimeline(sessionCacheKey),
@@ -160,8 +160,8 @@ export function useTurnBootstrap({
           : previousTimeline;
       return {
         ...previous,
-        turnTimelinesBySession: writeTurnTimelineCache(
-          previous.turnTimelinesBySession,
+        turnTimelinesByThreadScope: writeTurnTimelineCache(
+          previous.turnTimelinesByThreadScope,
           sessionCacheKey,
           beginTurnBootstrap(timeline, targetGeneration),
         ),
@@ -214,7 +214,7 @@ export function useTurnBootstrap({
           if (selection?.session_id === sessionId && selection.thread_id === bootstrap.thread_id) {
             next.threadSelection = mergeThreadSelection(next.threadSelection, selection);
           }
-          const currentTimeline = timelineForScope(next.turnTimelinesBySession, sessionCacheKey);
+          const currentTimeline = timelineForScope(next.turnTimelinesByThreadScope, sessionCacheKey);
           const timeline = checkingCurrentWindow && !reuseWindow
             ? { ...createSessionTurnTimeline(sessionCacheKey, targetGeneration),
                 threadId: currentTimeline.threadId, projectionEpoch: currentTimeline.projectionEpoch }
@@ -228,25 +228,25 @@ export function useTurnBootstrap({
               || conversation.jobId === bootstrap.latest_turn?.job_id
             ), sessionCacheKey);
           }
-          next.turnTimelinesBySession = writeTurnTimelineCache(
-            next.turnTimelinesBySession,
+          next.turnTimelinesByThreadScope = writeTurnTimelineCache(
+            next.turnTimelinesByThreadScope,
             sessionCacheKey,
             // 版本相同的历史窗口可能停在较早的位置，不把最新摘要插入窗口中间。
             applyTurnBootstrap(timeline, targetGeneration, bootstrap, reuseWindow),
           );
           if (activeJobId) {
-            next.activeJobIdsBySession.set(sessionCacheKey, activeJobId);
+            next.activeJobIdsByThreadScope.set(sessionCacheKey, activeJobId);
             syncActiveJobConversation(
               next.pendingConversations,
               sessionId,
               activeJobId,
               sessionCacheKey,
-              Object.values(timelineForScope(next.turnTimelinesBySession, sessionCacheKey).turnsById)
+              Object.values(timelineForScope(next.turnTimelinesByThreadScope, sessionCacheKey).turnsById)
                 .find((turn) => turn.job_id === activeJobId) ?? null,
               bootstrap.thread_id,
             );
           } else {
-            next.activeJobIdsBySession.delete(sessionCacheKey);
+            next.activeJobIdsByThreadScope.delete(sessionCacheKey);
             // bootstrap 不带队列水位；空队列必须由后续权威 pending 读取确认。
             if (activeJobCount > 0) {
               syncActiveJobConversation(
@@ -299,7 +299,7 @@ export function useTurnBootstrap({
               const next = cloneMaps(previous);
               writePendingSnapshot(
                 next.pendingConversations,
-                next.activeJobIdsBySession,
+                next.activeJobIdsByThreadScope,
                 snapshot,
                 sessionCacheKey,
                 next.pendingQueueVersions,
@@ -369,7 +369,7 @@ export function useTurnBootstrap({
         }
         const message = errorMessage(error);
         setState((previous) => {
-          const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+          const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
           const unavailable = (reconcilingWindow || checkingCurrentWindow)
             && error instanceof HttpRequestError && (error.status === 404 || error.status === 410);
@@ -377,8 +377,8 @@ export function useTurnBootstrap({
             || timeline.internalExecutions.length > 0);
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               hasVisibleContent
                 ? {

@@ -132,7 +132,7 @@ export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
   mode: SessionForkMode;
   anchor_mode: "inclusive" | "before";
   creation_kind: SessionForkCreationKind;
-  relationship: "detached" | "pinned";
+  relationship?: "detached" | "pinned";
   resources: SessionForkResourceChoice[];
   goal?: WorkspaceProtocol.SessionForkGoalSelection | null;
   anchor_item_id: string | null;
@@ -179,10 +179,8 @@ export type ChildThreadSummary = Omit<
   WorkspaceProtocol.ChildThreadSummaryDTO,
   "created_at"
   | "delegation_id"
-  | "role"
   | "subagent_type"
   | "title"
-  | "collaboration_state"
   | "admission_state"
   | "status"
   | "runtime"
@@ -191,10 +189,8 @@ export type ChildThreadSummary = Omit<
 > & {
   created_at: string;
   delegation_id?: string | null;
-  role?: string | null;
   subagent_type?: string | null;
   title?: string | null;
-  collaboration_state?: string | null;
   admission_state?: string | null;
   status: ChildThreadStatus;
   runtime?: Omit<WorkspaceProtocol.ChildThreadRuntimeDTO, "last_activity_at" | "idle_deadline"> & {
@@ -480,11 +476,9 @@ export type MessageReplayRequest = Omit<WorkspaceProtocol.MessageReplayRequest, 
   attachment_selection?: { attachments: AttachmentRef[] };
   skill_selection?: WorkspaceProtocol.MessageSkillSelection;
 };
-export type MessageReplayAccepted = Omit<WorkspaceProtocol.MessageReplayAccepted, "status" | "dispatch" | "action" | "turn_id"> & {
-  status: JobDispatchStatus;
-  dispatch: JobDispatchSnapshot;
-  action: "retry_failed" | "regenerate" | "edit_and_continue";
-  turn_id: string | null;
+export type MessageReplayAccepted = ComposerInputAccepted & Pick<WorkspaceProtocol.MessageReplayAccepted,
+  "replaced_message_id" | "workspace_changes_reverted" | "notice"> & {
+  action: MessageReplayRequest["action"];
 };
 export type AgentStateMessages = WorkspaceProtocol.AgentStateMessagesDTO;
 export type PendingRequest = Omit<
@@ -682,7 +676,9 @@ export type TurnSummary = Omit<
   first_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
   last_model_request?: WorkspaceProtocol.TurnModelRequestDTO | null;
 };
-export type TurnResponseSource = WorkspaceProtocol.TurnResponseSourceDTO;
+export type TurnResponseSource = WorkspaceProtocol.TurnResponseSourceDTO & {
+  fork_point?: { view_id: string; view_revision: number };
+};
 export type TurnResponseItem = Omit<WorkspaceProtocol.TurnResponseItemDTO, "kind" | "projection" | "status" | "source" | "carrier_type" | "tool_call_id" | "tool_name" | "arguments" | "result" | "context_cursor" | "tool_execution" | "tool_outcome" | "content"> & {
   content?: WorkspaceProtocol.TurnResponseItemDTO["content"] | null;
   tool_execution?: WorkspaceProtocol.ToolExecutionSummaryDTO | null;
@@ -734,11 +730,8 @@ export type FileTreeShortcut = Omit<WorkspaceProtocol.FileTreeShortcutDTO, "sour
 export type FileTreeShortcutRequest = Omit<WorkspaceProtocol.FileTreeShortcutRequest, "label"> & {
   label?: string | null;
 };
-export type SessionFileTreeSettings = Omit<WorkspaceProtocol.SessionFileTreeSettingsDTO, "session_shortcuts" | "workspace_shortcuts" | "default_shortcuts" | "effective_shortcuts"> & {
-  session_shortcuts?: FileTreeShortcut[];
-  workspace_shortcuts?: FileTreeShortcut[];
-  default_shortcuts?: FileTreeShortcut[];
-  effective_shortcuts?: FileTreeShortcut[];
+export type SessionFileTreeSettings = Omit<WorkspaceProtocol.SessionFileTreeSettingsDTO, "session_shortcuts"> & {
+  session_shortcuts: FileTreeShortcut[];
 };
 export type WorkspaceInfo = Omit<WorkspaceProtocol.WorkspaceDTO, "project_type" | "git" | "runtime"> & {
   project_type?: string | null;

@@ -1,3 +1,4 @@
+import CopyButton from '../feedback/CopyButton.js';
 import {
   Component,
   type ContextType,
@@ -5,7 +6,6 @@ import {
 } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { errorDiagnostic, errorSummary } from "../../utils/errorMessage";
-import { copyTextToClipboard } from "../../utils/clipboard";
 import { ComposerDiagnosticsContext } from "../composer/ComposerDiagnosticsContext";
 
 interface AppErrorBoundaryProps {
@@ -15,7 +15,6 @@ interface AppErrorBoundaryProps {
 
 interface AppErrorBoundaryState {
   error: Error | null;
-  copyResult?: string;
 }
 
 export default class AppErrorBoundary extends Component<
@@ -51,13 +50,7 @@ export default class AppErrorBoundary extends Component<
             <summary className="bt-error-action">{t("shell.diagnostic")}</summary>
             <pre>{errorDiagnostic(this.state.error)}</pre>
           </details>
-          <button type="button" className="bt-error-action" onClick={() => {
-            void copyTextToClipboard(errorDiagnostic(this.state.error)).then(
-              () => this.setState({ copyResult: t("chat.actions.copied") }),
-              error => this.setState({ copyResult: errorSummary(error, t("chat.actions.copyFailed")) }),
-            );
-          }}>{t("shell.copyDiagnostic")}</button>
-          {this.state.copyResult && <p role="status">{this.state.copyResult}</p>}
+          <CopyButton className="bt-error-action" label={t("shell.copyDiagnostic")} text={errorDiagnostic(this.state.error)} />
           <button type="button" className="bt-error-action" onClick={() => window.location.reload()}>
             {t("shell.reload")}
           </button>

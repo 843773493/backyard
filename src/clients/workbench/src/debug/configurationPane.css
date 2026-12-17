@@ -8,27 +8,6 @@
   gap: 6px;
   padding: 6px 10px;
 }
-.boxteam-debug-configurations .debug-config-workspace.monaco-button {
-  justify-content: flex-start;
-  display: block;
-  text-align: start;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  position: relative;
-  padding-inline-end: 22px;
-}
-.boxteam-debug-configurations .debug-config-workspace::after {
-  content: '';
-  position: absolute;
-  inset-inline-end: 9px;
-  top: calc(50% - 5px);
-  width: 6px;
-  height: 6px;
-  border-inline-end: 1px solid currentColor;
-  border-block-end: 1px solid currentColor;
-  transform: rotate(45deg);
-}
 .boxteam-debug-configurations .debug-config-status,
 .boxteam-debug-configurations .debug-config-focus {
   flex: none;

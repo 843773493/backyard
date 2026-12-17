@@ -3,9 +3,10 @@
 ## Purpose
 为一次 Turn 提供可排序、可恢复、可细粒度消费的模型消息流，使 reasoning、文本、工具和中断状态能够在上游产生后及时展示，并在断线或后端重启后恢复为权威状态。
 ## Requirements
+
 ### Requirement: [Protocol] Message stream events have stable ordering and scope
 
-系统 MUST 为每个 Turn 建立独立的消息流，并为每个业务事件提供 `session_id`、`turn_id`、可选的 `job_id`、`turn_stream_id`、`event_id` 和单调递增的 `event_seq`。事件类型至少覆盖 `stream.opened`、`stream.snapshot`、`model.*`、`block.*`、`tool_call.*`、`tool.*`、`activity.*`、`interrupt.requested`、`interrupt.rejected`、`stream.completed`、`stream.interrupted` 和 `stream.failed`。`stream.snapshot` 是由 checkpoint 生成的控制帧，其 `event_seq` 表示投影高水位而不是新的业务序号，可以重复发送同一个序号。`turn_stream_id` MUST 标识逻辑消息流而不是传输连接，业务事件顺序 MUST 以同一消息流内的 `event_seq` 为准。
+系统 MUST 为任务 Turn 的每次实际 execution 建立有明确归属的消息流。每个业务事件包含 `session_id`、`thread_id`、`turn_id`、`execution_id`、可选的 `job_id`、`turn_stream_id`、`event_id` 和单调递增的 `event_seq`。事件类型至少覆盖 `stream.opened`、`stream.snapshot`、`model.*`、`block.*`、`tool_call.*`、`tool.*`、`activity.*`、`interrupt.requested`、`interrupt.rejected`、`stream.completed`、`stream.interrupted` 和 `stream.failed`。`stream.snapshot` 的 `event_seq` 表示该流的投影高水位，可以重复发送同一个序号。`turn_stream_id` 是 execution 对应消息流的重连身份，客户端只在同一流内比较 `event_seq`。
 
 #### Scenario: A stream starts with a stable identity
 
@@ -24,8 +25,19 @@
 
 #### Scenario: Job retry keeps the TurnStream
 
-- **WHEN** 同一 Turn 的 Job 因模型校验、进程恢复或执行重试产生新的 Job/attempt
-- **THEN** 继续使用同一个 `turn_stream_id`，仅创建新的 `job_id` 或 `model_call_id` 关联；不得通过新建消息流隐藏同一 Turn 的连续性
+- **WHEN** 同一 execution 内发生模型校验重试、路由回退、steer 或按原 execution 继续恢复
+- **THEN** 继续使用同一个 `turn_stream_id`；实际重新调用模型时使用新的 `model_call_id`，游标仍在原流内续接
+
+每个实际开始的对话 execution SHALL 沿既有实时入口发布活动身份、可信开始时间、过程事件与权威终态，并在快照保留同一绑定。查询和事件使用精确工作区目标及 SessionThread scope。前端始终以 `turn_id` 聚合任务并沿 canonical Item 保留此前已提交的过程。仅在原 execution 已结算且原 Turn 合法恢复为新 execution 后，新 execution 才取得自己的流与游标；迟到旧终态仅归旧 execution。计时从 Turn 的首次权威开始边界起算。所有触发类型共用既有 WebSocket。
+
+#### Scenario: 已结算的执行不关闭同一 Turn 的恢复执行
+
+- **WHEN** 可恢复 Turn 已为原执行发布终态，用户随后恢复为新 execution
+- **THEN** 当前订阅跟随新 execution 并从其游标开始，原流保持可核验的终态；两个执行的已提交 Item 仍属于同一 Turn，前端保留阅读锚点及原开始时间
+
+#### Scenario: Goal 首次实际开始
+- **WHEN** 同一 Thread 上的独立 Goal Turn 领取并开始，首个模型 Item 尚未出现
+- **THEN** 已有订阅交付实际开始及精确身份，快照与随后的思考、工具、终态继续归入同一 Turn
 
 ### Requirement: [Protocol] Lifecycle, outcome and completion fields have distinct boundaries
 
@@ -157,24 +169,24 @@
 - **WHEN** 后端在 ModelCall 完成与下一次重试决策之间崩溃
 - **THEN** 重连 snapshot 返回当前 ModelCall、attempt 和 validating/retrying 状态，不能把上一轮文本报告为 Turn 已完成
 
-### Requirement: [Runtime] Turn execution control is scoped and composable
+### Requirement: [Runtime] Execution control is scoped and composable
 
-系统 MUST 为每个 Turn 建立独立的运行时执行 scope，并在同一 Turn 的多个 ModelCall、Provider stream、ToolCall 和其它长耗时操作之间传播其取消信号。执行 scope MUST 与 `turn_stream_id` 关联但不得进入 `message.v1` payload；取消信号 MUST 至少表达取消原因并支持取消 hook，ModelCall 和 ToolCall MUST 可以派生独立的 child scope。执行 scope 只拥有临时操作和持久资源 lease，不拥有 terminal、browser、MCP 连接或开发服务等持久资源的生命周期。
+系统 MUST 为每个 execution 建立独立的运行时执行 scope，并在同一 execution 的多个 ModelCall、Provider stream、ToolCall 和其它长耗时操作之间传播其取消信号。执行 scope MUST 绑定 `execution_id`，对话执行关联原 `turn_stream_id`；内存控制 scope 本身不进入 `message.v1` payload；取消信号 MUST 至少表达取消原因并支持取消 hook，ModelCall 和 ToolCall MUST 可以派生独立的 child scope。执行 scope 只拥有临时操作和持久资源 lease，不拥有 terminal、browser、MCP 连接或开发服务等持久资源的生命周期。
 
 #### Scenario: A Turn owns one execution scope
 
 - **WHEN** 一个 Turn 开始执行并先后产生多个 ModelCall 或 ToolCall
-- **THEN** 这些操作共享该 Turn 的父执行 scope；另一个 Turn 使用独立 scope，取消一个 Turn 不得取消另一个 Turn
+- **THEN** 这些操作共享当前 execution 的父 scope；同一 Turn 恢复后的 execution 使用新 scope，原执行的取消信号不影响它
 
 #### Scenario: Cancellation is passed only to long-running boundaries
 
 - **WHEN** 系统调用 Provider、工具或其它可能阻塞的外部操作
-- **THEN** 调用边界可以接收该 Turn 的执行 scope 或取消信号；纯数据转换、事件序列化和普通查询不因该机制被强制携带运行时 token
+- **THEN** 调用边界可以接收当前 execution 的 scope 或取消信号；纯数据转换、事件序列化和普通查询不因该机制被强制携带运行时 token
 
 #### Scenario: Parent cancellation reaches child operations
 
 - **WHEN** 用户请求中断一个仍在运行的 Turn
-- **THEN** 该 Turn 的取消信号级联到当前 ModelCall、Provider stream 和运行中的 ToolCall，子操作收到明确的用户中断原因并进入各自的清理路径
+- **THEN** 该 Turn 当前被请求停止的 execution 的取消信号级联到当前 ModelCall、Provider stream 和运行中的 ToolCall，子操作收到明确的用户中断原因并进入各自的清理路径
 
 #### Scenario: A child timeout does not imply a Turn interrupt
 
@@ -559,17 +571,17 @@ Turn 清理时销毁，不得跨 Turn、跨 session 或按“当前 model call�
 
 ### Requirement: [Runtime] Interrupt request and interruption fact are distinct
 
-系统 MUST 将用户中断表达为幂等的 `interrupt.requested`，并将 AgentLoop 停止事实表达为 `stream.interrupted`。请求事件 MUST 与 delta、模型、工具和 stream 终态使用同一消息流顺序；请求持久化后才向该 Turn 的执行 scope 发送取消信号，取消当前操作并释放 operation lease。`stream.interrupted` 不得被解释为工具结果成功、持久资源已销毁或副作用已回滚。
+系统 MUST 将用户中断表达为幂等的 `interrupt.requested`，并将 AgentLoop 停止事实表达为 `stream.interrupted`。请求事件 MUST 与 delta、模型、工具和 stream 终态使用同一消息流顺序；请求在原控制入口按目标 execution 核验，持久化后才向该 scope 发送取消信号，取消当前操作并释放 operation lease。`stream.interrupted` 不得被解释为工具结果成功、持久资源已销毁或副作用已回滚。
 
 #### Scenario: Interrupt is requested while the stream is active
 
 - **WHEN** 用户对运行中的 Turn 发起中断
-- **THEN** 系统先持久化 `interrupt.requested`，阻止其后的新 block/tool delta，再取消该 Turn 的执行 scope，闭合已有 partial block/tool_call，等待 Provider/工具确认停止并在 AgentLoop 停止事实确认后发布 `stream.interrupted`；未确认的工具结果仍以 `tool.completed(status=completed, outcome=outcome_unknown)` 或恢复等价事实标记，无法确认停止时改为 `stream.failed(execution_lost, after_interrupt_requested=true)`
+- **THEN** 系统先持久化 `interrupt.requested`，阻止其后的新 block/tool delta，再取消受影响 execution 的 scope，闭合已有 partial block/tool_call，等待 Provider/工具确认停止并在 AgentLoop 停止事实确认后发布 `stream.interrupted`；未确认的工具结果仍以 `tool.completed(status=completed, outcome=outcome_unknown)` 或恢复等价事实标记，无法确认停止时改为 `stream.failed(execution_lost, after_interrupt_requested=true)`
 
 #### Scenario: A delta races with an interrupt
 
 - **WHEN** 一个 delta 与中断请求同时到达
-- **THEN** event_seq 的线性化顺序决定结果；中断请求之后到达的迟到 delta 被拒绝，不得污染已进入中断闸门的 stream
+- **THEN** event_seq 的线性化顺序决定结果；中断请求之后到达的该 execution 的迟到 delta 被拒绝，不污染后续恢复
 
 #### Scenario: Interrupt is requested after terminal completion
 
@@ -586,9 +598,13 @@ Turn 清理时销毁，不得跨 Turn、跨 session 或按“当前 model call�
 - **WHEN** `interrupt.requested` 已持久化，但后端在 Provider/工具停止和中断终态提交之前崩溃
 - **THEN** 恢复流程提交或在 snapshot 中表达 `stream.failed(execution_lost, after_interrupt_requested=true, resumable=false)`；只有停止事实已经确认并持久化时才允许使用 `stream.interrupted`
 
+#### Scenario: 停止请求到达时原 Turn 已恢复
+- **WHEN** 用户看到的 execution 已结算，而同一 Turn 已通过新 execution 恢复
+- **THEN** 针对原 execution 的停止命令只返回原控制结果或目标不再活动，不取消恢复后的执行
+
 ### Requirement: [Terminal] Terminal events are emitted only after final business validation
 
-系统 MUST 只在 Turn 的最终业务校验、所有必要的工具事实和最终 checkpoint 都成功完成后发布 `stream.completed`。完成、真正中断和失败三类终态 MUST 互斥且幂等。
+系统 MUST 只在 Turn 的最终业务校验、所有必要的工具事实和最终 checkpoint 都成功完成后发布 `stream.completed`。同次执行的完成、真正中断和失败终态 MUST 互斥且幂等。原 Turn 合法恢复后，已结算 execution 的终态事实保留；原 Turn 用新 execution 的开始事实恢复活动。旧终态只按已提交身份回放，不能关闭恢复后的当前执行。
 
 #### Scenario: Final response is accepted
 
@@ -607,8 +623,8 @@ Turn 清理时销毁，不得跨 Turn、跨 session 或按“当前 model call�
 
 #### Scenario: A terminal stream closes its SSE subscription
 
-- **WHEN** SSE 已经发送 `stream.completed`、`stream.interrupted`、`stream.failed` 或表示终态的 snapshot
-- **THEN** 服务端结束该订阅；客户端不需要为已终止的消息流保持一个永久连接，也不继续等待该流的新事件
+- **WHEN** 原有限消息流读取已交付 `stream.completed`、`stream.interrupted`、`stream.failed` 或表示终态的 snapshot
+- **THEN** 只结束该 execution 已收到终态的有限读取。原 WS 连接及其它订阅继续使用；确有恢复时在原 Turn 的位置订阅后继 execution 的流
 
 ### Requirement: [Frontend] Frontend displays protocol state without becoming its authority
 
@@ -722,4 +738,3 @@ Web 客户端 MUST 以消息流事件更新展示镜像，但不得仅凭本地 
 #### Scenario: 原 owner 确认后续控制修正
 - **WHEN** 原 execution_lost 提交后，owner 按原规则提交 cancelled／interrupted 修正
 - **THEN** 旧快照保留原结果，当前投影显示已确认修正，不报同一提交内容冲突、不重写旧事件，不重复执行或首次完成通知，原 first-end 游标顺序不变
-

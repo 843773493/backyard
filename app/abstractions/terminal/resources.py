@@ -16,6 +16,7 @@ from app.abstractions.workspace_resources import (
 
 TerminalSnapshot = dict[str, object]
 TERMINAL_EXECUTION_CAPACITY_CODE = "terminal_workspace_execution_limit_exceeded"
+TERMINAL_COMPLETION_GENERATION_CONFLICT = "terminal_completion_generation_conflict"
 TERMINAL_INDEPENDENT_REJECTIONS = {
     "terminal_independent_platform_unsupported": "目标平台尚无独立后台命令运行设施。",
     "terminal_independent_service_unavailable": "目标需要可用的 systemd 用户管理器（254 或更新版本）和 GNU split。",
@@ -30,6 +31,10 @@ class IndependentTerminalCommand(TypedDict):
 
 class TerminalPluginDisabled(ResourceRequestNotDispatched):
     """当前配置没有启用的 Terminal 绑定，本次请求未发出。"""
+
+
+class TerminalCompletionSuperseded(ResourceRequestNotDispatched):
+    """原命令的完成事件已失效，终端 owner 在修改状态前拒绝了操作。"""
 
 
 class TerminalWorkingDirectories(Protocol):
@@ -98,7 +103,9 @@ class TerminalTransport(ResourceTransport, Protocol):
         command: str | None = None,
     ) -> TerminalSnapshot: ...
 
-    async def mark_terminal_backgrounded(self, terminal_id: str) -> TerminalSnapshot: ...
+    async def mark_terminal_backgrounded(
+        self, terminal_id: str, *, source_execution_id: str | None,
+    ) -> TerminalSnapshot: ...
 
     async def claim_terminal_completion_notification(
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,

@@ -75,6 +75,9 @@ from app.services.infrastructure.rollout_context.storage.schema_upgrade import (
     execute_atomic_schema_sql,
     validate_schema_journal,
 )
+from app.services.infrastructure.rollout_context.storage.serialization import (
+    canonical_json_text,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_text,
@@ -176,9 +179,10 @@ def migrate_schema_snapshot(
         raise ValueError("schema migration 38→39 必须使用登记的无 Turn Item 执行索引 SQL")
     execute_atomic_schema_sql(connection, migration_sql)
     if upgrades_rewind_headers:
+        execute_atomic_schema_sql(connection, storage_version.CONTEXT_CONTRIBUTIONS_SOURCE_REF_INDEX_SQL)
         ensure_query_indexes(connection)
         ensure_fork_indexes(connection)
-        rebuild_checkpoint_rewind_indexes(connection)
+        rebuild_checkpoint_rewind_indexes(connection, members="context_membership_items", shared_members=False)
     if (current_version, to_version) == (29, 30):
         migrate_response_outlines(connection, jsonl_path)
         execute_atomic_schema_sql(connection, load_sql(__package__, "migrations/checkpoint/message_projections_029_030_finish.sql"))
@@ -202,18 +206,29 @@ def migrate_schema_snapshot(
     )
     if migration_result.rowcount != 1:
         raise RuntimeError("SQLite migration journal 更新失败")
-    control_sequence = RolloutTransactionProjectionMixin._insert_control(
-        connection,
-        "schema_migration",
-        "schema",
-        migration_name,
-        None,
-        None,
-        None,
-        {"from_version": current_version, "to_version": to_version},
-        transaction_id,
-        timestamp,
-    )
+    payload = {"from_version": current_version, "to_version": to_version}
+    if to_version < 69:
+        # 旧候选的连续迁移仍使用原 schema 的事件前像；当前 writer 不消费旧 hash 链。
+        previous = connection.execute(
+            "SELECT event_hash FROM control_events ORDER BY control_sequence DESC LIMIT 1",
+        ).fetchone()
+        previous_hash = previous[0] if previous is not None else ""
+        event_hash = _hash_bytes(canonical_json_text({
+            "kind": "schema_migration", "entity": migration_name,
+            "payload": payload, "previous": previous_hash,
+        }).encode())
+        control_sequence = connection.execute(
+            "INSERT INTO control_events(control_id,control_kind,entity_type,entity_id,payload_json,"
+            "transaction_id,previous_event_hash,event_hash,created_at) "
+            "VALUES (?,'schema_migration','schema',?,?,?,?,?,?)",
+            (create_uuid_hex(), migration_name, canonical_json_text(payload),
+             transaction_id, previous_hash or None, event_hash, timestamp),
+        ).lastrowid
+    else:
+        control_sequence = RolloutTransactionProjectionMixin._insert_control(
+            connection, "schema_migration", "schema", migration_name, None, None, None,
+            payload, transaction_id, timestamp,
+        )
     control_result = connection.execute(
         "UPDATE database_meta SET last_control_sequence = ?, updated_at = ? WHERE singleton_id = 1",
         (control_sequence, timestamp),
@@ -461,10 +476,8 @@ class RolloutMaintenanceOwner(
                         owner_tables = (
                             "context_assemblies",
                             "context_plans",
-                            "context_plan_contributions",
                             "context_plan_seal_failures",
                             "context_plan_details",
-                            "tool_set_snapshots",
                         )
                         for table in owner_tables:
                             if table not in database_tables:
@@ -507,9 +520,7 @@ class RolloutMaintenanceOwner(
                                 "context_views",
                                 "checkpoints",
                                 "context_plans",
-                                "context_plan_contributions",
                                 "context_plan_seal_failures",
-                                "tool_set_snapshots",
                             )
                         )
                         if business_rows:

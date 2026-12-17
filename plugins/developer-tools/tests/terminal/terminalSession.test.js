@@ -465,6 +465,10 @@ test("只有返回给模型的后台 execution 可以 claim completion notificat
 
   assert.equal(session.claimCompletionNotification(identity), false);
   session.markModelBackgrounded();
+  session.markReconciliationStatus("unknown");
+  assert.equal(session.claimCompletionNotification(identity), false);
+  assert.equal(session.snapshot().completion_notification_dispatching, false);
+  session.markReconciliationStatus("verified");
   assert.equal(session.claimCompletionNotification(identity), true);
   assert.equal(session.claimCompletionNotification(identity), true);
   session.finishCompletionNotification({ ...identity, dispatched: true });
@@ -482,15 +486,32 @@ test("迟到 claim 和 finish 不得修改另一命令 generation", (t) => {
     { ...current, completionEventId: "terminal_completed:term_completed:old" },
     { ...current, commandStartSequence: 2 },
   ]) {
-    assert.throws(() => session.claimCompletionNotification(stale), /event\/generation 不匹配/);
-    assert.throws(() => session.finishCompletionNotification({ ...stale, dispatched: true }), /event\/generation 不匹配/);
+    const conflict = {
+        message: /event\/generation 不匹配/,
+        statusCode: 409,
+        code: "terminal_completion_generation_conflict",
+    };
+    assert.throws(() => session.claimCompletionNotification(stale), conflict);
+    assert.throws(() => session.finishCompletionNotification({ ...stale, dispatched: true }), conflict);
   }
   assert.deepEqual(session.toRecord(), before);
 });
 
 test("恢复持久 claim 保留原 completion event 和 generation", (t) => {
-  const session = completedSession(t, { completion_notification_dispatching: true });
+  const original = completedSession(t);
+  original.markModelBackgrounded("exec-original");
+  const session = completedSession(t, {
+    ...original.toRecord(),
+    completion_notification_dispatching: true,
+  });
   const identity = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
+  assert.equal(session.backgroundSourceExecutionId, "exec-original");
+  assert.equal(session.snapshot().background_source_execution_id, undefined);
+  assert.throws(() => session.markModelBackgrounded("exec-later"), /来源执行与已提交的来源不一致/);
+  session.markReconciliationStatus("unknown");
+  assert.equal(session.claimCompletionNotification(identity), false);
+  assert.equal(session.snapshot().completion_notification_dispatching, true);
+  session.markReconciliationStatus("verified");
   assert.equal(session.claimCompletionNotification(identity), true);
   session.finishCompletionNotification({ ...identity, dispatched: true });
   assert.equal(session.snapshot().completion_notification_dispatched, true);

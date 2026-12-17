@@ -1,4 +1,5 @@
-import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { ActionButton } from '../../feedback/ActionButton.js';
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import { useState, type FormEvent } from "react";
 import type { GatewayWorkspaceRequestTarget } from "../../../api/workspaceIdentity";
@@ -125,7 +126,9 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
         <label>{t("tasks.editor.outputLimit")}<input aria-label={t("tasks.editor.outputLimit")} required type="number" min={1} value={condition.script.output_limit_bytes} onChange={(event) => setDraft({ ...draft, condition: { ...condition, script: { ...condition.script!, output_limit_bytes: Number(event.target.value) } } })} /></label>
       </> : null}
     </fieldset></details>
-    {error ? <div className="failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div> : null}
-    <div className="persistent-task-actions persistent-task-editor-actions"><button className="persistent-task-primary" disabled={busy || resolving} type="submit">{t("tasks.action.update")}</button><button disabled={busy} type="button" onClick={onCancel}>{t("tasks.editor.cancel")}</button></div>
+    <div className="persistent-task-actions persistent-task-editor-actions">
+      {error && <PanelFeedback message={error} />}
+      <ActionButton className="persistent-task-primary" type="submit" busy={busy} label={t("tasks.action.update")} />
+      <button disabled={busy} type="button" onClick={onCancel}>{t("tasks.editor.cancel")}</button></div>
   </form>;
 }

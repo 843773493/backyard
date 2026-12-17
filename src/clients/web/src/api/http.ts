@@ -63,6 +63,10 @@ export interface HttpFailureContext {
   error_type?: string;
 }
 
+export function isDefinitiveHttpRejection(error: unknown): error is HttpRequestError {
+  return error instanceof HttpRequestError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
+
 function parseHttpFailureContext(raw: string): HttpFailureContext {
   const value: unknown = JSON.parse(raw);
   if (!value || typeof value !== "object") throw new Error("错误来源不是对象");

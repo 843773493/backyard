@@ -240,6 +240,7 @@ async def test_fork_retention_and_subtree_delete_recover_catalog_commit_winner(
         {"deleting"} if first == "delete" and committed else {"active"}
     )
     # 关闭旧连接并完整重建容器；后续操作不得借用旧 owner 的内存状态。
+    await container.summarization_compactor.close()
     container.workspace_activity_service.store.close()
     container.session_catalog.close()
     restarted = _build_owned_container(context.workspace, monkeypatch, request)

@@ -168,6 +168,7 @@ async def test_cross_end_state_sync_through_two_gateways(
                 assert evidence["confirmedRequestId"] and evidence["archivedAndRestored"]
                 assert evidence["revokedRead"] == evidence["revokedWrite"] == 403
                 assert evidence["revokedObservation"] and evidence["survivingObservation"]
+                assert evidence["recoveredWithoutReopeningDetail"]
             if scope == "archive_route":
                 evidence = result["archiveRoutes"]
                 assert all(evidence[key] for key in (

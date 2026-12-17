@@ -76,7 +76,6 @@ describe("child thread 列表 API", () => {
               delegation_id: "del_child_1",
               title: "委派：修复构建",
               created_at: "2026-09-15T12:00:00Z",
-              collaboration_state: "published",
               admission_state: "bound",
               status: "running",
               subagent_type: "general-purpose",

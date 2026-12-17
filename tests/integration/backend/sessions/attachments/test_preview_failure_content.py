@@ -35,6 +35,7 @@ from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 - 原预览异常触发真实 ENOTDIR。
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.parametrize("media", ["image", "video"])
@@ -196,7 +197,7 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
             session_id, thread_id=accepted.thread_id, job_id=accepted.job_id, message_id=accepted.message_id,
         )[1] == frozen
         assert saver.read_canonical_items(session_id, accepted.thread_id)[:len(originals)] == originals
-        assemblies = saver._storage.assemblies.list_context_assemblies(session_id, accepted.thread_id)
+        assemblies = read_retained_request_snapshots(saver._storage, session_id, accepted.thread_id)
         assert {entry.model_call_id for entry in assemblies} == {first_call, second_call}
         for entry in assemblies:
             assert entry.model_call_id is not None

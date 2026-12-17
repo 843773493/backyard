@@ -37,7 +37,7 @@ async def test_attachment_cwd_admission_keeps_peer_http_and_publishes_real_proce
     _client, root, run = resource_client
     async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context):
         owner, store = container.terminal_resource_owner, container.attachment_blob_store
-        message = await container.message_service.create(sid, MessageCreateRequest(
+        message = await container.message_service.prepare_user_input(sid, MessageCreateRequest(
             content="附件目录作为 Terminal 工作目录", attachments=[AttachmentRef(
                 file_id="inline:cwd.txt", name="cwd.txt", content_type="text/plain",
                 data_url="data:text/plain;base64,Y3dk",

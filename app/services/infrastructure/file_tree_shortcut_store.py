@@ -4,6 +4,8 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
+from typing import Annotated
 
 from pydantic import ValidationError
 
@@ -15,11 +17,16 @@ from app.schemas.internal_v2.workspace import (
     FileTreeShortcutSource,
     SessionFileTreeSettingsDTO,
 )
+from app.services.infrastructure.workspace_files.migrations.v2_json_to_v3_json import (
+    merge_session_favorites,
+)
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
+
+_SESSION_FAVORITES_VERSION: Annotated[int, "boxteam.version:workspace.session-file-favorites.json"] = 3
 
 
 class FileTreeShortcutStore:
-    """持久化会话快捷目录快照与新会话的工作区默认值。"""
+    """持久化互相独立的工作区和会话文件夹收藏。"""
 
     def __init__(
         self,
@@ -30,28 +37,16 @@ class FileTreeShortcutStore:
     ) -> None:
         self._path_resolver = path_resolver
         self._file_paths = file_paths
-        self._workspace_defaults_path = (
+        self._workspace_shortcuts_path = (
             workspace_root.resolve() / ".boxteam" / "ui" / "file-tree-shortcuts.json"
         )
-        self._snapshot_defaults_for_existing_sessions()
+        self._workspace_shortcuts_lock = Lock()
+        self._initialize_session_snapshots()
 
     def read_session_shortcuts(self, session_id: str) -> SessionFileTreeSettingsDTO:
-        session_path = self._session_snapshot_path(session_id)
-        session_shortcuts, inherited_defaults = self._read_session_snapshot(
-            session_path
-        )
-        current_defaults = self._read_workspace_defaults()
-        effective_by_path = {
-            shortcut.path: shortcut for shortcut in inherited_defaults
-        }
-        for shortcut in session_shortcuts:
-            effective_by_path.setdefault(shortcut.path, shortcut)
         return SessionFileTreeSettingsDTO(
             session_id=session_id,
-            session_shortcuts=session_shortcuts,
-            workspace_shortcuts=inherited_defaults,
-            default_shortcuts=current_defaults,
-            effective_shortcuts=list(effective_by_path.values()),
+            session_shortcuts=self._read_session_snapshot(self._session_snapshot_path(session_id)),
         )
 
     def handle_session_change(self, action: str, session_id: str) -> None:
@@ -62,8 +57,7 @@ class FileTreeShortcutStore:
         snapshot_path = self._session_snapshot_path(session_id)
         if self._exists(snapshot_path):
             raise FileExistsError(f"新会话快捷路径快照已存在: session_id={session_id}, artifact=file_tree_shortcuts")
-        defaults = self._read_workspace_defaults()
-        self._write_session_snapshot(snapshot_path, [], defaults)
+        self._write_session_snapshot(snapshot_path, [])
 
     def add_session_shortcut(
         self,
@@ -74,13 +68,11 @@ class FileTreeShortcutStore:
     ) -> SessionFileTreeSettingsDTO:
         normalized_path = self._normalize_directory(path)
         snapshot_path = self._session_snapshot_path(session_id)
-        shortcuts, inherited = self._read_session_snapshot(snapshot_path)
-        self._write_session_snapshot(
-            snapshot_path,
-            self._upsert(shortcuts, normalized_path, label, source="session"),
-            inherited,
+        shortcuts = self._upsert(
+            self._read_session_snapshot(snapshot_path), normalized_path, label, source="session",
         )
-        return self.read_session_shortcuts(session_id)
+        self._write_session_snapshot(snapshot_path, shortcuts)
+        return SessionFileTreeSettingsDTO(session_id=session_id, session_shortcuts=shortcuts)
 
     def remove_session_shortcut(
         self,
@@ -90,84 +82,63 @@ class FileTreeShortcutStore:
     ) -> SessionFileTreeSettingsDTO:
         normalized_path = self._normalize_path(path)
         snapshot_path = self._session_snapshot_path(session_id)
-        shortcuts, inherited = self._read_session_snapshot(snapshot_path)
-        remaining_shortcuts = [
-            item for item in shortcuts if item.path != normalized_path
-        ]
-        remaining_inherited = [
-            item for item in inherited if item.path != normalized_path
-        ]
-        if len(remaining_shortcuts) == len(shortcuts) and len(
-            remaining_inherited
-        ) == len(inherited):
+        shortcuts = self._read_session_snapshot(snapshot_path)
+        remaining = [item for item in shortcuts if item.path != normalized_path]
+        if len(remaining) == len(shortcuts):
             raise KeyError(f"会话快捷路径不存在: {normalized_path}")
-        self._write_session_snapshot(
-            snapshot_path,
-            remaining_shortcuts,
-            remaining_inherited,
-        )
-        return self.read_session_shortcuts(session_id)
+        self._write_session_snapshot(snapshot_path, remaining)
+        return SessionFileTreeSettingsDTO(session_id=session_id, session_shortcuts=remaining)
 
-    def set_workspace_default(
-        self,
-        session_id: str,
-        *,
-        path: str,
-        label: str | None = None,
-    ) -> SessionFileTreeSettingsDTO:
+    def add_workspace_shortcut(
+        self, *, path: str, label: str | None = None,
+    ) -> list[FileTreeShortcutDTO]:
         normalized_path = self._normalize_directory(path)
-        session_settings = self.read_session_shortcuts(session_id)
-        source = next(
-            (
-                item
-                for item in session_settings.effective_shortcuts
-                if item.path == normalized_path
-            ),
-            None,
-        )
-        workspace_defaults = self._read_workspace_defaults()
-        self._write_workspace_defaults(
-            self._upsert(
-                workspace_defaults,
-                normalized_path,
-                source.label if source is not None else label,
-                source="workspace",
-            ),
-        )
-        return self.read_session_shortcuts(session_id)
+        with self._workspace_shortcuts_lock:
+            shortcuts = self._upsert(
+                self.read_workspace_shortcuts(), normalized_path, label, source="workspace",
+            )
+            self._write_workspace_shortcuts(shortcuts)
+        return shortcuts
 
-    def remove_workspace_default(
-        self,
-        session_id: str,
-        *,
-        path: str,
-    ) -> SessionFileTreeSettingsDTO:
+    def remove_workspace_shortcut(self, *, path: str) -> list[FileTreeShortcutDTO]:
         normalized_path = self._normalize_path(path)
-        defaults = self._read_workspace_defaults()
-        remaining = [item for item in defaults if item.path != normalized_path]
-        if len(remaining) == len(defaults):
-            raise KeyError(f"工作区快捷路径不存在: {normalized_path}")
-        self._write_workspace_defaults(remaining)
-        return self.read_session_shortcuts(session_id)
+        with self._workspace_shortcuts_lock:
+            shortcuts = self.read_workspace_shortcuts()
+            remaining = [item for item in shortcuts if item.path != normalized_path]
+            if len(remaining) != len(shortcuts):
+                self._write_workspace_shortcuts(remaining)
+        return remaining
 
-    def _snapshot_defaults_for_existing_sessions(self) -> None:
-        defaults = self._read_workspace_defaults()
+    def _initialize_session_snapshots(self) -> None:
         for node in self._path_resolver.list_nodes(kind="session"):
             snapshot_path = (
                 self._path_resolver.resolve_session_node(node.node_id)
                 / "ui"
                 / "file-tree-shortcuts.json"
             )
-            if self._exists(snapshot_path):
-                raw = self._read_settings_payload(snapshot_path)
-                if raw.get("version") == 2:
-                    continue
-                shortcuts = self._parse_shortcuts(
-                    raw.get("shortcuts"), source="session"
+            if not self._exists(snapshot_path):
+                self._write_session_snapshot(snapshot_path, [])
+                continue
+            raw = self._read_settings_payload(snapshot_path)
+            if raw.get("version") == _SESSION_FAVORITES_VERSION:
+                continue
+            if raw.get("version") not in (1, 2):
+                raise ValueError("会话收藏版本未知，保留原件: artifact=file_tree_shortcuts")
+            shortcuts = self._parse_shortcuts(raw.get("shortcuts"), source="session")
+            if raw["version"] == 2:
+                shortcuts = merge_session_favorites(
+                    self._parse_shortcuts(raw.get("workspace_shortcuts"), source="session"),
+                    shortcuts,
                 )
-            else:
-                shortcuts = []
-            self._write_session_snapshot(snapshot_path, shortcuts, defaults)
+            backup = snapshot_path.with_suffix(f".v{raw['version']}.json.bak")
+            with self._access("backup"):
+                original = snapshot_path.read_bytes()
+                if backup.exists():
+                    if backup.read_bytes() != original:
+                        raise ValueError("会话收藏迁移备份与原件不一致: artifact=file_tree_shortcuts")
+                else:
+                    atomic_write(backup, original, exclusive=True, sync_directory=False)
+            self._write_session_snapshot(snapshot_path, shortcuts)
 
     def _session_snapshot_path(self, session_id: str) -> Path:
         try:
@@ -216,10 +187,10 @@ class FileTreeShortcutStore:
         )
         return updated
 
-    def _read_workspace_defaults(self) -> list[FileTreeShortcutDTO]:
-        if not self._exists(self._workspace_defaults_path):
+    def read_workspace_shortcuts(self) -> list[FileTreeShortcutDTO]:
+        if not self._exists(self._workspace_shortcuts_path):
             return []
-        raw = self._read_settings_payload(self._workspace_defaults_path)
+        raw = self._read_settings_payload(self._workspace_shortcuts_path)
         return self._parse_shortcuts(
             raw.get("shortcuts"), source="workspace"
         )
@@ -227,20 +198,13 @@ class FileTreeShortcutStore:
     def _read_session_snapshot(
         self,
         path: Path,
-    ) -> tuple[list[FileTreeShortcutDTO], list[FileTreeShortcutDTO]]:
+    ) -> list[FileTreeShortcutDTO]:
         if not self._exists(path):
             raise FileNotFoundError("会话快捷路径快照不存在: artifact=file_tree_shortcuts")
         raw = self._read_settings_payload(path)
-        if raw.get("version") != 2:
+        if raw.get("version") != _SESSION_FAVORITES_VERSION:
             raise ValueError("会话快捷路径快照版本错误: artifact=file_tree_shortcuts")
-        return (
-            self._parse_shortcuts(
-                raw.get("shortcuts"), source="session"
-            ),
-            self._parse_shortcuts(
-                raw.get("workspace_shortcuts"), source="workspace"
-            ),
-        )
+        return self._parse_shortcuts(raw.get("shortcuts"), source="session")
 
     def _read_settings_payload(self, path: Path) -> dict[str, object]:
         with self._access("read"):
@@ -265,7 +229,7 @@ class FileTreeShortcutStore:
                 for item in raw
             ]
 
-    def _write_workspace_defaults(
+    def _write_workspace_shortcuts(
         self,
         shortcuts: list[FileTreeShortcutDTO],
     ) -> None:
@@ -275,21 +239,17 @@ class FileTreeShortcutStore:
                 {"path": item.path, "label": item.label} for item in shortcuts
             ],
         }
-        self._write_payload(self._workspace_defaults_path, payload)
+        self._write_payload(self._workspace_shortcuts_path, payload)
 
     def _write_session_snapshot(
         self,
         path: Path,
         session_shortcuts: list[FileTreeShortcutDTO],
-        workspace_shortcuts: list[FileTreeShortcutDTO],
     ) -> None:
         payload = {
-            "version": 2,
+            "version": _SESSION_FAVORITES_VERSION,
             "shortcuts": [
                 {"path": item.path, "label": item.label} for item in session_shortcuts
-            ],
-            "workspace_shortcuts": [
-                {"path": item.path, "label": item.label} for item in workspace_shortcuts
             ],
         }
         self._write_payload(path, payload)

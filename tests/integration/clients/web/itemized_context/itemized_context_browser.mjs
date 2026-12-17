@@ -96,7 +96,8 @@ async function waitProjection(inspector, id) {
 
 async function inspectAssembly(inspector, expected, label) {
   recordStage(`${label}-inspection-started`);
-  await inspector.getByLabel("选择冻结 assembly").selectOption(expected.assembly_ref);
+  await inspector.getByRole("button", { name: "选择冻结 assembly" }).click();
+  await page.locator(".boxteam-search-dropdown").getByText(expected.assembly_id, { exact: true }).click();
   const projection = await waitProjection(inspector, expected.assembly_id);
   let pages = 1;
   while (await projection.getByRole("button", { name: "加载下一页上下文", exact: true }).count()) {
@@ -168,6 +169,13 @@ async function inspectAssembly(inspector, expected, label) {
   return { pages, rows, history, loss: expected.losses };
 }
 
+async function expectAssemblyChoices(inspector, count) {
+  await expect(inspector).toHaveAttribute("aria-busy", "false");
+  await inspector.getByRole("button", { name: "选择冻结 assembly" }).click();
+  await expect(page.locator(".boxteam-search-dropdown").getByRole("option")).toHaveCount(count);
+  await page.keyboard.press("Escape");
+}
+
 let result;
 let failure;
 try {
@@ -202,7 +210,7 @@ try {
   assert.equal(contextRequests.length, 0, "默认聊天不得加载 assembly 检查数据");
   const inspector = await openFrozen(fixture.session_id);
   recordStage("frozen-opened");
-  await waitUntil(async () => await inspector.getByLabel("选择冻结 assembly").locator("option").count() === 3, "第一页两个封存请求");
+  await expectAssemblyChoices(inspector, 3);
   const rich = await inspectAssembly(inspector, fixture.rich, "rich");
   assert.ok(rich.pages > 1);
   assert.ok(rich.rows.some((entry) => !entry.included));
@@ -212,7 +220,7 @@ try {
     && response.request().postDataJSON()?.view === "assemblies" && response.request().postDataJSON()?.cursor);
   await inspector.getByRole("button", { name: "加载更早请求", exact: true }).click();
   assert.equal((await olderPromise).status(), 200);
-  await waitUntil(async () => await inspector.getByLabel("选择冻结 assembly").locator("option").count() === 4, "完整请求列表");
+  await expectAssemblyChoices(inspector, 4);
   const first = await inspectAssembly(inspector, fixture.first, "first");
   assert.ok(!first.history.some((message) => message.text === "native-http-result"));
   await chooseView("默认视图");
@@ -222,7 +230,7 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await selectSession(fixture.session_id);
   const restoredInspector = await openFrozen(fixture.session_id);
-  await waitUntil(async () => await restoredInspector.getByLabel("选择冻结 assembly").locator("option").count() === 3, "重载列表");
+  await expectAssemblyChoices(restoredInspector, 3);
   const restored = await inspectAssembly(restoredInspector, fixture.rich, "reloaded");
   assert.deepEqual(restored.rows, rich.rows);
   assert.deepEqual(restored.history, rich.history);

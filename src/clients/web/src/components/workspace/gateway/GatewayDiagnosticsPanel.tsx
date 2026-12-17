@@ -1,3 +1,5 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { useActionFeedback } from '../../feedback/ActionButton.js';
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -52,7 +54,7 @@ export default function GatewayDiagnosticsPanel({
   const [diagnostics, setDiagnostics] = useState<GatewayDiagnostics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  const [copyNotice, setCopyNotice] = useActionFeedback();
   const [page, setPage] = useState<"logs" | "process" | "monitor" | "storage">("logs");
   const [query, setQuery] = useState("");
   const [actionError, setActionError] = useState<unknown>(null);
@@ -66,7 +68,7 @@ export default function GatewayDiagnosticsPanel({
     lastScopeRef.current = scopeKey;
     requestRef.current?.abort();
     setDiagnostics(null);
-    setCopyNotice(null);
+    setCopyNotice(undefined);
     setActionError(null);
     setError(null);
     setLoading(true);
@@ -80,7 +82,7 @@ export default function GatewayDiagnosticsPanel({
       setLoading(true);
       setError(null);
       setActionError(null);
-      setCopyNotice(null);
+      setCopyNotice(undefined);
       try {
         const next = await getGatewayDiagnostics(apiPort, {
           target: gatewayId ? { gateway_id: gatewayId, gateway_connection_id: gatewayConnectionId, workspace_id: workspaceId } : undefined,
@@ -103,11 +105,6 @@ export default function GatewayDiagnosticsPanel({
     return () => requestRef.current?.abort();
   }, [loadDiagnostics]);
 
-  useEffect(() => {
-    if (!copyNotice) return;
-    const timeout = setTimeout(() => setCopyNotice(null), 3000);
-    return () => clearTimeout(timeout);
-  }, [copyNotice]);
 
   const availableLogCount = diagnostics?.logs.filter((log) => log.status === "available").length ?? 0;
   const offlineWorkspaceCount = diagnostics?.workspaces.filter((item) => item.status === "offline").length ?? 0;
@@ -127,7 +124,7 @@ export default function GatewayDiagnosticsPanel({
     };
     try {
       await copyTextToClipboard(JSON.stringify(summary, null, 2));
-      setCopyNotice(t("gateway.diagnostics.summaryCopied"));
+      setCopyNotice({ id: scopeKey, message: t("gateway.diagnostics.summaryCopied") });
     } catch (copyError) { setActionError(copyError); }
   };
 
@@ -155,9 +152,13 @@ export default function GatewayDiagnosticsPanel({
           onChange={event => setQuery(event.currentTarget.value)} />}
         {scopeControl}
         <div className="gateway-diagnostics-toolbar-actions">
+          {Boolean(problem) && <PanelFeedback
+            message={[error && t(diagnostics ? "gateway.diagnostics.refreshFailed" : "gateway.diagnostics.readFailedTitle"), errorSummary(problem)].filter(Boolean).join("\n")}
+            diagnostic={errorDiagnostic(problem)} retry={() => void loadDiagnostics()} retrying={loading} />}
+          {copyNotice && <span className="feedback-announcement" role="status">{copyNotice.message}</span>}
           <TooltipButton type="button" disabled={!diagnostics || loading} aria-label={t("gateway.diagnostics.copySummary")}
-            tooltip={t("gateway.diagnostics.copySummaryHint")} onClick={() => void copyDiagnosticSummary()}>
-            <span className="codicon codicon-copy" aria-hidden="true" />
+            tooltip={copyNotice?.message ?? t("gateway.diagnostics.copySummaryHint")} onClick={() => void copyDiagnosticSummary()}>
+            <span className={copyNotice ? "codicon codicon-check" : "codicon codicon-copy"} aria-hidden="true" />
           </TooltipButton>
           <TooltipButton type="button" disabled={loading} onClick={() => void loadDiagnostics()}
             aria-label={t("gateway.diagnostics.refreshLogs")} tooltip={t("gateway.diagnostics.refreshLogs")}>
@@ -165,28 +166,6 @@ export default function GatewayDiagnosticsPanel({
           </TooltipButton>
         </div>
       </section>
-      <div className="gateway-console-feedback-slot">
-        {Boolean(problem) ? (
-          <div
-            className="gateway-console-feedback error"
-            role="alert"
-          >
-            <span className="codicon codicon-error" aria-hidden="true" />
-            {Boolean(error) && <strong>{diagnostics ? t("gateway.diagnostics.refreshFailed") : t("gateway.diagnostics.readFailedTitle")}</strong>}
-            <TooltipText className="gateway-console-feedback-message failure-summary" tooltip={errorSummary(problem)}>{errorSummary(problem)}</TooltipText>
-            <button type="button" className="gateway-compact-button bt-error-action" onClick={() => {
-              void copyTextToClipboard(errorDiagnostic(problem)).then(() => setCopyNotice(t('gateway.diagnostics.summaryCopied')))
-                .catch(cause => setActionError(cause));
-            }}>{t('shell.copyDiagnostic')}</button>
-          </div>
-        ) : null}
-        {copyNotice ? (
-          <div className="gateway-console-feedback notice" role="status">
-            <span className="codicon codicon-pass-filled" aria-hidden="true" />
-            <span className="gateway-console-feedback-message">{copyNotice}</span>
-          </div>
-        ) : null}
-      </div>
 
       {diagnostics ? (
         <>

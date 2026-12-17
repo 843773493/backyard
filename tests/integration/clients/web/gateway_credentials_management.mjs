@@ -83,8 +83,8 @@ try {
   await expect(control).toContainText('Gateway 之间的入站授权在此只读');
 
   result.phase = 'device-create-cancel';
-  await control.getByRole('button', { name: '添加设备', exact: true }).click();
-  const deviceDialog = page.getByRole('dialog', { name: '连接外部设备', exact: true });
+  await control.getByRole('button', { name: '授权外部设备', exact: true }).click();
+  const deviceDialog = page.getByRole('dialog', { name: '授权外部设备', exact: true });
   await expect(deviceDialog.getByLabel('设备名称', { exact: true })).toBeVisible();
   await deviceDialog.getByLabel('设备名称', { exact: true }).fill('取消的设备');
   await deviceDialog.getByRole('button', { name: '关闭', exact: true }).click();
@@ -92,7 +92,7 @@ try {
   assert.equal(result.writes.create, 0);
 
   const createDevice = async name => {
-    await control.getByRole('button', { name: '添加设备', exact: true }).click();
+    await control.getByRole('button', { name: '授权外部设备', exact: true }).click();
     await deviceDialog.getByLabel('设备名称', { exact: true }).fill(name);
     await deviceDialog.getByRole('button', { name: '手动地址', exact: false }).click();
     await deviceDialog.getByLabel('手动输入访问地址', { exact: true }).fill(fixture.baseUrl);
@@ -119,18 +119,18 @@ try {
 
   result.phase = 'revoke-cancel-and-real-conflict';
   const firstRow = control.locator('.gateway-device-list article').filter({ hasText: firstId });
-  await firstRow.getByRole('button', { name: '撤销', exact: true }).click();
+  await firstRow.getByRole('button', { name: '撤销授权', exact: true }).click();
   const confirm = page.getByRole('dialog', { name: '撤销设备访问权限', exact: true });
   await expect(confirm).toContainText('管理测试设备一');
   await confirm.getByRole('button', { name: '取消', exact: true }).click();
   assert.equal(result.writes.revoke, 0);
   // 在原确认打开时经真实 owner 撤销，随后确认得到真实404；不使用HTTP替身。
-  await firstRow.getByRole('button', { name: '撤销', exact: true }).click();
+  await firstRow.getByRole('button', { name: '撤销授权', exact: true }).click();
   await expect(confirm).toBeVisible();
   await api('/api/gateway/device-connections/' + encodeURIComponent(firstId), 'DELETE');
   const failed = page.waitForResponse(response => response.request().method() === 'DELETE'
     && new URL(response.url()).pathname.endsWith(firstId) && response.status() === 404);
-  await confirm.getByRole('button', { name: '撤销', exact: true }).click();
+  await confirm.getByRole('button', { name: '撤销授权', exact: true }).click();
   const failure = await failed;
   await expect(control.getByRole('alert')).toContainText(failure.headers()['x-request-id']);
   await expect(control.locator('.gateway-device-list article').filter({ hasText: firstId })).toHaveCount(0);
@@ -140,9 +140,9 @@ try {
   result.phase = 'device-replace-and-revoke';
   const secondId = await createDevice('管理测试设备二');
   const secondRow = control.locator('.gateway-device-list article').filter({ hasText: secondId });
-  await secondRow.getByRole('button', { name: '撤销', exact: true }).click();
+  await secondRow.getByRole('button', { name: '撤销授权', exact: true }).click();
   await expect(confirm).toContainText('管理测试设备二');
-  await confirm.getByRole('button', { name: '撤销', exact: true }).click();
+  await confirm.getByRole('button', { name: '撤销授权', exact: true }).click();
   await expect(control.getByText('暂无已授权的外部设备', { exact: true })).toBeVisible();
   const devices = await api('/api/gateway/device-connections');
   assert.deepEqual(devices.data.items, []);

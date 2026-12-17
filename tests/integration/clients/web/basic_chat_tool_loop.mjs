@@ -439,10 +439,10 @@ async function verifyNativeFileEditor(page, owner) {
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
   await main.getByRole("tab", { name: "文件", exact: true }).click();
   // 根按钮本身承载 title，避免查询另一个工作区或文件系统根。
-  const rootRow = main.getByTitle(listing.path, { exact: true }).and(main.locator("button.root"));
+  const rootRow = main.locator("[data-file-uri=" + JSON.stringify(listing.path) + "]").and(main.locator("button.root"));
   await expect(rootRow).toBeVisible();
   if (await rootRow.getAttribute("aria-expanded") !== "true") await rootRow.click();
-  const row = main.getByTitle(file.path, { exact: true }).and(main.locator("button.files-tree-item"));
+  const row = main.locator("[data-file-uri=" + JSON.stringify(file.path) + "]").and(main.locator("button.files-tree-item"));
   const tabs = group.locator(".tabs-container .tab");
   const before = await tabs.count();
   await row.click();
@@ -488,7 +488,7 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
   const draft = "编辑失败后仍保留的下一条草稿";
   const edited = "被拒绝的编辑内容，不能进入后端历史";
   const detail = "上下文窗口已失效，无法回放（显式 HTTP 拒绝装具）";
-  const replayPath = `/api/v1/sessions/${owner.sessionId}/messages/${messageId}/replay`;
+  const replayPath = `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/turns/${turnId}/replay`;
   const bootstrapPath = `/api/v1/sessions/${owner.sessionId}/bootstrap`;
   const before = (await api(page, `${bootstrapPath}?thread_id=${owner.threadId}`, { headers })).data;
   const interceptions = [];
@@ -500,6 +500,7 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
     expect(request.headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
     expect(request.postDataJSON()).toEqual({
       action: "edit_and_continue", content: edited, acknowledge_context_only: true,
+      operation_id: expect.stringMatching(/^op_/),
       attachment_selection: { attachments: [] },
       selection_revision: before.thread_selection.revision,
     });

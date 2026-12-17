@@ -1,3 +1,5 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import { useDelayedBusy } from '../feedback/ActionButton.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ModalDialog from "../overlays/ModalDialog";
 import TooltipButton from "../overlays/TooltipButton";
@@ -124,6 +126,7 @@ export default function GatewayDirectoryPicker({
 
   const pathInput = draft?.text ?? listing?.display_path ?? "";
   const missing = !draft || draft.checked ? listing?.missing : null;
+  const showLoading = useDelayedBusy(loading);
   const busy = loading || submitting || confirming;
   const canSelect = !busy && !browseError && (draft ? !!draft.text.trim() : !!listing);
   async function selectCurrentFolder() {
@@ -205,6 +208,7 @@ export default function GatewayDirectoryPicker({
             onKeyDown={event => {
               if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
             }} />
+          {error ? <PanelFeedback message={errorSummary(error)} /> : null}
           <TooltipButton type="submit" className="workspace-add-icon-button" aria-label={goLabel} tooltip={goLabel}
             disabled={submitting || confirming || !draft?.text.trim()}>
             <span className="codicon codicon-arrow-right" aria-hidden="true" />
@@ -228,12 +232,8 @@ export default function GatewayDirectoryPicker({
         </label>
       </div>
 
-      {error ? <div className="workspace-dialog-error workspace-add-error bt-error-notice" role="alert">
-        {errorSummary(error)}
-      </div> : null}
-
-      {missing && !error && !submitting ? <div className="workspace-add-state workspace-add-path-status" role="status">
-        {t(confirming ? "gateway.workspaceAdd.confirmCreateDirectory" : "gateway.workspaceAdd.missingDirectory", missing.display_path)}
+      {missing && !error && !submitting && confirming ? <div className="workspace-add-state workspace-add-path-status" role="status">
+        {t("gateway.workspaceAdd.confirmCreateDirectory", missing.display_path)}
       </div> : null}
 
       <div className="workspace-add-results workspace-add-folders" ref={results} aria-busy={loading}>
@@ -267,7 +267,8 @@ export default function GatewayDirectoryPicker({
 
       <footer className="workspace-add-footer">
         <span className="workspace-add-progress" role="status">
-          {loading ? t("gateway.workspaceAdd.directoryLoading") : submitting ? t("gateway.workspaceAdd.adding") : null}
+          {submitting ? t("gateway.workspaceAdd.adding") : showLoading ? t("gateway.workspaceAdd.directoryLoading")
+            : !error && !confirming && missing ? t("gateway.workspaceAdd.missingDirectory", missing.display_path) : null}
         </span>
         {confirming && missing ? <div className="workspace-dialog-actions">
           <button type="button" onClick={() => { setConfirming(false); pathField.current?.focus(); }}>

@@ -1,3 +1,5 @@
+import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
+import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import { terminalDisplayId } from '../../../web/src/components/panels/bottomPanel/terminalDisplay.js';
 import { failureSummary } from "../../../shared/core/failurePresentation";
 import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from "../../../web/src/api/workspaceIdentity.js";
@@ -208,11 +210,13 @@ function WorkspacePanelView({ editors, kind, visible, commands, notifications, r
     // 已移除的工作区不再保留观察者或未保存表单。
     if (!snapshot.loading && !snapshot.error) setVisited(previous => new Map([...previous].filter(([id]) => snapshot.workspaces.some(item => gatewayWorkspaceKey(item) === id))));
   }, [currentKey, current, route, snapshot.workspaces, snapshot.loading, snapshot.error]);
-  const selectedWorkspace = current;
-  return <div className={`native-workspace-panel panel-feedback-host${kind === 'persistentTasks' ? ' native-workspace-persistent-tasks' : ''}`} data-workspace-id={selectedWorkspace?.workspace_id ?? ''} data-panel-kind={kind}>
-    {snapshot.error ? <p className="panel-feedback" role="alert">{t('workbench.panel.readFailed', snapshot.error)}</p> : snapshot.loading ? null
-      : scopeError ? <p className="panel-feedback" role="alert">{failureSummary(scopeError)}</p>
-      : !selectedWorkspace ? <p>{t('workbench.panel.chooseWorkspace')}</p> : null}
+  const problem = snapshot.error ? t('workbench.panel.readFailed', snapshot.error) : scopeError ? failureSummary(scopeError) : undefined;
+  const retry = () => void workspaceContext.refresh().catch(cause => notifications.error(cause));
+  return <div className={`native-workspace-panel panel-feedback-host${kind === 'persistentTasks' ? ' native-workspace-persistent-tasks' : ''}`} data-workspace-id={current?.workspace_id ?? ''} data-panel-kind={kind}>
+    {problem ? current && !scopeError
+      ? <div className="workspace-panel-problem"><PanelFeedback message={problem} retry={retry} retrying={snapshot.loading} /></div>
+      : <ListFeedback kind="error" message={problem} retry={retry} retrying={snapshot.loading} />
+      : !snapshot.loading && !current ? <p>{t('workbench.panel.chooseWorkspace')}</p> : null}
     {[...products].map(([key, { workspace, route }]) => {
       const selected = !scopeError && key === currentKey;
       const input = activeEditor instanceof ThreadInput && activeEditor.owner.workspaceKey === key ? activeEditor : null;

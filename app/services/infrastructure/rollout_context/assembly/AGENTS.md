@@ -14,5 +14,7 @@
 
 # 规范
 
-- `content_store.py`只编码封存内容DAG；canonical正文复用精确历史item，不读取当前Provider配置或源文件。冷读先完整重建再校验原hash，fork保留历史owner与全部依赖。
+- `content_store.py` 用 AC05 编码精确请求与历史证据，沿用 SQLite 列名 `context_assemblies.snapshot_json` 保存压缩字节。精确冷读校验原 hash，退役清单从原封存行取得身份，精确冷读返回 `context-request-expired`。Fork 的历史证据保留原 owner。旧内容编码由存储迁移目录负责解码。
+- 完整封存、活跃引用与退役后的历史证据遵循 [itemized-rollout-context 的请求保留规则](../../../../../openspec/specs/itemized-rollout-context/spec.md#requirement-每个-thread-保留一份已结清的完整请求以恢复续聊前缀)。
+- 生产入口按 ID 恢复单份精确请求，诊断列表读取清单摘要。读取全部仍保留正文的快照只在测试装具中使用。
 - selection 只在 assembly scope 产生，seal 前不得 dispatch；manifest 不一致必须 fail-closed。

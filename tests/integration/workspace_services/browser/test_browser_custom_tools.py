@@ -309,7 +309,7 @@ def browser_context(browser_runtime: WorkspaceToolRuntime) -> CustomToolFactoryC
         background_message_bus=container.background_mailbox, job_event_bus=container.job_event_bus,
         job_service=container.job_service, session_context_query_service=container.session_context_query_service,
         workspace_session_context_client=container.agent_execution_service._dependency_provider.get_workspace_session_context_client(),
-        session_orchestrator=container.session_orchestrator, config_service=container.config_service,
+        config_service=container.config_service,
         terminal_resource_owner=container.terminal_resource_owner,
         browser_resource_owner=container.browser_resource_owner, invocation_context=invocation,
     )

@@ -585,6 +585,7 @@ message TeamMemberSummaryDTO {
   string thread_id = 1;
   string role = 2;
   string work_mode = 3;
+  optional string blocking_task_id = 4;
 }
 
 message TeamTaskSummaryDTO {
@@ -600,6 +601,7 @@ message TeamTaskSummaryDTO {
   optional string assigned_turn_id = 10;
   optional string execution_id = 11;
   optional string execution_state = 12;
+  optional bool cancellable = 13;
 }
 
 message TeamBoardSummaryDTO {
@@ -688,6 +690,17 @@ message SessionCatalogVersionDTO {
   string workspace_id = 1;
   int64 catalog_revision = 2;
   string projection_revision = 3;
+}
+
+message HistorySourceDirectoryRequest {
+  optional string cursor = 1;
+  optional int32 limit = 2;
+}
+
+message HistorySourceDirectoryPage {
+  int64 catalog_revision = 1;
+  repeated string thread_uris = 2;
+  optional string next_cursor = 3;
 }
 
 message NavigationSnapshotDTO {
@@ -803,13 +816,13 @@ message SessionThreadSearchResultsDTO {
 }
 
 message ChildThreadSummaryDTO {
+  reserved 4, 7;
+  reserved "role", "collaboration_state";
   string thread_id = 1;
   google.protobuf.Timestamp created_at = 2;
   optional string delegation_id = 3;
-  optional string role = 4;
   optional string subagent_type = 5;
   optional string title = 6;
-  optional string collaboration_state = 7;
   optional string admission_state = 8;
   // 子线程合成展示状态；bound 仅表示初始 admission 已绑定，不保证 Job 已开始。
   string status = 9;
@@ -1204,9 +1217,9 @@ message MessageDTO {
 
 message MessageReplayAccepted {
   string message_id = 1;
-  string job_id = 2;
-  string status = 3;
-  JobDispatchSnapshotDTO dispatch = 4;
+  optional string job_id = 2;
+  reserved 3, 4;
+  reserved "status", "dispatch";
   string session_id = 5;
   string action = 6;
   string replaced_message_id = 7;
@@ -1216,6 +1229,13 @@ message MessageReplayAccepted {
   string notice = 10;
   string thread_id = 11;
   optional string turn_id = 12;
+  string operation_id = 13;
+  string delivery = 14;
+  string disposition = 15;
+  int64 received_commit_id = 16;
+  int64 revision = 17;
+  optional string execution_id = 18;
+  optional string assembly_id = 19;
 }
 
 message MessageReplayAttachmentSelection {
@@ -1231,6 +1251,7 @@ message MessageReplayRequest {
   MessageReplayAttachmentSelection attachment_selection = 5;
   // 省略时沿用已冻结的技能；显式空对象表示移除全部。
   MessageSkillSelection skill_selection = 6;
+  optional string operation_id = 7;
 }
 
 message MessageRunAccepted {
@@ -1682,6 +1703,15 @@ message PendingRequestReorderRequest {
   int64 expected_thread_revision = 2;
 }
 
+message PendingRequestWithdrawalRequest {
+  repeated string message_ids = 1;
+}
+
+message PendingRequestWithdrawalDTO {
+  PendingRequestListDTO snapshot = 1;
+  map<string, string> outcomes = 2;
+}
+
 message UserQuestionDTO {
   string question_id = 1;
   int64 sequence = 2;
@@ -1700,6 +1730,7 @@ message ThreadActivityNotice {
 message ThreadActivityNoticePage {
   repeated ThreadActivityNotice items = 1;
   optional string next_after = 2;
+  optional string previous_before = 3;
 }
 
 message ThreadNoticeScope {
@@ -2506,9 +2537,7 @@ message SessionExecutionSnapshotDTO {
 message SessionFileTreeSettingsDTO {
   string session_id = 1;
   repeated FileTreeShortcutDTO session_shortcuts = 2;
-  repeated FileTreeShortcutDTO workspace_shortcuts = 3;
-  repeated FileTreeShortcutDTO default_shortcuts = 4;
-  repeated FileTreeShortcutDTO effective_shortcuts = 5;
+  reserved 3 to 5;
 }
 
 message SessionNameSuggestionRequest {
@@ -2879,6 +2908,14 @@ message CommunicationAcceptanceRequest {
   GlobalThreadAddress target = 3;
   CommunicationPayload payload = 4;
   string request_id = 5;
+  optional DirectedCommunicationDelivery directed = 6;
+  optional bool mailbox = 7;
+}
+
+message DirectedCommunicationDelivery {
+  string mode = 1;
+  optional string execution_id = 2;
+  optional string source_execution_id = 3;
 }
 
 message CommunicationReceipt {
@@ -2890,6 +2927,8 @@ message CommunicationReceipt {
   string state = 6;
   // target 首次持久接受此通信的 UTC 时刻，与 inbox.created_at 同源；重放保留原值，不表示 execution 或 Job 开始。
   string accepted_at = 7;
+  optional string delivery = 8;
+  optional string targeted_execution_id = 9;
 }
 
 message CommunicationObservationRequest {
@@ -3316,6 +3355,13 @@ message ThreadDeleteRequest {
   string operation_id = 1;
   int64 expected_session_node_revision = 2;
   int64 expected_thread_catalog_revision = 3;
+  optional string preview_operation_id = 4;
+}
+
+message ThreadDeleteTargetDTO {
+  string thread_id = 1;
+  optional string parent_thread_id = 2;
+  string title = 3;
 }
 
 message ThreadDeleteResultDTO {
@@ -3330,6 +3376,7 @@ message ThreadDeleteResultDTO {
   optional string parent_operation_id = 9;
   optional string parent_settlement = 10;
   optional int64 parent_receipt_revision = 11;
+  repeated ThreadDeleteTargetDTO impact_tree = 12;
 }
 
 message ThreadArchiveRequest {
@@ -3611,13 +3658,13 @@ message TurnBaseDTO {
   string session_id = 3;
   int64 ordinal = 4;
   int64 revision = 5;
-  // Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；不是 Job 状态事实。
+  // Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。
   string status = 6;
   // 带时区 ISO8601 展示时刻：非空 Turn projection 的 created_at 会先校验为有效且带时区，即使消息自身有时间也不能省略。随后取本次实际加载的首个非 internal HumanMessage 的 response_metadata.created_at，否则取首个已加载消息；候选消息或其时间缺失时，回退已校验的 turns.created_at，两者均无可用时间则报错。非空但非法的消息日期字符串直接报错，不触发回退。消息时间保留显式时区偏移，无时区按 UTC 解释；展示值受 include 加载范围影响。
   google.protobuf.Timestamp created_at = 7;
   // 带时区 ISO8601 展示时刻：取本次所选 canonical Turn projection 的 turns.updated_at；缺少 projection、时刻非法或无时区时历史读取失败，不回退到消息时间；保留显式时区偏移。fork 历史沿用来源投影的原始时刻。
   google.protobuf.Timestamp updated_at = 8;
-  // 直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。
+  // 截断历史为空，其余直接映射 updated_at 的同一时刻。
   optional google.protobuf.Timestamp completed_at = 9;
   // 本次真实历史读取的快照身份；消息操作必须原样携带，不能重新猜测 active view。
   string source_view_id = 10;
@@ -3661,13 +3708,13 @@ message TurnDetailDTO {
   string session_id = 3;
   int64 ordinal = 4;
   int64 revision = 5;
-  // Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；不是 Job 状态事实。
+  // Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。
   string status = 6;
   // 带时区 ISO8601 展示时刻：非空 Turn projection 的 created_at 会先校验为有效且带时区，即使消息自身有时间也不能省略。随后取本次实际加载的首个非 internal HumanMessage 的 response_metadata.created_at，否则取首个已加载消息；候选消息或其时间缺失时，回退已校验的 turns.created_at，两者均无可用时间则报错。非空但非法的消息日期字符串直接报错，不触发回退。消息时间保留显式时区偏移，无时区按 UTC 解释；展示值受 include 加载范围影响。
   google.protobuf.Timestamp created_at = 7;
   // 带时区 ISO8601 展示时刻：取本次所选 canonical Turn projection 的 turns.updated_at；缺少 projection、时刻非法或无时区时历史读取失败，不回退到消息时间；保留显式时区偏移。fork 历史沿用来源投影的原始时刻。
   google.protobuf.Timestamp updated_at = 8;
-  // 直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。
+  // 截断历史为空，其余直接映射 updated_at 的同一时刻。
   optional google.protobuf.Timestamp completed_at = 9;
   optional string items_view = 10;
   repeated string source_message_ids = 11;
@@ -4443,6 +4490,22 @@ message TaskConditionDTO {
 message TaskModelCheckDTO {
   string thread_uri = 1;
   string instruction = 2;
+  optional TaskHistoryScopeDTO history = 3;
+}
+
+message TaskHistoryScopeDTO {
+  repeated TaskHistoryTargetDTO targets = 1;
+  string range = 2;
+  optional string start = 3;
+  optional string end = 4;
+  string timezone = 5;
+  bool include_tool_results = 6;
+}
+
+message TaskHistoryTargetDTO {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  optional string connection_id = 3;
 }
 
 message TaskRuleCheckDTO {
@@ -4464,6 +4527,7 @@ message TaskActionDTO {
   optional string delivery_mode = 4;
   optional string queue_dispatch_policy = 5;
   reserved 6;
+  optional string memory_audience = 7;
 }
 
 message TaskPoliciesDTO {

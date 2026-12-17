@@ -277,7 +277,7 @@ async def test_thread_delete_waits_for_real_attachment_publication(ingest_case, 
 async def test_settlement_error_preserves_durable_published_subject(ingest_case, monkeypatch, method, consumer):
     case = ingest_case
     if consumer == "steer":
-        root = await case.messages.create(SESSION, MessageCreateRequest(content="原执行"))
+        root = await case.messages.prepare_user_input(SESSION, MessageCreateRequest(content="原执行"))
         identity = TurnExecutionIdentity(job_id="job_steer_target", turn_id="turn_steer_target",
                                          admission_idempotency_key="adm_steer_target")
         target = case.messages.accept_user_message(root, execution_identity=identity, queue_input=ExecutionQueueInput(
@@ -304,7 +304,7 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
         file_id="inline:settle", name="settle.txt", content_type="text/plain",
         data_url="data:text/plain;base64," + base64.b64encode(BODY).decode(),
     )
-    message = await case.messages.create(SESSION, MessageCreateRequest(content="使用附件", attachments=[attachment]))
+    message = await case.messages.prepare_user_input(SESSION, MessageCreateRequest(content="使用附件", attachments=[attachment]))
     with pytest.raises(RuntimeError, match="injected attachment settlement failure"):
         if consumer == "steer":
             case.messages.accept_execution_steer(message.session_id, message.thread_id, message, execution_id=target.cursor.admission.execution_id,
@@ -389,7 +389,7 @@ async def test_recovery_releases_only_unaccepted_message_reference(
                       PromptSection("session_message", "内部控制正文")),
         )
         request = request.model_copy(update={"content": prepared.content, "metadata": prepared.metadata})
-    message = await case.messages.create(SESSION, request)
+    message = await case.messages.prepare_user_input(SESSION, request)
     with closing(case.control()) as control:
         (pin,) = control.list_non_terminal_leases()
     assert pin.recovery_ref == f"attachment:{SESSION}:{message.thread_id}:{message.message_id}"
@@ -420,7 +420,7 @@ async def test_recovery_releases_only_unaccepted_message_reference(
             file_id="inline:orphan", name="orphan.txt", content_type="text/plain",
             data_url="data:text/plain;base64," + base64.b64encode(b"unaccepted-only").decode(),
         )]})
-    abandoned = await case.messages.create(SESSION, abandoned_request)
+    abandoned = await case.messages.prepare_user_input(SESSION, abandoned_request)
     assert abandoned.message_id != message.message_id
     assert await case.store.recover_pending_ingests(messages=case.saver) == 1
     with closing(case.control()) as control:
@@ -538,7 +538,7 @@ async def test_unpublished_directory_recovery_preserves_old_intent_and_new_uploa
     assert await case.store.recover_pending_ingests(messages=case.saver) == 1
     before = case.store._catalog.get_ingest_record(record.ingest_idempotency_key)
     assert before.state == "aborted"
-    message = await case.messages.create(SESSION, attachment_message_request)
+    message = await case.messages.prepare_user_input(SESSION, attachment_message_request)
     accept_queued_message(case.messages, message)
     assert case.store._catalog.get_ingest_record(record.ingest_idempotency_key) == before
     assert case.store.read(SESSION, message.attachments[0].file_id).data == BODY

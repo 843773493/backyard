@@ -44,7 +44,8 @@ try {
     const record = { phase: result.phase, path, query: url.search, method,
       body: method === 'GET' ? undefined : request.postDataJSON() };
     result.requests.push(record);
-    if (/\/fork-source-point$/.test(path) || /\/fork-context$/.test(path) && method === 'POST') {
+    if (path === '/api/v1/session-catalog/children' && request.headers()['cache-control'] === 'no-cache'
+      || /\/fork-source-point$/.test(path) || /\/fork-context$/.test(path) && method === 'POST') {
       requestRecords.set(request, record);
     }
     if (/\/fork-context$/.test(path) && method === 'POST') result.forkWrites.push(record);
@@ -161,8 +162,22 @@ try {
   await expect(dialog.locator('.fork-boundary')).toContainText('用于分支验收的来源消息');
   await page.screenshot({ path: join(dirname(output), 'session-fork-default.png') });
   const destination = dialog.locator('details').filter({ hasText: '选择位置' });
+  const destinationReads = () => result.requests.filter(item => item.phase === result.phase
+    && item.path === '/api/v1/session-catalog/children' && item.query === '?limit=100');
+  expect(destinationReads()).toHaveLength(0);
   await destination.locator('summary').click();
+  const workspaceTrigger = destination.getByRole('button', { name: /^工作区 · / });
+  await workspaceTrigger.click();
+  const workspaceMenu = dialog.locator('.boxteam-search-dropdown');
+  await expect(workspaceMenu.getByRole('listbox')).toBeFocused();
+  await expect(workspaceMenu.getByRole('option', { selected: true })).toBeVisible();
+  await page.screenshot({ path: join(dirname(output), 'session-fork-workspace-menu.png') });
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await expect(workspaceTrigger).toBeFocused();
   await destination.getByRole('button', { name: 'Quick Session Beta', exact: true }).click();
+  await expect.poll(() => destinationReads()[0]?.receipt?.data.sync.source).toBe('authoritative');
+  expect(destinationReads()).toHaveLength(1);
   await expect(destination.locator('summary')).toContainText('Quick Session Beta');
   await cancelDialog();
   expect(forkWrites()).toEqual([]); result.navigationCancel = true;
@@ -176,7 +191,7 @@ try {
   await forkFromTree();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel('复制范围', { exact: true })).toBeEnabled();
-  const taskSection = dialog.locator('details').filter({ hasText: '持续任务' });
+  const taskSection = dialog.locator('details').filter({ hasText: '任务' });
   await expect(taskSection).not.toHaveAttribute('open');
   await expect(taskSection.locator('summary')).toContainText('不复制');
   await expect(dialog.getByText('所选历史位置：', { exact: false })).toBeHidden();
@@ -318,6 +333,7 @@ try {
   await expect.poll(() => forkWrites()[0]?.receipt?.status, { timeout: 60_000 }).toBe(200);
   const quickChild = forkWrites()[0].receipt.data;
   expect(forkWrites()[0].body.branch_context).toEqual({});
+  expect(forkWrites()[0].body).not.toHaveProperty('relationship');
   expect(quickChild.creation_kind).toBe('new_child_thread');
   expect(quickChild.title).toBe('Quick Session Beta-2');
   expect(quickChild.session.session_id).toBe(beta.session_id);
@@ -358,17 +374,21 @@ try {
   await expect(targetTitle).toHaveValue('Quick Session Beta-4');
   await expect(advanced).not.toHaveAttribute('open');
   await advanced.locator('summary').click();
+  const independentCopy = dialog.getByRole('checkbox', { name: '创建独立副本' });
+  await expect(independentCopy).not.toBeChecked();
+  await independentCopy.check();
   await dialog.getByRole('checkbox', { name: '从 1 重新编号' }).check();
   await expect(targetTitle).toHaveValue('Quick Session Beta-1');
   await dialog.getByRole('button', { name: '创建分支', exact: true }).click();
   await expect(dialog).toBeHidden({ timeout: 60_000 });
   await expect.poll(() => forkWrites()[0]?.receipt?.data.title).toBe('Quick Session Beta-1');
+  expect(forkWrites()[0].body.relationship).toBe('detached');
   await expect(page.getByRole('tab', { name: /Quick Session Beta-1/ })).toBeVisible();
   await forkFromTree();
   await expect(targetTitle).toHaveValue('Quick Session Beta-2');
   await cancelDialog();
 
-  result.phase = 'nearest-safe-item';
+  result.phase = 'exact-tool-result';
   await command('_workbench.open', publicThreadUri(beta.session_id, betaMain.thread_id));
   const activity = sourcePane.locator('.chat-thinking').last();
   const toggle = activity.locator(':scope > .chat-process-header > .chat-thinking-toggle');
@@ -379,16 +399,17 @@ try {
   }
   const tools = activity.locator('.chat-tool-row.is-complete').filter({ hasText: 'search_tools' });
   await expect(tools).toHaveCount(2);
-  const ordinals = await tools.evaluateAll(rows => rows.map(row =>
-    JSON.parse(row.dataset.responseSources).at(-1).source.logical_item_ordinal));
-  expect(ordinals.every(Number.isInteger)).toBe(true);
-  const firstResult = tools.nth(ordinals[0] < ordinals[1] ? 0 : 1);
+  const resultPoints = await tools.evaluateAll(rows => rows.map(row =>
+    JSON.parse(row.dataset.responseSources).find(part => part.kind === 'tool_result')?.source));
+  expect(resultPoints.every(point => point?.item_id && Number.isInteger(point.logical_item_ordinal))).toBe(true);
+  const firstIndex = resultPoints[0].logical_item_ordinal < resultPoints[1].logical_item_ordinal ? 0 : 1;
+  const firstResult = tools.nth(firstIndex);
+  const selectedItemId = resultPoints[firstIndex].item_id;
   const create = dialog.getByRole('button', { name: '创建分支', exact: true });
-  const safeChoice = dialog.getByRole('button', { name: /^改为在「.+」之前截止$/ });
-  const openUnsafeFork = async () => {
+  const openExactFork = async () => {
     await firstResult.click({ button: 'right' });
     await page.getByRole('menuitem', { name: '分支选项…', exact: true }).click({ delay: 120 });
-    await expect(safeChoice).toBeVisible();
+    await expect(create).toBeEnabled();
   };
   if (contrast) {
     const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
@@ -401,47 +422,49 @@ try {
       await quick.locator('.monaco-list-row').filter({ hasText: themeName }).first().click();
       await selectTheme;
       await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${themeClass}(?: |$)`));
-      await openUnsafeFork();
+      await openExactFork();
+      await advanced.locator('summary').click();
+      await expect(independentCopy).toBeVisible();
       await page.mouse.move(0, 0);
       const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
         '--cdp', `http://127.0.0.1:${port}`, '--selector', '.monaco-workbench'],
       { timeout: 25_000 });
       await writeFile(join(dirname(output), `contrast-${themeClass}.log`), stdout + stderr);
-      await dialog.screenshot({ path: join(dirname(output), `safe-fork-${themeClass}.png`) });
+      await dialog.screenshot({ path: join(dirname(output), `exact-tool-fork-${themeClass}.png`) });
       await cancelDialog();
     }
   }
-  result.phase = 'nearest-safe-item';
-  await openUnsafeFork();
-  await expect(create).toBeDisabled();
-  await expect.poll(() => forkReads()[0]?.receipt?.status).toBe(409);
-  const original = new URLSearchParams(forkReads()[0].query);
-  const safeAnchor = forkReads()[0].receipt.detail.safe_anchor;
-  expect(safeAnchor.source_view_id).toBe(original.get('source_view_id'));
-  expect(safeAnchor.anchor_item_id).not.toBe(original.get('item_id'));
-  await safeChoice.click();
-  await expect(create).toBeEnabled();
-  await expect.poll(() => forkReads()[1]?.receipt?.status).toBe(200);
-  expect(Object.fromEntries(new URLSearchParams(forkReads()[1].query))).toMatchObject({
-    source_view_id: safeAnchor.source_view_id, item_id: safeAnchor.anchor_item_id, anchor_mode: 'before',
-    thread_id: betaMain.thread_id, mode: 'view_prefix_fork',
+  result.phase = 'exact-tool-result';
+  await openExactFork();
+  await expect.poll(() => forkReads()[0]?.receipt?.status).toBe(200);
+  const point = forkReads()[0].receipt.data;
+  expect(Object.fromEntries(new URLSearchParams(forkReads()[0].query))).toMatchObject({
+    source_view_id: point.source_view_id, item_id: selectedItemId, thread_id: betaMain.thread_id,
   });
+  expect(point.anchor_item_id).toBe(selectedItemId);
+  expect(point.resource_mode).toBe('view_prefix_fork');
+  expect(point.resource_anchor_mode).toBe('inclusive');
   expect(forkWrites()).toHaveLength(0);
   await create.click();
   await expect.poll(() => forkWrites()[0]?.receipt?.status, { timeout: 60_000 }).toBe(200);
   expect(forkWrites()[0].body).toMatchObject({
-    source_view_id: safeAnchor.source_view_id, anchor_item_id: safeAnchor.anchor_item_id, anchor_mode: 'before',
+    source_view_id: point.source_view_id, anchor_item_id: selectedItemId, anchor_mode: 'inclusive',
   });
-  const safeChild = page.locator(`section.boxteam-thread[data-thread-id="${forkWrites()[0].receipt.data.thread_id}"]`);
-  await expect(safeChild.getByTestId('composer-input')).toBeEditable();
-  await expect(safeChild).toContainText(sourceMessage);
-  await expect(safeChild).not.toContainText('用于分支验收的来源消息。');
-  result.safeBoundaryFork = true;
+  expect(forkWrites()[0].body).not.toHaveProperty('relationship');
+  const childId = forkWrites()[0].receipt.data.thread_id;
+  const exactChild = page.locator(`section.boxteam-thread[data-thread-id="${childId}"]`);
+  await expect(exactChild.getByTestId('composer-input')).toBeEditable();
+  await expect(exactChild).toContainText(sourceMessage);
+  await expect(exactChild).not.toContainText('用于分支验收的来源消息。');
+  const childHistory = await api(`/api/v1/sessions/${beta.session_id}/threads/${childId}/history`, owner,
+    { direction: 'head', turns: 1, include: ['user', 'tool_call', 'tool_result'] });
+  expect(childHistory.items[0].response_items.flatMap(part =>
+    part.kind === 'tool_result' ? [part.source.item_id] : [])).toEqual([selectedItemId]);
+  result.exactToolResultFork = true;
 
   await Promise.all(pendingReceipts);
   expect(receiptErrors).toEqual([]);
-  expect(result.sourcePointReceipts.every(item => item.receipt?.status ===
-    (item === forkReads()[0] || item.phase.startsWith('contrast-') ? 409 : 200)
+  expect(result.sourcePointReceipts.every(item => item.receipt?.status === 200
     && item.receipt.requestId === item.receipt.header)).toBe(true);
   expect(result.forkWrites).toHaveLength(6);
   expect(result.messageWrites).toHaveLength(1);

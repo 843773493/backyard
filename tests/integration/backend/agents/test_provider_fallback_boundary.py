@@ -46,6 +46,7 @@ from tests.support.api_waiters import wait_for_job_done
 from tests.support.http_server import running_http_server
 from tests.support.model_stream.workspace import prepare_source_workspace
 from tests.support.ports import integration_ports_for_file
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.fixture
@@ -198,7 +199,7 @@ async def test_product_fallback_keeps_failed_attempt_and_rejects_unclosed_tool_g
     if failure != "partial_tool":
         assert state.requests[1]["body"]["max_tokens"] == 89
     with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
-        assemblies = cold.list_context_assemblies(session, thread)
+        assemblies = read_retained_request_snapshots(cold._storage, session, thread)
         assert len(assemblies) == (1 if failure == "partial_tool" else 2)
         assert assemblies[0].model_call_id == primary_call
         attempts = [assemblies[0]] * primary_requests + list(assemblies[1:])

@@ -69,7 +69,7 @@ class ForkDeltaState(ForkMessageState):
     events: Annotated[list[str], DeltaChannel(_append)]
 
 
-def _graph(saver, admission=None, *, generic_delta=True):
+def _graph(saver, admission=None, *, generic_delta=True, intermediate_steps=0):
     graph = StateGraph(ForkDeltaState if generic_delta else ForkMessageState)
     graph.add_node("first", lambda _: {"events": ["第一步"]} if generic_delta else {})
 
@@ -84,7 +84,13 @@ def _graph(saver, admission=None, *, generic_delta=True):
 
     graph.add_node("second", second)
     graph.add_edge(START, "first")
-    graph.add_edge("first", "second")
+    previous = "first"
+    for index in range(intermediate_steps):
+        name = f"intermediate_{index}"
+        graph.add_node(name, lambda _: {"events": ["中间步骤"]})
+        graph.add_edge(previous, name)
+        previous = name
+    graph.add_edge(previous, "second")
     graph.add_edge("second", END)
     return graph.compile(checkpointer=saver)
 
@@ -104,13 +110,24 @@ async def test_fork_keeps_generic_delta_parent_writes_and_excludes_seed_pending(
     config = build_checkpoint_config(thread)
     with _execution_scope(admission):
         start_model_call(saver, admission, user)
-        graph = _graph(saver, admission, generic_delta=generic_delta)
+        graph = _graph(saver, admission, generic_delta=generic_delta, intermediate_steps=10 if generic_delta else 0)
         inputs = {"messages": [user], **({"events": ["原输入"]} if generic_delta else {})}
         actual = await graph.ainvoke(inputs, config) if asynchronous else graph.invoke(inputs, config)
         frozen = saver.get_tuple(config)
         assert "events" not in frozen.checkpoint["channel_values"]
         if generic_delta:
             saver.put_writes(frozen.config, [("events", ["尚未应用的源写入"])], "unapplied-source", "unapplied-source")
+            history = saver.get_delta_channel_history(config=frozen.config, channels=["events"])
+            checkpoints = saver._storage.checkpoints
+            assert checkpoints.retire_settled_checkpoint_runtime(source.session_id, thread) > 0
+            with saver._storage.storage.read_connection(source.session_id, thread) as connection:
+                assert connection.execute(
+                    "SELECT 1 FROM checkpoints JOIN pending_writes USING(checkpoint_id) "
+                    "LEFT JOIN checkpoint_runtime runtime USING(checkpoint_id) "
+                    "WHERE runtime.checkpoint_id IS NULL AND channel='events' LIMIT 1",
+                ).fetchone() == (1,)
+            cold_source = RolloutCheckpointSaver(context.sessions.path_resolver.sessions_root)
+            assert cold_source.get_delta_channel_history(config=frozen.config, channels=["events"]) == history
     # 关键 pending 状态由消息准入生成，fork 只复制历史，不接管来源待执行任务。
     messages = production_fork_container.message_service
     pending = await messages.create(source.session_id, MessageCreateRequest(content="只属于来源的排队任务"), thread_id=thread)
@@ -134,7 +151,7 @@ async def test_fork_keeps_generic_delta_parent_writes_and_excludes_seed_pending(
         cold_graph = _graph(cold, generic_delta=generic_delta)
         restored = await cold_graph.aget_state(target_config) if asynchronous else cold_graph.get_state(target_config)
         if generic_delta:
-            assert restored.values["events"] == actual["events"] == ["原输入", "第一步", "第二步"]
+            assert restored.values["events"] == actual["events"] == ["原输入", "第一步", *(["中间步骤"] * 10), "第二步"]
         # 未领取输入不进入执行上下文；full 复制历史也不能绕过首次领取边界。
         assert [(message.id, message.content) for message in restored.values["messages"]] == [
             (message.id, message.content) for message in actual["messages"]

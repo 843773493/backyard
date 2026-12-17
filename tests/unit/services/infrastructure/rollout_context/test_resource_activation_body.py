@@ -62,7 +62,7 @@ from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.support.workspaces import prepare_test_workspace
 
 SESSION_ID = "ses_019c0fd1773c7b198a60f53aeeee17eb"
-SNAPSHOT_ID = "turn:body-owner-test"
+SNAPSHOT_ID = "turn-body-owner-test"
 POLICY = ResourceActivationPolicySnapshot.from_dict({"default_boundary": "turn", "overrides": {}})
 PROTECTED_KEY = bytes(range(32))
 
@@ -452,7 +452,7 @@ def test_same_turn_resume_payload_reuse_verifies_complete_protected_members(
         server_id=None, revision="catalog-revision-1",
     )
     payload = {"members": [member.to_dict()], "guidance": "catalog guidance"}
-    source_id = "execution:members-source"
+    source_id = "execution-members-source"
     detail_ref = body_store.write_resource_bodies(
         owner_session_id=SESSION_ID,
         owner_thread_id=thread_id,
@@ -478,7 +478,7 @@ def test_same_turn_resume_payload_reuse_verifies_complete_protected_members(
         SESSION_ID, thread_id=thread_id, job_id="job-members-resumed", turn_id=first.turn_id,
     )
     retry = replace(
-        first, activation_snapshot_id="execution:members-resumed",
+        first, activation_snapshot_id="execution-members-resumed",
         execution_id=resumed["execution_id"],
     )
     store.save_snapshot(retry)

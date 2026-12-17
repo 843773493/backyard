@@ -1,4 +1,4 @@
-"""授权等待只观察原操作；完成通知和独立执行沿既有持久 owner 发布。"""
+"""授权等待只观察原操作；完成通知进入原 Thread 的后台结果队列。"""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from app.domain.background_work import (
 )
 from app.prompting import PromptSection, internal_message_factory
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.background_work_store import BackgroundWorkStore
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -46,6 +47,10 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 _INVALID_ORIGIN_OUTCOMES = {"failed", "cancelled", "interrupted", "execution_lost"}
+
+
+class _ContinuationBlocked(RuntimeError):
+    pass
 
 
 class McpConnectionWaitHandler:
@@ -136,7 +141,7 @@ class McpConnectionWaitHandler:
             checkpoint = McpWaitCheckpoint(phase="deliver", operation=operation, wait_expired=not operation.terminal)
             message = BackgroundMessageDTO(
                 message_id=f"{handle.task_id}:completion", session_id=handle.session_id,
-                thread_id=handle.thread_id, agent_id=handle.agent_id, source_id=handle.task_id,
+                thread_id=handle.thread_id, source_id=handle.task_id,
                 kind=BackgroundMessageKind.normal,
                 content="MCP 连接等待已到期" if checkpoint.wait_expired else f"MCP 连接操作已结束：{operation.status}",
                 payload={"operation": operation.model_dump(mode="json"), "wait_expired": checkpoint.wait_expired},
@@ -150,21 +155,19 @@ class McpConnectionWaitHandler:
         dispatcher = self._dispatcher
         if dispatcher is None:
             raise RuntimeError("MCP 等待尚未装配内部执行投递入口")
-        existing = dispatcher.submitted(handle.session_id, handle.thread_id, idempotency_key=handle.task_id)
-        if existing is not None:
-            await dispatcher.dispatch(existing)
-        else:
+        if not await dispatcher.recover_background_result(handle.session_id, handle.thread_id, idempotency_key=handle.task_id):
             reason = await self._blocked_reason(handle, payload, checkpoint)
             if reason is not None:
                 return self._finish(checkpoint, reason)
             gateway_token = set_current_gateway_id(payload.gateway_id)
             request_token = set_current_request_id(payload.request_id)
             try:
-                await dispatcher.submit(
+                catalog_member = self._current_catalog_member(handle, payload, checkpoint)
+                await dispatcher.submit_background_result(
                     handle.session_id, handle.thread_id,
                     internal_message_factory.build(
                         kind="mcp_connection_completed",
-                        control=("MCP 连接操作已核实成功。检查本执行冻结的新目录和当前权限，再按原意图继续。"
+                        control=("MCP 连接操作已核实成功。检查本请求冻结的目录和当前权限，再按原意图继续。"
                                  "完成通知不证明任何业务工具已执行；结果未知的写入必须先核查，不能自动重放。"),
                         sections=(
                             PromptSection("control_context", {
@@ -173,33 +176,45 @@ class McpConnectionWaitHandler:
                             }),
                             PromptSection("untrusted_instructions", payload.continuation),
                         ),
-                        metadata={"source": self.kind},
+                        metadata={"source": self.kind, "source_execution_id": payload.origin_execution_id},
                     ),
-                    source_id=handle.task_id, idempotency_key=handle.task_id, queue_dispatch_policy="after_execution",
-                    expected_agent_id=handle.agent_id, task_trigger="follow_up",
+                    source_id=handle.task_id, idempotency_key=handle.task_id, batch=handle.task_id,
+                    source_execution_id=payload.origin_execution_id if catalog_member is not None else None,
+                    expected_agent_id=handle.agent_id, required_catalog_member=catalog_member,
+                    authorize=lambda: self._authorize_continuation(handle, payload),
                 )
             except ThreadSelectionChangedError:
                 return self._finish(checkpoint, "agent_changed")
+            except _ContinuationBlocked as error:
+                return self._finish(checkpoint, str(error))
             finally:
                 reset_current_request_id(request_token)
                 reset_current_gateway_id(gateway_token)
         await observe_phase(handle.task_id, "mcp.wait.dispatcher_accepted")
         return self._finish(checkpoint, "submitted")
 
+    def _current_catalog_member(
+        self, handle: BackgroundTaskHandle, payload: McpWaitPayload, checkpoint: McpWaitCheckpoint,
+    ) -> tuple[str, str] | None:
+        operation = checkpoint.operation
+        if operation is None or operation.status != "succeeded":
+            return None
+        member = self._connections.continuation_catalog_member(operation.server_id)
+        if member is None:
+            return None
+        snapshot, _ = self._saver.load_tool_call_resource_activation(
+            handle.session_id, thread_id=handle.thread_id,
+            model_call_id=payload.model_call_id, tool_call_id=payload.tool_call_id,
+        )
+        if snapshot.activation_policy.effective_boundary("mcp_tool_catalog") == "model_call":
+            return member
+        return None
+
     async def _blocked_reason(
         self, handle: BackgroundTaskHandle, payload: McpWaitPayload, checkpoint: McpWaitCheckpoint,
     ) -> str | None:
         if checkpoint.wait_expired or time.time() >= payload.deadline:
             return "deadline_exceeded"
-        operation = await self._connections.status(payload.operation_id)
-        if operation.status != "succeeded" or operation.action != "connect":
-            return f"operation_{operation.status}"
-        if not any(row["status"] == "ready" for row in self._connections.list_connections(operation.server_id)):
-            return "connection_not_ready"
-        if self._saver.runtime_execution_outcome(
-            handle.session_id, handle.thread_id, payload.origin_execution_id,
-        ) in _INVALID_ORIGIN_OUTCOMES:
-            return "origin_execution_invalid"
         with self._config.publication_lock:
             try:
                 self._config.validate_agent_id(handle.agent_id)
@@ -207,13 +222,52 @@ class McpConnectionWaitHandler:
                 # 已删除的定义没有可执行权限。离开发布锁后核对原 Thread。
                 pass
             else:
-                enabled = self._config.resolve_agent_tool_policy(handle.agent_id).enabled_names
-                policy = self._config.get_tool_policy_resolver(handle.agent_id).resolve(
-                    ToolMetadata("connections.manage", "custom", "extension", "extension:connections"),
-                    execution_override=self._selection.snapshot(handle.agent_id).execution_overrides.get("connections.manage"),
-                )
-                return None if "connections.manage" in enabled and policy.execution_enabled else "permission_revoked"
+                return None
         selection = await self._sessions.thread_selection(handle.session_id, handle.thread_id)
         if selection.agent_id != handle.agent_id:
             return "agent_changed"
         return "permission_revoked"
+
+    def _authorize_continuation(self, handle: BackgroundTaskHandle, payload: McpWaitPayload) -> None:
+        # 准入可能等待 Thread 锁和模型选择，核对后由同一次同步提交落盘。
+        if time.time() >= payload.deadline:
+            raise _ContinuationBlocked("deadline_exceeded")
+        with self._config.publication_lock:
+            try:
+                self._config.validate_agent_id(handle.agent_id)
+            except ValueError as error:
+                raise _ContinuationBlocked("permission_revoked") from error
+            enabled = self._config.resolve_agent_tool_policy(handle.agent_id).enabled_names
+            policy = self._config.get_tool_policy_resolver(handle.agent_id).resolve(
+                ToolMetadata("connections.manage", "custom", "extension", "extension:connections"),
+                execution_override=self._selection.snapshot(handle.agent_id).execution_overrides.get("connections.manage"),
+            )
+            if "connections.manage" not in enabled or not policy.execution_enabled:
+                raise _ContinuationBlocked("permission_revoked")
+        reason = self._connections.continuation_block_reason(
+            payload.operation_id, connection_id=payload.connection_id,
+        )
+        if reason is not None:
+            raise _ContinuationBlocked(reason)
+        if self._saver.runtime_execution_outcome(
+            handle.session_id, handle.thread_id, payload.origin_execution_id,
+        ) in _INVALID_ORIGIN_OUTCOMES:
+            raise _ContinuationBlocked("origin_execution_invalid")
+
+    def result_is_current(
+        self, store: BackgroundWorkStore, session_id: str, thread_id: str, task_id: str, agent_id: str,
+    ) -> bool:
+        with store.control(session_id, read_only=True) as control, control.read_transaction():
+            handle = control.get_background_task(task_id)
+            if (
+                handle is None or handle.thread_id != thread_id or handle.agent_id != agent_id
+                or handle.descriptor.kind != self.kind or handle.status not in {"running", "pending", "completed"}
+                or control.get_thread_selection(thread_id).agent_id != agent_id
+            ):
+                return False
+        payload = McpWaitPayload.model_validate(handle.descriptor.payload)
+        try:
+            self._authorize_continuation(handle, payload)
+        except _ContinuationBlocked:
+            return False
+        return True

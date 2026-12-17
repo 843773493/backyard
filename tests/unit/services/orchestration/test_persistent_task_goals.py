@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from boxteam_plugin_sdk.request_context import (
@@ -178,13 +178,16 @@ class _Orchestrator:
     def __init__(self):
         self.calls = []
         self.accepted = {}
+        self.context_published = Mock()
+        self.publish_context = AsyncMock()
+        self.submitted = Mock(side_effect=lambda _session, _thread, *, idempotency_key: self.accepted.get(idempotency_key))
 
-    async def submit_runtime_event(
+    async def submit(
         self,
         session_id,
+        thread_id,
         message,
         *,
-        thread_id,
         source_id,
         idempotency_key,
         queue_dispatch_policy="after_execution",
@@ -231,12 +234,11 @@ def session_orchestrator() -> _Orchestrator:
 async def goal_runtime(goal_service, job_service, session_orchestrator):
     store = goal_service._store
     runtime = PersistentTaskRuntime(
-        store=store, orchestrator=session_orchestrator, dispatcher=Mock(), sessions=_Sessions(),
+        store=store, dispatcher=session_orchestrator, sessions=_Sessions(),
         events=Mock(), clock=lambda: datetime.now(UTC), workspace_root=Path.cwd(), saver=Mock(),
         job_events=_Bus(), goals=goal_service, jobs=job_service, messages=Mock(), trace=Mock(),
-        derived=Mock(),
+        derived=Mock(), history_transport=Mock(), memory=Mock(),
     )
-    runtime._dispatcher.submitted.side_effect = lambda _session, _thread, *, idempotency_key: session_orchestrator.accepted.get(idempotency_key)
 
     def record(session, thread, job):
         observed = job_service.job
@@ -250,7 +252,9 @@ async def goal_runtime(goal_service, job_service, session_orchestrator):
     )
     runtime._saver.execution_progress.return_value = RuntimeExecutionProgress("completed", datetime.now(UTC).isoformat(), 17)
     runtime._sessions.session_read_admission = lambda _session: _read_admission()
-    runtime._sessions.path_resolver = SimpleNamespace(resolve_thread_node=lambda *_args: None)
+    runtime._sessions.path_resolver = SimpleNamespace(
+        resolve_thread_node=lambda *_args: None, resolve_readable_thread_node=lambda *_args: None,
+    )
     await runtime.start()
     yield runtime
     if runtime._worker is not None:
@@ -625,7 +629,7 @@ async def test_close_admission_waits_for_admitted_dispatch_without_consuming_nex
     session_orchestrator: _Orchestrator,
 ) -> None:
     entered, release = asyncio.Event(), asyncio.Event()
-    real_dispatch = session_orchestrator.submit_runtime_event
+    real_dispatch = session_orchestrator.submit
 
     async def blocked_dispatch(*args, **kwargs) -> None:
         entered.set()
@@ -634,7 +638,7 @@ async def test_close_admission_waits_for_admitted_dispatch_without_consuming_nex
 
     if window == "dispatch":
         monkeypatch.setattr(
-            session_orchestrator, "submit_runtime_event", blocked_dispatch
+            session_orchestrator, "submit", blocked_dispatch
         )
     else:
         @asynccontextmanager
@@ -718,13 +722,13 @@ async def test_started_owner_is_frozen_before_a_later_goal_replacement(goal_runt
 @pytest.mark.asyncio
 async def test_goal_work_freezes_request_identity_instead_of_using_worker_context(goal_runtime, goal_service, session_orchestrator, monkeypatch):
     identities = []
-    original = session_orchestrator.submit_runtime_event
+    original = session_orchestrator.submit
 
     async def submit(*args, **kwargs):
         identities.append((get_current_request_id(), get_current_gateway_id()))
         await original(*args, **kwargs)
 
-    monkeypatch.setattr(session_orchestrator, "submit_runtime_event", submit)
+    monkeypatch.setattr(session_orchestrator, "submit", submit)
     await goal_service.set("sess_1", objective="第一个请求")
     for request_id, gateway_id in [("req-first", "gateway_" + "a" * 32), ("req-second", "gateway_" + "b" * 32)]:
         request_token = set_current_request_id(request_id)

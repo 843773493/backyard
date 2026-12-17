@@ -35,7 +35,7 @@ def file_tree_shortcut_case(empty_workspace_scope: tuple[str, Path]):
     directory = root / "documents"
     directory.mkdir()
     store.add_session_shortcut(session, path=str(directory), label="原始标签")
-    store.set_workspace_default(session, path=str(directory))
+    store.add_workspace_shortcut(path=str(directory), label="原始标签")
     controls = {
         "session": resolver.resolve_session_node(session) / "ui/file-tree-shortcuts.json",
         "workspace": root / ".boxteam/ui/file-tree-shortcuts.json",
@@ -78,9 +78,11 @@ def test_shortcut_io_errors_preserve_original_type_cause_and_atomic_file(
 
         def invoke():
             if stage in {"stat", "read"}:
-                return case.store.read_session_shortcuts(case.session)
-            operation = case.store.add_session_shortcut if scope == "session" else case.store.set_workspace_default
-            return operation(case.session, path=str(case.directory), label="新标签")
+                return (case.store.read_session_shortcuts(case.session).session_shortcuts
+                        if scope == "session" else case.store.read_workspace_shortcuts())
+            if scope == "session":
+                return case.store.add_session_shortcut(case.session, path=str(case.directory), label="新标签").session_shortcuts
+            return case.store.add_workspace_shortcut(path=str(case.directory), label="新标签")
 
         with pytest.raises(type(fault)) as caught:
             invoke()
@@ -93,8 +95,7 @@ def test_shortcut_io_errors_preserve_original_type_cause_and_atomic_file(
     assert f"errno={error_number}" in str(error)
     assert path.read_bytes() == original
     assert list(path.parent.glob(f".{path.name}.*")) == []
-    retried = invoke()
-    assert retried.session_shortcuts[0].path == case.uri
+    assert invoke()[0].path == case.uri
 
 
 @pytest.mark.parametrize("scope", ["session", "workspace"])
@@ -117,8 +118,9 @@ def test_shortcut_read_diagnostics_do_not_echo_invalid_input(file_tree_shortcut_
         }[failure]
         corrupted = json.dumps(payload).encode()
     path.write_bytes(corrupted)
+    read = (lambda: case.store.read_session_shortcuts(case.session).session_shortcuts) if scope == "session" else case.store.read_workspace_shortcuts
     with pytest.raises((TypeError, ValueError)) as caught:
-        case.store.read_session_shortcuts(case.session)
+        read()
     message = str(caught.value)
     assert "artifact=file_tree_shortcuts" in message
     assert str(case.root) not in message and "private-input.txt" not in message
@@ -130,7 +132,7 @@ def test_shortcut_read_diagnostics_do_not_echo_invalid_input(file_tree_shortcut_
         assert "start=0, end=1" in message
     assert path.read_bytes() == corrupted
     path.write_bytes(original)
-    assert case.store.read_session_shortcuts(case.session).session_shortcuts[0].path == case.uri
+    assert read()[0].path == case.uri
 
 
 def test_shortcut_snapshot_missing_version_and_duplicate_errors_keep_logical_identity(file_tree_shortcut_case):
@@ -187,8 +189,7 @@ def test_shortcut_inputs_still_select_the_same_directory(file_tree_shortcut_case
     value = {"relative": "documents", "absolute": str(case.directory), "uri": case.uri}[form]
     result = case.store.add_session_shortcut(case.session, path=value, label="同一目录")
     assert [(item.path, item.label) for item in result.session_shortcuts] == [(case.uri, "同一目录")]
-    assert result.workspace_shortcuts == []
-    assert [item.path for item in result.default_shortcuts] == [case.uri]
+    assert [item.path for item in case.store.read_workspace_shortcuts()] == [case.uri]
     file = case.root / "file.txt"
     file.write_text("file", encoding="utf-8")
     with pytest.raises(NotADirectoryError, match="快捷路径不是目录"):

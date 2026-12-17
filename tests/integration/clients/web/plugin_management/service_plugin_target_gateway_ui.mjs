@@ -118,16 +118,16 @@ try {
   const targetSelector = pluginTargetSelector(page);
   const scopeSelector = pluginScopeSelector(page);
   const firstLocalWorkspace = workspaces.items.find(item => item.gateway_id === input.gatewayA);
-  await expect(targetSelector).toHaveValue('本地');
-  await expect(scopeSelector).toHaveValue(firstLocalWorkspace.name);
+  await expect(targetSelector).toHaveText('本地');
+  await expect(scopeSelector).toHaveText(firstLocalWorkspace.name);
   await expect(targetSelector).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await targetSelector.press('Enter');
-  const targetOptions = page.locator('.monaco-select-box-dropdown-container.visible').getByRole('listbox');
+  const targetOptions = page.locator('.boxteam-search-dropdown').getByRole('listbox');
   await expect(targetOptions.getByRole('option', { name: '本地', exact: true })).toBeVisible();
   await expect(quick).toBeHidden();
   await expect(targetSelector).toHaveAttribute('aria-expanded', 'true');
   await expect.poll(async () => {
-    const [anchor, menu] = await Promise.all([targetSelector.boundingBox(), targetOptions.boundingBox()]);
+    const [anchor, menu] = await Promise.all([targetSelector.boundingBox(), page.locator('.boxteam-search-dropdown').boundingBox()]);
     return Math.max(Math.abs(anchor.x - menu.x), Math.abs(anchor.y + anchor.height - menu.y));
   }, { message: '菜单应贴在运行目标按钮下方' }).toBeLessThan(12);
   await page.keyboard.press('Escape');
@@ -135,14 +135,14 @@ try {
   await expect(targetSelector).toBeFocused();
   const chooseTarget = async label => {
     await selectPluginTarget(page, label);
-    await expect(targetSelector).toHaveValue(label);
+    await expect(targetSelector).toHaveText(label);
   };
   await chooseTarget(input.remoteName);
   await expect(view).toContainText('请选择目标工作区后查看插件。');
-  await expect(targetSelector).toHaveCSS('text-overflow', 'ellipsis');
+  await expect(targetSelector.locator('span').first()).toHaveCSS('text-overflow', 'ellipsis');
   await page.screenshot({ path: input.resultPath.replace(/\.json$/, '-long-target.png') });
   await chooseTarget('本地');
-  await expect(scopeSelector).toHaveValue(firstLocalWorkspace.name);
+  await expect(scopeSelector).toHaveText(firstLocalWorkspace.name);
   await selectPluginScope(page, 'gateway');
   const packageGroup = pluginPackageGroup(page, '目标归属 UI 验收包');
   const openDetails = async version => {
@@ -176,7 +176,7 @@ try {
 
   result.phase = 'title-target-b';
   await chooseTarget(input.remoteName);
-  await expect(scopeSelector).toHaveValue('Gateway 配置');
+  await expect(scopeSelector).toHaveText('Gateway 配置');
   result.inventoryB = await waitForTargetInventory([input.versionB1, input.versionB2]);
   const bDetails = await openDetails(input.versionB1);
   await expect(bDetails.locator('.subtitle-entry.last-non-empty')).toHaveAttribute('title', `${input.gatewayB} · gateway`);

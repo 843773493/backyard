@@ -4,10 +4,10 @@ import type { ContextType } from "react";
 import { act, create } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatHoverContext } from "../itemContextMenu";
+import { OpenHistoricalNoticeContext } from "../TranscriptViewContext";
 import { formatDateTime } from "../../../utils/format";
 import OriginalChatTurn from "./ChatTurn";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
-import { ThreadSystemNoticeContext } from "../../composer/ThreadSystemNotices";
 
 describe("ChatTurn response 展示", () => {
   test("气泡悬停使用发送、执行开始和最终输出的独立时间", async () => {
@@ -484,9 +484,9 @@ describe("ChatTurn response 展示", () => {
     const historical = conversation("error", "session_interrupted");
     historical.turnStatus = "cancelled";
     historical.events[0].payload = { phase: "process_exit" };
-    const historyHtml = renderToStaticMarkup(<ThreadSystemNoticeContext.Provider value={() => {}}>
+    const historyHtml = renderToStaticMarkup(<OpenHistoricalNoticeContext.Provider value={() => {}}>
       <ChatTurn {...chatTurnProps(historical)} />
-    </ThreadSystemNoticeContext.Provider>);
+    </OpenHistoricalNoticeContext.Provider>);
     expect(historyHtml).toContain("任务已取消");
     expect(historyHtml).toContain("原始回答");
     expect(historyHtml).not.toContain("已保留本轮已经生成的内容");

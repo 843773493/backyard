@@ -22,15 +22,17 @@ RESOURCE_ACTIVATION_SCHEMA_VERSION: Annotated[
     int,
     "boxteam.version:rollout.resource-activation",
     "boxteam.contract-files:migrations/*.sql",
-] = 4
+] = 6
 
+ACTIVATION_RETENTION_SCHEMA_SQL = load_sql(__package__, "migrations/v4_sqlite_to_v5_sqlite.sql")
+ACTIVATION_BINDING_SCHEMA_SQL = load_sql(__package__, "migrations/v5_sqlite_to_v6_sqlite.sql")
 RESOURCE_ACTIVATION_SCHEMA_SQL = load_sql(__package__, "migrations/resource_activation.sql")
 
 RESOURCE_ACTIVATION_TABLES = (
     "resource_activation_schema_state",
     "resource_activation_snapshots",
+    "resource_activation_snapshot_facts",
     "resource_activation_bindings",
-    "resource_activation_assembly_bindings",
 )
 
 
@@ -87,7 +89,7 @@ def create_resource_activation_schema(connection: sqlite3.Connection) -> None:
             SCHEMA_CONFLICT_CODE, "fresh activation 初始化发现既有实验对象"
         )
     # 沿用 rollout 初始化事务，不能用 executescript 提前提交已建立的 schema。
-    execute_atomic_schema_sql(connection, RESOURCE_ACTIVATION_SCHEMA_SQL)
+    execute_atomic_schema_sql(connection, RESOURCE_ACTIVATION_SCHEMA_SQL + ACTIVATION_RETENTION_SCHEMA_SQL + ACTIVATION_BINDING_SCHEMA_SQL)
     connection.execute(
         "INSERT INTO resource_activation_schema_state "
         "(singleton_id, activation_schema_version, updated_at) VALUES (1, ?, ?)",

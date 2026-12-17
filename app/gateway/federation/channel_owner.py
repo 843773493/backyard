@@ -123,6 +123,8 @@ class FederationChannelOwner:
                     handler=self._service.request_handler(), channel_epoch=epoch,
                 )
                 await self._service.adopt_outbound_channel(session)
+                peer = session.handshake.peer
+                self._registry.observe_reverse_access(peer.connection_id, peer.gateway_id, peer.signing_key_fingerprint)
                 self._sessions[request.connection_id] = session
                 reason = await session.wait_closed()
                 logger.warning("联邦 spoke channel 断开: peer=%s, reason=%s", request.expected_peer_gateway_id, reason)

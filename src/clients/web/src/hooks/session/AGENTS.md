@@ -12,7 +12,9 @@
 
 # 可修改内容
 
-- 会话视图状态的读写、缓存与 host 适配。
+- `useInlineThreadConversation.ts` 持有侧栏选中 Thread 的冷历史、报告定位和独立草稿，消息提交与回执采用精确 Thread 的既有入口。
+
+- 会话历史快照与实时更新；编辑器阅读位置和折叠由 Workbench 原生 view state 保存。
 - 当前 Turn 时间线与终态 Turn 加载入口。
 - 会话 Goal 控制器只把 `hooks/persistentTasks/useTaskGoal` 的后端镜像投影至 AppState；读写、版本处理与恢复共用该 hook，不另建 Goal 轮询或 Trace 同步源。
 - 执行队列快照确认归 `useSessionExecutionSnapshot`，在初始化、重新订阅和可见性恢复时读取，与 Goal 生命周期解耦。

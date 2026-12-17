@@ -89,12 +89,12 @@ export function useInitialTurnLoader({
     if (apiPort === null || !sessionId || !sessionCacheKey) return;
     const targetGeneration = generationRef.current;
     setState((previous) => {
-      const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+      const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
       if (timeline.generation !== targetGeneration) return previous;
       return {
         ...previous,
-        turnTimelinesBySession: writeTurnTimelineCache(
-          previous.turnTimelinesBySession,
+        turnTimelinesByThreadScope: writeTurnTimelineCache(
+          previous.turnTimelinesByThreadScope,
           sessionCacheKey,
           {
             ...timeline,
@@ -145,7 +145,7 @@ export function useInitialTurnLoader({
       }
       if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
       setState((previous) => {
-        const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+        const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
         if (timeline.generation !== targetGeneration) return previous;
         const epochDecision = decideTurnProjectionEpoch(
           timeline.projectionEpoch,
@@ -154,8 +154,8 @@ export function useInitialTurnLoader({
         if (epochDecision === "discard_older") {
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               { ...timeline, loadingBefore: false },
             ),
@@ -165,8 +165,8 @@ export function useInitialTurnLoader({
           return {
             ...previous,
             sessionHistoryReloadNonce: previous.sessionHistoryReloadNonce + 1,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               { ...timeline, loadingBefore: false },
             ),
@@ -175,8 +175,8 @@ export function useInitialTurnLoader({
         }
         return {
           ...previous,
-          turnTimelinesBySession: writeTurnTimelineCache(
-            previous.turnTimelinesBySession,
+          turnTimelinesByThreadScope: writeTurnTimelineCache(
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
             applyTurnHistoryPage(timeline, page, "around"),
           ),
@@ -186,14 +186,14 @@ export function useInitialTurnLoader({
       if (requestSignal.aborted) {
         setState((previous) => {
           const timeline = timelineForScope(
-            previous.turnTimelinesBySession,
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
           );
           if (timeline.generation !== targetGeneration) return previous;
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               { ...timeline, loadingBefore: false },
             ),
@@ -204,14 +204,14 @@ export function useInitialTurnLoader({
       if (error instanceof StaleTurnCursorHttpError) {
         setState((previous) => {
           const timeline = timelineForScope(
-            previous.turnTimelinesBySession,
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
           );
           if (timeline.generation !== targetGeneration) return previous;
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               {
                 ...timeline,
@@ -229,14 +229,14 @@ export function useInitialTurnLoader({
         // bootstrap 会在发送/刷新后重建时间线，不能重复请求同一个旧位置。
         setState((previous) => {
           const timeline = timelineForScope(
-            previous.turnTimelinesBySession,
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
           );
           if (timeline.generation !== targetGeneration) return previous;
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               {
                 ...timeline,
@@ -252,14 +252,14 @@ export function useInitialTurnLoader({
       if (error instanceof HttpRequestError && error.status === 409) {
         setState((previous) => {
           const timeline = timelineForScope(
-            previous.turnTimelinesBySession,
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
           );
           if (timeline.generation !== targetGeneration) return previous;
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               {
                 ...timeline,
@@ -335,7 +335,7 @@ export function useDirectionalTurnLoader({
       return;
     }
     setState((previous) => {
-      const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+      const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
       if (
         timeline.generation !== targetGeneration
         || isLoading(timeline, direction)
@@ -346,8 +346,8 @@ export function useDirectionalTurnLoader({
       }
       return {
         ...previous,
-        turnTimelinesBySession: writeTurnTimelineCache(
-          previous.turnTimelinesBySession,
+        turnTimelinesByThreadScope: writeTurnTimelineCache(
+          previous.turnTimelinesByThreadScope,
           sessionCacheKey,
           { ...timeline, ...loadingPatch(direction, true), error: null },
         ),
@@ -370,7 +370,7 @@ export function useDirectionalTurnLoader({
       // 读取等待期间仍可滚动或重新测量；采样提交前的实际视口，不在 state updater 内读 DOM。
       if (decideTurnProjectionEpoch(live.projectionEpoch, page.projection_epoch) === "apply") beforeApply?.();
       setState((previous) => {
-        const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+        const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
         if (timeline.generation !== targetGeneration || pageCursor(timeline, direction) !== cursor) return previous;
         const epochDecision = decideTurnProjectionEpoch(
           timeline.projectionEpoch,
@@ -379,8 +379,8 @@ export function useDirectionalTurnLoader({
         if (epochDecision === "discard_older") {
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               { ...timeline, ...loadingPatch(direction, false) },
             ),
@@ -390,8 +390,8 @@ export function useDirectionalTurnLoader({
           return {
             ...previous,
             sessionHistoryReloadNonce: previous.sessionHistoryReloadNonce + 1,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               { ...timeline, ...loadingPatch(direction, false) },
             ),
@@ -400,8 +400,8 @@ export function useDirectionalTurnLoader({
         }
         return {
           ...previous,
-          turnTimelinesBySession: writeTurnTimelineCache(
-            previous.turnTimelinesBySession,
+          turnTimelinesByThreadScope: writeTurnTimelineCache(
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
             applyTurnHistoryPage(timeline, page, direction),
           ),
@@ -411,7 +411,7 @@ export function useDirectionalTurnLoader({
       if (requestSignal.aborted) {
         setState((previous) => {
           const timeline = timelineForScope(
-            previous.turnTimelinesBySession,
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
           );
           if (
@@ -422,8 +422,8 @@ export function useDirectionalTurnLoader({
           }
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               { ...timeline, ...loadingPatch(direction, false) },
             ),
@@ -433,13 +433,13 @@ export function useDirectionalTurnLoader({
       }
       if (error instanceof StaleTurnCursorHttpError) {
         setState((previous) => {
-          const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+          const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
           return {
             ...previous,
             sessionHistoryReloadNonce: previous.sessionHistoryReloadNonce + 1,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               { ...timeline, ...loadingPatch(direction, false) },
             ),
@@ -450,12 +450,12 @@ export function useDirectionalTurnLoader({
       }
       if (isTransientNetworkError(error)) {
         setState((previous) => {
-          const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+          const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
           return {
             ...previous,
-            turnTimelinesBySession: writeTurnTimelineCache(
-              previous.turnTimelinesBySession,
+            turnTimelinesByThreadScope: writeTurnTimelineCache(
+              previous.turnTimelinesByThreadScope,
               sessionCacheKey,
               preserveTimelineAfterTransientNetworkFailure(
                 { ...timeline, ...loadingPatch(direction, false) },
@@ -526,15 +526,15 @@ export function useAroundTurnLoader({
       && getCurrentTimeline()?.threadId === currentTimeline.threadId;
     const releaseLoading = () => {
       setState((previous) => {
-        const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+        const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
         // 离开 owner 后仍可清原 generation；同代后继请求的标志由它自己持有。
         if (activeRequestRef.current !== controller
           || timeline.generation !== targetGeneration
           || timeline.threadId !== currentTimeline.threadId) return previous;
         return {
           ...previous,
-          turnTimelinesBySession: writeTurnTimelineCache(
-            previous.turnTimelinesBySession,
+          turnTimelinesByThreadScope: writeTurnTimelineCache(
+            previous.turnTimelinesByThreadScope,
             sessionCacheKey,
             { ...timeline, loadingBefore: false, loadingAfter: false },
           ),
@@ -542,12 +542,12 @@ export function useAroundTurnLoader({
       });
     };
     setState((previous) => {
-      const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+      const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
       if (timeline.generation !== targetGeneration) return previous;
       return {
         ...previous,
-        turnTimelinesBySession: writeTurnTimelineCache(
-          previous.turnTimelinesBySession,
+        turnTimelinesByThreadScope: writeTurnTimelineCache(
+          previous.turnTimelinesByThreadScope,
           sessionCacheKey,
           {
             ...timeline,
@@ -627,14 +627,14 @@ export function useAroundTurnLoader({
           signal.addEventListener("abort", onAbort, { once: true });
           setState(previous => {
             if (signal.aborted || activeRequestRef.current !== controller) return previous;
-            const current = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+            const current = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
             if (current.generation !== targetGeneration || current.threadId !== currentTimeline.threadId || isOutdated(current)
               || decideTurnProjectionEpoch(current.projectionEpoch, page.projection_epoch) !== "apply") return previous;
             const window = applyTurnHistoryPage(current, page, "around");
             return {
               ...previous,
-              turnTimelinesBySession: writeTurnTimelineCache(
-                previous.turnTimelinesBySession, sessionCacheKey, body ? applyHistoryFragment(window, body) : window,
+              turnTimelinesByThreadScope: writeTurnTimelineCache(
+                previous.turnTimelinesByThreadScope, sessionCacheKey, body ? applyHistoryFragment(window, body) : window,
               ),
             };
           });

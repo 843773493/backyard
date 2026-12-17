@@ -90,6 +90,55 @@ try {
   };
   await page.goto(new URL("/", process.env.BOXTEAM_BROWSER_BASE_URL).href, { waitUntil: "domcontentloaded" });
   await expect(page.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 30_000 });
+  if (fixture.workspace_favorite) {
+    const section = page.getByRole("button", { name: "文件部分", exact: true });
+    await section.waitFor({ state: "visible" });
+    if (await section.getAttribute("aria-expanded") !== "true") await section.click();
+    const leftFiles = page.locator(".browse-workspace-files");
+    const folderName = decodeURIComponent(fixture.workspace_favorite.split("/").at(-1));
+    const row = leftFiles.getByText(folderName, { exact: true });
+    const bookmark = leftFiles.locator(".files-tree-favorite-main").and(
+      leftFiles.locator("[data-file-uri=" + JSON.stringify(fixture.workspace_favorite) + "]"),
+    );
+    const menu = name => page.getByRole("menuitem", { name, exact: true });
+    const favoriteResponse = method => page.waitForResponse(response => response.request().method() === method
+      && new URL(response.url()).pathname === "/api/v1/workspace/files/shortcuts");
+    if (fixture.reopened) {
+      await expect(bookmark).toBeVisible();
+      await bookmark.click({ button: "right" });
+      const removed = favoriteResponse("DELETE");
+      await menu("取消工作区收藏").click({ delay: 120 });
+      assert.equal((await removed).status(), 200);
+      await expect(bookmark).toHaveCount(0);
+    } else {
+      const root = leftFiles.locator("button.root").first();
+      await expect(root).toBeEnabled({ timeout: 15_000 });
+      if (await root.getAttribute("aria-expanded") !== "true") await root.click();
+      await row.click({ button: "right" });
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      for (const [label, expected] of [["复制绝对路径（目标主机）", join(fixture.directory, folderName)], ["复制相对路径（工作区根目录）", folderName]]) {
+        await menu(label).click({ delay: 120 });
+        await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+        await row.click({ button: "right" });
+      }
+      const address = page.waitForResponse(response => new URL(response.url()).pathname === "/api/gateway/resource-addresses/parse");
+      await menu("复制资源链接").click({ delay: 120 });
+      const { data } = await (await address).json();
+      assert.equal(data.uri, fixture.workspace_favorite);
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(data.reference_uri);
+      await row.click({ button: "right" });
+      await expect(menu("收藏到当前会话")).toHaveCount(0);
+      await expect(menu("刷新此文件夹")).toBeVisible();
+      const added = favoriteResponse("POST");
+      await menu("收藏到工作区").click({ delay: 120 });
+      assert.equal((await added).status(), 200);
+      await expect(bookmark).toBeVisible();
+    }
+  }
+  const sessionFavoritesResponse = fixture.workspace_favorite
+    ? page.waitForResponse(response => response.request().method() === "GET"
+      && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.session_id}/file-tree-settings`)
+    : null;
   await selectSession();
   const flushView = () => page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
   const verifyNativeContent = async (content) => {
@@ -98,10 +147,30 @@ try {
     await expect.poll(async () => (await editor.locator(".view-line").allTextContents())
       .join("\n").replaceAll("\u00a0", " ").trimEnd()).toBe(content.trimEnd());
   };
-  if (fixture.relocations) {
+  if (fixture.workspace_favorite) {
+    const settings = await (await sessionFavoritesResponse).json();
+    assert.equal(settings.code, 0);
+    const sessionFavorite = thread.locator(".files-tree-shortcut").locator("[data-file-uri=" + JSON.stringify(fixture.workspace_favorite) + "]");
+    if (fixture.reopened) {
+      await expect(sessionFavorite).toBeVisible();
+    } else {
+      const directory = thread.locator(".files-tree-node").locator("[data-file-uri=" + JSON.stringify(fixture.workspace_favorite) + "]");
+      await expect(sessionFavorite).toHaveCount(0);
+      await directory.click({ button: "right" });
+      await expect(page.getByRole("menuitem", { name: "取消工作区收藏", exact: true })).toHaveCount(0);
+      const added = page.waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.session_id}/file-tree-shortcuts`);
+      await page.getByRole("menuitem", { name: "收藏到当前会话", exact: true }).click({ delay: 120 });
+      assert.equal((await added).status(), 200);
+      await expect(sessionFavorite).toBeVisible();
+    }
+    await Promise.all(pending);
+    assert.deepEqual(pageErrors, []);
+    await writeFile(output, JSON.stringify({ page_errors: pageErrors }));
+  } else if (fixture.relocations) {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const { root, parents, from, renamed, folder, moved } = fixture.relocations;
-    const row = uri => thread.getByTitle(uri, { exact: true });
+    const row = uri => thread.locator("[data-file-uri=" + JSON.stringify(uri) + "]");
     const menu = label => page.getByRole("menuitem", { name: label, exact: true });
     const dialog = page.getByRole("dialog");
     const rootButton = thread.locator(".files-tree-root button.root").first();
@@ -114,12 +183,12 @@ try {
     await dialog.getByRole("button", { name: "重命名", exact: true }).click();
     await expect(row(from)).toHaveCount(0);
     await (await revealTreeRow(row(renamed))).click({ button: "right" });
-    await menu("剪切（移动）").click({ delay: 120 });
+    await page.getByRole("menuitem", { name: /^剪切（移动）/ }).click({ delay: 120 });
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(renamed.slice("boxteam://".length));
     const destination = await revealTreeRow(row(folder));
     await destination.click();
     await destination.click({ button: "right" });
-    await page.getByRole("menuitem", { name: /^粘贴（移动）/ }).click({ delay: 120 });
+    await page.getByRole("menuitem", { name: /^粘贴/ }).click({ delay: 120 });
     await expect(row(renamed)).toHaveCount(0);
     await (await revealTreeRow(row(moved))).click({ button: "right" });
     await menu("删除").click({ delay: 120 });
@@ -144,7 +213,7 @@ try {
     const workspaceRoot = thread.locator(".files-tree-root button.root").first();
     if (await workspaceRoot.getAttribute("aria-expanded") !== "true") await workspaceRoot.click();
     for (const uri of [storage, cache, dotFile]) {
-      await (await revealTreeRow(thread.getByTitle(uri, { exact: true }))).click();
+      await (await revealTreeRow(thread.locator("[data-file-uri=" + JSON.stringify(uri) + "]"))).click();
     }
     const preview = await filePreviewEditor(page, thread, dotFile);
     await expect.poll(() => readFilePreviewText(preview)).toBe(dotText);
@@ -174,7 +243,7 @@ try {
         await link.click({ button: "right" });
         const address = page.waitForResponse(response => new URL(response.url()).pathname === "/api/gateway/resource-addresses/parse");
         // 原生菜单在弹出 100ms 内忽略鼠标释放，沿既有真实菜单验收节奏点击。
-        await page.getByRole("menuitem", { name: "复制资源 URI", exact: true }).click({ delay: 120 });
+        await page.getByRole("menuitem", { name: "复制资源链接", exact: true }).click({ delay: 120 });
         const response = await address;
         assert.ok(response.ok());
         const { data } = await response.json();
@@ -254,13 +323,13 @@ try {
       const child = listing.items.find((item) => item.name === segment);
       assert.ok(child, `真实目录结果缺少 ${segment}`);
       response = directoryResponse(child.path);
-      await (await revealTreeRow(thread.getByTitle(child.path, { exact: true }))).click();
+      await (await revealTreeRow(thread.locator("[data-file-uri=" + JSON.stringify(child.path) + "]"))).click();
       listing = (await (await response).json()).data;
     }
     const directoryUri = listing.path;
     const file = listing.items.find((item) => item.name === fixture.file_name);
     assert.ok(file);
-    await (await revealTreeRow(thread.getByTitle(file.path, { exact: true }))).click();
+    await (await revealTreeRow(thread.locator("[data-file-uri=" + JSON.stringify(file.path) + "]"))).click();
 
     const editor = await filePreviewEditor(page, thread, file.path);
     await expect.poll(() => readFilePreviewText(editor)).toBe(fixture.original);
@@ -332,12 +401,12 @@ try {
     await expect(native).toHaveCount(0);
     // 轻量预览显示已读取的快照；关闭再打开走真实文件 owner，不把原生未保存文本冒充落盘正文。
     await thread.getByRole("button", { name: "关闭文件预览", exact: true }).click();
-    await (await revealTreeRow(thread.getByTitle(file.path, { exact: true }))).click();
+    await (await revealTreeRow(thread.locator("[data-file-uri=" + JSON.stringify(file.path) + "]"))).click();
     const reopened = await filePreviewEditor(page, thread, file.path);
-    await (await revealTreeRow(thread.getByTitle(directoryUri, { exact: true }))).click({ button: "right" });
+    await (await revealTreeRow(thread.locator("[data-file-uri=" + JSON.stringify(directoryUri) + "]"))).click({ button: "right" });
     const shortcutResponse = page.waitForResponse((response) => response.request().method() === "POST"
       && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.session_id}/file-tree-shortcuts`);
-    await page.getByRole("menuitem", { name: "添加到当前会话快捷路径", exact: true }).click({ delay: 120 });
+    await page.getByRole("menuitem", { name: "收藏到当前会话", exact: true }).click({ delay: 120 });
     const added = await shortcutResponse;
     assert.equal(added.status(), 200, await added.text());
     const settings = (await added.json()).data;
@@ -349,15 +418,15 @@ try {
     await page.reload({ waitUntil: "domcontentloaded" });
     await selectSession();
   }
-  const shortcutRow = await revealTreeRow(thread.getByTitle(shortcut.path, { exact: true }).and(thread.locator("button.root")));
-  assert.equal(await shortcutRow.getAttribute("title"), shortcut.path);
+  const shortcutRow = await revealTreeRow(thread.locator("[data-file-uri=" + JSON.stringify(shortcut.path) + "]").and(thread.locator("button.root")));
+  assert.equal(await shortcutRow.getAttribute("data-file-uri"), shortcut.path);
   // 冷启动必须直接恢复展开状态；不能靠测试重新展开而掩盖丢失的视图。
   await expect(shortcutRow).toHaveAttribute("aria-expanded", "true");
   const fileRow = thread.locator(".files-tree-root button.files-tree-item").filter({
     has: page.locator(".file-label").getByText(fixture.file_name, { exact: true }),
   }).first();
   await revealTreeRow(fileRow);
-  const previewUri = await fileRow.getAttribute("title");
+  const previewUri = await fileRow.getAttribute("data-file-uri");
   assert.ok(previewUri?.startsWith(shortcut.path + "/"));
   if (fixture.persist_files) {
     const restored = await filePreviewEditor(page, thread, previewUri);

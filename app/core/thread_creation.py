@@ -105,7 +105,6 @@ from app.core.session_control_primitives import (
 )
 from app.core.session_control_store import (
     _INITIAL_STATE_VALUES,
-    CollaborationMemberInput,
     SessionControlStore,
     ThreadCreationRecord,
     validate_thread_id,
@@ -118,6 +117,7 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
 )
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.session_catalog import ThreadForkCompletion
 
 __all__ = [
     "ThreadCreationResult",
@@ -507,7 +507,7 @@ def verify_node_directory(
         if published:
             runtime_paths.add("runs")
         atomic_temporary_present = False
-        actual_files: dict[str, bytes] = {}
+        actual_files: set[str] = set()
         actual_dirs: set[str] = set()
         for root, dir_names, file_names in os.walk(directory, followlinks=False, onerror=reject_walk_error):
             root_path = Path(root)
@@ -544,24 +544,31 @@ def verify_node_directory(
                             raise _thread_conflict(session_id, thread_id, stage, "原子写临时项不是普通文件", path=entry)
                         atomic_temporary_present = True
                         continue
-                actual_files[relative] = entry.read_bytes()
+                if not entry.is_file():
+                    raise _thread_conflict(session_id, thread_id, stage, "文件必须是普通文件", path=entry)
+                actual_files.add(relative)
         if not (actual_dirs <= expected_dir_set if partial else actual_dirs == expected_dir_set):
             raise _thread_conflict(session_id, thread_id, stage, "目录集与预期不一致（外部改动或上次准备中断，fail closed）",
                                    path=directory, expected=sorted(expected_dir_set), actual=sorted(actual_dirs))
-        if not (set(actual_files) <= expected_file_set if partial else set(actual_files) == expected_file_set):
+        if not (actual_files <= expected_file_set if partial else actual_files == expected_file_set):
             raise _thread_conflict(session_id, thread_id, stage, "文件集与预期不一致（外部改动或上次准备中断，fail closed）",
                                    path=directory, expected=sorted(expected_file_set), actual=sorted(actual_files))
         for rel_path in sorted(inventory):
             if partial and rel_path not in actual_files:
                 continue
-            if hashlib.sha256(actual_files[rel_path]).hexdigest() != inventory[rel_path]:
+            with (directory / rel_path).open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if digest != inventory[rel_path]:
                 raise _thread_conflict(session_id, thread_id, stage, "文件 sha256 与预期不一致（外部改动，fail closed）", path=directory / rel_path)
         if partial and _ARTIFACT_MANIFEST_NAME not in actual_files:
             return False
-        if actual_files[_ARTIFACT_MANIFEST_NAME] != serialize_artifact_manifest_bytes(inventory):
+        manifest_bytes = serialize_artifact_manifest_bytes(inventory)
+        with (directory / _ARTIFACT_MANIFEST_NAME).open("rb") as stream:
+            actual_manifest_bytes = stream.read(len(manifest_bytes) + 1)
+        if actual_manifest_bytes != manifest_bytes:
             raise _thread_conflict(session_id, thread_id, stage, "artifact-manifest.json 字节与预期不一致（外部改动，fail closed）",
                                    path=directory / _ARTIFACT_MANIFEST_NAME)
-        return actual_dirs == expected_dir_set and set(actual_files) == expected_file_set and not atomic_temporary_present
+        return actual_dirs == expected_dir_set and actual_files == expected_file_set and not atomic_temporary_present
 
 
 async def settle_thread_creations(
@@ -585,7 +592,9 @@ async def settle_thread_creations(
         control.abort_thread_creation_record(key, reason)
 
     for pending in await run_sync_shielded(control.list_pending_thread_creations):
-        if thread_id is not None and pending.delegating_thread_id != thread_id:
+        if thread_id is not None and pending.delegating_thread_id != thread_id and not (
+            reason == "thread_deleted" and pending.shared_fork_source == (session_id, thread_id)
+        ):
             continue
         key = pending.thread_creation_idempotency_key
         async with holders.lock_for(f"{session_id}/{key}"):
@@ -604,7 +613,7 @@ async def settle_thread_creations(
 
             await ThreadCreationService._cleanup_after_failed_publish(
                 record, session_id=session_id, session_dir=session_dir, inventory=inventory,
-                before_abort=abort_fork if record.request_intent_json is not None else None,
+                before_abort=abort_fork if record.inherits_context else None,
             )
             async with session_gate.exclusive(session_id):
                 await run_sync_shielded(abort_record, record)
@@ -720,6 +729,11 @@ class ThreadCreationService:
         """Session execution worker 的唯一 control owner 端口。"""
         return self._control_store
 
+    def freeze_fork_completion(
+        self, idempotency_key: str, completion: ThreadForkCompletion,
+    ) -> ThreadCreationRecord:
+        return self._control_store.freeze_thread_fork_completion(idempotency_key, completion)
+
     def _assert_archive_open(self, node: SessionCatalogNode, parent_thread_id: str | None) -> None:
         self._store.require_session_archive_open(node.node_id, node.archived_at, parent_thread_id)
         if parent_thread_id is not None:
@@ -739,7 +753,6 @@ class ThreadCreationService:
         initial_state: str,
         session_metadata: dict[str, object],
         artifact_manifest: dict[str, object],
-        collaboration_member: dict[str, object] | None = None,
         purpose: str = "task",
         request_intent: dict[str, object] | None = None,
         fork_delivery_request_id: str | None = None,
@@ -760,12 +773,12 @@ class ThreadCreationService:
         if (purpose == "workspace_copy") != (self._prepared_owner is not None):
             raise ValueError("导入 Thread 必须属于同一次未发布的会话")
         if purpose == "fork" and (request_intent is None or initial_state != "idle"
-                                  or delegation_id is not None or collaboration_member is not None):
-            raise ValueError("fork child 必须冻结请求、先完成物化、保持 idle 且没有 delegation/member")
+                                  or delegation_id is not None):
+            raise ValueError("fork child 必须冻结请求、先完成物化、保持 idle 且没有 delegation")
         if purpose == "workspace_copy":
             if any(value is not None for value in (fork_delivery_request_id, before_publish, before_abort, on_published)):
                 raise ValueError("导入 Thread 的历史随私有父会话发布，不调用单 Thread Fork")
-        elif request_intent is not None:
+        elif request_intent is not None and (purpose == "fork" or initial_state == "running"):
             if before_publish is None or before_abort is None:
                 raise ValueError("继承上下文的 child 必须提供物化与清理回调")
             if purpose == "task" and (initial_state != "running" or delegation_id is None):
@@ -780,7 +793,6 @@ class ThreadCreationService:
             initial_state=initial_state,
             session_metadata=session_metadata,
             artifact_manifest=artifact_manifest,
-            collaboration_member=collaboration_member,
         )
         preimage_hash = compute_thread_creation_preimage_hash(
             workspace_id=self._workspace_id,
@@ -818,6 +830,15 @@ class ThreadCreationService:
                 )
                 reference = session_metadata["task_reference"]
                 parent_thread_id = reference.get("parent_thread_id") if delegation_id is not None and isinstance(reference, dict) else None
+                if delegation_id is not None:
+                    if (
+                        not isinstance(reference, dict)
+                        or reference.get("parent_session_id") != session_id
+                        or reference.get("delegation_id") != delegation_id
+                        or not isinstance(parent_thread_id, str)
+                    ):
+                        raise RuntimeError("delegated creation 的 owner/task reference 不一致")
+                    self._control_store.require_thread_present(session_id, parent_thread_id)
                 try:
                     if node is not None:
                         self._assert_archive_open(node, parent_thread_id)
@@ -854,14 +875,6 @@ class ThreadCreationService:
                     ),
                     thread_id=thread_id,
                     delegation_id=delegation_id,
-                    owner_session_id=session_id,
-                    collaboration_member=(CollaborationMemberInput(
-                        coordinator_session_id=session_id,
-                        coordinator_thread_id=str(session_metadata["task_reference"]["parent_thread_id"]),
-                        role=str(collaboration_member["role"]),
-                        subagent_type=str(collaboration_member["subagent_type"]),
-                        title=str(collaboration_member["title"]),
-                    ) if collaboration_member is not None else None),
                     purpose=purpose,
                     selection=selection,
                     source_thread_id=source_thread_id,
@@ -905,8 +918,8 @@ class ThreadCreationService:
             final_exists = await run_sync_shielded(
                 _thread_path_exists, final_dir, session_id, record.child_thread_id, "locate",
             )
-            has_fork = record.request_intent_json is not None and record.purpose != "workspace_copy"
-            if has_fork and record.state == "preparing":
+            has_fork = record.inherits_context
+            if has_fork and record.state == "preparing" and record.shared_fork_source is None:
                 capture = await run_sync_shielded(self._store.get_fork_source_capture, creation_key=idempotency_key)
                 if capture is not None:
                     request = json.loads(capture.request_json)
@@ -957,7 +970,7 @@ class ThreadCreationService:
                     inventory,
                     session_id=session_id, thread_id=record.child_thread_id, stage="恢复(最终 locator 已存在)",
                     published=record.state == "published",
-                    materialized_rollout=self._has_fork_completion(record, session_id),
+                    materialized_rollout=self._has_materialized_fork(record, session_id),
                 )
                 staging_exists = await run_sync_shielded(
                     _thread_path_exists, staging_dir, session_id, record.child_thread_id, "locate",
@@ -1042,7 +1055,6 @@ class ThreadCreationService:
         initial_state: str,
         session_metadata: dict[str, object],
         artifact_manifest: dict[str, object],
-        collaboration_member: dict[str, object] | None = None,
     ) -> None:
         """create 入参校验（在任何状态变更之前 fail fast）。"""
         # idempotency_key 是 session 内 .staging/ 目录名：与 store 侧共用
@@ -1075,30 +1087,6 @@ class ThreadCreationService:
             session_metadata=session_metadata,
             artifact_manifest=artifact_manifest,
         )
-        if (delegation_id is None) != (collaboration_member is None):
-            raise ValueError("delegated creation 必须同时提供 delegation_id 与 collaboration_member")
-        if collaboration_member is None:
-            return
-        if delegation_id is None:
-            raise ValueError(
-                "collaboration member 登记必须携带 delegation_id（manual "
-                f"creation 不登记）: key={idempotency_key!r}"
-            )
-        if not isinstance(collaboration_member, dict) or set(collaboration_member) != {
-            "role",
-            "subagent_type",
-            "title",
-        }:
-            raise ValueError(
-                "collaboration_member 必须是 {role, subagent_type, title} "
-                f"闭集: {sorted(collaboration_member)!r}"
-            )
-        for key in ("role", "subagent_type", "title"):
-            value = collaboration_member[key]
-            if not isinstance(value, str) or not value:
-                raise ValueError(
-                    f"collaboration_member[{key!r}] 必须是非空字符串: {value!r}"
-                )
 
     def _validate_filesystem_budget(
         self,
@@ -1246,36 +1234,38 @@ class ThreadCreationService:
         staging_dir = native_io_path(staging_dir)
         with _thread_access(session_id, record.child_thread_id, "staging_prepare"):
             staging_exists = staging_dir.exists() or staging_dir.is_symlink()
-        if staging_exists:
-            if verify_node_directory(
-                staging_dir, inventory, session_id=session_id, thread_id=record.child_thread_id,
-                stage="staging 复验", partial=True,
-            ):
-                return
+        reuse = staging_exists and verify_node_directory(
+            staging_dir, inventory, session_id=session_id, thread_id=record.child_thread_id,
+            stage="staging 复验", partial=True,
+        )
+        if staging_exists and not reuse:
             # 原 holder 已取得；合法准备中断只按本 record 的 staging 重建。
             with _thread_access(session_id, record.child_thread_id, "staging_rebuild"):
                 shutil.rmtree(staging_dir)
                 _fsync_directory(staging_dir.parent)
         with _thread_access(session_id, record.child_thread_id, "staging_prepare"):
-            staging_dir.mkdir(parents=True, exist_ok=False)
-            for dir_name in _EXPECTED_NODE_DIRS:
-                (staging_dir / dir_name).mkdir(exist_ok=False)
-            for rel_path, payload in expected_files.items():
-                _atomic_write(staging_dir / rel_path, payload)
-            _atomic_write(
-                staging_dir / _ARTIFACT_MANIFEST_NAME,
-                serialize_artifact_manifest_bytes(inventory),
-            )
-            # 文件原子写已 fsync；补目录与父挂点 durability barrier。
-            for dir_name in _EXPECTED_NODE_DIRS:
+            if not reuse:
+                staging_dir.mkdir(parents=True, exist_ok=False)
+                for dir_name in _EXPECTED_NODE_DIRS:
+                    (staging_dir / dir_name).mkdir(exist_ok=False)
+                for rel_path, payload in expected_files.items():
+                    _atomic_write(staging_dir / rel_path, payload, sync_directory=False)
+                _atomic_write(
+                    staging_dir / _ARTIFACT_MANIFEST_NAME,
+                    serialize_artifact_manifest_bytes(inventory),
+                    sync_directory=False,
+                )
+            # 原子写同步文件。统一自底向上同步目录，重入也补齐可能尚未执行的屏障。
+            for dir_name in sorted(expected_node_directory_names(inventory), reverse=True):
                 _fsync_directory(staging_dir / dir_name)
             _fsync_directory(staging_dir)
             _fsync_directory(staging_dir.parent)
             _fsync_directory(session_dir)
-        verify_node_directory(
-            staging_dir, inventory, session_id=session_id, thread_id=record.child_thread_id,
-            stage="staging 落盘对账",
-        )
+        if not reuse:
+            verify_node_directory(
+                staging_dir, inventory, session_id=session_id, thread_id=record.child_thread_id,
+                stage="staging 落盘对账",
+            )
 
     # ------------------------------------------------------------------
     # rename 与 publish
@@ -1311,14 +1301,13 @@ class ThreadCreationService:
             os.rename(staging_dir, final_dir)
         # rename 后沿新父目录链 fsync 到 owner Session，不越过共享祖先。
         with _thread_access(session_id, record.child_thread_id, "rename_durability"):
+            _fsync_directory(staging_dir.parent)
             chain: Path = final_dir.parent
             while True:
                 _fsync_directory(chain)
                 if chain == session_dir or chain.parent == chain:
                     break
                 chain = chain.parent
-            _fsync_directory(staging_dir.parent)
-            _fsync_directory(session_dir)
 
     async def _publish_and_finalize(
         self,
@@ -1353,7 +1342,7 @@ class ThreadCreationService:
         # 步骤 5：初始 execution admission intent（publish 后幂等写入；
         # 本轮不绑定真实 Job——state 恒 pending，8.5 幂等 worker 消费）。
         intent = None
-        if published.purpose == "task":
+        if published.admission_intent is not None:
             intent = await run_sync_shielded(
                 self._control_store.get_initial_execution_intent, published.thread_creation_idempotency_key,
             )
@@ -1521,19 +1510,15 @@ class ThreadCreationService:
         ) from publish_error
 
     @staticmethod
-    def _has_fork_completion(record: ThreadCreationRecord, session_id: str) -> bool:
-        if record.request_intent_json is None or record.fork_completion_json is None:
+    def _has_materialized_fork(record: ThreadCreationRecord, session_id: str) -> bool:
+        if record.request_intent_json is None:
             return False
-        proof = json.loads(record.fork_completion_json)
-        if (
-            set(proof) != {"fork_id", "materialization_id", "source_snapshot_sha256", "target_session_id", "target_thread_id"}
-            or proof["target_session_id"] != session_id
-            or proof["target_thread_id"] != record.child_thread_id
-            or not all(isinstance(value, str) and value for value in proof.values())
-            or re.fullmatch(r"[0-9a-f]{64}", proof["source_snapshot_sha256"]) is None
-        ):
-            raise RuntimeError("fork child completion 与本 operation 的 owner/快照不一致")
-        return True
+        proof = record.fork_completion
+        if proof is None:
+            return False
+        if (proof.target_session_id, proof.target_thread_id) != (session_id, record.child_thread_id):
+            raise RuntimeError("fork child completion 与本 operation 的 owner 不一致")
+        return proof.shared_prefix is None
 
     @staticmethod
     async def _cleanup_after_failed_publish(
@@ -1550,7 +1535,7 @@ class ThreadCreationService:
         内容 fail closed（不吸收、不误删），record 保持 preparing。
         """
         materialized_rollout = False
-        if record.request_intent_json is not None and record.purpose != "workspace_copy":
+        if record.inherits_context:
             if before_abort is None:
                 raise RuntimeError("fork child 清理缺少资源 owner 回调")
             materialized_rollout = await before_abort(record)

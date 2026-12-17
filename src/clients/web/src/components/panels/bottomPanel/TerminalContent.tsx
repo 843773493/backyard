@@ -132,6 +132,7 @@ export function TerminalContent({
     <>
       {renderToolbar([
         { id: 'terminal', kind: 'select', primary: true, label: t("bottom.terminal.list"), value: selectedEntry?.resource_id ?? '',
+          search: { label: t("bottom.terminal.searchList") },
           options: entries.map(entry => ({ value: entry.resource_id, label: `${terminalName(entry)} · ${terminalStatus(entry.status)}` })),
           disabled: entries.length === 0, onChange: onSelect },
         { id: 'create', kind: 'action', primary: true, label: t("bottom.terminal.create"), icon: 'add',

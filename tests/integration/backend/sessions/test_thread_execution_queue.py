@@ -340,7 +340,10 @@ async def test_stopped_background_request_is_cancelled_before_executor_and_queue
     following = case.accept_internal("另一个有效任务", background=True)
     obsolete_id = obsolete.cursor.admission.job_id
     following_id = following.cursor.admission.job_id
-    monkeypatch.setattr(case.jobs, "_dispatch_guard", lambda job: "持续任务已关闭" if job.job_id == obsolete_id else None)
+    async def dispatch_guard(job, _record):
+        return "持续任务已关闭" if job.job_id == obsolete_id else None
+
+    monkeypatch.setattr(case.jobs, "_dispatch_guard", dispatch_guard)
     await case.jobs.list_pending(case.session_id)
     assert case.executor.started.empty()
     await case.jobs.control_thread_advancement(case.session_id, case.thread_id, action="resume", expected_execution_id=None)

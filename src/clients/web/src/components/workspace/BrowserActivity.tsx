@@ -55,7 +55,7 @@ export function BrowserActivityDialog({ workspaceId, browserId, onClose }: { wor
   const count = resource?.metadata?.recent_activity;
   const title = Array.isArray(count) ? t("bottom.browser.recentActivity", formatNumber(count.length))
     : t("bottom.browser.activityTitle");
-  return <ModalDialog className="session-name-dialog" aria-label={title} initialFocus="button" onClose={onClose}>
+  return <ModalDialog className="compact-dialog" aria-label={title} initialFocus="button" onClose={onClose}>
     <header className="workspace-dialog-header">
       <strong>{title}</strong>
       <button type="button" className="workspace-dialog-icon-button" aria-label={t("workspace.runtime.closePreview")} onClick={onClose}>

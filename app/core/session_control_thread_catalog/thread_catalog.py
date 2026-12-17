@@ -152,6 +152,8 @@ class ChildThreadRow:
     thread_id: str
     created_at: str
     title: str | None = None
+    delegation_id: str | None = None
+    subagent_type: str | None = None
 
 
 def read_published_child_thread_locator(connection: sqlite3.Connection, thread_id: str) -> str:
@@ -640,6 +642,14 @@ class ThreadCatalogMixin:
             "SELECT * FROM thread_archive_operations WHERE state = 'running'",
         ).fetchall()
 
+    def latest_thread_archive_sequence(self, thread_id: str) -> int:
+        """恢复 Thread 后仍可核对最后一次已生效的归档边界。"""
+        return self._connection.execute(
+            "SELECT COALESCE(MAX(sequence),0) FROM thread_archive_operations "
+            "WHERE thread_id=? AND archived=1 AND state='committed'",
+            (thread_id,),
+        ).fetchone()[0]
+
     def active_thread_archive_operations(self) -> list[sqlite3.Row]:
         return self._connection.execute(
             "SELECT operation.* FROM thread_catalog AS target "
@@ -697,10 +707,13 @@ class ThreadCatalogMixin:
         """精确内部枚举默认包含归档，普通发现显式收窄。"""
         self._ensure_open()
         rows = self._connection.execute(
-            "SELECT thread_id, created_at, display_title FROM thread_catalog "
-            "WHERE kind = 'child' AND deletion_revision IS NULL AND (? OR archived_at IS NULL)"
-            + (" AND thread_id = ?" if thread_id is not None else "")
-            + " ORDER BY created_at, thread_id",
+            "SELECT thread.thread_id, thread.created_at, thread.display_title, creation.delegation_id, "
+            "json_extract(creation.task_seed, '$.subagent_type') AS subagent_type "
+            "FROM thread_catalog AS thread "
+            "LEFT JOIN thread_creation_records AS creation ON creation.child_thread_id=thread.thread_id "
+            "WHERE thread.kind='child' AND thread.deletion_revision IS NULL AND (? OR thread.archived_at IS NULL)"
+            + (" AND thread.thread_id = ?" if thread_id is not None else "")
+            + " ORDER BY thread.created_at, thread.thread_id",
             (include_archived,) if thread_id is None else (include_archived, thread_id),
         ).fetchall()
         return tuple(
@@ -708,6 +721,8 @@ class ThreadCatalogMixin:
                 thread_id=str(row["thread_id"]),
                 created_at=str(row["created_at"]),
                 title=row["display_title"],
+                delegation_id=row["delegation_id"],
+                subagent_type=row["subagent_type"],
             )
             for row in rows
         )

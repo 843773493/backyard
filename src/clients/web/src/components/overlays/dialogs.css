@@ -1,0 +1,119 @@
+.compact-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(380px, calc(100% - 40px));
+  padding: 16px;
+  border: var(--boxteam-theme-dialog-border-width, 1px) solid var(--boxteam-theme-dialog-border-color, var(--bt-panel-border));
+  border-radius: var(--boxteam-theme-dialog-radius, var(--bt-radius-large));
+  background: var(--bt-menu-background);
+  color: var(--bt-menu-foreground);
+  box-shadow: var(--boxteam-theme-dialog-shadow, 0 22px 48px color-mix(in srgb, var(--bt-text-primary) 28%, transparent));
+}
+
+.compact-dialog > form {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-height: 0;
+}
+
+.session-name-header,
+.compact-dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.session-name-header {
+  justify-content: space-between;
+}
+
+.session-name-header h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.session-name-close {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bt-text-muted);
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.session-name-close:hover {
+  background: var(--bt-hover-background);
+}
+
+.session-name-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--bt-text-muted);
+  font-size: var(--bt-font-size-small);
+}
+
+.session-name-field :is(input, textarea, select) {
+  width: 100%;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--bt-text-muted) 24%, transparent);
+  border-radius: var(--bt-radius-small);
+  background: color-mix(in srgb, var(--bt-surface-raised) 72%, transparent);
+  color: var(--bt-text-primary);
+  outline: none;
+}
+
+.session-name-field :is(input, select) { height: 34px; }
+
+.session-name-field textarea {
+  padding-block: 7px;
+  resize: vertical;
+  font: inherit;
+}
+
+.session-name-field :is(input, textarea, select):focus {
+  border-color: color-mix(in srgb, var(--bt-accent) 52%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--bt-accent) 14%, transparent);
+}
+
+.session-name-error {
+  color: var(--bt-status-danger);
+  font-size: var(--bt-font-size-small);
+  line-height: var(--bt-line-height-small);
+}
+
+.compact-dialog-actions {
+  justify-content: flex-end;
+}
+
+.compact-dialog-actions button {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--bt-text-muted) 24%, transparent);
+  border-radius: var(--bt-radius-small);
+  background: color-mix(in srgb, var(--bt-surface-raised) 72%, transparent);
+  color: var(--bt-text-primary);
+  cursor: pointer;
+}
+
+.compact-dialog-actions button:disabled,
+.session-name-close:disabled,
+.session-name-field :is(input, textarea, select):disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.compact-dialog-actions .session-name-confirm {
+  border-color: var(--bt-button-background);
+  background: var(--bt-button-background);
+  color: var(--bt-button-foreground);
+}
+
+.session-name-field[aria-invalid="true"] .boxteam-search-trigger { border-color: var(--bt-status-danger); }

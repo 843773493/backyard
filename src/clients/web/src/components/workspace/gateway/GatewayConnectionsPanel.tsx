@@ -1,8 +1,9 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { t } from '../../../../../shared/core/i18n/index.js';
 import { onGatewayTokenInvalidated } from '../../../api/http';
 import { listGatewayManagementTargets, watchGatewayManagementTargets, updateRemoteGatewayConnection,
-  addRemoteGatewayConnection, reconnectRemoteGatewayConnection, removeRemoteGatewayConnection } from '../../../gatewayApi';
+  addRemoteGatewayConnection, reconnectRemoteGatewayConnection, removeRemoteGatewayConnection, updateReverseGatewayAccess } from '../../../gatewayApi';
 import type { AddRemoteGatewayConnectionRequest, GatewayWorkspace, GatewayWorkspaceList } from '../../../types/backend';
 import type { GatewayManagementDirectoryDTO } from '../../../types/protocol_generated/boxteam/gateway/v2/public';
 import { errorDiagnostic, errorMessage } from '../../../utils/errorMessage';
@@ -88,6 +89,14 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
     await mutateWorkspaceDirectory(() => reconnectRemoteGatewayConnection(apiPort, connectionId!), signal);
     if (!signal.aborted) onRemoteGatewayReconnected(connectionId!);
   });
+  const decideReverseAccess = (allowed: boolean) => {
+    const accessRevision = target?.reverse_access_revision;
+    if (!connectionId || !accessRevision) return;
+    void run(async signal => {
+      const next = await updateReverseGatewayAccess(apiPort, connectionId, accessRevision, allowed, signal);
+      if (!signal.aborted) accept(next);
+    });
+  };
   const remove = async () => {
     if (!target || !connectionId) return;
     const accepted = await confirm({ title: t('gateway.connections.removeTitle'), message: t('gateway.connections.removeDetail', target.name, target.gateway_id),
@@ -140,10 +149,11 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
     onShowActions(anchor, actions);
   };
   return <section className={`gateway-connections-master${adding || editing || compactDetail ? ' is-detail' : ''}`} aria-busy={busy}>
-    {error ? <p className="failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p> : null}
+    {error && (directory ? <div className="gateway-directory-problem"><PanelFeedback message={failureSummary(error)} /></div>
+      : <p className="failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p>)}
     <div className="gateway-connections-layout">
       <div className="gateway-connections-list" aria-label={t('gateway.control.remoteGateways')}>
-        {!directory && !error ? <p role="status">{t('gateway.control.loadingPage')}</p> : null}
+        {!directory && !error ? <p role="status">{t('gateway.connections.loading')}</p> : null}
         {targets?.map(item => <button type="button" key={item.gateway_connection_id} aria-pressed={!adding && target === item}
           disabled={busy || editing || adding} onClick={() => navigate(item.gateway_connection_id!)}>
           <span className="codicon codicon-remote" aria-hidden="true" />
@@ -158,21 +168,27 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
           <div className="gateway-connection-detail-heading">
             <button type="button" className="gateway-connections-back" disabled={busy || editing || adding} onClick={() => setCompactDetail(false)} aria-label={t('gateway.connection.back')}><span className="codicon codicon-arrow-left" /></button>
             <h3>{adding ? t('gateway.connection.addSsh') : target?.name ?? t('gateway.connections.edit')}</h3>
+            {!adding && !editing && target?.connection_error && <PanelFeedback message={failureSummary(target.connection_error)} />}
             {!adding && !editing ? <button type="button" className="resource-icon-button" aria-label={t('gateway.connections.moreActions')} onClick={event => menu(event.currentTarget)}><span className="codicon codicon-ellipsis" /></button> : null}
           </div>
           {scope && (adding || editing) ? <GatewayConnectionEditor key={adding ? `new-${formVersion}` : `${connectionId}-${formVersion}`} apiPort={apiPort}
             existing={adding ? undefined : target} signal={scope.signal} onSave={save}
             onCancel={() => { onCloseAdd(); setEditing(false); }} onReload={() => setFormVersion(value => value + 1)} /> : target ? <>
-            <p className={`gateway-connection-status status-${target.status}`}>{target.enabled === false ? t('gateway.connections.disabled') : t(`gateway.connections.status.${target.status ?? 'disconnected'}`)}</p>
-            {target.connection_error ? <p className="failure-summary bt-error-notice" role="alert">{failureSummary(target.connection_error)}</p> : null}
+            <p className={`gateway-status gateway-connection-status status-${target.status}`}>{target.enabled === false ? t('gateway.connections.disabled') : t(`gateway.connections.status.${target.status ?? 'disconnected'}`)}</p>
             <dl className="gateway-connection-facts">
               <div><dt>{t('gateway.connection.sshHost')}</dt><dd>{target.ssh_config_host ? <>{target.ssh_config_host}<small>{target.username}@{target.host}:{target.port}</small></> : `${target.username}@${target.host}:${target.port}`}</dd></div>
               <div><dt>{t('gateway.connection.remoteGatewayPort')}</dt><dd>{target.remote_gateway_port}</dd></div>
               <div><dt>{t('gateway.connections.workspaces')}</dt><dd>{members.length ? <ul>{members.map(item => <li key={item.workspace_id}>{item.name}</li>)}</ul> : t('gateway.connections.noWorkspaces')}</dd></div>
+              <div><dt>{t('gateway.reverseAccess.label')}</dt><dd>{t(`gateway.reverseAccess.status.${target.reverse_access_status ?? 'unconfirmed'}`)}</dd></div>
             </dl>
             <div className="gateway-connection-form-actions"><button type="button" disabled={busy || target.enabled === false} onClick={reconnect}>{t('gateway.control.reconnect')}</button>
               {target.source_owner === 'manual' ? <button type="button" disabled={busy} onClick={() => { setSelected(connectionId); setEditing(true); }}>{t('gateway.connections.edit')}</button>
                 : <button type="button" onClick={() => void onOpenConfiguration().catch(cause => setError(errorMessage(cause)))}>{t('gateway.connections.openConfiguration')}</button>}
+              {target.reverse_access_revision && target.reverse_access_status !== 'allowed' && target.enabled !== false
+                ? <button type="button" disabled={busy} onClick={() => decideReverseAccess(true)}>{t('gateway.reverseAccess.allow')}</button> : null}
+              {target.reverse_access_status === 'pending' || target.reverse_access_status === 'allowed'
+                ? <button type="button" disabled={busy} onClick={() => decideReverseAccess(false)}>
+                  {t(target.reverse_access_status === 'pending' ? 'gateway.reverseAccess.deny' : 'gateway.reverseAccess.revoke')}</button> : null}
             </div>
             <details className="gateway-connection-identity"><summary>{t('gateway.connections.details')}</summary><dl className="gateway-connection-facts">
               <div><dt>Gateway ID</dt><dd>{target.gateway_id}</dd></div><div><dt>{t('gateway.connections.connectionId')}</dt><dd>{connectionId}</dd></div>

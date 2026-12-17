@@ -187,19 +187,8 @@ test("叶子会话保留缩进，名称和查看按钮都能打开会话", async
   } finally { act(() => tree.unmount()); }
 });
 
-/** 右键菜单的可见失败出口：会话资源区的 actionError 横幅。 */
 function actionErrorText(tree: ReactTestRenderer): string {
-  const banners = tree.root.findAll(
-    (instance) =>
-      typeof instance.props.className === "string"
-      && instance.props.className.split(" ").includes("session-resource-error"),
-  );
-  // 操作失败保留简短标题，技术诊断通过输出入口查看。
-  return banners
-    .flatMap((banner) => banner.findAllByType("strong"))
-    .map((span) => span.props.children)
-    .filter((child): child is string => typeof child === "string")
-    .join(" ");
+  return tree.root.findAllByProps({ className: "navigation-problems" })[0]?.findByType("button").props["aria-label"] ?? "";
 }
 
 test("旧目录镜像保留可用节点，只有读取真的失败才显示错误卡", async () => {
@@ -257,7 +246,8 @@ describe("会话目录节点右键菜单的契约破坏", () => {
     });
 
     expect(actionErrorText(tree)).toContain("失败");
-    act(() => tree.root.findAllByType("button").find((button) => button.props.children === "查看日志")!.props.onClick());
+    act(() => tree.root.findByProps({ className: "navigation-problems" }).findByType("button").props.onClick());
+    act(() => tree.root.findAllByType("button").find(button => button.children.includes("查看日志"))!.props.onClick());
     expect(diagnostics[0]).toContain("folder_id");
     act(() => tree.unmount());
   });
@@ -278,7 +268,8 @@ describe("会话目录节点右键菜单的契约破坏", () => {
     });
 
     expect(actionErrorText(tree)).toContain("失败");
-    act(() => tree.root.findAllByType("button").find((button) => button.props.children === "查看日志")!.props.onClick());
+    act(() => tree.root.findByProps({ className: "navigation-problems" }).findByType("button").props.onClick());
+    act(() => tree.root.findAllByType("button").find(button => button.children.includes("查看日志"))!.props.onClick());
     expect(diagnostics[0]).toContain("会话 ID");
     act(() => tree.unmount());
   });

@@ -335,7 +335,7 @@ async def test_message_admission_preserves_replay_annotations_in_cold_history(
         storage.storage.sessions_dir, checkpointer=saver,
         workspace_root=attribution_workspace,
     )
-    message = await service.create(SESSION_ID, MessageCreateRequest(
+    message = await service.prepare_user_input(SESSION_ID, MessageCreateRequest(
         role=MessageRole.user, content="从回退后的输入继续。", metadata=metadata,
     ))
     # 真实 acceptance 必须取得并保存标签，不能靠 checkpoint 或前端乐观态补写。
@@ -417,7 +417,10 @@ def test_checkpoint_preserves_sparse_history_coordinates_and_hidden_high_water(
         )
         # fork 可移除中间 Turn；继承的 Turn ordinal 同样允许有空洞。
         connection.execute(
-            "UPDATE context_view_turns SET logical_turn_ordinal=5 WHERE view_id=? AND turn_id=?",
+            "UPDATE context_turn_page_coordinates SET logical_turn_ordinal=5 "
+            "WHERE page_id IN (SELECT page_id FROM context_turn_set_pages WHERE set_sequence="
+            "(SELECT turn_set_sequence FROM context_views WHERE view_id=?)) "
+            "AND turn_ordinal=(SELECT turn_ordinal FROM turns WHERE turn_id=?)",
             (source_view, second["turn_id"]),
         )
         connection.commit()

@@ -76,7 +76,6 @@ from app.protocol.federation import (
     FEDERATION_GRANT_INVALID_SIGNATURE,
     FEDERATION_GRANT_REPLAY,
     FEDERATION_HARDENING_ACTIVE,
-    FEDERATION_TARGET_NOT_RESOLVABLE,
     FEDERATION_TRANSIT_LIMIT_EXCEEDED,
     FederationError,
 )
@@ -196,16 +195,6 @@ class _SessionMain:
             workspace: main for (gateway, workspace, session), main in self.mapping.items()
             if gateway == gateway_id and session == session_id and workspace_id in {None, workspace}
         }
-
-    async def resolve_main_thread(
-        self, *, gateway_id: str, workspace_id: str, session_id: str
-    ) -> str:
-        key = (gateway_id, workspace_id, session_id)
-        if key not in self.mapping:
-            raise FederationError(
-                FEDERATION_TARGET_NOT_RESOLVABLE, "没有该 target 的 main thread"
-            )
-        return self.mapping[key]
 
     async def execute(self, *, operation, target, body, origin, timeout):
         self.execute_entered.set()
@@ -1162,6 +1151,7 @@ async def test_peer_disconnect_fails_in_flight_request(
                 gateway_id="gateway_spoke_a",
                 workspace_id="22222222-2222-4222-8222-222222222222",
                 session_id="ses_019b9dffc29a779e8564d196f78bb0a6",
+                thread_id=TARGET_THREAD,
             )
             request = {
                 "request_id": "req_test",
@@ -1185,7 +1175,7 @@ async def test_peer_disconnect_fails_in_flight_request(
                         "session_id": SOURCE_SESSION,
                         "thread_id": SOURCE_THREAD,
                     },
-                    "target": {**target.to_payload(), "thread_id": TARGET_THREAD},
+                    "target": target.to_payload(),
                     "query": {
                         "read": {
                             "resource_identity": str(

@@ -4,6 +4,7 @@ import { changeChannelRegistration } from '../../../../api/gateway/channels.js';
 import type { ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '../../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
 import { errorMessage } from '../../../../utils/errorMessage.js';
 import WarmActionDialog from '../../../overlays/WarmActionDialog.js';
+import { SearchDropdownField } from '../../../overlays/SearchDropdownField.js';
 import { channelState } from './presentation.js';
 import type { useChannelSnapshot } from './useChannelSnapshot.js';
 
@@ -59,7 +60,7 @@ export default function ChannelRegistrationDialog({ selection, target, snapshot,
     finally { setBusy(false); }
   };
   return <WarmActionDialog open title={`${selection.provider.name} · ${t(selection.accountId ? 'channels.replaceCredentials' : 'channels.add')}`}
-    description={t('channels.savedDisconnected')} busy={busy} closeOnConfirm={false}
+    problem={error || flow?.failure?.message} description={t('channels.savedDisconnected')} busy={busy} closeOnConfirm={false}
     confirmText={t(credentials ? 'channels.continue' : retry ? 'channels.retryAuthorization' : 'channels.save')}
     confirmDisabled={credentials ? fields.some(field => field.required && !(field.secret ? inputs[field.key] : inputs[field.key]?.trim())) : retry ? false : flow?.status !== 'save_ready' || !sourceKey}
     onClose={() => void close()} onConfirm={async () => {
@@ -94,11 +95,11 @@ export default function ChannelRegistrationDialog({ selection, target, snapshot,
           </>}
         </div>
       </>}
-      {error || flow?.failure ? <p role="alert" className="gateway-channel-error">{error || flow?.failure?.message}</p> : null}
       <details className="gateway-channel-details"><summary>{t('channels.advanced')}</summary>
-        <label className="gateway-channel-fields">{t('settings.editor.managementSource')}<select value={sourceKey} onChange={event => onSourceChange(event.target.value)}>
-          {snapshot.writable_source_keys.map(key => <option key={key}>{key}</option>)}
-        </select></label>
+        <label className="gateway-channel-fields">{t('settings.editor.managementSource')}
+          <SearchDropdownField label={t('settings.editor.managementSource')} selected={sourceKey}
+            items={snapshot.writable_source_keys.map(id => ({ id, label: id }))} onSelect={({ id }) => onSourceChange(id)} />
+        </label>
       </details>
     </div>
   </WarmActionDialog>;

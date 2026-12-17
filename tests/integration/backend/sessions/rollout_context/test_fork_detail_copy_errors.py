@@ -39,6 +39,7 @@ from tests.support.rollout.itemized_projection import (
     projection_saver,
     projection_workspace_root,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = [
     'fork_execution_message',
@@ -158,7 +159,7 @@ async def test_public_fork_detail_failure_preserves_product_history_hash_and_ret
     request = await _fork_request(context, source.session_id, creation_kind='new_session_main', mode='full_rollout_copy')
     node = _main_thread_node(context, source.session_id)
     canonical = (node / 'rollout/rollout.jsonl').read_bytes()
-    assemblies = context.saver._storage.assemblies.list_context_assemblies(source.session_id, source.thread_id)
+    assemblies = read_retained_request_snapshots(context.saver._storage, source.session_id, source.thread_id)
     assembly = assemblies[0]
     ref = next(entry.detail_ref for entry in assembly.selection if entry.detail_ref is not None)
     path = node / detail_relative_path(ref)

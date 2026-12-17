@@ -10,16 +10,13 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
-from app.core.session_control_store import CollaborationMemberInput, SessionControlStore
+from app.core.session_control_store import SessionControlStore
 from app.core.thread_creation import (
     canonical_json_text,
     compute_artifact_manifest_hash,
     compute_thread_creation_preimage_hash,
 )
-from app.schemas.internal_v2.team import TeamBoardDTO
 from app.services.business.session_service import SessionService
-from app.services.business.team.board_manager import TeamBoardManager
-from app.services.infrastructure.team.store import TeamStore
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
@@ -47,23 +44,16 @@ def _create_child_thread(
     created_at: datetime,
     delegation_id: str | None,
     title: str | None,
-    coordinator_session_id: str | None = None,
-    team_id: str | None = None,
     publish: bool = True,
     admission_state: str = "pending",
 ) -> str:
-    """通过 owner 创建接口建立 child、member 与 execution intent。"""
+    """建立 child 及其初始 execution intent。"""
     thread_id = thread_id_for_name_at(key, created_at)
     task_seed: dict[str, object] = {"description": title or "普通任务"}
-    if team_id is not None:
-        task_seed.update(
-            trusted_context={
-                "team_id": team_id,
-                "coordinator_thread_id": coordinator_thread_id,
-                "work_mode": "write",
-            },
-            untrusted_instructions="只完成团队任务。",
-        )
+    if title is not None:
+        task_seed["display_title"] = title
+    if delegation_id is not None:
+        task_seed["subagent_type"] = SUBAGENT_TYPE
     task_reference = (
         {
             "parent_session_id": owner_session_id,
@@ -110,18 +100,6 @@ def _create_child_thread(
         task_seed=canonical_json_text(task_seed),
         task_reference=(
             canonical_json_text(task_reference) if task_reference is not None else None
-        ),
-        owner_session_id=owner_session_id,
-        collaboration_member=(
-            CollaborationMemberInput(
-                coordinator_session_id=(coordinator_session_id or owner_session_id),
-                coordinator_thread_id=coordinator_thread_id,
-                role="delegated_subagent",
-                subagent_type=SUBAGENT_TYPE,
-                title=title or "普通任务",
-            )
-            if delegation_id is not None
-            else None
         ),
     )
     if not publish:
@@ -171,7 +149,7 @@ async def _create_real_delegated_child(
     coordinator_thread_id: str,
     idempotency_key: str,
     delegation_id: str,
-    team_id: str,
+    reference_session_id: str | None = None,
 ):
     capability_profile = dict(DEEP_AGENT_CAPABILITY_PROFILE)
     capability_profile["thread_role"] = "child"
@@ -187,18 +165,10 @@ async def _create_real_delegated_child(
         "graph_binding": graph_binding,
         "capability_profile": capability_profile,
         "task_seed": {
-            "description": "分析团队任务",
-            "gateway_id": None,
-            "request_id": None,
-            "trusted_context": {
-                "team_id": team_id,
-                "coordinator_thread_id": coordinator_thread_id,
-                "work_mode": "write",
-            },
-            "untrusted_instructions": "只完成团队任务。",
+            "description": "执行委派任务",
         },
         "task_reference": {
-            "parent_session_id": session_id,
+            "parent_session_id": reference_session_id or session_id,
             "parent_thread_id": coordinator_thread_id,
             "delegation_id": delegation_id,
         },
@@ -211,23 +181,7 @@ async def _create_real_delegated_child(
         initial_state="running",
         session_metadata=session_metadata,
         artifact_manifest={},
-        collaboration_member={
-            "role": "reviewer",
-            "subagent_type": SUBAGENT_TYPE,
-            "title": "团队审查 child",
-        },
     )
-
-
-async def _create_team(session_service: SessionService, session_id: str,
-                       coordinator_thread_id: str) -> tuple[TeamBoardManager, TeamBoardDTO]:
-    factory = _owner_thread_factory(session_service)
-    manager = TeamBoardManager(
-        store=TeamStore(factory=factory, write_admission=session_service.session_write_admission),
-        factory=factory,
-    )
-    board = await manager.create(session_id=session_id, coordinator_thread_id=coordinator_thread_id, name="成员发布验证")
-    return manager, board
 
 
 async def _start_real_child_creation_before_publish(
@@ -237,7 +191,6 @@ async def _start_real_child_creation_before_publish(
     coordinator_thread_id: str,
     idempotency_key: str,
     delegation_id: str,
-    team_id: str,
 ):
     publish_entered = asyncio.Event()
     resume_publish = asyncio.Event()
@@ -256,7 +209,6 @@ async def _start_real_child_creation_before_publish(
             coordinator_thread_id=coordinator_thread_id,
             idempotency_key=idempotency_key,
             delegation_id=delegation_id,
-            team_id=team_id,
         )
     )
     await asyncio.wait_for(publish_entered.wait(), timeout=10)

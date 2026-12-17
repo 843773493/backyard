@@ -208,7 +208,7 @@ export function responseItemsToTimelineItems(
         detailsLoaded: part.projection === "detail" && (result == null || result.projection === "detail"),
         responseSources: (result ? [part, result] : [part]).map(source => ({
           id: source.id, kind: source.kind, source: source.source,
-          projection: source.projection, tool_call_id: source.tool_call_id,
+          projection: source.projection, status: source.status, tool_call_id: source.tool_call_id,
         })),
       };
       items.push(item);
@@ -230,7 +230,7 @@ export function responseItemsToTimelineItems(
         rawEnd: recordField(part, "raw_end"),
         detailsLoaded: part.projection === "detail",
         ...toolState(part, part, options),
-        responseSources: [{ id: part.id, kind: part.kind, source: part.source, projection: part.projection, tool_call_id: part.tool_call_id }],
+        responseSources: [{ id: part.id, kind: part.kind, source: part.source, projection: part.projection, status: part.status, tool_call_id: part.tool_call_id }],
       });
     }
   }

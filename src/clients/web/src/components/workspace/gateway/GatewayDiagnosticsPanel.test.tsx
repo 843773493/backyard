@@ -257,7 +257,8 @@ test("存储位置只展示原诊断归属，设置失败显示简短原因", as
   expect(JSON.stringify(renderer.toJSON())).not.toContain("req_retention_denied");
   let copied = "";
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copied = text; } } });
-  const copy = renderer.root.findAllByType("button").find(button => button.children.includes(t('shell.copyDiagnostic')));
+  act(() => renderer.root.findAllByType("button").find(button => button.props["aria-haspopup"] === "dialog")!.props.onClick());
+  const copy = renderer.root.findAllByType("button").find(button => button.props['aria-label'] === t('shell.copyDiagnostic'));
   expect(copy).toBeDefined();
   await act(async () => { copy!.props.onClick(); await Promise.resolve(); });
   expect(copied).toContain("req_retention_denied");
@@ -402,7 +403,7 @@ test("切换工作区后、新范围响应到达前不得继续渲染旧范围�
   renderer.unmount();
 });
 
-test("刷新失败保留上次诊断快照并使用固定反馈槽", async () => {
+test("刷新失败保留上次诊断快照并在工具栏提供错误详情", async () => {
   let requestCount = 0;
   installGatewayFetch(({ path }) => {
     if (path !== "/api/gateway/diagnostics") return undefined;
@@ -422,7 +423,7 @@ test("刷新失败保留上次诊断快照并使用固定反馈槽", async () =>
   });
   await flush();
   expect(JSON.stringify(renderer.toJSON())).toContain("日志-gateway");
-  expect(renderer.root.findByProps({ className: "gateway-console-feedback-slot" }).children).toHaveLength(0);
+  expect(renderer.root.findAllByProps({ className: "panel-feedback-toggle" })).toHaveLength(0);
 
   const refreshButton = renderer.root.findAllByType("button").find((button) => (
     button.props["aria-label"] === "刷新日志"
@@ -439,7 +440,7 @@ test("刷新失败保留上次诊断快照并使用固定反馈槽", async () =>
   expect(rendered).toContain("Gateway 诊断服务暂不可用");
   expect(rendered).not.toContain("正在读取 Gateway 诊断信息");
   expect(renderer.root.findAllByProps({ role: "alert" })).toHaveLength(1);
-  expect(renderer.root.findByProps({ className: "gateway-console-feedback-slot" })).toBeDefined();
+  expect(renderer.root.findByProps({ className: "gateway-diagnostics-toolbar-actions" }).findByProps({ "aria-haspopup": "dialog" })).toBeDefined();
   renderer.unmount();
 });
 
@@ -467,7 +468,7 @@ test("首次诊断读取失败展示空错误态并停止加载提示", async ()
   expect(rendered).toContain("Gateway 诊断服务暂不可用");
   expect(rendered).not.toContain("req_failed_diagnostics");
   expect(rendered).not.toContain("正在读取 Gateway 诊断信息");
-  expect(renderer.root.findByProps({ className: "gateway-console-feedback-slot" })).toBeDefined();
+  expect(renderer.root.findByProps({ className: "gateway-diagnostics-toolbar-actions" }).findByProps({ "aria-haspopup": "dialog" })).toBeDefined();
   renderer.unmount();
 });
 

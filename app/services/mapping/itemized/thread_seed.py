@@ -19,6 +19,7 @@ class FrozenThreadSeed:
     message: PreparedInternalMessage
     gateway_id: str | None
     request_id: str | None
+    auto_report_result: bool
 
 
 def frozen_thread_seed(record: ThreadCreationRecord) -> FrozenThreadSeed:
@@ -41,6 +42,12 @@ def frozen_thread_seed(record: ThreadCreationRecord) -> FrozenThreadSeed:
     request_id = seed["request_id"]
     if request_id is not None and (not isinstance(request_id, str) or not request_id.strip()):
         raise ValueError("child seed request_id 必须是非空字符串或显式 null")
+    auto_report_result = seed.get("auto_report_result", True)
+    if not isinstance(auto_report_result, bool):
+        raise TypeError("child seed auto_report_result 必须是布尔值")
+    seed_control = seed.get("seed_control")
+    if seed_control is not None and (not isinstance(seed_control, str) or not seed_control.strip()):
+        raise ValueError("child seed seed_control 必须是非空字符串")
     sections = [
         PromptSection("control_context", {**reference, **dict(seed.get("trusted_context", {}))}),
         PromptSection("delegated_task", description),
@@ -51,6 +58,7 @@ def frozen_thread_seed(record: ThreadCreationRecord) -> FrozenThreadSeed:
     return FrozenThreadSeed(
         gateway_id=gateway_id,
         request_id=request_id,
+        auto_report_result=auto_report_result,
         reference={
             "creation_idempotency_key": record.thread_creation_idempotency_key,
             "task_seed_hash": sha256_jcs(seed),
@@ -58,8 +66,15 @@ def frozen_thread_seed(record: ThreadCreationRecord) -> FrozenThreadSeed:
         },
         message=internal_message_factory.build(
             kind="delegated_task",
-            control="在当前 child thread 中独立完成已冻结的委派任务；结果由后端按持久 parent thread 地址自动回报。",
+            control=seed_control or (
+                "在当前 child thread 中独立完成已冻结的委派任务；结果由后端按持久 parent thread 地址自动回报。"
+            ),
             sections=tuple(sections),
+            metadata={
+                "source": "session_subagent_delegation",
+                "parent_session_id": reference["parent_session_id"],
+                "parent_thread_id": reference["parent_thread_id"],
+            } if auto_report_result else None,
             display_content=THREAD_SEED_DISPLAY_CONTENT,
         ),
     )

@@ -1,3 +1,5 @@
+import ListFeedback from '../feedback/ListFeedback.js';
+import PanelFeedback from '../feedback/PanelFeedback.js';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import type { ConfigSourceDocumentDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
@@ -10,6 +12,22 @@ import type { ModelProbeContent } from './ModelConnectionProbe.js';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
 import { settingCompletion } from './settingCompletion.js';
 import { errorSummary } from '../../utils/errorMessage.js';
+
+function ConfigurationTextField({ id, label, path, value, suggestion, disabled, onChange, onRestore, hint }: {
+  id: string; label: string; path: (string | number)[]; value: string; suggestion: string;
+  disabled: boolean; onChange: (value: string) => void; onRestore?: () => void; hint?: ReactNode;
+}) {
+  const completion = settingCompletion(id, suggestion, disabled, () => onChange(suggestion));
+  return <div className="configuration-entity-field" data-search-key={path.join('.')}>
+    <label htmlFor={id}>{label}</label>
+    <div className="configuration-field-control">
+      <input id={id} value={value} disabled={disabled} {...completion.inputProps} onChange={event => onChange(event.target.value)} />
+      {onRestore && <button className="configuration-field-reset" type="button" disabled={disabled}
+        onClick={onRestore}>{t('configuration.entities.restoreField')}</button>}
+    </div>
+    {completion.hint ?? hint}
+  </div>;
+}
 
 export type DefinitionObject = Record<string, unknown>;
 export type ConfigurationSelector = { provider_id: string; model_id?: string };
@@ -53,9 +71,9 @@ function AddModel({ disabled, inline, catalog, onAdd }: { disabled: boolean; inl
 
 /** 只投影当前来源草稿与后端继承回执，不在客户端重建生效配置。 */
 export function ConfigurationEntities({ draft, document, selectedId, selectedModelId, error, onSelect, onSelectModel, onAddModel, onShowActions, onEdit,
-  onSetSecret, onEditOptions, onEditNodeParent, readPreparedConnection, pendingSubmission, onQuerySubmission,
-  onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, credentialNames = {}, dirty = false }: {
-  credentialNames?: Record<string, string>; dirty?: boolean;
+  onSetSecret, onEditOptions, onEditNodeParent, readPreparedConnection, submissionPending,
+  onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, credentialNames = {} }: {
+  credentialNames?: Record<string, string>;
   draft?: DefinitionObject; document: ConfigSourceDocumentDTO; selectedId?: string; selectedModelId?: string; error?: string;
   onSelect: (id: string) => void;
   onSelectModel?: (id: string) => void;
@@ -68,7 +86,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   onOpenSource: (sourceKey?: string, definitionPath?: string) => void;
   onConnectionCommit?: (id: string) => void;
   renderModelProbe?: (id: string, providerName: string, models: { id: string; name: string; model: string }[], selectedModelId: string | undefined, content: ModelProbeContent) => ReactNode;
-  onSetSecret?: (id: string, modelId?: string) => void; pendingSubmission?: string; onQuerySubmission?: () => void;
+  onSetSecret?: (id: string, modelId?: string) => void; submissionPending?: boolean;
   draftVersion?: number;
   onInspectModel?: (reference: ConfigurationSelector, signal: AbortSignal) => Promise<ConfigurationOptionsReceipt>;
   isNodeReady: (selector: ConfigurationSelector, forParent?: boolean) => boolean;
@@ -178,17 +196,10 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     const placeholder = selected?.local && value === undefined ? text(inherited(path)) : '';
     const inputId = `${formId}-${path.join('.')}`;
     const edit = (input: string) => onEdit(selected!.id, path, path.at(-1) === 'name' && !input ? undefined : input);
-    const completion = settingCompletion(inputId, placeholder, !editable, () => edit(placeholder));
-    return <div className="configuration-entity-field" data-search-key={path.join('.')}>
-      <label htmlFor={inputId}>{label}</label>
-      <div className="configuration-field-control">
-      <input id={inputId} value={text(value)} disabled={!editable} {...completion.inputProps}
-        onChange={event => edit(event.target.value)} />
-      {editable && definitionValue(selected?.value, path) !== undefined && inherited(path) !== undefined
-        ? <button className="configuration-field-reset" type="button" onClick={() => onEdit(selected!.id, path, undefined)}>{t('configuration.entities.restoreField')}</button> : null}
-      </div>
-      {completion.hint ?? (placeholder ? <small>{t('configuration.entities.inheritedValue', placeholder)}</small> : null)}
-    </div>;
+    return <ConfigurationTextField id={inputId} label={label} path={path} value={text(value)} suggestion={placeholder}
+      disabled={!editable} onChange={edit} hint={placeholder ? <small>{t('configuration.entities.inheritedValue', placeholder)}</small> : null}
+      onRestore={editable && definitionValue(selected?.value, path) !== undefined && inherited(path) !== undefined
+        ? () => onEdit(selected!.id, path, undefined) : undefined} />;
   };
   const active = definitionValue(document.effective, [...basePath, selected?.id ?? '']);
   const nodeView = (targetModel?: string) => {
@@ -221,8 +232,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     inherited={path => definitionValue(nodeView(targetModel).lower, ['model_options', ...path])}
     capabilityDefault={targetModel !== undefined ? modelCapabilityDefault : undefined}
     capabilityFeedback={targetModel !== undefined && missingDefaults
-      ? (preparationError ? <small className="failure-summary" role="alert">{errorSummary(preparationError)}</small>
-        : <small role="status">{t('configuration.inspect.loading')}</small>) : undefined}
+      ? (preparationError ? <PanelFeedback message={errorSummary(preparationError)} />
+        : <span className="codicon codicon-loading codicon-modifier-spin" role="status" aria-label={t('configuration.inspect.loading')} />) : undefined}
     onEdit={(path, value) => onEditOptions?.(nodeView(targetModel).selector, ['model_options', ...path], value)} />;
   const optionField = (label: string, path: string[], targetModel?: string) => {
     const node = nodeView(targetModel), local = definitionValue(node.local, path), lower = definitionValue(node.lower, path);
@@ -231,16 +242,9 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     const id = `${formId}-${scope}-${path.join('.')}`;
     const disabled = !editable || !onEditOptions || !node.ready;
     const edit = (value: string) => onEditOptions?.(node.selector, path, value);
-    const completion = settingCompletion(id, suggestion, disabled, () => edit(suggestion));
-    return <div className="configuration-entity-field" data-search-key={path.join('.')}>
-      <label htmlFor={id}>{label}</label>
-      <div className="configuration-field-control"><input id={id} value={text(local)} disabled={disabled} {...completion.inputProps}
-        onChange={event => edit(event.target.value)} />
-      {local !== undefined && lower !== undefined ? <button className="configuration-field-reset" type="button" disabled={!editable || !node.ready}
-        onClick={() => onEditOptions?.(node.selector, path, undefined)}>{t('configuration.entities.restoreField')}</button> : null}
-      </div>
-      {completion.hint}
-    </div>;
+    return <ConfigurationTextField id={id} label={label} path={path} value={text(local)} suggestion={suggestion}
+      disabled={disabled} onChange={edit} onRestore={local !== undefined && lower !== undefined
+        ? () => onEditOptions?.(node.selector, path, undefined) : undefined} />;
   };
   const nodeFields = (targetModel?: string) => {
     const node = nodeView(targetModel), profile = definitionObject(node.profilePath ? definitionValue(draft, node.profilePath) : undefined);
@@ -284,9 +288,9 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
       <h4>{t(oauth ? 'configuration.entities.authentication' : 'configuration.entities.apiKey')}</h4>
       <div className="configuration-credential-controls">
       <p role={!node.ready && preparationError ? 'alert' : undefined}>{!node.ready && preparationError ? errorSummary(preparationError) : label}</p>
-      {onSetSecret && !oauth ? <button type="button" disabled={!editable || !node.ready || Boolean(pendingSubmission)}
+      {onSetSecret && !oauth ? <button type="button" disabled={!editable || !node.ready || submissionPending}
         onClick={() => onSetSecret(selected!.id, targetModel)}>{t('configuration.entities.setSecret')}</button> : null}
-      {!oauth && local !== undefined && (local !== '' || lower !== undefined || targetModel !== undefined) ? <button type="button" disabled={!editable || !onEditOptions || !node.ready || Boolean(pendingSubmission)}
+      {!oauth && local !== undefined && (local !== '' || lower !== undefined || targetModel !== undefined) ? <button type="button" disabled={!editable || !onEditOptions || !node.ready || submissionPending}
         onClick={() => onEditOptions?.(node.selector, path, lower !== undefined || targetModel !== undefined ? undefined : '')}>{t(lower !== undefined ? 'configuration.entities.restoreField'
           : targetModel !== undefined ? 'configuration.entities.useServiceDefault' : 'configuration.entities.clearKey')}</button> : null}
       </div>
@@ -329,8 +333,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
             <span className="codicon codicon-chevron-right" aria-hidden="true" />
           </TooltipButton>;
         })}
-        {!visibleModels.length ? <p role="status">{t('configuration.catalog.noMatches')}</p> : null}
-      </nav> : !codex ? <p>{t('configuration.entities.noModels')}</p> : null}
+        {!visibleModels.length ? <ListFeedback kind="empty" icon="search" message={t('configuration.catalog.noMatches')} /> : null}
+      </nav> : !codex ? <ListFeedback kind="empty" icon="symbol-class" message={t('configuration.entities.noModels')} /> : null}
       {modelId !== undefined && hasModel ? <section key={JSON.stringify([selected.id, modelId])} data-model-id={modelId} className="configuration-model-detail">
         <div className="configuration-section-heading">
           <h4><TooltipText tooltip={modelTitle}>{t('configuration.catalog.selectedModel', modelTitle)}</TooltipText></h4>
@@ -368,9 +372,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     {!selected.local ? <button type="button" onClick={() => onOpenSource(selected.sourceKey)}>{t('configuration.entities.editOwningSource')}</button> : null}
   </details> : null;
   return <section ref={root} className="configuration-entity-content" data-definition-kind="providers" data-provider-detail={providerDetail}>
-    {pendingSubmission || (selectedId !== undefined && !selected) ? <div className="configuration-entity-feedback">
-      {pendingSubmission ? <p role="status">{t('settings.editor.originalSaveUnknown', pendingSubmission)} <button type="button" onClick={onQuerySubmission}>{t('configuration.entities.querySave')}</button></p> : null}
-      {selectedId !== undefined && !selected ? <p role="alert">{t('configuration.entities.definitionChanged', selectedId)}</p> : null}
+    {selectedId !== undefined && !selected ? <div className="configuration-entity-feedback">
+      <p role="alert">{t('configuration.entities.definitionChanged', selectedId)}</p>
     </div> : null}
     {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
       <div className="configuration-definition-selector" ref={providerList}>
@@ -398,8 +401,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
               <strong>{name}</strong><small>{detail}</small>
               <span className="codicon codicon-chevron-right" aria-hidden="true" />
             </TooltipButton>;
-          }) : <p>{t(document.writable ? 'configuration.catalog.startProvider' : 'configuration.entities.empty')}</p>}
-          {entries.length > 0 && !visibleEntries.length ? <p role="status">{t('configuration.catalog.noMatches')}</p> : null}
+          }) : <ListFeedback kind="empty" icon="plug" message={t(document.writable ? 'configuration.catalog.startProvider' : 'configuration.entities.empty')} />}
+          {entries.length > 0 && !visibleEntries.length ? <ListFeedback kind="empty" icon="search" message={t('configuration.catalog.noMatches')} /> : null}
         </nav>
       </div>
       {selected ? <article key={selected.id} data-definition-id={selected.id}>
@@ -412,7 +415,6 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
             modelsSection.current?.focus({ preventScroll: true });
             modelsSection.current?.scrollIntoView({ block: 'start' });
           }}>{t('configuration.catalog.jumpModels', models.length)}</button>
-          {dirty ? <span className="configuration-draft-status">{t('configuration.status.unsaved')}</span> : null}
           {selected.local && onShowActions ? <TooltipButton type="button" className="configuration-actions-button"
             aria-label={t('configuration.entities.definitionActions', selected.name)} tooltip={t('configuration.entities.definitionActions', selected.name)}
             aria-haspopup="menu" onClick={event => onShowActions(selected.id, undefined, event.currentTarget)}>

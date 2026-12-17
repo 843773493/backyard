@@ -9,6 +9,7 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
     SystemMessage,
+    ToolMessage,
     message_to_dict,
     messages_from_dict,
 )
@@ -35,7 +36,10 @@ from app.services.mapping.itemized.canonical_langchain import (
     project_canonical_items,
     project_derived_summary_message,
 )
-from app.services.mapping.itemized.carrier_dedup import projection_message_group_id
+from app.services.mapping.itemized.carrier_dedup import (
+    normalized_tool_call_ids,
+    projection_message_group_id,
+)
 from app.services.mapping.itemized.selection import (
     resolve_selected_item,
     resolve_selected_request_body,
@@ -155,7 +159,12 @@ def project_sealed_prefix(
     replacements = SourceReplacementIndex()
     messages: list[BaseMessage] = []
     groups: dict[tuple[str, ...], tuple[list[dict[str, object]], int]] = {}
+    tool_group: set[str] = set()
+    tool_replies: set[str] = set()
     for frame in binding.prefix.state.frames:
+        if frame.role != "tool":
+            tool_group.clear()
+            tool_replies.clear()
         if frame.source_protocol is not None:
             for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol):
                 replacements.record(block)
@@ -165,6 +174,27 @@ def project_sealed_prefix(
                 raise ValueError("source-mismatch: system frame 缺少精确 compiled root")
             messages.append(SystemMessage(content=root.content, id=ref.ref_id,
                                           response_metadata={"context_source_protocol": frame.source_protocol}))
+            continue
+        if ref.ref_type == "fork_tool_receipt":
+            entry = entries.get(("request_only", ref.ref_id, plan.thread_id))
+            source = contributions.get(entry.contribution_id) if entry is not None else None
+            if source is None or source.contribution_kind != "fork_tool_receipt":
+                raise ValueError("source-mismatch: 分支回执缺少专用 selection")
+            body = resolve_selected_request_body(contributions, entry, bodies)
+            if (canonical_json_bytes(body) != canonical_json_bytes(frame.content)
+                    or not isinstance(body, Mapping) or set(body) != {"call_item_id"}
+                    or not isinstance(body["call_item_id"], str) or body["call_item_id"] not in tool_group):
+                raise ValueError("source-mismatch: 分支回执缺少同组已选工具声明")
+            call = resolve_selected_item(canonical_by_id[body["call_item_id"]], items)
+            call_ids = normalized_tool_call_ids(call)
+            if (call.semantic_kind != "tool_call" or len(call_ids) != 1
+                    or call.projection_identity is None or call.projection_identity.model_call_id is None
+                    or tool_replies.intersection(call_ids)):
+                raise ValueError("source-mismatch: 分支回执的调用不唯一或已有结果")
+            call_id = next(iter(call_ids))
+            messages.append(ToolMessage(content="分支截点尚无结果", tool_call_id=call_id, id=ref.ref_id))
+            tool_replies.add(call_id)
+            used.add(selection_ref_identity(entry.ref))
             continue
         if ref.ref_type == "source_item":
             blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol) if frame.source_protocol is not None else ()
@@ -303,6 +333,10 @@ def project_sealed_prefix(
         projected = messages_from_dict([expected[index]])[0]
         if {"human": "user", "ai": "assistant", "tool": "tool"}[projected.type] != frame.role:
             raise ValueError("source-mismatch: canonical frame wire role 不一致")
+        if frame.role == "assistant":
+            tool_group.update(item_id for item_id in key if canonical_by_id[item_id].ref.semantic_kind == "tool_call")
+        elif isinstance(projected, ToolMessage):
+            tool_replies.add(projected.tool_call_id)
         messages.append(projected)
         groups[key] = expected, index + 1
         used.update(selection_ref_identity(canonical_by_id[item_id].ref) for item_id in key)

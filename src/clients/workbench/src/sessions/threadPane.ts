@@ -4,12 +4,10 @@ import { ITextResourceConfigurationService } from '../../upstream/src/vs/editor/
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { listThreadDirectory } from '../../../web/src/api/session/sessions.js';
-import { IActionWidgetService } from '../../upstream/src/vs/platform/actionWidget/browser/actionWidget.js';
-import { ActionListItemKind, type IActionListItem } from '../../upstream/src/vs/platform/actionWidget/browser/actionList.js';
+import { SearchDropdown, type DropdownContent, type SearchDropdownChoice } from '../controls/searchDropdown.js';
+import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { DisposableStore } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { IQuickInputService, type IQuickPickItem } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
-import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
-import { CancellationTokenSource } from '../../upstream/src/vs/base/common/cancellation.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { IEditorGroup, IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
@@ -32,7 +30,8 @@ import { equals } from '../../upstream/src/vs/base/common/objects.js';
 import { threadOpenOptions, ThreadInput, UnavailableThreadInput } from './threadInput.js';
 import { threadAttention } from './threadAttention.js';
 import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
-import { ChatSurface } from './chatView.js';
+import { ChatSurface } from './threadChatSurface.js';
+import type { DisclosureOverrides } from '../../../web/src/state/timeline/transcriptNodes.js';
 import { ThreadFind } from './threadFind.js';
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import './thread.css';
@@ -58,7 +57,7 @@ export type ThreadLocation =
   | { kind: 'trace'; match: TraceMatchDTO; recordOnly?: boolean }
   | { kind: 'viewport'; position: TranscriptViewportPosition };
 
-type ThreadPaneViewState = ReturnType<ThreadInput['getViewState']> & { threadLocation?: ThreadLocation };
+type ThreadPaneViewState = ReturnType<ThreadInput['getViewState']> & { threadLocation?: ThreadLocation; disclosures?: DisclosureOverrides };
 
 /** 只持有定位引用；历史栈和前进／后退仍由原 HistoryService 管理。 */
 class ThreadEditorSelection implements IEditorPaneSelection {
@@ -97,7 +96,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
   protected override computeEditorViewState(resource: URI): ThreadPaneViewState | undefined {
     return this.current?.resource.toString() === resource.toString()
-      ? { ...this.current.getViewState(), threadLocation: this.conversation?.captureLocation() } : undefined;
+      ? { ...this.current.getViewState(), threadLocation: this.conversation?.captureLocation(), disclosures: this.conversation?.captureDisclosures() } : undefined;
   }
   protected override tracksEditorViewState(input: EditorInput): boolean { return input instanceof ThreadInput && input.restorable; }
   protected override toEditorViewStateResource(input: EditorInput): URI | undefined { return input.resource; }
@@ -109,6 +108,8 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   get threadTarget(): { input: ThreadInput; conversation: ChatSurface } | undefined {
     return this.current && this.conversation ? { input: this.current, conversation: this.conversation } : undefined;
   }
+
+  private readonly threadDropdown: SearchDropdown;
 
   constructor(group: IEditorGroup,
     @ITelemetryService telemetry: ITelemetryService,
@@ -123,8 +124,11 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     @INotificationService private readonly notifications: INotificationService,
     @ICommandService private readonly commands: ICommandService,
     @IQuickInputService private readonly quickInput: IQuickInputService,
-    @IActionWidgetService private readonly actionWidget: IActionWidgetService,
-  ) { super(ThreadPane.ID, group, 'threadViewState', telemetry, instantiation, storage, configuration, themes, editors, groups); }
+    @ILayoutService layout: ILayoutService,
+  ) {
+    super(ThreadPane.ID, group, 'threadViewState', telemetry, instantiation, storage, configuration, themes, editors, groups);
+    this.threadDropdown = this._register(new SearchDropdown(layout));
+  }
 
   protected override createEditor(parent: HTMLElement): void {
     this.root = document.createElement('section'); this.root.className = 'boxteam-thread';
@@ -138,6 +142,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     this._register(addDisposableListener(this.root, 'wheel', acknowledge, { capture: true, passive: true }));
   }
   override async setInput(input: EditorInput, options: ThreadEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+    this.threadDropdown.close();
     this.find?.dispose(); this.find = undefined;
     this.conversation?.dispose(); this.conversation = undefined; this.current = undefined;
     await super.setInput(input, options, context, token);
@@ -161,7 +166,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     this.root.dataset.workspaceId = input.owner.workspaceId;
     this.conversation = new ChatSurface(this.root, input, this.editorService, this.isVisible(), request => showFileTreeMenu(request, input.owner,
       this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
-      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.boxteamSession, presentation);
+      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.boxteamSession, presentation, viewState.disclosures);
     this.applyLocation({ ...options, viewState });
   }
   openThreadQuickPick(): void {
@@ -180,112 +185,91 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
         && editor.owner.gatewayId === owner.gatewayId && editor.owner.workspaceId === owner.workspaceId
         && editor.owner.sessionId === owner.sessionId)
       .map(editor => editor.owner.threadId))].slice(0, 6);
-    type Choice = { id: string; action: 'open' | 'browse' | 'more' | 'retry'; title?: string };
-    type Row = IActionListItem<Choice>;
-    const lifetime = new CancellationTokenSource();
-    let query = '';
-    let cursor: string | undefined;
-    let items: Row[] = [];
+    type Choice = SearchDropdownChoice & { action: 'open' | 'browse' | 'more' | 'retry'; title?: string };
+    const action = (kind: Choice['action'], label: string): Choice => ({ id: ':' + kind, action: kind, label });
+    const browseChoice = browse ? [action('browse', t('thread.archive.browseThreads'))] : [];
+    const picker = anchor ? undefined : this.quickInput.createQuickPick<IQuickPickItem & { choice: Choice }>();
+    const close = () => { if (picker) picker.hide(); else this.threadDropdown.close(anchor); };
+    const bindings = new DisposableStore();
+    bindings.add({ dispose: onGatewayTokenInvalidated(0, close) });
+    bindings.add(this.editorService.onDidActiveEditorChange(close));
+    let query = '', cursor: string | undefined;
+    let items: Choice[] = [];
     let read: AbortController | undefined;
-    const action = (kind: Choice['action'], label: string, description?: string): Row => ({
-      kind: ActionListItemKind.Action, label, description, filterText: query, item: { id: ':' + kind, action: kind },
-    });
-    const status = (label: string): Row => ({ kind: ActionListItemKind.Action, label, disabled: true, hideIcon: true, filterText: query });
-    const load = async (value: string, token: CancellationToken, next?: string): Promise<Row[]> => {
+    let update: ((content: DropdownContent<Choice>, preserveScroll?: boolean) => void) | undefined;
+    const finish = () => { read?.abort(); bindings.dispose(); picker?.dispose(); };
+    const choose = (choice: Choice) => {
+      if (choice.action === 'more' || choice.action === 'retry') {
+        void refresh(query, choice.action === 'more' ? cursor : undefined);
+        return;
+      }
+      close();
+      if (this.current !== input) return;
+      if (choice.action === 'browse') browse?.();
+      else void this.editorService.openEditor(new ThreadInput({ ...owner, threadId: choice.id, title: choice.title! }),
+        threadOpenOptions(owner.gatewayConnectionId, { pinned: true }), this.group).catch(error => this.notifications.error(error));
+    };
+    const publish = (rows: Choice[], message?: string, preserveScroll = false) => {
+      if (picker) {
+        picker.items = rows.map(choice => ({ choice, label: choice.label, description: choice.description, alwaysShow: true }));
+        picker.validationMessage = message;
+      } else update?.({ items: rows, selected: owner.threadId, message }, preserveScroll);
+    };
+    const refresh = async (value: string, next?: string) => {
       read?.abort();
-      const request = new AbortController();
-      read = request;
+      const request = read = new AbortController();
       query = value;
-      if (!next) { items = []; cursor = undefined; }
-      const release = token.onCancellationRequested(() => request.abort());
+      if (!next) {
+        items = [];
+        cursor = undefined;
+        publish([], t('thread.archive.loading'));
+      }
+      if (picker) picker.busy = true;
       try {
         const page = await listThreadDirectory(0, workspaceRequestKey(owner), owner.sessionId, {
           query: value, cursor: next, recent: value || next ? [] : recent, signal: request.signal,
         });
-        if (request.signal.aborted) return [];
-        const picked = new Set(items.map(item => item.item?.id));
+        if (request.signal.aborted) return;
+        const picked = new Set(items.map(item => item.id));
         for (const thread of [...page.recent, ...page.items]) {
           if (picked.has(thread.thread_id)) continue;
           picked.add(thread.thread_id);
-          items.push({ kind: ActionListItemKind.Action, label: thread.kind === 'main' ? t('child.main') : thread.title,
-            description: thread.kind === 'main' ? thread.title : thread.thread_id, filterText: value,
-            tooltip: thread.thread_id, item: { id: thread.thread_id, action: 'open', title: thread.title },
-            group: { title: '', icon: thread.thread_id === owner.threadId ? Codicon.check : Codicon.blank } });
+          items.push({ id: thread.thread_id, action: 'open', title: thread.title,
+            label: thread.kind === 'main' ? t('child.main') : thread.title,
+            description: thread.kind === 'main' ? thread.title : thread.thread_id });
         }
         cursor = page.cursor;
-        return [...(items.length ? items : [status(t('thread.archive.noMatches'))]),
-          ...(cursor ? [action('more', t('thread.archive.more'))] : []),
-          ...(browse ? [action('browse', t('thread.archive.browseThreads'))] : [])];
+        publish([...items, ...(cursor ? [action('more', t('thread.archive.more'))] : []), ...browseChoice],
+          items.length ? undefined : t('thread.archive.noMatches'), Boolean(next));
       } catch (error) {
-        if (request.signal.aborted) return [];
-        return [status(error instanceof Error ? error.message : String(error)),
-          action('retry', t('thread.archive.retry')), ...(browse ? [action('browse', t('thread.archive.browseThreads'))] : [])];
-      } finally { release.dispose(); }
-    };
-    const picker = anchor ? undefined : this.quickInput.createQuickPick<IQuickPickItem & { choice: Choice }>();
-    const close = () => picker ? picker.hide() : this.actionWidget.hide();
-    const bindings = new DisposableStore();
-    const releaseCredential = onGatewayTokenInvalidated(0, close);
-    bindings.add(this.editorService.onDidActiveEditorChange(close));
-    const finish = () => {
-      lifetime.dispose(true); read?.abort(); bindings.dispose(); releaseCredential();
-      picker?.dispose();
-      if (anchor?.isConnected) anchor.focus();
-    };
-    const choose = (choice: Choice) => {
-      if (choice.action === 'more' || choice.action === 'retry') {
-        refresh(query, choice.action === 'more' ? cursor : undefined);
-        return;
+        if (request.signal.aborted) return;
+        publish([action('retry', t('thread.archive.retry')), ...browseChoice], error instanceof Error ? error.message : String(error));
+      } finally {
+        if (picker && !request.signal.aborted) picker.busy = false;
       }
-      const selected = choice.action === 'open' ? items.find(row => row.item?.id === choice.id)?.item : choice;
-      if (!selected) return;
-      close();
-      if (this.current !== input) return;
-      if (selected.action === 'browse') browse?.();
-      else void this.editorService.openEditor(new ThreadInput({ ...owner, threadId: selected.id, title: selected.title! }),
-        threadOpenOptions(owner.gatewayConnectionId, { pinned: true }), this.group).catch(error => this.notifications.error(error));
-    };
-    const refresh = (value: string, next?: string) => {
-      const pending = load(value, lifetime.token, next);
-      if (picker) picker.busy = true;
-      const activeRead = read;
-      void pending.then(rows => {
-        if (!lifetime.token.isCancellationRequested && read === activeRead && rows.length > 0) {
-          if (picker) {
-            picker.busy = false;
-            picker.validationMessage = rows.find(row => row.disabled)?.label;
-            picker.items = rows.flatMap(row => row.item ? [{
-              choice: row.item, label: row.label ?? '', description: typeof row.description === 'string' ? row.description : undefined,
-              alwaysShow: true,
-            }] : []);
-          } else this.actionWidget.updateItems(rows, undefined, { preserveScrollPosition: Boolean(next) });
-        }
-      });
     };
     if (picker) {
       picker.title = t('thread.host.selectThread');
       picker.placeholder = t('thread.host.selectThreadHint');
       picker.sortByLabel = false;
       bindings.add(picker.onDidHide(finish));
-      bindings.add(picker.onDidChangeValue(value => refresh(value)));
+      bindings.add(picker.onDidChangeValue(value => void refresh(value)));
       bindings.add(picker.onDidAccept(() => {
         const selected = picker.selectedItems[0];
         if (selected) choose(selected.choice);
       }));
       picker.show();
     } else if (anchor) {
-      const width = Math.min(340, anchor.ownerDocument.documentElement.clientWidth - 24);
-      this.actionWidget.show('boxteam-thread-picker', false, [status(t('thread.archive.loading'))], {
-        onFilter: (value, token) => load(value, token),
-        onSelect: choose,
-        onHide: finish,
-      }, anchor, undefined, undefined, { getWidgetAriaLabel: () => t('thread.host.selectThread') }, {
-        widgetClassName: 'boxteam-picker-menu',
-        showFilter: true, filterAsCombobox: true, filterPlaceholder: t('thread.host.selectThreadHint'),
-        focusFilterOnOpen: true, minWidth: width, maxWidth: width, maxVisibleItems: 10, multipleSelectionSupport: false,
+      update = this.threadDropdown.toggle<Choice>(anchor, {
+        label: t('thread.host.selectThread'), searchLabel: t('thread.host.selectThreadHint'),
+        items: [], selected: owner.threadId, width: 340,
+        onSearch: value => void refresh(value),
+        keepOpen: choice => choice.action === 'more' || choice.action === 'retry',
+        onSelect: choose, onHide: finish,
       });
+      if (!update) { finish(); return; }
     }
-    refresh('');
+    void refresh('');
   }
   override setOptions(options: ThreadEditorOptions | undefined): void {
     super.setOptions(options);

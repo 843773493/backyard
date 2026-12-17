@@ -74,11 +74,11 @@ export function useSessionTraceHistory({
     abortRef.current = controller;
     setState((previous) => {
       const map = writeHistoryCache(
-        previous.sessionTraceHistoryBySession,
+        previous.sessionTraceHistoryByThreadScope,
         scopeKey,
         emptyHistory(scopeKey, generation),
       );
-      return { ...previous, sessionTraceHistoryBySession: map };
+      return { ...previous, sessionTraceHistoryByThreadScope: map };
     });
     try {
       const page = await listSessionTraceHistory(
@@ -89,9 +89,9 @@ export function useSessionTraceHistory({
       );
       if (controller.signal.aborted || generationRef.current !== generation) return;
       setState((previous) => {
-        const current = previous.sessionTraceHistoryBySession.get(scopeKey);
+        const current = previous.sessionTraceHistoryByThreadScope.get(scopeKey);
         if (current?.generation !== generation) return previous;
-        const map = writeHistoryCache(previous.sessionTraceHistoryBySession, scopeKey, {
+        const map = writeHistoryCache(previous.sessionTraceHistoryByThreadScope, scopeKey, {
           ...current,
           items: dedupeTraceEvents(page.items),
           nextCursor: page.next_cursor ?? null,
@@ -99,22 +99,22 @@ export function useSessionTraceHistory({
           loading: false,
           error: null,
         });
-        return { ...previous, sessionTraceHistoryBySession: map };
+        return { ...previous, sessionTraceHistoryByThreadScope: map };
       });
     } catch (error) {
       if (controller.signal.aborted || generationRef.current !== generation) return;
       const message = errorMessage(error);
       setState((previous) => {
-        const current = previous.sessionTraceHistoryBySession.get(scopeKey);
+        const current = previous.sessionTraceHistoryByThreadScope.get(scopeKey);
         if (current?.generation !== generation) return previous;
         const map = writeHistoryCache(
-          previous.sessionTraceHistoryBySession,
+          previous.sessionTraceHistoryByThreadScope,
           scopeKey,
           { ...current, loading: false, error: message },
         );
         return {
           ...previous,
-          sessionTraceHistoryBySession: map,
+          sessionTraceHistoryByThreadScope: map,
           status: `读取事件历史失败: ${message}`,
         };
       });
@@ -153,14 +153,14 @@ export function useSessionTraceHistory({
     abortRef.current?.abort();
     abortRef.current = controller;
     setState((previous) => {
-      const current = previous.sessionTraceHistoryBySession.get(scopeKey);
+      const current = previous.sessionTraceHistoryByThreadScope.get(scopeKey);
       if (current?.generation !== generation) return previous;
       const map = writeHistoryCache(
-        previous.sessionTraceHistoryBySession,
+        previous.sessionTraceHistoryByThreadScope,
         scopeKey,
         { ...current, loadingOlder: true, error: null },
       );
-      return { ...previous, sessionTraceHistoryBySession: map };
+      return { ...previous, sessionTraceHistoryByThreadScope: map };
     });
     try {
       const page = await listSessionTraceHistory(
@@ -172,11 +172,11 @@ export function useSessionTraceHistory({
       if (controller.signal.aborted || generationRef.current !== generation) return 0;
       let added = 0;
       setState((previous) => {
-        const current = previous.sessionTraceHistoryBySession.get(scopeKey);
+        const current = previous.sessionTraceHistoryByThreadScope.get(scopeKey);
         if (current?.generation !== generation || current.nextCursor !== cursor) return previous;
         const items = dedupeTraceEvents([...page.items, ...current.items]);
         added = items.length - current.items.length;
-        const map = writeHistoryCache(previous.sessionTraceHistoryBySession, scopeKey, {
+        const map = writeHistoryCache(previous.sessionTraceHistoryByThreadScope, scopeKey, {
           ...current,
           items,
           nextCursor: page.next_cursor ?? null,
@@ -184,7 +184,7 @@ export function useSessionTraceHistory({
           loadingOlder: false,
           error: null,
         });
-        return { ...previous, sessionTraceHistoryBySession: map };
+        return { ...previous, sessionTraceHistoryByThreadScope: map };
       });
       return added;
     } catch (error) {
@@ -193,16 +193,16 @@ export function useSessionTraceHistory({
         ? `Trace 历史游标已失效，请重新加载：${error.cursor}`
         : errorMessage(error);
       setState((previous) => {
-        const current = previous.sessionTraceHistoryBySession.get(scopeKey);
+        const current = previous.sessionTraceHistoryByThreadScope.get(scopeKey);
         if (current?.generation !== generation) return previous;
         const map = writeHistoryCache(
-          previous.sessionTraceHistoryBySession,
+          previous.sessionTraceHistoryByThreadScope,
           scopeKey,
           { ...current, loadingOlder: false, error: detail },
         );
         return {
           ...previous,
-          sessionTraceHistoryBySession: map,
+          sessionTraceHistoryByThreadScope: map,
           status: `读取更早事件失败: ${detail}`,
         };
       });

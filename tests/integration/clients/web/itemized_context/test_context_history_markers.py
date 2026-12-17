@@ -151,7 +151,7 @@ async def test_interrupt_continue_and_reopen_context_markers(
                     assembly_id=reference["assembly_id"], contribution_id=reference["contribution_id"])
                 expected = context_source_contents(body)[0].content
             else:
-                content = cold.inspect_history_item(owner["session_id"], owner["thread_id"],
+                content, _ = cold.inspect_history_item(owner["session_id"], owner["thread_id"],
                     ThreadItemInspectionRequest(operation="content", item_id=reference["item_id"]))
                 expected = content.contents[0].content
             assert opened["text"] == expected

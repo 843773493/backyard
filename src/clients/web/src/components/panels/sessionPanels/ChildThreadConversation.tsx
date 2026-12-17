@@ -5,39 +5,50 @@ import { Virtuoso } from "react-virtuoso";
 import { chatTranscriptItems } from "../../chat/transcriptItems";
 import { useTurnBodyWindow } from "../../chat/useTurnBodyWindow";
 import type { ExecutionItemReference } from "../../../state/session/internalExecutionHistory";
-import type { ChildThreadHistoryPage } from "../../../state/childThreadDisplay";
+import type { ChildThreadHistoryPage } from "../../../state/session/childThreadHistory";
 import type { ChildThreadSummary, TurnDetail } from "../../../types/backend";
-import type { useChildThreadConversation } from "../../../hooks/sessionTurnHistory/useChildThreadConversation";
+import type { useInlineThreadConversation } from "../../../hooks/session/useInlineThreadConversation";
 import type { ChatTurnHandlers } from "../../chat/turn/types";
 import { conversationRequestUsage } from "../../../state/tokenUsage";
 import { conversationFromTurn } from "../../../state/conversations/turnProjection";
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
-import MarkdownContent from "../../chat/MarkdownContent";
+import UserMessageContent from "../../chat/turn/UserMessageContent";
+import MessageSkillSnapshots from "../../chat/turn/MessageSkillSnapshots";
+import { nodeAttributes } from "../../../state/timeline/transcriptNodes";
+import { turnUserNode } from "../../chat/transcriptItems";
 import { InternalExecutionActivity, TurnActivitySummary } from "../../chat/turn/TurnActivitySummary";
 import { TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptViewContext";
-import type { LoadTurnDetails } from "../../chat/turn/types";
+import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
 import { ChatItemOwnerContext, copyItemAction, forkItemActions, useChatItemMenu } from "../../chat/itemContextMenu";
 import MessageSubmissionRecovery from "../../composer/MessageSubmissionRecovery";
+import TooltipButton from "../../overlays/TooltipButton";
 import ContextNotice, { TurnLeadingContext } from "../../chat/ContextNotice";
 import { ForkOriginActions } from "../../chat/ForkOriginActions";
 
-import { childExecutionStatusLabel } from "../../../state/childThreadDisplay";
+import { executionStatusLabel } from "../../chat/turn/executionStatusLabel";
 
-type Conversation = ReturnType<typeof useChildThreadConversation>;
+type Conversation = ReturnType<typeof useInlineThreadConversation>;
 type ChatTurnForkPoint = Parameters<NonNullable<ChatTurnHandlers["onForkConversation"]>>[0];
 export type ChildThreadForkPoint = Partial<Pick<ChatTurnForkPoint,
-  "sourceViewId" | "sourceViewRevision" | "turnId" | "itemId" | "quickDestination">>;
+  "sourceViewId" | "sourceViewRevision" | "turnId" | "itemId" | "groupItemIds" | "quickDestination">>;
 
 type ForkPoint = (point: ChildThreadForkPoint) => void;
 
-function ChildUserMessage({ message, turn, onFork }: {
-  message: NonNullable<TurnDetail["user_messages"]>[number]; turn: TurnDetail; onFork?: ForkPoint;
+function ChildUserMessage({ message, turn, conversation, onFork, media }: {
+  message: NonNullable<TurnDetail["user_messages"]>[number]; turn: TurnDetail; conversation: ReturnType<typeof conversationFromTurn>; onFork?: ForkPoint; media: Conversation["media"];
 }) {
+  const userNode = turnUserNode(conversation);
+  const messageId = typeof message.metadata?.last_item_message_id === "string"
+    ? message.metadata.last_item_message_id : message.message_id;
+  const target = { messageId };
   const menu = useChatItemMenu(() => [copyItemAction(message.content), ...forkItemActions(onFork
     ? quickDestination => onFork({ sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision,
-      turnId: turn.turn_id, ...(quickDestination ? { quickDestination } : {}) }) : undefined)], true, () => ({ messageId: message.message_id }));
-  return <div className="child-thread-user chat-user-text" {...menu}>
-    <strong>{t("child.you")}</strong><MarkdownContent value={message.content} />
+      turnId: turn.turn_id, ...(quickDestination ? { quickDestination } : {}) }) : undefined)], true, () => target);
+  return <div className="child-thread-user chat-user-text" {...nodeAttributes(userNode)} {...menu}>
+    <strong>{t("child.you")}</strong>
+    <UserMessageContent content={message.content} attachments={message.attachments}
+      apiPort={media.apiPort} workspaceId={media.workspaceId} sessionId={turn.session_id}
+      skills={<MessageSkillSnapshots metadata={message.metadata} target={target} userNode={userNode} />} />
   </div>;
 }
 
@@ -50,17 +61,20 @@ const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails,
   const sourceSnapshot = { sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision };
   return (
     <ChatItemOwnerContext.Provider value={{ sessionId: turn.session_id, threadId }}><article className="child-thread-turn chat-turn" data-turn-id={turn.turn_id} data-conversation-id={turn.turn_id} data-root-logical-item-ordinal={turn.root_logical_item_ordinal}>
-      <small>{t("child.turnStatus", childExecutionStatusLabel(turn.status))}</small>
+      <small>{t("child.turnStatus", executionStatusLabel(turn.status))}</small>
       <TurnLeadingContext parts={conversation.responseItems} taskTrigger={conversation.taskTrigger} />
       {(turn.user_messages ?? []).filter(message => message.message_id === conversation.userMessage?.message_id).map(message =>
-        <ChildUserMessage key={message.message_id} message={message} turn={turn} onFork={onFork} />)}
+        <ChildUserMessage key={message.message_id} message={message} turn={turn} conversation={conversation} onFork={onFork} media={media} />)}
       <div className="child-thread-assistant chat-assistant-content">
         <TurnActivitySummary conversation={conversation} groups={groups} showRawDetails={false}
           supplementalMedia={media}
           onLoadTurnDetails={loadDetails}
           usage={conversationRequestUsage(conversation)}
-          onForkItem={onFork ? (itemId, quickDestination) => onFork({
-            ...sourceSnapshot, itemId, ...(quickDestination ? { quickDestination } : {}),
+          onForkItem={onFork ? (selection, quickDestination, point) => onFork({
+            sourceViewId: point?.view_id ?? sourceSnapshot.sourceViewId,
+            sourceViewRevision: point?.view_revision ?? sourceSnapshot.sourceViewRevision,
+            ...(typeof selection === "string" ? { itemId: selection } : { groupItemIds: selection }),
+            ...(quickDestination ? { quickDestination } : {}),
           }) : undefined} />
       </div>
       {turn.detail_truncated ? <p>{t("child.historyBudget")}</p> : null}
@@ -107,10 +121,11 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
     }} /></TranscriptViewContext.Provider>;
 });
 
-/** 主窗口右侧侧边栏中的精确子线程对话；不修改主线程聊天选择。 */
+/** Thread 编辑器右侧资源区内嵌的精确 Thread 对话。 */
 export default function ChildThreadConversation({ thread, conversation, onFork }: { thread: ChildThreadSummary; conversation: Conversation; onFork?: ForkPoint }) {
   const { snapshot } = conversation;
   const page = snapshot[snapshot.view];
+  const sendDisabled = conversation.submitBlocked !== null || snapshot.sending || !snapshot.draft.trim();
   return (
     <section className="child-thread-conversation panel-feedback-host" aria-busy={snapshot.loading} aria-label={t("child.conversationAria", thread.title ?? thread.thread_id)} data-thread-id={thread.thread_id}>
       <div className="child-thread-conversation-header">
@@ -137,11 +152,14 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
           onError={conversation.reportHistoryError} />
       </ChatItemOwnerContext.Provider>
       {conversation.submissionRecovery && <MessageSubmissionRecovery {...conversation.submissionRecovery}
-        onAccepted={() => { void conversation.refresh(); }} />}
-      <form onSubmit={(event) => { event.preventDefault(); void conversation.send(); }}>
+        onAccepted={() => { void conversation.refreshAfterSubmission(); }} />}
+      <form onSubmit={(event) => { event.preventDefault(); if (!sendDisabled) void conversation.send(); }}>
         <label htmlFor={`child-thread-draft-${thread.thread_id}`}>{t("child.messageLabel")}</label>
         <textarea id={`child-thread-draft-${thread.thread_id}`} value={snapshot.draft} onChange={(event) => conversation.setDraft(event.target.value)} rows={3} disabled={snapshot.sending} />
-        <button type="submit" title={snapshot.accepted ? t("child.accepted", snapshot.accepted.job_id) : undefined} disabled={snapshot.sending || !snapshot.draft.trim()}>{snapshot.sending ? t("child.sending") : t("child.send")}</button>
+        <TooltipButton type="submit" aria-disabled={sendDisabled}
+          tooltip={conversation.submitBlocked ?? (snapshot.accepted ? t("child.accepted", snapshot.accepted.job_id) : undefined)}>
+          {snapshot.sending ? t("child.sending") : t("child.send")}
+        </TooltipButton>
       </form>
     </section>
   );

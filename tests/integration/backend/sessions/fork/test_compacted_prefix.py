@@ -136,6 +136,8 @@ async def test_compacted_prefix_keeps_effective_and_display_orders(
             key = f"compacted-prefix-{anchor_id}-{anchor_mode}"
             body = {
                 "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
+                # 下面直接核对物化副本的恢复及展示顺序。
+                "relationship": "detached",
                 "target_container_uri": point["child_container_uri"],
                 "anchor_item_id": anchor_id, "anchor_mode": anchor_mode,
             }

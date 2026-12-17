@@ -12,6 +12,8 @@ export const DEFAULT_STOP_TIMEOUT_MS = GATEWAY_SHUTDOWN_TIMEOUT_MS + 10_000;
 export const DEFAULT_FORCE_STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_INTERVAL_MS = 100;
 
+export class LauncherStopRejected extends Error {}
+
 function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
@@ -70,33 +72,43 @@ async function waitForLauncherStop({
   }
 }
 
-export async function requestLauncherStop({ boxteamHome, targetLock, timeoutMs = DEFAULT_STOP_TIMEOUT_MS }) {
+export async function requestLauncherStop({ boxteamHome, targetLock, timeoutMs = DEFAULT_STOP_TIMEOUT_MS, requireIdle = false }) {
   const token = readFileSync(path.join(boxteamHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
   const response = await requestGatewaySupervisorControl({
     address: gatewaySupervisorControlAddress(boxteamHome),
     timeoutMs,
-    payload: { operation: "stop", token, pid: targetLock.value.pid, launcher_token: targetLock.value.token },
+    payload: { operation: "stop", token, pid: targetLock.value.pid, launcher_token: targetLock.value.token,
+      ...(requireIdle && { require_idle: true }) },
   });
+  if (requireIdle && response.handled && response.data?.blocked === true && response.data.pid === targetLock.value.pid) {
+    return false;
+  }
+  if (requireIdle && response.handled && response.data?.accepted === false &&
+      response.data.pid === targetLock.value.pid && typeof response.data.error === "string") {
+    throw new LauncherStopRejected(response.data.error);
+  }
   if (!response.handled || response.data?.accepted !== true || response.data?.pid !== targetLock.value.pid) {
     throw new Error("Launcher 未返回 Gateway 正常退出结果；请检查控制通道");
   }
+  return true;
 }
 
 export async function stopLauncher({
   boxteamHome,
   expectedToken,
+  requireIdle = false,
   readLockImpl = readLauncherLock,
   removeLockImpl = removeLauncherLock,
   platform = process.platform,
   // Linux 的 kill(pid, 0) 也接受尚未被父进程 wait 的已退出进程。
   isAliveImpl = (pid) => processIsAlive(pid) && (platform !== "linux" || !isLinuxZombie(pid)),
   killImpl = process.kill,
-  requestStopImpl = requestLauncherStop,
+  requestStopImpl,
   sleepImpl = delay,
   nowImpl = performance.now.bind(performance),
-  timeoutMs = DEFAULT_STOP_TIMEOUT_MS,
+  timeoutMs = DEFAULT_STOP_TIMEOUT_MS + (requireIdle ? 40_000 : 0),
   forceTimeoutMs = DEFAULT_FORCE_STOP_TIMEOUT_MS,
-  allowForce = true,
+  allowForce = !requireIdle,
 } = {}) {
   const targetLock = readLockImpl(boxteamHome);
   if (targetLock === null) return Object.freeze({ status: "not-running" });
@@ -111,11 +123,15 @@ export async function stopLauncher({
   }
 
   const stopDeadline = nowImpl() + timeoutMs;
+  const useControl = requestStopImpl || requireIdle || platform === "win32";
   try {
-    if (platform === "win32") await requestStopImpl({ boxteamHome, targetLock, timeoutMs });
-    else killImpl(pid, "SIGTERM");
+    if (useControl) {
+      const accepted = await (requestStopImpl ?? requestLauncherStop)({ boxteamHome, targetLock, timeoutMs,
+        ...(requireIdle && { requireIdle }) });
+      if (accepted === false) return Object.freeze({ status: "blocked", pid });
+    } else killImpl(pid, "SIGTERM");
   } catch (error) {
-    if (platform === "win32" || error?.code !== "ESRCH") throw error;
+    if (useControl || error?.code !== "ESRCH") throw error;
     removeLockImpl(boxteamHome, targetLock.value.token);
     return Object.freeze({ status: "stopped", pid });
   }

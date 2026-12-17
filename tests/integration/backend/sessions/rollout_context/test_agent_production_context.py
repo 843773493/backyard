@@ -73,6 +73,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 _SKILL_BODY = "仅显式加载后可见的集成样本正文：production-context-skill-body"
 
@@ -156,7 +157,7 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
         session_id=session, thread_id=thread, agent_id="default", tools=tools,
         background_task_registry=MagicMock(), background_mailbox=MagicMock(),
         job_event_bus=MagicMock(), job_service=MagicMock(), message_service=MagicMock(),
-        session_service=sessions, session_orchestrator=MagicMock(),
+        session_service=sessions, runtime_source_dispatcher=MagicMock(),
         session_subagent_service=MagicMock(), session_context_query_service=MagicMock(),
         workspace_session_context_client=MagicMock(), config_service=config,
         workspace_root=workspace, workspace_file_resource_registry=platform.file_registry, middleware=[],
@@ -249,11 +250,11 @@ def test_real_factory_bridge_registers_all_seven_sources_and_uses_sealed_request
     assert outbound.system_message is None
     assert isinstance(outbound.messages[0], SystemMessage)
     assert sum(isinstance(message, SystemMessage) for message in outbound.messages) == 1
-    snapshot = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    snapshot = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     sources = snapshot.seal_binding.root.sources
     assert {source.source_identity for source in sources} == {
         "instruction:csm-protocol", "instruction:agent-instructions", "instruction:runtime-identity",
-        "instruction:team-coordination-policy", "instruction:todo-list",
+        "instruction:todo-list",
         "instruction:skill-catalog", "instruction:filesystem-rules",
         "instruction:compact-tool-usage",
     }
@@ -282,7 +283,7 @@ def test_sealed_skill_metadata_follows_skill_load_without_read_file(
     assert isinstance(outbound.messages[0], SystemMessage)
     assert ("集成测试 Skill" in outbound.messages[0].content) is skill_enabled
     assert all(_SKILL_BODY not in message.content for message in outbound.messages)
-    sealed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     assert ("instruction:skill-catalog" in {
         source.source_identity for source in sealed.seal_binding.root.sources
     }) is skill_enabled
@@ -291,7 +292,7 @@ def test_sealed_skill_metadata_follows_skill_load_without_read_file(
 def test_runtime_selection_hard_rebase_preserves_retry_and_graph_registration(factory_context, monkeypatch):
     saver, session, thread, _connection, selection, manager, captured, registered, dispatch, _file_registry = factory_context
     first = dispatch("first")
-    original = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    original = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     selection.apply_changes(agent_id="default", changes={"write_todos": (False, False)})
 
     def no_live_desired(*_args: object, **_kwargs: object):
@@ -304,7 +305,7 @@ def test_runtime_selection_hard_rebase_preserves_retry_and_graph_registration(fa
         retry = dispatch("first")
     assert retry.messages == first.messages and retry.tools == first.tools
     second = dispatch("second")
-    changed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    changed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     assert "write_todos" in registered
     assert "write_todos" not in {schema["function"]["name"] for schema in second.tools}
     assert changed.seal_binding.prefix.state.epoch.ordinal == original.seal_binding.prefix.state.epoch.ordinal + 1
@@ -350,7 +351,7 @@ def test_factory_skill_graph_blocks_required_capture_and_recovers_without_semant
         with pytest.raises(ResourceActivationError, match="required snapshot"):
             asyncio.run(coordinator._await_required_snapshots(ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={}), boundary="turn"))
     # 已 seal 的 assembly 仍只消费自身冻结正文。
-    sealed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     frozen = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=sealed.assembly_id,
         plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,
@@ -371,7 +372,7 @@ def test_frozen_skill_tool_uses_durable_body_after_live_catalog_changes(
 ):
     saver, session, thread, _connection, _selection, manager, captured, _registered, dispatch, file_registry = factory_context
     dispatch("skill-catalog-initial")
-    sealed = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    sealed = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=sealed.assembly_id,
         plan_hash=sealed.plan_hash, request_hash=sealed.request_hash,

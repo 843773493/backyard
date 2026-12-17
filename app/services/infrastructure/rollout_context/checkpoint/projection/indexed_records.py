@@ -93,6 +93,8 @@ class IndexedRecordQueryMixin:
         tool_call_ids: Iterable[str] | None = None,
         view_id: str | None = None,
         connection: sqlite3.Connection | None = None,
+        context_cutoff: int | None = None,
+        commit_cutoff: int | None = None,
     ) -> list[tuple[int, str, int, int]]:
         ids = tuple(
             dict.fromkeys(
@@ -115,6 +117,8 @@ class IndexedRecordQueryMixin:
                     tool_call_ids=tool_call_ids,
                     view_id=view_id,
                     connection=owned_connection,
+                    context_cutoff=context_cutoff,
+                    commit_cutoff=commit_cutoff,
                 )
         predicates = ["m.turn_id IN (" + ",".join("?" for _ in ids) + ")"]
         # 任务根由已派发的 ContextNotice 投影；消息分页只返回真实用户正文。
@@ -264,14 +268,17 @@ class IndexedRecordQueryMixin:
                 "CROSS JOIN context_view_items AS membership ON membership.item_id = anchor.item_id "
                 "AND membership.view_id = ? AND membership.visible = 1 "
                 "AND membership.source_kind = 'canonical' "
+                "AND (? IS NULL OR membership.context_selected=1 AND membership.context_ordinal<=? AND anchor.commit_id<=?) "
                 "WHERE m.message_sequence IN ("
                 + ",".join("?" for _ in result)
                 + ") AND NOT EXISTS (SELECT 1 FROM item_catalog AS member "
                 "WHERE member.message_group_id = anchor.message_group_id "
-                "AND (SELECT MIN(selected.visible = 1 AND selected.source_kind = 'canonical') "
+                "AND (SELECT MIN(selected.visible = 1 AND selected.source_kind = 'canonical' "
+                "AND (? IS NULL OR selected.context_selected=1 AND selected.context_ordinal<=? AND member.commit_id<=?)) "
                 "FROM context_view_items AS selected WHERE selected.item_id = member.item_id "
                 "AND selected.view_id = membership.view_id) IS NOT 1)",
-                (view_id, *(row[0] for row in result)),
+                (view_id, context_cutoff, context_cutoff, commit_cutoff, *(row[0] for row in result),
+                 context_cutoff, context_cutoff, commit_cutoff),
             ).fetchall()
             visible_sequences = {row[0] for row in visible_rows}
             result = {row for row in result if row[0] in visible_sequences}
@@ -342,6 +349,7 @@ class IndexedRecordQueryMixin:
                 checkpoint_ns,
                 rows,
                 connection=connection,
+                snapshot=snapshot,
             )
 
     def read_indexed_records_batch(
@@ -357,6 +365,8 @@ class IndexedRecordQueryMixin:
         tool_call_ids: Iterable[str] | None = None,
         required_sequences: Mapping[str, Iterable[int]] | None = None,
         queued_roots: Mapping[str, int] | None = None,
+        context_cutoff: int | None = None,
+        commit_cutoff: int | None = None,
     ) -> dict[str, list[dict[str, object]]]:
         branch_id = strict_optional_text(
             branch_id, field="read_indexed_records_batch.branch_id"
@@ -400,6 +410,8 @@ class IndexedRecordQueryMixin:
             tool_call_ids=tool_call_ids,
             view_id=view_id,
             connection=connection,
+            context_cutoff=context_cutoff,
+            commit_cutoff=commit_cutoff,
         )
         required = required_sequences or {}
         # 先校验全部必需序号，再只补查基础选集缺少的消息；普通分页的 final 通常已在选集中。
@@ -420,6 +432,8 @@ class IndexedRecordQueryMixin:
                     sequences=required_values,
                     view_id=view_id,
                     connection=connection,
+                    context_cutoff=context_cutoff,
+                    commit_cutoff=commit_cutoff,
                 )
             )
         if queued_roots and (message_roles is None or "user" in message_roles):
@@ -433,6 +447,7 @@ class IndexedRecordQueryMixin:
             checkpoint_ns,
             sorted(rows),
             connection=connection,
+            snapshot=snapshot,
         )
         for record in records:
             turn_id = record.get("turn_id")
@@ -448,7 +463,8 @@ class IndexedRecordQueryMixin:
         checkpoint_ns: str,
         rows: Iterable[tuple[int, str, int, int]],
         *,
-        connection: sqlite3.Connection | None = None,
+        connection: sqlite3.Connection,
+        snapshot: RolloutReadSnapshot | None,
     ) -> list[dict[str, object]]:
         session_id = strict_text(session_id, field="_read_record_envelopes.session_id")
         thread_id = strict_text(thread_id, field="_read_record_envelopes.thread_id")
@@ -465,11 +481,6 @@ class IndexedRecordQueryMixin:
             for row in row_values
         )
         result: list[dict[str, object]] = []
-        if connection is None:
-            with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as owned:
-                return self._read_record_envelopes(
-                    session_id, thread_id, checkpoint_ns, row_values, connection=owned,
-                )
         indexed_rows = tuple(row_values)
         message_rows = connection.execute(
             "SELECT message_sequence, message_id, turn_id, role, created_at "
@@ -487,11 +498,10 @@ class IndexedRecordQueryMixin:
             )
             for row in message_rows
         }
-        with self._storage.jsonl_path(
-            session_id,
-            checkpoint_ns,
-            thread_id=thread_id,
-        ).open("rb") as stream:
+        path = snapshot.jsonl_path if snapshot is not None else self._storage.jsonl_path(
+            session_id, checkpoint_ns, thread_id=thread_id,
+        )
+        with path.open("rb") as stream:
             # 只在本次有界只读批次复用提交与历史授权，不能跨请求或写入复用。
             read_item = partial(
                 self._storage._read_item_at,

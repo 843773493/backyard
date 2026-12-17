@@ -1,3 +1,5 @@
+import ListFeedback from '../../../../web/src/components/feedback/ListFeedback.js';
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import TooltipButton, { TooltipText } from '../../../../web/src/components/overlays/TooltipButton.js';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
@@ -11,7 +13,7 @@ import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import { configuredModelLabel } from '../../../../web/src/utils/modelReference.js';
 import { sourcePlanOptions } from './modelPlans.js';
 import AgentToolSettings from '../../../../web/src/components/settings/AgentToolSettings.js';
-import { SettingDropdown, type OpenSettingDropdown, type SettingChoice } from './settingDropdown.js';
+import { SearchDropdownField, type PrepareSearchDropdownSelection, type SearchDropdownChoice } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 
 const string = (value: unknown): string => typeof value === 'string' ? value : '';
 const pointer = (id: string): string => id.replace(/~/g, '~0').replace(/\//g, '~1');
@@ -40,13 +42,11 @@ type Props = {
   document: ConfigSourceDocumentDTO;
   draft?: DefinitionObject;
   error?: string;
-  pendingSubmission?: string;
   selectedId?: string;
   toolReveal: number;
-  onQuerySubmission(): void;
   onSelect(id: string): void;
   onEdit(path: string[], value: unknown): void;
-  onChoose: OpenSettingDropdown;
+  prepareSelection: PrepareSearchDropdownSelection;
   onMore(id: string, anchor: HTMLElement): void;
   onFieldActions(anchor: HTMLElement, actions: FieldAction[]): void;
   onOpenInstructionFile(uri: string): void;
@@ -96,10 +96,10 @@ export function AgentSettings(props: Props) {
   const configuredDefault = string(ownDefault)
     || string(document.source_inherited?.default_agent);
   const writable = document.writable && Boolean(draft);
-  const choose = (label: string, items: SettingChoice[], current: string, apply: (id: string) => void, disabled = false, value?: string) => {
+  const choose = (label: string, items: SearchDropdownChoice[], current: string, apply: (id: string) => void, disabled = false, value?: string) => {
     const caption = value ?? items.find(item => item.id === current)?.label ?? (current || '—');
-    return <SettingDropdown label={label} caption={caption} choices={items} selected={current}
-      disabled={disabled} open={props.onChoose} onSelect={item => apply(item.id)} />;
+    return <SearchDropdownField className="configuration-setting-dropdown" label={label} caption={caption} items={items}
+      selected={current} focusSelected disabled={disabled} prepareSelection={props.prepareSelection} onSelect={item => apply(item.id)} />;
   };
   const edit = (path: string[], value: unknown) => {
     if (selected) props.onEdit(['agents', selected.id, ...path], value);
@@ -145,10 +145,10 @@ export function AgentSettings(props: Props) {
   const reportLabel = t('configuration.agent.requireReport');
   const effectivePlan = nameOfPlan(active?.default_model_plan_id);
   return <section className={`configuration-entity-content configuration-plans configuration-agents${detail && selected ? ' configuration-plans-detail' : ''}`}>
-    {props.error && <p className="bt-error-notice" role="alert">{props.error}</p>}
-    {props.pendingSubmission && <p role="status">{t('settings.editor.originalSaveUnknown', props.pendingSubmission)}
-      {' '}<button type="button" onClick={props.onQuerySubmission}>{t('configuration.entities.querySave')}</button></p>}
     <div className="configuration-agent-defaults">
+      {Boolean(props.error || failure || directoryError || models.error) && <div className="configuration-agent-problem">
+        <PanelFeedback message={[props.error, failure, directoryError && errorMessage(directoryError), models.error && errorMessage(models.error)].filter(Boolean).join('\n')} />
+      </div>}
       {pickerField(sourceDefaultLabel,
         choose(sourceDefaultLabel, entries.map(entry => ({ id: entry.id, label: entry.name, description: entry.id })),
           configuredDefault, id => props.onEdit(['default_agent'], id), !writable),
@@ -160,7 +160,6 @@ export function AgentSettings(props: Props) {
       ], workspaceDefault?.agent_id ?? '', id => mutate(() => setWorkspaceDefaultAgent(0, id || null, target)), pending)
         : <strong><TooltipText tooltip={workspaceDefault?.name}>{workspaceDefault?.name ?? '—'}</TooltipText></strong>, undefined, t('configuration.agent.defaultHint'))}
     </div>
-    {Boolean(failure || directoryError || models.error) && <p className="bt-error-notice" role="alert">{failure ?? errorMessage(directoryError ?? models.error)}</p>}
     <div className="configuration-entity-columns">
       <aside className="configuration-agent-sidebar">
         <div className="configuration-directory-heading">{t('configuration.entities.agentList')} · {entries.length}</div>
@@ -173,7 +172,7 @@ export function AgentSettings(props: Props) {
             <strong>{entry.name}</strong>
             {workspaceDefault?.agent_id === entry.id && <span className="codicon codicon-star-full" role="img" aria-label={activeDefaultLabel} />}
           </TooltipButton>)}
-          {!matches.length && <p role="status">{t(entries.length ? 'configuration.catalog.noMatches' : 'configuration.entities.empty')}</p>}
+          {!matches.length && <ListFeedback kind="empty" icon="search" message={t(entries.length ? 'configuration.catalog.noMatches' : 'configuration.entities.empty')} />}
         </nav>
       </aside>
       <article>

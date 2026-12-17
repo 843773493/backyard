@@ -138,11 +138,18 @@ def test_questions_page_and_clear_all_without_resurrection(schedule):
     last = case.saver.user_questions.page(case.session, case.thread, before=first.next_before, limit=20)
     assert first.count == 23 and len(first.items) == 20 and len(last.items) == 3 and last.next_before is None
     assert len({item.question_id for item in [*first.items, *last.items]}) == 23
-    cleared = case.saver.user_questions.delete(case.session, case.thread)
+    store = case.saver.user_questions
+    store.create(case.session, case.thread, question_id="before-clear", markdown="先提交", model_call_id="call", turn_id=None)
+    cleared = store.delete(case.session, case.thread)
     assert cleared.count == 0 and cleared.revision > last.revision
-    assert case.saver.user_questions.delete(case.session, case.thread) == cleared
-    case.saver.user_questions.create(case.session, case.thread, question_id="q-0", markdown="0", model_call_id="call", turn_id=None)
-    assert case.saver.user_questions.page(case.session, case.thread, before=None, limit=20).items == []
+    assert cleared.cleared_through == first.items[0].sequence + 1
+    assert store.delete(case.session, case.thread) == cleared
+    store.create(case.session, case.thread, question_id="after-clear", markdown="后提交", model_call_id="call", turn_id=None)
+    store.create(case.session, case.thread, question_id="q-0", markdown="0", model_call_id="call", turn_id=None)
+    current = store.page(case.session, case.thread, before=None, limit=20)
+    assert current.revision > cleared.revision and current.count == 1
+    assert [(item.question_id, item.sequence) for item in current.items] == [("after-clear", cleared.cleared_through + 1)]
+    assert store.page(case.session, case.thread, before=first.next_before, limit=20).items == []
 
 
 @pytest.mark.parametrize("active", [False, True])

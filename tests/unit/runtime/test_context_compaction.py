@@ -100,6 +100,35 @@ async def test_request_uses_ordered_frozen_candidates_for_reuse(compaction_runti
     candidates.freeze.assert_not_called()
 
 
+@pytest.mark.parametrize("retained_tokens", [40, 60])
+async def test_foreground_compaction_refines_target_when_retained_input_grows(
+    compaction_runtime_case, monkeypatch, retained_tokens,
+):
+    owner, compactor, registry, candidates = compaction_runtime_case
+    target = {"capacity": {"max_input_tokens": 100}, "policy": {"target_fraction": 0.55}}
+    original_hash = sha256_jcs(target)
+    models = [{"model": "summary"}]
+    predecessor = SimpleNamespace(task_id="first", model_config_hash=sha256_jcs(models),
+                                  target_constraint_hash=original_hash, predecessor=None,
+                                  refs=(SimpleNamespace(ref_id="history"),))
+    original = SimpleNamespace(descriptor=object())
+    registry.get_handle = Mock(return_value=original)
+    candidates.read = Mock(return_value=predecessor)
+    candidates.read_task_input = Mock(return_value=SimpleNamespace(target_constraint={"retained_input_tokens": 40}))
+    monkeypatch.setattr(CompactionTaskHandler, "descriptor_input", lambda _: (object(), "", datetime.now(UTC)))
+    request = compactor.request(owner, agent_id="coder", item_ids=("history",), model_plan={"models": models},
+                                foreground=True, predecessor_candidate_id="first-candidate",
+                                target_constraint={**target, "retained_input_tokens": retained_tokens})
+    if retained_tokens == 40:
+        assert await request is original
+        registry.spawn_derived.assert_not_awaited()
+    else:
+        with pytest.raises(RuntimeError, match="compaction-capacity-exhausted"):
+            await request
+        registry.spawn_derived.assert_awaited_once()
+        assert candidates.existing_proposal.call_args.kwargs["target_constraint_hash"] != original_hash
+
+
 @pytest.mark.parametrize("foreground", [False, True])
 async def test_active_request_reuses_original_task_and_only_foreground_promotes(compaction_runtime_case, foreground):
     owner, compactor, registry, candidates = compaction_runtime_case
@@ -116,7 +145,8 @@ async def test_active_request_reuses_original_task_and_only_foreground_promotes(
         registry.promote_derived.assert_not_awaited()
 
 
-async def test_cancelled_wait_cancels_only_its_original_task(compaction_runtime_case, monkeypatch):
+@pytest.mark.parametrize("has_predecessor", [False, True])
+async def test_cancelled_wait_cancels_only_its_original_task(compaction_runtime_case, monkeypatch, has_predecessor):
     owner, compactor, registry, candidates = compaction_runtime_case
     active = SimpleNamespace(task_id="waited", session_id=owner.session_id, thread_id=owner.thread_id,
                              descriptor=object(), status="running",
@@ -124,7 +154,9 @@ async def test_cancelled_wait_cancels_only_its_original_task(compaction_runtime_
     registry.promote_derived.return_value = active
     registry.get_handle = Mock(return_value=active)
     monkeypatch.setattr(CompactionTaskHandler, "descriptor_input", lambda _: (object(), "", datetime.now(UTC) + timedelta(seconds=10)))
-    candidates.read_task_input = Mock(return_value=SimpleNamespace(frozen=SimpleNamespace(candidate_id="candidate")))
+    candidates.read_task_input = Mock(return_value=SimpleNamespace(frozen=SimpleNamespace(
+        candidate_id="candidate", predecessor=object() if has_predecessor else None,
+    )))
     entered = Event()
 
     def pending_result(*_args, **_kwargs):
@@ -133,6 +165,7 @@ async def test_cancelled_wait_cancels_only_its_original_task(compaction_runtime_
     candidates.read_result = pending_result
     task = asyncio.create_task(compactor.wait(active))
     assert await asyncio.to_thread(entered.wait, 5)
+    assert compactor._progress(owner).status == ("recompressing" if has_predecessor else "compressing")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

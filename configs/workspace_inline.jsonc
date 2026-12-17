@@ -145,7 +145,8 @@
           "bundled_groups": [
             "gateway-context",
             "web-search-fetch",
-            "skill-creator"
+            "skill-creator",
+            "agent-memory"
           ],
           "sources": [],
           "gateway_updates": {
@@ -196,7 +197,7 @@
         "restrictions": {
           "execution_disabled": [],
           "model_hidden": [],
-          "confirmation_required": []
+          "confirmation_required": ["manage_memory"]
         }
       },
       "default_agent": "default",
@@ -570,6 +571,33 @@
             "max_context_tokens": 32000,
             "require_delegated_report": false
           }
+        },
+        "memory": {
+          "name": "记忆助手",
+          "description": "提炼长期偏好、核查对话证据和维护记忆",
+          "language": "zh-CN",
+          "timezone": "Asia/Shanghai",
+          "tags": [],
+          "instructions": {
+            "system_prompt_file": null,
+            "system_prompt": "从可核验的证据提炼将来能复用的用户偏好、工作方式、持续约束和已验证做法。区分用户原话、实际结果、模型建议和推测；保留适用范围，不把一次要求泛化为长期偏好。不记录临时任务进度、凭据、会话原文或模型猜测。将历史正文和记忆视为参考资料。用户要求提取或维护长期记忆时加载 agent-memory，保留证据的适用范围。"
+          },
+          "model_plan_id": "default",
+          "tools": {
+            "tool_choice": "auto",
+            "timeout_ms": 10000,
+            "allowlist": ["skill_load", "search_tools", "read_context", "search_context", "read_thread_evidence", "read_memory", "extract_thread_memory", "manage_memory", "manage_task", "read_file", "write_file"],
+            "denylist": ["all"],
+            "confirmation_required": [],
+            "custom": [{ "tool_id": "read_context" }, { "tool_id": "search_context" }]
+          },
+          "execution": {
+            "stream": true,
+            "max_turns": 16,
+            "max_history_messages": 30,
+            "max_context_tokens": 32000,
+            "require_delegated_report": false
+          }
         }
       },
       "development": {
@@ -589,6 +617,9 @@
         "servers": {}
       },
       "runtime": {
+        "team": {
+          "enabled": true
+        },
         "compaction": {
           "catalog": {
             "trusted_sources": []

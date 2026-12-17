@@ -34,14 +34,9 @@
   line-height: 1.5;
 }
 .port-editor .workspace-dialog-grid :is(input, select) { box-sizing: border-box; }
+.port-editor-host { display: grid; align-content: start; gap: 5px; min-width: 0; }
 .port-editor .port-editor-options { grid-template-columns: minmax(0, 1fr) minmax(95px, .45fr); }
-.port-editor .workspace-dialog-error {
-  flex: none;
-  max-height: min(6em, 22dvh);
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
+.port-editor .workspace-dialog-header h2 { line-height: 20px; }
 .port-editor .workspace-dialog-header,
 .port-editor .workspace-dialog-actions { flex: none; }
 .port-editor .workspace-dialog-actions {

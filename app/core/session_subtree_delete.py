@@ -667,6 +667,7 @@ class SessionSubtreeDeleteService:
                 f"error={type(error).__name__}, sqlite_code={getattr(error, 'sqlite_errorcode', None)}"
             ) from error
         try:
+            control.settle_collaboration_for_session_delete()
             advanced = control.cas_fence_transition(
                 _FENCE_INITIAL_GENERATION, "deleting"
             )

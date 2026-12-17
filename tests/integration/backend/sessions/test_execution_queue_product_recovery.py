@@ -244,6 +244,10 @@ async def test_interrupt_paused_execution_continues_queued_input(communication_c
             assert connection.execute("SELECT outcome FROM executions WHERE job_id=?", (first["job_id"],)).fetchone() == ("cancelled",)
         idle = (await case.client.get("/api/v1/jobs/control", params=query)).json()["data"]
         assert idle["state"] == "idle" and not idle["can_resume"]
+        initial_wire = case.request(first_call)
+        successor_wire = case.request(queued_call)
+        assert successor_wire["messages"][:len(initial_wire["messages"])] == initial_wire["messages"]
+        assert successor_wire["tools"] == initial_wire["tools"]
         assert [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"] == [first_call, queued_call]
     finally:
         control.release(first_call, "model.response_ready")
@@ -412,7 +416,11 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
             assert [row[2] for row in executions[1:]] == ["completed", "completed"]
             assert connection.execute("SELECT COUNT(*) FROM turn_acceptances").fetchone() == (2,)
             assert connection.execute("SELECT COUNT(*) FROM execution_queue_pause").fetchone() == (0,)
-        wire = json.dumps(case.request(continued_call)["messages"], ensure_ascii=False)
+        initial_wire = case.request(first_call)
+        resumed_wire = case.request(continued_call)
+        assert resumed_wire["messages"][:len(initial_wire["messages"])] == initial_wire["messages"]
+        assert resumed_wire["tools"] == initial_wire["tools"]
+        wire = json.dumps(resumed_wire["messages"], ensure_ascii=False)
         assert original in wire and "保存上下文后等待继续" in wire
         assert "之后处理的输入" not in wire and "不能注入后继执行" not in wire
         assert [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"] == [first_call, continued_call, queued_call]

@@ -112,7 +112,8 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     name: f"{public_pb2.DESCRIPTOR.package}.{name}"
     for name in (
         "AgentDTO", "ModelPlansDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
-        "PendingRequestReorderRequest", "UserQuestionDTO", "UserQuestionSummaryDTO", "UserQuestionPageDTO",
+        "PendingRequestReorderRequest", "PendingRequestWithdrawalRequest", "PendingRequestWithdrawalDTO",
+        "UserQuestionDTO", "UserQuestionSummaryDTO", "UserQuestionPageDTO",
         "ThreadActivityNotice", "ThreadActivityNoticePage", "ThreadNoticeScope", "ThreadNoticeState",
         "ResourceNavigationRequest", "ResourceNavigationResultDTO", "ComposerSkillDTO",
         "ThreadItemInspectionRequest", "ThreadItemInspectionDTO",
@@ -132,7 +133,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "BrowserResourceCreateRequest", "BrowserResourceOperationRequest",
         "WorkspaceResourceCommandRequest", "ResourceTransportGrantDTO",
         "SessionResourceDTO", "SessionResourceListDTO", "SessionResourceControlRequest", "SessionResourceControlResultDTO",
-        "JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO", "JobDispatchSnapshotDTO",
+        "JobDTO", "StepDTO", "JobControlRequest", "JobControlResponseDTO",
         "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
         "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
         "MessageRunRequest", "ComposerInputAccepted", "MessageSubmissionResultDTO",
@@ -147,6 +148,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "SessionCatalogPageDTO", "SessionCatalogBreadcrumbDTO",
         "SessionCatalogSearchResultsDTO", "SessionCatalogExportDTO",
         "SessionCatalogVersionDTO", "NavigationSnapshotDTO", "SessionCatalogSyncDTO",
+        "HistorySourceDirectoryRequest", "HistorySourceDirectoryPage",
         "WorkspaceSearchCapabilitiesDTO", "WorkspaceSearchRequest", "WorkspaceSearchResultDTO",
         "SessionTurnBootstrapDTO", "TurnHistoryLoadRequest", "TurnHistoryPageDTO", "ThreadAttachmentListDTO", "TurnToolResultDTO", "ThreadToolResultListDTO",
         "TurnMessageSearchRequest", "TurnMessageSearchResultsDTO",
@@ -193,7 +195,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
 GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     name: f"{gateway_public_pb2.DESCRIPTOR.package}.{name}"
     for name in (
-        "GatewayManagementDirectoryDTO", "GatewayManagementTargetDTO",
+        "GatewayManagementDirectoryDTO", "GatewayManagementTargetDTO", "UpdateReverseGatewayAccessRequest",
         "GatewayDirectoryListDTO", "NativeDirectoryBindRequest",
         "NativeDirectoryBindingDTO", "NativeDirectoryResolveDTO",
         "GatewayResourceAddressRequest", "GatewayThreadAddressRequest", "GatewayResourceAddressDTO",

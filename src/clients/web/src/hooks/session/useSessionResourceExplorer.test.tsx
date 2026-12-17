@@ -192,7 +192,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
       await act(async () => { renderer!.unmount(); });
       expect(registrations).toHaveLength(1);
       expect(removed).toEqual([originalOwner]);
-      await expect(originalOwner.refresh(TEST_GATEWAY_WORKSPACE_REQUEST_TARGET, handle.driver.current(), 0, new AbortController().signal)).rejects.toThrow('owner 已离开');
+      await expect(originalOwner.refresh(TEST_GATEWAY_WORKSPACE_REQUEST_TARGET, handle.driver.current(), 0, new AbortController().signal)).rejects.toThrow("会话目录所属工作区已断开");
     } finally { act(() => renderer?.unmount()); registration.mockRestore(); fixture.runtime.dispose(); }
   });
   for (const mode of ["展开", "定位续页"] as const) {

@@ -241,7 +241,7 @@ class AgentSummarizationCompactor:
                  policy_owner: CompactionPolicyOwner | None = None) -> None:
         self._config, self._saver, self._registry, self._sessions = config_service, saver, registry, sessions
         self._preparation_scopes: dict[MutationIntentOwner, _PreparationScope] = {}
-        self._foreground_waits: dict[MutationIntentOwner, str] = {}
+        self._foreground_waits: dict[MutationIntentOwner, tuple[str, bool]] = {}
         self._scope_lock = RLock()
         self.policy_owner = policy_owner
         from app.runtime.compaction_observation import CompactionObservationWriter
@@ -1045,8 +1045,9 @@ class AgentSummarizationCompactor:
     def _progress(self, owner: MutationIntentOwner) -> ThreadCompactionStatusDTO:
         progress = ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id, status="idle")
         with self._scope_lock:
-            waiting_task_id = self._foreground_waits.get(owner)
-        if waiting_task_id is not None:
+            waiting = self._foreground_waits.get(owner)
+        if waiting is not None:
+            waiting_task_id, has_predecessor = waiting
             handle = self._registry.get_handle(owner.session_id, waiting_task_id)
             if handle is not None:
                 if handle.status == "pending":
@@ -1054,7 +1055,8 @@ class AgentSummarizationCompactor:
                                                      status="waiting", task_id=waiting_task_id)
                 if handle.status == "running":
                     return ThreadCompactionStatusDTO(session_id=owner.session_id, thread_id=owner.thread_id,
-                                                     status="compressing", task_id=waiting_task_id)
+                                                     status="recompressing" if has_predecessor else "compressing",
+                                                     task_id=waiting_task_id)
             # 前台异常由当前执行终态报告，重试期间也不重复报手动任务错误。
             return progress
         candidate = self._saver._storage.compactions.current_status(owner.session_id, owner.thread_id, manual_only=True)
@@ -1141,7 +1143,7 @@ class AgentSummarizationCompactor:
         ids = tuple(item_ids) if item_ids is not None else await run_sync_shielded(self.source_item_ids, owner, checkpoint_ns=checkpoint_ns)
         if not ids:
             return None
-        # 保留估算不改变提案身份；手动入口没有新容量约束时仍复用原候选。
+        # 常规准备复用同一容量和策略下的提案；前台重压缩时另核对保留输入。
         target_hash = None if target_constraint is None else sha256_jcs({
             key: target_constraint[key] for key in ("capacity", "policy")
         })
@@ -1157,6 +1159,29 @@ class AgentSummarizationCompactor:
         task_id = f"compaction-{create_uuid_hex()}"
         candidates = self._saver._storage.compactions
         model_hash = sha256_jcs(model_plan["models"])
+        predecessor = None
+        if predecessor_candidate_id is not None:
+            predecessor = await run_sync_shielded(
+                candidates.read, owner.session_id, owner.thread_id, predecessor_candidate_id,
+                checkpoint_ns=checkpoint_ns,
+            )
+            if foreground and predecessor.predecessor is not None and compaction_selection_ids(predecessor, ids) == ids:
+                # 已模拟过同范围的二次摘要，由调用方报告当前预算不足。
+                return None
+            retained_tokens = target_constraint.get("retained_input_tokens")
+            if (type(retained_tokens) is int and target_hash == predecessor.target_constraint_hash
+                    and model_hash == predecessor.model_config_hash):
+                original = self._registry.get_handle(owner.session_id, predecessor.task_id)
+                if original is None:
+                    raise RuntimeError("compaction-task-unavailable: 前序摘要缺少原后台任务")
+                ref, namespace, _ = CompactionTaskHandler.descriptor_input(original.descriptor)
+                previous = await run_sync_shielded(
+                    candidates.read_task_input, owner.session_id, owner.thread_id, ref, checkpoint_ns=namespace,
+                )
+                previous_tokens = (previous.target_constraint or {}).get("retained_input_tokens")
+                if type(previous_tokens) is int and retained_tokens > previous_tokens:
+                    # 只有已证实的前台剩余预算收窄才细化目标身份，避免重复生成同范围摘要。
+                    target_hash = sha256_jcs({"target": target_hash, "retained_input_tokens": retained_tokens})
         proposal = await run_sync_shielded(candidates.existing_proposal, owner.session_id, owner.thread_id, ids,
                                           model_config_hash=model_hash, target_constraint_hash=target_hash, checkpoint_ns=checkpoint_ns)
         if proposal is not None:
@@ -1174,9 +1199,10 @@ class AgentSummarizationCompactor:
                 handle = await self._registry.retry_derived(owner.session_id, original.task_id, deadline=compaction_deadline(absolute), validate=self._validate_retry)
                 return await self.request_application(handle)
             # 只有这次显式手动操作可发起新评估；普通 prepare 始终观察原失败事实。
-        predecessor = (await run_sync_shielded(candidates.read, owner.session_id, owner.thread_id, predecessor_candidate_id, checkpoint_ns=checkpoint_ns)
-                       if predecessor_candidate_id is not None else
-                       await run_sync_shielded(candidates.reusable_prefix, owner.session_id, owner.thread_id, ids, checkpoint_ns=checkpoint_ns))
+        if predecessor is None:
+            predecessor = await run_sync_shielded(
+                candidates.reusable_prefix, owner.session_id, owner.thread_id, ids, checkpoint_ns=checkpoint_ns,
+            )
         same_range = predecessor is not None and (compaction_selection_ids(predecessor, ids) == ids or ids == (f"item-summary-{predecessor.candidate_id}",))
         if same_range and predecessor is not None and predecessor.model_config_hash == model_hash and target_hash in (None, predecessor.target_constraint_hash):
             previous_handle = self._registry.get_handle(owner.session_id, predecessor.task_id)
@@ -1261,7 +1287,7 @@ class AgentSummarizationCompactor:
             handle.session_id, handle.thread_id, ref, checkpoint_ns=namespace)
         frozen = value.frozen
         with self._scope_lock:
-            self._foreground_waits[owner] = handle.task_id
+            self._foreground_waits[owner] = (handle.task_id, frozen.predecessor is not None)
         try:
             self.notify_progress(owner)
             while True:

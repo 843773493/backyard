@@ -356,10 +356,10 @@ try {
       await expect(defaults).toBeHidden();
       defaults = await openDefaults(page, true);
       await expect(deliveryChoice(defaults, '执行结束后')).toHaveAttribute('aria-checked', 'true');
-      await deliveryChoice(defaults, '执行打断后').click({ delay: 120 });
+      await deliveryChoice(defaults, '等待当前执行被打断后投递').click({ delay: 120 });
       await expect(defaults).toBeHidden();
       defaults = await openDefaults(page, true);
-      await expect(deliveryChoice(defaults, '执行打断后')).toHaveAttribute('aria-checked', 'true');
+      await expect(deliveryChoice(defaults, '等待当前执行被打断后投递')).toHaveAttribute('aria-checked', 'true');
       await deliveryChoice(defaults, '执行结束后').click({ delay: 120 });
       await expect(defaults).toBeHidden();
       const idleBox = await primaryBox();

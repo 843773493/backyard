@@ -16,8 +16,12 @@ from app.core.session_control_store.fork_retention_release import (
     prepare_fork_retention_release,
     read_fork_retention_lease,
     read_fork_retention_releases,
+    settle_fork_retention_lease,
 )
 from app.core.session_lifecycle_gate import NavigationTopologyGate, SessionLifecycleGate
+from app.services.infrastructure.rollout_context.storage.fork_retention import (
+    release_fork_reference,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.service import (
@@ -128,58 +132,17 @@ async def _release_source_retention(
                 raise RuntimeError("fork retention release 缺少可恢复的原 source lease")
         finally:
             control.close()
-        index_path = storage.index_path(
-            record.source_session_id, record.checkpoint_ns, thread_id=record.source_thread_id,
-        )
-        if not native_io_path(index_path).is_file():
-            if claim.state != "preparing":
-                detail = (
-                    "active fork retention source index 缺失: "
-                    f"session_id={record.source_session_id}, thread_id={record.source_thread_id}, "
-                    "artifact=source_index, stage=retention_release"
-                )
-                logger.error("%s; path=%s", detail, index_path)
-                raise RuntimeError(detail)
-        else:
-            with (
-                storage._lock(record.source_thread_id, record.checkpoint_ns, session_id=record.source_session_id),
-                storage._connect(record.source_thread_id, record.checkpoint_ns, session_id=record.source_session_id) as connection,
-            ):
-                storage._require_current_rollout_format(connection)
-                owner = connection.execute("SELECT session_id, thread_id FROM database_meta WHERE singleton_id = 1").fetchone()
-                if owner != (record.source_session_id, record.source_thread_id):
-                    raise RuntimeError("fork retention release source rollout owner 不一致")
-                refs = connection.execute(
-                    "SELECT owner_session_id, status FROM retention_refs WHERE reference_kind = 'fork' AND reference_id = ?",
-                    (record.fork_retention_claim_id,),
-                ).fetchall()
-                if (claim.state == "active" and not refs) or any(
-                    row[0] != record.target_session_id or row[1] not in {"active", "released"} for row in refs
-                ):
-                    raise RuntimeError("fork retention release source ref 缺失或与 target 前像冲突")
-                connection.execute(
-                    "UPDATE retention_refs SET status = 'released' WHERE reference_kind = 'fork' "
-                    "AND reference_id = ? AND owner_session_id = ? AND status = 'active'",
-                    (record.fork_retention_claim_id, record.target_session_id),
-                )
+        source_view_id = capture.captured_point.source_view_id if capture.source_point_json is not None else None
+        if release_fork_reference(
+            storage, session_id=record.source_session_id, thread_id=record.source_thread_id,
+            checkpoint_ns=record.checkpoint_ns, fork_id=record.fork_retention_claim_id,
+            target_session_id=record.target_session_id, view_id=source_view_id, require_reference=claim.state == "active",
+        ):
             await observe_phase(record.fork_retention_claim_id, "fork.retention.release.source_ref_released")
         if lease is not None:
             control = SessionControlStore(source_control_path)
             try:
-                with control._write_transaction() as connection:
-                    current = read_fork_retention_lease(control, capture, expected_generation=record.source_lifecycle_generation)
-                    if current != lease:
-                        raise RuntimeError("fork retention release source lease/token 已漂移")
-                    if lease.state == "active":
-                        lease = control.mark_lease_settling(
-                            lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token,
-                            transaction_connection=connection,
-                        )
-                    if lease.state == "settling":
-                        control.settle_lease(
-                            lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token,
-                            outcome="completed", transaction_connection=connection,
-                        )
+                settle_fork_retention_lease(control, capture, lease)
             finally:
                 control.close()
             await observe_phase(record.fork_retention_claim_id, "fork.retention.release.source_lease_settled")

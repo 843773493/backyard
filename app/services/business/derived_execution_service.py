@@ -71,18 +71,19 @@ class DerivedExecutionService:
 
     async def find_evaluation(
         self, session_id: str, thread_id: str, owner: PersistentTaskEvaluationOwner,
-    ) -> DerivedExecutionDTO | None:
+    ) -> tuple[DerivedExecutionDTO | None, bool]:
         task_id = f"derived-{self._evaluation_key(session_id, owner)}"
         async with self._store.admission(session_id):
             self._store.resolve_thread(session_id, thread_id)
             handle = self._registry.get_handle(session_id, task_id)
             if handle is None:
-                return None
+                return None, False
             self._check_scope(handle, thread_id)
             if handle.descriptor.payload.get("evaluation_owner") != owner.model_dump(mode="json"):
                 raise DerivedExecutionConflictError("派生判断与原 Run 归属不一致")
         await self._registry.recover_derived_thread(session_id, thread_id)
-        return await self._snapshot(await self._read_handle(session_id, thread_id, task_id))
+        handle = await self._read_handle(session_id, thread_id, task_id)
+        return await self._snapshot(handle), handle.status == "failed" and handle.metadata.get("holder_lost") is True
 
     @staticmethod
     def _submission_identity(session_id: str, idempotency_key: str) -> str:
@@ -110,8 +111,13 @@ class DerivedExecutionService:
     ) -> DerivedExecutionDTO:
         submission = request.model_dump(mode="json", exclude={"foreground"})
         if bounded_text is not None:
-            if evaluation is not None or request.source is not None or request.allowed_tool_ids or request.model_plan_id is None:
-                raise ValueError("有界派生需要显式模型方案，不能混用历史来源、工具或自动化判断")
+            if request.source is not None or request.allowed_tool_ids:
+                raise ValueError("有界派生不能混用历史来源或工具")
+            if bounded_text.view_id is None:
+                if evaluation is None or evaluation.batch_key is None:
+                    raise ValueError("外部证据正文只接受持久任务已冻结的批次")
+            elif evaluation is not None or request.model_plan_id is None:
+                raise ValueError("本地有界派生需要显式模型方案")
             submission["bounded_text"] = bounded_text.model_dump(mode="json")
         if naming_adoption is not None:
             if bounded_text is None:
@@ -160,7 +166,7 @@ class DerivedExecutionService:
                 gateway_id = get_current_gateway_id()
                 initial_tool_set = None
                 allowed_tool_ids = tuple(request.allowed_tool_ids)
-                if evaluation is not None and gateway_id is not None:
+                if evaluation is not None and bounded_text is None and gateway_id is not None:
                     policies, initial_tool_set = await run_sync_shielded(self._tool_settings().derived_tools, agent_id, None)
                     allowed_tool_ids = tuple(policies)
                 elif allowed_tool_ids:
@@ -275,6 +281,30 @@ class DerivedExecutionService:
     async def cancel(self, session_id: str, thread_id: str, task_id: str) -> DerivedExecutionDTO:
         await self._read_handle(session_id, thread_id, task_id)
         return await self._snapshot(await self._registry.cancel(session_id, task_id))
+
+    async def read_completed_text(self, receipt: DerivedExecutionDTO, *, max_bytes: int) -> str:
+        """内部派生消费者按完成回执读取正文，仍由原 owner 核对引用。"""
+        handle = await self._read_handle(receipt.session_id, receipt.thread_id, receipt.task_id)
+        result = receipt.result
+        if handle.status != "completed" or result is None or result.output_refs_truncated:
+            raise ValueError("派生执行没有完整文本结果")
+
+        def read() -> str:
+            frozen = self._handler.read_input(handle)
+            ids = tuple(ref.item_id for ref in result.output_refs)
+            rows = self._saver._storage.storage.read_item_projections(
+                handle.session_id, handle.thread_id, checkpoint_ns=frozen.checkpoint_ns, item_ids=ids,
+            )
+            if tuple((row["item_id"], row["content_hash"]) for row in rows) != tuple(
+                (ref.item_id, ref.content_hash) for ref in result.output_refs
+            ):
+                raise RuntimeError("派生结果与原完成回执不一致")
+            text = "".join(str(row["content"]) for row in rows)
+            if any(row["content_truncated"] for row in rows) or len(text.encode()) > max_bytes:
+                raise ValueError("派生文本超出结果预算")
+            return text
+
+        return await run_sync_shielded(read)
 
     async def usage(self, receipt: DerivedExecutionDTO) -> DerivedUsage | None:
         async with self._store.admission(receipt.session_id):

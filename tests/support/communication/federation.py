@@ -21,6 +21,7 @@ from app.core.path_utils import get_session_path_resolver
 from app.core.workspace_identity import (
     workspace_identity_path,
 )
+from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from tests.harness.python.run_context import TestRunContext
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
@@ -118,6 +119,7 @@ async def open_communication_triad(
     on_sshd_started: Callable[[subprocess.Popen[str], Path], None] | None = None,
     same_backend_routes: bool = False,
     entry_nodes: tuple[str, ...] = ("a",),
+    grant_reverse_access: bool = True,
 ) -> AsyncIterator[dict[str, CommunicationNode]]:
     ports = ports or integration_ports_for_file(context.test_file)
     root = context.project_root
@@ -233,12 +235,18 @@ async def open_communication_triad(
                 config_path = prepare_test_home(gateway_homes[name])
                 payload = commentjson.loads(config_path.read_text())
                 python = resolve_workspace_python_executable(root)
-                payload.setdefault("settings", {}).setdefault("gateway", {})["workspaces"] = [{
+                settings = payload.setdefault("settings", {}).setdefault("gateway", {})
+                settings["workspaces"] = [{
                     "kind": "remote_gateway", "connection_id": "rgw_c3_" + peer, "name": "C3 " + peer,
                     "host": "127.0.0.1", "port": ports.port(60), "username": username, "private_key_path": str(private_key),
                     "remote_gateway_port": ports.port(peer_offset + 1), "activate": False,
                     "remote_pair_command": f"cd {shlex.quote(str(root))} && {shlex.quote(str(python))} -m app.gateway.federation_pairing",
                 } for peer, peer_offset in targets]
+                if grant_reverse_access:
+                    # 协作装具显式允许测试节点中继；准入验收使用真实默认拒绝。
+                    policy = settings.setdefault("permissions", {}).setdefault("federation", {})
+                    policy.setdefault("rules", []).extend({"capability": "transit", "effect": "allow",
+                        "principal_ref": principal_ref_for_gateway(gateway_nodes[peer][2])} for peer, _ in targets)
                 config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
             gateway = await asyncio.to_thread(
                 start_gateway_process, workspace_root=workspace, port=ports.port(offset + 1),
@@ -300,6 +308,19 @@ async def open_communication_triad(
                 await asyncio.sleep(0.05)
         for name, _ in entries:
             assert sorted(nodes[name].channels()) == sorted((nodes[peer].gateway_id, "outbound") for peer, _ in targets)
+            if grant_reverse_access:
+                client = nodes[name].client
+                async with asyncio.timeout(10):
+                    while True:
+                        directory = (await client.get("/api/gateway/management/gateways")).raise_for_status().json()["data"]
+                        connections = [item for item in directory["items"] if item["connection_kind"] == "remote_gateway"]
+                        if len(connections) == len(targets) and all(item["reverse_access_revision"] for item in connections):
+                            break
+                        await asyncio.sleep(0.05)
+                for item in connections:
+                    (await client.put(f"/api/gateway/remote-gateways/{item['gateway_connection_id']}/reverse-access", json={
+                        "expected_revision": item["reverse_access_revision"], "allowed": True,
+                    })).raise_for_status()
         for name, _ in targets:
             assert sorted(nodes[name].channels()) == sorted((nodes[peer].gateway_id, "inbound") for peer, _ in entries)
         assert len({node.workspace_id for node in nodes.values()}) == (1 if same_backend_routes else 3)

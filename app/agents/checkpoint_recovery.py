@@ -34,8 +34,8 @@ from app.services.orchestration.event_stream.contracts import AgentEventSource
 GRAPH_EXECUTION_METADATA = "boxteam_graph_execution"
 GRAPH_RECOVERY_SHAPE_METADATA = "boxteam_graph_recovery_shape"
 GRAPH_RECOVERY_EXTENSIONS_METADATA = "boxteam_graph_recovery_extensions"
-RECOVERABLE_DIRECT_TOOLS = frozenset({"send_message_to_session", "wait_for_session"})
-RECOVERABLE_EXTENSION_TOOLS = frozenset({"read_context", "send_channel_message", "send_message_to_team"})
+RECOVERABLE_DIRECT_TOOLS = frozenset({"send_message_to_thread", "wait_for_thread"})
+RECOVERABLE_EXTENSION_TOOLS = frozenset({"read_context", "send_channel_message"})
 
 
 class CheckpointRecoveryRejectedError(RuntimeError):

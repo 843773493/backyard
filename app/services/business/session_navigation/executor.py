@@ -125,6 +125,7 @@ class NavigationMutationExecutor:
         delete_runner: DeleteRunner | None = None,
         archive_admission: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
         stop_for_archive: Callable[[str, str | None], Awaitable[None]] | None = None,
+        publish_archive: Callable[[str], None] | None = None,
     ) -> None:
         if not isinstance(store, SessionCatalogStore):
             raise TypeError(f"store 必须是 SessionCatalogStore: {store!r}")
@@ -139,6 +140,7 @@ class NavigationMutationExecutor:
         self._delete_runner = delete_runner
         self._archive_admission = archive_admission
         self._stop_for_archive = stop_for_archive
+        self._publish_archive = publish_archive
         self._gate = (
             gate if gate is not None else NavigationTopologyGate(store.sessions_root)
         )
@@ -353,6 +355,9 @@ class NavigationMutationExecutor:
             logger.exception("会话归档未完成: operation_id=%s, session_id=%s", record.operation_id, session_id)
             async with self._node_mutation_admission(record):
                 self._reject(record, error, claim=False)
+        else:
+            if self._publish_archive is not None:
+                self._publish_archive(session_id)
         self._notify_directory(session_id)
 
     # ------------------------------------------------------------------

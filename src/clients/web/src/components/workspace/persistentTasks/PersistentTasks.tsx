@@ -1,3 +1,5 @@
+import PathLabel from '../../feedback/PathLabel.js';
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import { formatLocalTimestamp } from "../../../utils/format";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +11,7 @@ import { usePersistentTasks } from "../../../hooks/persistentTasks/usePersistent
 import { availableTaskActions, type DispatchPersistentTaskAction, type PersistentTaskAction, type PersistentTaskActionSource, type TaskMutation } from "../../../hooks/persistentTasks/taskActions";
 import { errorMessage } from "../../../utils/errorMessage";
 import TooltipButton from "../../overlays/TooltipButton";
+import ListFeedback from '../../feedback/ListFeedback.js';
 import TaskEditor, { configurationProblem, type TaskTemplate } from "./TaskEditor";
 import TaskGoalDetail from "./TaskGoalDetail";
 import TaskRunHistory from "./TaskRunHistory";
@@ -26,10 +29,10 @@ const persistentTaskTemplates = [
 export type TaskViewIntent = { sequence: number } & (
   { action: "list" } | { action: Exclude<PersistentTaskAction, TaskMutation>; task: PersistentTaskDTO }
 );
-export default function PersistentTasks({ apiPort, target, sessionId, goalSessionId, onStatusChange, onOpenSession, onOpenThread, onAction, intent, active = true }: {
+export default function PersistentTasks({ apiPort, target, sessionId, goalSessionId, hostError, onOpenSession, onOpenThread, onAction, intent, active = true }: {
   apiPort: number; target: GatewayWorkspaceRequestTarget; sessionId?: string; goalSessionId: string | null;
   onOpenThread: (target: TaskThreadTargetDTO) => Promise<void>;
-  onStatusChange: (message: string) => void; onOpenSession: (sessionId: string) => Promise<void>;
+  hostError?: string; onOpenSession: (sessionId: string) => Promise<void>;
   active?: boolean;
   onAction: DispatchPersistentTaskAction;
   intent?: TaskViewIntent;
@@ -99,7 +102,8 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
     historyHeading.current?.focus();
   }, [intent?.sequence, task?.task_id]);
 
-  return <section className={`persistent-tasks panel-feedback-host${sessionId ? " persistent-tasks-session" : ""}${detailOpen ? " has-detail" : ""}${listItems.length ? " has-rows" : ""}`} aria-label={sessionId ? t("tasks.list.sessionAria") : t("tasks.list.workspaceAria")}>
+  const problemMessage = [hostError, navigationError, state.actionError, state.history?.error].filter(Boolean).join("\n");
+  return <section className={`persistent-tasks${sessionId ? " persistent-tasks-session" : ""}${detailOpen ? " has-detail" : ""}${listItems.length ? " has-rows" : ""}`} aria-label={sessionId ? t("tasks.list.sessionAria") : t("tasks.list.workspaceAria")}>
     <header className="persistent-task-heading">
       {detailOpen ? <TooltipButton className="persistent-task-back persistent-task-icon" type="button" disabled={preparing}
         aria-label={t("tasks.detail.back")} tooltip={t("tasks.detail.back")} onClick={back}>
@@ -109,30 +113,28 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
       {!sessionId && state.items.length > 0 ? <span className="persistent-task-count">
         {t("tasks.list.count", formatNumber(state.items.length))}
       </span> : null}
+      {problemMessage && <PanelFeedback message={problemMessage} />}
+      <TaskRuntimeStatus runtime={state.runtime} />
+      {state.loaded && state.listError && <PanelFeedback message={state.listError} retry={() => void state.refresh()} retrying={state.busy} />}
       <button className="persistent-task-primary" type="button" disabled={state.busy || preparing || editor?.template === null}
         onClick={() => { state.select(""); setEditor({ task: null, key: crypto.randomUUID(), template: null }); }}>
         <span className="codicon codicon-add" aria-hidden="true" />{t("tasks.list.create")}
       </button>
       <TooltipButton className="persistent-task-icon" type="button" disabled={state.busy}
         aria-label={t("tasks.list.refresh")} tooltip={t("tasks.list.refresh")} onClick={() => void state.refresh()}>
-        <span className={`codicon codicon-refresh${!state.loaded && !state.error ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />
+        <span className="codicon codicon-refresh" aria-hidden="true" />
       </TooltipButton>
     </header>
-    {navigationError || state.error || state.history?.error ? <div className="panel-feedback" role="alert">{[navigationError, state.error, state.history?.error].filter(Boolean).join("\n")}</div> : null}
-    <TaskRuntimeStatus runtime={state.runtime} />
+    {!state.loaded && state.listError ? <ListFeedback kind="error" message={state.listError} retry={() => void state.refresh()} retrying={state.busy} /> : null}
     <div className="persistent-task-layout">
-      <div className="persistent-task-list" aria-label={t("tasks.list.aria")} aria-busy={!state.loaded && !state.error}>
+      <div className="persistent-task-list" aria-label={t("tasks.list.aria")}>
+        {!state.loaded && !state.listError ? <ListFeedback kind="loading" message={t(sessionId ? "tasks.list.loadingSession" : "tasks.list.loadingWorkspace")} /> : null}
         {sessionId && !detailOpen && state.sessionGoal ? <TaskGoalDetail apiPort={apiPort} workspaceId={target}
           sessionId={sessionId} snapshot={state.sessionGoal}
           onHistory={sessionGoalTask ? () => void dispatch("history", sessionGoalTask) : undefined} /> : null}
         {sessionId && listItems.length > 0 ? <h3 className="persistent-task-list-label">{t("tasks.list.associated")}</h3> : null}
-        {!state.loaded && !state.error ? <div className="persistent-task-empty" role="status">
-          {sessionId ? t("tasks.list.loadingSession") : t("tasks.list.loadingWorkspace")}
-        </div> : null}
-        {state.loaded && !state.error && listItems.length === 0 ? <div className="persistent-task-empty">
-          <span className="codicon codicon-checklist" aria-hidden="true" />
-          {sessionId ? t("tasks.list.sessionEmpty") : t("tasks.list.empty")}
-        </div> : null}
+        {state.loaded && !state.listError && !listItems.length ? <ListFeedback kind="empty" icon="checklist"
+          message={t(sessionId ? "tasks.list.sessionEmpty" : "tasks.list.empty")} /> : null}
         {listItems.map((item) => <button className="persistent-task-row" type="button" key={item.task_id} aria-label={taskName(item)} aria-pressed={task?.task_id === item.task_id} onClick={() => void dispatch("details", item)}>
           <span className={`codicon codicon-${item.goal ? "target" : "checklist"}`} aria-hidden="true" />
           <strong>{taskName(item)}</strong>
@@ -181,7 +183,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
               <button disabled={state.busy || terminal} onClick={() => void dispatch("terminate", task)}>{t("tasks.action.terminate")}</button>
             </div>
             {problem ? <div className="bt-error-notice" role="alert">{problem}</div> : null}
-            <dl><dt>{t("tasks.editor.trigger")}</dt><dd>{taskSchedule(task)}</dd><dt>{t("tasks.detail.workTarget")}</dt><dd><code>{editable.action?.target_uri}</code></dd><dt>{t("tasks.detail.nextRun")}</dt><dd>{time(task.next_run_at)}</dd><dt>{t("tasks.detail.content")}</dt><dd><pre>{editable.context?.content}</pre></dd></dl>
+            <dl><dt>{t("tasks.editor.trigger")}</dt><dd>{taskSchedule(task)}</dd><dt>{t("tasks.detail.workTarget")}</dt><dd>{editable.action?.target_uri && <PathLabel path={editable.action.target_uri} />}</dd><dt>{t("tasks.detail.nextRun")}</dt><dd>{time(task.next_run_at)}</dd><dt>{t("tasks.detail.content")}</dt><dd><pre>{editable.context?.content}</pre></dd></dl>
             <details><summary>{t("tasks.detail.advanced")}</summary><p>{t("tasks.detail.dryRunHint")}</p><code>{t("tasks.detail.taskId", task.task_id)}</code><pre>{JSON.stringify(editable, null, 2)}</pre></details>
           </> : task.goal ? <>
             <TaskGoalDetail key={task.goal.session_id} apiPort={apiPort} workspaceId={target} sessionId={task.goal.session_id}

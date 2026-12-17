@@ -30,6 +30,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 SESSION_ID = "ses_019c38b8b88476a58ce3735618d44bc8"
 
@@ -115,7 +116,7 @@ def test_successful_seal_advances_only_manifest_changes(sealed_toolset_context, 
         assert changed.seal_binding.prefix.state.epoch.ordinal == 2
         assert changed.seal_binding.previous_assembly_id == unchanged.assembly_id
         assert first.turn_id == unchanged.turn_id == changed.turn_id == accepted["turn_id"]
-        assert saver.list_context_assemblies(SESSION_ID, thread) == (first, unchanged, changed)
+        assert read_retained_request_snapshots(saver._storage, SESSION_ID, thread) == (first, unchanged, changed)
 
 
 def test_prepare_boundary_switches_and_sealed_retry_keeps_applied(frozen_provider_activation,
@@ -212,7 +213,7 @@ def test_unregistered_thread_cannot_prepare_or_receive_applied_toolset(
         pytest.fail("未注册 thread 不应建立 execution admission")
     main_thread = _main_thread_id(saver)
     with pytest.raises(RolloutNotMaterializedError):
-        saver.list_context_assemblies(SESSION_ID, main_thread)
+        read_retained_request_snapshots(saver._storage, SESSION_ID, main_thread)
     assert not saver._storage.storage.root(SESSION_ID, thread_id=main_thread).exists()
     session_dir = saver._storage.storage._path_resolver.resolve_session_node(SESSION_ID)
     control = SessionControlStore(session_dir / "session-control.sqlite")
@@ -259,7 +260,7 @@ def test_sealed_retry_after_saver_restart_keeps_revision_and_bytes(frozen_provid
             assert replay["assembly_id"] == first_result["assembly_id"]
             assert restored.to_dict() == frozen
             assert restored.seal_binding.applied_toolset_revision == tools_a.revision
-            assert restarted.list_context_assemblies(SESSION_ID, thread) == (first,)
+            assert read_retained_request_snapshots(restarted._storage, SESSION_ID, thread) == (first,)
 
 
 def test_successful_seal_applies_toolset_to_published_child_thread(
@@ -307,7 +308,7 @@ def test_successful_seal_applies_toolset_to_published_child_thread(
     assert child.seal_binding.prefix.state.epoch.ordinal == 1
     main_thread = _main_thread_id(saver)
     with pytest.raises(RolloutNotMaterializedError):
-        saver.list_context_assemblies(SESSION_ID, main_thread)
+        read_retained_request_snapshots(saver._storage, SESSION_ID, main_thread)
     assert not saver._storage.storage.root(SESSION_ID, thread_id=main_thread).exists()
     store = SessionControlStore(session_dir / "session-control.sqlite")
     try:
@@ -335,7 +336,7 @@ def test_failed_seal_keeps_previous_applied_and_retries_atomically(
             )
         with pytest.raises(sqlite3.IntegrityError, match="toolset-seal-injected"):
             prepare(tools_b, key="b")
-        assert saver.list_context_assemblies(SESSION_ID, thread) == (first,)
+        assert read_retained_request_snapshots(saver._storage, SESSION_ID, thread) == (first,)
         assert saver.get_context_assembly(SESSION_ID, thread, assembly_id=first.assembly_id).to_dict() == before
         assert manager.prepare_pending() == pending
         with saver._context_reader.open_snapshot(SESSION_ID, thread) as snapshot:
@@ -352,7 +353,7 @@ def test_failed_seal_keeps_previous_applied_and_retries_atomically(
         assert changed.seal_binding.tool_set_snapshot_id == tools_b.snapshot_id
         assert changed.seal_binding.previous_assembly_id == first.assembly_id
         assert changed.seal_binding.prefix.state.epoch.ordinal == 2
-        assert saver.list_context_assemblies(SESSION_ID, thread) == (first, changed)
+        assert read_retained_request_snapshots(saver._storage, SESSION_ID, thread) == (first, changed)
 
 
 @pytest.mark.parametrize("change", ["policy_keys", "policy_version", "wire_tool_order"])

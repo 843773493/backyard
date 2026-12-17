@@ -126,37 +126,6 @@ def test_channel_epoch_must_strictly_advance(store: FederationControlStore) -> N
     assert record.channel_epoch == 2
 
 
-def test_route_hint_expires_and_is_not_authoritative(
-    store: FederationControlStore,
-) -> None:
-    now = datetime.now(UTC)
-    hint = store.record_route_hint(
-        gateway_id="gateway_c",
-        workspace_id="ws_c",
-        session_id="ses_c",
-        resolved_main_thread_id="thr_1",
-        catalog_revision="rev_1",
-        now=now,
-    )
-    assert hint.expires_at > now
-    assert (
-        store.read_route_hint(
-            gateway_id="gateway_c", workspace_id="ws_c", session_id="ses_c", now=now
-        )
-        is not None
-    )
-    # 过期后必须返回 None，不返回虚假默认值。
-    assert (
-        store.read_route_hint(
-            gateway_id="gateway_c",
-            workspace_id="ws_c",
-            session_id="ses_c",
-            now=now + timedelta(seconds=120),
-        )
-        is None
-    )
-
-
 def test_unregister_channel_returns_none_for_missing(store: FederationControlStore) -> None:
     store.unregister_channel(channel_instance_id="chan_missing")
     assert store.active_channels() == ()

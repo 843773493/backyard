@@ -107,8 +107,8 @@ async def test_message_uploads_are_independent_and_canonical_acceptance_protects
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="独立目录上传"))
     body = b"independent original bytes"
-    first = await container.message_service.create(session.session_id, MessageCreateRequest(content="第一个", attachments=[upload(body), upload(body)]))
-    second = await container.message_service.create(session.session_id, MessageCreateRequest(content="第二个", attachments=[upload(body)]))
+    first = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="第一个", attachments=[upload(body), upload(body)]))
+    second = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="第二个", attachments=[upload(body)]))
     refs = [*first.attachments, *second.attachments]
     assert len({ref.file_id for ref in refs}) == len({ref.directory_uri for ref in refs}) == 3
     for ref in refs:
@@ -151,7 +151,7 @@ async def test_regular_file_and_managed_attachments_share_history_and_fork_witho
                                gateway_authority=get_current_gateway_id())
     value = {"relative": file.name, "absolute": str(file), "uri": uri}[input_kind]
     session = await container.session_service.create(SessionCreateRequest(title="混合附件归属"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
         content="普通文件和上传目录使用各自owner", attachments=[
             AttachmentRef(file_id=value), upload(b"managed original"),
         ],
@@ -253,7 +253,7 @@ async def test_released_attachment_requires_reliable_original_when_opened_throug
 ) -> None:
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="原件版本不可用"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
         content="上传后尚未接受", attachments=[upload(b"rebuild requires original version")],
     ))
     ref, = message.attachments
@@ -287,7 +287,7 @@ async def test_upload_retry_keeps_identity_and_conflict_does_not_change_original
     session = await container.session_service.create(SessionCreateRequest(title="上传幂等"))
     body = b"frozen upload input"
     original = upload(body)
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(content="同一个消息", attachments=[original]))
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="同一个消息", attachments=[original]))
     store = container.attachment_blob_store
     retried = await store.persist_inline(session.session_id, [original], thread_id=message.thread_id, message_id=message.message_id)
     assert retried == message.attachments
@@ -304,7 +304,7 @@ async def test_upload_retry_keeps_identity_and_conflict_does_not_change_original
 async def test_recovery_distinguishes_unused_upload_and_durable_queued_input(startup_container: AppContainer, accepted: bool) -> None:
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="目录上传恢复"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(content="排队附件", attachments=[upload(b"queued input")]))
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="排队附件", attachments=[upload(b"queued input")]))
     if accepted:
         accept_queued_message(container.message_service, message)
     store = container.attachment_blob_store
@@ -338,7 +338,7 @@ async def test_local_fork_retains_directory_without_rewriting_canonical_history(
     for owner in (container.terminal_resource_owner, container.browser_resource_owner):
         monkeypatch.setattr(owner._transport, "list_resources", AsyncMock(return_value=[]))
     session = await container.session_service.create(SessionCreateRequest(title="目录 fork 来源"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(content="带目录的历史输入", attachments=[upload(b"fork retained directory")]))
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(content="带目录的历史输入", attachments=[upload(b"fork retained directory")]))
     accept_queued_message(container.message_service, message)
     context = _production_fork_context(container)
     before = container.checkpointer._storage.storage.read_items(session.session_id, message.thread_id)
@@ -379,7 +379,7 @@ async def test_remote_fork_copies_frozen_directory_after_live_source_is_removed(
     source_token = set_current_gateway_id("gateway_4aae160f813ed87bcf65a8bb8bfd3729")
     try:
         session = await source.session_service.create(SessionCreateRequest(title="跨工作区目录来源"))
-        message = await source.message_service.create(session.session_id, MessageCreateRequest(
+        message = await source.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
             content="冻结后移离原件", attachments=[upload(b"captured directory original")],
         ))
         accept_queued_message(source.message_service, message)
@@ -464,7 +464,7 @@ async def test_remote_fork_copies_frozen_directory_after_live_source_is_removed(
 async def directory_file_case(startup_container: AppContainer):
     container = startup_container
     session = await container.session_service.create(SessionCreateRequest(title="普通文件 owner 访问附件"))
-    message = await container.message_service.create(session.session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
         content="保留原件并生成处理结果", attachments=[upload("原件 Ω\n".encode())],
     ))
     accept_queued_message(container.message_service, message)

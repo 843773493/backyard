@@ -439,6 +439,13 @@ async def _proxy_workspace_request(
     segments = _workspace_path_segments(path)
     private_input_request = request.method == "POST" and segments == ["mcp", "private-headers"]
     configuration_request = (bool(segments) and segments[0] == "config") or private_input_request
+    history_evidence = (
+        request.method == "POST" and (
+            segments == ["sessions", "history", "evidence", "sources"]
+            or segments[:4:2] == ["sessions", "threads"]
+            and segments[4:] in (["history", "evidence"], ["history", "evidence", "validate"])
+        )
+    )
     file_download = segments in (["workspace", "files", "download"], ["resources", "browser-captures", "download"]) or (
         len(segments) == 4 and segments[0] == "sessions" and segments[2:] == ["attachments", "download"]
     )
@@ -447,6 +454,8 @@ async def _proxy_workspace_request(
     if auth is not None and auth.kind == "federation":
         entry_capabilities = await workspace_browser_capabilities(request, segments)
         if len(segments) == 6 and segments[0] == "sessions" and segments[2] == "threads" and segments[4] == "status-notices":
+            entry_capabilities = ("read",)
+        if history_evidence or request.method == "GET" and segments == ["sessions", "history", "evidence", "events"]:
             entry_capabilities = ("read",)
     if transfer is not None and auth is not None:
         if requested_gateway_id is None or requested_workspace_id is None:
@@ -621,6 +630,8 @@ async def _proxy_workspace_request(
             require_federation_capability(request, auth, "configuration_read")
             if request.method not in {"GET", "HEAD", "OPTIONS"}:
                 require_federation_capability(request, auth, "configuration_write")
+        if history_evidence and auth is not None:
+            require_federation_capability(request, auth, "read")
         if transfer is not None and auth is not None:
             for capability in transfer.capabilities:
                 require_federation_capability(request, auth, capability)
@@ -670,13 +681,13 @@ async def _proxy_workspace_request(
             if not checked.is_success:
                 return Response(content=checked.content, status_code=checked.status_code,
                                 headers=_response_headers(checked), media_type=media_type)
-        if configuration_request and not event_stream:
+        if (configuration_request or history_evidence) and not event_stream:
             try:
                 body = await response.aread()
             finally:
                 await response.aclose()
             assert auth is not None
-            require_federation_capability(request, auth, "configuration_read")
+            require_federation_capability(request, auth, "configuration_read" if configuration_request else "read")
             return Response(content=body, status_code=response.status_code,
                             headers=_response_headers(response), media_type=media_type)
         if navigation_deadline_at is not None:

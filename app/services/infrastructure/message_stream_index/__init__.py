@@ -170,7 +170,7 @@ class MessageStreamIndex:
 
     def settle(
         self, stream_id: str, execution_id: str, job_id: str, commit_id: int, outcome: str,
-        retire_after: int, process_files: int,
+        settled_at: int, process_files: int,
     ) -> None:
         with self._connection(write=True) as connection:
             result = connection.execute(
@@ -178,7 +178,7 @@ class MessageStreamIndex:
                 "retire_after=?, process_files=? WHERE stream_id=? AND retirement_state=0 "
                 "AND (execution_id IS NULL OR execution_id=?) AND (job_id IS NULL OR job_id=?) "
                 "AND (terminal_commit_id IS NULL OR terminal_commit_id<?)",
-                (execution_id, job_id, commit_id, outcome, retire_after, process_files,
+                (execution_id, job_id, commit_id, outcome, settled_at, process_files,
                  stream_id, execution_id, job_id, commit_id),
             )
             if not result.rowcount:
@@ -189,14 +189,15 @@ class MessageStreamIndex:
                 if row != (execution_id, job_id, commit_id, outcome, 0):
                     raise RuntimeError(f"消息流结算交接与已登记身份冲突: stream_id={stream_id}")
 
-    def due(
-        self, now: int, *, after: tuple[int, str], limit: int,
+    def retirement_candidates(
+        self, *, after: tuple[int, str], limit: int,
     ) -> list[tuple[int, str]]:
+        # 沿用原索引字段记录交接和排序。旧值即使在未来也已经完成交接。
         with self._connection() as connection:
             return connection.execute(
                 "SELECT retire_after, stream_id FROM activity_streams WHERE retirement_state < 2 "
-                "AND retire_after IS NOT NULL AND retire_after<=? AND (retire_after, stream_id)>(?,?) "
-                "ORDER BY retire_after, stream_id LIMIT ?", (now, *after, limit),
+                "AND retire_after IS NOT NULL AND (retire_after, stream_id)>(?,?) "
+                "ORDER BY retire_after, stream_id LIMIT ?", (*after, limit),
             ).fetchall()
 
     def publish_expiry(self, stream: StreamRecord) -> None:
@@ -259,29 +260,39 @@ class MessageStreamIndex:
             ).fetchone()
             if source is None:
                 return ThreadActivityNoticePage()
-            return self._page(connection, source[0], None)
+            return self._page(connection, source[0])
 
-    def older_page(self, thread_id: str, stream_id: str, after: str) -> ThreadActivityNoticePage | None:
+    def adjacent_page(
+        self, thread_id: str, stream_id: str, notice_id: str, *, newer: bool,
+    ) -> ThreadActivityNoticePage | None:
         with self._connection() as connection:
             cursor = connection.execute(
                 "SELECT a.position FROM failed_activities a JOIN activity_streams s USING (stream_id) "
                 "WHERE s.thread_id=? AND a.stream_id=? AND a.notice_id=?",
-                (thread_id, stream_id, after),
+                (thread_id, stream_id, notice_id),
             ).fetchone()
-            return self._page(connection, stream_id, cursor[0]) if cursor is not None else None
+            return self._page(connection, stream_id, cursor[0], newer=newer) if cursor is not None else None
 
     @staticmethod
-    def _page(connection: sqlite3.Connection, stream_id: str, before: int | None) -> ThreadActivityNoticePage:
+    def _page(
+        connection: sqlite3.Connection, stream_id: str, position: int | None = None, *, newer: bool = False,
+    ) -> ThreadActivityNoticePage:
         sql = "SELECT notice_id, kind, status, message FROM failed_activities WHERE stream_id=?"
         scope: tuple[str | int, ...] = (stream_id,)
-        if before is not None:
-            sql += " AND position<?"
-            scope += (before,)
-        rows = connection.execute(sql + " ORDER BY position DESC LIMIT ?", (*scope, NOTICE_PAGE_SIZE + 1)).fetchall()
+        if position is not None:
+            sql += " AND position>?" if newer else " AND position<?"
+            scope += (position,)
+        direction = "ASC" if newer else "DESC"
+        rows = connection.execute(f"{sql} ORDER BY position {direction} LIMIT ?", (*scope, NOTICE_PAGE_SIZE + 1)).fetchall()
+        more = len(rows) > NOTICE_PAGE_SIZE
+        page = rows[:NOTICE_PAGE_SIZE]
+        if newer:
+            page.reverse()
         return ThreadActivityNoticePage(
             items=[ThreadActivityNotice(notice_id=row[0], kind=row[1], status=row[2], message=row[3])
-                   for row in rows[:NOTICE_PAGE_SIZE]],
-            next_after=rows[NOTICE_PAGE_SIZE - 1][0] if len(rows) > NOTICE_PAGE_SIZE else None,
+                   for row in page],
+            next_after=page[-1][0] if page and (newer or more) else None,
+            previous_before=page[0][0] if page and (more if newer else position is not None) else None,
         )
 
     def verify(self, thread_id: str, stream_id: str, notice_ids: set[str]) -> set[str]:

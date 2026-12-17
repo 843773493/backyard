@@ -1,4 +1,5 @@
-import { failureSummary } from "../../../../shared/core/failurePresentation";
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import { ActionButton } from '../feedback/ActionButton.js';
 import { t } from "../../../../shared/core/i18n/index.js";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { errorMessage } from "../../utils/errorMessage";
@@ -8,6 +9,7 @@ interface WarmActionDialogProps {
   open: boolean;
   title: string;
   description?: string;
+  problem?: string;
   inputLabel?: string;
   initialValue?: string;
   inputMaxLength?: number;
@@ -22,10 +24,21 @@ interface WarmActionDialogProps {
   onConfirm: (value: string) => Promise<void>;
 }
 
+export function DialogActions({ pending, disabled, danger, label, onClose }: {
+  pending: boolean; disabled?: boolean; danger?: boolean; label: string; onClose: () => void;
+}) {
+  return <footer className="workspace-dialog-actions">
+    <button type="button" disabled={pending} onClick={onClose}>{t("dialogs.cancel")}</button>
+    <ActionButton type="submit" className={danger ? "workspace-dialog-danger" : "workspace-dialog-primary"}
+      busy={pending} disabled={disabled} label={label} />
+  </footer>;
+}
+
 export default function WarmActionDialog({
   open,
   title,
   description,
+  problem,
   inputLabel,
   initialValue = "",
   inputMaxLength = 200,
@@ -91,6 +104,7 @@ export default function WarmActionDialog({
       >
         <header className="workspace-dialog-header">
           <h2 id={titleId}>{title}</h2>
+          {(error || problem) && <PanelFeedback message={[error, problem].filter(Boolean).join("\n")} />}
           <button
             type="button"
             className="workspace-dialog-icon-button"
@@ -132,17 +146,8 @@ export default function WarmActionDialog({
           </div>
         ) : null}
         {children ? <fieldset className="workspace-dialog-grid" disabled={pending}>{children}</fieldset> : null}
-        {error ? <div className="workspace-dialog-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div> : null}
-        <footer className="workspace-dialog-actions">
-          <button type="button" disabled={pending} onClick={onClose}>{t("dialogs.cancel")}</button>
-          <button
-            type="submit"
-            className={danger ? "workspace-dialog-danger" : "workspace-dialog-primary"}
-            disabled={pending || confirmDisabled || Boolean(inputLabel && !normalizedValue)}
-          >
-            {pending ? t("dialogs.processing") : confirmText}
-          </button>
-        </footer>
+        <DialogActions pending={pending} disabled={confirmDisabled || Boolean(inputLabel && !normalizedValue)}
+          label={confirmText} danger={danger} onClose={onClose} />
       </form>
     </ModalDialog>
   );

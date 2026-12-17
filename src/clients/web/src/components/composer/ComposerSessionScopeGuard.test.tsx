@@ -55,8 +55,8 @@ function appState(sessionId: string): AppState {
     },
     agents: [agent()],
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
     currentGoal: null,
     currentGoalSessionId: null,
     goalLoading: false,
@@ -150,7 +150,7 @@ describe("Composer 会话作用域守卫：在途提交只回写发起它的会�
   test("停止在途切换会话后，迟到失败不进入另一会话错误区", async () => {
     installComposerEnvironment();
     let state = appState(SESSION_A);
-    state.activeJobIdsBySession.set(SCOPE_KEY, "job-a");
+    state.activeJobIdsByThreadScope.set(SCOPE_KEY, "job-a");
     let reject!: (error: Error) => void;
     const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, session, thread, listener) => {
       if (session === SESSION_A) listener.control?.({

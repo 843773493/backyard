@@ -363,13 +363,28 @@ class ManagedProcess:
                 )
         elif pid != self.process.pid:
             raise RuntimeError("服务进程身份与受管进程根不匹配")
+        elif isinstance(self.process, OwnedProcess):
+            self._leader_start_marker = _capture_posix_group_leader_start_marker(pid)
+            if self._leader_start_marker is None:
+                raise RuntimeError("受管服务在身份确认期间已退出")
         self._service_pid, self._service_start_time = pid, service_start_time
 
     def is_alive(self) -> bool:
-        if self._service_pid is not None and self._service_pid != self.process.pid:
+        pid = self._service_pid
+        if pid is None:
+            return self.process.poll() is None
+        if pid != self.process.pid:
             assert self._service_start_time is not None
-            return _windows_process_tree_is_alive({self._service_pid: self._service_start_time})
-        return self.process.poll() is None
+            return _windows_process_tree_is_alive({pid: self._service_start_time})
+        if self.process.poll() is not None:
+            return False
+        if not isinstance(self.process, OwnedProcess):
+            return True
+        # 监督器负责整组回收。原服务退出后，回收期间也应允许 owner 进入恢复流程。
+        if os.name == "nt":
+            assert self._service_start_time is not None
+            return _windows_process_tree_is_alive({pid: self._service_start_time})
+        return _posix_group_leader_is_alive(pid, self._leader_start_marker)
 
     def request_terminate(self) -> None:
         if not self._close_target_is_alive():

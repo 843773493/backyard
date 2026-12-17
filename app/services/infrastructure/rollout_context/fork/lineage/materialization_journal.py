@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import NamedTuple
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.session_catalog import ForkSourceCaptureRecord
@@ -22,11 +23,24 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
 )
 from app.services.infrastructure.rollout_context.storage.transaction import strict_text
 
-_JOURNAL_IDENTITY = (
-    "materialization_id,fork_id,target_session_id,source_session_id,source_checkpoint_id,"
-    "source_view_id,fork_mode,relationship,source_thread_id,target_thread_id,checkpoint_ns,source_snapshot_sha256"
-)
 
+class _ForkMaterializationJournal(NamedTuple):
+    materialization_id: str
+    fork_id: str
+    target_session_id: str
+    source_session_id: str
+    source_checkpoint_id: str | None
+    source_view_id: str | None
+    fork_mode: str
+    relationship: str
+    source_thread_id: str
+    target_thread_id: str
+    checkpoint_ns: str
+    source_snapshot_sha256: str
+    status: str
+
+
+_JOURNAL_IDENTITY = ",".join(_ForkMaterializationJournal._fields[:-1])
 
 def fork_installation_identity(capture: ForkSourceCaptureRecord, source_checkpoint_id: str | None) -> tuple:
     request = json.loads(capture.request_json)
@@ -40,16 +54,23 @@ def fork_installation_identity(capture: ForkSourceCaptureRecord, source_checkpoi
     )
 
 
-def read_installation_journal(connection: sqlite3.Connection, identity: tuple) -> str | None:
+def _read_installation_journal_row(
+    connection: sqlite3.Connection, materialization_id: str,
+) -> _ForkMaterializationJournal | None:
     row = connection.execute(
         f"SELECT {_JOURNAL_IDENTITY},status FROM fork_materializations WHERE materialization_id=?",
-        (identity[0],),
+        (materialization_id,),
     ).fetchone()
+    return _ForkMaterializationJournal(*row) if row is not None else None
+
+
+def read_installation_journal(connection: sqlite3.Connection, identity: tuple) -> str | None:
+    row = _read_installation_journal_row(connection, identity[0])
     if row is None:
         return None
-    if tuple(row[:-1]) != identity or row[-1] not in {"prepared", "target_committed", "committed"}:
+    if row[:-1] != identity or row.status not in {"prepared", "target_committed", "committed"}:
         raise RuntimeError("fork journal 与冻结 operation 合同不一致")
-    return row[-1]
+    return row.status
 
 
 def write_staged_fork_journal(
@@ -98,6 +119,23 @@ class ForkMaterializationJournalMixin:
                 )
         self._storage._active_fork_materializations.discard(owner)
 
+
+    def read_pinned_retention_source(
+        self, capture: ForkSourceCaptureRecord,
+    ) -> tuple[str | None, str | None, str]:
+        """从目标已提交的 journal 核实冻结选点，返回安装时使用的原 checkpoint。"""
+        request = json.loads(capture.request_json)
+        with self._storage._connect(
+            capture.target_thread_id, request["checkpoint_ns"],
+            session_id=capture.target_session_id, read_only=True,
+        ) as connection:
+            row = _read_installation_journal_row(connection, capture.materialization_id)
+        if row is None or request["relationship"] != "pinned" or row.status not in {"target_committed", "committed"}:
+            raise RuntimeError("fork retention activation 与 target_committed journal 不一致")
+        source_checkpoint_id = optional_text(row.source_checkpoint_id, field="source_checkpoint_id")
+        if row[:-1] != fork_installation_identity(capture, source_checkpoint_id):
+            raise RuntimeError("fork retention activation 与冻结 capture 不一致")
+        return source_checkpoint_id, row.source_view_id, row.checkpoint_ns
 
     def complete_fork_materialization(
         self, *, materialization_id: str, target_session_id: str,

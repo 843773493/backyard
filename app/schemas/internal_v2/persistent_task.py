@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Annotated, Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -19,6 +21,7 @@ from pydantic import (
 
 from app.core.resource_uri import parse_session_thread_uri
 from app.core.time_schedule import MisfirePolicy, TimeSchedule
+from app.schemas.canonical_params import CanonicalGatewayId, CanonicalWorkspaceId
 from app.schemas.internal_v2.goal import SessionGoalDTO, SessionGoalSnapshotDTO
 from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.schemas.internal_v2.task_usage import TaskUsageDTO
@@ -100,11 +103,58 @@ class TaskRuleCheckDTO(BaseModel):
         return value
 
 
+class TaskHistoryTargetDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    gateway_id: CanonicalGatewayId
+    workspace_id: CanonicalWorkspaceId
+    connection_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class TaskHistoryScopeDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    targets: tuple[TaskHistoryTargetDTO, ...] = Field(min_length=1, max_length=64)
+    range: Literal["absolute", "current_week", "previous_week"]
+    start: AwareDatetime | None = None
+    end: AwareDatetime | None = None
+    timezone: str = "UTC"
+    include_tool_results: bool = False
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> Self:
+        if len({(target.gateway_id, target.workspace_id) for target in self.targets}) != len(self.targets):
+            raise ValueError("完整历史任务不能重复选择同一工作区")
+        if self.range == "absolute":
+            if self.start is None or self.end is None or self.start >= self.end:
+                raise ValueError("完整历史任务需要有效的半开区间")
+        elif self.start is not None or self.end is not None:
+            raise ValueError("相对时间范围不接受绝对时间")
+        try:
+            ZoneInfo(self.timezone)
+        except ZoneInfoNotFoundError as error:
+            raise ValueError(f"未知历史取材时区: {self.timezone}") from error
+        return self
+
+    def window(self, triggered_at: datetime) -> tuple[datetime, datetime]:
+        if self.start is not None and self.end is not None:
+            return self.start.astimezone(UTC), self.end.astimezone(UTC)
+        zone = ZoneInfo(self.timezone)
+        local = triggered_at.astimezone(zone)
+        monday = local.date() - timedelta(days=local.weekday())
+        if self.range == "previous_week":
+            monday -= timedelta(days=7)
+        start = datetime.combine(monday, time.min, tzinfo=zone)
+        end = datetime.combine(monday + timedelta(days=7), time.min, tzinfo=zone)
+        return start.astimezone(UTC), end.astimezone(UTC)
+
+
 class TaskModelCheckDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     thread_uri: _TaskThreadURI
     instruction: str = Field(min_length=1)
+    history: TaskHistoryScopeDTO | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TaskConditionDTO(TaskComponentDTO):
@@ -135,7 +185,13 @@ class RuntimeSourceActionDTO(TaskComponentDTO):
     queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
 
-TaskActionDTO = RuntimeSourceActionDTO
+class HistoryMemoryActionDTO(TaskComponentDTO):
+    type_id: Literal["builtin.history_memory"]
+    target_uri: _TaskThreadURI
+    memory_audience: Literal["workspace", "home"]
+
+
+TaskActionDTO = Annotated[RuntimeSourceActionDTO | HistoryMemoryActionDTO, Field(discriminator="type_id")]
 
 
 class TaskPoliciesDTO(BaseModel):
@@ -161,6 +217,10 @@ class PersistentTaskConfigurationDTO(BaseModel):
     def isolate_model_thread(self) -> PersistentTaskConfigurationDTO:
         if not self.context.content:
             raise ValueError("上下文动作需要非空提示内容")
+        if isinstance(self.action, HistoryMemoryActionDTO) and (
+            self.condition.model is None or self.condition.model.history is None
+        ):
+            raise ValueError("长期记忆输出需要完整历史任务")
         if self.condition.model is not None:
             def identity(uri: str) -> tuple[str, str, str | None]:
                 resource, session_id, thread_id = parse_session_thread_uri(uri)

@@ -12,6 +12,7 @@ import commentjson
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
@@ -55,8 +56,9 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
     target_barrier = "reconnect-target-runtime"
     control.arm_match(target_barrier, "thread.runtime.acquired", {"session_id": target_session})
     target_call, = await case.plan(target, target_session, [{"content": "reconnect-target-completed"}])
-    source_call, = await case.plan(source, source_session, [_tool("send_message_to_session", {
-        "target_session_id": target_session, "content": "reconnect-pinned-message", "kind": "result",
+    target_uri = thread_resource_uri(target.workspace_id, target_session, case.planned_calls[target_call]["thread_id"], gateway_authority=target.gateway_id)
+    source_call, = await case.plan(source, source_session, [_tool("send_message_to_thread", {
+        "target_thread_uri": target_uri, "content": "reconnect-pinned-message", "kind": "result", "delivery": "queue",
     }, "call_reconnect_send")])
     operation_id = software_tool_operation_id(
         "send", source_session, source_thread, source_call, "call_reconnect_send",
@@ -76,7 +78,7 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
             original = store.get_communication_outbox(operation_id)
             lease = store.find_lease_by_operation("communication-source|" + operation_id)
         assert original.state == "routing" and original.latest_receipt is None
-        assert json.loads(original.target_ref) == [target_session, None]
+        assert original.target_ref == target_uri
         assert (original.target_gateway_id, original.target_workspace_id, original.target_session_id) == (
             target.gateway_id, target.workspace_id, target_session,
         )
@@ -89,7 +91,7 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
                 assert inbox.state == "target_accepted", inbox
                 await asyncio.sleep(0.05)
 
-        # 已冻结目标后撤销 discovery；恢复若重新解析裸 ID，必然被真实 Gateway 拒绝。
+        # 已冻结目标后撤销 discovery；恢复只沿原目标地址投递。
         assert source.gateway_home is not None
         config_path = source.gateway_home / "config/gateway.jsonc"
         configuration = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -117,9 +119,11 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         assert before is not None
         workspaces = await hub.client.get("/api/gateway/workspaces")
         assert workspaces.status_code == 200, workspaces.text
-        remote = next(item for item in workspaces.json()["data"]["items"]
-                      if item.get("remote") and item["remote"]["gateway_id"] == target.gateway_id)
-        reconnected = await hub.client.post(f"/api/gateway/workspaces/{remote['workspace_id']}/reconnect")
+        remote, = [item for item in workspaces.json()["data"]["items"]
+                   if (item["gateway_id"], item["workspace_id"]) == (target.gateway_id, target.workspace_id)]
+        reconnected = await hub.client.post(f"/api/gateway/workspaces/{remote['workspace_id']}/reconnect", headers={
+            "X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id,
+        })
         assert reconnected.status_code == 200, reconnected.text
         async with asyncio.timeout(20):
             while True:

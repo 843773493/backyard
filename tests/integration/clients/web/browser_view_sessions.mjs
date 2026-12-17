@@ -3,9 +3,6 @@ import { writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
-import { gatewayWorkspaceKey } from "../../../../src/clients/web/src/api/workspaceIdentity.ts";
-import { browserViewKey } from "../../../../src/clients/web/src/state/browserViewStore.ts";
-import { SESSION_VIEW_PROJECTION_VERSION } from "../../../../src/clients/web/src/state/sessionViewState.ts";
 import { newOperationId } from "../../../support/operation_ids.mjs";
 
 function required(name) {
@@ -97,25 +94,30 @@ async function openThread(page) {
   return thread;
 }
 
-/** 只读真实数据库；展示态必须由真实控件操作产生，不能向数据库预写输入。 */
-async function readView(page, gatewayId) {
-  const selection = gatewayWorkspaceKey({ gatewayId, workspaceId });
-  const key = browserViewKey(gatewayId, "session", selection, owner.session_id, owner.thread_id);
-  return page.evaluate(async key => {
-    const databases = await indexedDB.databases();
-    if (!databases.some(database => database.name === "boxteam-browser-views")) return null;
-    return new Promise((resolve, reject) => {
-      const opening = indexedDB.open("boxteam-browser-views");
-      opening.onerror = () => reject(opening.error);
-      opening.onsuccess = () => {
-        const database = opening.result;
-        const transaction = database.transaction("views", "readonly");
-        const request = transaction.objectStore("views").get(key);
-        transaction.oncomplete = () => { database.close(); resolve(request.result ?? null); };
-        transaction.onabort = () => { database.close(); reject(transaction.error); };
-      };
-    });
-  }, key);
+/** 只读 Workbench 自己生成的编辑器 memento，定位当前 Thread 的资源条目。 */
+async function readView(page) {
+  const resource = `boxteam-thread://${gatewayId}/${workspaceId}/${owner.session_id}/${owner.thread_id}`;
+  return page.evaluate(async resource => {
+    const databases = (await indexedDB.databases()).filter(({ name }) => name?.startsWith("vscode-web-state-db-"));
+    for (const { name } of databases) {
+      const value = await new Promise((resolve, reject) => {
+        const opening = indexedDB.open(name);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          const transaction = database.transaction("ItemTable", "readonly");
+          const request = transaction.objectStore("ItemTable").get("memento/boxteam.editor.threadPane");
+          transaction.oncomplete = () => { database.close(); resolve(request.result); };
+          transaction.onabort = () => { database.close(); reject(transaction.error); };
+        };
+      });
+      if (!value) continue;
+      const entry = JSON.parse(value).threadViewState?.find(([key]) => key === resource);
+      const views = entry ? Object.values(entry[1]) : [];
+      return views.find(view => view.threadLocation?.kind === "viewport")?.threadLocation.position ?? null;
+    }
+    return null;
+  }, resource);
 }
 
 async function assertRestored(thread, saved) {
@@ -123,7 +125,6 @@ async function assertRestored(thread, saved) {
   await expect(thread.getByRole("button", { name: "切换会话资源", exact: true })).toHaveAttribute("aria-expanded", "true");
   await expect(thread.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
   const scroller = thread.locator(".chat-virtual-list");
-  assert.equal(saved.projection_version, SESSION_VIEW_PROJECTION_VERSION);
   assert.ok(saved.reading_anchor?.node_key);
   await waitUntil(() => scroller.evaluate((element, anchor) => {
     const node = [...element.querySelectorAll('[data-transcript-node]')]
@@ -181,29 +182,30 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
       await expect(thread.getByTestId("thread-status")).toHaveCount(1);
       await expect(thread.locator('[data-status-section="system"]')).toHaveCount(0);
       assert.equal(await cached.getByTestId("thread-status").count(), 0, "同步状态不插入 transcript 顶部");
-      // Playwright 的 disabled matcher 只识别表单控件，不识别 fieldset 自身。
-      await expect(cached.locator("fieldset")).toHaveJSProperty("disabled", true);
-      const controls = await cached.locator("fieldset button, fieldset input, fieldset select, fieldset textarea").evaluateAll(nodes =>
-        nodes.map(node => ({ tag: node.tagName, disabled: node.matches(":disabled") })));
-      cachedControlCount = controls.length;
-      assert.ok(cachedControlCount > 0, "缓存正文必须包含真实操作控件，不能用空集合证明只读");
-      assert.ok(controls.every(control => control.disabled), JSON.stringify(controls));
       await expect(cached.locator(".chat-turn").first()).toBeVisible();
+      const userMessage = cached.getByRole("group", { name: "用户消息", exact: true }).first();
+      await userMessage.click({ button: "right" });
+      await expect(page.getByRole("menuitem", { name: "复制此项", exact: true })).toBeEnabled();
+      for (const name of ["分支到子线程", "分支到子会话", "分支选项…"]) {
+        await expect(page.getByRole("menuitem", { name, exact: true })).toBeDisabled();
+        cachedControlCount += 1;
+      }
+      await expect(page.getByRole("menuitem", { name: "编辑并从此处继续", exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
       cachedTurnIds = await cached.locator(".chat-turn").evaluateAll(turns => turns.map(turn => turn.dataset.turnId));
       assert.ok(cachedTurnIds.length > 0);
       assert.ok(cachedTurnIds.every(id => /^job-000[1-8]$/.test(id)), "缓存正文必须来自当前 owner 已加载的真实历史");
       assert.match(await cached.innerText(), /用户问题 [1-8]/);
       if (process.env.BOXTEAM_BROWSER_VIEW_SCENARIO === "cached-composer") {
-        const failure = cached.locator('.chat-turn[data-turn-id="job-0007"] .chat-process-failure');
-        const failureDetails = failure.locator('.chat-process-failure-detail');
+        const failure = cached.locator('.chat-turn[data-turn-id="job-0007"]');
+        const failureDetails = thread.locator('[data-status-panel="system"]').getByText('该记录未保存失败详情', { exact: true });
         await expect(failureDetails).toBeHidden();
-        const failureToggle = failure.locator('summary');
+        const failureToggle = failure.getByRole('button', { name: '在系统提示中查看原因', exact: true });
         await failureToggle.focus();
         await expect(failureToggle).toBeFocused();
         await page.keyboard.press('Enter');
         await expect(failureDetails).toBeVisible();
-        await expect(failureDetails).toHaveText('该记录未保存失败详情');
-        await page.keyboard.press('Enter');
+        await thread.locator('[data-status-section="system"]').click();
         await expect(failureDetails).toBeHidden();
       }
       await expect(composer).toBeEditable();
@@ -428,16 +430,10 @@ async function verifyBrowserViews(contextA, contextB, threadA) {
     // 虚拟列表向顶部插入历史时会补偿 scrollTop，距底部的变化仍反映滚动方向。
     return position.height - position.viewport - position.top > initialBottomGap + 20;
   }, "鼠标滚轮上移");
-  let saved;
-  await waitUntil(async () => {
-    saved = await readView(pageA, gatewayId);
-    return saved?.follow_latest === false && saved.reading_anchor?.node_key !== undefined;
-  }, "浏览器持久化滚动位置");
-  assert.equal(saved.gateway_id, gatewayId);
-  assert.equal(saved.workspace_id, workspaceId);
-  assert.equal(saved.session_id, owner.session_id);
-  // 原版 Workbench 的 IndexedDB 在卸载时只能乐观提交；明确等待既有生命周期完成。
   await pageA.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  const saved = await readView(pageA);
+  assert.equal(saved?.follow_latest, false);
+  assert.ok(saved?.reading_anchor?.node_key);
   await pageA.reload({ waitUntil: "domcontentloaded" });
   threadA = pageA.locator(threadSelector);
   await expect(threadA.locator("#input")).toBeVisible({ timeout: 30_000 });
@@ -447,7 +443,7 @@ async function verifyBrowserViews(contextA, contextB, threadA) {
   await expect(threadB.locator('.chat-turn[data-turn-id="job-0008"]')).toBeVisible();
   await expect(threadB.locator("#input")).toHaveValue("");
   await expect(threadB.getByRole("button", { name: "切换会话资源", exact: true })).toHaveAttribute("aria-expanded", "false");
-  assert.notDeepEqual(await readView(pageB, gatewayId), saved, "独立浏览器不应继承 A 的滚动位置");
+  assert.notDeepEqual(await readView(pageB), saved, "独立浏览器不应继承 A 的滚动位置");
   await threadB.locator("#input").fill(draftB);
   await expect(threadA.locator("#input")).toHaveValue(draftA);
 

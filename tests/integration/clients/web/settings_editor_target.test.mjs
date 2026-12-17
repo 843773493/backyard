@@ -20,7 +20,7 @@ import { isEqual, joinPath } from '../../../../src/clients/workbench/upstream/sr
 import { Schemas } from '../../../../src/clients/workbench/upstream/src/vs/base/common/network.js';
 import { parse, parseTree, findNodeAtLocation } from '../../../../src/clients/workbench/upstream/src/vs/base/common/json.js';
 import { applyEdits, setProperty } from '../../../../src/clients/workbench/upstream/src/vs/base/common/jsonEdit.js';
-import { Delayer } from '../../../../src/clients/workbench/upstream/src/vs/base/common/async.js';
+import { Delayer, RunOnceScheduler } from '../../../../src/clients/workbench/upstream/src/vs/base/common/async.js';
 import { isCancellationError } from '../../../../src/clients/workbench/upstream/src/vs/base/common/errors.js';
 import { StopWatch } from '../../../../src/clients/workbench/upstream/src/vs/base/common/stopwatch.js';
 import { ConfigurationTarget } from '../../../../src/clients/workbench/upstream/src/vs/platform/configuration/common/configuration.js';
@@ -546,7 +546,7 @@ function makeTextFileModel(initial, notifyReverted) {
   };
   return {
     textEditorModel,
-    onDidChangeContent: content.event, onDidSave: savedEvent.event, onDidChangeDirty: dirtyEvent.event,
+    onDidChangeContent: content.event, onDidSave: savedEvent.event, onDidSaveError: Event.None, onDidChangeDirty: dirtyEvent.event,
     isDirty: () => dirty,
     saveCalls: 0, revertCalls: 0,
     async save() {
@@ -594,7 +594,7 @@ function makeSource(locationValue) {
     ],
   };
   const reverted = new Emitter();
-  const model = makeTextFileModel(jsonc, value => reverted.fire(value)), provider = { onDidChangeSource: Event.None, currentDocument(resource) {
+  const model = makeTextFileModel(jsonc, value => reverted.fire(value)), provider = { onDidChangeSource: Event.None, isSaving: () => false, pendingSubmission: () => undefined, currentDocument(resource) {
     if (resource.toString() !== configSourceEditorUri(locationValue, locationValue.source_key).toString()) throw new Error('来源资源身份不匹配');
     return document;
   } };
@@ -607,6 +607,32 @@ function makeSource(locationValue) {
   const source = new SourceSettings(locationValue, model, files, { plugins: [] }, textFileModels);
   return { source, model, document, provider, files, textFileModels, owner, notifications, schemaRequests, errors };
 }
+
+const { SaveStatus } = evaluate(await source('src/settings/saveStatus.ts', true), ['SaveStatus'], {
+  Disposable, RunOnceScheduler, document: { createElement: () => Object.assign(new HeaderElement(), { dataset: {} }) },
+});
+scenario('快速保存期间持久化提交编号不显示查询，也不会在保存结束后闪出进度', async () => {
+  const { source, model, provider } = makeSource(location());
+  const status = new SaveStatus(), action = new Action('save');
+  try {
+    model.textEditorModel.pushEditOperations([], [{ text: model.textEditorModel.getValue() + ' ' }]);
+    status.update(source, action);
+    expect(action.enabled).toBe(true);
+    provider.isSaving = () => true;
+    provider.pendingSubmission = () => 'in-flight';
+    status.update(source, action);
+    expect(action.label).toBe('保存来源');
+    expect(action.enabled).toBe(false);
+    expect(status.element.textContent).toBe('未保存');
+    provider.isSaving = () => false;
+    provider.pendingSubmission = () => undefined;
+    await model.save();
+    status.update(source, action);
+    expect(action.enabled).toBe(false);
+    await Bun.sleep(550);
+    expect(status.element.hidden).toBe(true);
+  } finally { status.dispose(); action.dispose(); source.dispose(); }
+});
 
 scenario('已保存但未发布的 Provider 或模型直接预检原来源，已发布模型沿用 active 查询', async () => {
   const { source, model, document, provider } = makeSource(location());
@@ -659,11 +685,12 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
   const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'compactCategories', 'SettingsCategoryNavigation'], {
     Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections, settingsSourceScope,
     ObjectTreeElementCollapseState: { PreserveOrExpanded: 2 },
-    IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(),
+    IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(), ILayoutService: serviceIdentifier(),
     IQuickInputService: serviceIdentifier(), IHoverService: serviceIdentifier(),
     INotificationService: serviceIdentifier(), IEditorProgressService: serviceIdentifier(),
     SettingsTreeGroupElement: class { constructor(id, count, label) { Object.assign(this, { id, count, label, children: [] }); } dispose() {} },
     SelectBox: class { render() {} onDidSelect() { return { dispose() {} }; } setOptions(options, selected) { this.options = options; this.selected = selected; } select(index) { this.selected = index; } setEnabled() {} dispose() {} },
+    SearchDropdown: class { close() {} dispose() {} },
     ManagementTargetSelect: class {
       start(receive) { receive([local, remote, alternate]); }
       setCurrent(target) { this.current = target; }
@@ -692,7 +719,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     return new SettingsCategoryNavigation(new HeaderElement(), new HeaderElement(), async () => {}, () => { changed++; },
       async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location,
         document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] }, groups: [] } : undefined; },
-      context, {}, {}, { error: error => errors.push(error) }, {}, { setupDelayedHover: () => ({ dispose() {} }) }, { show: () => ({ done() {} }) });
+      context, {}, {}, {}, { error: error => errors.push(error) }, {}, { setupDelayedHover: () => ({ dispose() {} }) }, { show: () => ({ done() {} }) });
   };
   const pane = createPane(undefined);
   try {
@@ -733,7 +760,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
       expect(pane.filter.children.map(child => child.id)).toEqual(expectedIds);
       for (const child of pane.filter.children) expect(sourceRoot.children).toContain(child);
     }
-    const scopeOptions = pane.scopeSelector.options;
+    const scopeText = pane.scopeCaption.textContent;
     pane.context.target = undefined;
     pane.setCategory('client');
     pane.decorate(clientRoot, () => []);
@@ -743,7 +770,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     await pane.openCategory('agents');
     expect(opens).toHaveLength(1);
     expect(pane.selected).toBe('agents');
-    expect(pane.scopeSelector.options).toBe(scopeOptions);
+    expect(pane.scopeCaption.textContent).toBe(scopeText);
     await pane.open(pane.selected, remote, 'workspace', 'remote-workspace');
     expect(pane.selected).toBe('agents');
     expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: 'remote-workspace', source_key: undefined, source_scope: 'workspace' } });
@@ -753,7 +780,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     expect(pane.selected).toBe('connections');
     expect(pane.supportsSource).toBe(false);
     expect(captures).toHaveLength(beforeUnsupported);
-    expect(pane.scopeSelector.options[pane.scopeSelector.selected].text).toBe('远端工作区');
+    expect(pane.scopeCaption.textContent).toBe('远端工作区');
     await pane.open(pane.selected, remote, 'gateway');
     expect(pane.selected).toBe('connections');
     expect(pane.supportsSource).toBe(true);
@@ -776,7 +803,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
       expect(restored.currentTarget()).toEqual(alternate);
       expect(restored.targetSelector.current).toEqual(alternate);
       restored.setCategory('providers');
-      expect(restored.scopeSelector.options[restored.scopeSelector.selected].text).toBe('远端工作区');
+      expect(restored.scopeCaption.textContent).toBe('远端工作区');
     } finally { restored.dispose(); }
     expect(errors).toEqual([]);
   } finally { pane.dispose(); }

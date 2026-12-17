@@ -13,6 +13,9 @@ from app.domain.itemized.enums import (
     SelectionKind,
     SemanticKind,
 )
+from app.domain.itemized.epoch.prefix_epoch import append_items, initial_epoch_state
+from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
+from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hash.request_hash import context_request_hash
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
@@ -44,6 +47,7 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 from app.services.mapping.itemized.canonical_langchain import project_canonical_items
 from app.services.mapping.itemized.history import project_history_plan
 from app.services.mapping.itemized.langchain import project_context_plan
+from app.services.mapping.itemized.prefix_frames import project_canonical_prefix_frames
 
 
 def _canonical_registry(plan: ContextRequestPlan, items):
@@ -154,7 +158,7 @@ def test_provider_projection_prefers_closed_checkpoint_tool_carrier() -> None:
     assert messages[0].content == [
         {
             "type": "reasoning",
-            "text": "checkpoint 中完整的思考正文",
+            "reasoning": "checkpoint 中完整的思考正文",
             "item_id": "checkpoint-reasoning",
         }
     ]
@@ -192,7 +196,7 @@ def test_provider_projection_keeps_live_tool_carrier_without_checkpoint_result()
     assert messages[0].content == [
         {
             "type": "reasoning",
-            "text": "最后一个增量片段",
+            "reasoning": "最后一个增量片段",
             "item_id": "live-reasoning",
         }
     ]
@@ -853,8 +857,11 @@ def _scoped_stream_and_checkpoint_items(
     return (stream_call, stream_result, checkpoint_call, checkpoint_result)
 
 
-def test_native_projection_restores_scoped_ids_and_drops_stream_shadow() -> None:
-    """native wire 必须还原 scoped call_id 且不重复发送 stream shadow。"""
+@pytest.mark.parametrize("checkpoint_selected", [True, False])
+def test_native_projection_restores_scoped_ids_and_drops_stream_shadow(
+    checkpoint_selected: bool,
+) -> None:
+    """归并范围只包含封存选集，截点外的载体可能仍加载供溯源。"""
     model_call_id = "01a099c7-3bf3-7722-b46c-0ee4a7174e96"
     tool_call_id = "chatcmpl-tool-9e4b5d651f4e7a0e"
     items = _scoped_stream_and_checkpoint_items(
@@ -868,11 +875,32 @@ def test_native_projection_restores_scoped_ids_and_drops_stream_shadow() -> None
         assembly_id="assembly-native-scoped",
         items=items,
     )
+    source_thread = plan.thread_id
+    binding = None
+    if not checkpoint_selected:
+        # 派生请求保留原 Thread 的 canonical 归属。较晚的镜像仍作为未选
+        # 引用存在，但只有截点前的调用和结果进入封存 frame。
+        plan = replace(
+            plan, selection_policy="derived_request", session_id="target", thread_id="derived",
+            selection=(
+                *plan.selection[:2],
+                *(replace(entry, included=False, omission_reason="outside_source_prefix", loss=("outside_source_prefix",))
+                  for entry in plan.selection[2:]),
+            ),
+        )
+        tools = ToolSetSnapshot(selection_revision=content_hash(PayloadKind.TEXT, "empty"), tools=(), policy_keys=())
+        key = tools.compatibility_key(tools.bind(session_id=plan.session_id, thread_id=plan.thread_id, plan_id=plan.plan_id))
+        profile = "responses:v1"
+        state = initial_epoch_state(provider_profile=profile, tool_compatibility_key=key)
+        frames, _ = project_canonical_prefix_frames(items[:2], provider_profile=profile, start_ordinal=0)
+        state = append_items(state, frames, desired_provider_profile=profile, desired_tool_compatibility_key=key)
+        binding = ContextSealPreparation(state, None, tools, None).bind(plan.assembly_id)
 
-    _, projection = project_native_context(
+    messages, projection = project_native_context(
         plan,
-        _canonical_registry(plan, items),
+        {("canonical_item", item.item_id, source_thread): item for item in items},
         request_only_content={},
+        seal_binding=binding,
     )
 
     inputs = projection["request"]["input"]
@@ -884,11 +912,14 @@ def test_native_projection_restores_scoped_ids_and_drops_stream_shadow() -> None
     assert call_ids == [tool_call_id]
     assert output_ids == [tool_call_id]
     assert all(len(call_id) <= 64 for call_id in (*call_ids, *output_ids))
-    # stream shadow 的 result 不能和 checkpoint carrier 一起发送。
+    # 已选的真实结果只发送一次，截点外的同源结果不能替换它。
     outputs = [
         item["output"] for item in inputs if item["type"] == "function_call_output"
     ]
-    assert outputs == ["checkpoint result"]
+    assert outputs == ["checkpoint result" if checkpoint_selected else "stream result"]
+    if not checkpoint_selected:
+        assert len(messages) == 2
+        assert messages[-1].content == outputs[0]
 
 
 def test_parallel_checkpoint_tool_items_keep_unique_refs_and_one_provider_message() -> (

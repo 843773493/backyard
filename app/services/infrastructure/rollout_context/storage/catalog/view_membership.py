@@ -9,8 +9,11 @@ from typing import TYPE_CHECKING, Literal
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    freeze_turn_coordinates,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
-    insert_view_jumps,
+    store_view_lineage,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     append_members,
@@ -21,55 +24,12 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_items.stor
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutViewPrefix,
 )
-from app.services.infrastructure.rollout_context.storage.serialization import (
-    canonical_json_text as _json,
-)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_non_negative_int,
     strict_optional_text,
     strict_text,
 )
-
-
-def _insert_view_ranges(
-    connection: sqlite3.Connection, view_id: str, parent_view_id: str | None,
-    sequence_values: Sequence[int], view_kind: str,
-) -> None:
-    """登记父来源和本次消息范围；克隆成员仍须保留完整的重试与审计证据。"""
-    ranges: list[tuple[int, int]] = []
-    for sequence in sequence_values:
-        if not ranges or sequence != ranges[-1][1] + 1:
-            ranges.append((sequence, sequence))
-        else:
-            ranges[-1] = (ranges[-1][0], sequence)
-    range_index = 0
-    if parent_view_id and view_kind in {"checkpoint", "checkpoint_messages", "compaction"}:
-        # range 保留增量 checkpoint 的父来源证据，供完整审计检查；
-        # 实际消息选集已冻结在 membership，不在普通读取时展开祖先图。
-        range_cursor = connection.execute(
-            "INSERT INTO context_view_ranges(view_id, range_index, source_kind, source_view_id, start_message_sequence, end_message_sequence, message_start_sequence, message_end_sequence, range_ordinal, logical_start_turn_ordinal, logical_end_turn_ordinal) VALUES (?, ?, 'view', ?, NULL, NULL, NULL, NULL, ?, NULL, NULL)",
-            (view_id, range_index, parent_view_id, range_index),
-        )
-        if range_cursor.rowcount != 1:
-            raise RuntimeError(f"context view parent range 插入失败: {view_id}")
-        range_index += 1
-    for start_sequence, end_sequence in ranges:
-        range_cursor = connection.execute(
-            "INSERT INTO context_view_ranges(view_id, range_index, source_kind, start_message_sequence, end_message_sequence, message_start_sequence, message_end_sequence, range_ordinal, logical_start_turn_ordinal, logical_end_turn_ordinal) VALUES (?, ?, 'messages', ?, ?, ?, ?, ?, NULL, NULL)",
-            (
-                view_id,
-                range_index,
-                start_sequence,
-                end_sequence,
-                start_sequence,
-                end_sequence,
-                range_index,
-            ),
-        )
-        if range_cursor.rowcount != 1:
-            raise RuntimeError(f"context view message range 插入失败: {view_id}")
-        range_index += 1
 
 
 class RolloutViewMembershipMixin:
@@ -79,6 +39,8 @@ class RolloutViewMembershipMixin:
         def _view_message_sequences_from_connection(
             self, connection: sqlite3.Connection, view_id: str, *, prefix: RolloutViewPrefix | None = None,
         ) -> list[int]: ...
+
+        def _shared_fork_retains_view(self, connection: sqlite3.Connection, view_id: str) -> bool: ...
 
     @staticmethod
     def _active_context_view_id(
@@ -121,16 +83,17 @@ class RolloutViewMembershipMixin:
         checkpoint_ns: str,
         branch_id: str | None = None,
     ) -> str:
-        """实际写入前隔离 checkpoint 引用的 head，并在同一事务发布 successor。"""
+        """实际写入前隔离 checkpoint 或 Fork 保留的 head，并在同一事务发布 successor。"""
         view_id = self._active_context_view_id(connection, checkpoint_ns, branch_id)
         if view_id is None:
             raise RuntimeError(f"rollout namespace 缺少 active context view: {checkpoint_ns!r}")
         pinned = connection.execute(
             "SELECT 1 FROM checkpoints WHERE view_id = ? UNION ALL "
-            "SELECT 1 FROM checkpoint_channels WHERE context_view_id = ? LIMIT 1",
+            "SELECT 1 FROM checkpoint_channel_bindings WHERE view_sequence = "
+            "(SELECT creation_sequence FROM context_views WHERE view_id = ?) LIMIT 1",
             (view_id, view_id),
         ).fetchone()
-        if pinned is None:
+        if pinned is None and not self._shared_fork_retains_view(connection, view_id):
             return view_id
         branch = connection.execute(
             "SELECT branch_id FROM branches WHERE head_view_id = ? AND status = 'active'",
@@ -329,51 +292,27 @@ class RolloutViewMembershipMixin:
             parent_sequences = tuple(self._view_message_sequences_from_connection(connection, parent_view_id))
         if view_kind == "active" and (parent_view_id is None or sequence_values):
             raise ValueError("active successor 必须严格复制一个既有 parent view")
-        if view_kind == "active" or (
+        same_messages = (
             view_kind == "checkpoint_messages" and parent_view_id is not None
-            and sequence_values == parent_sequences and ordered_context_item_ids is None
-        ):
-            # 消息选择未变时与 active successor 共用冻结成员克隆，
-            # 不能为 metadata-only checkpoint 重建全部成员并重算旧块摘要。
+            and sequence_values == parent_sequences and ordered_context_item_ids is None and parent_prefix is None
+        )
+        if same_messages and connection.execute(
+            "SELECT 1 FROM context_views WHERE view_id=? AND branch_id=? AND view_kind='checkpoint_messages'",
+            (parent_view_id, branch_id),
+        ).fetchone():
+            return parent_view_id
+        if view_kind == "active" or same_messages:
             header = connection.execute(
                 "INSERT INTO context_views(view_id, branch_id, parent_view_id, view_kind, "
-                "head_turn_id, head_message_sequence, logical_turn_count, control_sequence, created_at) "
+                "head_turn_id, head_message_sequence, logical_turn_count, control_sequence, created_at, turn_set_sequence) "
                 "SELECT ?, ?, ?, ?, head_turn_id, head_message_sequence, "
-                "logical_turn_count, control_sequence, ? FROM context_views WHERE view_id = ?",
+                "logical_turn_count, control_sequence, ?, turn_set_sequence FROM context_views WHERE view_id = ?",
                 (view_id, branch_id, parent_view_id, view_kind, timestamp, parent_view_id),
             )
             if header.rowcount != 1:
                 raise RuntimeError(f"context view 克隆的 parent 不存在: {parent_view_id}")
-            clone_members(
-                connection, parent_view_id, view_id, copy_rewind_headers=view_kind == "checkpoint_messages",
-            )
-            connection.execute(
-                "INSERT INTO context_view_turns(view_id, turn_id, logical_turn_ordinal, "
-                "user_message_sequence, final_message_sequence, root_input_item_id, fork_lineage_json) "
-                "SELECT ?, turn_id, logical_turn_ordinal, user_message_sequence, "
-                "final_message_sequence, root_input_item_id, "
-                "CASE WHEN ?='active' THEN fork_lineage_json ELSE ? END "
-                "FROM context_view_turns WHERE view_id = ?",
-                (view_id, view_kind, _json({"source_view_id": parent_view_id, "source_branch_id": branch_id}), parent_view_id),
-            )
-            if view_kind == "checkpoint_messages":
-                _insert_view_ranges(connection, view_id, parent_view_id, sequence_values, view_kind)
-            else:
-                connection.execute(
-                    "INSERT INTO context_view_ranges(view_id, range_index, source_kind, source_view_id, "
-                    "start_message_sequence, end_message_sequence, source_start_turn_ordinal, "
-                    "source_end_turn_ordinal, logical_start_turn_ordinal, logical_end_turn_ordinal, "
-                    "range_ordinal, source_start_ordinal, source_end_ordinal, message_start_sequence, "
-                    "message_end_sequence, logical_start_ordinal, logical_end_ordinal) "
-                    "SELECT ?, range_index, source_kind, source_view_id, start_message_sequence, "
-                    "end_message_sequence, source_start_turn_ordinal, source_end_turn_ordinal, "
-                    "logical_start_turn_ordinal, logical_end_turn_ordinal, range_ordinal, "
-                    "source_start_ordinal, source_end_ordinal, message_start_sequence, "
-                    "message_end_sequence, logical_start_ordinal, logical_end_ordinal "
-                    "FROM context_view_ranges WHERE view_id = ?",
-                    (view_id, parent_view_id),
-                )
-            insert_view_jumps(connection, view_id, parent_view_id)
+            clone_members(connection, parent_view_id, view_id)
+            store_view_lineage(connection, view_id)
             return view_id
         materialized_sequences = tuple(dict.fromkeys((*parent_sequences, *sequence_values)))
         # 同批元数据交给 SQLite 一次编码、Python 一次解码；避免多个 checkpoint
@@ -404,6 +343,18 @@ class RolloutViewMembershipMixin:
             )
             for sequence, turn_id, _message_id, _item_id, _item_count in message_rows
         }
+        # 先按父 view 定位选集页。逐 Turn LEFT JOIN 展开的选集会反复物化整库坐标。
+        parent_turns = connection.execute(
+            "SELECT turn.turn_id,coordinate.logical_turn_ordinal,coordinate.user_message_sequence,"
+            "coordinate.final_message_sequence,root.item_id "
+            "FROM context_views parent CROSS JOIN context_turn_set_pages page ON page.set_sequence=parent.turn_set_sequence "
+            "CROSS JOIN context_turn_page_coordinates coordinate USING(page_id) "
+            "CROSS JOIN turns turn USING(turn_ordinal) "
+            "LEFT JOIN item_catalog root ON root.item_sequence=coordinate.root_item_sequence "
+            "WHERE parent.view_id=? ORDER BY page.page_ordinal,coordinate.logical_turn_ordinal",
+            (parent_view_id,),
+        ).fetchall() if parent_view_id is not None else []
+        parent_turn_by_id = {row[0]: row for row in parent_turns}
         rows: list[tuple[str, int, int, int | None, str | None]] = []
         sequence_set = set(materialized_sequences)
         parent_turn_sequences: dict[str, set[int]] = {}
@@ -427,12 +378,9 @@ class RolloutViewMembershipMixin:
                 continue
             row = connection.execute(
                 "SELECT turn.turn_kind,turn.first_message_sequence,turn.last_message_sequence,"
-                "turn.user_message_sequence,turn.final_message_sequence,record.root_input_item_id,"
-                "parent.logical_turn_ordinal,parent.final_message_sequence "
-                "FROM turns turn LEFT JOIN turn_records record ON record.turn_id=turn.turn_id "
-                "LEFT JOIN context_view_turns parent ON parent.view_id=? AND parent.turn_id=turn.turn_id "
-                "WHERE turn.turn_id=?",
-                (parent_view_id, value),
+                "turn.user_message_sequence,turn.final_message_sequence,record.root_input_item_id "
+                "FROM turns turn LEFT JOIN turn_records record ON record.turn_id=turn.turn_id WHERE turn.turn_id=?",
+                (value,),
             ).fetchone()
             if row is None:
                 raise RuntimeError(f"message Turn projection 缺失: {value}")
@@ -462,12 +410,12 @@ class RolloutViewMembershipMixin:
             # 完整性相对于冻结来源 view 判断；全局 catalog 还包含其它分支、
             # 被替换版本及 fork 的增量恢复 backing，不能要求它们全部可见。
             # 新出现的 Turn 才使用当前已提交消息；并发序号仍不能按连续范围推断。
-            inherited_turn = row[6] is not None
-            if inherited_turn and parent_prefix is not None:
+            inherited_turn = parent_turn_by_id.get(value)
+            if inherited_turn is not None and parent_prefix is not None:
                 omitted = connection.execute(
                     "SELECT 1 FROM messages message INDEXED BY messages_turn_index CROSS JOIN item_catalog item "
                     "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
-                    "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+                    "CROSS JOIN context_membership_items member ON member.item_sequence=item.item_sequence "
                     "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
                     "WHERE message.turn_id=? AND member.visible=1 AND member.logical_item_ordinal>? LIMIT 1",
                     (parent_view_id, value, parent_prefix.last_included_ordinal),
@@ -475,7 +423,7 @@ class RolloutViewMembershipMixin:
                 if user_sequence not in sequence_set or omitted is not None:
                     continue
             else:
-                turn_sequences = iter(parent_turn_sequences.get(value, ())) if inherited_turn else (
+                turn_sequences = iter(parent_turn_sequences.get(value, ())) if inherited_turn is not None else (
                     strict_non_negative_int(message_row[0], field=f"messages.message_sequence: {value}")
                     for message_row in connection.execute("SELECT message_sequence FROM messages WHERE turn_id=?", (value,))
                 )
@@ -488,12 +436,12 @@ class RolloutViewMembershipMixin:
             # 复用同一查询中已校验的 Turn 坐标与 root，不再逐 Turn 回读、重复解码。
             # 前缀 fork 的隐藏 final 仍按父 view 判断；本来没有 final 时无需查父指针。
             if final_sequence is not None and final_sequence not in sequence_set:
-                if not inherited_turn or row[7] is not None:
+                if inherited_turn is None or inherited_turn[3] is not None:
                     raise RuntimeError(f"context view 丢失 canonical final message: {view_id}/{value}")
                 final_sequence = None
             ordinal = (
-                strict_non_negative_int(row[6], field="context_view_turns.logical_turn_ordinal")
-                if inherited_turn else 0
+                strict_non_negative_int(inherited_turn[1], field="context_view_turns.logical_turn_ordinal")
+                if inherited_turn is not None else 0
             )
             rows.append((
                 value, ordinal, user_sequence, final_sequence,
@@ -689,6 +637,17 @@ class RolloutViewMembershipMixin:
         head_message_sequence = (
             max(materialized_sequences) if materialized_sequences else 0
         )
+        if (
+            parent_view_id is not None and parent_prefix is None and view_kind == "checkpoint"
+            and members == list(inherited_members.values())
+            and connection.execute(
+                "SELECT branch_id,head_turn_id,head_message_sequence,logical_turn_count "
+                "FROM context_views WHERE view_id=?",
+                (parent_view_id,),
+            ).fetchone() == (branch_id, head_turn, head_message_sequence, len(rows))
+            and parent_turns == rows
+        ):
+            return parent_view_id
         view_cursor = connection.execute(
             "INSERT INTO context_views(view_id, branch_id, parent_view_id, view_kind, head_turn_id, head_message_sequence, logical_turn_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -704,33 +663,19 @@ class RolloutViewMembershipMixin:
         )
         if view_cursor.rowcount != 1:
             raise RuntimeError(f"context view 插入失败: {view_id}")
-        _insert_view_ranges(connection, view_id, parent_view_id, sequence_values, view_kind)
         if parent_view_id:
-            insert_view_jumps(connection, view_id, parent_view_id)
-        for turn_id, ordinal, user_sequence, final_sequence, root_item_id in rows:
-            turn_cursor = connection.execute(
-                "INSERT INTO context_view_turns(view_id, turn_id, logical_turn_ordinal, user_message_sequence, final_message_sequence, root_input_item_id, fork_lineage_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    view_id,
-                    turn_id,
-                    ordinal,
-                    user_sequence,
-                    final_sequence,
-                    root_item_id,
-                    _json(
-                        {
-                            "source_view_id": parent_view_id,
-                            "source_branch_id": branch_id,
-                        }
-                    ),
-                ),
-            )
-            if turn_cursor.rowcount != 1:
-                raise RuntimeError(
-                    f"context view turn 插入失败: {view_id}/{turn_id}"
-                )
-        if candidate_item_ids:
-            replace_members(connection, view_id, members)
+            store_view_lineage(connection, view_id)
+        freeze_turn_coordinates(connection, view_id, rows)
+        if (
+            parent_view_id is not None and parent_prefix is None and view_kind in {"checkpoint", "compaction"}
+            and members == list(inherited_members.values())
+        ):
+            clone_members(connection, parent_view_id, view_id)
+        elif candidate_item_ids:
+            prefix_source = None
+            if view_kind in {"rewind", "history_replay"}:
+                prefix_source = parent_prefix.view_id if parent_prefix is not None else parent_view_id
+            replace_members(connection, view_id, members, prefix_source=prefix_source)
         return view_id
 
 

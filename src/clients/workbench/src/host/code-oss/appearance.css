@@ -157,16 +157,6 @@
   background: transparent;
 }
 
-.action-widget.boxteam-picker-menu {
-  --vscode-list-hoverBackground: var(--bt-menu-selection-background);
-  --vscode-list-hoverForeground: var(--bt-menu-selection-foreground);
-  --vscode-input-placeholderForeground: var(--bt-input-placeholder);
-}
-
-.action-widget.boxteam-picker-menu .monaco-list .monaco-list-row .description {
-  color: inherit;
-}
-
 .monaco-workbench.boxteam-theme-background .part.editor > .content .gettingStartedContainer {
   color: var(--bt-reading-foreground);
   --vscode-welcomePage-background: var(--bt-reading-background);

@@ -17,7 +17,7 @@ test.each(['unchanged', 'revision', 'epoch'] as const)('失败操作校准按权
   const nextTurn = change === 'revision' ? { ...latestTurn(),
     source_view_revision: previous.source_view_revision + 1 } : null;
   let state = appState();
-  state.turnTimelinesBySession.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [previous]),
+  state.turnTimelinesByThreadScope.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [previous]),
     threadId: THREAD_ID, phase: 'ready', projectionEpoch: 1, historyViewRevision: previous.source_view_revision });
   let answer!: (value: Response) => void;
   const delayed = new Promise<Response>(resolve => { answer = resolve; });
@@ -39,7 +39,7 @@ test.each(['unchanged', 'revision', 'epoch'] as const)('失败操作校准按权
     }
     throw new Error(`未声明的请求：${path}`);
   }, { preconnect: originalFetch.preconnect });
-  const current = () => state.turnTimelinesBySession.get(SCOPE_KEY)!;
+  const current = () => state.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
   function Harness({ reloadNonce }: { reloadNonce: number }) {
     useSessionTurnHistory({ apiPort: 9151, sessionId: SESSION_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_KEY,
       sessionCacheKey: SCOPE_KEY, getCurrentTimeline: current, reloadNonce, reconcileOnReload: reloadNonce === 1,
@@ -77,7 +77,7 @@ test.each([{ epoch: 1, cachedRevision: 1 }, { epoch: 2, cachedRevision: 8 }])(
   '真实历史入口保留恢复镜像直到代际 $epoch 的权威历史页返回', async ({ epoch, cachedRevision }) => {
   installWindow(9149);
   let state = appState();
-  state.turnTimelinesBySession.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
+  state.turnTimelinesByThreadScope.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
     threadId: THREAD_ID, phase: 'bootstrapping', restoredFromCache: true, projectionEpoch: 1, historyViewRevision: cachedRevision });
   let finishBootstrap!: (value: Response) => void, finishHistory!: (value: Response) => void;
   const pendingBootstrap = new Promise<Response>(resolve => { finishBootstrap = resolve; });
@@ -92,7 +92,7 @@ test.each([{ epoch: 1, cachedRevision: 1 }, { epoch: 2, cachedRevision: 8 }])(
     if (path.endsWith('/history')) return pendingHistory;
     throw new Error(`未声明的请求：${path}`);
   }, { preconnect: originalFetch.preconnect });
-  const current = () => state.turnTimelinesBySession.get(SCOPE_KEY)!;
+  const current = () => state.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
   function Harness() {
     useSessionTurnHistory({ apiPort: 9149, sessionId: SESSION_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_KEY,
       sessionCacheKey: SCOPE_KEY, getCurrentTimeline: current, reloadNonce: 0,
@@ -123,7 +123,7 @@ test.each(['bootstrap', 'history', 'supplied-bootstrap'] as const)(
   '%s 失败后保留只读镜像和原错误，明确重试取得权威历史后才退出预览', async failureStage => {
     installWindow(9150);
     let state = appState(), recovering = false;
-    state.turnTimelinesBySession.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
       threadId: THREAD_ID, phase: 'bootstrapping', restoredFromCache: true, projectionEpoch: 1, historyViewRevision: 8 });
     const paths: string[] = [];
     globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
@@ -145,7 +145,7 @@ test.each(['bootstrap', 'history', 'supplied-bootstrap'] as const)(
     // 与宿主一致，在挂载前启动真实 reader；原 Promise 的拒绝仍交历史 owner 呈现。
     const initialBootstrap = failureStage === 'supplied-bootstrap'
       ? getSessionTurnBootstrap(9150, SESSION_ID, WORKSPACE_KEY, undefined, THREAD_ID) : undefined;
-    const current = () => state.turnTimelinesBySession.get(SCOPE_KEY)!;
+    const current = () => state.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
     function Harness({ reloadNonce }: { reloadNonce: number }) {
       useSessionTurnHistory({ initialBootstrap, apiPort: 9150, sessionId: SESSION_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY, getCurrentTimeline: current, reloadNonce,

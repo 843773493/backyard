@@ -160,10 +160,10 @@ test("会话状态在行尾共用一格，待看优先并沿导航树逐层下�
     expect(badgeCount(folderRow(), "unread")).toBe(1);
     expect(badgeCount(folderRow(), "running")).toBe(0);
     expectActivityTooltip(folderRow(), 1, 2);
-    expect(toggle(folderRow(), "展开工作区文件夹 项目").props["aria-description"])
+    expect(toggle(folderRow(), "展开工作区分组 项目").props["aria-description"])
       .toBe("包含运行中的会话 · 包含待看会话");
 
-    await act(async () => { toggle(folderRow(), "展开工作区文件夹 项目").props.onClick(); await flushReactEffects(); });
+    await act(async () => { toggle(folderRow(), "展开工作区分组 项目").props.onClick(); await flushReactEffects(); });
     const workspaceRow = () => row(tree, `workspace-node-${WORKSPACE_KEY}`);
     expect(badgeCount(folderRow(), "unread")).toBe(0);
     expectActivityTooltip(folderRow(), 1, 2);
@@ -179,7 +179,7 @@ test("会话状态在行尾共用一格，待看优先并沿导航树逐层下�
     expect(badgeCount(runningRow(), "running")).toBe(1);
 
     await act(async () => {
-      toggle(row(tree, `catalog-node-${WORKSPACE_KEY}-${CATALOG_FOLDER_ID}`), "展开文件夹 目录").props.onClick();
+      toggle(row(tree, `catalog-node-${WORKSPACE_KEY}-${CATALOG_FOLDER_ID}`), "展开分组 目录").props.onClick();
       await flushReactEffects();
     });
     // 目录展开后蓝点下移到会话自身，工作区不再重复提示。
@@ -202,7 +202,7 @@ test("会话状态在行尾共用一格，待看优先并沿导航树逐层下�
 
     // 折叠目录：蓝点回到目录行，会话行不再渲染。
     await act(async () => {
-      toggle(row(tree, `catalog-node-${WORKSPACE_KEY}-${CATALOG_FOLDER_ID}`), "折叠文件夹 目录").props.onClick();
+      toggle(row(tree, `catalog-node-${WORKSPACE_KEY}-${CATALOG_FOLDER_ID}`), "折叠分组 目录").props.onClick();
       await flushReactEffects();
     });
     expect(badgeCount(row(tree, `catalog-node-${WORKSPACE_KEY}-${CATALOG_FOLDER_ID}`), "unread")).toBe(1);

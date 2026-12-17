@@ -1,3 +1,4 @@
+import { SaveStatus } from '../saveStatus.js';
 import { Action, type IAction } from '../../../upstream/src/vs/base/common/actions.js';
 import { Disposable, DisposableStore } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { ToolBar } from '../../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
@@ -8,6 +9,7 @@ import { ICommandService } from '../../../upstream/src/vs/platform/commands/comm
 import { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { ILogService } from '../../../upstream/src/vs/platform/log/common/log.js';
+import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IEditorService } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IPreferencesService } from '../../../upstream/src/vs/workbench/services/preferences/common/preferences.js';
 import { gateway } from '../../workspace/agentApi.js';
@@ -83,6 +85,8 @@ export class SettingsManagementView extends Disposable {
   private channelObservation?: { key: string; controller: AbortController };
   private channelsAvailable = false;
   private readonly header = document.createElement('div');
+  private readonly saveStatus = this._register(new SaveStatus());
+  private saveAction?: Action;
   private readonly heading = document.createElement('h2');
   private readonly body = document.createElement('div');
   constructor(private readonly element: HTMLElement, private readonly visible: (active: boolean) => void,
@@ -94,21 +98,22 @@ export class SettingsManagementView extends Disposable {
     @IContextMenuService private readonly menus: IContextMenuService,
     @IEditorService private readonly editors: IEditorService,
     @IPreferencesService private readonly preferences: IPreferencesService,
-    @ILogService private readonly log: ILogService) {
+    @ILogService private readonly log: ILogService,
+    @ILayoutService workbenchLayout: ILayoutService) {
     super();
     element.className = 'settings-management-view';
     this.header.className = 'settings-management-header';
     this.heading.className = 'settings-group-title-label settings-group-level-1';
     const toolbarContainer = document.createElement('div');
     toolbarContainer.className = 'settings-management-actions';
-    this.header.append(this.heading, toolbarContainer);
+    this.header.append(this.heading, this.saveStatus.element, toolbarContainer);
     this.body.className = 'settings-management-body';
     element.append(this.header, this.body);
     this.toolbar = this._register(new ToolBar(toolbarContainer, menus, {
       actionViewItemProvider: (action, options) => action.id.startsWith('settings.management.') || action.id.endsWith('.save')
         ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
     }));
-    this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles], message => log.error(message)));
+    this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles], message => log.error(message), workbenchLayout));
     let observedHeight = -1;
     const resize = new ResizeObserver(() => {
       const height = element.offsetHeight;
@@ -158,8 +163,9 @@ export class SettingsManagementView extends Disposable {
   setVisible(visible: boolean): void { this.paneVisible = visible; this.updateActions(); this.render(); }
   updateConfiguration(source: SourceSettings): void {
     if (!this.paneVisible || this.source !== source) return;
+    if (this.saveAction) this.saveStatus.update(source, this.saveAction);
     if (this.page === 'network') this.surface.render(networkSettings(source, () => this.lifetime.check(), this.notifications));
-    if (this.page === 'auxiliaryWindows') { this.updateActions(); this.render(); }
+    if (this.page === 'auxiliaryWindows') this.render();
   }
   focus(): void {
     const appearance = this.restoreAppearance && this.surface.content.querySelector<HTMLElement>('.appearance-settings');
@@ -177,25 +183,28 @@ export class SettingsManagementView extends Disposable {
     if (!this.lifetime || this.lifetime.signal.aborted) return;
     this.observeChannels();
     this.actions.clear();
+    this.saveAction = undefined;
     const action = (id: string, label: string, icon: string, run: () => Promise<unknown> | void) =>
       this.actions.add(new Action(id, label, ThemeIcon.asClassName(ThemeIcon.fromId(icon)), true, () => this.run(run)));
     if ((this.page === 'network' || this.page === 'auxiliaryWindows') && this.source) {
       const source = this.source;
       const network = this.page === 'network';
       if (!network && source.location.gateway_id !== this.lifetime.entryGatewayId) {
+        this.saveStatus.update();
         this.toolbar.setActions([]);
         return;
       }
-      const save = action(network ? 'settings.network.save' : 'settings.auxiliaryWindows.save', t('configuration.entities.save'), 'save', async () => { await source.model.save(); });
-      save.enabled = source.document.writable && (network || source.model.isDirty());
+      this.saveAction = action(network ? 'settings.network.save' : 'settings.auxiliaryWindows.save', t('configuration.entities.save'), 'save', () => source.saveOrQuery());
+      this.saveStatus.update(source, this.saveAction);
       const sourceAction = action(network ? 'settings.network.source' : 'settings.auxiliaryWindows.source', t('configuration.entities.openJsonc'), 'json', () =>
         this.commands.executeCommand('boxteam.settings.openSource', { location: source.location }));
-      this.toolbar.setActions([save], [sourceAction, ...(network ? [
+      this.toolbar.setActions([this.saveAction], [sourceAction, ...(network ? [
         action('settings.network.secrets', t('settings.secrets.manage'), 'key', () =>
           this.commands.executeCommand('boxteam.settings.secrets', source.location)),
       ] : [])]);
       return;
     }
+    this.saveStatus.update();
     const openPage = (page: ManagementPage) => {
       // 入口连接和设备授权由当前入口 Gateway 持有，不能冒充远端的管理目录。
       if (['connections', 'credentials'].includes(page) && this.source?.location.gateway_id !== this.lifetime.entryGatewayId) {

@@ -12,7 +12,6 @@ from langgraph.checkpoint.base import empty_checkpoint
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
-from app.domain.itemized.errors import FormatDispatchError
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     InternalExecutionIntent,
@@ -301,7 +300,9 @@ async def test_context_view_filters_control_records_and_keeps_business_messages(
     )
     assert tuple(ref.ref_id for ref in frozen.refs) == tuple(item.item_id for item in source_items)
     compacted_messages = compacted.checkpoint["channel_values"]["messages"]
-    summary_message, = compacted_messages
+    reminder_message, summary_message = compacted_messages
+    assert reminder_message.id == terminal_notification.id
+    assert reminder_message.content == terminal_notification.content
     assert summary_message.id == "summary-context-view-control-filter"
     assert summary_message.response_metadata["compaction_summary"] is True
     assert summary.text in summary_message.content
@@ -390,13 +391,9 @@ def test_incremental_checkpoint_keeps_tool_call_with_later_tool_result(
         view_id = connection.execute(
             "SELECT view_id FROM checkpoints WHERE checkpoint_id = 'checkpoint-tool-result'"
         ).fetchone()[0]
-        assert (
-            connection.execute(
-                "SELECT source_kind FROM context_view_ranges WHERE view_id = ? ORDER BY range_index LIMIT 1",
-                (view_id,),
-            ).fetchone()[0]
-            == "view"
-        )
+        assert connection.execute(
+            "SELECT parent_view_id FROM context_views WHERE view_id=?", (view_id,),
+        ).fetchone()[0] is not None
         assert (
             connection.execute(
                 "SELECT COUNT(*) FROM context_view_turns WHERE view_id = ? AND turn_id = 'turn-tool-call'",
@@ -419,20 +416,6 @@ def test_incremental_checkpoint_keeps_tool_call_with_later_tool_result(
     assert isinstance(restored_call, AIMessage)
     assert isinstance(restored_result, ToolMessage)
     assert restored_call.tool_calls[0]["id"] == restored_result.tool_call_id
-
-    # range 是来源证据，普通恢复只读冻结 membership；完整校验仍须报告损坏。
-    with sqlite3.connect(root / "index.sqlite") as connection:
-        view_id = connection.execute(
-            "SELECT context_view_id FROM checkpoint_channels WHERE checkpoint_id = 'checkpoint-tool-result' AND channel_name='messages'"
-        ).fetchone()[0]
-        connection.execute(
-            "DELETE FROM context_view_ranges WHERE view_id = ? AND source_kind = 'view'",
-            (view_id,),
-        )
-        connection.commit()
-    assert saver.get_tuple(build_checkpoint_config(thread_id)).checkpoint == restored.checkpoint
-    with pytest.raises(FormatDispatchError, match="parent range"):
-        saver._storage.storage.validate_index(SESSION_ID, thread_id)
 
 
 def test_parallel_tool_continuation_restores_all_call_declarations(
@@ -506,77 +489,6 @@ def test_parallel_tool_continuation_restores_all_call_declarations(
         f"call-parallel-{index}" for index in range(4)
     }
 
-    root = saver._storage.storage.root(SESSION_ID, thread_id=thread_id)
-    with sqlite3.connect(root / "index.sqlite") as connection:
-        child_view = connection.execute(
-            "SELECT view_id FROM checkpoints WHERE checkpoint_id = 'parallel-continuation'"
-        ).fetchone()[0]
-        parent_view = connection.execute(
-            "SELECT parent_view_id FROM context_views WHERE view_id = ?",
-            (child_view,),
-        ).fetchone()[0]
-        assert (
-            connection.execute(
-                "SELECT source_kind FROM context_view_ranges WHERE view_id = ? ORDER BY range_index LIMIT 1",
-                (child_view,),
-            ).fetchone()[0]
-            == "view"
-        )
-
-        # 损坏 range 来源证据不改变冻结 messages membership，交由完整校验报告。
-        child_view = connection.execute(
-            "SELECT context_view_id FROM checkpoint_channels WHERE checkpoint_id='parallel-continuation' AND channel_name='messages'"
-        ).fetchone()[0]
-        parent_view = connection.execute(
-            "SELECT parent_view_id FROM context_views WHERE view_id=?",
-            (child_view,),
-        ).fetchone()[0]
-        connection.execute(
-            "DELETE FROM context_view_ranges WHERE view_id = ? AND source_kind = 'view'",
-            (child_view,),
-        )
-        connection.execute(
-            "DELETE FROM context_view_ranges WHERE view_id = ?",
-            (parent_view,),
-        )
-        connection.executemany(
-            "INSERT INTO context_view_ranges(view_id, range_index, source_kind, start_message_sequence, end_message_sequence, message_start_sequence, message_end_sequence, range_ordinal, logical_start_turn_ordinal, logical_end_turn_ordinal) VALUES (?, ?, 'messages', ?, ?, ?, ?, ?, NULL, NULL)",
-            [
-                (parent_view, 0, 1, 1, 1, 1, 0),
-                (parent_view, 1, 3, 6, 3, 6, 1),
-            ],
-        )
-        connection.commit()
-
-    assert saver.get_tuple(build_checkpoint_config(thread_id)).checkpoint["channel_values"]["messages"] == restored_messages
-    with pytest.raises(FormatDispatchError, match="parent range"):
-        saver._storage.storage.validate_index(SESSION_ID, thread_id)
-
-
-def test_context_view_validation_accepts_single_message_range(
-    context_saver: RolloutCheckpointSaver,
-    accept_context_turn: Callable[[HumanMessage, str], ExecutionAdmission],
-) -> None:
-    """单消息 view range 的起止序号相同，校验时仍应视为完整范围。"""
-    saver = context_saver
-    thread_id = saver.forks.source.resolve_main_thread_owner(SESSION_ID).thread_id
-    user = HumanMessage(content="单条消息", id="single")
-    admission = accept_context_turn(user, "turn-single")
-    with execution_admission_scope(admission, langgraph_thread_id=thread_id):
-        saver.put(
-            build_checkpoint_config(thread_id),
-            _checkpoint("single-message", [user]),
-            {"source": "single-message-range"},
-            {"messages": "1"},
-        )
-
-    root = saver._storage.storage.root(SESSION_ID, thread_id=thread_id)
-    with sqlite3.connect(root / "index.sqlite") as connection:
-        view_id = connection.execute(
-            "SELECT view_id FROM checkpoints WHERE checkpoint_id = 'single-message'"
-        ).fetchone()[0]
-
-    saver._storage.checkpoints.validate_context_view_chain(thread_id, "", str(view_id))
 
 
 @pytest.mark.asyncio
@@ -646,8 +558,9 @@ async def test_candidate_compaction_keeps_canonical_tool_range_identity(
             (result_frozen.candidate_id,),
         ).fetchone()
         provenance = connection.execute(
-            "SELECT json_extract(target_ref,'$.target_id') FROM item_relations "
-            "WHERE canonical_item_id=? AND relation='derived_from' ORDER BY canonical_relation_ordinal",
+            "SELECT target_id FROM canonical_item_relation_targets "
+            "WHERE item_sequence=(SELECT item_sequence FROM item_catalog WHERE item_id=?) "
+            "AND relation='derived_from' ORDER BY relation_ordinal",
             (summary_item_id,),
         ).fetchall()
     assert tuple(row[0] for row in provenance) == (
@@ -682,7 +595,8 @@ def test_turn_anchor_reports_unreachable_when_no_complete_view_remains(
         saver._storage.storage.index_path(SESSION_ID, thread_id=thread_id)
     ) as connection:
         connection.execute(
-            "DELETE FROM context_view_turns WHERE turn_id = 'turn-unreachable'"
+            "DELETE FROM context_turn_page_coordinates WHERE turn_ordinal = "
+            "(SELECT turn_ordinal FROM turns WHERE turn_id = 'turn-unreachable')"
         )
 
     with pytest.raises(KeyError, match="不包含可恢复的完整 Turn"):
@@ -914,9 +828,11 @@ async def test_turn_anchor_walks_active_lineage_after_message_level_compaction(
     assert active.checkpoint["channel_values"]["messages"] == []
 
 
+@pytest.mark.parametrize("retain_after_planning", [False, True])
 def test_logical_pruning_marks_unreferenced_checkpoints_without_touching_jsonl(
     context_saver: RolloutCheckpointSaver,
     accept_context_turn: Callable[[HumanMessage, str], ExecutionAdmission],
+    retain_after_planning: bool,
 ) -> None:
     saver = context_saver
     thread_id = saver.forks.source.resolve_main_thread_owner(SESSION_ID).thread_id
@@ -937,13 +853,32 @@ def test_logical_pruning_marks_unreferenced_checkpoints_without_touching_jsonl(
 
     plan = saver.plan_pruning(
         thread_id,
-        retain_checkpoint_ids=("cp-0",),
+        retain_checkpoint_ids=() if retain_after_planning else ("cp-0",),
     )
-    assert {candidate.checkpoint_id for candidate in plan.candidates} == {"cp-1"}
+    expected_candidates = ["cp-0", "cp-1"] if retain_after_planning else ["cp-1"]
+    assert [candidate.checkpoint_id for candidate in plan.candidates] == expected_candidates
     assert all(candidate.view_id.startswith("view-") for candidate in plan.candidates)
 
-    rollout_path = saver._storage.storage.jsonl_path(SESSION_ID, thread_id=thread_id)
+    storage = saver._storage.storage
+    rollout_path = storage.jsonl_path(SESSION_ID, thread_id=thread_id)
     original_jsonl = rollout_path.read_bytes()
+    if retain_after_planning:
+        # 冻结前缀的保留提交不会追加消息，计划看到的消息水位仍然有效。
+        with storage.write_connection(SESSION_ID, thread_id) as connection:
+            connection.execute(
+                "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,"
+                "owner_session_id,status,created_at) VALUES ('test-retention','fork','test-fork',?,?,'active',?)",
+                (plan.candidates[-1].view_id, SESSION_ID, "2026-10-05T00:00:00+00:00"),
+            )
+            connection.commit()
+        with pytest.raises(RuntimeError, match="pruning checkpoint 已受保留或状态变化: cp-1"):
+            saver.execute_pruning(thread_id, plan)
+        assert saver.get_tuple(build_checkpoint_config(thread_id, checkpoint_id="cp-0")) is not None
+        assert saver.get_tuple(build_checkpoint_config(thread_id, checkpoint_id="cp-1")) is not None
+        replan = saver.plan_pruning(thread_id)
+        assert saver.execute_pruning(thread_id, replan) == ("cp-0",)
+        assert rollout_path.read_bytes() == original_jsonl
+        return
     assert saver.execute_pruning(thread_id, plan) == ("cp-1",)
     assert rollout_path.read_bytes() == original_jsonl
     assert [
@@ -953,6 +888,46 @@ def test_logical_pruning_marks_unreferenced_checkpoints_without_touching_jsonl(
         "cp-0",
     ]
     assert saver.get_tuple(build_checkpoint_config(thread_id)) is not None
+
+
+def test_retained_active_view_keeps_membership_when_source_appends(
+    context_saver: RolloutCheckpointSaver,
+    accept_context_turn: Callable[[HumanMessage, str], ExecutionAdmission],
+) -> None:
+    thread_id = context_saver.forks.source.resolve_main_thread_owner(SESSION_ID).thread_id
+    storage = context_saver._storage.storage
+    accept_context_turn(HumanMessage(content="分支前", id="before-fork"), "turn-before-fork")
+    with storage.write_connection(SESSION_ID, thread_id) as connection:
+        frozen_view = storage._active_context_view_id(connection, "")
+        assert connection.execute(
+            "SELECT 1 FROM checkpoints WHERE view_id=?", (frozen_view,),
+        ).fetchone() is None
+        members = connection.execute(
+            "SELECT item_id FROM context_view_items WHERE view_id=? ORDER BY logical_item_ordinal",
+            (frozen_view,),
+        ).fetchall()
+        assert len(members) == 1
+        connection.execute(
+            "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,"
+            "owner_session_id,status,created_at) VALUES ('test-retention','fork','test-fork',?,?,'active',?)",
+            (frozen_view, SESSION_ID, "2026-10-05T00:00:00+00:00"),
+        )
+        connection.commit()
+
+    accept_context_turn(HumanMessage(content="分支后", id="after-fork"), "turn-after-fork")
+    with storage.open_read_snapshot(SESSION_ID, thread_id) as snapshot:
+        active_view = storage._active_context_view_id(snapshot.connection, "")
+        assert active_view != frozen_view
+        assert snapshot.connection.execute(
+            "SELECT item_id FROM context_view_items WHERE view_id=? ORDER BY logical_item_ordinal",
+            (frozen_view,),
+        ).fetchall() == members
+        active_members = snapshot.connection.execute(
+            "SELECT item_id FROM context_view_items WHERE view_id=? ORDER BY logical_item_ordinal",
+            (active_view,),
+        ).fetchall()
+        assert active_members[:1] == members
+        assert len(active_members) == 2
 
 
 def test_context_view_jump_validation_rejects_cycle_or_wrong_ancestor(
@@ -983,8 +958,8 @@ def test_context_view_jump_validation_rejects_cycle_or_wrong_ancestor(
         ).fetchone()
         assert parent_view_id is not None
         connection.execute(
-            "UPDATE context_view_jumps SET ancestor_view_id = ? WHERE view_id = ? AND jump_level = 0",
-            (view_id, view_id),
+            "UPDATE context_views SET lineage_skip_sequence=creation_sequence WHERE view_id=?",
+            (view_id,),
         )
 
     with pytest.raises(RuntimeError, match="jump 非法"):

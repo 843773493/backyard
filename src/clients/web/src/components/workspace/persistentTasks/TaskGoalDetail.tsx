@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import GoalManagerCard from "../../cards/GoalManagerCard";
+import GoalManagerCard from "./GoalManagerCard";
 import { useTaskGoal } from "../../../hooks/persistentTasks/useTaskGoal";
 import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
 import type { PersistentTaskDTO } from "../../../api/persistentTasks";

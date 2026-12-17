@@ -100,7 +100,7 @@ try {
   await expect(settings).toBeHidden();
   const settingsHeader = page.locator('.settings-context-label:visible');
   await expect(settingsHeader).toContainText(fixture.gatewayA);
-  await expect(page.locator('.settings-category-context:visible select[aria-label="配置范围"] option:checked')).toHaveText('Gateway 设置');
+  await expect(page.locator('.settings-category-context:visible .settings-scope-button')).toHaveText('Gateway 设置');
   await settingsHeader.getByLabel('来源、保存与生效状态', { exact: true }).click();
   await expect(settingsHeader).toContainText('来源 gateway_local_mutable_override');
   result.configSettingsOwner = fixture.gatewayA;
@@ -128,7 +128,7 @@ try {
   const create = async () => {
     await add();
     for (const [label, value] of [['连接名称', '手动连接 B'], ['SSH 主机', '127.0.0.1'],
-      ['用户名', 'connection-manual'], ['私钥路径', fixture.privateKeyPath], ['远程 Gateway 端口', String(fixture.remoteGatewayPort)]]) {
+      ['用户名', 'connection-manual'], ['SSH 私钥路径（Gateway 主机）', fixture.privateKeyPath], ['远程 Gateway 端口', String(fixture.remoteGatewayPort)]]) {
       await form.getByLabel(label, { exact: true }).fill(value);
     }
     const receipt = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/gateway/remote-gateways');

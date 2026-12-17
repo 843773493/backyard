@@ -42,7 +42,7 @@ function installWindow(overrides: Record<string, unknown> = {}): void {
   });
 }
 
-const source = {} as HTMLElement;
+const source = { get ownerDocument() { return { defaultView: window }; } } as HTMLElement;
 
 function menuTarget(overrides: Partial<FileTreeContextMenuTarget> = {}): FileTreeContextMenuTarget {
   return {
@@ -79,7 +79,7 @@ function mountMenu(options: HarnessOptions = {}): {
     void uploadTargetRef;
     apiRef.current = useWorkspaceFileTreeContextMenu({
       port: 8060,
-      workspaceId: options.workspaceId ?? "gw_test",
+      workspaceId: options.workspaceId ?? WORKSPACE_KEY,
       referenceForTreePath: options.referenceForTreePath
         ?? ((treePath: string) => treePath),
       reconcileDirectories: options.reconcileDirectories ?? (async () => {}),
@@ -122,16 +122,11 @@ afterEach(() => {
 });
 
 describe("文件树右键菜单", () => {
-  test("打开菜单写出目标路径、绝对路径与指针坐标", () => {
+  test("打开菜单写出资源 URI 与指针坐标", () => {
     installWindow();
     const harness = mountMenu();
     act(() => {
-      harness.api().openContextMenu(
-        clickEvent() as never,
-        treePath("src/a.txt"),
-        "a.txt",
-        "file",
-      );
+      harness.api().rowProps(treePath("src/a.txt"), "a.txt", "file").onContextMenu!(clickEvent() as never);
     });
     expect(harness.api().contextMenu).toEqual({
       treePath: treePath("src/a.txt"),
@@ -142,6 +137,64 @@ describe("文件树右键菜单", () => {
       source,
       anchor: { x: 33, y: 44 },
     });
+  });
+
+  test("绝对和相对路径使用同一目标主机返回的字符串", async () => {
+    installWindow();
+    const harness = mountMenu();
+    const copied: string[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (text: string) => { copied.push(text); },
+    } });
+    const target = menuTarget();
+    const formats: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), "http://localhost");
+      if (url.pathname === "/api/gateway/auth/local-credential") return Response.json({ request_id: "auth", data: { token: "t" } });
+      assertOwner(init);
+      expect(url.pathname).toBe("/api/v1/workspace/files/display-path");
+      expect(url.searchParams.get("uri")).toBe(target.uri);
+      const relative = url.searchParams.get("relative");
+      formats.push(relative!);
+      return Response.json({ request_id: "path", data: relative === "true" ? "src\\a.txt" : "D:\\demo\\src\\a.txt" });
+    }) as typeof fetch;
+    try {
+      for (const format of ["absolute", "relative"] as const) await harness.api().copyPathToClipboard(target, format);
+      expect(copied).toEqual(["D:\\demo\\src\\a.txt", "src\\a.txt"]);
+      expect(formats).toEqual(["false", "true"]);
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  test("右键粘贴读取失败时不使用之前复制的文件，也不会发起写入", async () => {
+    installWindow();
+    const harness = mountMenu();
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const target = menuTarget();
+    const requests: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async () => {},
+      read: async () => { throw new Error("无法读取当前剪贴板"); },
+    } });
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      throw new Error("不得提交之前复制的文件");
+    }) as typeof fetch;
+    try {
+      await harness.api().copyEntryToClipboard(target);
+      await act(async () => {
+        harness.api().runContextAction("粘贴失败", () => harness.api().pasteEntries(target));
+        await flushReactEffects();
+      });
+      expect(harness.api().actionError).toContain("无法读取当前剪贴板");
+      expect(requests).toEqual([]);
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   test("目录目标取自身，文件目标取父目录", async () => {
@@ -175,19 +228,6 @@ describe("文件树右键菜单", () => {
       await Promise.resolve();
     });
     expect(harness.api().actionError).toBeNull();
-  });
-
-  test("状态栏动作失败不弹错误横幅只写状态栏", async () => {
-    installWindow();
-    const harness = mountMenu();
-    await act(async () => {
-      harness.api().runStatusAction("复制文件失败", async () => {
-        throw new Error("剪贴板不可用");
-      });
-      await Promise.resolve();
-    });
-    expect(harness.api().actionError).toBeNull();
-    expect(harness.statuses).toEqual(["复制文件失败: 剪贴板不可用"]);
   });
 
   test("上传输入只在有目标且选中文件时派发", async () => {

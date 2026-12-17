@@ -43,11 +43,11 @@ function describe(status: Confirmation, selection: ThreadSelectionDTO | null, ca
 }
 
 export function useThreadActionAvailability({
-  active, workspaceKey, sessionId, threadId, selection, cachedHistory, applySelection, onError,
+  active, apiPort = 0, workspaceKey, sessionId, threadId, selection, cachedHistory, applySelection, onError,
 }: {
-  active: boolean; workspaceKey: string; sessionId: string; threadId: string;
+  active: boolean; apiPort?: number; workspaceKey: string | null; sessionId: string | null; threadId: string | null;
   selection: ThreadSelectionDTO | null; cachedHistory: boolean;
-  applySelection: (selection: ThreadSelectionDTO) => void;
+  applySelection?: (selection: ThreadSelectionDTO) => void;
   onError: (message: string) => void;
 }) {
   const selected = selection?.session_id === sessionId && selection.thread_id === threadId ? selection : null;
@@ -58,7 +58,7 @@ export function useThreadActionAvailability({
     signal: undefined as AbortSignal | undefined,
     status: "checking" as Confirmation,
     frame: null as ThreadSelectionDTO | null,
-  }), [active, workspaceKey, sessionId, threadId, retry, applySelection, onError]);
+  }), [active, apiPort, workspaceKey, sessionId, threadId, retry, applySelection, onError]);
   const [, setVersion] = useState(0);
   const committed = useRef<{ scope: typeof scope; selection: ThreadSelectionDTO | null; cachedHistory: boolean }>();
   useLayoutEffect(() => {
@@ -68,7 +68,7 @@ export function useThreadActionAvailability({
   useLayoutEffect(() => {
     scope.status = "checking";
     scope.frame = null;
-    if (!active) return;
+    if (!active || !workspaceKey || !sessionId || !threadId) return;
     const controller = new AbortController();
     scope.signal = controller.signal;
     const publish = (status: Confirmation, frame = scope.frame) => {
@@ -77,11 +77,11 @@ export function useThreadActionAvailability({
       scope.frame = frame;
       setVersion(version => version + 1);
     };
-    void observeThreadSelection(0, workspaceKey, sessionId, threadId, controller.signal, incoming => {
+    void observeThreadSelection(apiPort, workspaceKey, sessionId, threadId, controller.signal, incoming => {
       if (controller.signal.aborted || incoming.session_id !== sessionId || incoming.thread_id !== threadId) return;
       const rendered = committed.current?.scope === scope ? committed.current.selection : null;
       const current = scope.frame ? mergeThreadSelection(rendered, scope.frame) : rendered;
-      applySelection(incoming);
+      applySelection?.(incoming);
       // 重订阅首帧不能用比已观察状态旧的快照恢复写入；等版本也可以重新确认。
       if (hasArchiveRevisions(incoming)
         && (scope.status === "confirmed" || !current || mergeThreadSelection(incoming, current) === incoming)) {
@@ -90,14 +90,14 @@ export function useThreadActionAvailability({
       }
     }, () => publish("disconnected")).catch(error => {
       if (!controller.signal.aborted) {
-        const denied = error instanceof HttpRequestError && error.status === 403;
+        const denied = error instanceof HttpRequestError && (error.status === 401 || error.status === 403);
         if (denied) setDeniedOwner(owner);
         publish(denied ? "denied" : "failed");
         onError(String(error));
       }
     });
     return () => controller.abort();
-  }, [scope, active, workspaceKey, sessionId, threadId, owner, applySelection, onError]);
+  }, [scope, active, apiPort, workspaceKey, sessionId, threadId, owner, applySelection, onError]);
 
   const latestSelection = (current: ThreadSelectionDTO | null) =>
     scope.frame ? mergeThreadSelection(current, scope.frame) : current;

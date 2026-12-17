@@ -6,6 +6,7 @@ import json
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime
+from zlib import compress, decompress
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.hashing import (
@@ -22,11 +23,6 @@ from app.services.infrastructure.rollout_context.assembly.plans.manifest import 
     draft_manifest,
     persisted_runtime_seal_hash,
     validate_sealed_plan,
-)
-from app.services.infrastructure.rollout_context.assembly.plans.rows import (
-    delete_unsealed_registry,
-    validate_registry,
-    write_registry,
 )
 from app.services.infrastructure.rollout_context.assembly.plans.types import (
     ContextPlanRegistration,
@@ -60,6 +56,17 @@ def require_owner(
         )
 
 
+def require_plan_not_retired(
+    connection: sqlite3.Connection, session_id: str, thread_id: str, plan_id: str,
+) -> None:
+    row = connection.execute(
+        "SELECT assembly_id FROM context_assemblies WHERE plan_id=? AND session_id=? AND thread_id=? "
+        "AND retired_plan_creation_key IS NOT NULL", (plan_id, session_id, thread_id),
+    ).fetchone()
+    if row is not None:
+        raise KeyError(f"context-request-expired: {row[0]}")
+
+
 def read_registration(
     connection: sqlite3.Connection,
     session_id: str,
@@ -70,21 +77,23 @@ def read_registration(
 ) -> ContextPlanRegistration:
     require_historical_scope(connection, session_id, thread_id)
     row = connection.execute(
-        "SELECT draft_json, draft_hash, creation_hash, revision, plan_state, assembly_id, "
-        "seal_idempotency_key, seal_hash, plan_creation_idempotency_key, creation_json, "
+        "SELECT draft_manifest, draft_hash, creation_hash, revision, plan_state, assembly_id, "
+        "seal_idempotency_key, seal_hash, plan_creation_idempotency_key, creation_manifest, "
         "seal_input_hash, created_at, updated_at "
         "FROM context_plans WHERE session_id = ? AND thread_id = ? AND plan_id = ?",
         (session_id, thread_id, plan_id),
     ).fetchone()
     if row is None:
+        require_plan_not_retired(connection, session_id, thread_id, plan_id)
         raise KeyError(f"context plan 不存在: {plan_id}")
     if (row[4] == "unsealed" and row[10] is not None) or (
         row[4] == "sealed" and (not isinstance(row[10], str) or not row[10].strip())
     ):
         raise ValueError("source-mismatch: plan seal input binding 不一致")
-    value = json.loads(row[0])
+    draft_json = decompress(row[0])
+    value = json.loads(draft_json)
     manifest_bytes, manifest_hash = canonical_json_bytes_and_hash(value)
-    if row[0] != manifest_bytes.decode("utf-8") or row[1] != manifest_hash:
+    if draft_json != manifest_bytes or row[1] != manifest_hash:
         raise ValueError("source-mismatch: plan draft manifest hash 不一致")
     plan = unsealed_context_plan_from_dict(value)
     if any(item.body is not None for item in plan.contributions):
@@ -106,15 +115,16 @@ def read_registration(
         and any(not isinstance(item, str) or not item for item in binding)
     ):
         raise ValueError("source-mismatch: plan seal binding 不一致")
-    creation_json = row[9]
-    same_json = creation_json == "" or creation_json == row[0]
+    creation_manifest = row[9]
+    same_json = not creation_manifest or creation_manifest == row[0]
     if same_json:
-        # 空串表示初始清单与当前草稿共用同一份已校验文本。
+        # 空 BLOB 表示初始清单与当前草稿共用同一份已校验的清单。
         initial = plan
         initial_manifest = plan.to_dict(include_plan_hash=False)
     else:
-        initial_value = json.loads(creation_json)
-        if creation_json != json_text(initial_value):
+        initial_json = decompress(creation_manifest).decode("utf-8")
+        initial_value = json.loads(initial_json)
+        if initial_json != json_text(initial_value):
             raise ValueError("source-mismatch: 初始 creation manifest 不是规范 JSON")
         initial = unsealed_context_plan_from_dict(initial_value)
         if any(item.body is not None for item in initial.contributions):
@@ -131,7 +141,6 @@ def read_registration(
         raise ValueError(
             "source-mismatch: 未修订 draft 与初始 creation manifest 不一致"
         )
-    validate_registry(connection, plan, row[5])
     snapshot = None
     if row[4] == "sealed":
         assembly = connection.execute(
@@ -164,7 +173,7 @@ def read_registration(
         thread_id=thread_id,
         draft=plan,
         creation_hash=row[2],
-        draft_hash=row[1], draft_json=row[0],
+        draft_hash=row[1], draft_manifest=row[0],
         revision=row[3],
         plan_state=row[4],
         assembly_id=row[5],
@@ -176,42 +185,48 @@ def read_registration(
 
 
 def create_registration(
-    connection: sqlite3.Connection, plan: ContextRequestPlan
+    connection: sqlite3.Connection, plan: ContextRequestPlan,
 ) -> ContextPlanRegistration:
     require_transaction(connection)
     require_owner(connection, plan.session_id, plan.thread_id)
     manifest = draft_manifest(plan)
     input_hash = _creation_hash_manifest(manifest)
+    creation = (plan.session_id, plan.thread_id, plan.plan_creation_idempotency_key)
     existing = connection.execute(
-        "SELECT plan_id FROM context_plans WHERE session_id = ? AND thread_id = ? AND plan_creation_idempotency_key = ?",
-        (plan.session_id, plan.thread_id, plan.plan_creation_idempotency_key),
+        "SELECT plan_id FROM context_plans WHERE session_id=? AND thread_id=? AND plan_creation_idempotency_key=? "
+        "UNION ALL SELECT plan_id FROM context_assemblies WHERE session_id=? AND thread_id=? "
+        "AND retired_plan_creation_key=?", (*creation, *creation),
     ).fetchone()
     if existing is not None:
         registration = read_registration(
-            connection, plan.session_id, plan.thread_id, existing[0]
+            connection, plan.session_id, plan.thread_id, existing[0],
         )
         if registration.creation_hash != input_hash:
             raise ValueError("plan-idempotency-conflict: 同一创建键的初始输入不一致")
         return registration
+    identity = (plan.session_id, plan.thread_id, plan.plan_id)
     if connection.execute(
         "SELECT 1 FROM context_plans WHERE session_id = ? AND thread_id = ? AND plan_id = ?",
-        (plan.session_id, plan.thread_id, plan.plan_id),
+        identity,
+    ).fetchone() or connection.execute(
+        "SELECT 1 FROM context_assemblies WHERE session_id=? AND thread_id=? AND plan_id=? "
+        "AND retired_plan_creation_key IS NOT NULL", identity,
     ).fetchone():
         raise ValueError("plan-idempotency-conflict: plan_id 已被另一创建键占用")
     timestamp = datetime.now(UTC).isoformat()
     manifest_bytes, manifest_hash = canonical_json_bytes_and_hash(manifest)
-    manifest_json = manifest_bytes.decode("utf-8")
+    packed_manifest = compress(manifest_bytes, level=1)
     connection.execute(
         "INSERT INTO context_plans(session_id, thread_id, plan_id, plan_creation_idempotency_key, "
-        "creation_hash, creation_json, draft_json, draft_hash, revision, plan_state, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, '', ?, ?, 0, 'unsealed', ?, ?)",
+        "creation_hash, creation_manifest, draft_manifest, draft_hash, revision, plan_state, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, X'', ?, ?, 0, 'unsealed', ?, ?)",
         (
             plan.session_id,
             plan.thread_id,
             plan.plan_id,
             plan.plan_creation_idempotency_key,
             input_hash,
-            manifest_json,
+            packed_manifest,
             manifest_hash,
             timestamp,
             timestamp,
@@ -220,10 +235,9 @@ def create_registration(
     draft = replace(plan, contributions=tuple(
         replace(item, body=None) for item in plan.contributions
     ), tool_snapshot=())
-    write_registry(connection, draft, timestamp)
     return ContextPlanRegistration(
         session_id=plan.session_id, thread_id=plan.thread_id, draft=draft,
-        creation_hash=input_hash, draft_hash=manifest_hash, draft_json=manifest_json,
+        creation_hash=input_hash, draft_hash=manifest_hash, draft_manifest=packed_manifest,
         revision=0, plan_state="unsealed",
         assembly_id=None, seal_idempotency_key=None, seal_hash=None,
     )
@@ -241,7 +255,7 @@ def revise_registration(
         raise ValueError("plan-revision-conflict: expected_revision 必须是非负整数")
     manifest = draft_manifest(plan)
     existing = read_registration(
-        connection, plan.session_id, plan.thread_id, plan.plan_id
+        connection, plan.session_id, plan.thread_id, plan.plan_id,
     )
     if existing.plan_state != "unsealed":
         raise ValueError("assembly-idempotency-conflict: sealed plan 不可修订")
@@ -255,34 +269,33 @@ def revise_registration(
     if existing.draft.to_dict() == manifest:
         return existing
     timestamp = datetime.now(UTC).isoformat()
-    delete_unsealed_registry(connection, existing.draft)
     draft = replace(plan, contributions=tuple(
         replace(item, body=None) for item in plan.contributions
     ), tool_snapshot=())
-    write_registry(connection, draft, timestamp)
     manifest_bytes, manifest_hash = canonical_json_bytes_and_hash(manifest)
-    manifest_json = manifest_bytes.decode("utf-8")
+    packed_manifest = compress(manifest_bytes, level=1)
     cursor = connection.execute(
-        "UPDATE context_plans SET creation_json = CASE "
-        "WHEN creation_json = ? THEN '' WHEN creation_json = '' THEN draft_json ELSE creation_json END, "
-        "draft_json = ?, draft_hash = ?, revision = revision + 1, updated_at = ? "
+        "UPDATE context_plans SET creation_manifest = CASE "
+        "WHEN creation_manifest = ? THEN X'' "
+        "WHEN creation_manifest = X'' THEN draft_manifest ELSE creation_manifest END, "
+        "draft_manifest = ?, draft_hash = ?, revision = revision + 1, updated_at = ? "
         "WHERE session_id = ? AND thread_id = ? AND plan_id = ? AND revision = ? AND plan_state = 'unsealed' "
-        "AND draft_hash = ? AND draft_json = ?",
+        "AND draft_hash = ? AND draft_manifest = ?",
         (
-            manifest_json,
-            manifest_json,
+            packed_manifest,
+            packed_manifest,
             manifest_hash,
             timestamp,
             plan.session_id,
             plan.thread_id,
             plan.plan_id,
             expected_revision,
-            existing.draft_hash, existing.draft_json,
+            existing.draft_hash, existing.draft_manifest,
         ),
     )
     if cursor.rowcount != 1:
         raise RuntimeError("plan-revision-conflict: draft CAS 写入失败")
     return replace(
         existing, draft=draft, draft_hash=manifest_hash,
-        draft_json=manifest_json, revision=expected_revision + 1,
+        draft_manifest=packed_manifest, revision=expected_revision + 1,
     )

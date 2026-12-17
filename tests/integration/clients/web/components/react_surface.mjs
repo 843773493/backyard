@@ -56,8 +56,7 @@ try {
         workspace_uri: "boxteam://workspace/backend_surface/resources/files/root",
         filesystem_uri: "boxteam://gateway/gateway_surface/resources/files/root", filesystem_label: "装具文件系统",
       } : declared && /^\/api\/v1\/sessions\/(first|second)\/file-tree-settings$/.test(pathname) ? {
-        session_id: pathname.split("/")[4], session_shortcuts: [], workspace_shortcuts: [],
-        default_shortcuts: [], effective_shortcuts: [],
+        session_id: pathname.split("/")[4], session_shortcuts: [],
       } : null;
     observations.apiRequests.push({ method: request.method(), pathname, declared: data !== null });
     await route.fulfill({ status: data ? 200 : 501, contentType: "application/json",

@@ -37,6 +37,7 @@
   border-bottom: 1px solid color-mix(in srgb, var(--bt-text-muted) 16%, transparent);
 }
 
+.workspace-dialog-header > :first-child { flex: 1; min-width: 0; }
 .workspace-dialog-header h2 {
   margin: 0;
   font-size: 14px;
@@ -179,8 +180,12 @@ fieldset.workspace-dialog-grid {
 
 .workspace-dialog-actions .workspace-dialog-danger {
   border-color: var(--bt-status-danger);
-  background: var(--bt-status-danger);
-  color: var(--bt-text-on-strong);
+  background: var(--bt-button-secondary-background);
+  color: var(--bt-button-secondary-foreground);
+}
+
+.workspace-dialog-actions .workspace-dialog-danger:hover:not(:disabled) {
+  background: var(--bt-button-secondary-hover-background);
 }
 
 .workspace-add-panel.product-modal {
@@ -385,9 +390,12 @@ fieldset.workspace-dialog-grid {
   border-bottom: 1px solid var(--bt-panel-border);
 }
 
-.workspace-add-error {
-  flex: 0 0 auto;
-  margin: 8px 14px 0;
+.workspace-add-progress {
+  flex: 1 1 0;
+  min-width: 0;
+  max-height: 2.8em;
+  overflow: auto;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 

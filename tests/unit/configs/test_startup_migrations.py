@@ -23,6 +23,7 @@ from app.core.session_control_store import (
 )
 from app.core.sqlite_state import SQLiteProcessOwnership
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.itemized.hashing import sha256_jcs
 from app.gateway.control.gateway_state import (
     _GATEWAY_MIGRATIONS,
     GatewayStateStore,
@@ -40,6 +41,7 @@ from configs.cli import main
 from configs.maintenance import runtime_logging_commit as publisher
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
+    LEGACY_THREAD_DELETION_JOURNAL,
     PENDING_DELETE_CONTROL_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
@@ -49,6 +51,7 @@ from configs.maintenance.session_history import (
     THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
+    UnsupportedHistorySchemaError,
     migrate_session_history,
     preview_request_budget_index,
 )
@@ -57,7 +60,10 @@ from configs.runtime import read_jsonc_object
 from tests.support.canonical_id_at import session_id_at, thread_id_at
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
-from tests.support.rollout.context_registry import restore_v42_plan_storage
+from tests.support.rollout.context_registry import (
+    restore_rollout_v42,
+    restore_rollout_v46,
+)
 from tests.unit.configs.conftest import LegacyGateway
 
 
@@ -70,10 +76,24 @@ def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
     source.execute("PRAGMA user_version=15")
 
 
-def _remove_thread_deletion_schema(source: sqlite3.Connection) -> None:
-    source.execute("DROP TABLE thread_delete_operations")
-    source.execute("ALTER TABLE thread_catalog DROP COLUMN deletion_revision")
-    source.execute("ALTER TABLE thread_catalog_metadata DROP COLUMN retired_queue_revision")
+def _restore_old_control_shape(source: sqlite3.Connection, *, has_delete_receipts: bool = False) -> None:
+    if has_delete_receipts:
+        for column in ("preview_operation_id", "impact_tree_json", "cleanup_index"):
+            source.execute(f"ALTER TABLE thread_delete_operations DROP COLUMN {column}")
+    else:
+        source.execute("DROP TABLE thread_delete_operations")
+        source.execute("ALTER TABLE thread_catalog DROP COLUMN deletion_revision")
+        source.execute("ALTER TABLE thread_catalog_metadata DROP COLUMN retired_queue_revision")
+    source.execute("DROP INDEX idx_thread_shared_fork_source")
+    source.execute("ALTER TABLE thread_creation_records ADD COLUMN collaboration_precondition_revision INTEGER")
+    source.execute("ALTER TABLE thread_creation_records ADD COLUMN membership_preimage_hash TEXT")
+    source.execute("CREATE TABLE collaboration_members (delegation_id TEXT PRIMARY KEY)")
+    source.execute("ALTER TABLE collaboration_team_memberships ADD COLUMN delegation_id TEXT REFERENCES collaboration_members")
+    source.execute("ALTER TABLE collaboration_boards DROP COLUMN task_version")
+    source.execute("DROP INDEX idx_background_mailbox_owner")
+    for table in ("background_mailbox", "background_consumptions"):
+        source.execute(f"ALTER TABLE {table} ADD COLUMN agent_id TEXT NOT NULL")
+    source.execute("CREATE INDEX idx_background_mailbox_owner ON background_mailbox(thread_id,agent_id,sequence)")
 
 
 @pytest.fixture
@@ -89,6 +109,7 @@ def startup_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def rollout_v37_schema() -> Callable[[sqlite3.Connection], None]:
     """按当时的新库 DDL 形态预备停写升级的来源。"""
     def prepare(connection: sqlite3.Connection) -> None:
+        restore_rollout_v46(connection)
         connection.execute("DROP INDEX item_catalog_turnless_execution_index")
         connection.execute("DROP INDEX checkpoints_active_parent")
         connection.execute("DROP INDEX checkpoint_commit_index")
@@ -127,7 +148,7 @@ def pre_archive_session(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
         source.execute("ALTER TABLE nodes DROP COLUMN archived_at")
         source.execute("PRAGMA user_version=14")
     with closing(sqlite3.connect(control)) as source, source:
-        _remove_thread_deletion_schema(source)
+        _restore_old_control_shape(source)
         # 归档的 v24 来源没有后来 v26 增加的通信结构。
         source.executescript("""
             DROP TABLE communication_withdrawal_results;
@@ -247,7 +268,7 @@ def test_initialize_upgrades_v15_local_fork_lineage_and_control_before_serving(
         ).fetchall()
     for control in controls:
         with closing(sqlite3.connect(control)) as source, source:
-            _remove_thread_deletion_schema(source)
+            _restore_old_control_shape(source)
             source.execute("DROP TRIGGER thread_catalog_revision_title")
             source.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
             source.execute("PRAGMA user_version=26")
@@ -387,12 +408,12 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
     jsonl = index.with_name("rollout.jsonl")
     control = index.parents[3] / "session-control.sqlite"
     with closing(sqlite3.connect(control)) as connection, connection:
-        _remove_thread_deletion_schema(connection)
+        _restore_old_control_shape(connection)
         connection.execute("DROP TRIGGER thread_catalog_revision_title")
         connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
         connection.execute("PRAGMA user_version=27")
     with closing(sqlite3.connect(index)) as connection, connection:
-        restore_v42_plan_storage(connection)
+        restore_rollout_v42(connection)
         for trigger in ("context_block_text_insert", "context_view_text_insert",
                         "context_view_text_update", "context_view_text_delete", "context_view_text_final"):
             connection.execute(f"DROP TRIGGER {trigger}")
@@ -421,7 +442,7 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
     upgrades = json.loads(capsys.readouterr().out)["upgrades"]
     assert upgrades["session_naming"]["state"] == "completed"
     assert upgrades["thread_notices"]["state"] == "completed"
-    assert upgrades["rollout_manifests"]["state"] == "completed"
+    assert upgrades["rollout_storage"]["state"] == "completed"
     notices_journal = json.loads((workspace / ".boxteam" / THREAD_NOTICES_JOURNAL).read_bytes())
     with closing(sqlite3.connect(notices_journal["assets"][0]["before"])) as original:
         assert original.execute("SELECT schema_version FROM database_meta").fetchone() == (41,)
@@ -438,16 +459,40 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
 
 
-def test_initialize_adds_thread_deletion_to_v29_control(
+@pytest.mark.parametrize("version", [29, 30])
+def test_initialize_upgrades_thread_deletion(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    version: int,
 ) -> None:
     workspace = tmp_path / "workspace"
     session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
     bundle = seed_catalog_session_bundle(workspace / ".boxteam/sessions", session)
     control = bundle.directory / "session-control.sqlite"
+    message = {
+        "message_id": "old-mail", "session_id": session, "thread_id": bundle.main_thread_id,
+        "source_id": "old-source", "kind": "normal", "content": "原消息",
+        "payload": {}, "timestamp": "2026-12-01T00:00:00Z",
+    }
+    old_message = {**message, "agent_id": "test"}
+    legacy_journal = workspace / ".boxteam" / LEGACY_THREAD_DELETION_JOURNAL
+    prior_receipt = b'{"state":"completed","format_version":1}'
     with closing(sqlite3.connect(control)) as source, source:
-        _remove_thread_deletion_schema(source)
-        source.execute("PRAGMA user_version=29")
+        _restore_old_control_shape(source, has_delete_receipts=version == 30)
+        if version == 30:
+            legacy_journal.write_bytes(prior_receipt)
+            source.execute(
+                "INSERT INTO thread_delete_operations(gateway_id,actor,operation_id,thread_id,"
+                "expected_session_revision,expected_thread_revision,state,error_code,error_detail) "
+                "VALUES ('gateway','actor','reject',?,2,3,'rejected','main_thread','主 Thread 随会话删除')",
+                (bundle.main_thread_id,),
+            )
+        source.execute(
+            "INSERT INTO background_mailbox(sequence,message_id,session_id,thread_id,agent_id,source_id,preimage_hash,message_json) "
+            "VALUES (8,?,?,?,?,?,?,?)",
+            ("old-mail", session, bundle.main_thread_id, "test", "old-source",
+             sha256_jcs({key: value for key, value in old_message.items() if key != "timestamp"}), json.dumps(old_message)),
+        )
+        source.execute(f"PRAGMA user_version={version}")
     original = control.read_bytes()
     arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
@@ -462,10 +507,36 @@ def test_initialize_adds_thread_deletion_to_v29_control(
     assert [(Path(entry["path"]), Path(entry["before"]).read_bytes()) for entry in journal["assets"]] == [(control, original)]
     with closing(SessionControlStore(control, read_only=True)) as opened, closing(sqlite3.connect(control)) as source:
         assert opened.get_main_thread()["thread_id"] == bundle.main_thread_id
-        assert source.execute("PRAGMA user_version").fetchone() == (30,)
-        assert source.execute("SELECT COUNT(*) FROM thread_delete_operations").fetchone() == (0,)
+        assert source.execute("PRAGMA user_version").fetchone() == (SessionControlStore.SCHEMA_VERSION,)
+        receipts = source.execute(
+            "SELECT operation_id,state,impact_tree_json,cleanup_index,error_code FROM thread_delete_operations"
+        ).fetchall()
+        assert receipts == ([("reject", "rejected", "[]", 0, "main_thread")] if version == 30 else [])
+        if version == 30:
+            assert legacy_journal.read_bytes() == prior_receipt
+        saved, = opened.list_background_messages(bundle.main_thread_id)
+        assert saved.model_dump(mode="json") == message
+        assert source.execute("SELECT sequence FROM background_mailbox").fetchone() == (8,)
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+
+
+def test_initialize_reports_unmapped_control_history_before_writing(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "workspace"
+    session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
+    bundle = seed_catalog_session_bundle(workspace / ".boxteam/sessions", session)
+    control = bundle.directory / "session-control.sqlite"
+    with closing(sqlite3.connect(control)) as source, source:
+        _restore_old_control_shape(source)
+        source.execute("INSERT INTO collaboration_boards VALUES ('old-team', 1, '{}')")
+        source.execute("PRAGMA user_version=29")
+    original = control.read_bytes()
+    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--workspace", str(workspace), "--preview"])
+    with pytest.raises(UnsupportedHistorySchemaError, match="collaboration_boards.*保留原件"):
+        main()
+    assert control.read_bytes() == original and not startup_home.exists()
 
 
 async def test_initialize_upgrades_pending_delete_after_previous_upgrade_completed(
@@ -484,7 +555,7 @@ async def test_initialize_upgrades_pending_delete_after_previous_upgrade_complet
         async def fail_with_legacy_control(target_session_id: str) -> None:
             # 删除已提交时旧版留下控制库，新版复用原回收入口会被 schema 拒绝。
             with closing(sqlite3.connect(control)) as connection, connection:
-                _remove_thread_deletion_schema(connection)
+                _restore_old_control_shape(connection)
                 connection.execute("DROP TRIGGER thread_catalog_revision_title")
                 connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
                 connection.execute("ALTER TABLE thread_catalog DROP COLUMN reasoning_effort")

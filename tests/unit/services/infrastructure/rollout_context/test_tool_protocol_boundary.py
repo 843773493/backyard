@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -47,10 +48,15 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 from app.services.infrastructure.rollout_context.storage.catalog import integrity
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
+    read_members,
+    replace_members,
+)
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.mapping.itemized.provider_request import (
     project_runtime_notice_content,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 SESSION_ID = "ses_019c3635a6c278efb831fe265bdcd656"
 
@@ -509,6 +515,316 @@ def test_rewind_conflict_keeps_old_view_zero_side_effects(protocol_case) -> None
     assert manifest_after == manifest_before
 
 
+@pytest.mark.asyncio
+async def test_quick_fork_retreat_uses_effective_order_not_display_order(protocol_case) -> None:
+    saver, storage, thread, _accepted = protocol_case
+    _seed_closed_tool_group(saver, thread)
+    source = MutationIntentOwner(SESSION_ID, thread)
+    records = storage.storage.read_items(SESSION_ID, thread)
+    user, = (item for item in records if item.semantic_kind == SemanticKind.USER_INPUT)
+    call, = (item for item in records if item.semantic_kind == SemanticKind.TOOL_CALL)
+    result, = (item for item in records if item.semantic_kind == SemanticKind.TOOL_RESULT)
+    point, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, item_id=result.item_id, quick=True,
+    )
+    with storage.storage._connect(thread, "", session_id=SESSION_ID) as connection:
+        members = read_members(connection, point.source_view_id)
+        display_order = {member[0]: member[1] for member in members}
+        display_order[call.item_id], display_order[user.item_id] = (
+            display_order[user.item_id], display_order[call.item_id],
+        )
+        connection.execute("BEGIN IMMEDIATE")
+        replace_members(connection, point.source_view_id, (
+            (member[0], display_order[member[0]], *member[2:]) for member in members
+        ))
+        connection.commit()
+    resolved, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, source_view_id=point.source_view_id,
+        upper_bound_item_id=call.item_id, quick=True,
+    )
+    assert resolved.anchor_item_id == user.item_id
+    assert resolved.anchor_mode == "inclusive"
+
+
+@pytest.mark.asyncio
+async def test_quick_fork_retreat_keeps_the_nearest_eligible_tool_anchor(
+    protocol_case, frozen_provider_activation, frozen_provider_wire,
+) -> None:
+    saver, storage, thread, accepted = protocol_case
+    source = MutationIntentOwner(SESSION_ID, thread)
+    execution = str(accepted["initial_execution_id"])
+    model_call = str(uuid4())
+    manager = ContextSourceManager(owner=ContextSourceOwnerKey(SESSION_ID, thread), control_state_port=saver)
+    tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
+    prepared = saver.prepare_context_for_provider(
+        SESSION_ID, thread, turn_id=accepted["turn_id"], execution_id=execution,
+        plan_creation_idempotency_key=model_call, seal_idempotency_key=model_call,
+        context_source_manager=manager, tool_set_supplier=lambda: tools,
+        **frozen_provider_wire(model_call, "chat_completions"),
+        **frozen_provider_activation(saver, plan_creation_idempotency_key=model_call, model_call_id=model_call),
+    )
+    saver.register_model_call(
+        SESSION_ID, thread_id=thread, execution_id=execution, model_call_id=model_call,
+        attempt=1, provider="fork-test", assembly_id=prepared["assembly_id"], dispatch_state="dispatched",
+    )
+    saver.ensure_request_items(
+        SESSION_ID, thread, turn_id=accepted["turn_id"], execution_id=execution,
+        messages=[AIMessage(
+            id="tool-with-no-result", content="", response_metadata={"model_call_id": model_call},
+            tool_calls=[{"name": "read_file", "args": {}, "id": "nearest-tool"}],
+        )],
+    )
+    output, = LangChainMessageCodec().items_for_message(
+        AIMessage(id="output-after-tool", content="仍在等待工具"), item_sequence=1,
+        message_id="output-after-tool", turn_id=accepted["turn_id"], execution_id=execution,
+        timestamp="2026-12-16T00:00:00+00:00", model_call_id=model_call,
+    )
+    storage.executions.append_items(SESSION_ID, thread, (output,), execution_id=execution)
+    records = storage.storage.read_items(SESSION_ID, thread)
+    call, = (item for item in records if item.semantic_kind == SemanticKind.TOOL_CALL)
+    direct, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, item_id=call.item_id, quick=True,
+    )
+    with pytest.raises(ToolProtocolBoundaryConflict):
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=source, source_view_id=direct.source_view_id,
+            item_id=output.item_id, quick=True,
+        )
+    point, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, source_view_id=direct.source_view_id,
+        upper_bound_item_id=output.item_id, quick=True,
+    )
+    assert point == direct
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_damage", ["missing_pair", "incomplete_declaration", "duplicate_call_id"])
+async def test_quick_fork_checks_declaration_before_group_carrier(protocol_case, later_damage: str) -> None:
+    saver, storage, thread, accepted = protocol_case
+    saver.ensure_request_items(
+        SESSION_ID, thread, turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
+        messages=[AIMessage(
+            id="fork-parameters", content="先检查配置。", tool_calls=[
+                {"name": "read_file", "args": {}, "id": "fork-first"},
+                {"name": "read_file", "args": {}, "id": "fork-second"},
+            ],
+        )],
+    )
+    records = storage.storage.read_items(SESSION_ID, thread)
+    assistant, = (item for item in records if item.semantic_kind == SemanticKind.ASSISTANT_OUTPUT)
+    first, second = (item for item in records if item.semantic_kind == SemanticKind.TOOL_CALL)
+    assert first.message_group_id == second.message_group_id
+    assert assistant.message_group_id == first.message_group_id
+    assert first.projection_group.ordinal < second.projection_group.ordinal
+    source = MutationIntentOwner(SESSION_ID, thread)
+    with storage.storage._connect(thread, "", session_id=SESSION_ID) as connection:
+        if later_damage == "missing_pair":
+            connection.execute("DELETE FROM tool_calls WHERE tool_call_id='fork-second'")
+        elif later_damage == "incomplete_declaration":
+            connection.execute("UPDATE item_catalog SET status='incomplete' WHERE item_id=?", (second.item_id,))
+        else:
+            connection.execute("UPDATE item_catalog SET tool_call_id='fork-first' WHERE item_id=?", (second.item_id,))
+        connection.commit()
+
+    point, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, item_id=assistant.item_id, quick=True,
+    )
+    nearest, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, source_view_id=point.source_view_id,
+        upper_bound_item_id=first.item_id, quick=True,
+    )
+    assert nearest.anchor_item_id == assistant.item_id
+    assert nearest.anchor_mode == "inclusive"
+    with pytest.raises(ToolProtocolBoundaryConflict) as pending:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=source, item_id=first.item_id, quick=True,
+        )
+    assert not pending.value.integrity_failure
+    assert not pending.value.missing_results
+    with pytest.raises(ToolProtocolBoundaryConflict) as invalid:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=source, item_id=second.item_id, quick=True,
+        )
+    assert invalid.value.integrity_failure
+    assert not invalid.value.missing_results
+
+
+@pytest.mark.asyncio
+async def test_fork_rejects_result_before_its_declaration_inside_assistant_group(protocol_case) -> None:
+    saver, storage, thread, accepted = protocol_case
+    saver.ensure_request_items(
+        SESSION_ID, thread, turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
+        messages=[
+            AIMessage(id="fork-group", content="检查两处", tool_calls=[
+                {"name": "read_file", "args": {}, "id": "group-first"},
+                {"name": "read_file", "args": {}, "id": "group-second"},
+            ]),
+            ToolMessage(id="fork-first-result", content="第一处", tool_call_id="group-first"),
+            ToolMessage(id="fork-second-result", content="第二处", tool_call_id="group-second"),
+        ],
+    )
+    records = storage.storage.read_items(SESSION_ID, thread)
+    first, second = (item for item in records if item.semantic_kind == SemanticKind.TOOL_CALL)
+    _, result_second = (item for item in records if item.semantic_kind == SemanticKind.TOOL_RESULT)
+    assert first.message_group_id == second.message_group_id
+    owner = MutationIntentOwner(SESSION_ID, thread)
+    point, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=owner, item_id=result_second.item_id, quick=True,
+    )
+    with storage.storage._connect(thread, "", session_id=SESSION_ID) as connection:
+        members = read_members(connection, point.source_view_id)
+        coordinates = {item_id: context for item_id, *_, context in members}
+        coordinates[second.item_id], coordinates[result_second.item_id] = (
+            coordinates[result_second.item_id], coordinates[second.item_id],
+        )
+        connection.execute("BEGIN IMMEDIATE")
+        replace_members(connection, point.source_view_id, (
+            (*member[:-1], coordinates[member[0]]) for member in members
+        ))
+        connection.commit()
+
+    with pytest.raises(ToolProtocolBoundaryConflict, match="身份或顺序不一致") as error:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=owner, item_id=second.item_id,
+            source_view_id=point.source_view_id, quick=True,
+        )
+    assert error.value.integrity_failure
+
+
+@pytest.mark.asyncio
+async def test_fork_cannot_freeze_a_declaration_with_unregistered_model_call(protocol_case) -> None:
+    saver, storage, thread, accepted = protocol_case
+    saver.ensure_request_items(
+        SESSION_ID, thread, turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
+        messages=[AIMessage(
+            id="unregistered-model-output", content="",
+            response_metadata={"model_call_id": "unregistered-model-call"},
+            tool_calls=[{"name": "read_file", "args": {}, "id": "unregistered-call"}],
+        )],
+    )
+    call, = (item for item in storage.storage.read_items(SESSION_ID, thread)
+             if item.semantic_kind == SemanticKind.TOOL_CALL)
+    with pytest.raises(ToolProtocolBoundaryConflict, match="缺少同归属 ModelCall") as failure:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=MutationIntentOwner(SESSION_ID, thread),
+            item_id=call.item_id, quick=True,
+        )
+    assert failure.value.integrity_failure
+    assert not failure.value.missing_results
+
+
+@pytest.mark.asyncio
+async def test_fork_rejects_repeated_declaration_without_model_call_identity(protocol_case) -> None:
+    saver, storage, thread, accepted = protocol_case
+    saver.ensure_request_items(
+        SESSION_ID, thread, turn_id=accepted["turn_id"], execution_id=accepted["initial_execution_id"],
+        messages=[
+            AIMessage(id=message_id, content="", tool_calls=[
+                {"name": "read_file", "args": {}, "id": "reused-call"},
+            ])
+            for message_id in ("fork-original-call", "fork-repeated-call")
+        ],
+    )
+    first, repeated = (
+        item for item in storage.storage.read_items(SESSION_ID, thread)
+        if item.semantic_kind == SemanticKind.TOOL_CALL
+    )
+    assert first.projection_identity.model_call_id is None
+    assert repeated.projection_identity.model_call_id is None
+    source = MutationIntentOwner(SESSION_ID, thread)
+
+    with pytest.raises(ToolProtocolBoundaryConflict) as pending:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=source, item_id=first.item_id, quick=True,
+        )
+    assert not pending.value.integrity_failure
+    assert not pending.value.missing_results
+    with pytest.raises(ToolProtocolBoundaryConflict) as conflict:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=source, item_id=repeated.item_id, quick=True,
+        )
+    assert conflict.value.integrity_failure
+    assert not conflict.value.missing_results
+
+
+@pytest.mark.asyncio
+async def test_quick_fork_does_not_retreat_from_an_uncommitted_tool_declaration(protocol_case) -> None:
+    saver, storage, thread, _accepted = protocol_case
+    _seed_closed_tool_group(saver, thread)
+    source = MutationIntentOwner(SESSION_ID, thread)
+    records = storage.storage.read_items(SESSION_ID, thread)
+    call, = (item for item in records if item.semantic_kind == SemanticKind.TOOL_CALL)
+    result, = (item for item in records if item.semantic_kind == SemanticKind.TOOL_RESULT)
+    point, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, item_id=result.item_id, quick=True,
+    )
+    with storage.storage._connect(thread, "", session_id=SESSION_ID) as connection:
+        connection.execute("UPDATE item_catalog SET status='incomplete' WHERE item_id=?", (call.item_id,))
+        connection.commit()
+
+    with pytest.raises(ToolProtocolBoundaryConflict, match="身份或顺序不一致") as error:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=source, upper_bound_item_id=call.item_id,
+            source_view_id=point.source_view_id, quick=True,
+        )
+    assert error.value.integrity_failure
+    assert not error.value.safe_anchors
+
+
+@pytest.mark.asyncio
+async def test_quick_fork_does_not_retreat_from_an_orphan_tool_result(protocol_case) -> None:
+    saver, storage, thread, _accepted = protocol_case
+    _seed_closed_tool_group(saver, thread)
+    source = MutationIntentOwner(SESSION_ID, thread)
+    result, = (item for item in storage.storage.read_items(SESSION_ID, thread)
+               if item.semantic_kind == SemanticKind.TOOL_RESULT)
+    known = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, item_id=result.item_id, quick=True,
+    )
+    assert known[0].anchor_item_id == result.item_id
+
+    with storage.storage._connect(thread, "", session_id=SESSION_ID) as connection:
+        connection.execute("UPDATE tool_calls SET result_message_sequence=NULL WHERE tool_call_id='call-1'")
+        connection.commit()
+    before = storage.storage.initialize(SESSION_ID)
+    with pytest.raises(ToolProtocolBoundaryConflict, match="身份或顺序不一致") as error:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=source, upper_bound_item_id=result.item_id,
+            source_view_id=known[0].source_view_id, quick=True,
+        )
+    assert error.value.integrity_failure
+    assert not error.value.safe_anchors
+    assert storage.storage.initialize(SESSION_ID) == before
+
+
+@pytest.mark.asyncio
+async def test_fork_rejects_a_tool_result_with_a_non_tool_carrier(protocol_case) -> None:
+    saver, storage, thread, _accepted = protocol_case
+    _seed_closed_tool_group(saver, thread)
+    source = MutationIntentOwner(SESSION_ID, thread)
+    result, = (item for item in storage.storage.read_items(SESSION_ID, thread)
+               if item.semantic_kind == SemanticKind.TOOL_RESULT)
+    point, *_ = await saver.forks.source.read_display_point(
+        source_session_id=SESSION_ID, source_owner=source, item_id=result.item_id, quick=True,
+    )
+
+    with storage.storage._connect(thread, "", session_id=SESSION_ID) as connection:
+        connection.execute(
+            "UPDATE messages SET role='assistant' WHERE message_sequence="
+            "(SELECT result_message_sequence FROM tool_calls WHERE tool_call_id='call-1')",
+        )
+        connection.execute("UPDATE tool_calls SET result_message_sequence=NULL WHERE tool_call_id='call-1'")
+        connection.commit()
+
+    with pytest.raises(ToolProtocolBoundaryConflict) as error:
+        await saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=source, upper_bound_item_id=result.item_id,
+            source_view_id=point.source_view_id, quick=True,
+        )
+    assert error.value.integrity_failure
+    assert not error.value.safe_anchors
+
+
 def test_rewind_conflict_for_pending_call_has_no_safe_anchor_above(protocol_case) -> None:
     saver, storage, thread, _accepted = protocol_case
     user = HumanMessage(content="读取配置", id="user-1")
@@ -546,6 +862,32 @@ def test_rewind_conflict_for_pending_call_has_no_safe_anchor_above(protocol_case
     # 因此只有 call 之前的候选，没有更大的安全切点。
     assert [anchor.cutoff_index for anchor in exc_info.value.safe_anchors] == [1]
     assert storage.storage.initialize(SESSION_ID) == manifest_before
+
+
+def test_fixed_tool_cutoff_does_not_read_appended_result_carrier(protocol_case, monkeypatch) -> None:
+    saver, storage, thread, _accepted = protocol_case
+    _seed_closed_tool_group(saver, thread)
+    with storage.storage.open_read_snapshot(SESSION_ID, thread) as snapshot:
+        items = storage.checkpoints.committed_context_items(snapshot, predecessor=None)
+        sequences = storage.checkpoints.selected_context_message_sequences(snapshot, items=items)
+        assert len(sequences) == 3
+        read_carriers = tool_protocol_boundary._tool_carriers
+        observed: list[int] = []
+
+        def capture(connection, selected):
+            observed.extend(selected)
+            return read_carriers(connection, selected)
+
+        monkeypatch.setattr(tool_protocol_boundary, "_tool_carriers", capture)
+        prefix = sequences[:-1]
+        with pytest.raises(ToolProtocolBoundaryConflict) as error:
+            tool_protocol_boundary.ToolProtocolBoundary(snapshot.connection, prefix).validate(len(prefix))
+        assert not error.value.integrity_failure
+        assert observed == sorted(prefix), "冻结边界外的工具结果不进入配对读取"
+
+        observed.clear()
+        tool_protocol_boundary.ToolProtocolBoundary(snapshot.connection, sequences).validate(len(sequences))
+        assert observed == sorted(sequences)
 
 
 def test_rewind_at_closed_boundaries_succeeds(protocol_case) -> None:
@@ -640,7 +982,7 @@ def test_rewind_keeps_sealed_assembly_bytes_unchanged(frozen_provider_activation
         **frozen_provider_activation(saver, plan_creation_idempotency_key='rewind-guard:create'),
     )
     assert prepared["losses"] == ()
-    sealed_before = saver.list_context_assemblies(SESSION_ID, thread)
+    sealed_before = read_retained_request_snapshots(saver._storage, SESSION_ID, thread)
     assert len(sealed_before) == 1
     assembly_before = sealed_before[0]
     _, detail_ref_before = storage.assemblies.read_context_assembly(
@@ -657,7 +999,7 @@ def test_rewind_keeps_sealed_assembly_bytes_unchanged(frozen_provider_activation
     assert manifest.history_view_revision == manifest_before.history_view_revision + 1
 
     # 已 seal assembly 的持久字节/详情引用逐项不变。
-    assert saver.list_context_assemblies(SESSION_ID, thread) == sealed_before
+    assert read_retained_request_snapshots(saver._storage, SESSION_ID, thread) == sealed_before
     assert (
         saver.get_context_assembly(SESSION_ID, thread, assembly_id=assembly_before.assembly_id)
         == assembly_before

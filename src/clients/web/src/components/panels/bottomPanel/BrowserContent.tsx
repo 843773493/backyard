@@ -1,3 +1,4 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
 import type { RenderPanelToolbar } from "./PanelToolbar";
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
@@ -87,6 +88,9 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
   const openPersistentBrowser = () => controller.isPersistentBrowserPending ? undefined
     : selectOpenedBrowser(controller.openPersistentBrowser());
 
+  const problem = [controller.error, copyError, selectedId && !selected && !controller.loading && t("bottom.browser.selectedMissing", selectedId)]
+    .filter(Boolean).join("\n");
+  const threadOnly = selected?.retention_scope === "thread" && selected.status === "running" && selected.reconciliation_status === "verified" && !preview;
   return <section className="workspace-browser-panel native-workspace-panel-product panel-feedback-host" aria-busy={controller.loading} aria-label={t("bottom.browser.region")}>
     {renderToolbar([
       { id: 'create', kind: 'action', primary: true, label: t("bottom.browser.create"), icon: 'add',
@@ -101,12 +105,10 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
         options: [{ value: 'workspace', label: t("bottom.common.keepForWorkspace") }, { value: 'thread', label: t("bottom.common.temporaryBrowser") }],
         onChange: value => setRetention(value as 'thread' | 'workspace') },
     ])}
-    <div className="panel-feedback">
-      {controller.error || copyError ? <p className="bt-error-notice" role="alert">{[controller.error, copyError].filter(Boolean).join("\n")}</p> : null}
-      {selectedId && !selected && !controller.loading ? <p className="bt-error-notice" role="alert">{t("bottom.browser.selectedMissing", selectedId)}</p> : null}
-      {selected?.retention_scope === "thread" && selected.status === "running" && selected.reconciliation_status === "verified" && !preview
-        ? <p role="status">{t("bottom.browser.threadOnlyNotice")}</p> : null}
-    </div>
+    {(problem || threadOnly) && <div className="panel-corner-feedback">
+      <PanelFeedback kind={problem ? "error" : "info"}
+        message={[problem, threadOnly && t("bottom.browser.threadOnlyNotice")].filter(Boolean).join("\n")} />
+    </div>}
     <div className="workspace-browser-content">
       <div className="resource-tree workspace-browser-list" role="tree" aria-label={t("bottom.browser.list")}>
         {controller.items.map(resource => <ResourceTreeRow key={resource.resource_id} resource={workspaceResourceDisplay(resource)}

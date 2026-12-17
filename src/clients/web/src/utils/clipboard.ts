@@ -1,3 +1,4 @@
+import { t } from "../../../shared/core/i18n/index.js";
 import { errorMessage } from "./errorMessage";
 function fallbackCopyText(text: string): void {
   const textarea = document.createElement("textarea");
@@ -33,7 +34,6 @@ export async function copyTextToClipboard(text: string): Promise<void> {
   if (navigator.clipboard) {
     try {
       await navigator.clipboard.writeText(text);
-      lastWrittenText = text;
       return;
     } catch (error) {
       clipboardError = error;
@@ -42,7 +42,6 @@ export async function copyTextToClipboard(text: string): Promise<void> {
 
   try {
     fallbackCopyText(text);
-    lastWrittenText = text;
   } catch (fallbackError) {
     if (clipboardError) {
       const clipboardMessage = errorMessage(clipboardError);
@@ -64,21 +63,15 @@ export async function copyTextToClipboardFromPromise(
   textPromise: Promise<string>,
 ): Promise<void> {
   if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
-    let resolvedText: string | null = null;
-    const blobPromise = textPromise.then((text) => {
-      resolvedText = text;
-      return new Blob([text], { type: "text/plain" });
-    });
+    const blobPromise = textPromise.then(text => new Blob([text], { type: "text/plain" }));
     try {
       const item = new ClipboardItem({ "text/plain": blobPromise });
       await navigator.clipboard.write([item]);
-      lastWrittenText = resolvedText ?? await textPromise;
       return;
     } catch (clipboardError) {
       const text = await textPromise;
       try {
         fallbackCopyText(text);
-        lastWrittenText = text;
         return;
       } catch (fallbackError) {
         const clipboardMessage = errorMessage(clipboardError);
@@ -94,89 +87,8 @@ export async function copyTextToClipboardFromPromise(
 }
 
 export async function readTextFromClipboard(): Promise<string> {
-  let clipboardError: unknown = null;
-  if (navigator.clipboard?.readText) {
-    try {
-      const text = (await navigator.clipboard.readText()).trim();
-      if (text) {
-        return text;
-      }
-    } catch (error) {
-      clipboardError = error;
-    }
-  }
-
-  if (lastWrittenText) {
-    return lastWrittenText;
-  }
-  if (clipboardError) {
-    const message = errorMessage(clipboardError);
-    throw new Error(
-      `浏览器拒绝读取剪贴板，且应用内没有最近复制的文本: ${message}`,
-    );
-  }
-  throw new Error("剪贴板为空，且应用内没有最近复制的文本");
+  if (!navigator.clipboard?.readText) throw new Error(t("clipboard.readUnavailable"));
+  const text = (await navigator.clipboard.readText()).trim();
+  if (!text) throw new Error(t("clipboard.empty"));
+  return text;
 }
-
-export async function readFilePathTextFromClipboard(): Promise<string> {
-  let fileClipboardError: unknown = null;
-  if (navigator.clipboard?.read) {
-    try {
-      const items = await navigator.clipboard.read();
-      const preferredTypes = [
-        "x-special/gnome-copied-files",
-        "text/uri-list",
-        "text/plain",
-      ];
-      for (const type of preferredTypes) {
-        const item = items.find((candidate) => candidate.types.includes(type));
-        if (!item) {
-          continue;
-        }
-        const text = (await (await item.getType(type)).text()).trim();
-        if (text) {
-          return text;
-        }
-      }
-    } catch (error) {
-      // TODO: 浏览器统一支持文件剪贴板 MIME 后，移除纯文本和应用内副本兼容路径。
-      fileClipboardError = error;
-    }
-  }
-  try {
-    return await readTextFromClipboard();
-  } catch (textError) {
-    if (fileClipboardError) {
-      const fileMessage = errorMessage(fileClipboardError);
-      const textMessage = errorMessage(textError);
-      throw new Error(
-        `读取文件剪贴板失败：${fileMessage}；读取文本路径失败：${textMessage}`,
-      );
-    }
-    throw textError;
-  }
-}
-
-export function readFilePathTextFromClipboardData(
-  clipboardData: Pick<DataTransfer, "types" | "getData"> | null,
-): string {
-  if (!clipboardData) {
-    throw new Error("浏览器粘贴事件没有提供剪贴板数据");
-  }
-  const preferredTypes = [
-    "x-special/gnome-copied-files",
-    "text/uri-list",
-    "text/plain",
-  ];
-  for (const type of preferredTypes) {
-    if (!Array.from(clipboardData.types).includes(type)) {
-      continue;
-    }
-    const text = clipboardData.getData(type).trim();
-    if (text) {
-      return text;
-    }
-  }
-  throw new Error("剪贴板中没有可粘贴的文件路径文本");
-}
-let lastWrittenText: string | null = null;

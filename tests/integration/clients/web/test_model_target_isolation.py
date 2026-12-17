@@ -52,7 +52,8 @@ def model_target_configuration(
             "api_mode": {"protocol": "chat_completions", "model_info": {"supports_function_calling": True}}},
     }
     workspace["llm"]["model_plans"] = {
-        "default": {"name": "same-main", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []},
+        "default": {"name": "same-default", "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []},
+        "main": {"name": "same-main", "primary": {"provider_id": "primary", "model_id": "default"}},
         "backup": {"name": "same-backup", "primary": {"provider_id": "primary", "model_id": "backup"}},
     }
     source.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

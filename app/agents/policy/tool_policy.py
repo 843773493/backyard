@@ -21,10 +21,10 @@ DEFAULT_AGENT_TOOL_NAMES = frozenset(
         "collect_background_messages",
         "exec_command",
         "write_stdin",
-        "send_message_to_session",
+        "send_message_to_thread",
         "inspect_thread_activity",
         "withdraw_thread_message",
-        "wait_for_session",
+        "wait_for_thread",
         "task",
         "write_todos",
         "read_file",
@@ -37,9 +37,6 @@ DEFAULT_AGENT_TOOL_NAMES = frozenset(
         "read_compaction_history",
     }
 )
-
-_SESSION_DELEGATION_TOOLS = frozenset({"task", "create_team_member"})
-_SESSION_COMMUNICATION_TOOL = "send_message_to_session"
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,13 +156,10 @@ def validate_tool_dependencies(
     """校验跨工具依赖，供配置加载、开关事务和运行时共同调用。"""
 
     enabled = _normalize_names(enabled_tool_names, field_name="enabled_tool_names")
-    enabled_delegation_tools = _SESSION_DELEGATION_TOOLS & enabled
-    if enabled_delegation_tools and _SESSION_COMMUNICATION_TOOL not in enabled:
+    if "task" in enabled and "send_message_to_thread" not in enabled:
         raise ValueError(
             f"{context} 存在工具依赖冲突："
-            f"{', '.join(sorted(enabled_delegation_tools))} "
-            f"依赖 {_SESSION_COMMUNICATION_TOOL}；"
-            "请恢复通信工具，或同时禁用这些委派工具"
+            "task 依赖 send_message_to_thread；请恢复通信工具，或同时禁用 task"
         )
 
 

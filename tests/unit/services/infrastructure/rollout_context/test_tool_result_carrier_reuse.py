@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,6 +62,9 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
+)
+from app.services.infrastructure.rollout_context.fork.prefix_artifact import (
+    capture_prefix_artifact,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
@@ -423,11 +426,10 @@ async def test_graph_boundary_commits_original_result_before_stream_completion(
 
 
 @pytest.fixture
-def tool_result_owner(
+def registered_carrier_model_call(
     storage: RolloutContextStore, carrier_saver: RolloutCheckpointSaver,
     frozen_provider_activation, frozen_provider_wire,
-) -> tuple[str, ToolResultCompletion]:
-    """先走真实 prepare/ModelCall 登记，再保存同一调用的两份声明。"""
+) -> str:
     thread_id = storage.storage.main_thread_id(SESSION_ID)
     admission = carrier_saver.execution_admission(SESSION_ID, thread_id=thread_id, execution_id=MODEL_CALL_ID)
     selected = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
@@ -450,6 +452,12 @@ def tool_result_owner(
         model_call_id=MODEL_CALL_ID, attempt=1, provider="terminal-owner",
         assembly_id=prepared["assembly_id"], dispatch_state="dispatched",
     )
+    return thread_id
+
+
+@pytest.fixture
+def tool_result_owner(storage: RolloutContextStore, registered_carrier_model_call: str) -> tuple[str, ToolResultCompletion]:
+    thread_id = registered_carrier_model_call
     assert _persist_tool_declarations(storage) == thread_id
     return thread_id, ToolResultCompletion(
         model_call_id=MODEL_CALL_ID, tool_call_id=SCOPED_TOOL_CALL_ID,
@@ -712,6 +720,18 @@ def test_tool_pairing_survives_selected_carrier_replacement(
                          messages["request-call"], messages["request-result"]]
             boundary = ToolProtocolBoundary(snapshot.connection, reordered)
             assert [index for index in range(4) if boundary.is_safe(index)] == [0, 3]
+            # 精确 Fork 只选择 checkpoint 声明和 stream 结果。即使索引后来
+            # 指向 checkpoint 结果，前缀也不需要选入该结果或隐藏的声明。
+            selected_call_id, = snapshot.connection.execute(
+                "SELECT item_id FROM item_catalog WHERE semantic_kind='tool_call' AND "
+                "json_extract(projection_manifest_json,'$.projection_identity.projection_message_id')='request-call'",
+            ).fetchone()
+            for exact_prefix, expected in (([reordered[1], reordered[0]], True), (reordered[:2], False)):
+                exact = ToolProtocolBoundary(
+                    snapshot.connection, exact_prefix,
+                    selected_declarations={messages["request-call"]: {PROVIDER_TOOL_CALL_ID: selected_call_id}},
+                )
+                assert exact.is_safe(2) is expected
         pairings = dict(snapshot.connection.execute(
             "SELECT call.tool_call_id, result.message_id FROM tool_calls AS call "
             "JOIN messages AS result ON result.message_sequence = call.result_message_sequence"
@@ -720,6 +740,61 @@ def test_tool_pairing_survives_selected_carrier_replacement(
             SCOPED_TOOL_CALL_ID: expected_stream_result,
             PROVIDER_TOOL_CALL_ID: "request-result",
         }
+
+
+@pytest.mark.asyncio
+async def test_exact_fork_keeps_stream_result_when_checkpoint_retargets_pairing(
+    storage, carrier_saver, registered_carrier_model_call, tmp_path,
+):
+    thread = registered_carrier_model_call
+    stream_result = _live_tool_result(2)
+    checkpoint_result = _request_carrier(3, message_id="late-checkpoint-result")
+    call, = LangChainMessageCodec().items_for_message(
+        AIMessage(content="", id="checkpoint-only-call", response_metadata={"model_call_id": MODEL_CALL_ID},
+                  tool_calls=[{"id": PROVIDER_TOOL_CALL_ID, "name": "task", "args": {}}]),
+        item_sequence=1, message_id="checkpoint-only-call", turn_id=TURN_ID,
+        execution_id=MODEL_CALL_ID, timestamp=stream_result.created_at,
+    )
+    for item in (call, stream_result):
+        storage.executions.append_items(SESSION_ID, thread, (item,), execution_id=MODEL_CALL_ID)
+
+    async def point(view_id=None):
+        resolved, *_ = await carrier_saver.forks.source.read_display_point(
+            source_session_id=SESSION_ID, source_owner=MutationIntentOwner(SESSION_ID, thread),
+            source_view_id=view_id, item_id=stream_result.item_id, quick=True,
+        )
+        return resolved
+
+    original = await point()
+    storage.executions.append_items(SESSION_ID, thread, (checkpoint_result,), execution_id=MODEL_CALL_ID)
+    appended = await point(original.source_view_id)
+    assert (appended.source_view_id, appended.anchor_item_id) == (original.source_view_id, stream_result.item_id)
+
+    # 模拟后到索引拥有不同的派生摘要，冻结只能取选中的消息投影字段。
+    with closing(sqlite3.connect(storage.storage.index_path(SESSION_ID, thread_id=thread))) as connection, connection:
+        assert connection.execute(
+            "UPDATE tool_calls SET result_length=0, result_hash=NULL WHERE result_message_sequence="
+            "(SELECT message_sequence FROM messages WHERE message_id='late-checkpoint-result')",
+        ).rowcount == 1
+    source = carrier_saver.forks.source
+    with storage.storage.open_read_snapshot(SESSION_ID, thread, "") as snapshot:
+        selection = source._resolve_fork_source(
+            source_session_id=SESSION_ID, source_thread_id=thread, mode="view_prefix_fork",
+            source_view_id=original.source_view_id, source_view_revision=None,
+            anchor_item_id=stream_result.item_id, anchor_mode="inclusive", checkpoint_ns="",
+            read_connection=snapshot.connection,
+        )
+        assert len(selection.tool_result_bindings) == 1
+        artifact = capture_prefix_artifact(
+            storage.storage, snapshot, captured_root=tmp_path / "frozen", snapshot_id="retargeted-result",
+            selection=selection,
+        )
+    with closing(sqlite3.connect(artifact.captured_root / "rollout/index.sqlite")) as frozen:
+        assert frozen.execute(
+            "SELECT result.message_id, call.result_length=result.content_length, "
+            "call.result_hash=result.content_hash, call.completed_at=result.created_at "
+            "FROM tool_calls call JOIN messages result ON result.message_sequence=call.result_message_sequence",
+        ).fetchall() == [(stream_result.item_id.removeprefix("item-"), 1, 1, 1)]
 
 
 @pytest.mark.parametrize("source_order", ["hidden_actual_call", "result_before_call", "pending_call"])
@@ -842,10 +917,12 @@ def test_shared_result_rejects_damaged_hidden_carrier_identity(
     assert storage.storage.jsonl_path(SESSION_ID, thread_id=thread_id).read_bytes() == committed_bytes
 
 
+@pytest.mark.parametrize("include_live_call", [False, True])
 def test_shared_result_requires_unique_actual_carrier_declaration(
     storage: RolloutContextStore, carrier_saver: RolloutCheckpointSaver, tool_declarations: str,
+    include_live_call: bool,
 ) -> None:
-    """真实写入两个实际 carrier 声明，不能按其中任意一个豁免隐藏镜像。"""
+    """重复的同一载体声明损坏选集，与另一等价载体是否入选无关。"""
     thread_id = tool_declarations
     declaration, = [item for item in storage.storage.read_items(SESSION_ID, thread_id)
                     if item.item_id == "item-request-call"]
@@ -861,15 +938,20 @@ def test_shared_result_requires_unique_actual_carrier_declaration(
     with carrier_saver._context_reader.open_snapshot(SESSION_ID, thread_id) as snapshot:
         sequences = [sequence for sequence, message_id in snapshot.connection.execute(
             "SELECT message_sequence, message_id FROM messages ORDER BY message_sequence",
-        ) if message_id != "live-call"]
+        ) if include_live_call or message_id != "live-call"]
         assert snapshot.connection.execute(
             "SELECT COUNT(*) FROM tool_calls WHERE tool_call_id=? AND result_message_sequence IS NOT NULL",
             (PROVIDER_TOOL_CALL_ID,),
         ).fetchone() == (2,)
         before = snapshot.connection.total_changes
+        prefix = sequences[:-1]
+        with pytest.raises(ToolProtocolBoundaryConflict) as pending:
+            ToolProtocolBoundary(snapshot.connection, prefix).validate(len(prefix))
+        assert pending.value.integrity_failure
         with pytest.raises(ToolProtocolBoundaryConflict) as error:
             ToolProtocolBoundary(snapshot.connection, sequences).validate(len(sequences))
         assert error.value.code == CONFLICT_CODE
+        assert error.value.integrity_failure
         assert snapshot.connection.total_changes == before
     assert storage.storage.jsonl_path(SESSION_ID, thread_id=thread_id).read_bytes() == committed_bytes
 
@@ -1046,7 +1128,8 @@ def test_checkpoint_restore_does_not_mix_uncheckpointed_stream_result(
                 row[0]: row[1:]
                 for row in connection.execute(
                     "SELECT checkpoint.checkpoint_id, history.branch_id, messages.branch_id, "
-                    "messages.view_id, messages.view_kind, history.control_sequence, messages.control_sequence "
+                    "messages.view_id, messages.view_kind, history.control_sequence, messages.control_sequence, "
+                    "messages.block_set_sequence "
                     "FROM checkpoints AS checkpoint "
                     "JOIN context_views AS history ON history.view_id = checkpoint.view_id "
                     "JOIN checkpoint_channels AS channel ON channel.checkpoint_id = checkpoint.checkpoint_id AND channel.channel_name = 'messages' "
@@ -1054,12 +1137,18 @@ def test_checkpoint_restore_does_not_mix_uncheckpointed_stream_result(
                 )
             }
             previous = selections[fixed_id]
+            unchanged = selections[intermediate["configurable"]["checkpoint_id"]]
             future = selections[completed.checkpoint["id"]]
             assert previous[0] == previous[1] == future[0] == future[1]
             assert previous[3] == future[3] == "checkpoint_messages"
             assert previous[4] == previous[5] < future[4] == future[5]
+            assert previous[2] == unchanged[2] != future[2]
+            assert previous[6] == unchanged[6] != future[6]
             connection.execute(
-                "UPDATE checkpoint_channels SET context_view_id = ? WHERE checkpoint_id = ? AND channel_name = 'messages'",
+                "UPDATE checkpoint_channel_bindings SET view_sequence = "
+                "(SELECT creation_sequence FROM context_views WHERE view_id=?) "
+                "WHERE checkpoint_sequence=(SELECT control_sequence FROM checkpoints WHERE checkpoint_id=?) "
+                "AND channel_name='messages'",
                 (future[2], fixed_id),
             )
         # 同 branch 的未来结果 view 也不能成为旧执行快照的 messages channel。
@@ -1072,7 +1161,10 @@ def test_checkpoint_restore_does_not_mix_uncheckpointed_stream_result(
                 (fixed_id,),
             ).fetchone() == (future[2],)
             connection.execute(
-                "UPDATE checkpoint_channels SET context_view_id = ? WHERE checkpoint_id = ? AND channel_name = 'messages'",
+                "UPDATE checkpoint_channel_bindings SET view_sequence = "
+                "(SELECT creation_sequence FROM context_views WHERE view_id=?) "
+                "WHERE checkpoint_sequence=(SELECT control_sequence FROM checkpoints WHERE checkpoint_id=?) "
+                "AND channel_name='messages'",
                 (previous[2], fixed_id),
             )
         assert carrier_saver.get_tuple(fixed).checkpoint == explicit.checkpoint

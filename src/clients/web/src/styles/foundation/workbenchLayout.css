@@ -417,7 +417,14 @@ body.is-layout-resizing {
   color: var(--bt-status-danger);
 }
 
+.workspace-markdown-mermaid > .workspace-markdown-mermaid-loading {
+  position: absolute;
+  inset-inline: 0;
+}
+
 .workspace-markdown-mermaid {
+  position: relative;
+  min-height: 1.5em;
   max-width: 100%;
   margin: 16px 0;
   overflow: auto;
@@ -430,6 +437,8 @@ body.is-layout-resizing {
 }
 
 .workspace-markdown-mermaid-error pre {
+  max-height: min(12em, 30vh);
+  overflow: auto;
   margin-bottom: 0;
   white-space: pre-wrap;
 }
@@ -1090,7 +1099,7 @@ body.is-layout-resizing {
   min-width: 0;
 }
 
-.files-tree-quick-main {
+.files-tree-favorite-main {
   flex: 1 1 auto;
 }
 

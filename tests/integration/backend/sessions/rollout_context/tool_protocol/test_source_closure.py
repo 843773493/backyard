@@ -43,6 +43,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 使用当前文件的隔离工作区和 model_stream。
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @dataclass
@@ -205,7 +206,7 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
         pending, = [state for state in controls if state.source_kind == "skill"]
         assert pending.name == name and pending.tracking_status == "tracked"
         assert pending.latest_revision is not None and pending.latest_visible_committed_revision is None
-        initial, = saver.list_context_assemblies(session, thread)
+        initial, = read_retained_request_snapshots(saver._storage, session, thread)
         frozen_initial = canonical_json_bytes(initial.to_dict())
         assert body not in json.dumps(case.request(calls[0]), ensure_ascii=False)
         # 公开历史读取的是实际尚未闭合的执行，不替产品构造 partial 状态。
@@ -224,7 +225,7 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
         assert failed_call in response.text and body not in response.text
         assert storage.read_items(session, thread) == partial_items
         assert saver.load_context_source_control_states(owner) == controls
-        assert [canonical_json_bytes(snapshot.to_dict()) for snapshot in saver.list_context_assemblies(session, thread)] == [frozen_initial]
+        assert [canonical_json_bytes(snapshot.to_dict()) for snapshot in read_retained_request_snapshots(saver._storage, session, thread)] == [frozen_initial]
         assert case.call_count(session, thread) == 1 and len(case.requests()) == 1
         case.write_actual("partial-tool-group", {"history": response.json(), "failed_result": result.to_dict(),
                                                "pending": asdict(pending), "assembly": initial.to_dict()})
@@ -265,14 +266,14 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
     applied, = [state for state in saver.load_context_source_control_states(owner) if state.source_kind == "skill"]
     assert applied.source_id == pending.source_id and applied.latest_revision == pending.latest_revision
     assert applied.latest_visible_committed_revision == pending.latest_revision
-    snapshots = saver.list_context_assemblies(session, thread)
+    snapshots = read_retained_request_snapshots(saver._storage, session, thread)
     assert len(snapshots) == 2 and canonical_json_bytes(snapshots[0].to_dict()) == frozen_initial
     next_call, = await case.plan(session, [{"content": "下一轮继续。"}], thread_id=thread)
     next_message = await _send(case, session, "继续说明上一轮的工具结果。")
     assert isinstance(next_message["job_id"], str)
     await _job(case, next_message["job_id"])
     requests = [case.request(call) for call in (*calls, next_call)]
-    successor = saver.list_context_assemblies(session, thread)[-1]
+    successor = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     assert case.call_count(session, thread) == 3 and len(sends) == 3
     assert successor.turn_id != snapshots[-1].turn_id
     assert successor.request_hash_preimage == normalize_wire_request(requests[-1])

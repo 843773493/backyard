@@ -1,48 +1,113 @@
 # agent-memory Specification
 
 ## Purpose
-固化 agent memory 被彻底移除后的负向边界：任何生产运行路径都不得装配 memory middleware、读取 agent memory 配置键、把 memory 作为上下文 source 或 URI scope，也不得在 deep agent graph 的声明式骨架中重新登记 memory slot。本 capability 只承载这条「memory 必须不存在」的有效边界，用于防止后续重新引入双轨。
 
-> 说明（delta 编码，如实登记）：`openspec/specs/` 下 32 份 main spec 对 `memory` 零命中，被移除的 memory 能力从未进入任何 main spec，此前只存在于未接线的代码、配置与尚未归档 change 的 delta 描述中。因此本 delta 采用 **ADDED-only 形式**：负向边界由 `## ADDED Requirements` 承载，归档时写入 main spec 并持久保留。「移除了哪 7 条能力」的完整记录留在本 change 的 `proposal.md` 与 `design.md`（D9/D10），不使用 `## REMOVED Requirements`——对尚不存在于 main specs 的 capability 使用 REMOVED 是 warned no-op，且 REMOVED-only 会在归档时报 `archive_spec_validation_failed`（见 design.md D9 实测）。
+统一长期记忆的提取、共享存储及有界发布，保留可核验的原始历史来源，并通过现有任务入口交付完整历史处理结果。
+
 ## Requirements
-### Requirement: Agent memory 不得存在于任何生产运行路径
 
-系统 SHALL NOT 在任何生产运行路径装配 memory middleware、读取 `agent.memory` 配置键、把 memory 作为上下文 source，或把 memory 作为 URI scope。`DEEP_AGENT_MIDDLEWARE_STACK` MUST NOT 再登记 memory 相关 slot，`InstructionProducerId`/`_KNOWN_PRODUCER_IDS` MUST NOT 再登记 `R09`。历史持久化数据引用已移除的 memory 能力时 MUST fail-closed 显式拒绝，MUST NOT 静默回退、MUST NOT 静默重绑或覆盖。
+### Requirement: 记忆 Agent 经现有配置、工具和任务入口运行
 
-#### Scenario: 旧用户配置残留 memory 键
+系统 SHALL 发布可在任意工作区选用的内置记忆 Agent 配置及使用 Skill。配置 SHALL 携带参考 Codex V2 的角色提示词，随 Agent 装配获准的记忆查询、写入和维护工具，以及授权历史读取和任务工具的使用说明。提示词 SHALL 以可长期复用的用户偏好、工作方式、稳定约束和已验证经验为目标，区分证据与推测，并避免将临时状态、模型自行建议、凭据和会话原文作为长期记忆保存。
 
-- **WHEN** 用户级或工作区级 `workspace.jsonc` 残留 `agent.memory.*` 键（删除 `$defs.agentMemory` 后违反逐层 `additionalProperties:false`）
-- **THEN** `configs/runtime.py` 的 `validate_config` 经 `jsonschema.validate` 失败并抛出 `ValueError("配置验证失败: ... location=...")`，报告文件路径与字段位置，不静默忽略、不自动剔除
-- **验证手段**：`configs/runtime.py:40 validate_config` / `:53` 的错误包装；`configs/workspace_schema.jsonc` 的 `agentConfig`/根/`agentMemory` 均 `additionalProperties:false`；`configs/layout_migrations.py`/`configs/legacy_migrations.py` 不触碰该键（已实测：残留键抛 `Additional properties are not allowed ('memory' was unexpected)`）
+用户 SHALL 能直接请求一次记忆提取，或从现有持久任务入口显式安排定时运行。创建 Agent、发起普通对话或消费记忆视图 MUST NOT 隐式触发全域提取、定时任务、跨端历史读取或记忆写入。普通 Thread SHALL 默认消费其获准读取的本 Home 有界记忆视图。
 
-#### Scenario: 非终态执行的检查点引用已移除的 memory middleware
+#### Scenario: 从非默认工作区使用记忆 Agent
 
-- **WHEN** 自动续跑所需的原检查点引用包含 memory middleware 的旧 Graph
-- **THEN** 精确 factory selector 验证失败，原执行沿既有恢复失败路径结算
+- **WHEN** 用户在任意工作区选择内置记忆 Agent，并要求定时提炼长期记忆
+- **THEN** Agent 可通过现有任务工具和内置 Skill 创建归属该工作区的持久任务，按用户选择的范围输出记忆
 
-#### Scenario: 请求期出现 memory 上下文来源
+#### Scenario: 旧 Agent 配置残留已退役字段
 
-- **WHEN** 组装模型请求时出现来源为 memory 的 system/developer 控制内容
-- **THEN** 系统报告未登记来源并阻止 dispatch，不把 memory 作为 instruction/file source 或 runtime event source 接纳
-- **性质（如实标注）**：本条**依据现状不存在而成立**——memory 从不是任何已登记 source kind（`_SOURCE_KINDS` 删除 `memory_state` 后更严），生产链不装配 memory middleware、不读取 memory 配置键，故该状态无法自然出现。当前**不存在**「未登记来源即阻止 dispatch」的独立钩子，本条不声称存在该钩子，只声明「若出现即被拒绝」的边界。
-- **验证手段**：`app/services/infrastructure/resource_platform/sources/observed_source.py:28 _SOURCE_KINDS` 不含 memory 类 kind（构造即抛 `ValueError`）；`rg -n 'memory' app/agents app/runtime` 零 A 类命中
+- **WHEN** 用户配置仍包含旧 `agent.memory` 键，或待恢复的旧检查点依赖已退役的 Memory middleware
+- **THEN** 沿现有配置校验或检查点恢复失败链路明确报告，不把旧设置自动绑定到新记忆 Agent
 
-#### Scenario: 构造 memory_state observed source
+### Requirement: 共享记忆由后端存储并经 CSM 发布
 
-- **WHEN** 任何调用方尝试以 `source_kind="memory_state"` 构造 `ObservedSourceDescriptor`
-- **THEN** `__post_init__` 以未登记 kind 显式拒绝，不回退到其它 kind
-- **验证手段**：`app/services/infrastructure/resource_platform/sources/observed_source.py:70` 的 `if self.source_kind not in _SOURCE_KINDS: raise ValueError`（移除后 `memory_state` 不再在闭集内）
+同一 BoxTeam Home 的后端 SHALL 提供一个共享、版本化的 SQLite 记忆存储。该存储 SHALL 保存用户直接写入的记忆、派生记忆、来源引用、发布范围和日常提取的成功输入回执。全量任务的续点与覆盖进度 SHALL 只由原持久任务引用和保存。原始会话、诊断和任务产物继续归各自 owner。跨端历史授权 MUST NOT 隐式合并不同 Home 的记忆库。
 
-#### Scenario: 注册 agent_memory 条件化 policy key
+获准的工具 SHALL 支持按身份查询、创建、更新和删除记忆，并报告提交结果。每次记忆查询和 CSM 发布均 SHALL 按有效受众过滤。历史任务 SHALL 仅在用户显式选择长期记忆输出时按所选范围写入。任务 SHALL 复用现有历史读取检查和记忆工具策略。派生结果 SHALL 保留本次取材中仍有效的来源引用，不能靠写入普通记忆工具将提取结果改标为用户独立写入。重复提取 MUST NOT 自动覆盖用户对同一身份的更正或撤回。
 
-- **WHEN** 任何代码尝试把 `agent_memory` 作为条件化 instruction policy key 注册或用于绑定
-- **THEN** 因该标识已从 `ConditionalPolicyKey` 与 `_POLICY_KEYS` 物理移除而失败，不得以别名或第二套实现重新引入
-- **验证手段**：`app/agents/instruction_producers.py:43 ConditionalPolicyKey` 与 `:319 _POLICY_KEYS` 不含 `agent_memory`；`InstructionProducerSpec.__post_init__` 与 `assert_toolset_policy_binding`（`:152-166`，未知 key 抛 `instruction-producer-policy-unknown`）拒绝未登记 key；`build_toolset_policy_keys`（`:178`，体 `:187-197`）从不产出该 key
+记忆 owner SHALL 发布有界、确定顺序、带稳定修订的只读视图。普通 Thread SHALL 通过现有 CSM 跟踪该视图，使用现有结构化来源封装，以 `tail_only` 的参考数据投影给模型。后台提取、重试或空事务在有效视图未变时 MUST NOT 改变其修订或已提交前缀。新的模型派发 MUST NOT 使用已撤回或超出当前可见范围的记忆。日常模型请求 MUST NOT 为此枚举历史、等待提取或查询远端工作区。记忆来源帧不得作为聊天压缩或下一次历史提取的对话证据。
 
-#### Scenario: 重新引入 memory prompt tag
+#### Scenario: 空提取不扰动正在使用的记忆
 
-- **WHEN** 任何代码尝试重新注册 `agent_memory` prompt tag
-- **THEN** 该 tag 已从 `TAG_SPECS` 物理移除、全仓零引用，重新引入即重新构成双轨，本 change 的边界不允许
-- **性质（如实标注，M4）**：本条**依据现状不存在而成立**——`TAG_SPECS` 是无闭合集拒绝机制的静态元组，`StructuredPromptRegistry._validate_registration`（`app/prompting/registry.py:87-148`）只校验名称格式 `^[a-z][a-z0-9_]*$`（`agent_memory` 是合法名）与父子/放置/codec 约束，**不会拒绝重新注册同名 tag**；`registry.tag(name)`（`:150`）对未注册名才抛 `ValueError`。因此本 change 不为 prompt tag 引入闭合集拒绝机制，验证只能依据「登记表物理移除 + 零引用」。
-- **验证手段**：`app/prompting/registry.py:227-233` 的 `PromptTagSpec("agent_memory", ...)` 已删除；`rg -n 'agent_memory' app tests` 零命中
+- **WHEN** 一次提取成功但没有改变任何有效记忆
+- **THEN** 日常提取可以提交成功输入回执，普通 Thread 的 CSM 记忆修订和未变化的请求前缀保持稳定
 
+#### Scenario: 同一 Home 的两个工作区消费记忆
+
+- **WHEN** 记忆 Agent 发布一条有效记忆，两个工作区各自发起普通模型请求
+- **THEN** 两个工作区各自经 CSM 读取同一份有界视图，获得同一有效修订，且不会重复扫描产生这条记忆的历史
+
+#### Scenario: 用户更正一条共享记忆
+
+- **WHEN** 获准的记忆工具按稳定身份更新或删除一条已发布记忆
+- **THEN** 工具返回提交结果，下一有效 CSM 修订按实际提交的内容更新，随后重跑同一来源提取不能恢复被更正或删除的旧内容
+
+#### Scenario: 跨端历史任务显式输出长期记忆
+
+- **WHEN** 用户要求完整处理远端工作区的可读历史，并显式选择长期记忆作为输出
+- **THEN** 任务按所选范围写入派生条目，并保留有效的冻结来源引用
+
+### Requirement: 日常记忆提取使用按 Thread 保存的成功输入回执
+
+日常提取 SHALL 以来源 Gateway、工作区、Session 和 Thread 的稳定身份保存一份当前提取结果及成功输入回执。该回执 SHALL 标识历史 owner 实际选择并交付的有界输入及生效的提取策略，用于跳过相同且仍有效的输入。结果与回执 MUST 在记忆 owner 的同一事务提交，合法空结果 SHALL 同样结算。记忆 owner SHALL 依据结果行的预期修订条件提交，迟到结果 MUST NOT 覆盖已替换的结果。历史 owner 负责判断来源边界和引用是否仍有效，记忆 owner 不解释其物理序号、时间或存储版本。
+
+后续日常提取 SHALL 在原历史 owner 上重新选取有界输入，并可使用此前仍有效的记忆结果。取材滚出预算窗口本身不撤销此前有效贡献；来源被改写或失效时 SHALL 按实际证据撤出并按需重新提取。日常回执只记录所交付输入的处理结果，MUST NOT 作为全量任务的覆盖证明或起始游标。历史和任务 owner 不保存这份提取回执的副本，读取、追加、压缩和重放 MUST NOT 因此增加记忆进度写入。
+
+#### Scenario: 有界取材期间追加新消息
+
+- **WHEN** 历史 owner 交付了一份截止于 Item 120 的有界输入，模型处理期间又提交了 121 至 125
+- **THEN** 本次成功回执只描述实际交付的输入。后续请求重新按预算取材，能纳入符合条件的新项；完整任务仍按自己的时间范围读取已有历史
+
+#### Scenario: 源尾序号变化但取材内容相同
+
+- **WHEN** Thread 只追加了本策略不选取的内部 Item，或者只变化压缩投影，历史 owner 仍交付等价的有效取材
+- **THEN** 同一提取策略复用已成功结果，内部尾序号和投影 revision 的变化不单独触发重新提取
+
+#### Scenario: 回退改写已处理区间
+
+- **WHEN** 用户回退并替换已经参与提取的对话范围
+- **THEN** 历史 owner 报告旧边界失效，下一次提取重新核对该范围，旧分支独有的贡献不继续进入有效视图
+
+### Requirement: 完整历史任务由后端确定并核验覆盖
+
+系统 SHALL 支持普通选读以及用户明确要求完整处理的历史任务。两者 SHALL 直接复用历史 owner 的公开读取入口，适用于普通 Agent。完整任务的分批与续跑 SHALL 由原持久任务 owner 负责，无需装配记忆 Agent、记忆工具或加载记忆 Skill。完整遍历 SHALL 由结构化历史范围选择，产物内容由任务指令决定，输出归属由任务设置决定。生产逻辑、内置提示词及发行 Skill MUST NOT 按用户指令中的业务场景或产物名称切换流程。
+
+完整任务 SHALL 冻结获准的工作区范围、用户时间区间和取材策略，由原目录 owner 提供确定的 Thread 枚举边界，并在每个 Thread 第一批交付前冻结其已提交边界。任务 SHALL 保存各来源实际冻结边界，MUST NOT 将其描述为同一时刻的全局快照。后端 SHALL 负责枚举、分批、推进及完结判定。模型 SHALL 处理实际交付的页，不能自行选择遗漏来源后将任务标记为完整。
+
+任务 owner SHALL 在原持久任务运行记录保存来源范围、由历史 owner 返回的续点、已接受的来源结果或产物引用及未覆盖原因。该续点对任务是不透明的，任务仅负责比较预期值并按实际接受的页提交下一值。每批接受 SHALL 核验任务运行资格、现有读取检查结果、冻结输入身份与预期续点。结构有效的页结果或明确的无可提炼内容，才能将结果和续读位置在同一事务提交。模型失败、截断或输出不符合合同 MUST NOT 推进覆盖。重启后 SHALL 从已提交位置继续，未提交页允许重做。相同输入批次 MUST NOT 重复合并。只有目录枚举及所有冻结来源均确认结束，所有页均已接受且无未覆盖范围，任务才可报告完整。覆盖回执 SHALL 说明实际选择的消息类型、边界及缺口，不声称模型识别出范围内所有事实。选择长期记忆输出时 SHALL 提交派生条目和有效来源引用，MUST NOT 把任务覆盖转换为日常提取的成功回执。
+
+任务产物的最终交付 SHALL 固定被接受的产物及实际来源集合，以该发布输入的稳定身份查询或重试。相同发布身份的不同正文或来源集合 MUST 明确冲突。结果未知时沿持久任务回执核验，不能盲目重复产生用户文件或共享记忆。
+
+#### Scenario: 普通 Agent 的历史任务在批次中途重启
+
+- **WHEN** 普通 Agent 创建完整历史任务并选择普通任务产物作为输出，第一页已经提交，第二页生成途中进程退出，同时来源工作区新增消息
+- **THEN** 任务从原记录恢复，第一批不重复应用，第二批在相同来源边界重试，冻结上界后的消息留待下次任务。任务通过原输出入口交付产物，记忆存储不接收写入
+
+#### Scenario: 普通临时问题按需选读
+
+- **WHEN** 用户只要求参考几条近期对话
+- **THEN** Agent 可以沿原历史工具选读，并按实际使用的来源回答，无须创建完整遍历的进度记录
+
+#### Scenario: 模型结果失败或进度已过期
+
+- **WHEN** 本页输出发生截断，或另一执行已接管该运行且旧执行尝试提交结果
+- **THEN** 失败或迟到的输出不推进游标，不计入覆盖，恢复继续使用已接受的位置和剩余范围
+
+### Requirement: 来源变化由原 owner 确认并影响后续读取和发布
+
+跨端历史读取 SHALL 复用现有稳定目标身份、连接选择及 Gateway 的 `read` 授权，独立于记忆 Agent 的创建位置。每次续读、结果接受及最终发布前 SHALL 沿原路由执行读取检查，并由历史 owner 核对冻结边界。来源离线 SHALL 暂停该来源，等待原连接恢复或由现有任务规则明确结算。确认现有读取权撤销、取消登记、删除或历史区间失效时 SHALL 停止消费失效来源，剔除该来源的阶段结果并记录未覆盖情况，禁止悄悄重绑定其他连接、扩大范围或把缺口计为成功。
+
+派生记忆 SHALL 以可以独立撤回的记忆条目记录来源引用，不能仅把整次任务的工作区列表当作条目的有效证据。后端 SHALL 沿原 owner 的删除、改写、取消登记和现有读取权变更结果通知记忆 owner。原连接恢复后 SHALL 沿现有读取检查与历史边界补核在途及已发布的相关引用。确认来源失效时，后续发布视图 SHALL 撤出受影响内容。只有剩余有效证据确实能独立支撑条目时，才可保留该条目，否则由有效贡献重建。先前已经交付的任务产物保留原覆盖回执。
+
+#### Scenario: 暂停期间删除会话或取消工作区登记
+
+- **WHEN** 跨端任务尚未完成，某来源会话被删除或原工作区取消登记
+- **THEN** 该来源的游标和未接受结果不能继续提交，已经接受的该来源结果不会进入新的最终产物，任务记录具体未覆盖范围，其他仍可用来源可继续处理
+
+#### Scenario: 已发布记忆的唯一来源被删除
+
+- **WHEN** 历史 owner 确认一个已发布记忆的唯一来源 Thread 被删除
+- **THEN** 下一有效 CSM 视图不再包含该派生记忆，用户独立写入的内容及其他有效来源支撑的内容仍按各自归属处理

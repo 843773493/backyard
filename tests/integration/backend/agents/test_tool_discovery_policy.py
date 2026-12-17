@@ -33,6 +33,7 @@ from tests.support.mcp.product_control import (
 from tests.support.mcp.product_control import (
     product_workspace as product_workspace,  # noqa: PLC0414 - 本文件正式工作区
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 async def observe_operation(client, operation_id, status):
@@ -120,7 +121,7 @@ async def test_large_definition_is_read_through_file_tool_before_real_invocation
             assert all(record["tools"] == records[0]["tools"] for record in records)
             resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
             with RolloutCheckpointSaver(resolver.sessions_root) as saver:
-                assemblies = saver.list_context_assemblies(session, thread)
+                assemblies = read_retained_request_snapshots(saver._storage, session, thread)
                 assert len(assemblies) == len(records) == 5
                 epochs: set[int] = set()
                 for assembly, record in zip(assemblies, records, strict=True):
@@ -166,7 +167,7 @@ async def test_initially_disabled_tool_is_known_but_never_reaches_server(
         assert not sibling.receipts.exists() or not sibling.receipts.read_text().strip()
         resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
         with RolloutCheckpointSaver(resolver.sessions_root) as saver:
-            assemblies = saver.list_context_assemblies(session, thread)
+            assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 3
             for assembly, record in zip(assemblies, records, strict=True):
                 wire = normalize_wire_request(record)
@@ -235,7 +236,7 @@ async def test_previously_verified_oauth_catalog_remains_discoverable_without_ex
         assert secure.exchanges == 1
         resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
         with RolloutCheckpointSaver(resolver.sessions_root) as saver:
-            assemblies = saver.list_context_assemblies(session, thread)
+            assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 4
             for assembly, record in zip(assemblies, records, strict=True):
                 wire = normalize_wire_request(record)
@@ -319,7 +320,7 @@ async def test_upstream_authorization_uses_published_remote_manager_without_reco
                     artifact = payload["artifact"]
                     assert isinstance(artifact, dict)
                     assert artifact["structured_content"] == json.loads(results[index]["content"][0]["text"])
-                assemblies = saver.list_context_assemblies(session, thread)
+                assemblies = read_retained_request_snapshots(saver._storage, session, thread)
                 assert len(assemblies) == len(records) == 6
                 for assembly, record in zip(assemblies, records, strict=True):
                     assert assembly.request_hash_preimage == normalize_wire_request(record)
@@ -382,7 +383,7 @@ async def test_invalid_extension_arguments_keep_diagnostics_out_of_canonical_res
                     if outcome == "failure":
                         assert "private" not in json.dumps(item.payload)
                         assert item.payload["content"] == message["content"]
-                assemblies = saver.list_context_assemblies(session, thread)
+                assemblies = read_retained_request_snapshots(saver._storage, session, thread)
                 assert len(assemblies) == len(records) == 5
                 for assembly, record in zip(assemblies, records, strict=True):
                     assert (assembly.session_id, assembly.thread_id) == (session, thread)

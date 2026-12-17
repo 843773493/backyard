@@ -43,6 +43,7 @@ from app.services.infrastructure.workspace_state_store import WorkspaceStateStor
 from .associations import set_configuration_sessions
 from .events import PersistentTaskChanged, TaskObservation
 from .goals import TaskGoals
+from .history import TaskHistoryState
 from .progress import TaskProgress, task_application
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ _PENDING_RUNS = (
 )
 
 
-class PersistentTaskStore(TaskGoals, TaskProgress):
+class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
     def __init__(self, store: WorkspaceStateStore, *, workspace_id: str,
                  paths: SessionCatalogPathResolver | None = None) -> None:
         self._store = store
@@ -577,7 +578,9 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
             connection.execute("UPDATE persistent_task_runs SET phase='checking',evaluation_json=?,updated_at=? WHERE run_id=?",
                                (evaluation.model_dump_json(exclude_none=True), now.isoformat(), run.run_id))
 
-    def authorize_evaluation(self, owner: PersistentTaskEvaluationOwner, session_id: str, thread_id: str) -> None:
+    def authorize_evaluation(
+        self, owner: PersistentTaskEvaluationOwner, session_id: str, thread_id: str,
+    ) -> tuple[str, str, str | None] | None:
         run = self.run(owner.task_id, owner.run_id)
         task = self.get_persistent_task(owner.task_id)
         if (run.phase not in {"pending", "checking"} or task.revision != run.task_revision
@@ -589,6 +592,14 @@ class PersistentTaskStore(TaskGoals, TaskProgress):
         resource, expected_session, expected_thread = parse_session_thread_uri(model.thread_uri)
         if (resource.scope_id, expected_session, expected_thread) != (self.workspace_id, session_id, thread_id):
             raise ValueError("派生模型判断与冻结 Thread 不一致")
+        if model.history is not None:
+            source = self.history_source_pending(run.run_id)
+            if owner.batch_key is None or source is None or source.boundary is None or source.batch_key != owner.batch_key:
+                raise ValueError("完整历史任务批次已变化，派生模型未开始")
+            return source.thread_uri, source.boundary, model.history.targets[source.target_index].connection_id
+        if owner.batch_key is not None:
+            raise ValueError("普通任务判断不接受历史批次")
+        return None
 
     def advance(self, run: PersistentTaskRunDTO, *, phase: TaskRunPhase, now: datetime,
                 decision: TaskDecisionDTO | None = None, delivery: TaskDeliveryDTO | None = None,

@@ -75,6 +75,7 @@ namespaces = false
 
 [tool.setuptools.package-data]
 "app.schemas.gateway" = ["button_theme_slots.json"]
+"app.services.infrastructure.agent_memory" = ["schema.sql"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

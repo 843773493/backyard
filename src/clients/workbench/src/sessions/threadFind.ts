@@ -20,7 +20,7 @@ import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { searchThreadHistoryMessages } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import type { TurnMessageMatchDTO, TurnMessageSearchAnchor } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { ChatSurface } from './chatView.js';
+import type { ChatSurface } from './threadChatSurface.js';
 import { ThreadInput } from './threadInput.js';
 
 const scopes = [

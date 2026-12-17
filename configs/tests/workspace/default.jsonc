@@ -370,7 +370,7 @@
             "denylist": [
               "task",
               "create_team_member",
-              "send_message_to_session",
+              "send_message_to_thread",
               "edit_file"
             ],
             "confirmation_required": []

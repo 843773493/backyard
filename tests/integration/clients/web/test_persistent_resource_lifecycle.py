@@ -32,6 +32,10 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
+from tests.support.workspaces import (
+    install_test_workspace_config,
+    prepare_default_test_workspace,
+)
 
 
 @pytest.mark.asyncio
@@ -84,6 +88,7 @@ async def test_persistent_resources_through_real_workbench(
         )
         lifetime.callback(close_gateway_process, gateway)
         base_url = f"http://127.0.0.1:{gateway.port}"
+        panel_workspace_id = None
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60) as client:
             reply = await client.get("/api/gateway/workspaces")
             assert reply.status_code == 200, reply.text
@@ -94,12 +99,34 @@ async def test_persistent_resources_through_real_workbench(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
                 package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
             )
+            if phases == ("management-open",):
+                panel_workspace = prepare_default_test_workspace(
+                    workspace_root=workspace / "terminal-panel-workspace",
+                    template_root=project / "tests/fixtures/workspaces/default_test_workspace",
+                    fresh_identity=True,
+                )
+                install_test_workspace_config(
+                    workspace_root=panel_workspace, config_path=workspace_config_path,
+                    schema_path=project / "configs/workspace_schema.jsonc",
+                )
+                added = await client.post("/api/gateway/workspaces/local", json={
+                    "root_path": str(panel_workspace), "name": "终端面板工作区",
+                })
+                assert added.status_code == 200, added.text
+                panel_workspace_id, = [row["workspace_id"] for row in added.json()["data"]["items"]
+                                       if row["name"] == "终端面板工作区"]
+                await enable_developer_tools_plugins(
+                    client, gateway_id=gateway_id, workspace_id=panel_workspace_id,
+                    package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",),
+                )
         environment = os.environ | temporary_environment | replay.environment | {
             "BOXTEAM_BROWSER_BASE_URL": base_url, "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
             "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
             "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }
-        if phases == ("terminal-drag",):
+        if panel_workspace_id:
+            environment["BOXTEAM_BROWSER_PANEL_WORKSPACE_ID"] = panel_workspace_id
+        if phases in (("terminal-drag",), ("management-open",)):
             environment["BOXTEAM_BROWSER_CONTRAST_PORT"] = str(ports.port(22))
         for phase in phases:
             command = ["bun", "tests/integration/clients/web/persistent_resource_lifecycle.mjs", phase]

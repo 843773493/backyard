@@ -1,3 +1,7 @@
+import { getActiveElement, isHTMLElement } from '../../upstream/src/vs/base/browser/dom.js';
+import { AnchorAlignment } from '../../upstream/src/vs/base/browser/ui/contextview/contextview.js';
+import { IActionViewItemService } from '../../upstream/src/vs/platform/actions/browser/actionViewItemService.js';
+import { MenuEntryActionViewItem } from '../../upstream/src/vs/platform/actions/browser/menuEntryActionViewItem.js';
 import { workspaceRequestKey, type WorkspaceRouteOwner } from "../../../web/src/api/workspaceIdentity.js";
 import { getLocale, t } from '../../../shared/core/i18n/index.js';
 import { RunOnceScheduler } from '../../upstream/src/vs/base/common/async.js';
@@ -12,7 +16,7 @@ import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
 import { CommandsRegistry, ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
-import { MenuId, MenuRegistry } from '../../upstream/src/vs/platform/actions/common/actions.js';
+import { Action2, MenuId, MenuItemAction, MenuRegistry, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
 import { ILanguageService } from '../../upstream/src/vs/editor/common/languages/language.js';
 import { IModelService } from '../../upstream/src/vs/editor/common/services/model.js';
@@ -22,7 +26,7 @@ import type { ITextModel } from '../../upstream/src/vs/editor/common/model.js';
 import { INotificationService, Severity } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { IProgressService } from '../../upstream/src/vs/platform/progress/common/progress.js';
-import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { IInstantiationService, type ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import { getWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
@@ -83,6 +87,7 @@ const groupDefinition = {
   unstaged: ['workingTree', 'Changes'], untracked: ['untracked', 'Untracked Changes'],
 } as const;
 const sourceControlState = new RawContextKey<string>('boxteam.scmState', 'loading');
+const selectBrowseWorkspace = 'boxteam.workspaceFiles.selectWorkspace';
 const openRepositoryCount = new RawContextKey<number>('gitOpenRepositoryCount', 0);
 const parentRepositoryCount = new RawContextKey<number>('git.parentRepositoryCount', 0);
 const closedRepositoryCount = new RawContextKey<number>('git.closedRepositoryCount', 0);
@@ -101,7 +106,7 @@ for (const [value, key] of [
   ['parent-denied', 'workbench.git.parentDenied'],
 ] as const) {
   viewsRegistry.registerViewWelcomeContent(VIEW_PANE_ID, {
-    content: `${t(key)}\n[${t('workbench.files.selectWorkspace')}](command:boxteam.workspaceFiles.selectWorkspace)`, when: ContextKeyExpr.and(sourceControlState.isEqualTo(value), ContextKeyExpr.equals('scm.providerCount', 0), ContextKeyExpr.has('config.git.enabled')),
+    content: `${t(key)}\n[${t('workbench.files.selectWorkspace')}](command:${selectBrowseWorkspace})`, when: ContextKeyExpr.and(sourceControlState.isEqualTo(value), ContextKeyExpr.equals('scm.providerCount', 0), ContextKeyExpr.has('config.git.enabled')),
   });
 }
 
@@ -452,6 +457,35 @@ export class WorkspaceGitProvider extends Disposable implements ISCMProvider {
   }
 }
 
+class SelectWorkspaceViewItem extends MenuEntryActionViewItem {
+  override onClick(event: MouseEvent): Promise<void> {
+    if (this.action.enabled) this.focus();
+    return super.onClick(event);
+  }
+
+  protected override updateLabel(): void {
+    super.updateLabel();
+    this.label?.setAttribute('aria-haspopup', 'listbox');
+    this.label?.setAttribute('aria-expanded', 'false');
+  }
+}
+
+class SelectWorkspace extends Action2 {
+  constructor() {
+    super({ id: selectBrowseWorkspace, title: { value: t('workbench.files.selectWorkspace'), original: 'Choose Workspace' },
+      icon: Codicon.folderOpened, f1: false,
+      menu: { id: MenuId.SCMTitle, group: 'navigation', order: 0, when: ContextKeyExpr.equals('view', VIEW_PANE_ID) },
+    });
+  }
+
+  run(accessor: ServicesAccessor): Promise<void> {
+    const browser = accessor.get(IWorkspaceBrowser);
+    const focused = getActiveElement();
+    const trigger = isHTMLElement(focused) && focused.matches('button, a, [role="button"]') ? focused : undefined;
+    return browser.showWorkspaceMenu(trigger, AnchorAlignment.RIGHT);
+  }
+}
+
 class WorkspaceSourceControl extends Disposable {
   static readonly ID = 'boxteam.workspaceSourceControl';
   private readonly observation = this._register(new MutableDisposable());
@@ -502,8 +536,12 @@ class WorkspaceSourceControl extends Disposable {
     @IInstantiationService instantiation: IInstantiationService,
     @IQuickDiffService private readonly quickDiff: IQuickDiffService,
     @IProgressService private readonly progress: IProgressService,
+    @IActionViewItemService actionViews: IActionViewItemService,
   ) {
     super();
+    this._register(actionViews.register(MenuId.SCMTitle, selectBrowseWorkspace, (action, options, instantiation) =>
+      action instanceof MenuItemAction ? instantiation.createInstance(SelectWorkspaceViewItem, action, options) : undefined));
+    this._register(registerAction2(SelectWorkspace));
     this.welcome = sourceControlState.bindTo(contexts);
     this.repositoryCount = openRepositoryCount.bindTo(contexts);
     this.parentCount = parentRepositoryCount.bindTo(contexts);
@@ -570,6 +608,7 @@ class WorkspaceSourceControl extends Disposable {
   }
 
   private observe(visible: boolean): void {
+    if (this.visible && !visible) this.browser.closeWorkspaceMenu();
     this.visible = visible;
     const resource = this.editors.activeEditor?.resource;
     const editorObservation = resource?.scheme === 'boxteam-file' && (

@@ -25,7 +25,7 @@ from contextlib import (
     asynccontextmanager,
 )
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
@@ -158,7 +158,6 @@ MESSAGE_STREAM_INDEX_LOCK_SHARDS = 64
 # 消息事件日志逐事件持久化；状态快照只是恢复加速索引，不需要逐 token 写入。
 MESSAGE_STREAM_SNAPSHOT_INTERVAL_EVENTS = 32
 MESSAGE_STREAM_REPLAY_BATCH_EVENTS = 256
-MESSAGE_STREAM_PROCESS_RETENTION = timedelta(days=7)
 MESSAGE_STREAM_MAINTENANCE_SESSIONS = 32
 MESSAGE_STREAM_MAINTENANCE_STREAMS = 64
 MESSAGE_STREAM_MAINTENANCE_SECONDS = 1.0
@@ -172,6 +171,7 @@ INTERRUPTING_ALLOWED_EVENT_TYPES = frozenset(
         "model.failed",
         "tool_call.completed",
         "tool.completed",
+        "tool.items_committed",
         "stream.interrupted",
         "stream.failed",
         "stream.snapshot",
@@ -256,6 +256,7 @@ class MessageStreamRetirementBatch:
 class _ThreadObservation:
     listeners: set[asyncio.Event] = field(default_factory=set)
     generation: int = 0
+    internal_execution_id: str | None = None
     history_read: asyncio.Task[TranscriptHistoryVersionDTO | None] | None = None
     pending_reads: set[asyncio.Task[object]] = field(default_factory=set)
 
@@ -2047,8 +2048,10 @@ class MessageStreamStore:
             return ThreadActivityNoticePage()
         return await run_sync_shielded(index.first_page, thread_id, turn_id, execution_id)
 
-    async def older_activity_notices(self, session_id: str, thread_id: str, after: str) -> ThreadActivityNoticePage:
-        kind, _, source = after.partition(":")
+    async def adjacent_activity_notices(
+        self, session_id: str, thread_id: str, notice_id: str, *, newer: bool,
+    ) -> ThreadActivityNoticePage:
+        kind, _, source = notice_id.partition(":")
         stream_id, separator, activity_id = source.partition(":")
         if kind != "activity" or not separator or not activity_id:
             raise MessageStreamNotFoundError("活动提醒位置不存在")
@@ -2057,7 +2060,7 @@ class MessageStreamStore:
         except MessageStreamError as error:
             raise MessageStreamNotFoundError("活动提醒位置不存在") from error
         index = self._readable_stream_index(session_id)
-        page = await run_sync_shielded(index.older_page, thread_id, stream_id, after) if index else None
+        page = await run_sync_shielded(index.adjacent_page, thread_id, stream_id, notice_id, newer=newer) if index else None
         if page is None:
             raise MessageStreamNotFoundError("活动提醒位置不存在")
         return page
@@ -2178,9 +2181,9 @@ class MessageStreamStore:
         files = sum(1 << bit for bit, path in enumerate(self._process_paths(admission.session_id, stream_id))
                     if path.is_file())
         self._require_process_files(admission.session_id, stream_id, 1)
-        deadline = int((datetime.now(UTC) + MESSAGE_STREAM_PROCESS_RETENTION).timestamp() * 1_000_000)
+        settled_at = int(datetime.now(UTC).timestamp() * 1_000_000)
         activities.settle(stream_id, admission.execution_id, admission.job_id, terminal.commit_id,
-                          terminal.outcome, deadline, files)
+                          terminal.outcome, settled_at, files)
 
     async def mirror_terminal_result(
         self, turn_stream_id: str, admission: ExecutionAdmission, terminal: ExecutionTerminalResult,
@@ -2356,12 +2359,10 @@ class MessageStreamStore:
 
     async def retire_settled_streams(
         self, owner: TurnTerminalStatusWriter, admit_session: Callable[[str], AbstractAsyncContextManager[None]],
-        *, now: datetime | None = None,
     ) -> MessageStreamRetirementBatch:
         """按两级持久索引推进，每周期只访问有限目录节点和候选。"""
         batch = MessageStreamRetirementBatch()
         errors: list[Exception] = []
-        now_us = int((now or datetime.now(UTC)).timestamp() * 1_000_000)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + MESSAGE_STREAM_MAINTENANCE_SECONDS
         nodes = await run_sync_shielded(
@@ -2388,7 +2389,7 @@ class MessageStreamStore:
                         index = self._readable_stream_index(session_id)
                         if index is not None:
                             partial_session = await self._retire_session_candidates(
-                                owner, session_id, index, now_us, deadline, batch, errors,
+                                owner, session_id, index, deadline, batch, errors,
                             )
                 except Exception as error:  # noqa: BLE001 — 单个 Session 故障不阻塞后续候选。
                     error.add_note(f"消息流回收无法读取 Session 候选: session_id={session_id}")
@@ -2411,19 +2412,19 @@ class MessageStreamStore:
 
     async def _retire_session_candidates(
         self, owner: TurnTerminalStatusWriter, session_id: str, index: MessageStreamIndex,
-        now_us: int, deadline: float, batch: MessageStreamRetirementBatch, errors: list[Exception],
+        deadline: float, batch: MessageStreamRetirementBatch, errors: list[Exception],
     ) -> bool:
         cursor = self._maintenance_after_stream
         after = (cursor[1], cursor[2]) if cursor is not None and cursor[0] == session_id else (-1, "")
         remaining = MESSAGE_STREAM_MAINTENANCE_STREAMS - batch.candidates
-        rows = await run_sync_shielded(index.due, now_us, after=after, limit=remaining)
+        rows = await run_sync_shielded(index.retirement_candidates, after=after, limit=remaining)
         loop = asyncio.get_running_loop()
         for retire_after, stream_id in rows:
             if loop.time() >= deadline:
                 return True
             batch.candidates += 1
             try:
-                await self._retire_stream(owner, session_id, index, stream_id, now_us, batch)
+                await self._retire_stream(owner, session_id, index, stream_id, batch)
             except Exception as error:  # noqa: BLE001 — 故障沿原维护入口集中报告。
                 error.add_note(f"消息流回收失败: session_id={session_id} turn_stream_id={stream_id}")
                 errors.append(error)
@@ -2432,7 +2433,7 @@ class MessageStreamStore:
 
     async def _retire_stream(
         self, owner: TurnTerminalStatusWriter, session_id: str, index: MessageStreamIndex,
-        stream_id: str, now_us: int, batch: MessageStreamRetirementBatch,
+        stream_id: str, batch: MessageStreamRetirementBatch,
     ) -> None:
         lock = self._locks.get(stream_id)
         if lock is not None and lock.users:
@@ -2442,7 +2443,7 @@ class MessageStreamStore:
                     or stream_id in self._snapshot_tasks or stream_id in self._pending_snapshots):
                 return
             record = await run_sync_shielded(index.stream, stream_id)
-            if record is None or record.retirement_state == 2 or record.retire_after is None or record.retire_after > now_us:
+            if record is None or record.retirement_state == 2 or record.retire_after is None:
                 return
             if not record.expired:
                 if self._active_thread_streams.get((session_id, record.thread_id)) == stream_id:
@@ -2611,8 +2612,19 @@ class MessageStreamStore:
             self._active_thread_streams[key] = stream_id
             self._settled_threads.pop(key, None)
         if observation := self._thread_observers.get(key):
+            if stream_id is not None:
+                observation.internal_execution_id = None
             observation.generation += 1
             observation.notice_reads.clear()
+            for observer in observation.listeners:
+                observer.set()
+
+    def publish_history_changed(
+        self, session_id: str, thread_id: str, *, internal_execution_id: str | None = None,
+    ) -> None:
+        if observation := self._thread_observers.get((session_id, thread_id)):
+            observation.internal_execution_id = internal_execution_id
+            observation.generation += 1
             for observer in observation.listeners:
                 observer.set()
 
@@ -2630,6 +2642,7 @@ class MessageStreamStore:
         self, *, session_id: str, thread_id: str, turn_stream_id: str | None, after_seq: int,
         read_history_version: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
         read_context_notices: Callable[[dict[str, Any]], Awaitable[TranscriptContextNoticesDTO | None]] | None = None,
+        history_only: bool = False,
     ) -> AsyncGenerator[dict[str, Any] | TranscriptPositionDTO | TranscriptSettledDTO | TranscriptContextNoticesDTO, None]:
         """交付 Thread 历史位置、所选正文流和调度收敛。"""
         key = (session_id, thread_id)
@@ -2654,12 +2667,16 @@ class MessageStreamStore:
                 position = TranscriptPositionDTO(
                     projection_epoch=version.projection_epoch, history_view_revision=version.history_view_revision,
                     active_turn_stream_id=current,
+                    internal_execution_id=None if history_only else observation.internal_execution_id,
                 )
                 if position != previous_position:
                     previous_position = position
                     yield position
                 # 版本读取和投递都可能与开始或结算交错。
                 if changed.is_set():
+                    continue
+                if history_only:
+                    await changed.wait()
                     continue
                 if current is None:
                     settled = self._settled_threads.get(key)

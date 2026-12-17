@@ -16,9 +16,9 @@ test("已有根 Turn 后，本 Thread 和其它 Thread 派发都不再触发历�
   const sibling = { ...createMessageStreamState("session", turnId, "stream-child", scope, "thread-child"),
     currentModelCallId: "call-child" };
   let state = {
-    activeJobIdsBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
     pendingConversations: new Map(),
-    turnTimelinesBySession: new Map([[scope, timeline]]),
+    turnTimelinesByThreadScope: new Map([[scope, timeline]]),
     // sibling 故意排在前面，不能把同 Session 的其它 Thread 当成当前调用。
     messageStreamsByTurnStream: new Map([["child", sibling], ["main", main]]),
   } as unknown as AppState;

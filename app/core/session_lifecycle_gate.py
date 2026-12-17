@@ -29,6 +29,8 @@ import asyncio
 import hashlib
 import os
 import zlib
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -70,6 +72,7 @@ _SESSION_GATE_DIRECTORY_NAME = "session-lifecycle-gates"
 # workspace 级 topology 锁文件名。
 _TOPOLOGY_LOCK_FILE_NAME = "topology.lock"
 _NAVIGATION_QUEUE_OWNER_LOCK_FILE_NAME = "mutation-queue-owner.lock"
+_LOCK_RETRY_SECONDS = 0.05
 
 # 通用 operation lease 状态闭集（design.md §544）。
 SESSION_OPERATION_LEASE_STATES = (
@@ -178,7 +181,7 @@ class _CrossProcessFileLock:
                     if not self._wait:
                         os.close(fd)
                         return self
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(_LOCK_RETRY_SECONDS)
                 else:
                     break
         except BaseException:
@@ -328,3 +331,21 @@ class SessionLifecycleGate:
     def shared(self, session_id: str) -> SessionReadGuard:
         """以 shared 语义取得指定 session 的读 guard（删除等待其释放）。"""
         return SessionReadGuard(self._lock_path(session_id), exclusive=False)
+
+    @asynccontextmanager
+    async def admit(
+        self, topology: NavigationTopologyGate, lifetime: AsyncExitStack, session_id: str, *, exclusive: bool,
+        topology_exclusive: bool = False,
+    ) -> AsyncIterator[None]:
+        """在短拓扑锁内校验准入，Session 锁由调用者持有至自身操作完成。"""
+        guard = _CrossProcessFileLock(self._lock_path(session_id), exclusive=exclusive, wait=False)
+        lock_topology = topology.exclusive if topology_exclusive else topology.shared
+        while True:
+            async with lock_topology():
+                await guard.__aenter__()
+                if guard.acquired:
+                    lifetime.push_async_exit(guard)
+                    yield
+                    return
+            # 某个 Session 的读取仍在进行时，其排队 writer 不阻塞其它会话的拓扑操作。
+            await asyncio.sleep(_LOCK_RETRY_SECONDS)

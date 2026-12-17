@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from contextlib import ExitStack
 from datetime import datetime
 
 from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
+from app.core.exceptions import NotFoundError
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.compaction import CanonicalTextRange
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
@@ -19,6 +21,20 @@ from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.resource_activation import (
     ResourceActivationSnapshotRef,
 )
+from app.services.infrastructure.rollout_context.activation.retention import (
+    retire_settled_activation_payloads,
+)
+from app.services.infrastructure.rollout_context.assembly.content_store import (
+    retire_snapshot,
+)
+from app.services.infrastructure.rollout_context.assembly.reader import (
+    read_committed_assembly_manifest,
+)
+from app.services.infrastructure.rollout_context.assembly.replay_retention import (
+    excess_replay_assemblies,
+    prune_retired_assembly_selection,
+    replay_evidence_ordinals,
+)
 from app.services.infrastructure.rollout_context.checkpoint.seal.assembly import (
     seal_snapshot,
 )
@@ -27,6 +43,15 @@ from app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle impor
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     PreparedDetail,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
+    frozen_assembly_is_visible,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.unreferenced_content import (
+    collect_unreferenced_assembly_descriptions,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutNotMaterializedError,
 )
 
 
@@ -37,18 +62,38 @@ class ContextDetailOwnerMixin:
         self, session_id: str, thread_id: str, *, historical_owner: tuple[str, str],
         assembly_id: str, contribution_id: str, checkpoint_ns: str = "",
     ) -> object:
-        """读取一份冻结来源；沿原 detail owner 校验、保护及目标本地 fork 解析。"""
-        with self._storage.storage.open_read_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
-            record, kind, content_hash = self._storage.assemblies.get_context_contribution_detail(
-                snapshot, historical_owner=historical_owner,
-                assembly_id=assembly_id, contribution_id=contribution_id,
-            )
+        """沿目标本地及已发布的冻结选集读取原封存贡献。"""
+        with ExitStack() as scope:
+            try:
+                snapshot = scope.enter_context(self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns))
+            except RolloutNotMaterializedError:
+                detail = None
+            else:
+                detail = self._storage.assemblies.get_context_contribution_detail(
+                    snapshot, historical_owner=historical_owner,
+                    assembly_id=assembly_id, contribution_id=contribution_id,
+                )
+            if detail is None and not checkpoint_ns:
+                scope.close()
+                for segment in reversed(self._context_reader.shared_fork_segments(session_id, thread_id)):
+                    snapshot, _ = scope.enter_context(self._context_reader.open_frozen_segment(session_id, segment))
+                    if frozen_assembly_is_visible(snapshot.connection, segment, assembly_id):
+                        detail = self._storage.assemblies.get_context_contribution_detail(
+                            snapshot, historical_owner=historical_owner,
+                            assembly_id=assembly_id, contribution_id=contribution_id,
+                        )
+                        if detail is not None:
+                            break
+                    scope.close()
+            if detail is None:
+                raise NotFoundError(f"detail-unavailable: 没有可见的封存贡献: {assembly_id}/{contribution_id}")
+            record, kind, content_hash = detail
             if record.protection != "public":
                 raise ValueError("此上下文来源的受保护正文不可打开")
             if record.length > 8 * 1024 * 1024:
                 raise ValueError("单个上下文来源超过 8 MiB 内容读取上限，请打开其原始资源")
             body = self._detail_store.read(
-                session_id=session_id, thread_id=thread_id, record=record, snapshot=snapshot,
+                session_id=snapshot.session_id, thread_id=snapshot.thread_id, record=record, snapshot=snapshot,
             )["detail"]
             if contribution_content_hash_and_length(kind, body) != (content_hash, record.length):
                 raise ValueError("source-mismatch: contribution 正文与封存版本不一致")
@@ -57,7 +102,7 @@ class ContextDetailOwnerMixin:
     def validate_summary_result_source(
         self, session_id: str, thread_id: str, body: object, *, checkpoint_ns: str,
     ) -> None:
-        """合并只复用实际发布的结果 manifest；正文随后与 canonical output 联校。"""
+        """复用发布时已核对派发和覆盖范围的结果；正文随后与 canonical output 联校。"""
         if not isinstance(body, Mapping) or set(body) != {"message", "result_ref", "output_refs", "dispatch_ref", "coverage"}:
             raise ValueError("summary-source-mismatch: 合并结果 manifest 非法")
         reference = DetailRef.from_dict(body["result_ref"])
@@ -80,11 +125,10 @@ class ContextDetailOwnerMixin:
                 or any(part.ref.to_dict() not in coverage for part in parts)):
             raise ValueError("summary-source-mismatch: 合并结果文本范围不属于原发布覆盖")
         dispatch = SealedContextDispatchRef.from_dict(body["dispatch_ref"])
-        original = self._storage.assemblies.get_context_assembly(
-            session_id, thread_id, assembly_id=dispatch.assembly_id, checkpoint_ns=checkpoint_ns,
-        )
-        dispatch.validate_snapshot(original)
-        if original.selection_policy != "derived_request" or original.turn_id is not None:
+        # 发布结果前已经验证原封存请求及执行。结果在原请求正文退役后仍可继续合并。
+        if (dispatch.session_id, dispatch.thread_id, dispatch.checkpoint_ns, dispatch.turn_id) != (
+            session_id, thread_id, checkpoint_ns, None,
+        ):
             raise ValueError("summary-source-mismatch: 合并来源不是独立摘要请求")
 
     def seal_context_plan(
@@ -209,6 +253,57 @@ class ContextDetailOwnerMixin:
             include_sensitive=include_sensitive,
         )
 
+    def retire_settled_request_replays(self, session_id: str, thread_id: str, *, now: datetime) -> int:
+        """后台沿原 rollout 事务退役超出保留范围的已结清请求，保留历史及消费依据。"""
+        storage = self._storage.storage
+        with storage.read_connection(session_id, thread_id) as connection:
+            if not excess_replay_assemblies(connection):
+                return 0
+        with storage.write_connection(session_id, thread_id) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            candidates = excess_replay_assemblies(connection)
+            for assembly_id in candidates:
+                manifest = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=assembly_id)
+                if manifest["selection_policy"] == "derived_request":
+                    dispatch = self._derived_result_dispatch_for_retirement(
+                        connection, session_id, thread_id, assembly_id=assembly_id, execution_id=manifest["execution_id"],
+                    )
+                    if dispatch is not None:
+                        manifest["retired_result_dispatch"] = dispatch.to_dict()
+                evidence = replay_evidence_ordinals(connection, assembly_id=assembly_id)
+                retired = retire_snapshot(connection, manifest, evidence_ordinals=evidence)
+                registration = connection.execute(
+                    "DELETE FROM context_plans WHERE (session_id,thread_id,plan_id,assembly_id)=(?,?,?,?) "
+                    "AND plan_state='sealed' RETURNING plan_creation_idempotency_key",
+                    (manifest["session_id"], manifest["thread_id"], manifest["plan_id"], assembly_id),
+                ).fetchone()
+                if registration is None:
+                    raise RuntimeError(f"退役请求缺少原封存登记: {assembly_id}")
+                connection.execute(
+                    "UPDATE context_assemblies SET snapshot_json=?,replay_retired_at=?,retired_plan_creation_key=? "
+                    "WHERE assembly_id=?", (retired, now.isoformat(), registration[0], assembly_id),
+                )
+                connection.execute(
+                    "UPDATE storage_commits SET metadata_json=json_remove(metadata_json,'$.provider_preflight_tail') "
+                    "WHERE commit_kind='assembly_sealed' AND subject_id=? AND idempotency_key=? "
+                    "AND json_type(metadata_json,'$.provider_preflight_tail') IS NOT NULL",
+                    (assembly_id, f"assembly:{assembly_id}"),
+                )
+                prune_retired_assembly_selection(connection, assembly_id, evidence)
+            if candidates:
+                collect_unreferenced_assembly_descriptions(connection)
+            storage._commit_connection(connection)
+            return len(candidates)
+
+    def retire_settled_resource_activations(self, session_id: str, thread_id: str) -> int:
+        """在原 owner 事务内释放旧激活物化记录，留待现有 detail GC 清理正文。"""
+        storage = self._storage.storage
+        with storage.write_connection(session_id, thread_id) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            retired = retire_settled_activation_payloads(connection)
+            storage._commit_connection(connection)
+            return retired
+
     def gc_context_plan_details(
         self,
         session_id: str,
@@ -221,14 +316,14 @@ class ContextDetailOwnerMixin:
         if checkpoint_ns is None:
             return tuple(
                 ref
-                for namespace in self._storage.assemblies.expired_context_detail_namespaces(
+                for namespace in self._storage.assemblies.context_detail_gc_namespaces(
                     session_id, thread_id, expired_before=expired_before,
                 )
                 for ref in self.gc_context_plan_details(
                     session_id, thread_id, expired_before=expired_before, checkpoint_ns=namespace,
                 )
             )
-        candidates = self._storage.assemblies.list_expired_context_plan_details(
+        candidates = self._storage.assemblies.context_detail_gc_candidates(
             session_id,
             thread_id,
             expired_before=expired_before,
@@ -247,12 +342,19 @@ class ContextDetailOwnerMixin:
             self._storage.assemblies.mark_context_plan_details_unavailable(
                 session_id, thread_id, detail_refs=removable, checkpoint_ns=checkpoint_ns,
             )
-        return self._detail_store.gc(
+        retired = frozenset(ref for ref in removable if candidates[ref])
+        removed = self._detail_store.gc(
             session_id=session_id,
             thread_id=thread_id,
             expired_before=expired_before,
             allowed_refs=removable,
+            retired_refs=retired,
         )
+        self._storage.assemblies.forget_reclaimed_details(
+            session_id, thread_id, detail_refs=(ref for ref in removed if ref in retired),
+            checkpoint_ns=checkpoint_ns,
+        )
+        return removed
 
 
 __all__ = ["ContextDetailOwnerMixin"]

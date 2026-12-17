@@ -77,7 +77,6 @@ def build_default_tools(
         ),
         create_background_message_collection_tool(
             session_id=session_id,
-            agent_id=agent_id,
             background_mailbox=background_mailbox,
             invocation_context=invocation_context,
         ),

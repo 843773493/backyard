@@ -19,15 +19,11 @@ class FederationSpokeDirectoryPort(Protocol):
 
 
 class FederationSessionMainPort(Protocol):
-    """target 侧权威 main thread 解析面（由工作区权威 catalog 提供）。"""
+    """发现 Session 和转交精确目标操作的工作区端口。"""
 
     async def discover_local_sessions(
         self, *, gateway_id: str, session_id: str, workspace_id: str | None,
     ) -> dict[str, str]: ...
-
-    async def resolve_main_thread(
-        self, *, gateway_id: str, workspace_id: str, session_id: str
-    ) -> str: ...
 
     async def execute(self, *, operation: str, target: dict[str, object], body: dict[str, object], origin: str, timeout: float) -> dict[str, object]: ...
 

@@ -26,7 +26,7 @@ export function workspaceDebugPane(page) {
     },
     async switchTo(workspace) {
       await scope.click();
-      await page.locator('.quick-input-widget:visible').getByText(workspace, { exact: true }).click();
+      await page.locator('.boxteam-search-dropdown').getByText(workspace, { exact: true }).click();
       await expect(scope).toHaveAccessibleName(`调试工作区：${workspace}`);
     },
     refresh: () => title.getByRole('button', { name: '刷新调试配置', exact: true }).click(),

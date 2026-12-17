@@ -27,6 +27,7 @@ from tests.support.api_helpers import create_session
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["cold_fork_deadlines", "source_case"]
 
@@ -123,7 +124,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
         )]
         assert [message["role"] for message in wire[call_index + 1:call_index + 3]] == ["tool", "tool"]
         assert [message["tool_call_id"] for message in wire[call_index + 1:call_index + 3]] == [f"group-{batch}-0", f"group-{batch}-1"]
-        latest = saver.list_context_assemblies(session, thread)[-1]
+        latest = read_retained_request_snapshots(saver._storage, session, thread)[-1]
         assert latest.seal_binding is not None
         frames = latest.seal_binding.prefix.state.frames
         members = [(frame, ref, block) for frame in frames if frame.source_protocol is not None and frame.role == "user"

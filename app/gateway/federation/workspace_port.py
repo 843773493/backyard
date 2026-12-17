@@ -60,7 +60,6 @@ if TYPE_CHECKING:
     from app.gateway.registry.routes import WorkspaceQueryRoute
 
 #: 复用工作区后端已提供的权威 main pointer 合同路径。
-SESSION_MAIN_THREAD_ENDPOINT = "/api/v1/sessions/{session_id}/main-thread"
 
 
 class FederationSpokeDirectory:
@@ -252,18 +251,6 @@ class WorkspaceSessionMainPort:
             if result.main_thread_id is not None:
                 matches[candidate] = result.main_thread_id
         return matches
-
-    async def resolve_main_thread(self, *, gateway_id: str, workspace_id: str, session_id: str) -> str:
-        from app.core.identifier import validate_session_id, validate_thread_id
-        validate_session_id(session_id)
-        data = await self._request(workspace_id=workspace_id, method="GET", path=SESSION_MAIN_THREAD_ENDPOINT.format(session_id=session_id), origin=gateway_id)
-        if data.get("session_id") != session_id:
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "main-thread 响应 Session 身份漂移")
-        thread_id = data.get("thread_id")
-        if not isinstance(thread_id, str):
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "main-thread 响应缺少 thread_id")
-        validate_thread_id(thread_id)
-        return thread_id
 
     async def execute(self, *, operation: str, target: dict[str, object], body: dict[str, object], origin: str, timeout: float) -> dict[str, object]:
         execution_deadline = time.monotonic() + timeout
@@ -463,7 +450,7 @@ class WorkspaceSessionMainPort:
         if not isinstance(source, dict) or source.get("gateway_id") != origin:
             raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "通信 source 与认证 channel origin 不一致")
         if body.get("target") != target:
-            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "通信 body target 与冻结 target main 不一致")
+            raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "通信 body target 与冻结 Thread 地址不一致")
         session_id = address.session_id
         endpoint = {"send": "inter-agent-messages", "reply": "inter-agent-messages", "thread_steer": "inter-agent-messages", "thread_interrupt_then_send": "inter-agent-messages",
                     "thread_activity": "thread-activity", "thread_withdraw": "communication-withdrawals"}.get(operation, "communication-observations")
@@ -479,4 +466,4 @@ class WorkspaceSessionMainPort:
             ) from error
 
 
-__all__ = ["LOCAL_TOKEN", "SESSION_MAIN_THREAD_ENDPOINT", "FederationSpokeDirectory", "WorkspaceSessionMainPort"]
+__all__ = ["LOCAL_TOKEN", "FederationSpokeDirectory", "WorkspaceSessionMainPort"]

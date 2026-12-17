@@ -53,6 +53,7 @@ from tests.support.model_stream.developer_tools import (
 from tests.support.model_stream.developer_tools import (
     scripted_model_replay as scripted_model_replay,  # noqa: PLC0414 - pytest fixture
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.trace import get_trace_payload
 
 
@@ -217,7 +218,7 @@ async def test_fixed_extension_envelope_seals_binding_and_preserves_toolset_pref
     saver = RolloutCheckpointSaver(
         sessions_dir=workspace_root / ".boxteam" / "sessions"
     )
-    assemblies = saver.list_context_assemblies(session_id, main_thread_id)
+    assemblies = read_retained_request_snapshots(saver._storage, session_id, main_thread_id)
     assert assemblies
     tool_refs = [
         ref

@@ -74,10 +74,12 @@ async def run_composer_status(chat_backend, chat_backend_boxteam_home, chat_loop
         assert max(actual["openMilliseconds"][1], actual["warmOpenMilliseconds"]) <= 2000
         assert actual["olderPage"]["requestId"]
         assert actual["composerAvailableWhileReadingActivity"]
+        assert actual["historicalFailure"]["retainedAcrossConfirmationAndBootstrap"]
         return actual
     assert actual["collapsedBodyReads"] == 0
     assert actual["questionsAfterDelete"] == 2
     assert actual["questionsAfterClear"] == 0
+    assert actual["narrowStatus"]["focusRestored"]
     assert actual["order"] == ["B 用户回答", "A 普通消息"]
     assert actual["consumedOrder"] == ["B 用户回答", "A 普通消息", "执行领取与撤回竞争"]
     assert actual["claimedWithdrawal"]["requestId"]

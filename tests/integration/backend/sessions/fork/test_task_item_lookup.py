@@ -97,7 +97,7 @@ async def _model_task_prefix(
         intents = [intent for intent in owner.control_store.list_initial_execution_intents() if intent.thread_id == child]
         intent, = intents
         record = owner.control_store.get_thread_creation_record(intent.creation_idempotency_key)
-        member = owner.control_store.get_collaboration_member(record.delegation_id)
+        assert not owner.control_store.list_team_memberships()
     await _job(case, intent.job_id)
     await _wait_until(lambda: case.sql(session, caller,
         "SELECT COUNT(*) FROM executions WHERE thread_id=? AND execution_origin='internal' AND outcome='completed'", (caller,))[0][0] == reports + 1)
@@ -117,7 +117,7 @@ async def _model_task_prefix(
     assert json.loads(record.task_seed)["context"] == {**selection, "view_id": selection.get("view_id"), "anchor_mode": "before" if before else "inclusive"}
     reference = json.loads(record.task_reference)
     assert reference == {"parent_session_id": session, "parent_thread_id": caller, "delegation_id": record.delegation_id}
-    assert member.coordinator_thread_id == caller and member.child_thread_id == child
+    assert record.delegating_thread_id == caller and record.child_thread_id == child
     wire = _wire_text(case.request(child_call)["messages"])
     for marker in ("lookup-first-question", "lookup-first-answer", "lookup-second-question", seed, session, caller, record.delegation_id):
         assert marker in wire, marker
@@ -220,7 +220,7 @@ async def test_model_task_missing_item_does_not_publish_a_child(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
 ) -> None:
     case = source_case
-    session, thread = await _completed_parent(case)
+    session, thread, _ = await _completed_parent(case)
     await case.plan(session, [_tool_reply("task", {"description": "不能用其它item代替缺失来源", "context": {
         "mode": "view_prefix_fork", "item_id": "missing-task-item",
     }}, "call_missing_task_item")])
@@ -241,7 +241,7 @@ async def test_model_task_rejects_all_source_overrides_before_delegation(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
 ) -> None:
     case = source_case
-    session, thread = await _completed_parent(case)
+    session, thread, _ = await _completed_parent(case)
     item = _first_response_item(case, session, thread)
     calls = [_tool_reply("task", {"description": "不得覆盖真实执行来源", "context": {
         "mode": "view_prefix_fork", "item_id": item, field: "another-owner",

@@ -42,6 +42,7 @@ class _SessionSubagentService:
         return SessionSubagentAccepted(
             owner_session_id="ses_parent",
             child_thread_id="thr_" + "a" * 32,
+            child_thread_uri="boxteam://workspace/workspace/resources/session/ses_parent/threads/thr_" + "a" * 32,
             delegation_id="del_" + "b" * 32,
             admission_idempotency_key="del_" + "b" * 32,
             admission_state="pending",
@@ -73,6 +74,7 @@ async def test_task_returns_child_thread_identity_not_subagent_final_text(invoca
 
     # 模型可见 schema：child thread 术语，无 child_session_id/job 绑定。
     assert result["child_thread_id"] == "thr_" + "a" * 32
+    assert result["child_thread_uri"].endswith(f"/ses_parent/threads/{result['child_thread_id']}")
     assert result["owner_session_id"] == "ses_parent"
     assert result["delegation_id"] == "del_" + "b" * 32
     assert result["admission_state"] == "pending"

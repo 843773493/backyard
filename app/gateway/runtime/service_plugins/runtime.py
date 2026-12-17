@@ -772,11 +772,17 @@ class GatewayPluginRuntime:
             or address.username or address.password or address.path not in {"", "/"}
             or address.query or address.fragment):
             raise ValueError("插件接管记录不属于精确本机实例")
-        process = AdoptedManagedProcess(record.process_id)
-        if not process.is_alive():
+        try:
+            process = psutil.Process(record.process_id)
+            created_at = process.create_time()
+        except psutil.NoSuchProcess:
             return None
-        if psutil.Process(record.process_id).create_time() != record.created_at:
-            raise RuntimeError("插件原 PID 已复用，拒绝接管其它进程")
+        if created_at != record.created_at:
+            logger.info("插件原进程已退出，退役接管记录: pid=%d instance_id=%s",
+                        record.process_id, record.instance_id)
+            return None
+        if not AdoptedManagedProcess(record.process_id).is_alive():
+            return None
         slot = PluginSlot(record.binding, record.revision, self.declaration(record.binding), self.gateway_id,
             package_digest=self.packages.get(record.binding.package_id, record.binding.package_version).digest)
         slot.parameters_revision = record.parameters_revision

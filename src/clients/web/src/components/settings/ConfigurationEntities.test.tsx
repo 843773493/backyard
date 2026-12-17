@@ -8,6 +8,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
 import { ConfigurationEntities, localProfilePath } from './ConfigurationEntities';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
+import { SearchDropdownField, type SearchDropdownChoice } from '../overlays/SearchDropdownField.js';
 import { ModelOptionFields, ModelRequestParameterFields } from './ModelOptionFields.js';
 import { installGatewayFetch, restoreGatewayTestEnvironment, TEST_GATEWAY_WORKSPACE_REQUEST_TARGET } from '../../tests/fixtures/session/gatewayEnvironment.js';
 
@@ -230,11 +231,13 @@ test('思考强度以单一语义键写入请求参数，原始参数列表不�
   const view = create(<ModelOptionFields schema={{}} parameterSchema={parameterSchema} scope="model" disabled={false} onEdit={onEdit}
     read={path => path.join('.') === 'request_options.parameters' ? { reasoning_effort: 'high' } : undefined}
     inherited={() => undefined} />);
-  const select = view.root.findByProps({ 'aria-label': t('configuration.options.reasoningEffort') });
-  expect(select.props.value).toBe('high');
-  select.props.onChange({ target: { value: 'xhigh' } });
-  select.props.onChange({ target: { value: ':omit' } });
-  select.props.onChange({ target: { value: '' } });
+  const select = view.root.findByType(SearchDropdownField);
+  expect(select.props.selected).toBe('high');
+  for (const id of ['xhigh', ':omit', '']) {
+    const item = [...select.props.fixed, ...select.props.items].find((item: SearchDropdownChoice) => item.id === id);
+    expect(item).toBeDefined();
+    select.props.onSelect(item);
+  }
   expect(onEdit.mock.calls).toEqual([
     [['request_options', 'parameters', 'reasoning_effort'], 'xhigh'],
     [['request_options', 'parameters', 'reasoning_effort'], null],

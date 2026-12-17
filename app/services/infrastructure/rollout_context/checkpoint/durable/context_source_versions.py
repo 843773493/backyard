@@ -28,6 +28,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
 )
+from app.services.infrastructure.rollout_context.storage.serialization import (
+    canonical_json_text,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_text,
@@ -40,11 +43,14 @@ if TYPE_CHECKING:
     )
     from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
-_SOURCE_COLUMNS = (
-    "session_id, thread_id, source_id, source_kind, name, binding_revision, "
+_SOURCE_STATE_COLUMNS = (
+    "source_id, source_kind, name, binding_revision, "
     "tracking_status, latest_visible_committed_revision, latest_revision, "
     "state_revision, created_at, updated_at, selection_sequence, latest_visible_selection_sequence"
 )
+
+
+_SOURCE_COLUMNS = f"session_id, thread_id, {_SOURCE_STATE_COLUMNS}"
 
 
 class ContextSourceVersionsStorageMixin:
@@ -59,7 +65,9 @@ class ContextSourceVersionsStorageMixin:
         """旧库选择次序为零时，从当前 view 的封存来源取得唯一基准。"""
         pending = self._pending_context_epoch_row(connection, "")
         row = None if pending is None else connection.execute(
-            "SELECT source_assembly_id FROM checkpoint_context_source_snapshots WHERE checkpoint_id=?",
+            "SELECT source.source_assembly_id FROM checkpoint_context_source_snapshots source "
+            "LEFT JOIN context_assemblies assembly ON assembly.assembly_id=source.source_assembly_id "
+            "WHERE source.checkpoint_id=? AND assembly.replay_retired_at IS NULL",
             (pending[3],),
         ).fetchone()
         assembly = (
@@ -193,27 +201,55 @@ class ContextSourceVersionsStorageMixin:
         checkpoint_ns: str,
         session_id: str,
         thread_id: str,
-        timestamp: str,
         source_view_id: str | None = None,
         active_head_checkpoint_id: str | None = None,
     ) -> None:
-        count = connection.execute(
-            "SELECT count(*) FROM context_source_control_states "
-            "WHERE session_id = ? AND thread_id = ?",
+        facts = connection.execute(
+            "SELECT json_array(source_id,source_kind,name,binding_revision,tracking_status,"
+            "latest_visible_committed_revision,latest_revision,created_at),"
+            "json_array(state_revision,updated_at,selection_sequence,latest_visible_selection_sequence) "
+            "FROM context_source_control_states WHERE session_id=? AND thread_id=? ORDER BY source_id",
             (session_id, thread_id),
-        ).fetchone()[0]
+        ).fetchall()
+        count = len(facts)
+        state_set_id = None
+        if facts:
+            connection.executemany(
+                "INSERT INTO checkpoint_context_source_descriptions(description_json) VALUES (?) "
+                "ON CONFLICT(description_json) DO NOTHING", ((description,) for description, _ in facts),
+            )
+            connection.executemany(
+                "INSERT INTO checkpoint_context_source_states(description_id,selection_json) "
+                "SELECT description_id,? FROM checkpoint_context_source_descriptions WHERE description_json=? "
+                "ON CONFLICT(description_id,selection_json) DO NOTHING",
+                ((selection, description) for description, selection in facts),
+            )
+            state_ids, = connection.execute(
+                "SELECT json_group_array(state.state_id ORDER BY entry.key) FROM json_each(?) entry "
+                "CROSS JOIN checkpoint_context_source_descriptions description ON description.description_json=entry.value->>0 "
+                "CROSS JOIN checkpoint_context_source_states state "
+                "ON state.description_id=description.description_id AND state.selection_json=entry.value->>1",
+                (canonical_json_text(facts),),
+            ).fetchone()
+            connection.execute(
+                "INSERT INTO checkpoint_context_source_sets(state_ids_json) VALUES (?) "
+                "ON CONFLICT(state_ids_json) DO NOTHING", (state_ids,),
+            )
+            state_set_id, = connection.execute(
+                "SELECT state_set_id FROM checkpoint_context_source_sets WHERE state_ids_json=?", (state_ids,),
+            ).fetchone()
         if source_view_id is not None:
             # 沿冻结视图的尾部块逆向定位，命中最近可见的派发来源就停止。
             assembly = connection.execute(
                 "SELECT assembly.assembly_id FROM context_view_item_blocks refs "
                 "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
-                "CROSS JOIN item_catalog item ON item.item_id=member.item_id "
+                "CROSS JOIN item_catalog item ON item.item_sequence=member.item_sequence "
                 "CROSS JOIN model_calls call ON call.model_call_id="
                 "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') "
                 "CROSS JOIN context_assemblies assembly ON assembly.assembly_id=call.assembly_id "
                 "WHERE refs.view_id=? AND member.visible=1 AND assembly.status IN ('sealed','terminal') "
-                "AND json_extract(assembly.snapshot_json,'$.selection_policy') <> 'derived_request' "
-                "ORDER BY refs.block_ordinal DESC,member.logical_item_ordinal DESC LIMIT 1", (source_view_id,),
+                "AND assembly.snapshot_selection_policy <> 'derived_request' "
+                "ORDER BY refs.page_ordinal DESC,refs.block_ordinal DESC,member.logical_item_ordinal DESC LIMIT 1", (source_view_id,),
             ).fetchone()
         else:
             pending_assembly = connection.execute(
@@ -233,24 +269,27 @@ class ContextSourceVersionsStorageMixin:
             assembly = pending_assembly if pending_assembly is not None else connection.execute(
                 "SELECT COALESCE((SELECT assembly_id FROM context_assemblies WHERE session_id = ? AND thread_id = ? "
                 "AND status IN ('sealed','terminal') "
-                "AND json_extract(snapshot_json,'$.selection_policy') <> 'derived_request' "
+                "AND snapshot_selection_policy <> 'derived_request' "
                 "ORDER BY rowid DESC LIMIT 1), "
                 "(SELECT source_assembly_id FROM checkpoint_context_source_snapshots "
                 "WHERE checkpoint_id=? AND checkpoint_ns=?))",
                 (session_id, thread_id, active_head_checkpoint_id, checkpoint_ns),
             ).fetchone()
+        version = (session_id, thread_id, checkpoint_ns, assembly[0] if assembly is not None else None,
+                   state_set_id, count)
         connection.execute(
-            "INSERT INTO checkpoint_context_source_snapshots "
-            "(checkpoint_id, checkpoint_ns, session_id, thread_id, source_count, source_assembly_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (checkpoint_id, checkpoint_ns, session_id, thread_id, count,
-             assembly[0] if assembly is not None else None, timestamp),
+            "INSERT INTO checkpoint_context_source_versions "
+            "(session_id,thread_id,checkpoint_ns,source_assembly_id,state_set_id,source_count) "
+            "VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING", version,
         )
+        version_id, = connection.execute(
+            "SELECT source_version_id FROM checkpoint_context_source_versions "
+            "WHERE session_id=? AND thread_id=? AND checkpoint_ns=? "
+            "AND COALESCE(source_assembly_id,'')=COALESCE(?,'') AND COALESCE(state_set_id,0)=COALESCE(?,0) "
+            "AND source_count=?", version,
+        ).fetchone()
         connection.execute(
-            "INSERT INTO checkpoint_context_source_states "
-            f"(checkpoint_id, {_SOURCE_COLUMNS}) SELECT ?, {_SOURCE_COLUMNS} "
-            "FROM context_source_control_states WHERE session_id = ? AND thread_id = ?",
-            (checkpoint_id, session_id, thread_id),
+            "INSERT INTO checkpoint_context_source_uses VALUES (?,?)", (checkpoint_id, version_id),
         )
 
     def _restore_checkpoint_context_sources(
@@ -286,7 +325,7 @@ class ContextSourceVersionsStorageMixin:
             raise RuntimeError("checkpoint-context-state-unavailable: 缺少目标时间边界的追踪控制态")
         require_historical_scope(connection, *state_header[:2], current_owner=(session_id, thread_id))
         states = connection.execute(
-            f"SELECT {_SOURCE_COLUMNS} FROM checkpoint_context_source_states "
+            f"SELECT {_SOURCE_COLUMNS} FROM checkpoint_context_source_entries "
             "WHERE checkpoint_id = ? AND session_id = ? AND thread_id = ?",
             (state_header_checkpoint_id, *state_header[:2]),
         ).fetchall()
@@ -297,7 +336,11 @@ class ContextSourceVersionsStorageMixin:
             raise RuntimeError("checkpoint-context-state-conflict: restore 缺少同一 boundary transition")
         assembly_id = strict_optional_text(header[3], field="checkpoint.source_assembly_id")
         visible = {}
-        if assembly_id is not None and any(row[6] == "untracked" and row[7] is not None for row in states):
+        replay_available = assembly_id is not None and connection.execute(
+            "SELECT 1 FROM context_assemblies WHERE assembly_id=? AND replay_retired_at IS NOT NULL",
+            (assembly_id,),
+        ).fetchone() is None
+        if replay_available and any(row[6] == "untracked" and row[7] is not None for row in states):
             sources, frontiers = self._context.assemblies._read_source_cut_frontiers(
                 connection, assembly_id, require_prefix=True,
             )
@@ -325,7 +368,7 @@ class ContextSourceVersionsStorageMixin:
             "selection_sequence = 0, latest_visible_selection_sequence = 0, "
             "state_revision = state_revision + 1, updated_at = ? "
             "WHERE session_id = ? AND thread_id = ? AND source_id NOT IN "
-            "(SELECT source_id FROM checkpoint_context_source_states WHERE checkpoint_id = ?)",
+            "(SELECT source_id FROM checkpoint_context_source_entries WHERE checkpoint_id = ?)",
             (timestamp, session_id, thread_id, state_header_checkpoint_id),
         )
         connection.executemany(
@@ -411,7 +454,7 @@ class ContextSourceVersionsStorageMixin:
         validated_predecessors: _ValidatedPredecessors | None = None,
     ) -> tuple[
         tuple[object, ...], tuple[tuple[object, ...], ...], ContextAssemblySnapshot | None,
-        frozenset[tuple[str, str]], frozenset[tuple[str, str]],
+        frozenset[tuple[str, str]], frozenset[tuple[str, str]], tuple[str, str, str] | None,
     ] | None:
         # owner 检查和读取快照共用本次定位；不跨重建状态读取保留路径或权限结果。
         with self._storage._path_resolver.thread_resolution_scope():
@@ -433,8 +476,11 @@ class ContextSourceVersionsStorageMixin:
                         (session_id, thread_id),
                     ).fetchall()
                     header = connection.execute(
-                        "SELECT session_id, thread_id, source_assembly_id "
-                        "FROM checkpoint_context_source_snapshots WHERE checkpoint_id = ? AND checkpoint_ns = ?",
+                        "SELECT header.session_id,header.thread_id,header.source_assembly_id,"
+                        "assembly.replay_retired_at,assembly.plan_hash,assembly.request_hash "
+                        "FROM checkpoint_context_source_snapshots header "
+                        "LEFT JOIN context_assemblies assembly ON assembly.assembly_id=header.source_assembly_id "
+                        "WHERE header.checkpoint_id=? AND header.checkpoint_ns=?",
                         (pending[3], checkpoint_ns),
                     ).fetchone()
                     if header is None:
@@ -442,8 +488,16 @@ class ContextSourceVersionsStorageMixin:
                     require_historical_scope(connection, *header[:2], current_owner=(session_id, thread_id))
                     assembly_id = strict_optional_text(header[2], field="checkpoint.source_assembly_id")
                     source_assembly = None
+                    retired_source_identity = None
                     retained_refs, rewind_refs = frozenset(), frozenset()
-                    if assembly_id is not None:
+                    if assembly_id is not None and header[3] is not None:
+                        # CSM 的资源基准仍由原 activation owner 提供，历史 wire 已可释放。
+                        retired_source_identity = (
+                            assembly_id,
+                            strict_text(header[4], field="assembly.plan_hash"),
+                            strict_text(header[5], field="assembly.request_hash"),
+                        )
+                    elif assembly_id is not None:
                         source_assembly = self._context.assemblies._read_context_assembly_connection(
                             connection, session_id, thread_id,
                             assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
@@ -456,7 +510,10 @@ class ContextSourceVersionsStorageMixin:
                             connection, pending, states, sources, frontiers,
                             include_rewind_candidates=pending[1] == EpochReason.REWIND,
                         )
-                    return tuple(pending), tuple(tuple(row) for row in states), source_assembly, retained_refs, rewind_refs
+                    return (
+                        tuple(pending), tuple(tuple(row) for row in states), source_assembly,
+                        retained_refs, rewind_refs, retired_source_identity,
+                    )
             except RolloutNotMaterializedError:
                 return None
 
@@ -513,7 +570,7 @@ class ContextSourceVersionsStorageMixin:
                 )
                 for item_id, ordinal in connection.execute(
                     "SELECT member.item_id, member.logical_item_ordinal FROM json_each(?) target "
-                    "CROSS JOIN context_membership_items member ON member.item_id=target.value "
+                    "CROSS JOIN context_membership_item_ids member ON member.item_id=target.value "
                     "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id "
                     "WHERE refs.view_id=? AND member.visible=1 AND member.source_kind='canonical'",
                     (json.dumps(tuple({anchor_item} | {item_id for _, item_id in frontiers.values() if item_id is not None})),
@@ -570,12 +627,12 @@ class ContextSourceVersionsStorageMixin:
         # 采用 writer 已解析的 Item；历史锚点可以在压缩后的 display membership 内。
         membership = connection.execute(
             "SELECT EXISTS(SELECT 1 FROM context_membership_items member INDEXED BY membership_items_identity "
-            "CROSS JOIN context_view_item_blocks refs INDEXED BY view_item_blocks_source "
+            "CROSS JOIN context_view_item_blocks refs "
             "ON refs.block_id=member.block_id AND refs.view_id=target.view_id "
-            "WHERE member.item_id=source.item_id AND member.visible=1 AND member.source_kind='canonical') "
+            "WHERE member.item_sequence=source.item_sequence AND member.visible=1 AND member.source_kind='canonical') "
             "FROM context_views target CROSS JOIN context_membership_items source INDEXED BY membership_items_identity "
-            "ON source.item_id=? AND source.visible=1 AND source.source_kind='canonical' "
-            "CROSS JOIN context_view_item_blocks source_refs INDEXED BY view_item_blocks_source "
+            "ON source.item_sequence=(SELECT item_sequence FROM item_catalog WHERE item_id=?) AND source.visible=1 AND source.source_kind='canonical' "
+            "CROSS JOIN context_view_item_blocks source_refs "
             "ON source_refs.block_id=source.block_id AND source_refs.view_id=target.parent_view_id "
             "WHERE target.view_id=? AND target.parent_view_id=? LIMIT 1",
             (anchor_item, target_view_id, source_view),

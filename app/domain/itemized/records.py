@@ -525,7 +525,7 @@ class CanonicalItemRecord:
     tool_result_evidence: ToolResultEvidence | None = None
     # 语义 source revision/可见性/保护可空；不存在时使用 canonical 自身身份。
     source_manifest: ItemSourceManifest | None = None
-    # 已提交替换与导入/fork 来源；item_relations 只镜像这份 typed 关系。
+    # 已提交替换与导入/fork 来源；canonical 关系索引只镜像这份 typed 关系。
     provenance_relations: tuple[ItemProvenanceRelation, ...] = ()
 
     def __post_init__(self) -> None:

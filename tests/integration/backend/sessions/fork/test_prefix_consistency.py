@@ -8,9 +8,11 @@ import json
 import math
 import shutil
 import sqlite3
+from types import SimpleNamespace
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -21,10 +23,14 @@ from app.schemas.internal_v2.session import (
     SessionForkResultDTO,
     SessionForkSourcePointDTO,
 )
+from app.services.infrastructure.rollout_context.checkpoint import fork_source
 from app.services.infrastructure.rollout_context.fork import (
     prefix_artifact,
     snapshot_copy,
     source_snapshot,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    publish_block_pages,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     append_members,
@@ -53,16 +59,31 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 )
 from tests.support.api_helpers import create_session
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.rollout.view_mutations import insert_unreadable_layout_items
 
 
-@pytest.mark.parametrize("source_case", [
-    {"managed_gateway": True},
-    {"managed_gateway": True, "model_protocol": "responses", "responses_prefix_features": True},
-], ids=["chat", "responses"], indirect=True)
+@pytest.mark.parametrize(("source_case", "frozen_full"), [
+    pytest.param({"managed_gateway": True}, False, id="chat"),
+    pytest.param(
+        {"managed_gateway": True, "model_protocol": "responses", "responses_prefix_features": True},
+        False, id="responses",
+    ),
+    pytest.param({"managed_gateway": True}, True, id="frozen-full"),
+], indirect=["source_case"])
 async def test_fork_first_turn_pre_dispatch_failure_replay_preserves_wire_prefix(
-    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, frozen_full: bool,
 ) -> None:
     case = source_case
+    if frozen_full:
+        # 旧版冻结完整制品，仍走正式安装和前缀裁剪入口。
+        def capture(storage, snapshot, *, captured_root, snapshot_id, **_selection):
+            return source_snapshot.capture_fork_rollout_snapshot(
+                SimpleNamespace(storage=storage),
+                source_session_id=snapshot.session_id, source_thread_id=snapshot.thread_id,
+                captured_root=captured_root, snapshot_id=snapshot_id, rollout_lock_held=True,
+            )
+
+        monkeypatch.setattr(fork_source, "capture_prefix_artifact", capture)
     source = await create_session(case.client, "保留已派发前缀")
     config = json.loads((case.workspace / ".boxteam/workspace.jsonc").read_text())
     api_mode = config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]
@@ -95,6 +116,15 @@ async def test_fork_first_turn_pre_dispatch_failure_replay_preserves_wire_prefix
     forked = SessionForkResultDTO.model_validate(fork_response.json()["data"])
     target, target_thread = forked.session.session_id, forked.thread_id
     assert target != source and target_thread != source_thread
+    if frozen_full:
+        storage = case.container.checkpointer._storage.storage
+        index = native_io_path(storage.root(target, thread_id=target_thread) / "index.sqlite")
+        with closing(sqlite3.connect(index)) as connection:
+            assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+            assert connection.execute(
+                "SELECT 1 FROM context_view_items WHERE item_id=? AND visible=1 LIMIT 1", (anchor,),
+            ).fetchone() == (1,)
+        assert "截点外回答".encode() not in index.with_name("rollout.jsonl").read_bytes()
 
     def fail_model_build(*_args: object, **_kwargs: object) -> None:
         raise OSError("fork 首发模型构建失败")
@@ -256,6 +286,7 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
         "item-only": {"thread_id": thread, "item_id": anchor, "quick": True},
     }
     durable = []
+    shared = []
     with monkeypatch.context() as patch:
         patch.setattr(Path, "open", observe_open)
         patch.setattr(shutil, "copyfile", observe_copyfile)
@@ -273,7 +304,7 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
                     checked = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params=query)
                     elapsed = clock() - started
                     assert checked.status_code == 200, checked.text
-                    expected_title = f"旧回复分支 I/O-{len(durable) + 1}"
+                    expected_title = f"旧回复分支 I/O-{len(durable) + len(shared) + 1}"
                     assert checked.json()["data"] == {**source_point, "title": expected_title}
                     samples.append({"stage": stage, "seconds": elapsed, "vm_steps": sqlite_steps[stage],
                                     "request_id": checked.headers["X-Request-ID"]})
@@ -292,6 +323,17 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
                 result = response.json()["data"]
                 durable.append({"stage": stage, "request_id": response.headers["X-Request-ID"],
                                 "seconds": clock() - started, "vm_steps": sqlite_steps[stage], "result": result})
+                stage = f"shared-{scope}-{size}"
+                operation = f"{key}-{stage}"
+                deadline = deadlines.for_operation(target=child_container_uri, operation_key=operation)
+                started = clock()
+                response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
+                    **submit, "idempotency_key": operation, "creation_kind": "new_child_thread",
+                }), "发布共享前缀")
+                assert response.status_code == 200, response.text
+                deadline.complete()
+                shared.append({"stage": stage, "request_id": response.headers["X-Request-ID"],
+                               "seconds": clock() - started, "vm_steps": sqlite_steps[stage], "result": response.json()["data"]})
 
     for entry in durable:
         result = entry["result"]
@@ -304,6 +346,10 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
         assert not case.sql(target_session, target_thread, "SELECT checkpoint_id FROM checkpoints WHERE checkpoint_id LIKE 'noise-%'")
         assert not case.sql(target_session, target_thread, "SELECT control_id FROM control_events WHERE control_id LIKE 'noise-%'")
         assert not case.sql(target_session, target_thread, "SELECT detail_ref FROM context_plan_details WHERE detail_id LIKE 'noise-%'")
+    for entry in shared:
+        result = entry["result"]
+        assert result["anchor_item_id"] == anchor and result["session"]["session_id"] == session
+        assert not storage.root(session, thread_id=result["thread_id"]).exists()
     warm = {}
     for scope in anchor_queries:
         for size in (0, 2048):
@@ -312,7 +358,8 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
             warm[stage] = {"p50": times[math.ceil(len(times) * .5) - 1],
                            "p95": times[math.ceil(len(times) * .95) - 1], "max": times[-1]}
     measured = {
-        "anchor_item_id": anchor, "warm_preflight": warm, "preflight_samples": samples, "publications": durable,
+        "anchor_item_id": anchor, "warm_preflight": warm, "preflight_samples": samples,
+        "publications": durable, "shared_publications": shared,
         "source_reads": source_reads,
         "source_jsonl_bytes": jsonl.stat().st_size, "unrelated_item_range": [tail_offset, tail_offset + tail_length],
         "unrelated_item_reads": tail_reads, "whole_source_jsonl_copies": whole_jsonl_copies,
@@ -323,22 +370,23 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
     case.write_actual("prefix-fork-source-io", measured)
     assert not (tail_reads or whole_jsonl_copies or database_copies or noise_detail_reads or source_buffered_reads), measured
     for scope in anchor_queries:
-        for phase in ("preflight", "capture"):
+        for phase in ("preflight", "capture", "shared"):
             small, large = (f"{phase}-{scope}-{size}" for size in (0, 2048))
             assert sqlite_steps[large] <= sqlite_steps[small] + 1000, (small, sqlite_steps)
         reads = source_reads[f"capture-{scope}-2048"]
         assert reads == source_reads[f"capture-{scope}-0"]
         assert len(reads) == len(set(reads)), reads
+        assert not source_reads.get(f"shared-{scope}-0") and not source_reads.get(f"shared-{scope}-2048")
     assert all(result["p95"] <= .5 and result["max"] <= 1.5 for result in warm.values()), warm
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
-async def test_prefix_fork_reuses_shared_assembly_nodes_and_checkpoint_bases(
+async def test_prefix_fork_reads_each_checkpoint_dependency_once(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
     session = await create_session(case.client, "共享正文前缀")
-    long_reply = "共享封存节点的正文 " * 64
+    long_reply = "共享历史前缀正文 " * 64
     await case.plan(session, [{"content": f"selected-answer-{n} " + long_reply} for n in range(6)])
     evidence = []
     for size, extra in ((2, 2), (6, 4)):
@@ -352,8 +400,16 @@ async def test_prefix_fork_reuses_shared_assembly_nodes_and_checkpoint_bases(
         operation = f"shared-prefix-dependencies-{size}"
         body = {**{field: point[field] for field in ("source_uri", "source_view_id", "source_view_revision")},
                 "idempotency_key": operation, "mode": "last_completed_turn_fork", "creation_kind": "new_child_thread",
-                "target_container_uri": point["child_container_uri"]}
+                "target_container_uri": point["child_container_uri"], "relationship": "detached"}
         target, measured = await _measure_shared_capture(case, session, thread, body, deadlines, monkeypatch)
+        if size == 2:
+            original_item = _first_response_item(case, session, thread)
+            request = {"operation": "request", "item_id": original_item}
+            original = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/items/inspect", json=request)
+            copied = await case.client.post(f"/api/v1/sessions/{session}/threads/{target}/items/inspect", json=request)
+            assert original.status_code == 200, original.text
+            assert copied.status_code == 200, copied.text
+            assert copied.json()["data"]["request_log"] == original.json()["data"]["request_log"]
         call, = await case.plan(session, [{"content": "shared-prefix-successor-answer"}], thread_id=target)
         sent = await _send_thread(case, session, target, "shared-prefix-successor-question")
         await _job(case, sent["job_id"])
@@ -362,8 +418,7 @@ async def test_prefix_fork_reuses_shared_assembly_nodes_and_checkpoint_bases(
         assert "shared-prefix-successor-question" in text
         evidence.append({**measured, "turns": size, "successor_call": call, "successor_job_id": sent["job_id"]})
     case.write_actual("prefix-fork-shared-dependencies", {"cases": evidence})
-    assert len(evidence[1]["canonical_node_reads"]) > len(evidence[0]["canonical_node_reads"])
-    smaller, larger = (sum(count - 1 for count in item["checkpoint_references"].values()) for item in evidence)
+    smaller, larger = (len(item["checkpoint_heads"]) for item in evidence)
     assert larger > smaller > 0
 
 
@@ -371,26 +426,17 @@ async def _measure_shared_capture(case, session, thread, body, deadlines, monkey
     storage = case.container.checkpointer._storage.storage
     source_connections = set()
     deadline = deadlines.for_operation(target=body["target_container_uri"], operation_key=body["idempotency_key"])
-    canonical = {row[0] for row in case.sql(session, thread,
-        "SELECT node_id FROM assembly_content_nodes WHERE json_extract(body_json,'$.kind')='canonical'")}
-    canonical_reads = Counter()
     checkpoint_reads = Counter()
+    checkpoint_heads = Counter()
     checkpoint_requests = Counter()
     source_select, target_select, target_prune = [], [], []
     connect, read_step, step_path = storage._connect, DeltaHistoryReader._read_step, DeltaHistoryReader.path
     select, select_again, prune = prefix_artifact.select_view_prefix, snapshot_copy.select_view_prefix, snapshot_copy.prune_view_prefix
 
-    def trace(statement):
-        if statement.startswith("SELECT body_json FROM assembly_content_nodes"):
-            node = statement.rsplit("'", 2)[1]
-            if node in canonical:
-                canonical_reads[node] += 1
-
     def observe_connect(thread_id, checkpoint_ns, *, session_id, **kwargs):
         connection = connect(thread_id, checkpoint_ns, session_id=session_id, **kwargs)
         if (session_id, thread_id) == (session, thread) and kwargs.get("read_only"):
             source_connections.add(connection)
-            connection.set_trace_callback(trace)
         return connection
 
     def observe_read(reader, namespace, checkpoint_id):
@@ -401,6 +447,7 @@ async def _measure_shared_capture(case, session, thread, body, deadlines, monkey
     def observe_path(reader, checkpoint_id, **kwargs):
         result = step_path(reader, checkpoint_id, **kwargs)
         if reader.connection in source_connections:
+            checkpoint_heads[checkpoint_id] += 1
             checkpoint_requests.update(result)
         return result
 
@@ -429,11 +476,10 @@ async def _measure_shared_capture(case, session, thread, body, deadlines, monkey
         deadline.complete()
     target = response.json()["data"]["thread_id"]
     assert source_select == [1] and not target_select and not target_prune
-    assert canonical_reads and max(canonical_reads.values()) == 1, canonical_reads
-    assert checkpoint_reads and max(checkpoint_reads.values()) == 1, checkpoint_reads
-    assert max(checkpoint_requests.values()) > 1, checkpoint_requests
+    assert checkpoint_heads and max(checkpoint_heads.values()) == 1, checkpoint_heads
+    assert checkpoint_reads == dict.fromkeys(checkpoint_requests, 1), checkpoint_reads
     return target, {
-        "canonical_node_reads": dict(canonical_reads),
+        "checkpoint_heads": dict(checkpoint_heads),
         "checkpoint_step_reads": dict(checkpoint_reads),
         "checkpoint_references": dict(checkpoint_requests),
         "request_id": response.headers["X-Request-ID"],
@@ -445,16 +491,19 @@ async def _measure_shared_capture(case, session, thread, body, deadlines, monkey
 def _add_unrelated_history(rollout: Path, view_id: str, anchor: str, count: int) -> None:
     """同时放大当前视图尾部的成员块和独立分支索引，不改变所选范围。"""
     with closing(sqlite3.connect(rollout / "index.sqlite")) as connection, connection:
+        connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("BEGIN IMMEDIATE")
+        connection.execute("PRAGMA defer_foreign_keys=ON")
         logical_start, context_start = connection.execute(
             "SELECT MAX(logical_item_ordinal)+1,MAX(context_ordinal)+1 FROM context_view_items WHERE view_id=?",
             (view_id,),
         ).fetchone()
         # 真实无关正文已由普通聊天写入。放大尾部只注入定位索引；越界物化必然失败。
+        insert_unreadable_layout_items(connection, (f"noise-tail-{i}" for i in range(count)))
         append_members(connection, view_id, (
             (f"noise-tail-{i}", logical_start + i, 1, "canonical", 1, context_start + i) for i in range(count)
         ))
-        columns = [row[1] for row in connection.execute("PRAGMA table_info(checkpoints)")]
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(checkpoints)") if row[1] != "control_sequence"]
         expressions = ("?" if column in {"checkpoint_id", "branch_id", "view_id"} else column for column in columns)
         template = connection.execute(
             "SELECT checkpoint_id FROM checkpoints ORDER BY commit_id LIMIT 1",
@@ -467,15 +516,25 @@ def _add_unrelated_history(rollout: Path, view_id: str, anchor: str, count: int)
         # 分支可共享合法的早期成员块。即使没有锚点也不能逐个访问它们。
         shared_block = connection.execute(
             "SELECT early.block_id FROM context_view_items current "
-            "JOIN context_membership_items early USING(item_id) "
+            "JOIN context_membership_item_ids early USING(item_id) "
             "WHERE current.view_id=? AND current.context_ordinal=0 AND NOT EXISTS("
-            "SELECT 1 FROM context_membership_items member WHERE member.block_id=early.block_id AND member.item_id=?) "
+            "SELECT 1 FROM context_membership_item_ids member WHERE member.block_id=early.block_id AND member.item_id=?) "
             "ORDER BY early.block_id LIMIT 1", (view_id, anchor),
         ).fetchone()
         assert shared_block is not None
-        connection.executemany(
-            "INSERT INTO context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,0,?)",
-            ((f"noise-{i}", shared_block[0]) for i in range(count)),
+        first_set, = connection.execute("SELECT COALESCE(MAX(set_sequence),0)+1 FROM context_block_sets").fetchone()
+        connection.executemany("INSERT INTO context_block_sets(set_sequence) VALUES (?)",
+                                ((first_set + i,) for i in range(count)))
+        connection.executemany("UPDATE context_views SET block_set_sequence=? WHERE view_id=?",
+                               ((first_set + i, f"noise-{i}") for i in range(count)))
+        publish_block_pages(connection, first_set, [(0, shared_block[0], None, None)])
+        connection.execute(
+            "INSERT INTO context_block_page_refs(owner_set,page_ordinal,page_id,first_context_ordinal,"
+            "question_ordinal,summary_ordinal,previous_reply_ordinal) SELECT noise.set_sequence,page.page_ordinal,page.page_id,page.first_context_ordinal,"
+            "page.question_ordinal,page.summary_ordinal,page.previous_reply_ordinal "
+            "FROM context_block_sets noise CROSS JOIN context_block_page_refs page "
+            "WHERE noise.set_sequence>? AND page.owner_set=?",
+            (first_set, first_set),
         )
         connection.executemany(
             "INSERT INTO branches(branch_id,branch_kind,status,head_view_id,created_at,updated_at) "
@@ -487,11 +546,14 @@ def _add_unrelated_history(rollout: Path, view_id: str, anchor: str, count: int)
             "FROM checkpoints WHERE checkpoint_id=?",
             ((*[f"noise-{i}"] * 3, template) for i in range(count)),
         )
+        first_control, = connection.execute(
+            "SELECT last_control_sequence+1 FROM database_meta WHERE singleton_id=1",
+        ).fetchone()
         connection.executemany(
-            "INSERT INTO control_events(control_id,control_kind,entity_type,entity_id,branch_id,view_id,"
-            "checkpoint_id,payload_json,transaction_id,event_hash,created_at) "
-            "VALUES (?,'fork','view',?,?,?,?,'{}',?,?, '2026-01-01')",
-            ((f"noise-{i}",) * 7 for i in range(count)),
+            "INSERT INTO control_events(control_sequence,control_id,control_kind,entity_type,entity_id,branch_id,view_id,"
+            "checkpoint_id,payload_json,transaction_id,created_at) "
+            "VALUES (?,?,'fork','view',?,?,?,?,'{}',?, '2026-01-01')",
+            ((first_control + i, *((f"noise-{i}",) * 6)) for i in range(count)),
         )
         sample = connection.execute(
             "SELECT detail_ref,relative_path FROM context_plan_details WHERE availability='available' LIMIT 1",
@@ -523,7 +585,7 @@ def _add_unrelated_history(rollout: Path, view_id: str, anchor: str, count: int)
 @pytest.mark.parametrize("change,anchor_mode", [("append", "inclusive"), ("replay", "before")])
 async def test_prefix_capture_serializes_source_changes_and_reuses_original_point(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
-    change: str, anchor_mode: str,
+    change: str, anchor_mode: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
     session = await create_session(case.client, "并发前缀冻结")
@@ -549,14 +611,26 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
         "source_view_revision": observed["source_view_revision"],
         "anchor_item_id": item_id, "anchor_mode": anchor_mode,
     }
-    phases = ("thread.creation.prepared", "copy.source.partial")
-    for phase in phases:
-        case.control.arm(creation_key, phase)
+    prepared_phase = "thread.creation.prepared"
+    case.control.arm(creation_key, prepared_phase)
+    freezing, release_freeze = asyncio.Event(), Event()
+    loop = asyncio.get_running_loop()
+    fork_source = case.container.checkpointer.forks.source
+    guarded_operation = "_resolve_fork_source"
+    operation = fork_source._resolve_fork_source
+
+    def pause_during_capture(*args, **kwargs):
+        loop.call_soon_threadsafe(freezing.set)
+        if not release_freeze.wait(timeout=10):
+            raise RuntimeError("冻结期间，其他请求未完成")
+        return operation(*args, **kwargs)
     deadline = deadlines.for_operation(target=observed["child_container_uri"], operation_key=key)
     fork = asyncio.create_task(case.client.post(f"/api/v1/sessions/{session}/fork-context", json=body))
     writer = None
+    queued_writer = None
+    unrelated_creation = None
     try:
-        await deadline.wait(asyncio.to_thread(case.control.acknowledged, creation_key, phases[0]), "原创建记录准备")
+        await deadline.wait(asyncio.to_thread(case.control.acknowledged, creation_key, prepared_phase), "原创建记录准备")
         factory = case.container.thread_initial_execution_service._factory
         catalog = case.container.session_service.path_resolver.catalog_store
         with factory.for_owner_session(session) as owner:
@@ -583,8 +657,23 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
         candidate = candidate_response.json()["data"]
         assert candidate["source_view_id"] != observed["source_view_id"]
         assert candidate["source_view_revision"] > observed["source_view_revision"]
-        case.control.release(creation_key, phases[0])
-        await deadline.wait(asyncio.to_thread(case.control.acknowledged, creation_key, phases[1]), "私有快照已复制")
+        monkeypatch.setattr(fork_source, guarded_operation, pause_during_capture)
+        case.control.release(creation_key, prepared_phase)
+        await deadline.wait(freezing.wait(), "来源正在冻结")
+
+        # 来源写入已经排队，仍允许其他 Session 提交目录操作。
+        queued_attempted = asyncio.Event()
+
+        async def wait_for_source_write() -> None:
+            queued_attempted.set()
+            async with case.container.session_service.session_write_admission(session):
+                pass
+
+        queued_writer = asyncio.create_task(wait_for_source_write())
+        await deadline.wait(queued_attempted.wait(), "来源 writer 已尝试 Session 准入")
+        unrelated_creation = asyncio.create_task(create_session(case.client, "冻结期间建立独立会话"))
+        unrelated = await deadline.wait(asyncio.shield(unrelated_creation), "冻结期间建立独立会话")
+        assert unrelated != session and not fork.done() and not queued_writer.done()
 
         source_root = case.container.checkpointer._storage.storage.root(session, thread_id=thread)
         lock_path = (source_root.parent / ".rollout.write.lock").resolve()
@@ -604,35 +693,43 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
         assert case.sql(session, thread, "SELECT history_view_revision FROM database_meta WHERE singleton_id=1") == [
             (candidate["source_view_revision"],),
         ]
-        case.control.release(creation_key, phases[1])
+        release_freeze.set()
         response = await deadline.wait(fork, "发布原前缀")
         assert response.status_code == 200, response.text
+        await deadline.wait(asyncio.shield(queued_writer), "来源 Session writer 完成")
         deadline.complete()
         after = await writer
         await _job(case, after["job_id"])
     finally:
-        for phase in phases:
-            case.control.release(creation_key, phase)
-        for task in (fork, writer):
+        case.control.release(creation_key, prepared_phase)
+        release_freeze.set()
+        tasks = (fork, writer, queued_writer, unrelated_creation)
+        for task in tasks:
             if task is not None and not task.done():
                 task.cancel()
-        await asyncio.gather(*(task for task in (fork, writer) if task is not None), return_exceptions=True)
+        await asyncio.gather(*(task for task in tasks if task is not None), return_exceptions=True)
 
     result = response.json()["data"]
-    capture = catalog.get_fork_source_capture(creation_key=creation_key)
-    assert capture.captured_point.source_view_id == result["source_view_id"] == candidate["source_view_id"]
-    assert capture.captured_point.source_view_revision == result["source_view_revision"] == candidate["source_view_revision"]
-    assert capture.captured_point.anchor_item_id == result["anchor_item_id"] == item_id
-    assert json.loads(capture.request_json)["source_view_revision"] == observed["source_view_revision"]
+    with factory.for_owner_session(session) as owner:
+        record = owner.control_store.get_thread_creation_record(creation_key)
+    prefix = record.fork_completion.shared_prefix
+    assert prefix.source_view_id == result["source_view_id"] == candidate["source_view_id"]
+    assert prefix.source_view_revision == result["source_view_revision"] == candidate["source_view_revision"]
+    assert prefix.anchor_item_id == result["anchor_item_id"] == item_id
+    assert json.loads(record.request_intent_json)["request"]["source_view_revision"] == observed["source_view_revision"]
+    assert catalog.get_fork_source_capture(creation_key=creation_key) is None
+    assert not case.container.checkpointer._storage.storage.root(session, thread_id=result["thread_id"]).exists()
     comparison = "<=" if anchor_mode == "inclusive" else "<"
     expected = case.sql(session, thread,
         "SELECT item_id FROM context_view_items WHERE view_id=? AND visible=1 AND context_selected=1 "
         f"AND context_ordinal{comparison}(SELECT context_ordinal FROM context_view_items WHERE view_id=? AND item_id=?) "
         "ORDER BY context_ordinal", (candidate["source_view_id"], candidate["source_view_id"], item_id))
-    actual = case.sql(session, result["thread_id"],
-        "SELECT member.item_id FROM checkpoint_namespace_state namespace JOIN branches branch "
-        "ON branch.branch_id=namespace.active_branch_id JOIN context_view_items member ON member.view_id=branch.head_view_id "
-        "WHERE namespace.checkpoint_ns='' AND member.visible=1 AND member.context_selected=1 ORDER BY member.context_ordinal")
+    segment, = prefix.segments
+    actual = case.sql(session, thread,
+        "SELECT member.item_id FROM context_view_items member JOIN item_catalog item USING(item_id) "
+        "WHERE member.view_id=? AND member.visible=1 AND member.context_selected=1 "
+        "AND member.context_ordinal<=? AND item.commit_id<=? ORDER BY member.context_ordinal",
+        (segment.view_id, segment.context_cutoff, segment.commit_cutoff))
     assert actual == expected
     latest = await case.client.get(endpoint, params=params)
     assert latest.status_code == 200, latest.text
@@ -642,11 +739,11 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
     assert retry.status_code == 200, retry.text
     retry_deadline.complete()
     assert retry.json()["data"] == result
-    assert catalog.get_fork_source_capture(creation_key=creation_key) == capture
     conflicts = {
         "view": {"source_view_id": observed["source_view_id"]},
         "item": {"anchor_item_id": "missing-conflicting-item"},
         "direction": {"anchor_mode": "before" if anchor_mode == "inclusive" else "inclusive"},
+        "relationship": {"relationship": "detached"},
         "mode": {"mode": "full_rollout_copy", "source_view_id": candidate["source_view_id"],
                  "source_view_revision": candidate["source_view_revision"], "anchor_item_id": None, "anchor_mode": "inclusive"},
     }
@@ -659,10 +756,10 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
         conflict_deadline.complete()
         assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"]
         assert "fork request conflict" in rejected.json()["detail"]
-        assert catalog.get_fork_source_capture(creation_key=creation_key) == capture
     with factory.for_owner_session(session) as owner:
-        record = owner.control_store.get_thread_creation_record(creation_key)
-        assert record.child_thread_id == prepared.child_thread_id == result["thread_id"]
+        published = owner.control_store.get_thread_creation_record(creation_key)
+        assert published == record
+        assert published.child_thread_id == prepared.child_thread_id == result["thread_id"]
         assert record.request_intent_json == prepared.request_intent_json
         assert len(owner.control_store.list_child_thread_rows()) == 1
         assert not owner.control_store.list_initial_execution_intents()
@@ -677,7 +774,6 @@ async def test_prefix_capture_serializes_source_changes_and_reuses_original_poin
         assert excluded not in wire
     case.write_actual(f"prefix-consistency-{change}-{anchor_mode}", {
         "observed": observed, "candidate": candidate, "result": result,
-        "later": latest.json()["data"], "capture_id": capture.snapshot_id,
-        "marker_hash": capture.marker_sha256, "expected": expected, "actual": actual,
+        "later": latest.json()["data"], "prefix": prefix.model_dump(mode="json"), "expected": expected, "actual": actual,
         "writer_waited_for_capture": writer_acquired.is_set(), "child_call": child_call,
     })

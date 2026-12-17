@@ -47,6 +47,16 @@ def read_copy_attachment_settlements(control: SessionControlStore) -> tuple[Copy
     ).fetchall())
 
 
+def get_copy_attachment_settlement(
+    control: SessionControlStore, copy_operation_id: str,
+) -> CopyAttachmentSettlementRecord | None:
+    control._ensure_open()
+    row = control.connection.execute(
+        "SELECT * FROM copy_attachment_settlements WHERE copy_operation_id = ?", (copy_operation_id,),
+    ).fetchone()
+    return CopyAttachmentSettlementRecord(**dict(row)) if row is not None else None
+
+
 def prepare_copy_attachment_settlement(
     control: SessionControlStore, *, copy_operation_id: str, preimage_hash: str,
     target_session_id: str, target_thread_id: str, publication_preimage_hash: str,

@@ -5,6 +5,19 @@
 .settings-management-view.is-inline { flex: 0 1 auto; max-height: min(52%, 520px); border-bottom: 1px solid var(--vscode-widget-border); }
 .settings-management-view.is-inline .settings-management-body { flex: 0 1 auto; height: auto; overflow: hidden; }
 .settings-management-view.is-inline .settings-management-body > .boxteam-react-surface { height: auto !important; max-height: 100%; }
+.settings-save-status { margin-inline-start: auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--bt-text-muted); }
+.settings-save-status[data-state="error"] { color: var(--bt-error-foreground); }
+.settings-save-status[data-state="warning"] { color: var(--vscode-foreground); }
+.settings-save-status[data-state="warning"]::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-end: 5px; vertical-align: 2px;
+  border-radius: 50%; background: var(--vscode-editorWarning-foreground);
+}
+.settings-save-status[data-state="saving"]::before {
+  content: ""; display: inline-block; vertical-align: -1px; width: 10px; height: 10px; margin-inline-end: 5px;
+  border: 1px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: settings-saving 1s linear infinite;
+}
+@keyframes settings-saving { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .settings-save-status[data-state="saving"]::before { animation: none; } }
 .settings-management-header { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 3px 16px; flex: 0 0 auto; box-sizing: border-box; }
 .settings-editor.boxteam-settings > .settings-body .settings-tree-container .settings-management-header > h2 { font-size: 17px; font-weight: 600; flex: 1; height: auto; min-width: 0; padding: 0; margin: 0; line-height: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings-management-body { flex: 1; min-height: 0; }
@@ -29,7 +42,7 @@
 .gateway-settings-content :is(.gateway-connection-section > article,.gateway-device-list > article) { border: 0; border-bottom: 1px solid var(--vscode-widget-border); border-radius: 0; background: transparent; box-shadow: none; padding: 10px 0; }
 :is(.gateway-settings-content,.settings-network-content,.compaction-policy-catalog) p.bt-error-notice { color: var(--bt-error-foreground); }
 .gateway-settings-content article:hover { background-color: var(--vscode-list-hoverBackground); }
-.gateway-settings-content button { border-radius: 2px; min-height: 24px; font-size: inherit; box-shadow: none; }
+.gateway-settings-content button:where(:not(.panel-feedback-toggle)) { border-radius: 2px; min-height: 24px; font-size: inherit; box-shadow: none; }
 .gateway-settings-content input, .gateway-settings-content select { border-radius: 2px; min-height: 24px; max-width: 100%; }
 .gateway-settings-content code { overflow-wrap: anywhere; }
 .gateway-settings-local { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--vscode-widget-border); }
@@ -67,6 +80,8 @@
 .appearance-background-url { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .appearance-background-url .appearance-field { flex: 1 1 220px; }
 .appearance-field { display: grid; gap: 5px; min-width: 0; }
+.wallpaper-source { display: flex; align-items: flex-end; gap: 6px; }
+.wallpaper-source > .appearance-field { flex: 0 1 340px; }
 .appearance-section > .appearance-field { max-width: 340px; }
 .appearance-field :is(input, select) {
   box-sizing: border-box; width: 100%; min-width: 0; min-height: 26px; padding: 3px 6px; font: inherit;
@@ -172,7 +187,15 @@
   border: 1px solid var(--bt-input-border); color: var(--bt-input-foreground); background: var(--bt-input-background);
 }
 .background-gallery-results { min-height: 0; max-height: min(53vh, 500px); overflow: auto; }
-.background-gallery-results > p, .background-library-notice { margin: 0; }
+.background-gallery-results > p { margin: 0; }
+.background-library > .appearance-actions { position: relative; padding-inline-end: 26px; }
+.background-library-feedback { position: absolute; inset: 3px 0 auto auto; }
+.background-gallery-heading h2 { margin-inline-end: auto; }
+.wallpaper-refresh, .appearance-background-mode { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.appearance-background-heading > div:first-child { min-width: 0; padding-inline-end: 48px; position: relative; }
+.appearance-background-mode { color: var(--bt-text-muted); }
+.appearance-background-mode > button { position: absolute; inset-inline-end: 0; }
+.appearance-background-mode > button:first-of-type { inset-inline-end: 24px; }
 .background-gallery .background-image-list { margin: 0; }
 .background-gallery-pages { display: flex; align-items: center; gap: 4px; }
 
@@ -196,8 +219,7 @@
 .compaction-policy-catalog .compaction-policy-catalog-priority { color: inherit; }
 .compaction-policy-catalog-offline { padding: 7px 9px; border-left: 2px solid var(--vscode-notificationsWarningIcon-foreground); background: var(--vscode-textBlockQuote-background); }
 .compaction-policy-catalog-source { display: flex; align-items: center; gap: 10px; margin: 8px 0; color: var(--bt-text-muted); }
-.compaction-policy-catalog-source select { min-width: 0; max-width: 320px; min-height: 26px; padding: 3px 6px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, transparent); }
-.compaction-policy-catalog-stage { padding: 6px 0; }
+.compaction-policy-catalog-source .boxteam-search-trigger { max-width: min(320px, 100%); }
 .compaction-policy-catalog-preview { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--vscode-widget-border); }
 .compaction-policy-catalog-preview-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .compaction-policy-catalog-preview-heading span { color: var(--bt-text-muted); overflow-wrap: anywhere; }
@@ -214,7 +236,8 @@
 
 /* 连接列表和详情共用原 Settings Pane；按编辑器内容宽度收缩。 */
 .gateway-settings-content { container: gateway-settings / inline-size; }
-.gateway-connections-master { min-width: 0; padding-top: 12px; }
+.gateway-connections-master { position: relative; min-width: 0; padding-top: 12px; padding-inline-end: 24px; }
+.gateway-directory-problem { position: absolute; inset: 15px 0 auto auto; }
 .gateway-connections-layout { display: grid; grid-template-columns: minmax(150px, 210px) minmax(0, 1fr); gap: 24px; max-width: 960px; align-items: start; }
 .gateway-connections-list { min-width: 0; border-right: 1px solid var(--vscode-widget-border); padding-right: 12px; }
 .gateway-connections-list > button { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; border: 0; padding: 7px 8px; text-align: left; color: var(--bt-text-body); background: transparent; border-radius: 0; }
@@ -227,7 +250,7 @@
 .gateway-connections-list > button[aria-pressed="true"] small { color: inherit; }
 .gateway-connection-detail { min-width: 0; }
 .gateway-connection-detail-heading { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.gateway-connection-detail-heading h3 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.gateway-connection-detail-heading h3 { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .gateway-connection-detail-heading > button { flex: 0 0 auto; background: transparent; border: 0; color: var(--vscode-icon-foreground); }
 .gateway-connection-detail-heading .gateway-connections-back { display: none; }
 .gateway-connection-facts { margin: 12px 0; }
@@ -236,7 +259,10 @@
 .gateway-connection-facts dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .gateway-connection-facts dd small { display: block; }
 .gateway-connection-facts ul { margin: 0; padding-left: 16px; }
-.gateway-connection-editor { display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 480px; }
+.gateway-alias-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gateway-alias-actions small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gateway-connection-problem { position: absolute; inset: 0 0 auto auto; }
+.gateway-connection-editor { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 480px; }
 .gateway-connection-editor label { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-weight: 400; }
 .gateway-connection-editor input, .gateway-connection-editor select { box-sizing: border-box; width: 100%; min-width: 0; padding: 4px 6px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
 .gateway-connection-editor select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border-color: var(--vscode-dropdown-border, transparent); }
@@ -257,7 +283,7 @@
 .gateway-connection-form-actions > button.primary:hover { background: var(--vscode-button-hoverBackground); }
 .gateway-settings-content button:disabled { opacity: .5; cursor: default; }
 .gateway-connection-editor .gateway-connection-text-action { align-self: flex-start; border: 0; padding: 0; background: transparent; color: var(--vscode-textLink-foreground); }
-.gateway-settings-content .gateway-connection-status.status-error { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding-inline-start: 8px; }
+
 .gateway-connection-test { border-left: 2px solid var(--vscode-widget-border); padding-left: 12px; }
 .gateway-connection-test dl { margin: 0 0 6px; }
 .gateway-connection-test dl > div { padding: 5px 0; }
@@ -286,7 +312,7 @@
 .settings-auxiliary-window-content p.bt-error-notice { color: var(--bt-error-foreground); }
 .settings-auxiliary-window-layout {
   display: grid;
-  grid-template-columns: minmax(130px, 180px) minmax(0, 1fr);
+  grid-template-columns: minmax(130px, 38%) minmax(0, 1fr);
   gap: 16px;
   max-inline-size: 600px;
 }
@@ -302,6 +328,7 @@
   padding: 2px 6px;
   text-align: start;
 }
+.settings-auxiliary-window-list button .codicon { flex: none; }
 .settings-auxiliary-window-list button span:last-child {
   min-inline-size: 0;
   white-space: nowrap;
@@ -351,7 +378,6 @@
   outline: 1px solid var(--bt-focus-border);
   outline-offset: -1px;
 }
-.settings-auxiliary-window-content .settings-auxiliary-window-draft { margin-block-start: 12px; }
 .settings-auxiliary-window-button {
   padding: 4px 8px;
   border-radius: 3px;
@@ -374,8 +400,9 @@
 }
 .settings-editor .settings-management-actions .monaco-action-bar .actions-container { gap: 4px; }
 @container settings-content (max-width: 540px) {
-  .settings-editor .settings-management-header { flex-wrap: wrap; padding-inline: 10px; gap: 4px; }
-  .settings-editor .settings-management-header > h2 { flex-basis: 100% !important; }
+  .settings-editor .settings-management-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding-inline: 10px; gap: 4px; }
+  .settings-editor .settings-management-header > h2 { grid-column: 1 / -1; }
+  .settings-editor .settings-management-header > .settings-management-actions { grid-column: 2; min-width: 0; }
   .settings-editor .settings-management-actions { max-width: 100%; overflow-x: auto; }
 }
 .gateway-settings-content, .settings-network-content, .appearance-settings { padding-inline: 16px; }

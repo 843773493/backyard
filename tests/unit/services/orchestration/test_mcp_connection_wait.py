@@ -46,8 +46,8 @@ def wait_case():
         status="running", created_at=datetime.now(UTC), lease_id="lease",
     )
     connections = SimpleNamespace(
-        wait_terminal=AsyncMock(return_value=operation), status=AsyncMock(return_value=operation),
-        list_connections=Mock(return_value=[{"status": "ready"}]),
+        wait_terminal=AsyncMock(return_value=operation), continuation_block_reason=Mock(return_value=None),
+        continuation_catalog_member=Mock(return_value=None),
     )
     saver = SimpleNamespace(
         committed_tool_result_id=Mock(return_value="result"),
@@ -66,7 +66,14 @@ def wait_case():
     )
     selection = SimpleNamespace(snapshot=Mock(return_value=SimpleNamespace(execution_overrides={})))
     sessions = SimpleNamespace(thread_selection=AsyncMock(return_value=ThreadSelection("default", "default")))
-    dispatcher = SimpleNamespace(submitted=Mock(return_value=None), submit=AsyncMock(), dispatch=AsyncMock())
+    committed = Mock()
+
+    async def submit(*args, authorize, **kwargs):
+        authorize()
+        committed(*args, **kwargs)
+
+    dispatcher = SimpleNamespace(recover_background_result=AsyncMock(return_value=False),
+                                 submit_background_result=AsyncMock(side_effect=submit))
     handler = McpConnectionWaitHandler(
         connections=connections, saver=saver, events=events, config=config, selection=selection, sessions=sessions,
     )
@@ -80,17 +87,18 @@ async def test_completion_checkpoint_and_mailbox_precede_dispatch(wait_case):
     assert not first.completed and first.checkpoint["phase"] == "deliver"
     assert len(first.messages) == 1 and first.messages[0].message_id == "bgt_wait:completion"
     assert (first.messages[0].session_id, first.messages[0].thread_id) == ("session", "thread")
-    case.dispatcher.submit.assert_not_called()
+    case.dispatcher.submit_background_result.assert_not_called()
     case.handle.checkpoint = first.checkpoint
 
     async def submitted(*args, **kwargs):
+        await case.submit(*args, **kwargs)
         assert get_current_gateway_id() == "gateway_0123456789abcdef0123456789abcdef"
         assert get_current_request_id() == "original-request"
-        assert kwargs["queue_dispatch_policy"] == "after_execution" and kwargs["idempotency_key"] == "bgt_wait"
+        assert kwargs["source_execution_id"] is None and kwargs["idempotency_key"] == "bgt_wait"
         message = args[2]
         assert message.metadata["structured_prompt_kind"] == "mcp_connection_completed"
         assert "结果未知" in message.content
-    case.dispatcher.submit.side_effect = submitted
+    case.dispatcher.submit_background_result.side_effect = submitted
     second = await case.handler.step(case.handle)
     assert second.completed and second.result["delivery"] == "submitted"
     assert get_current_gateway_id() != "gateway_0123456789abcdef0123456789abcdef" and get_current_request_id() != "original-request"
@@ -106,7 +114,7 @@ async def test_failed_original_result_never_registers_completion(wait_case, outc
     assert step.completed and step.result["delivery"] == "origin_result_uncommitted"
     assert not step.messages
     case.connections.wait_terminal.assert_not_called()
-    case.dispatcher.submit.assert_not_called()
+    case.dispatcher.submit_background_result.assert_not_called()
 
 
 async def test_subscribe_then_reread_original_commit_closes_lost_wakeup(wait_case):
@@ -124,7 +132,7 @@ async def test_subscribe_then_reread_original_commit_closes_lost_wakeup(wait_cas
 
 
 @pytest.mark.parametrize("reason", [
-    "deadline", "failure", "disconnected", "cancelled_origin", "deleted_previous_agent",
+    "deadline", "connection_invalid", "cancelled_origin", "deleted_previous_agent",
     "deleted_current_agent", "hard_permission", "selection",
 ])
 async def test_invalid_continuation_cannot_create_new_execution(wait_case, reason):
@@ -132,17 +140,15 @@ async def test_invalid_continuation_cannot_create_new_execution(wait_case, reaso
     first = await case.handler.step(case.handle)
     case.handle.checkpoint = first.checkpoint
     expected = {
-        "deadline": "deadline_exceeded", "failure": "operation_failed", "disconnected": "connection_not_ready",
+        "deadline": "deadline_exceeded", "connection_invalid": "connection_configuration_changed",
         "cancelled_origin": "origin_execution_invalid", "deleted_previous_agent": "agent_changed",
         "deleted_current_agent": "permission_revoked",
         "hard_permission": "permission_revoked", "selection": "permission_revoked",
     }[reason]
     if reason == "deadline":
         case.handle.descriptor = case.descriptor.model_copy(update={"payload": {**case.descriptor.payload, "deadline": time.time()-1}})
-    elif reason == "failure":
-        case.connections.status.return_value = case.operation.model_copy(update={"status": "failed"})
-    elif reason == "disconnected":
-        case.connections.list_connections.return_value = [{"status": "failed"}]
+    elif reason == "connection_invalid":
+        case.connections.continuation_block_reason.return_value = expected
     elif reason == "cancelled_origin":
         case.saver.runtime_execution_outcome.return_value = "cancelled"
     elif reason in {"deleted_previous_agent", "deleted_current_agent"}:
@@ -157,32 +163,57 @@ async def test_invalid_continuation_cannot_create_new_execution(wait_case, reaso
         case.selection.snapshot.return_value.execution_overrides = {"connections.manage": False}
     step = await case.handler.step(case.handle)
     assert step.completed and step.result["delivery"] == expected
-    case.dispatcher.submit.assert_not_called()
+    case.committed.assert_not_called()
 
 
 async def test_changed_agent_at_dispatch_ends_without_replacing_the_connection_receipt(wait_case):
     case = wait_case
     first = await case.handler.step(case.handle)
     case.handle.checkpoint = first.checkpoint
-    case.dispatcher.submit.side_effect = ThreadSelectionChangedError("唤醒来源的 Agent 已变化")
+    case.dispatcher.submit_background_result.side_effect = ThreadSelectionChangedError("唤醒来源的 Agent 已变化")
     step = await case.handler.step(case.handle)
     assert step.completed and step.result["delivery"] == "agent_changed"
     assert step.result["operation"]["operation_id"] == case.operation.operation_id
-    assert case.dispatcher.submit.await_args.kwargs["expected_agent_id"] == "default"
+    assert case.dispatcher.submit_background_result.await_args.kwargs["expected_agent_id"] == "default"
+
+
+async def test_permission_change_during_dispatch_blocks_continuation(wait_case):
+    case = wait_case
+    first = await case.handler.step(case.handle)
+    case.handle.checkpoint = first.checkpoint
+    selecting_model = asyncio.Event()
+    selected_model = asyncio.Event()
+
+    async def submit(*args, authorize, **kwargs):
+        selecting_model.set()
+        await selected_model.wait()
+        authorize()
+        case.committed(*args, **kwargs)
+
+    case.dispatcher.submit_background_result.side_effect = submit
+    submission = asyncio.create_task(case.handler.step(case.handle))
+    async with asyncio.timeout(2):
+        await selecting_model.wait()
+        case.selection.snapshot.return_value.execution_overrides = {"connections.manage": False}
+        selected_model.set()
+        step = await submission
+    assert step.completed and step.result["delivery"] == "permission_revoked"
+    assert step.result["operation"]["operation_id"] == case.operation.operation_id
+    case.committed.assert_not_called()
 
 
 async def test_accepted_dispatch_replays_existing_identity_after_crash(wait_case):
     case = wait_case
     first = await case.handler.step(case.handle)
     case.handle.checkpoint = first.checkpoint
-    case.dispatcher.submitted.return_value = "original-durable-wakeup"
+    case.dispatcher.recover_background_result.return_value = True
     # 旧投递已提交才过期；恢复只结算原准入，不创建新执行或重新连接。
     case.handle.descriptor = case.descriptor.model_copy(update={"payload": {**case.descriptor.payload, "deadline": time.time()-1}})
     step = await case.handler.step(case.handle)
     assert step.completed and step.result["delivery"] == "submitted"
-    case.dispatcher.dispatch.assert_awaited_once_with("original-durable-wakeup")
-    case.dispatcher.submit.assert_not_called()
-    case.connections.status.assert_not_called()
+    case.dispatcher.recover_background_result.assert_awaited_once_with("session", "thread", idempotency_key="bgt_wait")
+    case.dispatcher.submit_background_result.assert_not_called()
+    case.connections.continuation_block_reason.assert_not_called()
 
 
 async def test_cancel_observer_does_not_cancel_shared_operation(wait_case):
@@ -198,5 +229,5 @@ async def test_cancel_observer_does_not_cancel_shared_operation(wait_case):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    case.connections.status.assert_not_called()
-    case.dispatcher.submit.assert_not_called()
+    case.connections.continuation_block_reason.assert_not_called()
+    case.dispatcher.submit_background_result.assert_not_called()

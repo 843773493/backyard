@@ -469,6 +469,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "team": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "启用当前 Workspace 的内置团队贡献。修改后重启该 Workspace 生效。"
+            }
+          }
+        },
         "browser": {
           "type": "object",
           "additionalProperties": false,
@@ -1649,7 +1660,7 @@
         "require_delegated_report": {
           "type": "boolean",
           "default": false,
-          "description": "是否强制委派子 Agent 通过 send_message_to_session 向父会话报告结果"
+          "description": "是否强制委派子 Agent 通过 send_message_to_thread 向父会话报告结果"
         }
       }
     },
@@ -2607,6 +2618,12 @@
       "pattern": "/runtime/session_stop/**",
       "policy": "immediate_read",
       "activation_scope": "current",
+      "identity_key": null
+    },
+    {
+      "pattern": "/runtime/team/**",
+      "policy": "restart_workspace",
+      "activation_scope": "restart_workspace",
       "identity_key": null
     },
     {

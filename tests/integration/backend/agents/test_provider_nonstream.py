@@ -64,6 +64,7 @@ from tests.support.api_helpers import (
     with_message_run_operation_id,
 )
 from tests.support.http_server import running_http_server
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_default_test_workspace,
@@ -566,7 +567,7 @@ async def test_product_job_nonstream_tool_loop_and_model_source_match_sealed_wir
     assert all(source["gateway_id"] == gateway_id and source["workspace_id"] == load_or_create_workspace_id(workspace)
                and source["authentication"] == "env:NONSTREAM_JOB_KEY" for source in sources)
     with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
-        assemblies = cold.list_context_assemblies(session, thread)
+        assemblies = read_retained_request_snapshots(cold._storage, session, thread)
         assert len(assemblies) == len(requests)
         for assembly, request in zip(assemblies, requests, strict=True):
             assert assembly.request_hash_preimage == normalize_wire_request(request)

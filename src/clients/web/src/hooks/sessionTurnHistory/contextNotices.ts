@@ -22,9 +22,9 @@ export function useContextNoticeLoader({ apiPort, sessionId, threadId, workspace
         workspaceId, requestSignal, timeline.threadId);
       requestSignal.throwIfAborted();
       setState(previous => {
-        const current = previous.turnTimelinesBySession.get(sessionCacheKey);
+        const current = previous.turnTimelinesByThreadScope.get(sessionCacheKey);
         if (!current || current.generation !== generation || generationRef.current !== generation) return previous;
-        return { ...previous, turnTimelinesBySession: writeTurnTimelineCache(previous.turnTimelinesBySession,
+        return { ...previous, turnTimelinesByThreadScope: writeTurnTimelineCache(previous.turnTimelinesByThreadScope,
           sessionCacheKey, applyContextNoticePage(current, page, cursor)) };
       });
     } catch (error) {

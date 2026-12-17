@@ -845,6 +845,8 @@ export interface GatewayManagementTargetDTO {
   configuration_revision?: string | undefined;
   status?: string | undefined;
   enabled?: boolean | undefined;
+  reverse_access_status?: string | undefined;
+  reverse_access_revision?: string | undefined;
 }
 
 export interface GatewayManagementDirectoryDTO {
@@ -943,6 +945,11 @@ export interface UpdateRemoteGatewayRequest {
   name: string;
   connection: AddRemoteGatewayRequest | undefined;
   enabled?: boolean | undefined;
+}
+
+export interface UpdateReverseGatewayAccessRequest {
+  expected_revision: string;
+  allowed: boolean;
 }
 
 export interface RemoteGatewayTestRequest {
@@ -6561,6 +6568,8 @@ function createBaseGatewayManagementTargetDTO(): GatewayManagementTargetDTO {
     configuration_revision: undefined,
     status: undefined,
     enabled: undefined,
+    reverse_access_status: undefined,
+    reverse_access_revision: undefined,
   };
 }
 
@@ -6588,6 +6597,12 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
         : undefined,
       status: isSet(object.status) ? globalThis.String(object.status) : undefined,
       enabled: isSet(object.enabled) ? globalThis.Boolean(object.enabled) : undefined,
+      reverse_access_status: isSet(object.reverse_access_status)
+        ? globalThis.String(object.reverse_access_status)
+        : undefined,
+      reverse_access_revision: isSet(object.reverse_access_revision)
+        ? globalThis.String(object.reverse_access_revision)
+        : undefined,
     };
   },
 
@@ -6638,6 +6653,12 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
     if (message.enabled !== undefined) {
       obj.enabled = message.enabled;
     }
+    if (message.reverse_access_status !== undefined) {
+      obj.reverse_access_status = message.reverse_access_status;
+    }
+    if (message.reverse_access_revision !== undefined) {
+      obj.reverse_access_revision = message.reverse_access_revision;
+    }
     return obj;
   },
 
@@ -6661,6 +6682,8 @@ export const GatewayManagementTargetDTO: MessageFns<GatewayManagementTargetDTO> 
     message.configuration_revision = object.configuration_revision ?? undefined;
     message.status = object.status ?? undefined;
     message.enabled = object.enabled ?? undefined;
+    message.reverse_access_status = object.reverse_access_status ?? undefined;
+    message.reverse_access_revision = object.reverse_access_revision ?? undefined;
     return message;
   },
 };
@@ -7338,6 +7361,44 @@ export const UpdateRemoteGatewayRequest: MessageFns<UpdateRemoteGatewayRequest> 
       ? AddRemoteGatewayRequest.fromPartial(object.connection)
       : undefined;
     message.enabled = object.enabled ?? undefined;
+    return message;
+  },
+};
+
+function createBaseUpdateReverseGatewayAccessRequest(): UpdateReverseGatewayAccessRequest {
+  return { expected_revision: "", allowed: false };
+}
+
+export const UpdateReverseGatewayAccessRequest: MessageFns<UpdateReverseGatewayAccessRequest> = {
+  fromJSON(object: any): UpdateReverseGatewayAccessRequest {
+    return {
+      expected_revision: isSet(object.expected_revision) ? globalThis.String(object.expected_revision) : "",
+      allowed: isSet(object.allowed) ? globalThis.Boolean(object.allowed) : false,
+    };
+  },
+
+  toJSON(message: UpdateReverseGatewayAccessRequest): unknown {
+    const obj: any = {};
+    if (message.expected_revision !== "") {
+      obj.expected_revision = message.expected_revision;
+    }
+    if (message.allowed !== false) {
+      obj.allowed = message.allowed;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<UpdateReverseGatewayAccessRequest>, I>>(
+    base?: I,
+  ): UpdateReverseGatewayAccessRequest {
+    return UpdateReverseGatewayAccessRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<UpdateReverseGatewayAccessRequest>, I>>(
+    object: I,
+  ): UpdateReverseGatewayAccessRequest {
+    const message = createBaseUpdateReverseGatewayAccessRequest();
+    message.expected_revision = object.expected_revision ?? "";
+    message.allowed = object.allowed ?? false;
     return message;
   },
 };

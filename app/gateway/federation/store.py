@@ -1,8 +1,8 @@
-"""hub/target 的持久 first-use replay registry、channel 注册表与 route hint。
+"""hub/target 的持久 first-use replay registry与 channel 注册表。
 
 这些表位于 Gateway control-plane 的独立 SQLite 库（``state/gateway/federation/
 control.sqlite``），不写入工作区业务库，也不与 ``gateway.sqlite`` 竞争进程所有
-权锁；hub 只保存 peer/policy/replay/route 等控制面状态与瞬时 in-flight
+权锁；hub 只保存 peer/policy/replay 等控制面状态与瞬时 in-flight
 correlation，不保存业务消息正文。
 
 replay registry 在提交 ``(issuer, origin, audience, grant_kind, nonce)`` 及
@@ -30,8 +30,6 @@ from app.protocol.federation import (
 
 # transport 重放余量：网络重试可能把已在途的 grant 送达得更晚。
 TRANSPORT_REPLAY_MARGIN_SECONDS = 30.0
-# route hint 短 TTL：hint 不是业务事实或授权，target 每次操作仍重新验证。
-ROUTE_HINT_TTL_SECONDS = 30.0
 
 FEDERATION_SCHEMA_VERSION = 1
 FEDERATION_MIGRATIONS: tuple[str, ...] = (
@@ -79,18 +77,8 @@ class FederationChannelRecord:
     last_seen_at: datetime
 
 
-@dataclass(frozen=True, slots=True)
-class RouteHint:
-    gateway_id: str
-    workspace_id: str
-    session_id: str
-    resolved_main_thread_id: str
-    catalog_revision: str
-    expires_at: datetime
-
-
 class FederationControlStore:
-    """联邦控制面唯一持久入口：replay registry、channel 注册表与 route hint。"""
+    """联邦控制面唯一持久入口：replay registry与 channel 注册表。"""
 
     def __init__(self, *, database: SQLiteStateDatabase) -> None:
         self._database = database
@@ -331,87 +319,13 @@ class FederationControlStore:
         finally:
             connection.close()
 
-    # --- route hint -------------------------------------------------------
-
-    def record_route_hint(
-        self,
-        *,
-        gateway_id: str,
-        workspace_id: str,
-        session_id: str,
-        resolved_main_thread_id: str,
-        catalog_revision: str,
-        now: datetime | None = None,
-    ) -> RouteHint:
-        current = now or datetime.now(UTC)
-        expires_at = current + timedelta(seconds=ROUTE_HINT_TTL_SECONDS)
-        connection = self._connection()
-        try:
-            connection.execute(
-                "INSERT OR REPLACE INTO federation_route_hint ("
-                "gateway_id, workspace_id, session_id, resolved_main_thread_id, "
-                "catalog_revision, expires_at, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    gateway_id,
-                    workspace_id,
-                    session_id,
-                    resolved_main_thread_id,
-                    catalog_revision,
-                    expires_at.isoformat(),
-                    current.isoformat(),
-                ),
-            )
-        finally:
-            connection.close()
-        return RouteHint(
-            gateway_id=gateway_id,
-            workspace_id=workspace_id,
-            session_id=session_id,
-            resolved_main_thread_id=resolved_main_thread_id,
-            catalog_revision=catalog_revision,
-            expires_at=expires_at,
-        )
-
-    def read_route_hint(
-        self,
-        *,
-        gateway_id: str,
-        workspace_id: str,
-        session_id: str,
-        now: datetime | None = None,
-    ) -> RouteHint | None:
-        connection = self._connection()
-        try:
-            row = connection.execute(
-                "SELECT * FROM federation_route_hint WHERE gateway_id = ? "
-                "AND workspace_id = ? AND session_id = ?",
-                (gateway_id, workspace_id, session_id),
-            ).fetchone()
-        finally:
-            connection.close()
-        if row is None:
-            return None
-        expires_at = datetime.fromisoformat(str(row["expires_at"]))
-        if expires_at <= (now or datetime.now(UTC)):
-            return None
-        return RouteHint(
-            gateway_id=str(row["gateway_id"]),
-            workspace_id=str(row["workspace_id"]),
-            session_id=str(row["session_id"]),
-            resolved_main_thread_id=str(row["resolved_main_thread_id"]),
-            catalog_revision=str(row["catalog_revision"]),
-            expires_at=expires_at,
-        )
-
 
 __all__ = [
     "FEDERATION_MIGRATIONS",
     "FEDERATION_SCHEMA_VERSION",
-    "ROUTE_HINT_TTL_SECONDS",
     "TRANSPORT_REPLAY_MARGIN_SECONDS",
     "FederationChannelRecord",
     "FederationControlStore",
     "ReplayEntry",
-    "RouteHint",
     "federation_control_database",
 ]

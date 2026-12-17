@@ -36,7 +36,7 @@ test.each(["ready", "partial"] as const)("宿主 %s bootstrap 只用于首次装
   }, { preconnect: originalFetch.preconnect });
   let resolveInitial!: (value: SessionTurnBootstrap) => void;
   const initialBootstrap = new Promise<SessionTurnBootstrap>(resolve => { resolveInitial = resolve; });
-  const getCurrentTimeline = () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null;
+  const getCurrentTimeline = () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null;
   const setState: SetAppState = (update) => {
     current = typeof update === "function" ? update(current) : update;
   };
@@ -96,7 +96,7 @@ test.each(["manual", "event"] as const)("%s 历史校准清空旧窗口但始终
     code: 0, message: "ok", request_id: "req-owner-bootstrap",
     data: { ...bootstrap("ready", 1), thread_id: threadId, latest_turn: null },
   }));
-  const getCurrentTimeline = () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null;
+  const getCurrentTimeline = () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null;
   function Harness({ reloadNonce = 0 }: { reloadNonce?: number }): React.ReactNode {
     history = useSessionTurnHistory({ apiPort, sessionId: SESSION_ID, workspaceId: WORKSPACE_KEY,
       sessionCacheKey: SCOPE_KEY, getCurrentTimeline, reloadNonce,
@@ -113,7 +113,7 @@ test.each(["manual", "event"] as const)("%s 历史校准清空旧窗口但始终
     expect(getCurrentTimeline()?.threadId).toBe(THREAD_ID);
     expect(historyReads).toBe(1);
     const prior = getCurrentTimeline()!;
-    current.turnTimelinesBySession.set(SCOPE_KEY, {
+    current.turnTimelinesByThreadScope.set(SCOPE_KEY, {
       ...prior, orderedTurnIds: ["job_latest"], turnsById: { job_latest: turnDetail(1) },
       beforeCursor: "stale-cursor", hasBefore: true,
     });

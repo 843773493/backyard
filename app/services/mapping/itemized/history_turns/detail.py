@@ -225,6 +225,7 @@ def build_detail(
             item.supplement_item_id, item.logical_item_ordinal, receipt, item.supplement_model_call_id = position
             if receipt is not None:
                 item.steer = ExecutionSteerReceiptDTO.model_validate(receipt)
+    status = projection.get("status", JobStatus.completed) if projection is not None else JobStatus.completed
     detail = TurnDetailDTO(
         failure=projection.get("failure") if projection is not None else None,
         turn_id=turn_id,
@@ -240,14 +241,10 @@ def build_detail(
         source_view_id=source_view_id,
         source_view_revision=source_view_revision,
         revision=1,
-        status=JobStatus(
-            str(projection.get("status", JobStatus.completed.value))
-            if projection is not None
-            else JobStatus.completed.value
-        ),
+        status=status,
         created_at=created_at,
         updated_at=updated_at,
-        completed_at=updated_at,
+        completed_at=None if status == "truncated" else updated_at,
         source_message_ids=[
             message_id(item, f"{turn_id}:user:{index}")
             for index, item in enumerate(user_messages)

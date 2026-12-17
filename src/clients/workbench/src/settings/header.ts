@@ -79,6 +79,8 @@ export class SettingsContextHeader extends Disposable {
     if (!source) return;
     this.statusDetail.textContent = t('settings.editor.header', source.location.gateway_id, source.location.workspace_id ?? 'Gateway',
       sourceStatus(source.document), source.document.writable ? '' : t('settings.editor.readOnlySuffix'));
+    const pending = source.unconfirmedSubmission;
+    if (pending) this.statusDetail.textContent += '\n' + t('settings.editor.originalSaveUnknown', pending);
     const unbound = source.unboundPluginParameters()?.map(plugin => {
       const identity = `${plugin.packageId}/${plugin.pluginId}`;
       return t(plugin.installation === 'declared' ? 'settings.editor.installedUnbound'

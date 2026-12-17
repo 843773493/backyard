@@ -6,3 +6,5 @@
 .workspace-browser-content { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .workspace-browser-list { flex: 0 1 320px; min-width: 180px; overflow: auto; }
 .workspace-browser-content > .workspace-runtime-preview { flex: 1; min-width: 0; height: 100%; }
+
+.workspace-panel-problem { position: absolute; inset-block-start: 2px; inset-inline-end: 4px; z-index: 2; }

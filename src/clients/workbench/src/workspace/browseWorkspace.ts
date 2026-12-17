@@ -1,19 +1,18 @@
+import { workspaceLabels } from '../../../web/src/components/workspace/workspaceOptions.js';
 import { RunOnceScheduler } from '../../upstream/src/vs/base/common/async.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { Disposable, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { createDecorator } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../upstream/src/vs/platform/instantiation/common/extensions.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
-import { Action2, MenuId, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
-import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
-import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
-import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
-import { ContextKeyExpr } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
+import { getActiveElement } from '../../upstream/src/vs/base/browser/dom.js';
+import type { AnchorAlignment } from '../../upstream/src/vs/base/browser/ui/contextview/contextview.js';
+import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
+import { SearchDropdown } from '../controls/searchDropdown.js';
 import { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IMeteredConnectionService } from '../../upstream/src/vs/platform/meteredConnection/common/meteredConnection.js';
 import { IHostService } from '../../upstream/src/vs/workbench/services/host/browser/host.js';
-import { VIEW_PANE_ID } from '../../upstream/src/vs/workbench/contrib/scm/common/scm.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { t } from '../../../shared/core/i18n/index.js';
@@ -30,7 +29,6 @@ import { gateway } from './agentApi.js';
 
 export const IWorkspaceBrowser = createDecorator<IWorkspaceBrowser>('boxteam.workspaceBrowser');
 export type IWorkspaceBrowser = WorkspaceBrowser;
-export const selectBrowseWorkspace = 'boxteam.workspaceFiles.selectWorkspace';
 const discoverySettings = ['git.openRepositoryInParentFolders', 'git.autoRepositoryDetection',
   'git.repositoryScanMaxDepth', 'git.repositoryScanIgnoredFolders', 'git.scanRepositories',
   'git.detectSubmodules', 'git.detectSubmodulesLimit', 'git.detectWorktrees', 'git.detectWorktreesLimit',
@@ -38,6 +36,7 @@ const discoverySettings = ['git.openRepositoryInParentFolders', 'git.autoReposit
 
 type BrowseSnapshot = {
   target?: GatewayWorkspace;
+  targetLabel?: string;
   selectedKey?: string;
   requestKey?: string;
   gatewayConnectionId?: string;
@@ -46,6 +45,14 @@ type BrowseSnapshot = {
   gitError?: string;
 };
 type ClosedRepository = Pick<WorkspaceGitRepositoryDTO, 'repository_id' | 'root_uri'>;
+type WorkspaceChoice = {
+  target: GatewayWorkspace;
+  label: string;
+  description: string;
+  detail?: string;
+  connectionId?: string;
+  picked: boolean;
+};
 
 /** 一个窗口一个浏览选择；仅当前可见的文件／SCM 持有共同观察。 */
 class WorkspaceBrowser extends Disposable {
@@ -62,6 +69,7 @@ class WorkspaceBrowser extends Disposable {
   private monitoring?: AbortController;
   private autofetch?: { key: string; controller: AbortController };
   private readStatus?: (refresh?: boolean) => Promise<void>;
+  private readonly workspaceMenu: SearchDropdown;
   private readonly editorDirectories = new Set<string>();
 
   constructor(@IStorageService private readonly storage: IStorageService,
@@ -70,8 +78,10 @@ class WorkspaceBrowser extends Disposable {
     @IHostService private readonly host: IHostService,
     @IMeteredConnectionService private readonly metered: IMeteredConnectionService,
     @INotificationService private readonly notifications: INotificationService,
+    @ILayoutService layout: ILayoutService,
   ) {
     super();
+    this.workspaceMenu = this._register(new SearchDropdown(layout));
     this._register(toDisposable(workspaceContext.subscribe(() => this.updateTarget())));
     this._register(toDisposable(onGatewayTokenInvalidated(0, () => this.restart())));
     this._register(configuration.onDidChangeConfiguration(event => {
@@ -89,6 +99,46 @@ class WorkspaceBrowser extends Disposable {
   }
 
   get state(): BrowseSnapshot { return this.snapshot; }
+
+  private async workspaceChoices() {
+    const { gatewayId, workspaces } = await workspaceContext.ensureReady();
+    if (!gatewayId) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
+    const label = workspaceLabels(workspaces);
+    const options = workspaces.flatMap<WorkspaceChoice>(target => {
+      const row = { target, label: label(target), detail: target.status !== 'ready' ? target.status : undefined };
+      const selected = gatewayWorkspaceKey(target) === this.snapshot.selectedKey;
+      return target.remote_gateways.length ? target.remote_gateways.map(connection => ({
+        ...row, connectionId: connection.gateway_connection_id, description: connection.name,
+        picked: selected && connection.gateway_connection_id === this.snapshot.gatewayConnectionId,
+      })) : [{ ...row, description: target.gateway_id, picked: selected }];
+    });
+    return { gatewayId, options };
+  }
+
+  async showWorkspaceMenu(anchor?: HTMLElement, align?: AnchorAlignment): Promise<void> {
+    anchor?.focus({ preventScroll: true });
+    const { gatewayId, options } = await this.workspaceChoices();
+    if (anchor && (!anchor.isConnected || getActiveElement() !== anchor)) return;
+    const items = options.map(option => ({
+      id: workspaceRequestKey({ ...gatewayWorkspaceOwner(option.target), gatewayConnectionId: option.connectionId }),
+      label: option.label,
+      description: [
+        option.connectionId ? option.description : undefined,
+        option.detail,
+      ].filter(Boolean).join(' · '),
+      option,
+    }));
+    this.workspaceMenu.toggle(anchor ?? { x: window.innerWidth / 2, y: 40 }, {
+      label: t('workbench.files.selectWorkspace'), searchLabel: t('workbench.workspace.search'),
+      align, items, selected: items.find(item => item.option.picked)?.id,
+      onSelect: ({ option }) => {
+        try { this.select(gatewayId, option.target, option.connectionId); }
+        catch (error) { this.notifications.error(error); }
+      },
+    });
+  }
+
+  closeWorkspaceMenu(): void { this.workspaceMenu.close(); }
 
   select(entry: string, target: GatewayWorkspace, connectionId?: string): void {
     const current = workspaceContext.getSnapshot();
@@ -263,16 +313,17 @@ class WorkspaceBrowser extends Disposable {
       if (preferred) this.selected = gatewayWorkspaceKey(preferred);
     }
     const target = context.workspaces.find(item => gatewayWorkspaceKey(item) === this.selected);
+    const targetLabel = target && workspaceLabels(context.workspaces)(target);
     const requestKey = target && workspaceRequestKey({ ...gatewayWorkspaceOwner(target), gatewayConnectionId: this.gatewayConnectionId });
     const error = context.error ?? (!context.loading && (!target || !this.gatewayConnectionId && target.status !== 'ready')
       ? target ? t('workbench.git.workspaceUnavailable', target.status) : t('workbench.files.workspaceMissing') : undefined);
     if (this.selected === this.snapshot.selectedKey && requestKey === this.snapshot.requestKey && target?.gateway_id === this.snapshot.target?.gateway_id
       && target?.backend_generation === this.snapshot.target?.backend_generation
       && target?.status === this.snapshot.target?.status && error === this.snapshot.selectionError) {
-      if (target?.name !== this.snapshot.target?.name) this.publish({ ...this.snapshot, target });
+      if (targetLabel !== this.snapshot.targetLabel) this.publish({ ...this.snapshot, target, targetLabel });
       return;
     }
-    this.snapshot = { selectedKey: this.selected, requestKey, gatewayConnectionId: this.gatewayConnectionId, target, selectionError: error };
+    this.snapshot = { selectedKey: this.selected, requestKey, gatewayConnectionId: this.gatewayConnectionId, target, targetLabel, selectionError: error };
     this.editorDirectories.clear();
     this.restart();
   }
@@ -402,30 +453,3 @@ class WorkspaceBrowser extends Disposable {
   }
 }
 registerSingleton(IWorkspaceBrowser, WorkspaceBrowser, InstantiationType.Delayed);
-
-registerAction2(class SelectWorkspace extends Action2 {
-  constructor() {
-    super({ id: selectBrowseWorkspace, title: { value: t('workbench.files.selectWorkspace'), original: 'Choose Workspace' },
-      icon: Codicon.folderOpened, f1: false,
-      menu: { id: MenuId.SCMTitle, group: 'navigation', order: 0,
-        when: ContextKeyExpr.equals('view', VIEW_PANE_ID) },
-    });
-  }
-
-  async run(accessor: ServicesAccessor): Promise<void> {
-    const browser = accessor.get(IWorkspaceBrowser), quick = accessor.get(IQuickInputService);
-    const { gatewayId, workspaces } = await workspaceContext.ensureReady();
-    if (!gatewayId) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
-    const options = workspaces.flatMap<{ target: GatewayWorkspace; label: string; detail?: string; description: string; connectionId?: string; picked: boolean }>(target => {
-      const row = { target, label: target.name, detail: target.status !== 'ready' ? target.status : undefined };
-      return target.remote_gateways.length ? target.remote_gateways.map(connection => ({
-        ...row, connectionId: connection.gateway_connection_id, description: connection.name,
-        picked: gatewayWorkspaceKey(target) === browser.state.selectedKey
-          && connection.gateway_connection_id === browser.state.gatewayConnectionId,
-      })) : [{ ...row, connectionId: undefined, description: target.gateway_id,
-        picked: gatewayWorkspaceKey(target) === browser.state.selectedKey }];
-    });
-    const selected = await quick.pick(options, { title: t('workbench.files.selectWorkspace'), placeHolder: t('workbench.files.choose') });
-    if (selected) browser.select(gatewayId, selected.target, selected.connectionId);
-  }
-});

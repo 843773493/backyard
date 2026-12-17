@@ -40,13 +40,13 @@ def test_agent_includes_background_message_collection_tool(
     assert "apply_patch" in tool_names
     assert "python_exec" in tool_names
     assert "emit_system_time_messages" in tool_names
-    assert "wait_for_session" in tool_names
+    assert "wait_for_thread" in tool_names
     assert "collect_background_messages" in tool_names
     assert "exec_command" in tool_names
     assert "write_stdin" in tool_names
     assert "list_terminal_sessions" not in tool_names
     assert "kill_terminal" not in tool_names
-    assert "send_message_to_session" in tool_names
+    assert "send_message_to_thread" in tool_names
     assert "task" in tool_names
 
 
@@ -91,7 +91,7 @@ def test_default_tool_set_omits_team_extensions(
             "control_team_task",
         }
     )
-    assert {"send_message_to_session", "task"} <= tool_names
+    assert {"send_message_to_thread", "task"} <= tool_names
 
 
 def test_default_tool_order_keeps_enabled_test_tool(
@@ -119,9 +119,9 @@ def test_default_tool_order_keeps_enabled_test_tool(
         "collect_background_messages",
         "exec_command",
         "write_stdin",
-        "wait_for_session",
+        "wait_for_thread",
         "inspect_thread_activity",
         "withdraw_thread_message",
-        "send_message_to_session",
+        "send_message_to_thread",
         "task",
     ]

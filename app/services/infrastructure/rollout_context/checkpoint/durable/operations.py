@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from app.core.identifier import create_uuid_hex
@@ -17,7 +18,7 @@ from app.domain.itemized.mutation_intents import (
     RebuildContextEpochIntent,
 )
 from app.services.infrastructure.rollout_context.activation.reads import (
-    read_activation_refs_for_view,
+    validate_view_activation_owners,
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
@@ -50,6 +51,7 @@ class RolloutCheckpointOperationsMixin:
         source_turn_id: str | None = None,
         frozen_anchor: RolloutTurnAnchor | None = None,
         anchor_mode: str = "inclusive",
+        writer_connection: sqlite3.Connection | None = None,
         consume_epoch_intent: Callable[[RebuildContextEpochIntent, sqlite3.Connection], None] | None = None,
     ) -> tuple[RolloutManifest, str]:
         thread_id = strict_text(thread_id, field="context_boundary.thread_id")
@@ -77,8 +79,10 @@ class RolloutCheckpointOperationsMixin:
                 "context boundary 必须是 rewind、history_replay 或 compaction"
             )
         session_id = self._storage._session_id_from_owner_scope(thread_id)
-        with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with (self._storage.write_connection(session_id, thread_id, checkpoint_ns)
+              if writer_connection is None else nullcontext(writer_connection)) as connection:
+            if writer_connection is None:
+                connection.execute("BEGIN IMMEDIATE")
             resolved = None
             if source_turn_id is not None:
                 if frozen_anchor is not None:
@@ -154,7 +158,7 @@ class RolloutCheckpointOperationsMixin:
                 view_kind=boundary,
                 parent_prefix=prefix,
             )
-            activation_refs = read_activation_refs_for_view(
+            validate_view_activation_owners(
                 connection,
                 session_id=session_id,
                 thread_id=thread_id,
@@ -198,10 +202,6 @@ class RolloutCheckpointOperationsMixin:
                     visible_sequences[-1] if visible_sequences else None
                 ),
             }
-            if activation_refs:
-                control_payload["resource_activation_refs"] = [
-                    dict(ref) for ref in activation_refs
-                ]
             control_sequence = self._storage._insert_control(
                 connection,
                 boundary,
@@ -246,7 +246,8 @@ class RolloutCheckpointOperationsMixin:
                 )
                 consumer = self.consume_context_epoch_rebuild_intent if consume_epoch_intent is None else consume_epoch_intent
                 consumer(intent, connection)
-            connection.commit()
+            if writer_connection is None:
+                self._storage._commit_connection(connection)
             return self._storage._manifest_from_connection(connection, checkpoint_ns), view_id
 
     def rewind_to_checkpoint(

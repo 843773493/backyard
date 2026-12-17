@@ -25,6 +25,15 @@ class GatewayManagementTargetDTO(BaseModel):
     configuration_revision: str | None = None
     status: Literal["connected", "disconnected", "error"] | None = None
     enabled: bool | None = None
+    reverse_access_status: Literal["unconfirmed", "pending", "allowed", "blocked"] | None = None
+    reverse_access_revision: str | None = None
+
+
+class UpdateReverseGatewayAccessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    expected_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    allowed: bool
 
 
 class GatewayManagementDirectoryDTO(BaseModel):

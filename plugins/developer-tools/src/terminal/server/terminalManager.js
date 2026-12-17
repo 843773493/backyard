@@ -476,9 +476,9 @@ export class TerminalManager {
     return await this.get(id).readModelOutput();
   }
 
-  async markModelBackgrounded(id) {
+  async markModelBackgrounded(id, sourceExecutionId) {
     const session = this.get(id);
-    session.markModelBackgrounded();
+    session.markModelBackgrounded(sourceExecutionId);
     await this.persist();
     return session.snapshot();
   }
@@ -489,7 +489,7 @@ export class TerminalManager {
     if (claimed) {
       await this.persist();
     }
-    return { claimed, terminal: session.snapshot() };
+    return { claimed, source_execution_id: session.backgroundSourceExecutionId, terminal: session.snapshot() };
   }
 
   async finishCompletionNotification(id, { completionEventId, commandStartSequence, dispatched }) {

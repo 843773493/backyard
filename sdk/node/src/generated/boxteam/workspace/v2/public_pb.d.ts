@@ -2543,6 +2543,11 @@ export declare type TeamMemberSummaryDTO = Message<"boxteam.workspace.v2.TeamMem
    * @generated from field: string work_mode = 3;
    */
   workMode: string;
+
+  /**
+   * @generated from field: optional string blocking_task_id = 4;
+   */
+  blockingTaskId?: string | undefined;
 };
 
 /**
@@ -2614,6 +2619,11 @@ export declare type TeamTaskSummaryDTO = Message<"boxteam.workspace.v2.TeamTaskS
    * @generated from field: optional string execution_state = 12;
    */
   executionState?: string | undefined;
+
+  /**
+   * @generated from field: optional bool cancellable = 13;
+   */
+  cancellable?: boolean | undefined;
 };
 
 /**
@@ -3022,6 +3032,53 @@ export declare type SessionCatalogVersionDTO = Message<"boxteam.workspace.v2.Ses
  * Use `create(SessionCatalogVersionDTOSchema)` to create a new message.
  */
 export declare const SessionCatalogVersionDTOSchema: GenMessage<SessionCatalogVersionDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.HistorySourceDirectoryRequest
+ */
+export declare type HistorySourceDirectoryRequest = Message<"boxteam.workspace.v2.HistorySourceDirectoryRequest"> & {
+  /**
+   * @generated from field: optional string cursor = 1;
+   */
+  cursor?: string | undefined;
+
+  /**
+   * @generated from field: optional int32 limit = 2;
+   */
+  limit?: number | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.HistorySourceDirectoryRequest.
+ * Use `create(HistorySourceDirectoryRequestSchema)` to create a new message.
+ */
+export declare const HistorySourceDirectoryRequestSchema: GenMessage<HistorySourceDirectoryRequest>;
+
+/**
+ * @generated from message boxteam.workspace.v2.HistorySourceDirectoryPage
+ */
+export declare type HistorySourceDirectoryPage = Message<"boxteam.workspace.v2.HistorySourceDirectoryPage"> & {
+  /**
+   * @generated from field: int64 catalog_revision = 1;
+   */
+  catalogRevision: bigint;
+
+  /**
+   * @generated from field: repeated string thread_uris = 2;
+   */
+  threadUris: string[];
+
+  /**
+   * @generated from field: optional string next_cursor = 3;
+   */
+  nextCursor?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.HistorySourceDirectoryPage.
+ * Use `create(HistorySourceDirectoryPageSchema)` to create a new message.
+ */
+export declare const HistorySourceDirectoryPageSchema: GenMessage<HistorySourceDirectoryPage>;
 
 /**
  * @generated from message boxteam.workspace.v2.NavigationSnapshotDTO
@@ -3547,11 +3604,6 @@ export declare type ChildThreadSummaryDTO = Message<"boxteam.workspace.v2.ChildT
   delegationId?: string | undefined;
 
   /**
-   * @generated from field: optional string role = 4;
-   */
-  role?: string | undefined;
-
-  /**
    * @generated from field: optional string subagent_type = 5;
    */
   subagentType?: string | undefined;
@@ -3560,11 +3612,6 @@ export declare type ChildThreadSummaryDTO = Message<"boxteam.workspace.v2.ChildT
    * @generated from field: optional string title = 6;
    */
   title?: string | undefined;
-
-  /**
-   * @generated from field: optional string collaboration_state = 7;
-   */
-  collaborationState?: string | undefined;
 
   /**
    * @generated from field: optional string admission_state = 8;
@@ -5289,19 +5336,9 @@ export declare type MessageReplayAccepted = Message<"boxteam.workspace.v2.Messag
   messageId: string;
 
   /**
-   * @generated from field: string job_id = 2;
+   * @generated from field: optional string job_id = 2;
    */
-  jobId: string;
-
-  /**
-   * @generated from field: string status = 3;
-   */
-  status: string;
-
-  /**
-   * @generated from field: boxteam.workspace.v2.JobDispatchSnapshotDTO dispatch = 4;
-   */
-  dispatch?: JobDispatchSnapshotDTO | undefined;
+  jobId?: string | undefined;
 
   /**
    * @generated from field: string session_id = 5;
@@ -5337,6 +5374,41 @@ export declare type MessageReplayAccepted = Message<"boxteam.workspace.v2.Messag
    * @generated from field: optional string turn_id = 12;
    */
   turnId?: string | undefined;
+
+  /**
+   * @generated from field: string operation_id = 13;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string delivery = 14;
+   */
+  delivery: string;
+
+  /**
+   * @generated from field: string disposition = 15;
+   */
+  disposition: string;
+
+  /**
+   * @generated from field: int64 received_commit_id = 16;
+   */
+  receivedCommitId: bigint;
+
+  /**
+   * @generated from field: int64 revision = 17;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: optional string execution_id = 18;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string assembly_id = 19;
+   */
+  assemblyId?: string | undefined;
 };
 
 /**
@@ -5398,6 +5470,11 @@ export declare type MessageReplayRequest = Message<"boxteam.workspace.v2.Message
    * @generated from field: boxteam.workspace.v2.MessageSkillSelection skill_selection = 6;
    */
   skillSelection?: MessageSkillSelection | undefined;
+
+  /**
+   * @generated from field: optional string operation_id = 7;
+   */
+  operationId?: string | undefined;
 };
 
 /**
@@ -7434,6 +7511,43 @@ export declare type PendingRequestReorderRequest = Message<"boxteam.workspace.v2
 export declare const PendingRequestReorderRequestSchema: GenMessage<PendingRequestReorderRequest>;
 
 /**
+ * @generated from message boxteam.workspace.v2.PendingRequestWithdrawalRequest
+ */
+export declare type PendingRequestWithdrawalRequest = Message<"boxteam.workspace.v2.PendingRequestWithdrawalRequest"> & {
+  /**
+   * @generated from field: repeated string message_ids = 1;
+   */
+  messageIds: string[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.PendingRequestWithdrawalRequest.
+ * Use `create(PendingRequestWithdrawalRequestSchema)` to create a new message.
+ */
+export declare const PendingRequestWithdrawalRequestSchema: GenMessage<PendingRequestWithdrawalRequest>;
+
+/**
+ * @generated from message boxteam.workspace.v2.PendingRequestWithdrawalDTO
+ */
+export declare type PendingRequestWithdrawalDTO = Message<"boxteam.workspace.v2.PendingRequestWithdrawalDTO"> & {
+  /**
+   * @generated from field: boxteam.workspace.v2.PendingRequestListDTO snapshot = 1;
+   */
+  snapshot?: PendingRequestListDTO | undefined;
+
+  /**
+   * @generated from field: map<string, string> outcomes = 2;
+   */
+  outcomes: { [key: string]: string };
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.PendingRequestWithdrawalDTO.
+ * Use `create(PendingRequestWithdrawalDTOSchema)` to create a new message.
+ */
+export declare const PendingRequestWithdrawalDTOSchema: GenMessage<PendingRequestWithdrawalDTO>;
+
+/**
  * @generated from message boxteam.workspace.v2.UserQuestionDTO
  */
 export declare type UserQuestionDTO = Message<"boxteam.workspace.v2.UserQuestionDTO"> & {
@@ -7513,6 +7627,11 @@ export declare type ThreadActivityNoticePage = Message<"boxteam.workspace.v2.Thr
    * @generated from field: optional string next_after = 2;
    */
   nextAfter?: string | undefined;
+
+  /**
+   * @generated from field: optional string previous_before = 3;
+   */
+  previousBefore?: string | undefined;
 };
 
 /**
@@ -10953,21 +11072,6 @@ export declare type SessionFileTreeSettingsDTO = Message<"boxteam.workspace.v2.S
    * @generated from field: repeated boxteam.workspace.v2.FileTreeShortcutDTO session_shortcuts = 2;
    */
   sessionShortcuts: FileTreeShortcutDTO[];
-
-  /**
-   * @generated from field: repeated boxteam.workspace.v2.FileTreeShortcutDTO workspace_shortcuts = 3;
-   */
-  workspaceShortcuts: FileTreeShortcutDTO[];
-
-  /**
-   * @generated from field: repeated boxteam.workspace.v2.FileTreeShortcutDTO default_shortcuts = 4;
-   */
-  defaultShortcuts: FileTreeShortcutDTO[];
-
-  /**
-   * @generated from field: repeated boxteam.workspace.v2.FileTreeShortcutDTO effective_shortcuts = 5;
-   */
-  effectiveShortcuts: FileTreeShortcutDTO[];
 };
 
 /**
@@ -12504,6 +12608,16 @@ export declare type CommunicationAcceptanceRequest = Message<"boxteam.workspace.
    * @generated from field: string request_id = 5;
    */
   requestId: string;
+
+  /**
+   * @generated from field: optional boxteam.workspace.v2.DirectedCommunicationDelivery directed = 6;
+   */
+  directed?: DirectedCommunicationDelivery | undefined;
+
+  /**
+   * @generated from field: optional bool mailbox = 7;
+   */
+  mailbox?: boolean | undefined;
 };
 
 /**
@@ -12511,6 +12625,32 @@ export declare type CommunicationAcceptanceRequest = Message<"boxteam.workspace.
  * Use `create(CommunicationAcceptanceRequestSchema)` to create a new message.
  */
 export declare const CommunicationAcceptanceRequestSchema: GenMessage<CommunicationAcceptanceRequest>;
+
+/**
+ * @generated from message boxteam.workspace.v2.DirectedCommunicationDelivery
+ */
+export declare type DirectedCommunicationDelivery = Message<"boxteam.workspace.v2.DirectedCommunicationDelivery"> & {
+  /**
+   * @generated from field: string mode = 1;
+   */
+  mode: string;
+
+  /**
+   * @generated from field: optional string execution_id = 2;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string source_execution_id = 3;
+   */
+  sourceExecutionId?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.DirectedCommunicationDelivery.
+ * Use `create(DirectedCommunicationDeliverySchema)` to create a new message.
+ */
+export declare const DirectedCommunicationDeliverySchema: GenMessage<DirectedCommunicationDelivery>;
 
 /**
  * @generated from message boxteam.workspace.v2.CommunicationReceipt
@@ -12552,6 +12692,16 @@ export declare type CommunicationReceipt = Message<"boxteam.workspace.v2.Communi
    * @generated from field: string accepted_at = 7;
    */
   acceptedAt: string;
+
+  /**
+   * @generated from field: optional string delivery = 8;
+   */
+  delivery?: string | undefined;
+
+  /**
+   * @generated from field: optional string targeted_execution_id = 9;
+   */
+  targetedExecutionId?: string | undefined;
 };
 
 /**
@@ -14405,6 +14555,11 @@ export declare type ThreadDeleteRequest = Message<"boxteam.workspace.v2.ThreadDe
    * @generated from field: int64 expected_thread_catalog_revision = 3;
    */
   expectedThreadCatalogRevision: bigint;
+
+  /**
+   * @generated from field: optional string preview_operation_id = 4;
+   */
+  previewOperationId?: string | undefined;
 };
 
 /**
@@ -14412,6 +14567,32 @@ export declare type ThreadDeleteRequest = Message<"boxteam.workspace.v2.ThreadDe
  * Use `create(ThreadDeleteRequestSchema)` to create a new message.
  */
 export declare const ThreadDeleteRequestSchema: GenMessage<ThreadDeleteRequest>;
+
+/**
+ * @generated from message boxteam.workspace.v2.ThreadDeleteTargetDTO
+ */
+export declare type ThreadDeleteTargetDTO = Message<"boxteam.workspace.v2.ThreadDeleteTargetDTO"> & {
+  /**
+   * @generated from field: string thread_id = 1;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: optional string parent_thread_id = 2;
+   */
+  parentThreadId?: string | undefined;
+
+  /**
+   * @generated from field: string title = 3;
+   */
+  title: string;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.ThreadDeleteTargetDTO.
+ * Use `create(ThreadDeleteTargetDTOSchema)` to create a new message.
+ */
+export declare const ThreadDeleteTargetDTOSchema: GenMessage<ThreadDeleteTargetDTO>;
 
 /**
  * @generated from message boxteam.workspace.v2.ThreadDeleteResultDTO
@@ -14471,6 +14652,11 @@ export declare type ThreadDeleteResultDTO = Message<"boxteam.workspace.v2.Thread
    * @generated from field: optional int64 parent_receipt_revision = 11;
    */
   parentReceiptRevision?: bigint | undefined;
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.ThreadDeleteTargetDTO impact_tree = 12;
+   */
+  impactTree: ThreadDeleteTargetDTO[];
 };
 
 /**
@@ -15692,7 +15878,7 @@ export declare type TurnBaseDTO = Message<"boxteam.workspace.v2.TurnBaseDTO"> & 
   revision: bigint;
 
   /**
-   * Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；不是 Job 状态事实。
+   * Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。
    *
    * @generated from field: string status = 6;
    */
@@ -15713,7 +15899,7 @@ export declare type TurnBaseDTO = Message<"boxteam.workspace.v2.TurnBaseDTO"> & 
   updatedAt?: Timestamp | undefined;
 
   /**
-   * 直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。
+   * 截断历史为空，其余直接映射 updated_at 的同一时刻。
    *
    * @generated from field: optional google.protobuf.Timestamp completed_at = 9;
    */
@@ -15907,7 +16093,7 @@ export declare type TurnDetailDTO = Message<"boxteam.workspace.v2.TurnDetailDTO"
   revision: bigint;
 
   /**
-   * Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；不是 Job 状态事实。
+   * Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。
    *
    * @generated from field: string status = 6;
    */
@@ -15928,7 +16114,7 @@ export declare type TurnDetailDTO = Message<"boxteam.workspace.v2.TurnDetailDTO"
   updatedAt?: Timestamp | undefined;
 
   /**
-   * 直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。
+   * 截断历史为空，其余直接映射 updated_at 的同一时刻。
    *
    * @generated from field: optional google.protobuf.Timestamp completed_at = 9;
    */
@@ -19157,6 +19343,11 @@ export declare type TaskModelCheckDTO = Message<"boxteam.workspace.v2.TaskModelC
    * @generated from field: string instruction = 2;
    */
   instruction: string;
+
+  /**
+   * @generated from field: optional boxteam.workspace.v2.TaskHistoryScopeDTO history = 3;
+   */
+  history?: TaskHistoryScopeDTO | undefined;
 };
 
 /**
@@ -19164,6 +19355,73 @@ export declare type TaskModelCheckDTO = Message<"boxteam.workspace.v2.TaskModelC
  * Use `create(TaskModelCheckDTOSchema)` to create a new message.
  */
 export declare const TaskModelCheckDTOSchema: GenMessage<TaskModelCheckDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.TaskHistoryScopeDTO
+ */
+export declare type TaskHistoryScopeDTO = Message<"boxteam.workspace.v2.TaskHistoryScopeDTO"> & {
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.TaskHistoryTargetDTO targets = 1;
+   */
+  targets: TaskHistoryTargetDTO[];
+
+  /**
+   * @generated from field: string range = 2;
+   */
+  range: string;
+
+  /**
+   * @generated from field: optional string start = 3;
+   */
+  start?: string | undefined;
+
+  /**
+   * @generated from field: optional string end = 4;
+   */
+  end?: string | undefined;
+
+  /**
+   * @generated from field: string timezone = 5;
+   */
+  timezone: string;
+
+  /**
+   * @generated from field: bool include_tool_results = 6;
+   */
+  includeToolResults: boolean;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.TaskHistoryScopeDTO.
+ * Use `create(TaskHistoryScopeDTOSchema)` to create a new message.
+ */
+export declare const TaskHistoryScopeDTOSchema: GenMessage<TaskHistoryScopeDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.TaskHistoryTargetDTO
+ */
+export declare type TaskHistoryTargetDTO = Message<"boxteam.workspace.v2.TaskHistoryTargetDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: optional string connection_id = 3;
+   */
+  connectionId?: string | undefined;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.TaskHistoryTargetDTO.
+ * Use `create(TaskHistoryTargetDTOSchema)` to create a new message.
+ */
+export declare const TaskHistoryTargetDTOSchema: GenMessage<TaskHistoryTargetDTO>;
 
 /**
  * @generated from message boxteam.workspace.v2.TaskRuleCheckDTO
@@ -19245,6 +19503,11 @@ export declare type TaskActionDTO = Message<"boxteam.workspace.v2.TaskActionDTO"
    * @generated from field: optional string queue_dispatch_policy = 5;
    */
   queueDispatchPolicy?: string | undefined;
+
+  /**
+   * @generated from field: optional string memory_audience = 7;
+   */
+  memoryAudience?: string | undefined;
 };
 
 /**

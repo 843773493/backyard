@@ -11,11 +11,11 @@ from boxteam_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
-from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
 from app.abstractions.terminal.execution_monitor import (
     TerminalExecutionMonitorClientProtocol,
 )
 from app.abstractions.terminal.resources import (
+    TerminalCompletionSuperseded,
     TerminalPluginDisabled,
     TerminalRequestError,
 )
@@ -34,6 +34,7 @@ from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ class TerminalCompletionNotificationService:
         self,
         *,
         terminal_client: TerminalExecutionMonitorClientProtocol,
-        session_orchestrator: SessionMessageOrchestratorProtocol,
+        result_dispatcher: RuntimeSourceDispatcher,
         saver: RolloutCheckpointSaver,
         reconcile_interval_seconds: float = 60,
         reconnect_delay_seconds: float = 5,
@@ -53,7 +54,7 @@ class TerminalCompletionNotificationService:
         if reconcile_interval_seconds <= 0 or reconnect_delay_seconds <= 0:
             raise ValueError("终端对账与重连间隔必须大于 0")
         self._terminal_client = terminal_client
-        self._session_orchestrator = session_orchestrator
+        self._result_dispatcher = result_dispatcher
         self._saver = saver
         self._reconcile_interval_seconds = reconcile_interval_seconds
         self._reconnect_delay_seconds = reconnect_delay_seconds
@@ -105,6 +106,8 @@ class TerminalCompletionNotificationService:
                 await self._dispatch_terminal(terminal_resource)
             except (SessionDeletionPendingError, NotFoundError, ResourceAssociationMissing) as error:
                 logger.info("Terminal 来源 Session 或 Thread 关联已释放，跳过完成通知: %s", error)
+            except TerminalCompletionSuperseded as error:
+                logger.info("Terminal 完成事件已失效，跳过原完成通知: %s", error)
             except (ConnectionError, TimeoutError, URLError, ResourceConflict) as error:
                 errors.append(error)
         if errors:
@@ -154,32 +157,37 @@ class TerminalCompletionNotificationService:
                 )
 
         try:
-            source_turn_id = (
-                None if "source_turn_id" not in claim
-                else self._required_string(claim, "source_turn_id")
+            source_execution_id = (
+                None if claim.get("source_execution_id") is None
+                else self._required_string(claim, "source_execution_id")
             )
-            source = None if source_turn_id is None else await asyncio.to_thread(
-                self._saver.turn_initial_queue_input, owner_session_id, thread_id, source_turn_id,
+            source = None if source_execution_id is None else await asyncio.to_thread(
+                self._saver.execution_queue_input, owner_session_id, thread_id, source_execution_id,
             )
             gateway_token = set_current_gateway_id(source.gateway_id if source else None)
             request_token = set_current_request_id(source.request_id if source else None)
             try:
                 await self._submit_follow_up(
-                    owner_session_id, thread_id, terminal_id, completion_event_id, command_start_sequence, source_turn_id,
+                    owner_session_id, thread_id, terminal_id, completion_event_id, command_start_sequence, source_execution_id,
                 )
                 dispatched = True
             finally:
                 reset_current_request_id(request_token)
                 reset_current_gateway_id(gateway_token)
         finally:
-            await run_cleanup_shielded(finish)
+            try:
+                await run_cleanup_shielded(finish)
+            except TerminalCompletionSuperseded as error:
+                # 新代不持有旧 claim；仍让上面的派发错误原样交回监控。
+                logger.info("Terminal 完成事件已失效，原 claim 无需结清: %s", error)
 
     async def _submit_follow_up(
         self, session_id: str, thread_id: str, terminal_id: str,
-        completion_event_id: str, command_start_sequence: int, source_turn_id: str | None,
+        completion_event_id: str, command_start_sequence: int, source_execution_id: str | None,
     ) -> None:
-        await self._session_orchestrator.submit_runtime_event(
+        await self._result_dispatcher.submit_background_result(
             session_id,
+            thread_id,
             internal_message_factory.build(
                 kind="terminal_execution_completed",
                 control=(
@@ -191,14 +199,13 @@ class TerminalCompletionNotificationService:
                     "terminal_completion_event_id": completion_event_id,
                     "terminal_id": terminal_id,
                     "command_start_sequence": command_start_sequence,
-                    "source_turn_id": source_turn_id,
+                    "source_execution_id": source_execution_id,
                 },
             ),
             source_id=f"terminal:{terminal_id}:completion",
             idempotency_key=completion_event_id,
-            queue_dispatch_policy="after_execution",
-            thread_id=thread_id,
-            task_trigger="follow_up",
+            batch=f"terminal:{source_execution_id or completion_event_id}",
+            source_execution_id=source_execution_id,
         )
 
     async def _run(self) -> None:

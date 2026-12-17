@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections import defaultdict
+from collections.abc import Callable
 from contextlib import closing
 from itertools import groupby
 from pathlib import Path
@@ -12,13 +14,15 @@ from typing import TYPE_CHECKING
 
 from app.core.filesystem import native_io_path, restrict_private_path_access
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.sqlite_state import load_sql, sqlite_file_uri
+from app.core.sqlite_state import load_sql, sqlite_file_uri, utc_now_text
 from app.domain.itemized.hashing import canonical_json_bytes
+from app.domain.session_catalog import SharedForkSegment
 from app.services.infrastructure.rollout_context.assembly.content_store import (
-    freeze_snapshot_nodes,
+    pack_retired_manifest,
     read_snapshot_manifest,
 )
 from app.services.infrastructure.rollout_context.fork.copy_items import (
+    ReadInheritedItems,
     _copy_selected_jsonl,
     select_view_prefix,
 )
@@ -27,10 +31,15 @@ from app.services.infrastructure.rollout_context.fork.source_snapshot import (
     ForkRolloutSourceSnapshot,
     ForkSnapshotFile,
     _file_sha256,
+    capture_tool_outputs,
     write_rollout_snapshot_manifest,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     detail_relative_path,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    BlockReference,
+    publish_block_pages,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     COLUMNS,
@@ -38,6 +47,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.view_items.stor
     store_block,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
+    configure_rollout_pages,
     initialize_rollout_schema,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
@@ -45,6 +55,9 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 )
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.checkpoint.fork_source import (
+        ForkSourceSelection,
+    )
     from app.services.infrastructure.rollout_context.storage.primitives import (
         RolloutReadSnapshot,
     )
@@ -55,10 +68,61 @@ if TYPE_CHECKING:
 
 def capture_prefix_artifact(
     storage: RolloutStorage, snapshot: RolloutReadSnapshot, *, captured_root: Path,
-    snapshot_id: str, source_view_id: str, source_checkpoint_id: str | None,
-    anchor_item_id: str | None, anchor_mode: str,
+    snapshot_id: str, selection: ForkSourceSelection,
+    add_frozen_prefix: Callable[[Path], tuple[ForkSnapshotFile, ...]] | None = None,
+    read_inherited_items: ReadInheritedItems | None = None,
+    frozen_segment: SharedForkSegment | None = None,
+    source_owner: tuple[str, str] | None = None,
 ) -> ForkRolloutSourceSnapshot:
+    files, offset = _capture_prefix_files(
+        storage, snapshot, captured_root=captured_root, selection=selection,
+        frozen_segment=frozen_segment, read_inherited_items=read_inherited_items,
+    )
+    if add_frozen_prefix is not None:
+        files += add_frozen_prefix(captured_root / "rollout")
+    physical_owner = (snapshot.session_id, snapshot.thread_id)
+    session_id, thread_id = source_owner or physical_owner
+    owner = _freeze_control(storage, session_id, thread_id)
+    encoded = canonical_json_bytes(owner)
+    with native_io_path(captured_root / PREFIX_CONTROL_NAME).open("xb") as stream:
+        stream.write(encoded)
+    return write_rollout_snapshot_manifest(
+        captured_root=captured_root, snapshot_id=snapshot_id,
+        source_session_id=session_id, source_thread_id=thread_id,
+        source_files=tuple(sorted(files, key=lambda file: file.relative_path)), committed_offset=offset,
+        control_sha256=hashlib.sha256(encoded).hexdigest(), source_lifecycle_generation=owner["generation"],
+        selected_prefix=True, seed_checkpoint_id=selection.point.source_checkpoint_id,
+        physical_owner=physical_owner if (session_id, thread_id) != physical_owner else None,
+    )
+
+
+def capture_frozen_segment(
+    storage: RolloutStorage, snapshot: RolloutReadSnapshot, *, captured_root: Path,
+    selection: ForkSourceSelection, segment: SharedForkSegment,
+    read_inherited_items: ReadInheritedItems,
+) -> tuple[ForkSnapshotFile, ...]:
+    files, _ = _capture_prefix_files(
+        storage, snapshot, captured_root=captured_root, selection=selection,
+        frozen_segment=segment, read_inherited_items=read_inherited_items,
+    )
+    lock = ".rollout.write.lock"
+    native_io_path(captured_root / lock).touch(exist_ok=False, mode=0o600)
+    return (ForkSnapshotFile(lock, 0, hashlib.sha256(b"").hexdigest()), *(
+        ForkSnapshotFile("rollout/" + file.relative_path, file.size_bytes, file.sha256) for file in files
+    ))
+
+
+def _capture_prefix_files(
+    storage: RolloutStorage, snapshot: RolloutReadSnapshot, *, captured_root: Path,
+    selection: ForkSourceSelection, frozen_segment: SharedForkSegment | None = None,
+    read_inherited_items: ReadInheritedItems | None = None,
+) -> tuple[tuple[ForkSnapshotFile, ...], int]:
     connection = snapshot.connection
+    point = selection.point
+    source_view_id = point.source_view_id
+    source_checkpoint_id = point.source_checkpoint_id
+    if source_view_id is None:
+        raise ValueError("source-mismatch: 前缀制品缺少已解析来源 view")
     root = native_io_path(captured_root)
     stage = root / "rollout"
     root.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -66,13 +130,22 @@ def capture_prefix_artifact(
     stage.mkdir(mode=0o700)
     index = stage / "index.sqlite"
     with closing(sqlite3.connect(sqlite_file_uri(index), uri=True)) as destination:
+        configure_rollout_pages(destination)
         initialize_rollout_schema(destination, initialize_activation=storage._initialize_activation)
         destination.commit()
     # main 通过 mode=ro 打开并持有同一在线读事务。TEMP 与唯一附加的私有输出可写。
     connection.execute("PRAGMA query_only=OFF")
     connection.execute("ATTACH DATABASE ? AS frozen", (sqlite_file_uri(index) + "?mode=rw",))
+    # 暂存库在 captured marker 发布前不可恢复，回滚日志无需落盘。
+    connection.execute("PRAGMA frozen.journal_mode=MEMORY")
     connection.execute("PRAGMA defer_foreign_keys=ON")
     files: list[ForkSnapshotFile] = []
+    source_rollout = snapshot.thread_node / "rollout"
+    capture_output = capture_tool_outputs(
+        source_session_id=snapshot.session_id, workspace_id=storage.workspace_id,
+        session_node=None if snapshot.frozen_copy else storage.fork_paths.session_node(snapshot.session_id),
+        source_rollout=source_rollout, destination=stage, files=files,
+    )
 
     def write_detail(ref, raw: bytes) -> None:
         relative = detail_relative_path(ref).relative_to("rollout")
@@ -84,56 +157,75 @@ def capture_prefix_artifact(
 
     with TemporaryFile(dir=root) as spool:
         select_view_prefix(
-            storage, connection, stage=native_io_path(snapshot.thread_node / "rollout"),
-            source_view_id=source_view_id, source_view_revision=snapshot.manifest.history_view_revision,
-            source_checkpoint_id=source_checkpoint_id, anchor_item_id=anchor_item_id, anchor_mode=anchor_mode,
-            checkpoint_ns=snapshot.checkpoint_ns, spool=spool, write_detail=write_detail,
+            storage, connection, stage=native_io_path(source_rollout),
+            source_view_id=source_view_id, context_cutoff=selection.context_cutoff,
+            source_checkpoint_id=source_checkpoint_id, anchor_item_id=point.anchor_item_id,
+            checkpoint_ns=snapshot.checkpoint_ns, spool=spool, write_detail=write_detail, capture_tool_output=capture_output,
+            commit_cutoff=frozen_segment.commit_cutoff if frozen_segment is not None else None,
+            read_inherited_items=read_inherited_items,
         )
         _write_facts(
             connection, view_id=source_view_id, seed_id=source_checkpoint_id, namespace=snapshot.checkpoint_ns,
         )
+        # 冻结制品的派生索引使用选中的真实载体，源索引和 canonical 正文保持原样。
+        rebound = connection.executemany(
+            "UPDATE frozen.tool_calls SET result_message_sequence=result.message_sequence, "
+            "completed_at=result.created_at, result_length=result.content_length, result_hash=result.content_hash "
+            "FROM frozen.messages AS result WHERE result.message_sequence=? AND result.role='tool' "
+            "AND assistant_message_sequence=? AND tool_call_id=?",
+            ((result, assistant, call_id) for assistant, call_id, result in selection.tool_result_bindings),
+        )
+        if rebound.rowcount != len(selection.tool_result_bindings):
+            raise ValueError("source-mismatch: 冻结前缀缺少经验证的工具结果")
+        omissions = connection.executemany(
+            "UPDATE frozen.tool_calls SET fork_missing_result_item_id=?, result_message_sequence=NULL, "
+            "result_length=NULL,result_hash=NULL,completed_at=NULL,status='pending',summary_text=tool_name || ' (pending)' "
+            "WHERE assistant_message_sequence=? AND tool_call_id=? AND EXISTS ("
+            "SELECT 1 FROM fork_selected_items WHERE item_id=? AND visible_ordinal IS NOT NULL)",
+            ((result.call_item_id, result.assistant_sequence, result.stored_call_id, result.call_item_id)
+             for result in selection.missing_tool_results),
+        )
+        if omissions.rowcount != len(selection.missing_tool_results):
+            raise ValueError("source-mismatch: 冻结前缀缺少经验证的工具调用")
+        # 仅作审计的声明也可能指向已裁掉的后缀结果。目标会继续分配消息序号，
+        # 必须在冻结时解除这些引用，避免后来写入的消息占用同一序号。
+        connection.execute(
+            "UPDATE frozen.tool_calls AS call SET result_message_sequence=NULL, result_length=NULL, "
+            "result_hash=NULL, completed_at=NULL, status='pending', summary_text=tool_name || ' (pending)' "
+            "WHERE call.result_message_sequence IS NOT NULL AND NOT EXISTS ("
+            "SELECT 1 FROM frozen.messages result WHERE result.message_sequence=call.result_message_sequence)",
+        )
         _write_memberships(connection)
+        # 选集、制品索引及它指向的 JSONL 坐标在同一次私有事务中生成。
+        jsonl_digest = _copy_selected_jsonl(connection, stage, spool=spool, database="frozen")
         try:
             connection.commit()
         except sqlite3.IntegrityError as error:
             error.add_note(f"冻结前缀引用不完整: {connection.execute('PRAGMA frozen.foreign_key_check').fetchmany(8)!r}")
             raise
         connection.execute("DETACH DATABASE frozen")
-        with closing(sqlite3.connect(sqlite_file_uri(index), uri=True)) as destination:
-            destination.execute("BEGIN IMMEDIATE")
-            jsonl_digest = _copy_selected_jsonl(destination, stage, spool=spool)
-            offset = validate_commit_boundary(destination, (stage / "rollout.jsonl").stat().st_size)
-            destination.commit()
+    with closing(sqlite3.connect(sqlite_file_uri(index) + "?mode=ro", uri=True)) as destination:
+        offset = validate_commit_boundary(destination, (stage / "rollout.jsonl").stat().st_size)
     files.extend((
         ForkSnapshotFile("index.sqlite", index.stat().st_size, _file_sha256(index)),
         ForkSnapshotFile("rollout.jsonl", offset, jsonl_digest),
     ))
-    owner = _freeze_control(storage, snapshot)
-    encoded = canonical_json_bytes(owner)
-    with (root / PREFIX_CONTROL_NAME).open("xb") as stream:
-        stream.write(encoded)
-    return write_rollout_snapshot_manifest(
-        captured_root=captured_root, snapshot_id=snapshot_id,
-        source_session_id=snapshot.session_id, source_thread_id=snapshot.thread_id,
-        source_files=tuple(sorted(files, key=lambda file: file.relative_path)), committed_offset=offset,
-        control_sha256=hashlib.sha256(encoded).hexdigest(), source_lifecycle_generation=owner["generation"],
-        selected_prefix=True, seed_checkpoint_id=source_checkpoint_id,
-    )
+    return tuple(files), offset
 
 
-def _freeze_control(storage: RolloutStorage, snapshot: RolloutReadSnapshot) -> dict[str, object]:
-    path = storage.fork_paths.session_node(snapshot.session_id) / CONTROL_DATABASE_NAME
+def _freeze_control(storage: RolloutStorage, session_id: str, thread_id: str) -> dict[str, object]:
+    path = storage.fork_paths.session_node(session_id) / CONTROL_DATABASE_NAME
     with closing(sqlite3.connect(sqlite_file_uri(path) + "?mode=ro", uri=True)) as connection:
         row = connection.execute(
             "SELECT thread.kind,creation.state,fence.state,fence.generation "
             "FROM thread_catalog thread CROSS JOIN lifecycle_fence fence "
             "LEFT JOIN thread_creation_records creation ON creation.child_thread_id=thread.thread_id "
-            "WHERE thread.thread_id=? AND fence.id=1", (snapshot.thread_id,),
+            "WHERE thread.thread_id=? AND fence.id=1", (thread_id,),
         ).fetchone()
     if (row is None or row[0] not in {"main", "child"} or (row[0] == "child" and row[1] != "published")
             or row[2] != "active" or type(row[3]) is not int or row[3] < 1):
         raise ValueError("source-mismatch: 冻结 session-control owner/fence 不一致")
-    return {"session_id": snapshot.session_id, "thread_id": snapshot.thread_id,
+    return {"session_id": session_id, "thread_id": thread_id,
             "kind": row[0], "publication": row[1], "state": row[2], "generation": row[3]}
 
 
@@ -145,11 +237,6 @@ def _write_facts(
         connection.execute(load_sql(__package__, f"migrations/fork_selected_{table}.sql"))
     connection.execute(load_sql(__package__, "migrations/fork_copy_views.sql"))
     connection.execute("INSERT INTO fork_copy_views(view_id) VALUES (?)", (view_id,))
-    for session, thread, raw in connection.execute(
-        "SELECT src.session_id,src.thread_id,src.snapshot_json FROM fork_selected_assemblies chosen "
-        "CROSS JOIN context_assemblies src USING(assembly_id) WHERE chosen.expand_body<=0",
-    ):
-        freeze_snapshot_nodes(connection, read_snapshot_manifest(raw), owner=(session, thread), require_body=False)
     connection.execute(
         "INSERT OR IGNORE INTO fork_copy_views(view_id) "
         "SELECT cp.view_id FROM fork_selected_checkpoints chosen JOIN checkpoints cp USING(checkpoint_id) "
@@ -157,17 +244,15 @@ def _write_facts(
         "JOIN checkpoint_channels ch USING(checkpoint_id) WHERE ch.context_view_id IS NOT NULL "
         "UNION SELECT transition.target_view_id FROM fork_selected_transitions chosen "
         "JOIN context_epoch_transitions transition USING(transition_id) "
-        "UNION SELECT json_extract(assembly.snapshot_json,'$.active_view_id') "
+        "UNION SELECT assembly.snapshot_view_id "
         "FROM fork_selected_assemblies chosen CROSS JOIN context_assemblies assembly USING(assembly_id) "
-        "WHERE chosen.expand_body=1 AND json_type(assembly.snapshot_json,'$.active_view_id')='text'",
+        "WHERE chosen.expand_body=1 AND assembly.snapshot_view_id IS NOT NULL",
     )
-    # range 图是历史审计所需的结构引用。仅保留该引用的祖先 metadata，维持原正文选集。
+    # 仅保留真实父边的祖先 metadata，维持原正文选集与跳转索引。
     connection.execute(
         "WITH RECURSIVE lineage(view_id) AS (SELECT view_id FROM fork_copy_views "
         "UNION SELECT view.parent_view_id FROM lineage CROSS JOIN context_views view USING(view_id) "
-        "WHERE view.parent_view_id IS NOT NULL "
-        "UNION SELECT range.source_view_id FROM lineage CROSS JOIN context_view_ranges range USING(view_id) "
-        "WHERE range.source_kind='view') "
+        "WHERE view.parent_view_id IS NOT NULL) "
         "INSERT OR IGNORE INTO fork_copy_views(view_id,copy_membership) SELECT view_id,0 FROM lineage",
     )
     if connection.execute(
@@ -178,7 +263,7 @@ def _write_facts(
     connection.execute(load_sql(__package__, "migrations/fork_copy_commits.sql"))
     connection.execute(
         "INSERT OR IGNORE INTO fork_copy_commits SELECT item.commit_id FROM fork_selected_items chosen "
-        "JOIN item_catalog item USING(item_id) WHERE item.commit_id IS NOT NULL "
+        "CROSS JOIN item_catalog item USING(item_id) WHERE item.commit_id IS NOT NULL "
         "UNION SELECT cp.commit_id FROM fork_selected_checkpoints chosen JOIN checkpoints cp USING(checkpoint_id) "
         "JOIN storage_commits bound USING(commit_id) WHERE bound.commit_mode='metadata_only' "
         "UNION SELECT transition.notice_consumption_acceptance_id FROM fork_selected_transitions chosen "
@@ -200,10 +285,9 @@ def _write_facts(
     _copy_facts(connection, "history_namespace_bindings", "main.history_namespace_bindings src")
     for table, key, selection in (
         ("item_catalog", "item_id", "fork_selected_items"),
-        ("item_projections", "item_id", "fork_selected_items"),
         ("reasoning_blocks", "item_id", "fork_selected_items"),
         ("item_resource_references", "item_id", "fork_selected_items"),
-        ("item_relations", "canonical_item_id", "SELECT item_id canonical_item_id FROM fork_selected_items"),
+        ("canonical_item_relations", "item_sequence", "SELECT item_sequence FROM frozen.item_catalog"),
         ("execution_steers", "item_id", "fork_selected_items"),
         ("turns", "turn_id", "fork_selected_turns"),
         ("turn_acceptances", "turn_id", "fork_selected_turns"),
@@ -212,25 +296,81 @@ def _write_facts(
         ("turn_execution_links", "execution_id", "fork_selected_executions"),
         ("model_calls", "model_call_id", "fork_selected_model_calls"),
         ("context_assemblies", "assembly_id", "fork_selected_assemblies"),
-        ("assembly_item_refs", "assembly_id", "fork_selected_assemblies"),
-        ("context_assembly_contributions", "assembly_id", "fork_selected_assemblies"),
-        ("context_assembly_selections", "assembly_id", "fork_selected_assemblies"),
-        ("tool_set_snapshots", "assembly_id", "fork_selected_assemblies"),
-        ("context_plans", "plan_id", "fork_selected_plans"),
-        ("context_plan_contributions", "plan_id", "fork_selected_plans"),
+        ("context_assembly_contribution_uses", "seal_sequence", "SELECT seal_sequence FROM frozen.context_assemblies"),
+        ("context_assembly_selection_uses", "seal_sequence", "SELECT seal_sequence FROM frozen.context_assemblies"),
         ("context_plan_seal_failures", "plan_id", "fork_selected_plans"),
-        ("context_views", "view_id", "fork_copy_views"),
-        ("context_view_ranges", "view_id", "fork_copy_views"),
         ("checkpoints", "checkpoint_id", "fork_selected_checkpoints"),
-        ("checkpoint_channels", "checkpoint_id", "fork_selected_checkpoints"),
+        ("checkpoint_runtime", "checkpoint_id", "fork_selected_checkpoints"),
         ("pending_writes", "checkpoint_id", "fork_selected_checkpoints"),
         ("context_plan_details", "detail_ref", "fork_selected_details"),
         ("context_epoch_transitions", "transition_id", "fork_selected_transitions"),
         ("storage_commits", "commit_id", "fork_copy_commits"),
     ):
         relation = f"({selection})" if selection.startswith("SELECT ") else selection
+        projections = None
+        if table == "context_assemblies":
+            projections = {"activation_snapshot_id": (
+                "CASE WHEN EXISTS (SELECT 1 FROM fork_selected_activations activation "
+                "WHERE activation.session_id=src.session_id AND activation.thread_id=src.thread_id "
+                "AND activation.activation_snapshot_id=src.activation_snapshot_id) THEN src.activation_snapshot_id END"
+            )}
         _copy_facts(connection, table, f"{relation} chosen CROSS JOIN main.{table} src "
-                    f"ON src.{key}=chosen.{key} WHERE chosen.{key} IS NOT NULL")
+                    f"ON src.{key}=chosen.{key} WHERE chosen.{key} IS NOT NULL", projections=projections)
+    _copy_facts(connection, "checkpoint_channel_bindings",
+                "frozen.checkpoints chosen CROSS JOIN main.checkpoint_channel_bindings src "
+                "ON src.checkpoint_sequence=chosen.control_sequence")
+    _copy_facts(connection, "canonical_relation_owners",
+                "(SELECT DISTINCT target_owner_id FROM frozen.canonical_item_relations "
+                "WHERE target_owner_id IS NOT NULL) chosen "
+                "CROSS JOIN main.canonical_relation_owners src ON src.owner_id=chosen.target_owner_id")
+    _copy_facts(connection, "execution_model_plan_versions",
+                "(SELECT DISTINCT model_plan_sequence FROM frozen.executions "
+                "WHERE model_plan_sequence IS NOT NULL) chosen "
+                "CROSS JOIN main.execution_model_plan_versions src ON src.plan_sequence=chosen.model_plan_sequence")
+    # 仅冻结依赖正文的 view 引用坐标；同一来源选集只裁剪一次。
+    _copy_facts(connection, "context_turn_coordinate_sets",
+                "(SELECT DISTINCT src.turn_set_sequence FROM fork_copy_views chosen "
+                "CROSS JOIN main.context_views src USING(view_id) WHERE chosen.copy_membership=1 "
+                "AND src.turn_set_sequence IS NOT NULL) selected "
+                "CROSS JOIN main.context_turn_coordinate_sets src ON src.set_sequence=selected.turn_set_sequence",
+                projections={"content_hash": "NULL"})
+    _copy_facts(connection, "context_block_sets",
+                "(SELECT DISTINCT src.block_set_sequence FROM fork_copy_views chosen "
+                "CROSS JOIN main.context_views src USING(view_id) WHERE chosen.copy_membership=1 "
+                "AND src.block_set_sequence IS NOT NULL) selected "
+                "CROSS JOIN main.context_block_sets src ON src.set_sequence=selected.block_set_sequence",
+                projections={"directory_id": "NULL", "prefix_end": "0"})
+    _copy_facts(connection, "context_views", "fork_copy_views chosen CROSS JOIN main.context_views src USING(view_id)",
+                projections={field: f"CASE WHEN chosen.copy_membership=1 THEN src.{field} END"
+                             for field in ("turn_set_sequence", "block_set_sequence")})
+    # 仅作前任或来源凭证的请求禁止携带未选中的精确正文。
+    retired_at = utc_now_text()
+    for assembly_id, raw, key in connection.execute(
+        "SELECT saved.assembly_id,saved.snapshot_json,plan.plan_creation_idempotency_key "
+        "FROM frozen.context_assemblies saved "
+        "JOIN fork_selected_assemblies chosen USING(assembly_id) "
+        "JOIN main.context_plans plan USING(assembly_id,session_id,thread_id,plan_id) "
+        "WHERE saved.replay_retired_at IS NULL AND chosen.expand_body<1 ORDER BY saved.rowid",
+    ):
+        connection.execute(
+            "UPDATE frozen.context_assemblies SET snapshot_json=?,replay_retired_at=?,retired_plan_creation_key=? "
+            "WHERE assembly_id=?", (pack_retired_manifest(read_snapshot_manifest(raw)), retired_at, key, assembly_id),
+        )
+    # 只复制仍保留完整请求的草稿。
+    _copy_facts(
+        connection, "context_plans",
+        "frozen.context_assemblies sealed CROSS JOIN main.context_plans src "
+        "USING(session_id,thread_id,plan_id,assembly_id) WHERE sealed.replay_retired_at IS NULL",
+    )
+    _copy_facts(connection, "context_assembly_contribution_keys",
+                "(SELECT DISTINCT contribution_key FROM frozen.context_assembly_selection_uses) chosen "
+                "CROSS JOIN main.context_assembly_contribution_keys src USING(contribution_key)")
+    for role in ("selection", "contribution"):
+        _copy_facts(connection, f"context_assembly_{role}_descriptions",
+                    f"(SELECT DISTINCT description_id FROM frozen.context_assembly_{role}_uses) chosen "
+                    f"CROSS JOIN main.context_assembly_{role}_descriptions src USING(description_id)")
+    _copy_facts(connection, "item_projections",
+                "frozen.item_catalog chosen CROSS JOIN main.item_projections src USING(item_sequence)")
     # 无新 Item 的 checkpoint 只引用源库当时的提交水位，可能碰巧落在未入选的补充正文上。
     # 前缀库将这个物理水位投影到最近的保留提交；不读入正文，也不制造空的 item-bearing 提交。
     connection.execute(
@@ -250,58 +390,86 @@ def _write_facts(
                 "CROSS JOIN main.context_contributions registry ON "
                 "json_extract(registry.binding_manifest_json,'$.source_binding.overlay_id')=overlay.overlay_id) chosen "
                 "CROSS JOIN main.context_contributions src USING(contribution_id)")
-    for table in ("checkpoint_context_source_snapshots", "checkpoint_context_source_states"):
-        _copy_facts(connection, table, "(SELECT checkpoint_id FROM fork_selected_checkpoints UNION "
-                    "SELECT checkpoint_id FROM fork_selected_source_checkpoints) chosen "
-                    f"CROSS JOIN main.{table} src USING(checkpoint_id)")
+    selected_source_snapshots = (
+        "(SELECT checkpoint_id FROM fork_selected_checkpoints UNION "
+        "SELECT checkpoint_id FROM fork_selected_source_checkpoints) chosen "
+        "CROSS JOIN main.checkpoint_context_source_uses src USING(checkpoint_id)"
+    )
+    selected_versions = (
+        f"(SELECT DISTINCT src.source_version_id FROM {selected_source_snapshots}) chosen "
+        "CROSS JOIN main.checkpoint_context_source_versions src USING(source_version_id)"
+    )
+    _copy_facts(connection, "checkpoint_context_source_sets",
+                f"(SELECT DISTINCT src.state_set_id FROM {selected_versions} "
+                "WHERE src.state_set_id IS NOT NULL) chosen "
+                "CROSS JOIN main.checkpoint_context_source_sets src USING(state_set_id)")
+    selected_source_states = (
+        "(SELECT DISTINCT entry.value AS state_id FROM frozen.checkpoint_context_source_sets sets "
+        "CROSS JOIN json_each(sets.state_ids_json) entry) chosen "
+        "CROSS JOIN main.checkpoint_context_source_states src USING(state_id)"
+    )
+    _copy_facts(connection, "checkpoint_context_source_descriptions",
+                f"(SELECT DISTINCT src.description_id FROM {selected_source_states}) chosen "
+                "CROSS JOIN main.checkpoint_context_source_descriptions src USING(description_id)")
+    _copy_facts(connection, "checkpoint_context_source_states", selected_source_states)
+    _copy_facts(connection, "checkpoint_context_source_versions", selected_versions)
+    _copy_facts(connection, "checkpoint_context_source_uses", selected_source_snapshots)
+    _copy_facts(connection, "resource_activation_snapshot_facts",
+                "(SELECT DISTINCT snapshot.facts_id FROM fork_selected_activations chosen "
+                "CROSS JOIN main.resource_activation_snapshots snapshot USING(session_id,thread_id,activation_snapshot_id)) chosen "
+                "CROSS JOIN main.resource_activation_snapshot_facts src USING(facts_id)")
     for table in ("resource_activation_bindings", "resource_activation_snapshots"):
         _copy_facts(connection, table, "fork_selected_activations chosen "
                     f"CROSS JOIN main.{table} src USING(session_id,thread_id,activation_snapshot_id)")
-    _copy_facts(connection, "resource_activation_assembly_bindings",
-                "fork_selected_assemblies assembly CROSS JOIN main.resource_activation_assembly_bindings src "
-                "USING(assembly_id) WHERE EXISTS (SELECT 1 FROM fork_selected_activations activation "
-                "WHERE activation.session_id=src.session_id AND activation.thread_id=src.thread_id "
-                "AND activation.activation_snapshot_id=src.activation_snapshot_id)")
     _copy_facts(connection, "messages", "frozen.item_catalog item "
                 "CROSS JOIN main.messages src USING(jsonl_offset,jsonl_length)")
+    # 冻结 Turn 的最终正文定位必须指向制品内实际保留的依赖。
+    connection.execute(
+        "UPDATE frozen.turn_records AS turn SET final_item_id=NULL "
+        "WHERE final_item_id IS NOT NULL AND NOT EXISTS "
+        "(SELECT 1 FROM frozen.item_catalog item WHERE item.item_id=turn.final_item_id)",
+    )
+    connection.execute(
+        "UPDATE frozen.turns AS turn SET final_message_sequence=NULL,final_message_id=NULL "
+        "WHERE final_message_sequence IS NOT NULL AND NOT EXISTS "
+        "(SELECT 1 FROM frozen.messages message WHERE message.message_sequence=turn.final_message_sequence)",
+    )
     for table, column in (("message_projections", "message_sequence"), ("tool_calls", "assistant_message_sequence")):
         _copy_facts(connection, table, "frozen.messages message "
                     f"CROSS JOIN main.{table} src ON src.{column}=message.message_sequence")
-    _copy_facts(connection, "context_view_turns", "fork_copy_views view "
-                "CROSS JOIN main.context_view_turns src USING(view_id) "
-                "WHERE view.copy_membership=1 AND src.turn_id IN (SELECT turn_id FROM fork_selected_turns) "
-                "AND src.root_input_item_id IN (SELECT item_id FROM fork_selected_items)")
-    _copy_facts(connection, "context_view_jumps", "fork_copy_views view "
-                "CROSS JOIN main.context_view_jumps src USING(view_id) "
-                "WHERE src.ancestor_view_id IN (SELECT view_id FROM fork_copy_views)")
+    # 从已选 Turn 点查坐标页；同一页只复制一次，且只携带原制品中选中的坐标。
+    _copy_facts(connection, "context_turn_set_pages",
+                "(SELECT DISTINCT ref.set_sequence,ref.page_ordinal FROM frozen.turns turn "
+                "CROSS JOIN main.context_turn_page_coordinates coordinate USING(turn_ordinal) "
+                "CROSS JOIN main.context_turn_set_pages ref USING(page_id) "
+                "CROSS JOIN frozen.context_turn_coordinate_sets retained USING(set_sequence) "
+                "CROSS JOIN frozen.item_catalog root ON root.item_sequence=coordinate.root_item_sequence) chosen "
+                "CROSS JOIN main.context_turn_set_pages src USING(set_sequence,page_ordinal)")
+    _copy_facts(connection, "context_turn_coordinate_pages",
+                "(SELECT DISTINCT page_id FROM frozen.context_turn_set_pages) selected "
+                "CROSS JOIN main.context_turn_coordinate_pages src USING(page_id)",
+                projections={"content_key": "NULL"})
+    _copy_facts(connection, "context_turn_page_coordinates",
+                "frozen.context_turn_coordinate_pages page "
+                "CROSS JOIN main.context_turn_page_coordinates src USING(page_id) "
+                "WHERE src.turn_ordinal IN (SELECT turn_ordinal FROM frozen.turns) "
+                "AND src.root_item_sequence IN (SELECT item_sequence FROM frozen.item_catalog)")
     # 继承冻结摘要的原文行坐标。只有已选的正文支撑才携带可读取的行定位。
-    _copy_facts(connection, "compaction_history_ranges",
-                "(SELECT DISTINCT history.rowid FROM frozen.item_catalog item "
-                "CROSS JOIN frozen.item_relations relation ON relation.canonical_item_id=item.item_id "
-                "CROSS JOIN main.compaction_history_ranges history ON history.checkpoint_ns=? "
-                "AND history.item_id=json_extract(relation.target_ref,'$.target_id') "
-                "WHERE item.semantic_kind='compaction_summary' AND relation.relation='derived_from' "
-                "AND json_extract(relation.target_ref,'$.target_kind')='canonical_item' "
-                "AND json_extract(history.ref_json,'$.session_id')=json_extract(relation.target_ref,'$.target_session_id') "
-                "AND json_extract(history.ref_json,'$.thread_id')=json_extract(relation.target_ref,'$.target_thread_id')) chosen "
-                "CROSS JOIN main.compaction_history_ranges src ON src.rowid=chosen.rowid", (namespace,))
+    connection.execute(load_sql(__package__, "migrations/fork_compaction_history_ranges.sql"), (namespace,))
     _copy_facts(connection, "compaction_history_lines",
-                "frozen.compaction_history_ranges history CROSS JOIN frozen.item_catalog item "
-                "USING(item_id,source_revision) CROSS JOIN main.compaction_history_lines src "
-                "USING(checkpoint_ns,item_id,source_revision)")
+                "frozen.compaction_history_range_index history CROSS JOIN main.compaction_history_lines src "
+                "USING(checkpoint_ns,line_start) WHERE history.item_sequence IS NOT NULL")
     _copy_facts(connection, "control_events",
                 "(SELECT DISTINCT control_sequence FROM frozen.context_views WHERE control_sequence IS NOT NULL "
                 "UNION SELECT transition.control_sequence FROM frozen.context_epoch_transitions transition "
                 "WHERE transition.control_sequence IS NOT NULL "
-                "UNION SELECT adopted_control_sequence FROM frozen.compaction_history_ranges) chosen "
+                "UNION SELECT adopted_control_sequence FROM frozen.compaction_history_range_index) chosen "
                 "CROSS JOIN main.control_events src USING(control_sequence)")
     _copy_facts(connection, "checkpoint_state_values",
                 "(SELECT DISTINCT value_id FROM frozen.checkpoint_channels WHERE value_id IS NOT NULL) chosen "
                 "CROSS JOIN main.checkpoint_state_values src USING(value_id)")
-    _copy_facts(connection, "assembly_content_nodes", "fork_selected_nodes chosen "
-                "CROSS JOIN main.assembly_content_nodes src USING(session_id,thread_id,node_id)")
     connection.execute(
-        "CREATE TABLE frozen.fork_selected_items AS SELECT item_id,visible_ordinal,spool_offset FROM temp.fork_selected_items",
+        "CREATE TABLE frozen.fork_selected_items AS SELECT item_id,visible_ordinal FROM temp.fork_selected_items",
     )
     connection.execute(
         "CREATE TABLE frozen.fork_visible_messages AS SELECT * FROM temp.fork_visible_messages",
@@ -313,39 +481,64 @@ def _write_facts(
         raise ValueError("source-mismatch: 冻结 seed checkpoint 缺少必要历史依赖")
 
 
-def _copy_facts(connection: sqlite3.Connection, table: str, relation: str, parameters: tuple = ()) -> None:
+def _copy_facts(
+    connection: sqlite3.Connection, table: str, relation: str, parameters: tuple = (),
+    *, projections: dict[str, str] | None = None,
+) -> None:
     # 经升级的来源可能与新建库列顺序不同。只复制目标现行 schema 声明的列。
     columns = tuple(row[1] for row in connection.execute(f"PRAGMA frozen.table_info({table})"))
     if table in {"context_assemblies", "model_calls"}:
         # 两个 owner 以 rowid 判定封存顺序。临时选集主键无顺序语义。
         columns = ("rowid", *columns)
+    projections = projections or {}
+    expressions = ",".join(projections.get(name, f"src.{name}") for name in columns)
     connection.execute(
-        f"INSERT INTO frozen.{table}({','.join(columns)}) SELECT "
-        f"{','.join(f'src.{name}' for name in columns)} FROM {relation}",
+        f"INSERT INTO frozen.{table}({','.join(columns)}) SELECT {expressions} FROM {relation}",
         parameters,
     )
 
 
 def _write_memberships(connection: sqlite3.Connection) -> None:
+    # 升级前的展示和恢复 view 可能共用选集。冻结裁剪规则不同，先分开目标选集。
+    shared = connection.execute(
+        "SELECT block_set_sequence FROM frozen.context_views WHERE block_set_sequence IS NOT NULL "
+        "GROUP BY block_set_sequence HAVING MIN(view_kind='checkpoint_messages')<>MAX(view_kind='checkpoint_messages')",
+    ).fetchall()
+    for (original,) in shared:
+        target, = connection.execute("INSERT INTO frozen.context_block_sets DEFAULT VALUES RETURNING set_sequence").fetchone()
+        connection.execute(
+            "UPDATE frozen.context_views SET block_set_sequence=? WHERE block_set_sequence=? AND view_kind='checkpoint_messages'",
+            (target, original),
+        )
     refs = connection.execute(
         "WITH blocks AS MATERIALIZED (SELECT DISTINCT member.block_id FROM fork_selected_items chosen "
-        "CROSS JOIN context_membership_items member USING(item_id)) "
-        "SELECT blocks.block_id,refs.view_id,refs.block_ordinal FROM blocks CROSS JOIN fork_copy_views view "
-        "CROSS JOIN context_view_item_blocks refs ON refs.block_id=blocks.block_id AND refs.view_id=view.view_id "
-        "WHERE view.copy_membership=1 ORDER BY blocks.block_id",
+        "CROSS JOIN context_membership_item_ids member USING(item_id)) "
+        "SELECT DISTINCT blocks.block_id,target.block_set_sequence,refs.block_ordinal,target.view_kind='checkpoint_messages' AS recovery "
+        "FROM blocks CROSS JOIN frozen.context_views target "
+        "CROSS JOIN main.context_view_item_blocks refs ON refs.block_id=blocks.block_id AND refs.view_id=target.view_id "
+        "WHERE target.block_set_sequence IS NOT NULL ORDER BY blocks.block_id,recovery",
     )
+    by_set: dict[int, list[BlockReference]] = defaultdict(list)
     for block_id, view_refs in groupby(refs, key=lambda row: row[0]):
         rows = connection.execute(
-            f"SELECT member.member_index,{','.join('member.' + name for name in COLUMNS.split(','))},chosen.item_id IS NOT NULL "
-            "FROM context_membership_items member LEFT JOIN fork_selected_items chosen USING(item_id) "
+            f"SELECT member.member_index,{','.join('member.' + name for name in COLUMNS.split(','))},"
+            "chosen.item_id IS NOT NULL,chosen.visible_ordinal IS NOT NULL "
+            "FROM context_membership_item_ids member LEFT JOIN fork_selected_items chosen USING(item_id) "
             "WHERE member.block_id=? ORDER BY member.member_index", (block_id,),
         ).fetchall()
         digest = connection.execute(
             "SELECT content_hash FROM context_membership_blocks WHERE block_id=?", (block_id,),
         ).fetchone()
-        require_member_block_hash(block_id, digest[0] if digest else None, [row[:-1] for row in rows])
-        frozen_block = store_block(connection, [row[1:-1] for row in rows if row[-1]], database="frozen")
-        connection.executemany(
-            "INSERT INTO frozen.context_view_item_blocks(view_id,block_ordinal,block_id) VALUES (?,?,?)",
-            ((view_id, ordinal, frozen_block) for _, view_id, ordinal in view_refs),
-        )
+        require_member_block_hash(block_id, digest[0] if digest else None, [row[:-2] for row in rows])
+        for recovery, destinations in groupby(view_refs, key=lambda row: row[3]):
+            # 历史 checkpoint 的恢复选集保持原坐标。展示视图中的额外依赖只供审计，不能再次选点。
+            members = [
+                (item_id, logical, visible, kind, selected, context)
+                if recovery or in_prefix else (item_id, logical, 0, kind, 0, None)
+                for _, item_id, logical, visible, kind, selected, context, retained, in_prefix in rows if retained
+            ]
+            frozen_block = store_block(connection, members, database="frozen")
+            for _, set_sequence, ordinal, _ in destinations:
+                by_set[set_sequence].append((ordinal, frozen_block, None, None))
+    for set_sequence, references in by_set.items():
+        publish_block_pages(connection, set_sequence, sorted(references), database="frozen")

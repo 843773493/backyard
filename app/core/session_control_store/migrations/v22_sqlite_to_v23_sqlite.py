@@ -5,11 +5,11 @@ from pathlib import Path
 
 from app.core.session_control_store.thread_creation_record import (
     _IDX_THREAD_CREATION_DELEGATION_DDL,
-    _THREAD_CREATION_RECORDS_TABLE_DDL,
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
     THREAD_CATALOG_TABLE_DDL,
 )
+from app.core.sqlite_state import load_sql
 
 _THREAD_COLUMNS = "thread_id, kind, created_at, graph_id, graph_revision, graph_schema_hash, capability_profile_hash"
 
@@ -36,7 +36,7 @@ def upgrade_control_v22(
         connection.execute("DROP TABLE thread_catalog")
         connection.execute("ALTER TABLE thread_catalog_v23 RENAME TO thread_catalog")
         connection.execute("DROP TABLE thread_creation_records")
-        connection.execute(_THREAD_CREATION_RECORDS_TABLE_DDL)
+        connection.execute(load_sql("app.core.session_control_store", "migrations/thread_creation_records_v27.sql"))
         connection.execute(_IDX_THREAD_CREATION_DELEGATION_DDL)
         connection.execute("PRAGMA user_version=23")
         if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok" or connection.execute(

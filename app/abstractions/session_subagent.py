@@ -40,6 +40,7 @@ class SessionSubagentAccepted:
 
     owner_session_id: str
     child_thread_id: str
+    child_thread_uri: str
     delegation_id: str
     admission_idempotency_key: str
     admission_state: str
@@ -66,7 +67,7 @@ class TaskContextForkProtocol(Protocol):
     async def create_task_child(
         self, *, service: ThreadCreationService, session_id: str, parent_thread_id: str,
         key: str, context: SessionTaskContext, session_metadata: dict[str, object],
-        collaboration_member: dict[str, object],
+        title: str | None,
     ) -> ThreadCreationResult: ...
 
 
@@ -85,7 +86,8 @@ class SessionSubagentProtocol(Protocol):
         title: str | None = None,
         trusted_context: dict[str, object] | None = None,
         untrusted_instructions: str | None = None,
-        collaboration_member: dict[str, object] | None = None,
+        seed_control: str | None = None,
+        auto_report_result: bool = True,
         context: SessionTaskContext | None = None,
         agent_id: str | None = None,
     ) -> SessionSubagentAccepted: ...

@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing, nullcontext
 from dataclasses import replace
 
@@ -30,13 +30,21 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import sqlite_file_uri
 from app.core.thread_creation import compute_thread_creation_preimage_hash
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.domain.session_catalog import ForkSourceCaptureRecord
+from app.domain.session_catalog import (
+    ForkSourceCaptureRecord,
+    SharedForkPrefix,
+    ThreadForkCompletion,
+)
 from app.schemas.internal_v2.session import (
+    ForkItemSelector,
     SessionForkRequest,
     SessionForkResourceChoice,
 )
 from app.schemas.internal_v2.session_navigation.copy_scope import (
     SessionCopyRolloutPoint,
+)
+from app.services.infrastructure.attachment_blob_catalog.fork_store import (
+    SharedForkAttachmentTarget,
 )
 from app.services.infrastructure.rollout_context.checkpoint.fork_copy import (
     CheckpointForkCopy,
@@ -194,7 +202,7 @@ class CheckpointForkOwner:
             "source_view_id": selector.view_id if selector is not None else point.source_view_id,
             "source_view_revision": frozen.source_view_revision if selector is not None else point.source_view_revision,
             "anchor_item_id": selector.item_id if selector is not None else point.anchor_item_id,
-            "mode": frozen.mode, "anchor_mode": frozen.anchor_mode, "relationship": frozen.relationship,
+            "mode": frozen.mode, "anchor_mode": frozen.anchor_mode, "relationship": frozen.relationship or "detached",
             "checkpoint_ns": "", "creation_kind": frozen.creation_kind,
             "resources": [choice.model_dump(mode="json") for choice in self.materialized_resource_choices(frozen, intent)],
             "source_storage_domain_id": source_domain, "target_storage_domain_id": target_domain,
@@ -300,6 +308,65 @@ class CheckpointForkOwner:
         """结果从各资源 owner 的持久发布证据读取，重试不读取来源。"""
         resources = self.source.attachment_store.copy_resource_results(capture) if self.source.attachment_store is not None else []
         return resources
+
+    async def prepare_shared_child(
+        self, session_id: str, record: ThreadCreationRecord, *,
+        freeze_completion: Callable[[ThreadForkCompletion], ThreadCreationRecord],
+        request: SessionForkRequest, intent: dict[str, object],
+    ) -> None:
+        source_ids = record.shared_fork_source
+        assert source_ids is not None
+        source = MutationIntentOwner(*source_ids)
+        if record.fork_completion is None:
+            _, _, same_owner = self.require_creation_capture_decision(record, target_session_id=session_id, intent=intent)
+            if not same_owner or source.session_id != session_id:
+                raise RuntimeError("共享 Fork 必须由同一 Session 的 Rollout owner 冻结")
+            selector = request.item_selector
+            completed_view_revision = None
+            if request.mode == "last_completed_turn_fork":
+                point = RolloutForkResult(**intent["source_point"])
+                selector = ForkItemSelector(
+                    item_id=point.anchor_item_id, view_id=point.source_view_id, anchor_mode=request.anchor_mode,
+                )
+                completed_view_revision = point.source_view_revision
+            assert selector is not None
+
+            def freeze(prefix: SharedForkPrefix) -> None:
+                nonlocal record
+                record = freeze_completion(ThreadForkCompletion(
+                    target_session_id=session_id, target_thread_id=record.child_thread_id, shared_prefix=prefix,
+                ))
+
+            await self.source.freeze_shared_prefix(
+                source, selector, freeze, completed_view_revision=completed_view_revision,
+            )
+        proof = self.read_child_fork_completion(session_id, record)
+        choices = {
+            choice.resource_uri: choice.action
+            for choice in self.materialized_resource_choices(request, intent)
+        } if request.resources else {}
+        if choices.pop(intent["source_uri"], None) in {"omit", "unsupported"}:
+            raise ValueError("context_required_resource: 必需正文不能遗漏")
+        attachments = self.source.attachment_store
+        async with self.source._source_read_admission(session_id):
+            self.source.resolve_thread_owner(session_id, source.thread_id)
+            references = await run_sync_shielded(self.source.shared_prefix_attachments, session_id, proof.shared_prefix)
+            if not references and not choices:
+                return
+            if attachments is None:
+                raise RuntimeError("共享 Fork 缺少原附件 owner")
+            target = SharedForkAttachmentTarget.from_creation(session_id, record)
+            snapshots = await run_sync_shielded(
+                attachments.prepare_shared_fork_attachments, target, source_thread_id=source.thread_id,
+                references=references, choices=choices, target_gateway_id=intent["target_gateway_id"],
+            )
+        await attachments.reserve_copy_attachments(target, record, snapshots)
+
+    def shared_child_resource_results(self, session_id: str, record: ThreadCreationRecord) -> list[dict[str, object]]:
+        attachments = self.source.attachment_store
+        return attachments.copy_resource_results(
+            SharedForkAttachmentTarget.from_creation(session_id, record),
+        ) if attachments is not None else []
 
     async def afork(
         self,
@@ -471,7 +538,9 @@ class CheckpointForkOwner:
                 )
             root = capture_directory(self._storage.storage.sessions_dir, capture)
             if root.exists() or root.is_symlink():
-                source_snapshot, marker_hash = read_captured_snapshot(self._storage.storage.sessions_dir, capture)
+                source_snapshot, marker_hash = await run_sync_shielded(
+                    read_captured_snapshot, self._storage.storage.sessions_dir, capture,
+                )
             else:
                 if capture.state != "preparing":
                     raise RuntimeError("fork captured journal 缺少冻结 snapshot，禁止读取当前 source 补齐")
@@ -494,6 +563,8 @@ class CheckpointForkOwner:
                         source_session_id=source_session_id, source_owner=source_owner, mode=mode,
                         checkpoint_ns=checkpoint_ns, snapshot_root=root, capture_record=capture,
                         same_storage_owner=True,
+                        allow_tool_item_fork=(creation_record is not None and creation_record.purpose == "context_fork"
+                                              or thread_creation_record is not None and thread_creation_record.purpose == "fork"),
                         source_gateway_id=creation_intent["source_gateway_id"] if creation_intent is not None else get_current_gateway_id(),
                     )
             if source_external and source_snapshot.attachments:
@@ -518,7 +589,7 @@ class CheckpointForkOwner:
             catalog.finish_fork_source_capture(operation_id, state="materialized")
             if creation_record is None and thread_creation_record is None and self.source.attachment_store is not None:
                 await self.source.attachment_store.finalize_copy_attachments(capture, publication_preimage_hash=capture.preimage_hash)
-            remove_captured_snapshot(self._storage.storage.sessions_dir, capture)
+            await run_sync_shielded(remove_captured_snapshot, self._storage.storage.sessions_dir, capture)
             return replace(result, journal_state="committed")
 
     async def _install_captured_history(
@@ -557,18 +628,22 @@ class CheckpointForkOwner:
         })
         if relationship == "pinned":
             await self.recovery.activate_pinned_fork_retention(capture_record)
-        await asyncio.to_thread(
-            self._storage.forks.complete_fork_materialization,
-            materialization_id=materialization_id,
-            target_session_id=target_session_id,
-            target_thread_id=target_owner.thread_id,
-            checkpoint_ns=checkpoint_ns,
-        )
-        await asyncio.to_thread(
-            finalize_target_snapshot_publication, self._storage.storage,
-            target_session_id=target_session_id, target_thread_id=target_owner.thread_id,
-            checkpoint_ns=checkpoint_ns, materialization_id=materialization_id,
-        )
+
+        def complete_target() -> None:
+            self._storage.forks.complete_fork_materialization(
+                materialization_id=materialization_id,
+                target_session_id=target_session_id,
+                target_thread_id=target_owner.thread_id,
+                checkpoint_ns=checkpoint_ns,
+            )
+            finalize_target_snapshot_publication(
+                self._storage.storage, target_session_id=target_session_id,
+                target_thread_id=target_owner.thread_id, checkpoint_ns=checkpoint_ns,
+                materialization_id=materialization_id,
+            )
+
+        # 取消后也须等此次 journal 提交与暂存清理结束，才能交还创建准入。
+        await run_sync_shielded(complete_target)
         return result
 
     async def install_workspace_copy_history(
@@ -691,17 +766,19 @@ class CheckpointForkOwner:
                     source_session_id=capture.source_session_id,
                     source_owner=MutationIntentOwner(session_id=capture.source_session_id, thread_id=capture.source_thread_id),
                     mode=request["mode"], checkpoint_ns=request["checkpoint_ns"], snapshot_root=root, capture_record=capture,
-                    same_storage_owner=False,
+                    same_storage_owner=False, allow_tool_item_fork=True,
                     source_gateway_id=get_current_gateway_id(),
                 )
             except Exception:
                 catalog.finish_fork_source_capture(capture.copy_operation_id, state="aborted", reason="source export capture failed")
                 if self.source.attachment_store is not None:
                     await self.source.attachment_store.release_fork_export(capture)
-                remove_captured_snapshot(self._storage.storage.sessions_dir, capture)
+                await run_sync_shielded(remove_captured_snapshot, self._storage.storage.sessions_dir, capture)
                 raise
         else:
-            snapshot, marker_hash = read_captured_snapshot(self._storage.storage.sessions_dir, capture)
+            snapshot, marker_hash = await run_sync_shielded(
+                read_captured_snapshot, self._storage.storage.sessions_dir, capture,
+            )
         return catalog.mark_fork_source_captured(
             capture, snapshot_sha256=snapshot.snapshot_sha256, marker_sha256=marker_hash,
             source_point=snapshot.source_point,
@@ -716,14 +793,22 @@ class CheckpointForkOwner:
         catalog.finish_fork_source_capture(capture.copy_operation_id, state="materialized" if committed else "aborted")
         if self.source.attachment_store is not None:
             await self.source.attachment_store.release_fork_export(capture)
-        remove_captured_snapshot(self._storage.storage.sessions_dir, capture)
+        await run_sync_shielded(remove_captured_snapshot, self._storage.storage.sessions_dir, capture)
         return catalog.get_fork_source_capture(copy_operation_id=capture.copy_operation_id)
 
-    def read_child_fork_completion(self, target_session_id: str, record: ThreadCreationRecord) -> dict[str, str]:
+    def read_child_fork_completion(self, target_session_id: str, record: ThreadCreationRecord) -> ThreadForkCompletion:
         """精确 target journal 是 child 发布/失败清理的正文归属证明。"""
+        if record.shared_fork_source is not None:
+            proof = record.fork_completion
+            if (proof is None or proof.shared_prefix is None
+                    or (proof.target_session_id, proof.target_thread_id) != (target_session_id, record.child_thread_id)):
+                raise RuntimeError("共享 Fork 缺少精确归属的原冻结回执")
+            return proof
         return self._read_child_fork_proof(target_session_id, record, completed=True)
 
-    def _read_child_fork_proof(self, target_session_id: str, record: ThreadCreationRecord, *, completed: bool) -> dict[str, str]:
+    def _read_child_fork_proof(
+        self, target_session_id: str, record: ThreadCreationRecord, *, completed: bool,
+    ) -> ThreadForkCompletion:
         capture = self._storage.forks._catalog_store().get_fork_source_capture(
             creation_key=record.thread_creation_idempotency_key,
         )
@@ -752,16 +837,21 @@ class CheckpointForkOwner:
             request["mode"], request["relationship"], capture.snapshot_sha256,
         ) or row[8] not in ({"committed"} if completed else {"prepared", "target_committed", "committed"}):
             raise RuntimeError("fork child 缺少精确 target committed journal/快照证明")
-        return {"fork_id": capture.fork_id, "materialization_id": capture.materialization_id,
-                "source_snapshot_sha256": capture.snapshot_sha256,
-                "target_session_id": target_session_id, "target_thread_id": record.child_thread_id}
+        return ThreadForkCompletion(
+            fork_id=capture.fork_id, materialization_id=capture.materialization_id,
+            source_snapshot_sha256=capture.snapshot_sha256,
+            target_session_id=target_session_id, target_thread_id=record.child_thread_id,
+        )
 
     async def mark_published_child_fork(self, target_session_id: str, record: ThreadCreationRecord) -> None:
         def confirm() -> None:
             proof = self.read_child_fork_completion(target_session_id, record)
-            if record.fork_completion_json is None or json.loads(record.fork_completion_json) != proof:
+            if record.fork_completion != proof:
                 raise RuntimeError("fork child publication completion 已漂移")
-            capture = self._storage.forks._catalog_store().get_fork_source_capture(creation_key=record.thread_creation_idempotency_key)
+            capture = (
+                SharedForkAttachmentTarget.from_creation(target_session_id, record) if proof.shared_prefix is not None
+                else self._storage.forks._catalog_store().get_fork_source_capture(creation_key=record.thread_creation_idempotency_key)
+            )
             if capture is not None and self.source.attachment_store is not None:
                 self.source.attachment_store.mark_copy_published(capture, publication_preimage_hash=record.preimage_hash)
 
@@ -770,15 +860,26 @@ class CheckpointForkOwner:
     async def finalize_published_child_fork(self, target_session_id: str, record: ThreadCreationRecord) -> None:
         if record.state != "published":
             raise RuntimeError("fork child 附件只能在真实 catalog publication 后终结")
-        self.read_child_fork_completion(target_session_id, record)
-        capture = self._storage.forks._catalog_store().get_fork_source_capture(creation_key=record.thread_creation_idempotency_key)
+        proof = self.read_child_fork_completion(target_session_id, record)
+        capture = (
+            SharedForkAttachmentTarget.from_creation(target_session_id, record) if proof.shared_prefix is not None
+            else self._storage.forks._catalog_store().get_fork_source_capture(creation_key=record.thread_creation_idempotency_key)
+        )
         if capture is not None and self.source.attachment_store is not None:
+            if isinstance(capture, SharedForkAttachmentTarget) and not self.source.attachment_store.has_prepared_fork_attachments(capture):
+                return
             await self.source.attachment_store.finalize_copy_attachments(capture, publication_preimage_hash=record.preimage_hash)
             await self.source.attachment_store.recover_idle_session(capture.target_session_id, messages=self.source._checkpoint)
 
     async def abort_prepared_child_fork(self, target_session_id: str, record: ThreadCreationRecord) -> bool:
         if record.state != "preparing" or record.request_intent_json is None:
             raise RuntimeError("fork child 清理缺少原 preparing creation intent")
+        if record.shared_fork_source is not None:
+            if self.source.attachment_store is not None:
+                target = SharedForkAttachmentTarget.from_creation(target_session_id, record)
+                if self.source.attachment_store.has_prepared_fork_attachments(target):
+                    await self.source.attachment_store.abort_copy_attachments(target, record)
+            return False
         catalog = self._storage.forks._catalog_store()
         capture = catalog.get_fork_source_capture(creation_key=record.thread_creation_idempotency_key)
         if capture is None:
@@ -795,7 +896,7 @@ class CheckpointForkOwner:
             if self.source.attachment_store is not None:
                 await self.source.attachment_store.collect_fork_import_staging(capture.copy_operation_id)
                 await self.source.attachment_store.recover_idle_session(target_session_id, messages=self.source._checkpoint)
-            remove_captured_snapshot(self._storage.storage.sessions_dir, capture)
+            await run_sync_shielded(remove_captured_snapshot, self._storage.storage.sessions_dir, capture)
             return False
         with self._storage.storage.fork_paths.prepared_child_fork_target_scope(target_session_id, record):
             storage = self._storage.storage
@@ -807,7 +908,8 @@ class CheckpointForkOwner:
             has_rollout = target_root.exists()
             if has_rollout:
                 proof = self._read_child_fork_proof(target_session_id, record, completed=False)
-                if record.fork_completion_json is not None and json.loads(record.fork_completion_json) != proof:
+                frozen = record.fork_completion
+                if frozen is not None and frozen != proof:
                     raise RuntimeError("fork child 中止的冻结 completion 与真实 journal 不一致")
                 finalize_target_snapshot_publication(storage, target_session_id=target_session_id,
                                                      target_thread_id=record.child_thread_id,
@@ -821,7 +923,7 @@ class CheckpointForkOwner:
                 catalog.abort_unpublished_fork_capture(capture, creation=record, reason="child publication failed")
             if self.source.attachment_store is not None:
                 await self.source.attachment_store.recover_idle_session(target_session_id, messages=self.source._checkpoint)
-            remove_captured_snapshot(self._storage.storage.sessions_dir, capture)
+            await run_sync_shielded(remove_captured_snapshot, self._storage.storage.sessions_dir, capture)
             return has_rollout
 
     async def mark_published_fork(self, record: SessionCreationRecord) -> None:
@@ -851,6 +953,6 @@ class CheckpointForkOwner:
         if capture.state != "aborted":
             # 未发布 target 即使已完成 rollout 物化，也允许创建 operation 失败终结。
             catalog.abort_unpublished_fork_capture(capture, creation=record, reason=reason)
-        remove_captured_snapshot(self._storage.storage.sessions_dir, capture)
+        await run_sync_shielded(remove_captured_snapshot, self._storage.storage.sessions_dir, capture)
         if self.source.attachment_store is not None:
             await self.source.attachment_store.process_pending_directories()

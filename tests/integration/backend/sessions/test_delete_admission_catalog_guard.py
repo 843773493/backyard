@@ -469,8 +469,8 @@ async def test_catalog_delete_drain_failure_rejects_late_admission(
     target_thread_id = workspace.resolver.main_thread_id(target_session_id)
     active_thread_id = workspace.resolver.main_thread_id(active_session_id)
 
-    target_message = await message_bus.emit(target_session_id, target_thread_id, "default", "待清理消息", message_id="target-message")
-    active_message = await message_bus.emit(active_session_id, active_thread_id, "default", "保留消息", message_id="active-message")
+    target_message = await message_bus.emit(target_session_id, target_thread_id, "待清理消息", message_id="target-message")
+    active_message = await message_bus.emit(active_session_id, active_thread_id, "保留消息", message_id="active-message")
     cleanup_reads: list[str] = []
 
     async def close_bus_then_fail(session_id: str) -> None:
@@ -501,10 +501,10 @@ async def test_catalog_delete_drain_failure_rejects_late_admission(
     assert (target_session_id, None) not in job_service._closed_scopes
     assert workspace.store.get_node(active_session_id).state == "active"
     with pytest.raises(SessionDeletionPendingError):
-        await message_bus.list_messages(target_session_id, target_thread_id, "default")
+        await message_bus.list_messages(target_session_id, target_thread_id)
     with message_bus._store.control(target_session_id, read_only=True) as control:
-        assert control.list_background_messages(target_thread_id, "default") == [target_message]
-    assert await message_bus.list_messages(active_session_id, active_thread_id, "default") == [
+        assert control.list_background_messages(target_thread_id) == [target_message]
+    assert await message_bus.list_messages(active_session_id, active_thread_id) == [
         active_message
     ]
 
@@ -555,7 +555,7 @@ async def test_catalog_delete_drain_failure_rejects_late_admission(
     )
     assert job_service._pending_queue.queued_job_ids(target_session_id) == ()
     with message_bus._store.control(target_session_id, read_only=True) as control:
-        assert control.list_background_messages(target_thread_id, "default") == [target_message]
+        assert control.list_background_messages(target_thread_id) == [target_message]
     assert workspace.store.get_subtree_delete_record(delete_key) == deletion_record
 
     assert session_service.assert_session_active(active_session_id) is None
@@ -609,7 +609,7 @@ async def test_catalog_delete_drain_failure_rejects_late_admission(
         active_session_id,
     ]
     assert admission_harness.executor.session_ids == [active_session_id]
-    assert await message_bus.list_messages(active_session_id, active_thread_id, "default") == [
+    assert await message_bus.list_messages(active_session_id, active_thread_id) == [
         active_message
     ]
 

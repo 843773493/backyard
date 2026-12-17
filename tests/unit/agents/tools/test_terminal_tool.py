@@ -249,7 +249,7 @@ class _FakeTerminalClient:
             "omitted_before_sequence": None,
         }
 
-    async def mark_terminal_backgrounded(self, terminal_id: str) -> dict[str, Any]:
+    async def mark_terminal_backgrounded(self, terminal_id: str, *, source_execution_id: str | None) -> dict[str, Any]:
         terminal = self.terminals[terminal_id]
         terminal["model_backgrounded"] = True
         return dict(terminal)
@@ -784,7 +784,7 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(
         agent_id="default", sender_agent_id="default", workspace_root=terminal_env.root,
         background_task_registry=MagicMock(), background_message_bus=MagicMock(),
         job_event_bus=MagicMock(), job_service=None, session_context_query_service=MagicMock(),
-        workspace_session_context_client=MagicMock(), session_orchestrator=MagicMock(),
+        workspace_session_context_client=MagicMock(),
         config_service=MagicMock(), browser_resource_owner=MagicMock(),
         terminal_resource_owner=terminal_env.owner,
         invocation_context=terminal_env.context,

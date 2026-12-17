@@ -165,7 +165,7 @@ try {
   };
   const copyPick = async (row, expected) => {
     await row.hover(); const tabs = await page.locator('.tab').count();
-    await row.getByRole('button', { name: '复制资源 URI', exact: true }).click();
+    await row.getByRole('button', { name: '复制资源链接', exact: true }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
     expect(result.bodyReads.filter(item => item.phase === result.phase)).toEqual([]);
     await expect(page.locator('.tab')).toHaveCount(tabs); await expect(input).toBeFocused();
@@ -194,7 +194,7 @@ try {
         && response.request().headers()['x-boxteam-gateway-connection-id'] === link.gateway_connection_id && response.ok());
       await Promise.all([
         command('boxteam.workspaceFiles.selectWorkspace'),
-        quick.getByRole('option').filter({ has: page.locator('.label-description', { hasText: new RegExp('^' + link.name + '$') }) }).click(),
+        page.locator('.boxteam-search-dropdown').getByRole('option').filter({ has: page.getByText(link.name, { exact: true }) }).click(),
       ]);
       await status;
       await expect(row).toBeVisible();

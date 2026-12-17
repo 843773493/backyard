@@ -3,9 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
-
 from app.core.session_catalog_store import SessionCreationRecord
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
@@ -71,19 +68,7 @@ class CheckpointForkRecovery:
     async def activate_pinned_fork_retention(self, capture: ForkSourceCaptureRecord) -> None:
         """先关闭 target journal reader，再单独取得 source gate 激活原 claim/ref。"""
         storage = self._storage
-        checkpoint_ns = json.loads(capture.request_json)["checkpoint_ns"]
-        with storage.storage._connect(capture.target_thread_id, checkpoint_ns,
-                                      session_id=capture.target_session_id, read_only=True) as connection:
-            row = connection.execute(
-                "SELECT fork_id, source_session_id, source_thread_id, target_session_id, target_thread_id, "
-                "source_checkpoint_id, source_view_id, relationship, status FROM fork_materializations "
-                "WHERE materialization_id = ?", (capture.materialization_id,),
-            ).fetchone()
-        if row is None or row[:5] != (
-            capture.fork_id, capture.source_session_id, capture.source_thread_id,
-            capture.target_session_id, capture.target_thread_id,
-        ) or row[7] != "pinned" or row[8] not in {"target_committed", "committed"}:
-            raise RuntimeError("fork retention activation 与 target_committed journal 不一致")
+        source_checkpoint_id, source_view_id, checkpoint_ns = storage.forks.read_pinned_retention_source(capture)
         async with (
             NavigationTopologyGate(storage.storage.sessions_dir).shared(),
             SessionLifecycleGate(storage.storage.sessions_dir).exclusive(capture.source_session_id),
@@ -101,7 +86,8 @@ class CheckpointForkRecovery:
                 control.close()
             storage.forks._retain_fork_source(
                 source_session_id=capture.source_session_id, source_thread_id=capture.source_thread_id,
-                source_checkpoint_id=row[5], source_view_id=row[6], fork_id=capture.fork_id,
+                source_checkpoint_id=source_checkpoint_id, source_view_id=source_view_id,
+                fork_id=capture.fork_id,
                 owner_session_id=capture.target_session_id, checkpoint_ns=checkpoint_ns,
             )
 
@@ -156,59 +142,3 @@ class CheckpointForkRecovery:
             fork_id=fork_id,
             materialization_id=materialization_id,
         )
-
-
-    async def recover_materialized_fork_completion(
-        self, record: SessionCreationRecord,
-    ) -> ForkCompletionProof | None:
-        """只按 creation capability 定点恢复；prepared 不能发布，committed 补证明。"""
-        with self._storage.storage.fork_paths.prepared_fork_target_scope(record):
-            target_owner = self._source.resolve_prepared_main_thread_owner(record)
-            if not self._storage.storage.index_path(record.session_id,
-                                            thread_id=target_owner.thread_id).is_file():
-                return None
-            with self._storage.storage._connect(target_owner.thread_id, session_id=record.session_id,
-                                        read_only=True) as connection:
-                rows = connection.execute(
-                    "SELECT materialization_id, fork_id, source_session_id, source_checkpoint_id, "
-                    "source_view_id, fork_mode, relationship, checkpoint_ns, source_thread_id, "
-                    "target_thread_id, source_snapshot_sha256, status FROM fork_materializations "
-                    "WHERE target_session_id=? AND target_thread_id=? LIMIT 2",
-                    (record.session_id, target_owner.thread_id),
-                ).fetchall()
-            if not rows:
-                return None
-            if len(rows) != 1:
-                raise RuntimeError("prepared fork 必须只有一条 materialization journal")
-            (materialization_id, fork_id, source_session_id, source_checkpoint_id,
-             source_view_id, mode, relationship, checkpoint_ns, source_thread_id,
-             target_thread_id, snapshot_sha256, status) = rows[0]
-            metadata = json.loads(record.session_metadata_json)
-            if metadata["context_source_session_id"] != source_session_id:
-                raise RuntimeError("prepared fork recovery source 与冻结 creation record 不一致")
-            if target_thread_id != target_owner.thread_id:
-                raise RuntimeError("prepared fork recovery target owner 不一致")
-            if status in {"prepared", "aborted"}:
-                return None
-            if status not in {"target_committed", "committed"}:
-                raise RuntimeError(f"prepared fork recovery journal 状态非法: {status}")
-            if relationship == "pinned":
-                capture = self._storage.forks._catalog_store().get_fork_source_capture(fork_id=fork_id)
-                if capture is None:
-                    raise RuntimeError("pinned fork recovery 缺少冻结 capture record")
-                await self.activate_pinned_fork_retention(capture)
-            self._storage.storage._active_fork_materializations.discard(
-                (record.session_id, target_owner.thread_id, checkpoint_ns)
-            )
-            await asyncio.to_thread(self._storage.storage.initialize, record.session_id,
-                                    checkpoint_ns, thread_id=target_owner.thread_id)
-            return self.read_committed_fork_completion_proof(
-                record=record, source_session_id=source_session_id,
-                source_owner=MutationIntentOwner(session_id=source_session_id,
-                                                 thread_id=source_thread_id),
-                result=RolloutForkResult(source_checkpoint_id=source_checkpoint_id,
-                                        source_view_id=source_view_id, fork_id=fork_id,
-                                        materialization_id=materialization_id,
-                                        source_snapshot_sha256=snapshot_sha256),
-                mode=mode, relationship=relationship, checkpoint_ns=checkpoint_ns,
-            )

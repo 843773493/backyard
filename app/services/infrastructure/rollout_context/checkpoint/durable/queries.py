@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
@@ -24,16 +25,24 @@ from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.enums import ControlOutcome
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
+from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
+    ToolProtocolBoundary,
+    read_selected_tool_carriers,
+)
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     read_terminal_result,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    page_in_set_sql,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     dispatched_reminder_anchors,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    CHECKPOINT_INDEX_COLUMNS,
     delta_history_path,
     require_checkpoint_messages_view,
 )
@@ -63,6 +72,32 @@ if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.service import (
         RolloutStorage,
     )
+
+
+def _order_ambient_notices(items: tuple[CanonicalItemRecord, ...]) -> tuple[CanonicalItemRecord, ...]:
+    """发布可与工具结果落盘交错，模型只能在同批结果结束后采用提醒。"""
+    if not any(item.semantic_kind == "runtime_notice" and item.turn_scope == "ambient" for item in items):
+        return items
+    batch_ends = {
+        item.projection_identity.model_call_id: index
+        for index, item in enumerate(items)
+        if item.semantic_kind == "tool_result" and item.projection_identity is not None
+        and item.projection_identity.model_call_id is not None
+    }
+    if not batch_ends:
+        return items
+    ordered: list[CanonicalItemRecord] = []
+    deferred: dict[int, list[CanonicalItemRecord]] = defaultdict(list)
+    batch_end = -1
+    for index, item in enumerate(items):
+        if item.semantic_kind in {"assistant_output", "reasoning", "tool_call"} and item.projection_identity is not None:
+            batch_end = max(batch_end, batch_ends.get(item.projection_identity.model_call_id, -1))
+        if index < batch_end and item.semantic_kind == "runtime_notice" and item.turn_scope == "ambient":
+            deferred[batch_end].append(item)
+            continue
+        ordered.append(item)
+        ordered.extend(deferred.pop(index, ()))
+    return tuple(ordered)
 
 
 class RolloutCheckpointQueriesMixin:
@@ -193,7 +228,7 @@ class RolloutCheckpointQueriesMixin:
         self, snapshot: RolloutReadSnapshot, checkpoint_id: str | None,
         *, channels: Sequence[str],
     ) -> dict[str, DeltaChannelHistory]:
-        """在一个冻结快照中沿真实父链恢复各通道，不物化无关 messages。"""
+        """messages 直接使用冻结选集，其它 Delta 通道沿真实父链恢复。"""
         remaining = {strict_text(channel, field="delta_history.channel") for channel in channels}
         result: dict[str, DeltaChannelHistory] = {channel: {"writes": []} for channel in channels}
         if not remaining:
@@ -204,15 +239,19 @@ class RolloutCheckpointQueriesMixin:
         )
         if index is None:
             return result
-        # 目标自己的 pending writes 由 Pregel 单独恢复；这里只验证其冻结指针。
-        self.checkpoint_values(
+        # 目标自己的 pending writes 由 Pregel 单独恢复。
+        local_channels = frozenset(remaining & {"messages"})
+        values = self.checkpoint_values(
             snapshot.session_id, snapshot.thread_id, snapshot.checkpoint_ns,
-            index, snapshot=snapshot, requested_channels=frozenset(),
+            index, snapshot=snapshot, requested_channels=local_channels, message_protocol=True,
         )
+        if "messages" in values:
+            result["messages"]["seed"] = values["messages"]
+            remaining.discard("messages")
         connection = self._storage._snapshot_connection(snapshot)
         for cursor in delta_history_path(
             connection, index.checkpoint_id, checkpoint_ns=snapshot.checkpoint_ns,
-            channels=channels,
+            channels=tuple(remaining),
         ):
             index = self.latest_checkpoint(
                 snapshot.session_id, snapshot.thread_id, snapshot.checkpoint_ns,
@@ -275,6 +314,7 @@ class RolloutCheckpointQueriesMixin:
             assert predecessor is not None
             selected_ids = (*(entry.ref.ref_id for entry in predecessor.selection
                               if entry.included and entry.ref.ref_type == "canonical_item"), *selected_tail)
+            inherited = {}
         else:
             selected_ids, _ = self.execution_context_selection(
                 snapshot.connection, session_id=snapshot.session_id, thread_id=snapshot.thread_id,
@@ -282,11 +322,21 @@ class RolloutCheckpointQueriesMixin:
                 predecessor=predecessor,
                 include_pending_notices=include_pending_notices,
             )
+            inherited = self._storage.read_shared_fork_items(snapshot.session_id, snapshot.thread_id)
         by_id = {item.item_id: item for item in self._storage.read_items(
             snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
-            item_ids=selected_ids, snapshot=snapshot,
+            item_ids=selected_ids, snapshot=snapshot, require_all=False,
         )}
-        return select_item_carriers(tuple(by_id[item_id] for item_id in selected_ids))
+        missing_ids = tuple(item_id for item_id in selected_ids if item_id not in by_id and item_id not in inherited)
+        if missing_ids:
+            inherited.update(self._storage.read_shared_fork_items(snapshot.session_id, snapshot.thread_id, missing_ids))
+        by_id.update((item_id, item) for item_id, (item, _) in inherited.items())
+        selected = tuple(by_id[item_id] for item_id in selected_ids)
+        if selected_tail is None:
+            selected = self._context.compactions.merge_shared_context(
+                snapshot.connection, tuple(item for item, _owner in inherited.values()), selected,
+            )
+        return _order_ambient_notices(select_item_carriers(selected))
 
     def precompaction_context_items(
         self, snapshot: RolloutReadSnapshot,
@@ -304,16 +354,21 @@ class RolloutCheckpointQueriesMixin:
         # parent 的有效成员加本次新提交成员，正是压缩前的选集；不能从完整
         # messages channel 或展示历史恢复早已压缩掉的发现。
         ids = tuple(row[0] for row in snapshot.connection.execute(
-            "SELECT member.item_id FROM context_view_items member LEFT JOIN context_view_items parent "
-            "ON parent.view_id=? AND parent.item_id=member.item_id "
+            "SELECT member.item_id FROM context_view_items member JOIN item_catalog item USING(item_id) "
+            "LEFT JOIN context_view_items parent ON parent.view_id=? AND parent.item_id=member.item_id "
             "WHERE member.view_id=? AND member.visible=1 AND member.source_kind='canonical' "
-            "AND (parent.context_selected=1 AND parent.visible=1 OR parent.item_id IS NULL) "
+            "AND (parent.context_selected=1 AND parent.visible=1 "
+            "OR parent.item_id IS NULL AND item.semantic_kind!='compaction_summary') "
             "ORDER BY member.logical_item_ordinal", (row[0], pending[2]),
         ).fetchall())
-        return tuple(self._storage.read_items(
+        local = {item.item_id: item for item in self._storage.read_items(
             snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
             item_ids=ids, snapshot=snapshot,
-        ))
+        )}
+        inherited = self._storage.read_shared_fork_items(snapshot.session_id, snapshot.thread_id)
+        return self._context.compactions.merge_shared_context(
+            snapshot.connection, tuple(item for item, _owner in inherited.values()), tuple(local[item_id] for item_id in ids),
+        )
 
     def execution_context_selection(
         self, connection: sqlite3.Connection, *, session_id: str, thread_id: str,
@@ -392,9 +447,12 @@ class RolloutCheckpointQueriesMixin:
             "UNION SELECT item_id FROM item_catalog WHERE ? AND semantic_kind='runtime_notice' "
             "AND turn_scope='pending_next_turn' UNION SELECT value FROM json_each(?)), candidates AS MATERIALIZED ("
             "SELECT possible.item_id FROM possible WHERE NOT EXISTS ("
-            "SELECT 1 FROM context_assembly_selections prior "
-            "WHERE prior.assembly_id=? AND prior.ref_type='canonical_item' AND prior.ref_id=possible.item_id "
-            "AND prior.included=1)) "
+            "SELECT 1 FROM context_assembly_selection_descriptions description "
+            "INDEXED BY context_assembly_selection_descriptions_ref "
+            "CROSS JOIN context_assemblies assembly ON assembly.assembly_id=? "
+            "CROSS JOIN context_assembly_selection_uses prior INDEXED BY context_assembly_selection_uses_description "
+            "ON prior.description_id=description.description_id AND prior.seal_sequence=assembly.seal_sequence "
+            "WHERE description.ref_type='canonical_item' AND description.ref_id=possible.item_id AND prior.included=1)) "
             "SELECT * FROM (SELECT item.item_id, member.context_ordinal, item.execution_id, "
             "item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' AS reminder, "
             "(item.execution_id=? AND (item.turn_scope IS NOT 'pending_next_turn' "
@@ -405,9 +463,11 @@ class RolloutCheckpointQueriesMixin:
             "AND (item.commit_id<=? OR item.execution_id=? AND item.commit_id<=?)) AS eligible "
             "FROM candidates candidate CROSS JOIN item_catalog item ON item.item_id=candidate.item_id "
             "CROSS JOIN executions execution ON execution.execution_id=item.execution_id "
-            "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
-            "CROSS JOIN context_view_item_blocks block ON block.block_id=member.block_id AND block.view_id=? "
+            "CROSS JOIN context_membership_items member ON member.item_sequence=item.item_sequence "
+            "CROSS JOIN context_block_page_entries entry INDEXED BY block_page_entry_source ON entry.block_id=member.block_id "
+            "CROSS JOIN context_views view ON view.view_id=? "
             "WHERE member.visible=1 AND member.context_selected=1 "
+            f"AND {page_in_set_sql('entry', 'view.block_set_sequence')} "
             "AND member.source_kind='display_only') WHERE eligible OR ? AND reminder ORDER BY context_ordinal",
             (tail_notices, admission.execution_id, restore_reminders or needs_reminders, tail_notices, inherited_assembly_id,
              admission.execution_id, needs_reminders, root_ordinal, session_id, thread_id,
@@ -443,6 +503,17 @@ class RolloutCheckpointQueriesMixin:
     ) -> list[int]:
         """执行状态、闭合校验与计划选择共用同一 typed carrier selection。"""
         return self._ordered_item_message_sequences(snapshot.connection, tuple(item.item_id for item in items))
+
+    def validate_selected_tool_boundary(
+        self, snapshot: RolloutReadSnapshot, *, items: Sequence[CanonicalItemRecord],
+    ) -> None:
+        """模型准备按实际选中的成员验证，不展开共享载体的未选工具。"""
+        sequences, declarations = read_selected_tool_carriers(
+            snapshot.connection,
+            "SELECT value AS item_id, key AS context_ordinal FROM json_each(?)",
+            (json.dumps([item.item_id for item in items]),),
+        )
+        ToolProtocolBoundary(snapshot.connection, sequences, selected_declarations=declarations).validate(len(sequences))
 
     @staticmethod
     def _ordered_item_message_sequences(connection: sqlite3.Connection, item_ids: tuple[str, ...]) -> list[int]:
@@ -482,8 +553,7 @@ class RolloutCheckpointQueriesMixin:
                 connection = snapshot.connection
                 before = (
                     connection.execute(
-                        "SELECT cv.control_sequence FROM checkpoints AS c "
-                        "LEFT JOIN context_views AS cv ON cv.view_id = c.view_id "
+                        "SELECT c.control_sequence FROM checkpoints AS c "
                         "WHERE c.checkpoint_id = ? AND (? IS NULL OR c.checkpoint_ns = ?)",
                         (before_checkpoint_id, checkpoint_ns, checkpoint_ns),
                     ).fetchone()
@@ -492,18 +562,14 @@ class RolloutCheckpointQueriesMixin:
                 )
                 query_limit = None if metadata_filter else limit
                 query = (
-                    "SELECT c.checkpoint_id, c.checkpoint_ns, c.commit_id, c.message_sequence, "
-                    "c.message_count, c.parent_checkpoint_id, c.view_id, c.branch_id, "
-                    "c.checkpoint_version, c.checkpoint_timestamp, c.checkpoint_json, "
-                    "c.metadata_json, c.versions_seen_type, c.versions_seen_blob, "
-                    "c.pending_sends_type, c.pending_sends_blob, cv.control_sequence "
-                    "FROM checkpoints AS c LEFT JOIN context_views AS cv ON cv.view_id = c.view_id "
+                    f"SELECT {CHECKPOINT_INDEX_COLUMNS},c.control_sequence "
+                    "FROM checkpoints AS c LEFT JOIN checkpoint_runtime runtime USING(checkpoint_id) "
                     "WHERE (? IS NULL OR c.checkpoint_ns = ?) AND c.status = 'active' "
-                    "AND (? IS NULL OR cv.control_sequence < ?) ORDER BY cv.control_sequence DESC"
+                    "AND (? IS NULL OR c.control_sequence < ?) ORDER BY c.control_sequence DESC"
                     + (" LIMIT ?" if query_limit is not None else "")
                 )
                 before_control_sequence = (
-                    strict_non_negative_int(before[0], field="checkpoint context_views.control_sequence")
+                    strict_non_negative_int(before[0], field="checkpoints.control_sequence")
                     if before is not None
                     else None
                 )
@@ -518,7 +584,7 @@ class RolloutCheckpointQueriesMixin:
                 # metadata 保留 Python 比较语义，不把缺省值或嵌套容器改成 SQL 比较。
                 for row in connection.execute(query, params):
                     # channel/metadata 变化可共用 item commit，创建顺序取 checkpoint 控制序。
-                    strict_non_negative_int(row[-1], field="checkpoint context_views.control_sequence")
+                    strict_non_negative_int(row[-1], field="checkpoints.control_sequence")
                     index = self._storage._checkpoint_index(row[:-1])
                     if metadata_filter:
                         metadata = self.metadata(index)
@@ -604,8 +670,6 @@ class RolloutCheckpointQueriesMixin:
                     )
                     has_messages = True
                     if requested_channels is not None and channel not in requested_channels:
-                        continue
-                    if message_protocol and state == "delta" and not include_execution_context and context_view_id_override is None:
                         continue
                     selection_view_id = None
                     execution_view_id = None
@@ -735,6 +799,10 @@ class RolloutCheckpointQueriesMixin:
         checkpoint = json.loads(index.checkpoint_json)
         if not isinstance(checkpoint, dict):
             raise TypeError("checkpoint core JSON 必须是对象")
+        # 已退役 core 只保留独立值，三个恒等字段由同一 checkpoint header 提供。
+        checkpoint.setdefault("id", index.checkpoint_id)
+        checkpoint.setdefault("v", index.checkpoint_version)
+        checkpoint.setdefault("ts", index.checkpoint_timestamp)
         checkpoint["channel_values"] = self.checkpoint_values(
             session_id,
             thread_id,
@@ -745,13 +813,9 @@ class RolloutCheckpointQueriesMixin:
             include_execution_context=include_execution_context,
             message_protocol=True,
         )
-        versions, updated, message_state = self.checkpoint_versions(snapshot, index.checkpoint_id)
+        versions, updated, _ = self.checkpoint_versions(snapshot, index.checkpoint_id)
         checkpoint["channel_versions"] = versions
         checkpoint["updated_channels"] = updated
-        connection = self._storage._snapshot_connection(snapshot)
-        if message_state == "delta":
-            # latest overlay 虽返回完整 selection，也不能掩盖其已登记增量依赖损坏。
-            delta_history_path(connection, index.checkpoint_id, checkpoint_ns=checkpoint_ns, channels=("messages",))
         checkpoint["versions_seen"] = self._storage.decode_value(
             (index.versions_seen_type, index.versions_seen_blob)
         )

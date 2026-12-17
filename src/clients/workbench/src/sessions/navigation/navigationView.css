@@ -9,8 +9,8 @@
 .native-navigation-diagnostic { margin: 0; padding: 12px 16px; }
 
 .archive-session-list { height: 100%; overflow: auto; padding: 4px 0; }
-.archive-session-list > :is(select, input, p) { margin: 2px 8px 4px; }
-.archive-session-list > :is(select, input) {
+.archive-session-list > :is(.archive-workspace-select, input, p) { margin: 2px 8px 4px; }
+.archive-session-list > :is(.archive-workspace-select, input) {
   width: calc(100% - 16px);
   min-height: 23px;
   padding: 2px 6px;
@@ -19,6 +19,10 @@
   color: var(--bt-input-foreground);
 }
 .archive-session-list > button { margin: 4px 8px; }
+.archive-workspace-select { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; }
+.archive-workspace-select > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-workspace-select > .codicon { flex: none; }
+.archive-workspace-select:is(:focus-visible, [aria-expanded="true"]) { outline: 1px solid var(--vscode-focusBorder); }
 .archive-session-row { display: flex; align-items: center; gap: 2px; padding: 0 5px 0 8px; }
 .archive-session-row:hover, .archive-session-row:focus-within { background: var(--bt-hover-background); }
 .archive-session-row > button:first-child { flex: 1; min-width: 0; justify-content: flex-start; }

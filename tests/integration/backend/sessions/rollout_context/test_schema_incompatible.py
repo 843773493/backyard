@@ -9,13 +9,15 @@ from pathlib import Path
 import pytest
 
 from app.core.identifier import create_uuid_hex
+from app.domain.itemized.errors import FormatDispatchError
 from app.domain.itemized.hashing import canonical_json_bytes, contribution_content_hash
+from app.domain.itemized.records import CANONICAL_ITEM_FORMAT_VERSION
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from tests.harness.python.run_context import TestRunContext
 
-FROZEN_SCHEMA3 = Path("tests/integration/backend/sessions/rollout_context/schema_v4_fixtures/schema3.sql")
+FROZEN_SCHEMA3 = Path("tests/integration/backend/sessions/rollout_context/frozen_schema3/schema3.sql")
 
 
 @pytest.fixture
@@ -101,14 +103,23 @@ def test_old_experimental_shape_is_rejected_without_source_rewrite(
 ) -> None:
     saver, session, thread, root, shape = incompatible_rollout
     before = _source_files(root)
-    with pytest.raises(RuntimeError, match="schema-incompatible") as caught:
+    format_rejection = shape == "frozen-schema3" and operation in {"open_read_snapshot", "read_items"}
+    if format_rejection:
+        error_type = FormatDispatchError
+        expected = rf"unsupported_rollout_format_version: current=2, expected={CANONICAL_ITEM_FORMAT_VERSION}"
+    else:
+        error_type = RuntimeError
+        expected = "schema-incompatible"
+    with pytest.raises(error_type, match=expected) as caught:
         if operation == "committed_tool_result_id":
             saver.committed_tool_result_id(session, thread, "model", "call")
         elif operation == "read_items":
             saver._storage.storage.read_items(session, thread)
         else:
             getattr(saver._storage.storage, operation)(session, thread_id=thread)
-    if "metadata" in shape or shape == "frozen-schema3":
+    if format_rejection:
+        assert "原件保留" in str(caught.value)
+    elif "metadata" in shape or shape == "frozen-schema3":
         assert "metadata" in str(caught.value)
     elif shape == "missing-tool-result-index":
         assert "ToolResult identity 索引" in str(caught.value)

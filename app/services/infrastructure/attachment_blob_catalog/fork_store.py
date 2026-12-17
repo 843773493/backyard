@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.identifier import create_uuid_hex
@@ -20,8 +21,8 @@ from app.core.resource_uri import (
 from app.core.session_catalog_store import SessionCreationRecord
 from app.core.session_control_store import SessionControlStore, ThreadCreationRecord
 from app.core.session_control_store.copy_attachment_settlement import (
+    get_copy_attachment_settlement,
     prepare_copy_attachment_settlement,
-    read_copy_attachment_settlements,
     transition_copy_attachment_settlement,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
@@ -45,6 +46,7 @@ from app.services.infrastructure.resource_platform.virtual_resources.resolver im
     check_resource_target,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
+    ResourceTargetAction,
     ResourceTargetContext,
     ResourceTargetFacts,
 )
@@ -54,6 +56,20 @@ from app.services.infrastructure.rollout_context.fork.source_capture import (
 from app.services.infrastructure.workspace_files.mutation_lock import (
     workspace_file_mutation_lock,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class SharedForkAttachmentTarget:
+    """同 Session 的附件保留绑定原 Thread 创建回执。"""
+
+    copy_operation_id: str
+    preimage_hash: str
+    target_session_id: str
+    target_thread_id: str
+
+    @classmethod
+    def from_creation(cls, session_id: str, record: ThreadCreationRecord) -> SharedForkAttachmentTarget:
+        return cls(record.thread_creation_idempotency_key, record.preimage_hash, session_id, record.child_thread_id)
 
 
 class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
@@ -119,17 +135,60 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
         return tuple(result)
 
     def capture_fork_attachments(self, record: ForkSourceCaptureRecord, *, references: Sequence[tuple[str, bool]], same_storage_owner: bool) -> tuple[ForkAttachmentDirectorySnapshot, ...]:
-        candidates = self._fork_candidates(source_session_id=record.source_session_id, source_thread_id=record.source_thread_id, references=references)
-        # 原 holder 贯穿基线重建、冻结 claim 与 capture；释放不能穿过二者的交接。
-        with self.directory_access(*candidates):
-            return self._capture_fork_attachments(record, candidates=candidates, same_storage_owner=same_storage_owner)
-
-    def _capture_fork_attachments(self, record: ForkSourceCaptureRecord, *, candidates, same_storage_owner: bool) -> tuple[ForkAttachmentDirectorySnapshot, ...]:
         request = json.loads(record.request_json)
         source_domain, target_domain = request["source_storage_domain_id"], request["target_storage_domain_id"]
         if source_domain != self.workspace_id or (source_domain == target_domain) != same_storage_owner:
             raise ValueError("fork_owner_overlap：目录资源域与实际 owner 不一致")
         choices = {choice["resource_uri"]: choice["action"] for choice in request["resources"]}
+        candidates = self._fork_candidates(source_session_id=record.source_session_id, source_thread_id=record.source_thread_id, references=references)
+        # 原 holder 贯穿基线重建、冻结 claim 与 capture；释放不能穿过二者的交接。
+        with self.directory_access(*candidates):
+            snapshots = self._prepare_fork_attachments(
+                record, source_thread_id=record.source_thread_id, source_session_id=record.source_session_id,
+                source_snapshot_id=record.snapshot_id, target_domain=target_domain,
+                target_gateway_id=request["target_gateway_id"], choices=choices, candidates=candidates,
+            )
+            for snapshot in snapshots:
+                if snapshot.availability != "available" or snapshot.target_action != "copy_snapshot":
+                    continue
+                directory = self._catalog.require_available_directory(snapshot.source_attachment_id)
+                source = resolve_attachment_directory(self._attachments_root, directory.relative_locator)
+                capture_root = capture_directory(self._sessions_root, record) / record.source_session_id
+                target = resolve_captured_directory(capture_root, snapshot.source_attachment_id)
+                with workspace_file_mutation_lock(self._workspace_root):
+                    if directory_manifest(source) != (snapshot.files, snapshot.directories):
+                        raise RuntimeError("附件目录在捕获后发生变化，拒绝混合版本")
+                    copy_directory_files(source, target, snapshot.files, snapshot.directories)
+                    if directory_manifest(source) != (snapshot.files, snapshot.directories):
+                        raise RuntimeError("附件目录在复制期间发生变化，拒绝混合版本")
+        return snapshots
+
+    def prepare_shared_fork_attachments(
+        self, target: SharedForkAttachmentTarget, *, source_thread_id: str,
+        references: Sequence[tuple[str, bool]], choices: Mapping[str, ResourceTargetAction],
+        target_gateway_id: str | None,
+    ) -> tuple[ForkAttachmentDirectorySnapshot, ...]:
+        candidates = self._fork_candidates(
+            source_session_id=target.target_session_id, source_thread_id=source_thread_id, references=references,
+        )
+        known = {alias for aliases, _, _ in candidates.values() for alias in aliases}
+        if unknown := choices.keys() - known:
+            raise ValueError(f"unknown_fork_resource: 来源冻结选择未登记附件: {sorted(unknown)}")
+        with self.directory_access(*candidates):
+            return self._prepare_fork_attachments(
+                target, source_session_id=target.target_session_id, source_thread_id=source_thread_id,
+                source_snapshot_id=target.target_thread_id, target_domain=self.workspace_id,
+                target_gateway_id=target_gateway_id, choices=choices, candidates=candidates,
+            )
+
+    def _prepare_fork_attachments(
+        self, record: ForkSourceCaptureRecord | SharedForkAttachmentTarget, *,
+        source_session_id: str, source_thread_id: str, source_snapshot_id: str,
+        target_domain: str, target_gateway_id: str | None,
+        choices: Mapping[str, ResourceTargetAction], candidates,
+    ) -> tuple[ForkAttachmentDirectorySnapshot, ...]:
+        source_domain = self.workspace_id
+        same_storage_owner = source_domain == target_domain
         previous = self._catalog.fork_attachment_snapshots(record.copy_operation_id, target_session_id=record.target_session_id, target_thread_id=record.target_thread_id)
         if previous:
             if {snapshot.source_attachment_id: ({snapshot.source_file_id, *snapshot.source_file_aliases}, snapshot.required) for snapshot in previous} != {key: (value[0], value[1]) for key, value in candidates.items()}:
@@ -159,7 +218,7 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
                 if not decision.available:
                     files, directories = (), ()
                 target_id = attachment_id if same_storage_owner else "att_" + create_uuid_hex(namespace="attachment_directory")
-                target_root_uri = resource_display_uri(scope="workspace", scope_id=target_domain, kind="attachments", tail_segments=(target_id,), gateway_authority=request["target_gateway_id"])
+                target_root_uri = resource_display_uri(scope="workspace", scope_id=target_domain, kind="attachments", tail_segments=(target_id,), gateway_authority=target_gateway_id)
                 source_uri = parse_attachment_uri(min(aliases), require_file=True)
                 children = source_uri.tail_segments[1:] if source_uri.kind == "attachments" else ("original", "content")
                 target_file_id = file_uri_child(target_root_uri, *children) if decision.available else min(aliases)
@@ -167,7 +226,7 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
                 source_file_id, *other_aliases = sorted(aliases)
                 snapshots.append(ForkAttachmentDirectorySnapshot(
                     source_attachment_id=attachment_id, source_file_id=source_file_id, source_file_aliases=tuple(other_aliases),
-                    source_session_id=record.source_session_id, source_thread_id=record.source_thread_id,
+                    source_session_id=source_session_id, source_thread_id=source_thread_id,
                     target_attachment_id=target_id, target_file_id=target_file_id,
                     target_session_id=record.target_session_id, target_thread_id=record.target_thread_id,
                     target_created_at=directory.created_at if same_storage_owner and directory is not None else self._clock().isoformat(),
@@ -181,20 +240,7 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
             for snapshot in result:
                 if snapshot.availability == "available":
                     self._fork_directory_manifest(snapshot.source_attachment_id)
-        self._catalog.prepare_fork_attachment_claims(copy_operation_id=record.copy_operation_id, source_snapshot_id=record.snapshot_id, operation_preimage_hash=record.preimage_hash, snapshots=result)
-        for snapshot in result:
-            if snapshot.availability != "available" or snapshot.target_action != "copy_snapshot":
-                continue
-            directory = self._catalog.require_available_directory(snapshot.source_attachment_id)
-            source = resolve_attachment_directory(self._attachments_root, directory.relative_locator)
-            capture_root = capture_directory(self._sessions_root, record) / record.source_session_id
-            target = resolve_captured_directory(capture_root, snapshot.source_attachment_id)
-            with workspace_file_mutation_lock(self._workspace_root):
-                if directory_manifest(source) != (snapshot.files, snapshot.directories):
-                    raise RuntimeError("附件目录在捕获后发生变化，拒绝混合版本")
-                copy_directory_files(source, target, snapshot.files, snapshot.directories)
-                if directory_manifest(source) != (snapshot.files, snapshot.directories):
-                    raise RuntimeError("附件目录在复制期间发生变化，拒绝混合版本")
+        self._catalog.prepare_fork_attachment_claims(copy_operation_id=record.copy_operation_id, source_snapshot_id=source_snapshot_id, operation_preimage_hash=record.preimage_hash, snapshots=result)
         return result
 
     def _fork_directory_manifest(self, attachment_id: str):
@@ -214,7 +260,7 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
         self._catalog.release_fork_export_claims(capture.copy_operation_id)
         await self.process_pending_directories()
     async def reserve_copy_attachments(
-        self, capture: ForkSourceCaptureRecord, creation: SessionCreationRecord | ThreadCreationRecord | None,
+        self, capture: ForkSourceCaptureRecord | SharedForkAttachmentTarget, creation: SessionCreationRecord | ThreadCreationRecord | None,
         snapshots: tuple[ForkAttachmentDirectorySnapshot, ...],
     ) -> None:
         claim_ids = tuple(sorted(item.claim_id for item in snapshots if item.claim_id is not None))
@@ -258,7 +304,7 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
             await observe_phase(capture.copy_operation_id, "copy.attachments.owner_reserved")
 
     async def finalize_copy_attachments(
-        self, capture: ForkSourceCaptureRecord, *, publication_preimage_hash: str,
+        self, capture: ForkSourceCaptureRecord | SharedForkAttachmentTarget, *, publication_preimage_hash: str,
     ) -> None:
         """publication 后独立取得 target gate；两个数据库事务顺序提交，不重叠。"""
         claim_ids = self._catalog.fork_attachment_claim_ids(capture.copy_operation_id)
@@ -271,8 +317,7 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
                 return
             control = self._open_control_store(capture.target_session_id)
             try:
-                records = {item.copy_operation_id: item for item in read_copy_attachment_settlements(control)}
-                record = records.get(capture.copy_operation_id)
+                record = get_copy_attachment_settlement(control, capture.copy_operation_id)
                 if record is None:
                     raise RuntimeError("copy attachment finalizer 缺少原 publication settlement")
                 if (record.target_session_id, record.target_thread_id, record.preimage_hash,
@@ -292,7 +337,7 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
             finally:
                 control.close()
 
-    def copy_resource_results(self, capture: ForkSourceCaptureRecord) -> list[dict[str, object]]:
+    def copy_resource_results(self, capture: ForkSourceCaptureRecord | SharedForkAttachmentTarget) -> list[dict[str, object]]:
         """读取冻结资源决策；响应必须完成原 finalizer，正文读取仍独立验证实时 owner。"""
         results = []
         for snapshot in self._catalog.fork_attachment_snapshots(
@@ -306,25 +351,31 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
             })
         return results
 
-    def mark_copy_published(self, capture: ForkSourceCaptureRecord, *, publication_preimage_hash: str) -> None:
+    def has_prepared_fork_attachments(self, target: SharedForkAttachmentTarget) -> bool:
+        return bool(self._catalog.fork_attachment_snapshots(
+            target.copy_operation_id, target_session_id=target.target_session_id, target_thread_id=target.target_thread_id,
+        ))
+
+    def mark_copy_published(self, capture: ForkSourceCaptureRecord | SharedForkAttachmentTarget, *, publication_preimage_hash: str) -> None:
         """publication 持有同一 target gate 时调用；通知失败不倒删已发布 target。"""
         if not self._catalog.fork_attachment_claim_ids(capture.copy_operation_id):
             return
         control = self._open_control_store(capture.target_session_id)
         try:
-            for record in read_copy_attachment_settlements(control):
-                if record.copy_operation_id != capture.copy_operation_id:
-                    continue
-                if record.publication_preimage_hash != publication_preimage_hash:
-                    raise RuntimeError("copy publication preimage 与 settlement 不一致")
-                if record.state == "preparing":
-                    transition_copy_attachment_settlement(control, record, state="published_pending_attachment_commit")
-                elif record.state not in {"published_pending_attachment_commit", "committed"}:
-                    raise RuntimeError("copy publication 不得复活 terminal target")
+            record = get_copy_attachment_settlement(control, capture.copy_operation_id)
+            if record is None or record.publication_preimage_hash != publication_preimage_hash:
+                raise RuntimeError("copy publication 缺少匹配的 settlement")
+            if record.state == "preparing":
+                transition_copy_attachment_settlement(control, record, state="published_pending_attachment_commit")
+            elif record.state not in {"published_pending_attachment_commit", "committed"}:
+                raise RuntimeError("copy publication 不得复活 terminal target")
         finally:
             control.close()
 
-    async def abort_copy_attachments(self, capture: ForkSourceCaptureRecord, creation: SessionCreationRecord | ThreadCreationRecord) -> None:
+    async def abort_copy_attachments(
+        self, capture: ForkSourceCaptureRecord | SharedForkAttachmentTarget,
+        creation: SessionCreationRecord | ThreadCreationRecord,
+    ) -> None:
         if isinstance(creation, ThreadCreationRecord):
             directory = self._path_resolver.resolve_session_node(capture.target_session_id)
             control = SessionControlStore(directory / "session-control.sqlite")
@@ -340,9 +391,10 @@ class ForkAttachmentStoreMixin(ForkAttachmentImportMixin):
         self._catalog.settle_fork_attachment_claims(copy_operation_id=capture.copy_operation_id, claim_ids=claim_ids, state="aborted", now=self._clock())
         control = SessionControlStore(directory / "session-control.sqlite")
         try:
-            for record in read_copy_attachment_settlements(control):
-                if record.copy_operation_id == capture.copy_operation_id and record.state == "preparing":
-                    transition_copy_attachment_settlement(control, record, state="aborted")
+            record = get_copy_attachment_settlement(control, capture.copy_operation_id)
+            if record is not None and record.state == "preparing":
+                transition_copy_attachment_settlement(control, record, state="aborted")
         finally:
             control.close()
-        await self.collect_fork_import_staging(capture.copy_operation_id)
+        if isinstance(capture, ForkSourceCaptureRecord):
+            await self.collect_fork_import_staging(capture.copy_operation_id)

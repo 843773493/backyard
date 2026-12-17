@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.messages import HumanMessage
@@ -21,6 +21,10 @@ from app.agents.execution_checkpoint import (
     AcceptedExecutionInput,
     checkpoint_accepted_execution_input,
     finalize_assistant_checkpoint,
+)
+from app.agents.extension_dispatch_batch import (
+    ExtensionDispatchBatch,
+    current_extension_dispatch_batch,
 )
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.agents.policy import parse_custom_tool_specs
@@ -74,6 +78,7 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
 from app.domain.model_plan import ExecutionModelPlanBinding
 from app.runtime.agent_runtime import AGENT_GRAPH_RECURSION_LIMIT
@@ -83,6 +88,9 @@ from app.schemas.internal_v2.message import AttachmentRef
 from app.services.business.message_display import DISPLAY_CONTENT_METADATA_KEY
 from app.services.infrastructure.config.state import (
     restore_environment_secret_references,
+)
+from app.services.infrastructure.mcp.extension_catalog import (
+    ExtensionCatalogUnavailableError,
 )
 from app.services.infrastructure.message_stream_store import (
     MessageStreamWriter,
@@ -106,6 +114,7 @@ from app.services.orchestration.execution_step.stream_bindings import (
     StepEventPublisher,
 )
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.tool_calls import ToolCallbackBinding
 from app.services.orchestration.message_stream.trace_observer import (
     MessageStreamTraceObserver,
 )
@@ -311,12 +320,20 @@ class StepRunner:
             else None
         )
 
-        async def publish_history_changed() -> None:
-            await event_publisher.publish(
-                EventType.STATUS_CHANGE,
-                {"status": "running", "reason": "internal_execution_history_changed",
-                 "execution_id": internal_history_id},
+        def publish_history_changed() -> None:
+            self.ports.message_stream_store.publish_history_changed(
+                session_id, thread_id, internal_execution_id=internal_history_id,
             )
+
+        async def publish_tool_anchors(items: Sequence[CanonicalItemRecord]) -> None:
+            if message_stream_writer is None:
+                return
+            payload = await run_sync_shielded(
+                checkpointer.transcript_tool_anchors, session_id, thread_id, items,
+                checkpoint_ns=rollout_checkpoint_ns,
+            )
+            if payload is not None:
+                await message_stream_writer.commit("tool.items_committed", payload)
 
         canonical_sink = CanonicalItemSink(
             checkpointer,
@@ -324,7 +341,8 @@ class StepRunner:
             thread_id=thread_id,
             checkpoint_ns=rollout_checkpoint_ns,
             committed_item_observer=self.ports.committed_item_observer,
-            on_history_changed=publish_history_changed if internal_history_id else None,
+            on_history_changed=publish_history_changed,
+            on_items_committed=publish_tool_anchors,
         )
         model_call_adapter = StepModelCallAdapter(
             checkpointer=checkpointer,
@@ -367,6 +385,7 @@ class StepRunner:
         job_token = agent_token = interruptible_phase_token = active_tool_name_token = None
         turn_scope = control_loop_stop_event = control_loop_task = None
         turn_scope_token = message_delta_token = execution_admission_token = model_plan_token = None
+        batch_token = None
 
         def validate_admission(value: ExecutionAdmission) -> None:
             if not isinstance(value, ExecutionAdmission):
@@ -459,7 +478,7 @@ class StepRunner:
                 ))
                 message_stream_writer = await asyncio.shield(stream_open_task)
             if internal_history_id is not None:
-                await publish_history_changed()
+                publish_history_changed()
             graph_binding = DEEP_AGENT_GRAPH_BINDING
             recovery_shape = None
             if resume_checkpoint_id is not None:
@@ -591,20 +610,28 @@ class StepRunner:
                 langgraph_thread_id=thread_id,
             )
 
-            def extension_skill_names_for_tool_call(tool_call_id: str, tool_id: str) -> tuple[str, ...]:
-                catalog = checkpointer.load_tool_call_extension_catalog(
-                    session_id, thread_id=thread_id, tool_call_id=tool_call_id,
-                    checkpoint_ns=rollout_checkpoint_ns, tool_ids=frozenset({tool_id}),
-                )
-                if not catalog.definitions:
-                    # 未知工具由原调用入口报告；说明归因不改变执行错误。
+            extension_batch = ExtensionDispatchBatch(session_id, thread_id)
+
+            async def extension_skill_names_for_tool_call(call: ToolCallbackBinding, tool_id: str) -> tuple[str, ...]:
+                try:
+                    frozen = await extension_batch.prepare(
+                        model_call_id=call.model_call_id, tool_call_id=call.tool_call_id,
+                        pending_calls=lambda: message_stream_runtime.unsettled_tool_calls_for_model(call.model_call_id),
+                        restore=lambda: run_sync_shielded(
+                            checkpointer.resolve_extension_dispatch_for_tool_call,
+                            session_id, thread_id=thread_id, tool_call_id=call.tool_call_id,
+                            model_call_id=call.model_call_id, checkpoint_ns=rollout_checkpoint_ns,
+                        ),
+                    )
+                except ExtensionCatalogUnavailableError:
+                    # 批次失败由原工具入口提交配对结果。此处保留开始事件。
                     return ()
-                definition, = catalog.definitions
-                if definition.metadata.tool_id != tool_id:
-                    raise RuntimeError("工具 Skill 归因与原封存 tool_id 不一致")
-                return tuple(
-                    association.skill_name for association in definition.skill_associations
-                    if association.status == "available"
+
+                return await run_sync_shielded(
+                    frozen.skill_names, tool_id,
+                    lambda snapshot, binding: checkpointer.read_resource_activation_payload(
+                        snapshot, binding, storage_owner=(session_id, thread_id), checkpoint_ns=rollout_checkpoint_ns,
+                    ),
                 )
 
             # 获取 lease 留在 admission/stream 的取消闭包中；建图在飞时不得释放 Job 槽。
@@ -680,6 +707,7 @@ class StepRunner:
                 await model_call_adapter.converge_final_checkpoint(final_message_id)
 
             config["metadata"] = {GRAPH_EXECUTION_METADATA: graph_execution_metadata(admission, graph_binding)}
+            batch_token = current_extension_dispatch_batch.set(extension_batch)
             retry_result = await run_agent_with_retries(
                 agent=agent,
                 checkpointer=checkpointer,
@@ -797,6 +825,8 @@ class StepRunner:
                 reset_current_execution_admission(execution_admission_token)
             if message_delta_token is not None:
                 reset_current_model_delta_sink(message_delta_token)
+            if batch_token is not None:
+                current_extension_dispatch_batch.reset(batch_token)
             if message_stream_runtime is not None:
                 clear_model_run_id_queue(message_stream_runtime)
             if turn_scope_token is not None:

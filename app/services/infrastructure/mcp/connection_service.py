@@ -34,6 +34,7 @@ from app.services.infrastructure.mcp.catalog_owner import (
     McpCatalogOwner,
     McpManagementSnapshot,
 )
+from app.services.infrastructure.mcp.extension_catalog import member_readiness
 from app.services.infrastructure.mcp.oauth import McpOAuthProvider
 from app.services.infrastructure.mcp.operation_store import McpConnectionOperationStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
@@ -396,6 +397,27 @@ class McpConnectionService:
                     await changed.wait()
             except TimeoutError:
                 return self._store.get(operation_id)
+
+    def continuation_block_reason(self, operation_id: str, *, connection_id: str) -> str | None:
+        """用原操作及当前发布目录核对继续资格。"""
+        operation, configuration_ref, disconnected = self._store.continuation_operation(operation_id)
+        if operation.connection_id != connection_id:
+            raise RuntimeError("MCP 等待操作的连接归属改变")
+        if operation.status != "succeeded" or operation.action != "connect":
+            return f"operation_{operation.status}"
+        if not any(server.server_id == operation.server_id and server.status == "ready"
+                   for server in self._owner.list_servers()):
+            return "connection_not_ready"
+        if disconnected:
+            return "connection_replaced"
+        if configuration_ref != self._configuration_ref(operation.server_id):
+            return "connection_configuration_changed"
+        return None
+
+    def continuation_catalog_member(self, server_id: str) -> tuple[str, str] | None:
+        """只有已发布工具能证明模型冻结目录包含当前可执行连接。"""
+        return next(((server_id, member.revision) for member in self._owner.binding_snapshot().members
+                     if member.server_id == server_id and member_readiness(member) == "ready"), None)
 
     def authorization(self, operation_id: str) -> McpAuthorizationDTO:
         operation = self._store.get(operation_id)

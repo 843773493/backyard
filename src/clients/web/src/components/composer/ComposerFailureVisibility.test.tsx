@@ -65,8 +65,8 @@ function appState(agents: Agent[]): AppState {
     },
     agents,
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
     currentGoal: null,
     currentGoalSessionId: null,
     goalLoading: false,
@@ -178,8 +178,8 @@ describe("Composer 切换类动作失败必须可见", () => {
       expect(renderer.root.findAllByProps({ role: "alert" }).some(node => node.children.includes("重试请求未受理"))).toBe(true);
       await submit();
       expect(calls).toEqual([
-        ["msg_user", "retry_failed", "原始问题", undefined, []],
-        ["msg_user", "retry_failed", "原始问题", undefined, []],
+        [stopped.turnId, "retry_failed"],
+        [stopped.turnId, "retry_failed"],
       ]);
       expect(renderer.root.findAllByType("dialog")).toHaveLength(0);
     } finally {
@@ -199,7 +199,7 @@ describe("Composer 切换类动作失败必须可见", () => {
     act(() => renderer.unmount());
   });
 
-  test("当前 Goal 在统一持续任务列表中展示，不再增加独立 Goal 入口", () => {
+  test("当前会话目标 在统一持续任务列表中展示，不再增加独立 Goal 入口", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
     state.currentGoal = {
@@ -344,7 +344,7 @@ describe("Composer 切换类动作失败必须可见", () => {
   test("暂停控制失败不产生未处理 rejection 且界面可见", async () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
-    state.activeJobIdsBySession.set(SCOPE_KEY, "job_running");
+    state.activeJobIdsByThreadScope.set(SCOPE_KEY, "job_running");
     const snapshot = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
       state: "running" as const, advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 };
     const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, _session, _thread, listener) => {

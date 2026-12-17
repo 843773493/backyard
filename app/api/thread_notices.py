@@ -41,11 +41,12 @@ async def list_activity_notices(
     turn_id: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
     execution_id: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
     after: Annotated[NoticeId | None, Query()] = None,
+    before: Annotated[NoticeId | None, Query()] = None,
 ):
-    if (turn_id is None) == (after is None) or (after is not None and execution_id is not None):
+    if sum(value is not None for value in (turn_id, after, before)) != 1 or (turn_id is None and execution_id is not None):
         raise HTTPException(422, "活动提醒需要 Turn 身份或续读位置")
     try:
-        page = await service.activities(session_id, thread_id, turn_id=turn_id, execution_id=execution_id, after=after)
+        page = await service.activities(session_id, thread_id, turn_id=turn_id, execution_id=execution_id, after=after, before=before)
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except (ClientStateConflictError, SessionDeletionPendingError) as error:

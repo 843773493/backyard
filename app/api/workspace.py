@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import (
+    get_file_tree_shortcut_store,
     get_workspace_file_watch_service,
     get_workspace_service,
     verify_local_token,
@@ -45,6 +46,8 @@ from app.protocol.event_stream import (
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.schemas.internal_v2.workspace import (
+    FileTreeShortcutDTO,
+    FileTreeShortcutRequest,
     WorkspaceContextDTO,
     WorkspaceDTO,
     WorkspaceFileChangeBatchDTO,
@@ -94,6 +97,7 @@ from app.schemas.internal_v2.workspace_file_operations import (
 from app.services.business.session_navigation.operations_service import (
     local_navigation_scope,
 )
+from app.services.infrastructure.file_tree_shortcut_store import FileTreeShortcutStore
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileChangeBatch,
     WorkspaceFileWatchService,
@@ -577,6 +581,21 @@ async def get_workspace_file_roots(
     return APIResponse(data=await workspace_service.file_roots(), request_id=request_id)
 
 
+@router.get("/files/display-path", response_model=APIResponse[str], summary="复制目标主机上的文件路径")
+async def get_workspace_file_display_path(
+    uri: Annotated[str, Query(min_length=1, max_length=8192, pattern=r"^boxteam://")],
+    relative: bool,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+):
+    try:
+        path = await workspace_service.file_display_path(uri, relative=relative)
+        return APIResponse(data=path, request_id=request_id)
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+
+
 @router.post("/files/references", response_model=APIResponse[WorkspaceFileReferencesDTO])
 async def resolve_workspace_file_references(
     payload: WorkspaceFileReferencesRequest,
@@ -1057,6 +1076,44 @@ async def get_workspace_file_operations(
         raise HTTPException(status_code=404, detail=file_access_error_detail(error)) from error
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=report_failure(error, detail=file_access_error_detail(error))) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+async def list_workspace_file_shortcuts(
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
+):
+    result = await asyncio.to_thread(shortcut_store.read_workspace_shortcuts)
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+async def add_workspace_file_shortcut(
+    payload: FileTreeShortcutRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
+):
+    try:
+        result = await asyncio.to_thread(shortcut_store.add_workspace_shortcut, path=payload.path, label=payload.label)
+    except (FileNotFoundError, NotADirectoryError, ValueError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.delete("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+async def remove_workspace_file_shortcut(
+    path: Annotated[str, Query(min_length=1, max_length=4096)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    shortcut_store: Annotated[FileTreeShortcutStore, Depends(get_file_tree_shortcut_store)],
+):
+    try:
+        result = await asyncio.to_thread(shortcut_store.remove_workspace_shortcut, path=path)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
 
 

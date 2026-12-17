@@ -40,11 +40,7 @@ def make_request(
     resolved_target = target or make_address()
     return CommunicationSendRequest(
         source=source or make_address(),
-        target_binding=ResolvedMainTargetBinding(
-            target_session_id=resolved_target.session_id,
-            target_main_thread_id=resolved_target.thread_id,
-            target=resolved_target,
-        ),
+        target=resolved_target,
         send_operation_id=operation_id,
         payload=payload or CommunicationPayload(content="你好"),
     )
@@ -59,7 +55,7 @@ def make_existing(
         source=request.source,
         send_operation_id=request.send_operation_id,
         communication_id=communication_id,
-        target=request.target_binding.target,
+        target=request.target,
         payload_hash=resolve_request_preimage_hash(request),
     )
 
@@ -84,7 +80,7 @@ def test_global_thread_address_rejects_non_canonical_ids() -> None:
         )
 
 
-def test_target_binding_rejects_child_thread_as_target() -> None:
+def test_session_lookup_binding_rejects_inconsistent_main_pointer() -> None:
     target = make_address()
     with pytest.raises(CommunicationContractError, match="communication-target-not-main"):
         ResolvedMainTargetBinding(
@@ -133,7 +129,7 @@ def test_same_operation_different_payload_conflicts() -> None:
     existing = make_existing(request)
     retry = make_request(
         source=request.source,
-        target=request.target_binding.target,
+        target=request.target,
         operation_id=request.send_operation_id,
         payload=CommunicationPayload(content="改写后的内容"),
     )
@@ -172,7 +168,7 @@ def test_both_idempotent_hit_paths_return_identical_decision() -> None:
     )
     other_operation = make_request(
         source=request.source,
-        target=request.target_binding.target,
+        target=request.target,
         operation_id="op-3",
         payload=request.payload,
     )
@@ -189,7 +185,7 @@ def test_same_communication_id_different_payload_conflicts() -> None:
     existing = make_existing(request, communication_id="comm_shared")
     other = make_request(
         source=request.source,
-        target=request.target_binding.target,
+        target=request.target,
         operation_id="op-3",
         payload=CommunicationPayload(content="另一条消息"),
     )

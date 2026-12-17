@@ -87,6 +87,7 @@ from tests.integration.backend.sessions.rollout_context.test_derived_summary_req
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.unit.services.business.session_service_test_support import (
     SessionServiceConfigStub,
 )
@@ -181,12 +182,16 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
               "api_mode": {"protocol": "chat_completions", "model_info": {}, "supports_reasoning": {}}}
     model_plan = {"config_revision": "config-first", "model_plan_id": "summary", "model_plan_name": "摘要",
                   "models": [recipe]}
-    frozen_ref = saver.freeze_derived_input(session, thread, task_id="derived-handler-task", plan_id="derived-handler-plan",
-        instruction="归纳已提交资料", allowed_tool_ids=(), deadline=deadline, max_model_calls=1,
-        submission_hash=sha256_jcs({"input": "handler"}), model_plan=model_plan,
-        initial_sources=freeze_initial_derived_sources(agent_id="default",
-            runtime_config={"system_prompt": "初始冻结规则", "runtime_identity_description": "独立派生"},
-            config_revision="config-first", provider_candidates=(("summary", "summary"),)))
+
+    def freeze(task_id, plan_id):
+        return saver.freeze_derived_input(session, thread, task_id=task_id, plan_id=plan_id,
+            instruction="归纳已提交资料", allowed_tool_ids=(), deadline=deadline, max_model_calls=1,
+            submission_hash=sha256_jcs({"input": "handler"}), model_plan=model_plan,
+            initial_sources=freeze_initial_derived_sources(agent_id="default",
+                runtime_config={"system_prompt": "初始冻结规则", "runtime_identity_description": "独立派生"},
+                config_revision="config-first", provider_candidates=(("summary", "summary"),)))
+
+    frozen_ref = freeze("derived-handler-task", "derived-handler-plan")
     preparations = []
 
     async def prepare_frozen_model_plan_binding(frozen):
@@ -271,6 +276,39 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
         assert derived_trace.read_events(session) == events
         assert len(preparations) == 1
         assert summary_model[1].transport.hit_counts == {0: 1}
+        if sealed:
+            assert saver._storage.executions.mark_turn_terminal_status(
+                session_id=session, thread_id=thread, turn_id=parent["snapshot"].turn_id, status="cancelled",
+            )
+            for index in range(3):
+                task_id = f"derived-handler-later-{index}"
+                ref = freeze(task_id, f"derived-handler-later-plan-{index}")
+                await registry.spawn_derived(session_id=session, thread_id=thread, agent_id="default",
+                    task_id=task_id, descriptor=BackgroundTaskDescriptor(kind=handler.kind, version=handler.version,
+                        payload={"input_ref": ref.to_dict(), "checkpoint_ns": "", "deadline": deadline.isoformat()}))
+                async with asyncio.timeout(20):
+                    while (later := registry.get_handle(session, task_id)).status in {"pending", "running"}:
+                        await asyncio.sleep(0.01)
+                assert later.status == "completed", later.metadata
+            assert saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) == 4
+            with pytest.raises(KeyError, match="context-request-expired"):
+                saver.get_context_assembly(session, thread, assembly_id=snapshot.assembly_id)
+            assert read_retained_request_snapshots(saver._storage, session, thread) == (parent["snapshot"],)
+            assert saver._storage.assemblies.latest_context_activation_identity(session, thread, checkpoint_ns="") == (
+                parent["snapshot"].assembly_id, parent["snapshot"].plan_hash, parent["snapshot"].request_hash,
+            )
+            assert (await handler.reconcile(current)).result == result
+            assert summary_model[1].transport.hit_counts == {0: 4}
+            follow_up = saver.accept_turn(
+                session, thread_id=thread, accepted_ingress_id="post-retirement",
+                acceptance_idempotency_key="post-retirement", job_id="post-retirement",
+                admission_idempotency_key="post-retirement", payload="继续刚才的对话", payload_kind="text",
+            )
+            next_call = prepare("normal-after-derived-retirement", accepted_turn=follow_up)
+            previous_messages = parent["snapshot"].request_hash_preimage["messages"]
+            assert next_call["snapshot"].request_hash_preimage["messages"][:len(previous_messages)] == previous_messages
+            assert [message["content"] for message in next_call["snapshot"].request_hash_preimage["messages"]
+                    if message["role"] == "user"] == ["独立草稿", "继续刚才的对话"]
     finally:
         await registry.stop()
 

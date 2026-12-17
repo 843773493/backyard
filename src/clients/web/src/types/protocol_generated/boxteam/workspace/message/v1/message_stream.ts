@@ -472,6 +472,24 @@ export interface BlockCompleted {
   partial?: boolean | undefined;
 }
 
+export interface ToolItemAnchor {
+  item_id: string;
+  view_id: string;
+  view_revision: number;
+}
+
+export interface CommittedToolItems {
+  view_id: string;
+  view_revision: number;
+  items: CommittedToolItems_Item[];
+}
+
+export interface CommittedToolItems_Item {
+  tool_call_id: string;
+  item_id: string;
+  is_result?: boolean | undefined;
+}
+
 export interface ToolCall {
   tool_call_id: string;
   tool_name: string;
@@ -492,6 +510,8 @@ export interface ToolCall {
   /** 仅为 Provider 调用数组的来源顺序，不是 Item 身份或消息组 ordinal。 */
   provider_call_index?: number | undefined;
   model_call_id?: string | undefined;
+  arguments_anchor: ToolItemAnchor | undefined;
+  result_anchor: ToolItemAnchor | undefined;
 }
 
 export interface ToolCallDelta {
@@ -773,6 +793,7 @@ export interface MessageStreamEvent {
     | { $case: "stream_snapshot"; stream_snapshot: StreamSnapshot }
     | { $case: "activity"; activity: Activity }
     | { $case: "model_usage"; model_usage: ModelUsage }
+    | { $case: "tool_items_committed"; tool_items_committed: CommittedToolItems }
     | undefined;
 }
 
@@ -1224,6 +1245,125 @@ export const BlockCompleted: MessageFns<BlockCompleted> = {
   },
 };
 
+function createBaseToolItemAnchor(): ToolItemAnchor {
+  return { item_id: "", view_id: "", view_revision: 0 };
+}
+
+export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
+  fromJSON(object: any): ToolItemAnchor {
+    return {
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
+      view_id: isSet(object.view_id) ? globalThis.String(object.view_id) : "",
+      view_revision: isSet(object.view_revision) ? globalThis.Number(object.view_revision) : 0,
+    };
+  },
+
+  toJSON(message: ToolItemAnchor): unknown {
+    const obj: any = {};
+    if (message.item_id !== "") {
+      obj.item_id = message.item_id;
+    }
+    if (message.view_id !== "") {
+      obj.view_id = message.view_id;
+    }
+    if (message.view_revision !== 0) {
+      obj.view_revision = Math.round(message.view_revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ToolItemAnchor>, I>>(base?: I): ToolItemAnchor {
+    return ToolItemAnchor.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ToolItemAnchor>, I>>(object: I): ToolItemAnchor {
+    const message = createBaseToolItemAnchor();
+    message.item_id = object.item_id ?? "";
+    message.view_id = object.view_id ?? "";
+    message.view_revision = object.view_revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseCommittedToolItems(): CommittedToolItems {
+  return { view_id: "", view_revision: 0, items: [] };
+}
+
+export const CommittedToolItems: MessageFns<CommittedToolItems> = {
+  fromJSON(object: any): CommittedToolItems {
+    return {
+      view_id: isSet(object.view_id) ? globalThis.String(object.view_id) : "",
+      view_revision: isSet(object.view_revision) ? globalThis.Number(object.view_revision) : 0,
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => CommittedToolItems_Item.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: CommittedToolItems): unknown {
+    const obj: any = {};
+    if (message.view_id !== "") {
+      obj.view_id = message.view_id;
+    }
+    if (message.view_revision !== 0) {
+      obj.view_revision = Math.round(message.view_revision);
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => CommittedToolItems_Item.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CommittedToolItems>, I>>(base?: I): CommittedToolItems {
+    return CommittedToolItems.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CommittedToolItems>, I>>(object: I): CommittedToolItems {
+    const message = createBaseCommittedToolItems();
+    message.view_id = object.view_id ?? "";
+    message.view_revision = object.view_revision ?? 0;
+    message.items = object.items?.map((e) => CommittedToolItems_Item.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseCommittedToolItems_Item(): CommittedToolItems_Item {
+  return { tool_call_id: "", item_id: "", is_result: undefined };
+}
+
+export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
+  fromJSON(object: any): CommittedToolItems_Item {
+    return {
+      tool_call_id: isSet(object.tool_call_id) ? globalThis.String(object.tool_call_id) : "",
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
+      is_result: isSet(object.is_result) ? globalThis.Boolean(object.is_result) : undefined,
+    };
+  },
+
+  toJSON(message: CommittedToolItems_Item): unknown {
+    const obj: any = {};
+    if (message.tool_call_id !== "") {
+      obj.tool_call_id = message.tool_call_id;
+    }
+    if (message.item_id !== "") {
+      obj.item_id = message.item_id;
+    }
+    if (message.is_result !== undefined) {
+      obj.is_result = message.is_result;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<CommittedToolItems_Item>, I>>(base?: I): CommittedToolItems_Item {
+    return CommittedToolItems_Item.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CommittedToolItems_Item>, I>>(object: I): CommittedToolItems_Item {
+    const message = createBaseCommittedToolItems_Item();
+    message.tool_call_id = object.tool_call_id ?? "";
+    message.item_id = object.item_id ?? "";
+    message.is_result = object.is_result ?? undefined;
+    return message;
+  },
+};
+
 function createBaseToolCall(): ToolCall {
   return {
     tool_call_id: "",
@@ -1242,6 +1382,8 @@ function createBaseToolCall(): ToolCall {
     tool_attempt_id: undefined,
     provider_call_index: undefined,
     model_call_id: undefined,
+    arguments_anchor: undefined,
+    result_anchor: undefined,
   };
 }
 
@@ -1266,6 +1408,8 @@ export const ToolCall: MessageFns<ToolCall> = {
         ? globalThis.Number(object.provider_call_index)
         : undefined,
       model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      arguments_anchor: isSet(object.arguments_anchor) ? ToolItemAnchor.fromJSON(object.arguments_anchor) : undefined,
+      result_anchor: isSet(object.result_anchor) ? ToolItemAnchor.fromJSON(object.result_anchor) : undefined,
     };
   },
 
@@ -1319,6 +1463,12 @@ export const ToolCall: MessageFns<ToolCall> = {
     if (message.model_call_id !== undefined) {
       obj.model_call_id = message.model_call_id;
     }
+    if (message.arguments_anchor !== undefined) {
+      obj.arguments_anchor = ToolItemAnchor.toJSON(message.arguments_anchor);
+    }
+    if (message.result_anchor !== undefined) {
+      obj.result_anchor = ToolItemAnchor.toJSON(message.result_anchor);
+    }
     return obj;
   },
 
@@ -1343,6 +1493,12 @@ export const ToolCall: MessageFns<ToolCall> = {
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     message.provider_call_index = object.provider_call_index ?? undefined;
     message.model_call_id = object.model_call_id ?? undefined;
+    message.arguments_anchor = (object.arguments_anchor !== undefined && object.arguments_anchor !== null)
+      ? ToolItemAnchor.fromPartial(object.arguments_anchor)
+      : undefined;
+    message.result_anchor = (object.result_anchor !== undefined && object.result_anchor !== null)
+      ? ToolItemAnchor.fromPartial(object.result_anchor)
+      : undefined;
     return message;
   },
 };
@@ -2972,6 +3128,11 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
         ? { $case: "activity", activity: Activity.fromJSON(object.activity) }
         : isSet(object.model_usage)
         ? { $case: "model_usage", model_usage: ModelUsage.fromJSON(object.model_usage) }
+        : isSet(object.tool_items_committed)
+        ? {
+          $case: "tool_items_committed",
+          tool_items_committed: CommittedToolItems.fromJSON(object.tool_items_committed),
+        }
         : undefined,
     };
   },
@@ -3071,6 +3232,8 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
       obj.activity = Activity.toJSON(message.payload.activity);
     } else if (message.payload?.$case === "model_usage") {
       obj.model_usage = ModelUsage.toJSON(message.payload.model_usage);
+    } else if (message.payload?.$case === "tool_items_committed") {
+      obj.tool_items_committed = CommittedToolItems.toJSON(message.payload.tool_items_committed);
     }
     return obj;
   },
@@ -3272,6 +3435,15 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
       case "model_usage": {
         if (object.payload?.model_usage !== undefined && object.payload?.model_usage !== null) {
           message.payload = { $case: "model_usage", model_usage: ModelUsage.fromPartial(object.payload.model_usage) };
+        }
+        break;
+      }
+      case "tool_items_committed": {
+        if (object.payload?.tool_items_committed !== undefined && object.payload?.tool_items_committed !== null) {
+          message.payload = {
+            $case: "tool_items_committed",
+            tool_items_committed: CommittedToolItems.fromPartial(object.payload.tool_items_committed),
+          };
         }
         break;
       }

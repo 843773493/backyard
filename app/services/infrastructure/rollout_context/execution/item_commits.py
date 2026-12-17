@@ -466,19 +466,12 @@ class CanonicalItemCommitMixin:
                             connection, item.turn_id, sequence, message_id, role,
                             branch_id, timestamp,
                         )
-            if new_message_sequences:
-                commit_update = connection.execute(
-                    "UPDATE storage_commits SET first_message_sequence = ?, "
-                    "last_message_sequence = ? WHERE commit_id = ?",
-                    (min(new_message_sequences), max(new_message_sequences), commit_id),
-                )
-                if commit_update.rowcount != 1:
-                    raise RuntimeError("canonical append commit message sequence 更新失败")
+            if new_message_sequences or (execution_origin == "internal" and pending):
                 meta_update = connection.execute(
                     "UPDATE database_meta SET last_message_sequence = ?, "
                     "history_view_revision = history_view_revision + 1, updated_at = ? "
                     "WHERE singleton_id = 1",
-                    (max(new_message_sequences), timestamp),
+                    (new_message_sequences[-1] if new_message_sequences else previous_message_sequence, timestamp),
                 )
                 if meta_update.rowcount != 1:
                     raise RuntimeError("canonical append message sequence 元数据更新失败")

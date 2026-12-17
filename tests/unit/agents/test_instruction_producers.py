@@ -68,28 +68,28 @@ def test_root_placement_is_declared_by_owner_only() -> None:
 
 def test_conditional_producer_requires_exact_toolset_policy() -> None:
     spec = _instruction_producer_spec(
-        producer_id="R03",
-        source_id="instruction:team-coordination-policy",
-        source_kind="team_coordination_policy",
-        name="team-coordination-policy",
-        content="Team collaboration is event-driven.",
-        policy_key="team_coordination",
+        producer_id="R04",
+        source_id="instruction:todo-list",
+        source_kind="todo_list",
+        name="todo-list",
+        content="Use write_todos for complex work.",
+        policy_key="todo_list",
     )
     assert spec.is_conditional is True
-    assert_toolset_policy_binding(spec, ("team_coordination",))
+    assert_toolset_policy_binding(spec, ("todo_list",))
     with pytest.raises(InstructionProducerError) as excinfo:
-        assert_toolset_policy_binding(spec, ("todo_list",))
+        assert_toolset_policy_binding(spec, ("skill_catalog",))
     assert excinfo.value.code == "instruction-producer-policy-mismatch"
     with pytest.raises(InstructionProducerError) as unknown:
         assert_toolset_policy_binding(spec, ("nope",))  # type: ignore[arg-type]
     assert unknown.value.code == "instruction-producer-policy-unknown"
     with pytest.raises(InstructionProducerError):
         _instruction_producer_spec(
-            producer_id="R03",
-            source_id="instruction:team-coordination-policy",
-            source_kind="team_coordination_policy",
-            name="team-coordination-policy",
-            policy_key="team_coordination",
+            producer_id="R04",
+            source_id="instruction:todo-list",
+            source_kind="todo_list",
+            name="todo-list",
+            policy_key="todo_list",
             root_placement="tail_only",
         )
 
@@ -175,10 +175,8 @@ def test_toolset_policy_keys_are_deterministic_and_content_free() -> None:
     keys = build_toolset_policy_keys(
         ("grep", "write_todos", "compact_conversation", "skill_load", "manage_task"),
         persistent_tasks=True,
-        team_tools_discoverable=True,
     )
     assert keys == (
-        "team_coordination",
         "todo_list",
         "compact_conversation",
         "filesystem_rules",

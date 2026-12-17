@@ -44,6 +44,9 @@ from app.domain.itemized.plans.contributions import (
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.mcp.extension_catalog import MCP_GUIDANCE_SOURCE_ID
+from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
+    MEMORY_CONTEXT_SOURCE,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
     index_source_frames,
 )
@@ -190,6 +193,7 @@ def compile_prefix_context(
     retained_source_bodies: Mapping[str, object] | None = None,
     allow_provider_reprojection: bool = False,
     deselected_source_ids: frozenset[str] = frozenset(),
+    withdrawn_memory_refs: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[ContextRequestPlan, ContextSealPreparation]:
     """同 epoch 精确继承已封存 prefix，只在真实边界重编 root。"""
     tool_ref = plan.tool_set_refs[0]
@@ -197,6 +201,7 @@ def compile_prefix_context(
     compatibility_key = tool_set.compatibility_key(tool_ref)
     previous_binding = previous.seal_binding if previous is not None else None
     provider_reprojection = False
+    memory_rebuild = False
     if previous is not None and previous_binding is None:
         raise RuntimeError("context-seal-binding-required: applied assembly 缺少 epoch binding")
     if previous_binding is None or initial_assembly:
@@ -211,6 +216,12 @@ def compile_prefix_context(
             provider_profile=provider_profile, tool_compatibility_key=compatibility_key,
             transition=transition, turn_id=turn_id,
         )
+    elif withdrawn_memory_refs and provider_profile == previous_binding.prefix.state.provider_profile:
+        state = open_rebuild_epoch(
+            previous_binding.prefix.state, reason=EpochReason.MEMORY_SOURCE_WITHDRAWN,
+            provider_profile=provider_profile, tool_compatibility_key=compatibility_key, turn_id=turn_id,
+        )
+        memory_rebuild = True
     elif (
         allow_provider_reprojection
         and provider_profile != previous_binding.prefix.state.provider_profile
@@ -222,9 +233,10 @@ def compile_prefix_context(
             turn_id=turn_id,
         )
         provider_reprojection = True
+        memory_rebuild = bool(withdrawn_memory_refs)
     else:
         state = previous_binding.prefix.state
-    rebuilding = not state.epoch_applied and not provider_reprojection
+    rebuilding = not state.epoch_applied and not (provider_reprojection or memory_rebuild)
     source_rebuild = transition is not None and transition.reason in {EpochReason.REWIND, EpochReason.COMPACTION}
     rewind_binding = None
     if state.epoch.reason == EpochReason.REWIND and rebuilding and retained_source_assembly is not None:
@@ -250,16 +262,30 @@ def compile_prefix_context(
     by_contribution = {source.contribution_id: source for source in plan.contributions}
     selected_identities: list[tuple[str, ...]] = []
     root = previous_binding.root if previous_binding is not None else None
-    if provider_reprojection:
+    if provider_reprojection or memory_rebuild:
         # 复用原封存的正文、角色、身份与顺序；不重新观察来源或重编 root。
         if root is not None:
             root = replace(root, epoch=state.epoch, provider_profile=provider_profile)
-        state = replace(state, frames=tuple(replace(
-            frame, provider_profile=provider_profile,
-            item_refs=(AppendedItemRef(
-                "source_item", f"root:{root.epoch.token}", "compiled-root", root.frame_hash(), "tracked",
-            ),) if frame.role == "system" and root is not None else frame.item_refs,
-        ) for frame in previous_binding.prefix.state.frames))
+        retained_frames = []
+        for frame in previous_binding.prefix.state.frames:
+            refs = tuple(ref for ref in frame.item_refs if (ref.ref_id, ref.source_revision) not in withdrawn_memory_refs)
+            if not refs:
+                continue
+            content = frame.content
+            if len(refs) != len(frame.item_refs):
+                kept = {(ref.source_identity, ref.source_revision) for ref in refs}
+                content = render_source_blocks(tuple(
+                    block for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol)
+                    if (block.source_identity, block.revision) in kept
+                ), version=frame.source_protocol)
+            if frame.role == "system" and root is not None:
+                refs = (AppendedItemRef(
+                    "source_item", f"root:{root.epoch.token}", "compiled-root", root.frame_hash(), "tracked",
+                ),)
+            retained_frames.append(replace(
+                frame, ordinal=len(retained_frames) + 1, provider_profile=provider_profile, item_refs=refs, content=content,
+            ))
+        state = replace(state, frames=tuple(retained_frames))
     frames: list[ProviderProfileItemFrame] = []
     if rebuilding:
         candidates: dict[str, tuple[RootCandidateSource, tuple[str, ...]]] = {}
@@ -341,7 +367,8 @@ def compile_prefix_context(
             ))
     elif previous is not None:
         for entry in previous.selection:
-            if entry.included and entry.ref.ref_type != "tool_set":
+            if (entry.included and entry.ref.ref_type != "tool_set"
+                    and (entry.ref.ref_id, entry.ref.source_revision) not in withdrawn_memory_refs):
                 identity = selection_ref_identity(entry.ref)
                 if identity not in by_identity:
                     raise RuntimeError(
@@ -364,6 +391,8 @@ def compile_prefix_context(
                     )):
                 rewind_sources.add(identity)
                 retained_source_refs |= source_refs
+    base_memory = next((ref.source_revision for frame in reversed(state.frames) for ref in frame.item_refs
+                        if ref.source_identity == MEMORY_CONTEXT_SOURCE.source_id), None) if memory_rebuild else None
     tail_values: list[tuple[str, ContextSourceSnapshot, str, Literal["activate", "update", "replace", "restore"], str | None]] = (
         [
             (full_source_id(source), source, source.content,
@@ -391,6 +420,9 @@ def compile_prefix_context(
         operation: Literal["activate", "update", "replace", "restore"],
         base_revision: str | None,
     ) -> ProviderProfileItemFrame:
+        if memory_rebuild and source.descriptor == MEMORY_CONTEXT_SOURCE:
+            base_revision = base_memory
+            operation = "activate" if base_revision is None else "update"
         block = SourceModelBlock(
             source_identity=source.descriptor.source_id, name=source.descriptor.name,
             source_kind=source.descriptor.source_kind, operation=operation,
@@ -434,8 +466,35 @@ def compile_prefix_context(
         canonical_items, provider_profile=provider_profile,
         start_ordinal=len(state.frames) + len(frames),
     )
-    frames.extend(canonical_frames)
-    selected_identities.extend(("canonical_item", item_id, plan.thread_id) for item_id in canonical_ids)
+    receipts = tuple(source for source in plan.contributions if source.contribution_kind == "fork_tool_receipt" and source.body is not None
+                     and ("request_only", source.contribution_id, plan.thread_id) not in inherited)
+    if receipts:
+        # 回执紧随该 ModelCall 的最后一个真实帧，并与所选声明一起裁剪。
+        scope_by_id = {item.item_id: (item.turn_id, item.projection_identity.model_call_id)
+                       for item in canonical_items if item.projection_identity is not None
+                       and item.projection_identity.model_call_id is not None}
+        last_frame = {scope_by_id[item_id]: index for index, frame in enumerate(canonical_frames)
+                      for item_id in frame.content["item_ids"] if item_id in scope_by_id}
+        receipts_at: dict[int, list[ContextContribution]] = {}
+        for source in receipts:
+            item_id = source.body["call_item_id"]
+            if item_id in scope_by_id:
+                receipts_at.setdefault(last_frame[scope_by_id[item_id]], []).append(source)
+        receipt_count = 0
+        for index, frame in enumerate(canonical_frames):
+            frames.append(replace(frame, ordinal=frame.ordinal + receipt_count) if receipt_count else frame)
+            for source in receipts_at.get(index, ()):
+                receipt_count += 1
+                frames.append(ProviderProfileItemFrame(
+                    frame.ordinal + receipt_count, provider_profile, "tool", "structured_content", source.body,
+                    (AppendedItemRef("fork_tool_receipt", source.contribution_id),),
+                ))
+        selected_identities.extend(("canonical_item", item_id, plan.thread_id) for item_id in canonical_ids)
+        selected_identities.extend(("request_only", source.contribution_id, plan.thread_id)
+                                   for group in receipts_at.values() for source in group)
+    else:
+        frames.extend(canonical_frames)
+        selected_identities.extend(("canonical_item", item_id, plan.thread_id) for item_id in canonical_ids)
     ordinal = len(state.frames) + len(frames)
     if rebuilding and retained_source_assembly is not None:
         root_revisions = {source.source_identity: source.revision for source in (() if root is None else root.sources)}

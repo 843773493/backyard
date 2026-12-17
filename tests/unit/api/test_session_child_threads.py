@@ -132,17 +132,14 @@ async def _seed_child_thread(
                 "capability_profile": capability_profile,
                 "task_seed": {
                     "description": "分析",
+                    "display_title": "分析 child",
+                    "subagent_type": SUBAGENT_TYPE,
                     "gateway_id": None,
                     "request_id": None,
                 },
                 "task_reference": task_reference,
             },
             artifact_manifest={},
-            collaboration_member={
-                "role": "delegated_subagent",
-                "subagent_type": SUBAGENT_TYPE,
-                "title": "分析 child",
-            },
         )
         record = owner.control_store.get_thread_creation_record(key)
         frozen = frozen_thread_seed(record)
@@ -231,7 +228,6 @@ async def test_child_threads_api_returns_thread_payload(
     assert item.thread_id == thread_id
     assert item.title == "分析 child"
     assert item.subagent_type == SUBAGENT_TYPE
-    assert item.collaboration_state == "published"
     assert item.status == "pending"
     assert item.report_execution_id is not None
     assert item.report_status is None
@@ -303,7 +299,7 @@ def test_child_threads_api_http_envelope_and_auth(
     assert data["total"] == 1
     assert "teams" not in data
     assert data["items"][0]["thread_id"] == thread_id
-    assert data["items"][0]["collaboration_state"] == "published"
+    assert {"role", "collaboration_state"}.isdisjoint(data["items"][0])
     assert data["items"][0]["status"] == "pending"
     assert data["items"][0]["report_execution_id"]
     assert data["items"][0]["report_status"] is None

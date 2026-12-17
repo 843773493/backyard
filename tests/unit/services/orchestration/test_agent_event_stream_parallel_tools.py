@@ -18,7 +18,7 @@ from langgraph.types import Command, Durability
 
 from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.agents.tool_invocation_context import ToolInvocationContext
-from app.agents.tools.session_messaging import create_send_message_to_session_tool
+from app.agents.tools.session_messaging import create_send_message_to_thread_tool
 from app.core.job_context import get_active_tool_name, get_interruptible_phase
 from app.core.job_event_bus import EventType
 from app.core.model_delta_context import (
@@ -55,6 +55,11 @@ from app.services.orchestration.event_stream.tool_events import (
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from app.services.orchestration.message_stream.trace_observer import (
     MessageStreamTraceObserver,
+)
+from tests.support.communication.probe import (
+    SOURCE_SESSION,
+    SOURCE_THREAD,
+    WORKSPACE_ID,
 )
 
 
@@ -973,11 +978,23 @@ async def test_tool_start_event_contains_only_model_visible_arguments(
 
 @pytest.fixture
 def schema_send_tool() -> BaseTool:
-    return create_send_message_to_session_tool(
+    return create_send_message_to_thread_tool(
         "ses_schema_observer",
         communication_service=AsyncMock(),
         invocation_context=ToolInvocationContext(),
     )
+
+
+@pytest.fixture
+def send_tool_receipt() -> str:
+    address = {"gateway_id": "gw-test", "workspace_id": WORKSPACE_ID,
+               "session_id": SOURCE_SESSION, "thread_id": SOURCE_THREAD}
+    return json.dumps({
+        "communication_id": "comm_report", "source": address, "target": address,
+        "payload_hash": "sha256:receipt", "admission_id": "report",
+        "accepted_at": "2026-07-16T00:00:00Z", "kind": "result",
+        "reply_required": False, "reply_to_communication_id": None,
+    })
 
 
 @pytest.mark.asyncio
@@ -986,6 +1003,7 @@ async def test_parallel_schema_errors_keep_original_provider_arguments_and_claim
     tool_result_sink,
     workspace_root: Path,
     schema_send_tool: BaseTool,
+    send_tool_receipt: str,
 ) -> None:
     writer = stream_writer()
     canonical_sink = AsyncMock()
@@ -995,10 +1013,10 @@ async def test_parallel_schema_errors_keep_original_provider_arguments_and_claim
         tool_result_sink=tool_result_sink,
     )
     await runtime.start_model("model_schema_calls", "primary")
-    base = {"target_session_id": "ses_target", "content": "保留原调用参数。"}
+    base = {"target_thread_id": "thr_target", "content": "保留原调用参数。"}
     arguments = [
         dict(base),
-        {**base, "target_workspace_id": None, "kind": "result",
+        {**base, "target_thread_uri": None, "kind": "result",
          "reply_to_communication_id": None, "queue_dispatch_policy": "after_execution"},
         *({**base, field: {"status": "completed"}}
           for field in ("team_state", "team_task", "goal_state")),
@@ -1024,7 +1042,7 @@ async def test_parallel_schema_errors_keep_original_provider_arguments_and_claim
         {"event": "on_tool_end", "run_id": f"run_schema_{index}",
          "name": schema_send_tool.name,
          "data": {"output": ToolMessage(
-             content=f"schema-error-{index}" if index >= 2 else "已接收。",
+             content=f"schema-error-{index}" if index >= 2 else send_tool_receipt,
              tool_call_id=call_ids[index], name=schema_send_tool.name,
              status="error" if index >= 2 else "success",
          )}, "metadata": {}}
@@ -1072,7 +1090,7 @@ async def test_parallel_schema_errors_keep_original_provider_arguments_and_claim
         for index in reversed(order)
     ]
     assert [completion.content for completion in completions] == [
-        f"schema-error-{index}" if index >= 2 else "已接收。"
+        f"schema-error-{index}" if index >= 2 else send_tool_receipt
         for index in reversed(order)
     ]
     assert [completion.tool_outcome for completion in completions] == [
@@ -1902,15 +1920,16 @@ async def test_command_tool_output_extracts_nested_tool_message(
 @pytest.mark.asyncio
 async def test_successful_tool_call_keeps_arguments_for_delegation_validation(
     workspace_root: Path,
+    send_tool_receipt: str,
 ) -> None:
     events = [
         {
             "event": "on_tool_start",
             "run_id": "run_send",
-            "name": "send_message_to_session",
+            "name": "send_message_to_thread",
             "data": {
                 "input": {
-                    "target_session_id": "ses_parent",
+                    "target_thread_id": "thr_parent",
                     "content": "完成",
                 }
             },
@@ -1919,12 +1938,12 @@ async def test_successful_tool_call_keeps_arguments_for_delegation_validation(
         {
             "event": "on_tool_end",
             "run_id": "run_send",
-            "name": "send_message_to_session",
+            "name": "send_message_to_thread",
             "data": {
                 "output": ToolMessage(
-                    content="accepted",
+                    content=send_tool_receipt,
                     tool_call_id="call_send",
-                    name="send_message_to_session",
+                    name="send_message_to_thread",
                 )
             },
             "metadata": {},
@@ -1949,8 +1968,10 @@ async def test_successful_tool_call_keeps_arguments_for_delegation_validation(
 
     assert len(result.successful_tool_calls) == 1
     call = result.successful_tool_calls[0]
-    assert call.tool_name == "send_message_to_session"
-    assert call.tool_args["target_session_id"] == "ses_parent"
+    assert call.tool_name == "send_message_to_thread"
+    assert call.tool_args["target_thread_id"] == "thr_parent"
+    assert call.communication_receipt is not None
+    assert call.communication_receipt.target.thread_id == SOURCE_THREAD
 
 
 def _file_mutation_receipt(root: Path, path: str) -> str:

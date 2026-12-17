@@ -53,7 +53,8 @@ def _comparable_tool_result_payload(
 
 def read_tool_result_summaries(
     connection: sqlite3.Connection, view_id: str, item_ids: Sequence[str], *,
-    snapshot_upper: int | None = None,
+    snapshot_upper: int | None = None, context_cutoff: int | None = None,
+    commit_cutoff: int | None = None,
 ) -> dict[str, ItemProjectionManifest]:
     """本页结果读取自身镜像，调用按同 view 的精确身份批量取得回执摘要。"""
     if not item_ids:
@@ -62,11 +63,14 @@ def read_tool_result_summaries(
         "WITH requested AS MATERIALIZED (SELECT item.item_id,item.semantic_kind,item.execution_id,item.tool_call_id,"
         "item.projection_manifest_json,"
         "json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id') model_call_id,"
-        "membership.source_kind FROM item_catalog item JOIN context_view_items membership "
-        "ON membership.item_id=item.item_id AND membership.view_id=:view_id AND membership.visible=1 "
-        "WHERE item.item_id IN (SELECT value FROM json_each(:item_ids)) "
-        "AND item.semantic_kind IN ('tool_call','tool_result') "
-        "AND (:snapshot_upper IS NULL OR membership.logical_item_ordinal<=:snapshot_upper)), calls AS ("
+        "membership.source_kind FROM json_each(:item_ids) requested "
+        "CROSS JOIN item_catalog item ON item.item_id=requested.value "
+        "CROSS JOIN context_view_items membership ON membership.item_id=item.item_id "
+        "AND membership.view_id=:view_id AND membership.visible=1 "
+        "WHERE item.semantic_kind IN ('tool_call','tool_result') "
+        "AND (:snapshot_upper IS NULL OR membership.logical_item_ordinal<=:snapshot_upper) "
+        "AND (:context_cutoff IS NULL OR membership.context_selected=1 AND membership.context_ordinal<=:context_cutoff "
+        "AND item.commit_id<=:commit_cutoff)), calls AS ("
         "SELECT *,CASE WHEN substr(tool_call_id,1,length(model_call_id)+11)=model_call_id||':tool-call:' "
         "THEN substr(tool_call_id,length(model_call_id)+12) ELSE tool_call_id END raw_id "
         "FROM requested WHERE semantic_kind='tool_call' AND model_call_id IS NOT NULL) "
@@ -76,10 +80,13 @@ def read_tool_result_summaries(
         "(calls.raw_id,calls.model_call_id||':tool-call:'||calls.raw_id) "
         "AND result.execution_id=calls.execution_id AND result.semantic_kind='tool_result' "
         "AND json_extract(result.projection_manifest_json,'$.projection_identity.model_call_id')=calls.model_call_id "
-        "JOIN context_view_items membership ON membership.item_id=result.item_id AND membership.view_id=:view_id "
+        "CROSS JOIN context_view_items membership ON membership.item_id=result.item_id AND membership.view_id=:view_id "
         "AND membership.visible=1 AND membership.source_kind=calls.source_kind "
-        "WHERE (:snapshot_upper IS NULL OR membership.logical_item_ordinal<=:snapshot_upper)",
-        {"view_id": view_id, "item_ids": json.dumps(tuple(item_ids)), "snapshot_upper": snapshot_upper},
+        "WHERE (:snapshot_upper IS NULL OR membership.logical_item_ordinal<=:snapshot_upper) "
+        "AND (:context_cutoff IS NULL OR membership.context_selected=1 AND membership.context_ordinal<=:context_cutoff "
+        "AND result.commit_id<=:commit_cutoff)",
+        {"view_id": view_id, "item_ids": json.dumps(tuple(item_ids)), "snapshot_upper": snapshot_upper,
+         "context_cutoff": context_cutoff, "commit_cutoff": commit_cutoff},
     )
     result: dict[str, ItemProjectionManifest] = {}
     for item_id, value in rows:

@@ -1,3 +1,5 @@
+import TooltipButton, { TooltipText } from '../../../overlays/TooltipButton.js';
+import PanelFeedback from '../../../feedback/PanelFeedback.js';
 import { useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { changeChannelAccount, changeChannelBinding } from '../../../../api/gateway/channels.js';
@@ -28,14 +30,15 @@ export function ChannelChat({ chat, target, workspaces, mutate, onOpenThread }: 
   return <div className="gateway-channel-chat" data-chat-key={chatKey(chat.identity)}>
     <div className="gateway-channel-chat-heading">
       <span className={`codicon codicon-${chat.identity.conversation_kind === 'group' ? 'organization' : 'comment-discussion'}`} aria-hidden="true" />
+      {error && <PanelFeedback message={error} />}
       <strong title={chat.name}>{chat.name}</strong><span className="gateway-channel-kind">{chatKind(chat.identity)}</span>
       <span className={`gateway-channel-badge ${binding ? 'is-bound' : ''}`}>{t(binding ? 'channels.bound' : 'channels.unbound')}</span>
     </div>
     {chat.preview ? <p className="gateway-channel-preview" title={chat.preview}>{chat.sender ? `${chat.sender}: ` : ''}{chat.preview}</p> : null}
     {destination ? <div className="gateway-channel-destination">
-      <span className="codicon codicon-link" aria-hidden="true" /><span title={destination.workspace_id}>{workspace?.name || shortId(destination.workspace_id)}</span><span>/</span>
-      <button type="button" className="gateway-channel-link" disabled={busy} title={`${destination.session_id} / ${destination.thread_id}`}
-        onClick={() => void run(() => onOpenThread(destination))}>{t('channels.openSession')} <span aria-hidden="true">↗</span></button>
+      <span className="codicon codicon-link" aria-hidden="true" /><TooltipText tooltip={destination.workspace_id}>{workspace?.name || shortId(destination.workspace_id)}</TooltipText><span>/</span>
+      <TooltipButton type="button" className="gateway-channel-link" disabled={busy} tooltip={`${destination.session_id} / ${destination.thread_id}`}
+        onClick={() => void run(() => onOpenThread(destination))}>{t('channels.openSession')} <span aria-hidden="true">↗</span></TooltipButton>
       <button type="button" className="gateway-channel-link gateway-channel-unbind" disabled={busy} onClick={() => void run(async () => {
         if (!await confirm({ message: t('channels.unbindConfirm') })) return;
         await mutate(signal => changeChannelBinding({ target, action: 'unbind', chat: chat.identity, expected_revision: binding!.revision }, signal));
@@ -47,7 +50,6 @@ export function ChannelChat({ chat, target, workspaces, mutate, onOpenThread }: 
       <time dateTime={latest.updated_at} title={new Date(latest.updated_at).toLocaleString()}>{new Date(latest.updated_at).toLocaleTimeString()}</time>
     </p> : null}
     {latest?.status === 'unknown' ? <p className="gateway-channel-hint">{t('channels.unknownHint')}</p> : null}
-    {error ? <p role="alert" className="gateway-channel-error">{error}</p> : null}
     <details className="gateway-channel-details"><summary>{t('channels.details')}</summary>
       <dl><dt>{t('channels.chatIdentity')}</dt><dd>{chat.identity.conversation_id}</dd>
         {destination ? <><dt>{t('channels.target')}</dt><dd>{destination.gateway_id} / {destination.workspace_id} / {destination.session_id} / {destination.thread_id}</dd></> : null}
@@ -88,8 +90,9 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
         <span className="gateway-channel-avatar codicon codicon-account" aria-hidden="true" />
         <span className="gateway-channel-info"><strong>{account.display_name || account.platform_identity}</strong>{account.platform_identity !== account.display_name ? <small title={account.platform_identity}>{account.platform_identity}</small> : null}</span>
       </button>
-      <span className={`gateway-channel-status ${account.connection_state === 'connected' ? 'is-connected' : ''}`}><i />{channelState(account.connection_state)}</span>
+      <span className={`gateway-status gateway-channel-status ${account.connection_state === 'connected' ? 'is-connected' : ''}`}>{channelState(account.connection_state)}</span>
       <div className="gateway-channel-actions">
+        {(error || account.failure) && <PanelFeedback message={[error, account.failure?.message].filter(Boolean).join("\n")} />}
         <button type="button" disabled={busy || transitioning || !writable || !active && account.connection_state === 'unavailable'}
           onClick={() => void run(active ? 'stop' : 'start')}>{t(active ? 'channels.stop' : 'channels.start')}</button>
         <button type="button" className="gateway-channel-icon-button" aria-label={t('channels.accountActions')} disabled={busy}
@@ -100,10 +103,9 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
           ])}><span className="codicon codicon-ellipsis" aria-hidden="true" /></button>
       </div>
     </div>
-    {error || account.failure ? <p className="gateway-channel-error" role="alert">{error || account.failure?.message}</p> : null}
     {expanded ? <>{chats.length ? <div className="gateway-channel-chat-list">{chats.map(chat => <ChannelChat key={chatKey(chat.identity)} chat={chat}
       target={target} workspaces={workspaces} mutate={mutate} onOpenThread={onOpenThread} />)}</div>
-      : <p className="gateway-channel-hint gateway-channel-discovery-hint">{t(filtering ? 'channels.noMatches' : active ? 'channels.discoverHint' : 'channels.startHint')}</p>}
+      : !filtering && <p className="gateway-channel-hint gateway-channel-discovery-hint">{t(active ? 'channels.discoverHint' : 'channels.startHint')}</p>}
     <details className="gateway-channel-details gateway-channel-account-details"><summary>{t('channels.accountDetails')}</summary>
       <dl><dt>{t('channels.accountIdentity')}</dt><dd>{account.account_id}</dd>
         <dt>{t('channels.appSecret')}</dt><dd>{t(account.credentials_configured ? 'channels.secretConfigured' : 'channels.secretMissing')}</dd></dl>

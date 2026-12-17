@@ -1,4 +1,4 @@
-"""ToolSet snapshot 持久往返与真实 registry port；不代替 schema4 全链路 seal。"""
+"""ToolSet snapshot 持久往返与真实 registry port；不代替 真实请求 seal。"""
 
 from __future__ import annotations
 
@@ -145,9 +145,7 @@ def test_toolsets_jsonl_sqlite_and_saver_restart(
         preflight = preflight_seal(connection, restored, **seal_options)
         snapshot_json = _insert_snapshot(connection, restored)
         bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
-    restarted = RolloutCheckpointSaver(
-        run_context.workspace_root / ".boxteam" / "sessions"
-    )
+    restarted = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
     sealed = restarted.get_context_plan_registration(
         session, thread_id=tool_draft.thread_id, plan_id=tool_draft.plan_id
     )
@@ -338,9 +336,7 @@ def test_sealed_selection_semantics_cannot_change_after_restart(
         )
         snapshot_json = _insert_snapshot(connection, original)
         bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
-    restarted = RolloutCheckpointSaver(
-        run_context.workspace_root / ".boxteam" / "sessions"
-    )
+    restarted = RolloutCheckpointSaver(saver._storage.storage.sessions_dir)
     sealed = restarted.get_context_plan_registration(
         session, thread_id=tool_draft.thread_id, plan_id=tool_draft.plan_id
     )
@@ -360,44 +356,6 @@ def test_sealed_selection_semantics_cannot_change_after_restart(
         restarted.get_context_plan_registration(session, thread_id=tool_draft.thread_id, plan_id=tool_draft.plan_id)
         == sealed
     )
-
-
-@pytest.mark.parametrize(
-    "column, value",
-    [
-        ("tools_json", '[{"name":"injected"}]'),
-        ("tool_policy_json", '{"mode":"injected"}'),
-        ("source_revision", "injected"),
-        ("content_length", 123456),
-        ("content_hash", "sha256:jcs:v1:" + "0" * 64),
-    ],
-)
-def test_recovery_rejects_tampered_tool_registry_rows(
-    registry_db, run_context, tool_draft, column, value
-):
-    saver, session, connection, accepted = registry_db
-    saver.create_context_plan(session, tool_draft)
-    snapshot = _snapshot(tool_draft, accepted, (("tool_set", "z"),))
-    with connection:
-        connection.execute("BEGIN IMMEDIATE")
-        preflight = preflight_seal(
-            connection, snapshot, seal_idempotency_key="tool-seal", detail_key=None,
-            seal_input_hash=sha256_jcs("storage-seal-test-input"),
-        )
-        snapshot_json = _insert_snapshot(connection, snapshot)
-        bind_sealed_registration(connection, preflight, snapshot_json=snapshot_json)
-    with connection:
-        connection.execute(
-            f"UPDATE tool_set_snapshots SET {column} = ? WHERE tool_set_snapshot_id = 'z'",
-            (value,),
-        )
-    before = tuple(connection.iterdump())
-    restarted = RolloutCheckpointSaver(
-        run_context.workspace_root / ".boxteam" / "sessions"
-    )
-    with pytest.raises(ValueError, match="source-mismatch"):
-        restarted.get_context_plan_registration(session, thread_id=tool_draft.thread_id, plan_id=tool_draft.plan_id)
-    assert tuple(connection.iterdump()) == before
 
 
 def test_same_raw_id_keeps_request_and_tool_selection_separate(registry_db, tool_draft):

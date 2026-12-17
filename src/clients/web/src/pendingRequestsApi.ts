@@ -4,7 +4,9 @@ import type {
   PendingRequestList,
   PendingRequestPolicyUpdateRequest,
 } from "./types/backend";
+import type { PendingRequestWithdrawalDTO } from "./types/protocol_generated/boxteam/workspace/v2/public";
 
+export type PendingWithdrawalTarget = { messageId: string; operationId?: string };
 
 export async function listThreadPendingRequests(
   port: number,
@@ -40,17 +42,18 @@ export async function removePendingRequest(
   );
 }
 
-export async function clearPendingRequests(
+export async function withdrawPendingRequests(
   port: number,
   sessionId: string,
-  workspaceId?: string | null,
-  threadId?: string,
-): Promise<PendingRequestList> {
+  threadId: string,
+  messageIds: readonly string[],
+  workspaceId: string | null,
+): Promise<Omit<PendingRequestWithdrawalDTO, "snapshot"> & { snapshot: PendingRequestList }> {
   return unwrapApiData(
-    await requestJson<APIResponse<PendingRequestList>>(
+    await requestJson<APIResponse<Omit<PendingRequestWithdrawalDTO, "snapshot"> & { snapshot: PendingRequestList }>>(
       port,
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/pending-requests${threadId === undefined ? "" : `?thread_id=${encodeURIComponent(threadId)}`}`,
-      { method: "DELETE", headers: workspaceHeader(workspaceId) },
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/pending-requests/withdraw`,
+      { method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify({ message_ids: messageIds }) },
     ),
   );
 }

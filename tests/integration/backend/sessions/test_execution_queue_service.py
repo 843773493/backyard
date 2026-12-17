@@ -40,6 +40,7 @@ from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.prompting import internal_message_factory
+from app.schemas.internal_v2.history_evidence import HistoryEvidenceRequest
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.job.service import JobService
@@ -69,6 +70,7 @@ from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
+from configs.maintenance.session_history import UnsupportedHistorySchemaError
 from configs.maintenance.startup import prepare_startup_migrations
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
@@ -151,9 +153,9 @@ async def queue_case(request: pytest.FixtureRequest) -> AsyncIterator[QueueCase]
         workspace.close()
 
 
-async def test_legacy_queue_blocks_workspace_recovery_not_shared_bootstrap(queue_case: QueueCase) -> None:
+async def test_legacy_queue_blocks_startup_preview_and_workspace_recovery(queue_case: QueueCase) -> None:
     case = queue_case
-    admitted = case.accept("旧合同下已经公布 Turn 的待发输入").cursor.admission
+    case.accept("旧合同下已经公布 Turn 的待发输入")
     index = case.saver._storage.storage.index_path(case.session, thread_id=case.thread)
     # 原队列受理仍用于内部和通信来源，并保留旧 Job／Turn 行形态。降级标签只用于版本拒绝，
     # 验证它不改写现有绑定、不运行未注册的转换。
@@ -162,17 +164,16 @@ async def test_legacy_queue_blocks_workspace_recovery_not_shared_bootstrap(queue
     files = (index, index.with_name("rollout.jsonl"))
     original = [file.read_bytes() for file in files]
     home = case.workspace.workspace_root.with_name("boxteam-home")
-    assert prepare_startup_migrations(
-        boxteam_home=home, project_root=Path.cwd(), gateway_root=home / "state/gateway",
-        workspaces=(case.workspace.workspace_root,), preview=True,
-    ) == {}
+    startup = {
+        "boxteam_home": home, "project_root": Path.cwd(), "gateway_root": home / "state/gateway",
+        "workspaces": (case.workspace.workspace_root,), "allow_incompatible_workspaces": True,
+    }
+    with pytest.raises(UnsupportedHistorySchemaError, match="rollout v39"):
+        prepare_startup_migrations(**startup, preview=True)
+    assert prepare_startup_migrations(**startup) == {}
     with pytest.raises(RuntimeError, match=f"session_id={case.session}, thread_id={case.thread}") as error:
         await case.store.records()
-    reason = str(error.value.__cause__)
-    assert "未结算的公开 Turn 绑定" in reason
-    assert all(identity in reason for identity in (
-        case.session, case.thread, admitted.job_id, admitted.turn_id,
-    ))
+    assert "current=39" in str(error.value.__cause__)
     assert [file.read_bytes() for file in files] == original
 
 
@@ -199,6 +200,12 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     assert edited.delivery == "after_execution_interrupt"
     assert edited.received_commit_id == receipt.received_commit_id
     later = case.accept("不能先于用户队首", internal=True)
+    pending = await case.store.load_summaries(case.session, thread_id=case.thread, limit=1)
+    assert pending.request_count == 1 and not pending.truncated
+    assert [item.job_id for item in pending.requests] == [later.cursor.admission.job_id]
+    assert [item.message_id for item in (await case.store.snapshot(*scope)).requests] == [
+        message, later.input.message_id,
+    ]
     with pytest.raises(QueueOrderConflictError):
         owner.claim_execution_queue(*scope, job_id=later.cursor.admission.job_id, claim_owner="test-holder",
                                     previous_generation=0)
@@ -220,6 +227,18 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     with case.saver._storage.storage.read_connection(*scope) as connection:
         assert connection.execute("SELECT count(*) FROM execution_queue").fetchone() == (2,)
         assert connection.execute("SELECT count(*) FROM composer_input_payloads").fetchone() == (0,)
+    waiting_operation = create_prefixed_id("adm")
+    waiting_message = create_prefixed_id("msg")
+    owner.enqueue_composer_input(
+        *scope, **{**submission, "operation_id": waiting_operation, "message_id": waiting_message},
+    )
+    selected = (message, waiting_message)
+    expected = {message: "claimed", waiting_message: "withdrawn"}
+    assert await case.store.withdraw_composer_inputs(*scope, selected) == expected
+    assert await case.store.withdraw_composer_inputs(*scope, selected) == expected
+    assert cold.composer_queue_receipt(*scope, waiting_operation).disposition == "withdrawn"
+    assert cold.composer_queue_receipt(*scope, operation).disposition == "opened"
+    assert owner.execution_queue_record(*scope, later.cursor.admission.job_id).phase == "queued"
 
 
 async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
@@ -273,7 +292,7 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
 
             invalid = freeze("contested")
             assert bodies_read == [first.received_commit_id, removed.received_commit_id]
-            assert store.withdraw_composer_input(*scope, message_id=removed.message_id)
+            assert store.withdraw_composer_inputs(*scope, (removed.message_id,)) == {removed.message_id: "withdrawn"}
             with pytest.raises(ProviderSealInputChanged, match="前缀") as changed:
                 case.saver.seal_context_for_provider(invalid)
             assert store.composer_queue_receipt(*scope, first.operation_id).disposition == "queued"
@@ -286,6 +305,9 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
             sealed = case.saver.seal_context_for_provider(valid, expected_draft_revision=changed.value.expected_draft_revision)["snapshot"]
             cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
             applied = cold.composer_queue_receipt(*scope, first.operation_id)
+            assert store.withdraw_composer_inputs(*scope, (first.message_id, removed.message_id, "absent")) == {
+                first.message_id: "claimed", removed.message_id: "withdrawn",
+            }
             assert (applied.disposition, applied.assembly_id, applied.turn_id, applied.job_id) == (
                 "applied", sealed.assembly_id, admission.turn_id, None,
             )
@@ -592,6 +614,12 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
             execution_id=admission.execution_id, operation_id=f"steer-{index}", message_id=f"msg-steer-{index}",
             submission_hash=f"input-{index}", payload=f"补充要求{index}", payload_kind="text") for index in (1, 2)]
         assert case.saver.execution_steer_snapshot(case.session, case.thread).pending == tuple(receipts)
+        evidence_request = HistoryEvidenceRequest(
+            mode="time_range", start="2000-01-01T00:00:00Z", end="2100-01-01T00:00:00Z",
+        )
+        frozen_evidence = case.saver.read_history_evidence(case.session, case.thread, evidence_request)
+        assert frozen_evidence.boundary
+        assert tuple(item.text for item in frozen_evidence.items) == ("不可变正文",)
         tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
         manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
         with (session_thread_owner_scope(MutationIntentOwner(case.session, case.thread), langgraph_thread_id=case.thread),
@@ -663,6 +691,12 @@ async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
                 assert not ({r.item_id for r in receipts[index:]} & included)
                 receipt = case.saver.get_execution_steer_receipt(case.session, case.thread, receipts[index - 1].operation_id)
                 assert (receipt.status, receipt.assembly_id, receipt.model_call_id) == ("applied", sealed.assembly_id, sealed.model_call_id)
+                replay = case.saver.read_history_evidence(
+                    case.session, case.thread, evidence_request.model_copy(update={"cursor": frozen_evidence.boundary}),
+                )
+                assert replay.items == frozen_evidence.items
+                current = case.saver.read_history_evidence(case.session, case.thread, evidence_request)
+                assert tuple(item.text for item in current.items) == ("不可变正文", *(f"补充要求{n}" for n in range(1, index + 1)))
                 if index == 1:
                     for mode in ("full_rollout_copy", "view_prefix_fork"):
                         target = await case.workspace.create_session("补充输入捕获历史")

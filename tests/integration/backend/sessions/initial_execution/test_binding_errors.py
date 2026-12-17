@@ -16,7 +16,10 @@ from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
-from app.core.job_context import reset_current_model_plan_binding, set_current_model_plan_binding
+from app.core.job_context import (
+    reset_current_model_plan_binding,
+    set_current_model_plan_binding,
+)
 from app.core.session_control_store import SessionControlStore, ThreadExecutionIntent
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.schemas.internal_v2.session import SessionCreateRequest, ThreadArchiveRequest
@@ -238,12 +241,14 @@ async def test_temporary_stop_rejects_first_delegation_publication(
         token = set_current_model_plan_binding({"model_plan_id": selection.model_plan_id})
         try:
             # 如果委派越过准入，阻止它继续绑定或触发模型，以便只观察首次发布。
-            with patch.object(container.session_subagent_service, "_bind_owner", side_effect=RuntimeError("published")):
-                with pytest.raises(SessionDeletionPendingError):
-                    await container.session_subagent_service.delegate(
-                        **request, parent_thread_id=parent_id, parent_agent_id=selection.agent_id,
-                        description="验证停止期间的委派发布",
-                    )
+            with (
+                patch.object(container.session_subagent_service, "_bind_owner", side_effect=RuntimeError("published")),
+                pytest.raises(SessionDeletionPendingError),
+            ):
+                await container.session_subagent_service.delegate(
+                    **request, parent_thread_id=parent_id, parent_agent_id=selection.agent_id,
+                    description="验证停止期间的委派发布",
+                )
         finally:
             reset_current_model_plan_binding(token)
         with pytest.raises(KeyError):
@@ -340,7 +345,6 @@ async def test_thread_archive_settles_unpublished_delegation(
             return await owner.create(
                 idempotency_key=creation_key, session_id=session_id, thread_id=None,
                 delegation_id=creation_key, initial_state="running", artifact_manifest={},
-                collaboration_member={"role": "delegated_subagent", "subagent_type": "general-purpose", "title": "归档竞争"},
                 session_metadata={
                     "graph_binding": json.loads(source.graph_binding),
                     "capability_profile": json.loads(source.capability_profile),

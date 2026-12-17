@@ -4,11 +4,11 @@ export function waitForPluginWorkbench(page) {
 }
 
 export function pluginTargetSelector(page) {
-  return page.locator('.service-plugin-packages-view').getByRole('combobox', { name: /^(运行目标|Runtime Target) · / });
+  return page.locator('.service-plugin-packages-view').getByRole('button', { name: /^(运行目标|Runtime Target) · / });
 }
 
 export function pluginScopeSelector(page) {
-  return page.locator('.service-plugin-packages-view').getByRole('combobox', { name: /^(配置范围|Configuration Scope)$/ });
+  return page.locator('.service-plugin-packages-view').getByRole('button', { name: /^(配置范围|Configuration Scope) · / });
 }
 
 export async function selectPluginTarget(page, name) {
@@ -17,15 +17,15 @@ export async function selectPluginTarget(page, name) {
 
 export async function selectManagementTargetOption(page, selector, name) {
   await selector.click();
-  const list = page.locator('.monaco-select-box-dropdown-container.visible').getByRole('listbox');
+  const list = page.locator('.boxteam-search-dropdown').getByRole('listbox');
   await list.getByRole('option').filter({ has: page.getByText(name, { exact: true }) }).click();
   await list.waitFor({ state: 'hidden' });
 }
 
 export async function selectPluginScope(page, scope) {
-  const label = { gateway: 'Gateway 配置', defaults: '新建工作区默认配置' }[scope];
+  const label = { gateway: 'Gateway 配置', defaults: '新工作区模板' }[scope];
   if (!label) throw new Error(`请选择具体工作区: ${scope}`);
-  await pluginScopeSelector(page).selectOption({ label });
+  await selectManagementTargetOption(page, pluginScopeSelector(page), label);
 }
 
 export async function pluginScopeAction(page, label) {
@@ -89,5 +89,5 @@ export async function confirmPackageUninstall(page, group, version, { multipleVe
 }
 
 export async function selectPluginWorkspace(page, name) {
-  await pluginScopeSelector(page).selectOption({ label: name });
+  await selectManagementTargetOption(page, pluginScopeSelector(page), name);
 }

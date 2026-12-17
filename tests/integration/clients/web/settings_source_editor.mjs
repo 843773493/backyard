@@ -511,7 +511,7 @@ try {
     await showSources(source.source_key, gatewayScope);
     const discoveries = result.sourceDiscoveries.length, reads = result.sourceReads.length;
     await resourceSource(source.source_key, gatewayScope).hover();
-    await resourceSource(source.source_key, gatewayScope).getByRole('button', { name: '复制资源 URI', exact: true }).click();
+    await resourceSource(source.source_key, gatewayScope).getByRole('button', { name: '复制资源链接', exact: true }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(parsed.reference_uri);
     await expect(quick).toBeVisible();
     await expect(quick.locator('input').first()).toBeFocused();

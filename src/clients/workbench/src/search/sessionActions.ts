@@ -20,8 +20,14 @@ import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 export const sessionActionCommands = { rename: 'boxteam.session.rename', suggestName: 'boxteam.session.suggestName', fork: 'boxteam.session.fork', delete: 'boxteam.session.delete' } as const;
 export type SessionAction = keyof typeof sessionActionCommands;
 export interface SessionActionTarget { owner: WorkspaceRouteOwner; sessionId: string; source?: SessionForkSourceSelection }
-export type SessionActionHandlers = Record<SessionAction,
-  (sessionId: string, title: string, workspaceKey: string, assertAccess: () => void, source?: SessionForkSourceSelection) => Promise<void>>;
+type NamedSessionAction = Exclude<SessionAction, 'fork'>;
+export type SessionActionInvocation = {
+  sessionId: string; workspaceKey: string; assertAccess: () => void;
+} & ({ action: 'fork'; source?: SessionForkSourceSelection } | { action: NamedSessionAction; title: string });
+export type SessionActionHandlers = Record<NamedSessionAction,
+  (sessionId: string, title: string, workspaceKey: string, assertAccess: () => void) => Promise<void>> & {
+  fork: (sessionId: string, workspaceKey: string, assertAccess: () => void, source?: SessionForkSourceSelection) => Promise<void>;
+};
 
 /** 命令只选择并核验目标；确认、对话框、outbox 和完成对账仍由原导航 owner 持有。 */
 async function runSessionAction(accessor: ServicesAccessor, action: SessionAction, supplied?: SessionActionTarget): Promise<void> {
@@ -58,13 +64,21 @@ async function runSessionAction(accessor: ServicesAccessor, action: SessionActio
     assertAccess();
     if (!target.owner.gatewayConnectionId && registered.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', registered.status));
     const workspaceKey = workspaceRequestKey(registered);
-    const session = await getSession(0, target.sessionId, workspaceKey);
+    const invocation = { sessionId: target.sessionId, workspaceKey, assertAccess };
+    let request: SessionActionInvocation;
+    if (action === 'fork') {
+      // 分支预检由 Workspace 核验来源并返回标题。
+      request = { ...invocation, action, source: target.source };
+    } else {
+      const session = await getSession(0, target.sessionId, workspaceKey);
+      if (session.session_id !== target.sessionId || session.workspace_id !== target.owner.workspaceId) throw new Error(t('workbench.sessionAction.receiptMismatch'));
+      request = { ...invocation, action, title: session.title };
+    }
     assertAccess();
-    if (session.session_id !== target.sessionId || session.workspace_id !== target.owner.workspaceId) throw new Error(t('workbench.sessionAction.receiptMismatch'));
     const view = await views.openView<SessionNavigation>('boxteam.sessions', false);
     assertAccess();
     if (!view) throw new Error(t('workbench.sessionAction.navigationUnavailable'));
-    await view.runSessionAction(action, target.sessionId, session.title, workspaceKey, assertAccess, action === 'fork' ? target.source : undefined);
+    await view.runSessionAction(request);
   } finally { releaseToken(); releaseGateway(); }
 }
 

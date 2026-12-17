@@ -1,6 +1,7 @@
 import type { WorkspaceFileReferencesDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
 import type {
   APIResponse,
+  FileTreeShortcut,
   FileTreeShortcutRequest,
   SessionFileTreeSettings,
   WorkspaceFileContent,
@@ -439,39 +440,54 @@ export async function removeSessionFileTreeShortcut(
   port: number,
   sessionId: string,
   path: string,
-  source: "session" | "workspace",
   workspaceId?: string | null,
 ): Promise<SessionFileTreeSettings> {
   const query = new URLSearchParams({ path });
-  const route = source === "workspace" ? "workspace-file-tree-shortcuts" : "file-tree-shortcuts";
   return unwrapApiData(await requestJson<APIResponse<SessionFileTreeSettings>>(
     port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/${route}?${query.toString()}`,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/file-tree-shortcuts?${query.toString()}`,
     { method: "DELETE", headers: workspaceHeader(workspaceId) },
   ));
 }
 
-export async function applyFileTreeShortcutToWorkspace(
-  port: number,
-  sessionId: string,
-  path: string,
-  label?: string,
-  workspaceId?: string | null,
-): Promise<SessionFileTreeSettings> {
-  return unwrapApiData(await requestJson<APIResponse<SessionFileTreeSettings>>(
-    port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/file-tree-shortcuts/apply-to-workspace`,
-    {
-      method: "POST",
-      headers: workspaceHeader(workspaceId),
-      body: JSON.stringify({ path, label }),
-    },
+const WORKSPACE_FILE_SHORTCUTS = "/api/v1/workspace/files/shortcuts";
+
+export async function getWorkspaceFileShortcuts(
+  port: number, workspaceId?: string | null, signal?: AbortSignal,
+): Promise<FileTreeShortcut[]> {
+  return unwrapApiData(await requestJson<APIResponse<FileTreeShortcut[]>>(
+    port, WORKSPACE_FILE_SHORTCUTS, { headers: workspaceHeader(workspaceId), signal },
+  ));
+}
+
+export async function addWorkspaceFileShortcut(
+  port: number, payload: FileTreeShortcutRequest, workspaceId?: string | null,
+): Promise<FileTreeShortcut[]> {
+  return unwrapApiData(await requestJson<APIResponse<FileTreeShortcut[]>>(
+    port, WORKSPACE_FILE_SHORTCUTS,
+    { method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify(payload) },
+  ));
+}
+
+export async function removeWorkspaceFileShortcut(
+  port: number, path: string, workspaceId?: string | null,
+): Promise<FileTreeShortcut[]> {
+  return unwrapApiData(await requestJson<APIResponse<FileTreeShortcut[]>>(
+    port, `${WORKSPACE_FILE_SHORTCUTS}?${new URLSearchParams({ path })}`,
+    { method: "DELETE", headers: workspaceHeader(workspaceId) },
   ));
 }
 
 export async function getWorkspaceFileRoots(port: number, workspaceId: string | null, signal?: AbortSignal): Promise<WorkspaceFileRootsDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceFileRootsDTO>>(
     port, "/api/v1/workspace/files/roots", { headers: workspaceHeader(workspaceId), signal },
+  ));
+}
+
+export async function getWorkspaceFileDisplayPath(port: number, workspaceId: string | null, uri: string, relative: boolean): Promise<string> {
+  const query = new URLSearchParams({ uri, relative: String(relative) });
+  return unwrapApiData(await requestJson<APIResponse<string>>(
+    port, "/api/v1/workspace/files/display-path?" + query, { headers: workspaceHeader(workspaceId) },
   ));
 }
 

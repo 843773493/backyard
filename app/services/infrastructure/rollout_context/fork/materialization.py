@@ -24,12 +24,16 @@ from app.services.infrastructure.rollout_context.fork.validation import (
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     current_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    freeze_turn_coordinates,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     clone_members,
     insert_ordered_members,
     recovery_members_match,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
+    INSERT_CHECKPOINT_RUNTIME,
     delta_history_path,
     delta_recovery_channels,
     write_checkpoint_rewind_index,
@@ -136,9 +140,10 @@ class ForkMaterializationMixin:
             load_committed_storage_commit(connection, commit_id=commit)
             seed_checkpoint_id = journal[1]
             seed = connection.execute(
-                "SELECT checkpoint_version, checkpoint_json, versions_seen_type, versions_seen_blob, "
-                "versions_seen_length, versions_seen_hash,parent_checkpoint_id,metadata_json FROM checkpoints "
-                "WHERE checkpoint_id=? AND checkpoint_ns=? AND status='active'",
+                "SELECT c.checkpoint_version,c.checkpoint_json,r.versions_seen_type,r.versions_seen_blob,"
+                "r.versions_seen_length,r.versions_seen_hash,c.parent_checkpoint_id,c.metadata_json FROM checkpoints c "
+                "LEFT JOIN checkpoint_runtime r USING(checkpoint_id) "
+                "WHERE c.checkpoint_id=? AND c.checkpoint_ns=? AND c.status='active'",
                 (seed_checkpoint_id, checkpoint_ns),
             ).fetchone() if seed_checkpoint_id is not None else None
             if seed_checkpoint_id is not None and seed is None:
@@ -157,9 +162,9 @@ class ForkMaterializationMixin:
             }
             # 原 checkpoint/event 保留为历史；新执行只读取目标 selection，
             # 不把源 raw 坐标下的压缩事件套到重排后的消息上。
-            versions = self._storage._encode({}) if seed is None else tuple(seed[2:6])
+            versions = self._storage._encode({}) if seed is None or seed[2] is None else tuple(seed[2:6])
             parent_checkpoint_id = None
-            pending = self._storage._encode([])
+            pending_type, pending_blob, _, _ = self._storage._encode([])
             core = {key: value for key, value in checkpoint.items() if key not in {
                 "channel_values", "channel_versions", "updated_channels",
                 "versions_seen", "pending_sends",
@@ -174,7 +179,7 @@ class ForkMaterializationMixin:
                 ).fetchone() is None:
                     raise RuntimeError(f"fork seed 缺少有效的 messages channel: {seed_checkpoint_id}")
                 checkpoint["v"] = seed[0]
-                core = {**json.loads(seed[1]), "id": checkpoint_id, "ts": checkpoint["ts"]}
+                core = {**json.loads(seed[1]), "id": checkpoint_id, "v": seed[0], "ts": checkpoint["ts"]}
                 metadata["fork_context_checkpoint_id"] = seed_checkpoint_id
                 counters = json.loads(seed[7]).get("counters_since_delta_snapshot", {})
                 if not isinstance(counters, dict):
@@ -182,7 +187,7 @@ class ForkMaterializationMixin:
                 metadata["counters_since_delta_snapshot"] = {
                     channel: value for channel, value in counters.items() if channel != "messages"
                 }
-                delta = frozenset(delta_recovery_channels(connection, seed_checkpoint_id)) - {"messages"}
+                delta = frozenset(delta_recovery_channels(connection, seed_checkpoint_id))
                 if journal[2] == "full_rollout_copy":
                     require_checkpoint_state_values(connection, checkpoint_id=seed_checkpoint_id)
                     _require_fork_delta_dependencies(connection, seed_checkpoint_id, checkpoint_ns, delta)
@@ -210,14 +215,14 @@ class ForkMaterializationMixin:
                 insert_ordered_members(connection, message_view, selected_members)
             # 摘要／尾部回复仍携带原 Turn 身份，不代表恢复选集包含该 Turn 的用户根。
             # 原根仅作历史请求 backing 时，不能复制完整 Turn 索引或重新选入原消息。
-            connection.execute(
-                "INSERT INTO context_view_turns(view_id,turn_id,logical_turn_ordinal,user_message_sequence,"
-                "final_message_sequence,root_input_item_id,fork_lineage_json) "
-                "SELECT ?,turn_id,logical_turn_ordinal,user_message_sequence,final_message_sequence,root_input_item_id,fork_lineage_json "
+            coordinates = connection.execute(
+                "SELECT turn_id,logical_turn_ordinal,user_message_sequence,final_message_sequence,root_input_item_id "
                 "FROM context_view_turns AS turn WHERE view_id=? AND EXISTS ("
                 "SELECT 1 FROM context_view_items AS member "
-                "WHERE member.view_id=? AND member.item_id=turn.root_input_item_id)", (message_view, view_id, message_view),
+                "WHERE member.view_id=? AND member.item_id=turn.root_input_item_id) ORDER BY logical_turn_ordinal",
+                (view_id, message_view),
             )
+            freeze_turn_coordinates(connection, message_view, coordinates)
             last_message, count = connection.execute(
                 "SELECT COALESCE(MAX(message.message_sequence),0), COUNT(DISTINCT message.message_sequence) FROM messages message "
                 "JOIN item_catalog anchor ON anchor.jsonl_offset=message.jsonl_offset "
@@ -234,13 +239,20 @@ class ForkMaterializationMixin:
             connection.execute(
                 "INSERT INTO checkpoints(checkpoint_id,checkpoint_ns,commit_id,message_sequence,"
                 "message_count,parent_checkpoint_id,view_id,branch_id,checkpoint_version,"
-                "checkpoint_timestamp,checkpoint_kind,status,checkpoint_json,metadata_json,"
-                "envelope_serializer_name,versions_seen_type,versions_seen_blob,versions_seen_length,"
-                "versions_seen_hash,pending_sends_type,pending_sends_blob,pending_sends_length,pending_sends_hash) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,'normal','active',?,?,'json',?,?,?,?,?,?,?,?)",
+                "checkpoint_timestamp,checkpoint_kind,status,checkpoint_json,metadata_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,'normal','active',?,?)",
                 (checkpoint_id, checkpoint_ns, commit, head[3] or 0, count, parent_checkpoint_id, view_id,
-                 head[0], checkpoint["v"], checkpoint["ts"], _json(core), _json(metadata),
-                 *versions, *pending),
+                 head[0], checkpoint["v"], checkpoint["ts"],
+                 _json({key: value for key, value in core.items() if key not in {"id", "v", "ts"}}),
+                 _json(metadata)),
+            )
+            connection.execute(
+                INSERT_CHECKPOINT_RUNTIME,
+                (checkpoint_id, _json(core), _json(metadata), *versions, pending_type, pending_blob, "[]"),
+            )
+            control = self._storage.next_control_sequence(connection)
+            connection.execute(
+                "UPDATE checkpoints SET control_sequence=? WHERE checkpoint_id=?", (control, checkpoint_id),
             )
             if seed_checkpoint_id is None:
                 self._storage._insert_checkpoint_channels(
@@ -251,23 +263,20 @@ class ForkMaterializationMixin:
                 )
             else:
                 connection.execute(
-                    "INSERT INTO checkpoint_channels(checkpoint_id,channel_name,storage_kind,value_state,"
-                    "channel_version,value_id,value_session_id,value_thread_id,context_view_id,"
-                    "updated_index,created_at) SELECT ?,channel_name,storage_kind,CASE WHEN channel_name='messages' AND value_state='delta' THEN 'snapshot' ELSE value_state END,channel_version,"
-                    "value_id,value_session_id,value_thread_id,"
-                    "CASE WHEN channel_name='messages' THEN ? ELSE context_view_id END,updated_index,? "
-                    "FROM checkpoint_channels WHERE checkpoint_id=?",
-                    (checkpoint_id, message_view, copy_recorded_at, seed_checkpoint_id),
+                    "INSERT INTO checkpoint_channel_bindings(checkpoint_sequence,channel_name,storage_kind,value_state,"
+                    "channel_version,value_id,value_session_id,value_thread_id,view_sequence,updated_index,created_at) "
+                    "SELECT ?,channel_name,storage_kind,"
+                    "CASE WHEN channel_name='messages' AND value_state='delta' THEN 'snapshot' ELSE value_state END,"
+                    "channel_version,value_id,value_session_id,value_thread_id,"
+                    "CASE WHEN channel_name='messages' THEN "
+                    "(SELECT creation_sequence FROM context_views WHERE view_id=?) ELSE view_sequence END,updated_index,? "
+                    "FROM checkpoint_channel_bindings WHERE checkpoint_sequence="
+                    "(SELECT control_sequence FROM checkpoints WHERE checkpoint_id=?)",
+                    (control, message_view, copy_recorded_at, seed_checkpoint_id),
                 )
             self._context.checkpoints._capture_checkpoint_context_sources(
                 connection, checkpoint_id=checkpoint_id, checkpoint_ns=checkpoint_ns,
-                session_id=target_session_id, thread_id=target_thread_id, timestamp=copy_recorded_at,
-                source_view_id=view_id,
-            )
-            control = self._storage._insert_control(
-                connection, "checkpoint_created", "checkpoint", checkpoint_id,
-                head[0], view_id, checkpoint_id, {"message_count": count},
-                f"fork-checkpoint:{materialization_id}", copy_recorded_at,
+                session_id=target_session_id, thread_id=target_thread_id, source_view_id=view_id,
             )
             connection.execute(
                 "UPDATE context_views SET control_sequence = ? WHERE view_id IN (?, ?)",
@@ -334,19 +343,21 @@ class ForkMaterializationMixin:
             if journal[1] == "prepared":
                 target_commit_recorded_at = _now()
                 connection.execute("BEGIN IMMEDIATE")
+                copied_message_count = connection.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
                 connection.execute(
                     "INSERT INTO fork_origins(fork_id,child_session_id,source_session_id,"
                     "source_checkpoint_id,source_view_id,fork_mode,relationship,copied_message_count,created_at) "
-                    "VALUES (?,?,?,?,?,?,?,(SELECT COUNT(*) FROM messages),?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
                     (fork_id, target_session_id, source_session_id, source_checkpoint_id,
-                     source_view_id, fork_mode, relationship, target_commit_recorded_at),
+                     source_view_id, fork_mode, relationship, copied_message_count, target_commit_recorded_at),
                 )
                 connection.execute(
                     "UPDATE fork_materializations SET status = 'target_committed', "
-                    "copied_message_count = (SELECT COUNT(*) FROM messages), target_committed_at = ?, "
+                    "copied_message_count = ?, target_committed_at = ?, "
                     "error_message = NULL WHERE materialization_id = ? AND target_session_id = ? "
                     "AND target_thread_id = ? AND checkpoint_ns = ? AND status = 'prepared'",
-                    (target_commit_recorded_at, materialization_id, target_session_id, target_thread_id, checkpoint_ns),
+                    (copied_message_count, target_commit_recorded_at, materialization_id,
+                     target_session_id, target_thread_id, checkpoint_ns),
                 )
                 connection.commit()
             elif journal[1] not in {"target_committed", "committed"}:

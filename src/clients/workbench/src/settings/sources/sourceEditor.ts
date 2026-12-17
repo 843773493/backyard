@@ -85,6 +85,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     this.changed.fire(resource);
     await this.storage.flush();
   }
+  isSaving(resource: URI): boolean { return !!this.edit(resource).saving; }
   pendingSubmission(resource: URI): string | undefined { return this.edit(resource).submission?.key; }
   async inspectPlanModels(resource: URI, planId: string, jsonc: string | undefined, signal?: AbortSignal) {
     const edit = this.edit(resource);
@@ -333,6 +334,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (edit.saving) throw new Error(t('configuration.entities.saveInProgress'));
     edit.saving = true;
     try {
+      this.changed.fire(resource);
       if (edit.submission) {
         const original = await this.query(resource);
         if (edit.submission) throw new Error(t('settings.editor.originalSaveUnknown', edit.submission.key));
@@ -383,7 +385,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       if (model === this.models.getModel(resource) && version === model?.getVersionId()) this.clearValidation(resource);
       edit.baseline = sourceBaseline(saved);
       this.reportSavedSource(saved, { unchanged });
-    } finally { edit.saving = false; }
+    } finally { edit.saving = false; this.changed.fire(resource); }
   }
   async rebase(resource: URI): Promise<void> {
     const edit = this.edit(resource);

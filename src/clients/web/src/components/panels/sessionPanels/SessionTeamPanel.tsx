@@ -1,3 +1,6 @@
+import ListFeedback from '../../feedback/ListFeedback.js';
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { ActionButton } from '../../feedback/ActionButton.js';
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
@@ -7,6 +10,7 @@ import { errorMessage } from "../../../utils/errorMessage";
 import { formatDateTime } from "../../../utils/format";
 import WorkspaceFileReferenceLink from "../../chat/WorkspaceFileReferenceLink";
 import TooltipButton from "../../overlays/TooltipButton";
+import { SearchDropdownField } from "../../overlays/SearchDropdownField.js";
 import type { useSessionTeams } from "../../../hooks/session/useSessionTeams";
 import { changeTeamMembership, cancelTeamTask, createSessionTeam, listTeamMembershipChanges } from "../../../api/session/teams";
 import type { TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "../../../types/protocol_generated/boxteam/workspace/v2/public";
@@ -45,21 +49,19 @@ export default function SessionTeamPanel({ workspaceId, sessionId, data, error, 
     }
   }
   return <section className="session-team-panel" aria-busy={loading}>
-    {error && <div role="alert" className="panel-feedback">{error}
-      <button type="button" className="button-with-icon panel-action" onClick={refresh}>{t("thread.archive.retry")}</button>
-    </div>}
+    {error && (!data ? <ListFeedback kind="error" message={error} retry={refresh} retrying={loading} />
+      : <div className="panel-corner-feedback"><PanelFeedback message={error} retry={refresh} retrying={loading} /></div>)}
     {name !== null ? <form className="team-toolbar" onSubmit={event => { event.preventDefault(); void create(); }}>
       <input className="team-control" autoFocus aria-label={t("teams.name")} placeholder={t("teams.name")}
         value={name} disabled={busy} onChange={event => setName(event.target.value)} />
-      <button type="submit" className="button-with-icon panel-action" disabled={busy || !name.trim()}>{t("teams.createTeam")}</button>
+      <ActionButton type="submit" className="button-with-icon panel-action" busy={busy} disabled={!name.trim()} label={t("teams.createTeam")} />
+      {failure && <PanelFeedback message={failure} />}
       <button type="button" className="button-with-icon panel-action" disabled={busy}
         onClick={() => { setName(null); setFailure(""); }}>{t("dialogs.cancel")}</button>
     </form> : data && <div className="team-toolbar">
-      {data.items.length > 0 ? <select className="team-control" aria-label={t("teams.select")} value={team?.team_id ?? ""}
-        onChange={event => { setHistoryTeam(undefined); onSelect(event.target.value); }}>
-        {!team && <option value="" disabled>{t("teams.select")}</option>}
-        {data.items.map(item => <option key={item.team_id} value={item.team_id}>{item.name}</option>)}
-      </select> : <p>{t("teams.empty")}</p>}
+      {data.items.length > 0 ? <SearchDropdownField label={t("teams.select")} selected={team?.team_id}
+        items={data.items.map(item => ({ id: item.team_id, label: item.name }))}
+        onSelect={({ id }) => { setHistoryTeam(undefined); onSelect(id); }} /> : <p>{t("teams.empty")}</p>}
       <TooltipButton type="button" className={data.items.length ? "resource-icon-button" : "button-with-icon panel-action"} aria-label={t("teams.createTeam")} tooltip={t("teams.createTeam")}
         onClick={() => setName("")}>
         <span className="codicon codicon-add" aria-hidden="true" />
@@ -74,15 +76,10 @@ export default function SessionTeamPanel({ workspaceId, sessionId, data, error, 
           }],
         })}><span className="codicon codicon-ellipsis" aria-hidden="true" /></TooltipButton>}
     </div>}
-    {failure && <div role="alert" className="failure-summary">{failure}</div>}
     {team && data && <TeamBoard key={team.team_id} team={team} threads={data.threads} onOpenThread={onOpenThread}
       available={data.threads.filter(thread => !assigned.has(thread.thread_id))}
       workspaceId={workspaceId} showHistory={historyTeam === team.team_id} onCloseHistory={() => setHistoryTeam(undefined)} />}
   </section>;
-}
-
-function isUnsettledTeamTask(task: TeamTaskSummaryDTO) {
-  return ["queued", "in_progress", "blocked"].includes(task.status) || (task.status === "failed" && task.error != null);
 }
 
 const taskLabels = { queued: "teams.queued", in_progress: "teams.inProgress", blocked: "teams.blocked",
@@ -123,12 +120,13 @@ function TeamBoard({ team, threads, available, workspaceId, onOpenThread, showHi
       <TeamMembershipEvents teamId={teamId} version={team.version} threads={threads} load={load} />
     </section>}
     <header><strong>{t("teams.members")}</strong><small>{formatNumber(team.members.length)}</small>
+      {error && <PanelFeedback message={error} />}
       <TeamMemberPicker threads={available} onAdd={id => change(id, "join")} />
     </header>
     {team.members.map(member => {
       const id = member.thread_id;
       const coordinator = id === team.coordinator_thread_id;
-      const blocker = team.tasks.find(task => task.assignee_thread_id === id && isUnsettledTeamTask(task));
+      const blocker = team.tasks.find(task => task.task_id === member.blocking_task_id);
       const active = team.tasks.find(task => task.assignee_thread_id === id && task.execution_state && task.execution_state !== "finished");
       const role = coordinator ? t("teams.coordinator") : member.role === "member" ? "" : member.role;
       const permission = t(member.work_mode === "read_only" ? "teams.readOnly" : "teams.writable");
@@ -151,7 +149,6 @@ function TeamBoard({ team, threads, available, workspaceId, onOpenThread, showHi
           }}><span className="codicon codicon-lock" aria-hidden="true" /></TooltipButton>}
       </div>;
     })}
-    {error && <div role="alert" className="failure-summary">{error}</div>}
     {team.tasks.length > 0 && <header><strong>{t("teams.tasks")}</strong><small>{formatNumber(team.tasks.length)}</small></header>}
     {team.tasks.map(task => <TeamTaskRow key={task.task_id} task={task} assignee={label(task.assignee_thread_id)}
       onOpenThread={onOpenThread} onCancel={() => cancelTeamTask(0, workspaceId, sessionId, teamId, task.task_id, task.execution_id ?? null)} />)}
@@ -168,7 +165,7 @@ function TeamTaskRow({ task, assignee, onOpenThread, onCancel }: {
   const showMenu = useContext(ChatItemMenuContext);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const cancellable = isUnsettledTeamTask(task);
+  const cancellable = task.cancellable === true;
   const actions = (): ChatItemMenuAction[] => [{
     id: "cancelTask", label: t("teams.cancel"), tooltip: t("teams.cancel"), enabled: !busy,
     decoration: { icon: "stop-circle", tone: "danger" },
@@ -197,6 +194,7 @@ function TeamTaskRow({ task, assignee, onOpenThread, onCancel }: {
             onOpenThread(task.assignee_thread_id, assignee, task.assigned_turn_id);
           }}><span>{task.title}</span></TooltipButton> : <span>{task.title}</span>}
         <small>{status}</small>
+        {error && <PanelFeedback message={error} />}
         {cancellable && <TooltipButton type="button" className="resource-icon-button" aria-label={t("teams.taskActions", task.title)}
           aria-haspopup="menu" tooltip={t("teams.taskActions", task.title)} onClick={event => {
             event.preventDefault();
@@ -211,7 +209,6 @@ function TeamTaskRow({ task, assignee, onOpenThread, onCancel }: {
         {task.error && <div className="failure-summary" role="alert">{failureSummary(task.error)}</div>}
       </div>
     </details>
-    {error && <div role="alert" className="failure-summary">{error}</div>}
   </>;
 }
 
@@ -242,18 +239,16 @@ function TeamMemberPicker({ threads, onAdd }: {
     if (selected && !pending) void submit(selected.thread_id);
   }}>
     {threads.length ? <>
-      <select className="team-control" autoFocus aria-label={t("teams.selectTeamMember")}
-        value={selected?.thread_id ?? ""} disabled={pending} onChange={event => setSelection(event.target.value)}>
-        <option value="" disabled>{t("teams.selectTeamMember")}</option>
-        {threads.map(thread => <option key={thread.thread_id} value={thread.thread_id}>{thread.title || t("teams.untitled")}</option>)}
-      </select>
-      <button type="submit" className="button-with-icon panel-action" disabled={pending || !selected}>{t("teams.addTeamMember")}</button>
+      <SearchDropdownField label={t("teams.selectTeamMember")} autoFocus selected={selected?.thread_id} disabled={pending}
+        items={threads.map(thread => ({ id: thread.thread_id, label: thread.title || t("teams.untitled") }))}
+        onSelect={({ id }) => setSelection(id)} />
+      <ActionButton type="submit" className="button-with-icon panel-action" busy={pending} disabled={!selected} label={t("teams.addTeamMember")} />
     </> : <span>{t("teams.noTeamMemberCandidates")}</span>}
+    {failure && <PanelFeedback message={failure} />}
     <button type="button" className="button-with-icon panel-action" disabled={pending} onClick={() => {
       setSelection(null);
       setFailure(null);
     }}>{t("dialogs.cancel")}</button>
-    {failure ? <div role="alert" className="failure-summary">{failure}</div> : null}
   </form>;
 }
 

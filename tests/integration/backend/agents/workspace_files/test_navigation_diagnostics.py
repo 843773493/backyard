@@ -25,6 +25,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 按当前文件隔离工作区与产物。
 )
 from tests.support.api_helpers import create_session
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
@@ -121,7 +122,7 @@ async def test_file_read_failure_keeps_paired_history_and_same_thread_retry(
             first_items = items
             first_bytes = canonical_json_bytes([item.to_dict() for item in items])
             first_canonical = storage.jsonl_path(session, thread_id=thread).read_bytes()
-            frozen = {assembly.assembly_id: assembly.to_dict() for assembly in saver.list_context_assemblies(session, thread)}
+            frozen = {assembly.assembly_id: assembly.to_dict() for assembly in read_retained_request_snapshots(saver._storage, session, thread)}
         else:
             assert item.payload["tool_outcome"] == "success" and "只由真实文件读取返回的原正文 Ω" in content
             assert item.payload["execution_confirmed"] is True
@@ -195,7 +196,7 @@ async def test_generated_tool_output_native_permission_failure_keeps_error_owner
     storage = saver._storage.storage
     before = storage.jsonl_path(session, thread_id=thread).read_bytes()
     items = canonical_json_bytes([item.to_dict() for item in storage.read_items(session, thread)])
-    frozen = {assembly.assembly_id: assembly.to_dict() for assembly in saver.list_context_assemblies(session, thread)}
+    frozen = {assembly.assembly_id: assembly.to_dict() for assembly in read_retained_request_snapshots(saver._storage, session, thread)}
     native = PermissionError(f"无 errno 的原生读取拒绝: {path}")
     open_file = Path.open
     attempts: list[Path] = []

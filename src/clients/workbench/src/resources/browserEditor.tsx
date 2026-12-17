@@ -1,3 +1,4 @@
+import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import type { Dimension } from '../../upstream/src/vs/base/browser/dom.js';
 import { CommandsRegistry, ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
@@ -225,7 +226,7 @@ class BrowserEditorPane extends EditorPane {
     this.loading = controller;
     const surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
     this.surface = surface;
-    surface.render(<div role="status">{t('workspace.runtime.browser')}…</div>);
+    surface.render(<ListFeedback kind="loading" message={t('workspace.runtime.browser') + '…'} />);
     const route = input.route;
     void this.resolve(input, controller.signal, route).then(tab => {
       if (controller.signal.aborted) return;
@@ -237,7 +238,8 @@ class BrowserEditorPane extends EditorPane {
       </div>);
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
-      surface.render(<div className="bt-error-notice" role="alert">{String(error)}</div>);
+      surface.render(<ListFeedback kind="error" message={t('workspace.runtime.browserFailed') + '\n' + String(error)}
+        retry={() => { this.release(); this.mount(); }} />);
     });
   }
 

@@ -93,6 +93,14 @@ class _ModelCallPreparation:
     frozen: ResourceActivationSnapshotRef | None
 
 
+@dataclass(frozen=True, slots=True)
+class ResourceActivationContribution:
+    """同一个来源 owner 提供的发布快照与当前资格。"""
+
+    capture: Callable[[], ResourceRegistryCapture]
+    authorize: Callable[[tuple[ResourceProvenanceRef, ...]], frozenset[str]]
+
+
 class ResourceActivationCoordinator:
     """把 ResourceRegistry published snapshot 冻结成 domain activation snapshot。"""
 
@@ -102,6 +110,7 @@ class ResourceActivationCoordinator:
         registry: ResourceRegistry,
         saver: ResourceActivationSnapshotSaver,
         body_store: ResourceActivationBodyStore,
+        contributions: tuple[ResourceActivationContribution, ...] = (),
         wait_seconds: float = DEFAULT_ACTIVATION_WAIT_SECONDS,
         poll_seconds: float = DEFAULT_ACTIVATION_POLL_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -109,9 +118,14 @@ class ResourceActivationCoordinator:
         self._registry = registry
         self._saver = saver
         self._body_store = body_store
+        self._contributions = contributions
         self._wait_seconds = wait_seconds
         self._poll_seconds = poll_seconds
         self._sleep = sleep
+
+    def authorized_source_ids(self, bindings: tuple[ResourceProvenanceRef, ...]) -> frozenset[str]:
+        """核对仍有资格进入新请求的来源；正文版本仍来自冻结快照。"""
+        return frozenset().union(*(contribution.authorize(bindings) for contribution in self._contributions))
 
     async def freeze_execution(
         self,
@@ -262,7 +276,15 @@ class ResourceActivationCoordinator:
 
         deadline = time.monotonic() + self._wait_seconds
         while True:
-            capture = self._registry.capture()
+            with self._registry.publication():
+                capture = self._registry.capture()
+                for contribution in self._contributions:
+                    contributed = contribution.capture()
+                    capture = ResourceRegistryCapture(
+                        (*capture.descriptors, *contributed.descriptors),
+                        (*capture.snapshots, *contributed.snapshots),
+                        capture.resource_kinds | contributed.resource_kinds,
+                    )
             self._validate_policy_kinds(policy, capture)
             snapshots = tuple(
                 item for item in capture.snapshots
@@ -379,6 +401,7 @@ class ResourceActivationCoordinator:
 __all__ = [
     "DEFAULT_ACTIVATION_POLL_SECONDS",
     "DEFAULT_ACTIVATION_WAIT_SECONDS",
+    "ResourceActivationContribution",
     "ResourceActivationCoordinator",
     "ResourceActivationError",
 ]

@@ -171,8 +171,9 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
     assert [item.input.message_id for item in (await store.load(session_id)).records] == ["msg_tail"]
     extra = await accepted("also queued", "msg_extra")
     assert len((await service.list_pending(session_id)).requests) == 2
-    cleared = await service.clear_pending(session_id)
-    assert cleared.requests == [] and cleared.active_job_id == active.job_id
+    withdrawn = await service.withdraw_pending(session_id, thread_id, message_ids=("msg_tail", "msg_extra"))
+    assert withdrawn.outcomes == {"msg_tail": "withdrawn", "msg_extra": "withdrawn"}
+    assert withdrawn.snapshot.requests == [] and withdrawn.snapshot.active_job_id == active.job_id
     assert (await store.load(session_id)).records == ()
     cancelled_jobs = {queued.job_id, tail.job_id, extra.job_id}
     with saver._storage.storage.read_connection(session_id, thread_id, "") as connection:
@@ -450,7 +451,7 @@ async def test_promoted_pending_head_exposes_no_waiting_reason(job_service_facto
 
     改前 ``_bump`` 用「已有理由 or 新理由」计算位置理由，写过的「等待队首」
     永不失效：撤回原队首后，接替者在其 DTO.waiting_reason 里仍对外宣称
-    「等待队首」，前端 PendingQueueBar 会把它渲染成 hover 提示，而此时它恰恰
+    「等待队首」，前端 PendingQueueDetails 会把它渲染成 hover 提示，而此时它恰恰
     就是可立即投递的队首。
     """
     service = _service(monkeypatch, session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
@@ -550,7 +551,11 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
             )
     before = await service.list_pending(session_id, thread_id=main)
     sibling = await service.list_pending(session_id, thread_id=child)
-    cleared = await service.clear_pending(session_id, thread_id=main)
+    withdrawn = await service.withdraw_pending(
+        session_id, main, message_ids=("msg_main_queued", "msg_main_tail", "msg_child_queued"),
+    )
+    assert withdrawn.outcomes == {"msg_main_queued": "withdrawn", "msg_main_tail": "withdrawn", "msg_child_queued": "not_pending"}
+    cleared = withdrawn.snapshot
     assert cleared.thread_id == main and cleared.requests == []
     assert cleared.active_job_id == jobs["msg_main_active"].job_id
     assert cleared.snapshot_version > before.snapshot_version
@@ -568,8 +573,7 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
         assert {row[0] for row in connection.execute("SELECT job_id FROM executions WHERE outcome='cancelled'")} == {
             jobs["msg_main_queued"].job_id, jobs["msg_main_tail"].job_id,
         }
-    # 原 Session 级入口仍显式清空所有余下 Thread，不取消当前执行。
-    all_cleared = await service.clear_pending(session_id)
-    assert all_cleared.thread_id is None and all_cleared.requests == []
+    child_withdrawn = await service.withdraw_pending(session_id, child, message_ids=("msg_child_queued", "msg_child_tail"))
+    assert child_withdrawn.snapshot.thread_id == child and child_withdrawn.snapshot.requests == []
     assert (await store.load(session_id)).records == ()
     assert service._jobs[jobs["msg_child_active"].job_id].status == "running"

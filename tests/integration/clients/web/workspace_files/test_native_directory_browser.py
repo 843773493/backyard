@@ -88,6 +88,33 @@ def _workspace_state(response) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_workspace_favorites_are_independent_of_session_favorites(communication_case):
+    case = communication_case
+    favorite = case.workspace / "workspace-favorite"
+    favorite.mkdir()
+    listed = (await case.client.get("/api/v1/workspace/files")).raise_for_status().json()["data"]
+    (favorite_uri,) = (entry["path"] for entry in listed["items"] if entry["name"] == favorite.name)
+    session_id = await create_session(case.client, "当前会话的收藏")
+    fixture = {"session_id": session_id, "directory": str(case.workspace), "workspace_favorite": favorite_uri}
+    artifacts = case.artifacts / f"run-{os.getpid()}"
+    await _browse(case, fixture, artifacts / "add-favorites")
+
+    favorites_url = "/api/v1/workspace/files/shortcuts"
+    favorite_entries = (await case.client.get(favorites_url)).raise_for_status().json()["data"]
+    assert [(item["path"], item["source"]) for item in favorite_entries] == [(favorite_uri, "workspace")]
+    created_later = await create_session(case.client, "新会话的收藏应独立")
+    later_settings = await case.client.get(f"/api/v1/sessions/{created_later}/file-tree-settings")
+    assert later_settings.raise_for_status().json()["data"]["session_shortcuts"] == []
+
+    await case.hard_restart()
+    await _browse(case, {**fixture, "reopened": True}, artifacts / "reopen-favorites")
+    assert (await case.client.get(favorites_url)).raise_for_status().json()["data"] == []
+    settings = await case.client.get(f"/api/v1/sessions/{session_id}/file-tree-settings")
+    entries = settings.raise_for_status().json()["data"]["session_shortcuts"]
+    assert [(item["path"], item["source"]) for item in entries] == [(favorite_uri, "session")]
+
+
+@pytest.mark.asyncio
 async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communication_case, web_workbench_assets):
     case = communication_case
     external = case.workspace.parent / "未注册 目录%"
@@ -244,6 +271,13 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
         response = await case.client.get(path)
         assert response.status_code == 200, response.text
         assert response.json()["request_id"] == response.headers["X-Request-ID"]
+    for name in ("研究工作区", "运行观察", "草稿实验", "工具验证", "构建验证", "发行检查"):
+        response = await case.client.post("/api/gateway/managed-workspaces", json={
+            "root_path": str(case.workspace / "范围选择" / name),
+            "name": name,
+            "create_directory": True,
+        })
+        assert response.status_code == 200, response.text
     before = await case.client.get("/api/gateway/workspaces")
     folder_name = "新工作区分组"
     created_folder = await case.client.post("/api/gateway/workspace-navigation/folders", json={"name": folder_name})

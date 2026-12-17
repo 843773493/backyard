@@ -33,7 +33,7 @@ test("精确 Thread 仅接受当前观察的有效版本，旧动作不能借新
   const selection = {
     session_id: "session", thread_id: "main", agent_id: "default", model_plan_id: "default", revision: 2,
     session_node_revision: 7, thread_catalog_revision: 10, session_archived_at: undefined, archived_at: undefined,
-    session_archive_operation: undefined, thread_archive_operation: undefined,
+    session_archive_operation: undefined, thread_archive_operation: undefined, thread_delete_operation: undefined,
   } satisfies ThreadSelectionDTO;
   let renderer: ReactTestRenderer | undefined;
   try {
@@ -74,11 +74,12 @@ test("精确 Thread 仅接受当前观察的有效版本，旧动作不能借新
     const next = { ...selection, thread_id: "child", archived_at: "2026-12-09T00:00:00Z" };
     act(() => observations[1]!.frame(next));
     expect(value.archive?.restore).toBe("thread");
+    expect(value.history).toBeNull();
     expect(() => value.requireAction("write")).toThrow();
     expect(value.requireAction("archive")).toEqual(next);
     expect(() => oldAction("archive")).toThrow();
 
-    await act(async () => { observations[1]!.fail(new HttpRequestError(403, "Forbidden", "目标授权已撤销", "/selection")); });
+    await act(async () => { observations[1]!.fail(new HttpRequestError(403, "Forbidden", "目标授权已撤销", "/selection", null)); });
     expect(value.connection?.status).toBe("denied");
     expect(value.accessDenied).toBe(true);
     expect(value.archive).toBeNull();

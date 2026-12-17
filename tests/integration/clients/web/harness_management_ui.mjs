@@ -1,3 +1,4 @@
+import { chooseConfigurationScope } from '../../../support/workbench/settings.mjs';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -88,28 +89,26 @@ try {
   const targetSelector = pluginTargetSelector(page);
   const scopeSelector = pluginScopeSelector(page);
   const workspaceName = result.initialization[1].body.data.items.find(item => item.workspace_id === fixture.workspaceId).name;
-  await expect(sidebar.getByRole('combobox')).toHaveCount(2);
-  await expect(targetSelector).toHaveValue('本地');
-  await expect(scopeSelector).toHaveValue(workspaceName);
+  await expect(sidebar.locator('.boxteam-search-trigger')).toHaveCount(2);
+  await expect(targetSelector).toHaveText('本地');
+  await expect(scopeSelector).toHaveText(workspaceName);
   const [targetBox, scopeBox] = await Promise.all([targetSelector.boundingBox(), scopeSelector.boundingBox()]);
   assert(targetBox.y < scopeBox.y, '运行目标应排在配置范围上方');
   result.targetToolbar = [await scopeSelector.evaluate(element => {
     const style = getComputedStyle(element);
     return { height: element.getBoundingClientRect().height, paddingLeft: style.paddingLeft, paddingRight: style.paddingRight,
-      borderStyle: style.borderStyle, appearance: style.appearance };
+      borderStyle: style.borderStyle };
   })];
   for (const selector of result.targetToolbar) {
     assert(selector.height >= 20, JSON.stringify(selector));
     assert.equal(selector.paddingLeft, '8px');
-    assert.equal(selector.paddingRight, '23px');
-    assert.equal(selector.appearance, 'none');
     assert.equal(selector.borderStyle, 'solid');
   }
   await scopeSelector.click();
-  await expect(page.locator('.monaco-select-box-dropdown-container.visible')).toBeVisible();
-  await expect(page.locator('.monaco-select-box-dropdown-container.visible .select-box-details-pane')).not.toBeVisible();
+  await expect(page.locator('.boxteam-search-dropdown')).toBeVisible();
+  await expect(page.locator('.boxteam-search-dropdown .search-dropdown-description')).not.toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.locator('.monaco-select-box-dropdown-container.visible')).not.toBeVisible();
+  await expect(page.locator('.boxteam-search-dropdown')).not.toBeVisible();
   const rowHeight = (await row.boundingBox()).height;
   const detailStarted = performance.now();
   await row.locator('.name').click();
@@ -168,7 +167,7 @@ try {
   await expect(row.locator('[data-plugin-runtime-value]')).toHaveText('已停用');
   await checkpoint('gateway-scope-fixed-editor');
   await selectPluginScope(page, 'gateway');
-  await expect(scopeSelector).toHaveValue('Gateway 配置');
+  await expect(scopeSelector).toHaveText('Gateway 配置');
   await expect(sidebar.locator('[data-plugin-id="gateway-probe"]')).toBeVisible();
   await expect(page.locator('.service-plugin-editor[data-plugin-id="workspace-probe"]')).toHaveAttribute('data-workspace-id', fixture.workspaceId);
   await selectPluginScope(page, 'defaults');
@@ -188,7 +187,7 @@ try {
   await command('workbench.action.decreaseViewSize');
   await expect.poll(async () => (await sidebar.boundingBox()).width).toBeLessThanOrEqual(220);
   await selectPluginWorkspace(page, workspaceName);
-  await expect(scopeSelector).toHaveValue(workspaceName);
+  await expect(scopeSelector).toHaveText(workspaceName);
   await expect(row).toBeVisible();
   const controls = sidebar.locator('.service-plugin-controls');
   assert(await controls.evaluate(element => element.scrollWidth <= element.clientWidth), '窄侧栏的筛选区不应横向溢出');
@@ -234,7 +233,7 @@ try {
   await page.keyboard.press('Backspace');
   await checkpoint('settings-editor-open');
   await page.locator('.settings-toc-container:visible').getByText('模型与 Provider', { exact: true }).click();
-  await page.getByRole('combobox', { name: '配置范围', exact: true }).selectOption({ label: workspaceName });
+  await chooseConfigurationScope(page, page.locator('.settings-editor:visible').getByRole('button', { name: '配置范围', exact: true }), workspaceName);
   await expect(quick).not.toBeVisible();
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"]')).toBeVisible();
   await expect(page.locator('.configuration-entities').getByRole('button', { name: '添加模型服务', exact: true })).toBeVisible();

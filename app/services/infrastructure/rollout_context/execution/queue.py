@@ -39,6 +39,9 @@ from app.services.infrastructure.rollout_context.execution.terminal_helpers impo
     has_execution_preparation,
     read_terminal_result,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    add_turn_coordinate,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
     RolloutReadSnapshot,
@@ -52,7 +55,8 @@ from app.services.infrastructure.rollout_context.storage.serialization import (
 _QUEUE_ORDER = (
     "CASE phase WHEN 'queued' THEN 1 ELSE 0 END,"
     "CASE WHEN queue_position<0 THEN -1 WHEN priority=1 THEN 2 "
-    "WHEN composer_operation_id IS NOT NULL OR EXISTS (SELECT 1 FROM executions e WHERE e.execution_id=execution_queue.execution_id "
+    "WHEN (composer_operation_id IS NOT NULL AND result_batch IS NULL) "
+    "OR EXISTS (SELECT 1 FROM executions e WHERE e.execution_id=execution_queue.execution_id "
     "AND e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL) THEN 0 ELSE 1 END,"
     "queue_position,admission_commit_id"
 )
@@ -169,16 +173,15 @@ class RolloutExecutionQueueMixin:
                 ).fetchone()) is not None
             }
 
-    def turn_initial_queue_input(self, session_id: str, thread_id: str, turn_id: str) -> ExecutionQueueInput:
-        """外部操作回报沿用来源 Turn 冻结的路由，不读取当前活动执行。"""
+    def execution_queue_input(self, session_id: str, thread_id: str, execution_id: str) -> ExecutionQueueInput:
+        """外部结果沿用实际来源执行冻结的路由。"""
         with self._storage.read_connection(session_id, thread_id) as connection:
             row = connection.execute(
-                "SELECT e.job_id FROM turn_records t JOIN executions e ON e.execution_id=t.initial_execution_id "
-                "WHERE t.session_id=? AND t.thread_id=? AND t.turn_id=?",
-                (session_id, thread_id, turn_id),
+                "SELECT job_id FROM executions WHERE session_id=? AND thread_id=? AND execution_id=?",
+                (session_id, thread_id, execution_id),
             ).fetchone()
             if row is None:
-                raise KeyError(f"来源 Turn 缺少原 execution: {turn_id}")
+                raise KeyError(f"缺少原来源执行: {execution_id}")
             return self._execution_queue_record(connection, session_id, thread_id, "", row[0]).input
 
     def execution_completions(self, session_id: str, thread_id: str, *,
@@ -239,7 +242,12 @@ class RolloutExecutionQueueMixin:
         # 旧队列的准入 hash 不因新增可选因果引用而变化。
         if queue_input.interrupt_dependency is None:
             del payload["interrupt_dependency"]
+        if queue_input.dispatch_prerequisite is None:
+            del payload["dispatch_prerequisite"]
         digest = sha256_jcs(payload)
+        if isinstance(queue_input.execution_binding, TurnExecutionIdentity):
+            del payload["execution_binding"]
+        frozen_input = canonical_json_text(payload)
         row = connection.execute(
             "SELECT input_hash FROM execution_queue WHERE checkpoint_ns=? AND job_id=?",
             (checkpoint_ns, admission.job_id),
@@ -253,7 +261,7 @@ class RolloutExecutionQueueMixin:
                 "queue_dispatch_policy=?,composer_result='opened',updated_at=? "
                 "WHERE checkpoint_ns=? AND composer_operation_id=? AND composer_submission_hash=? "
                 "AND composer_message_id=? AND composer_result IS NULL AND phase='queued' RETURNING composer_received_commit_id",
-                (admission.job_id, admission.execution_id, cursor.commit_id, canonical_json_text(payload), digest,
+                (admission.job_id, admission.execution_id, cursor.commit_id, frozen_input, digest,
                  queue_input.queue_dispatch_policy, utc_now_text(), checkpoint_ns,
                  admission.admission_idempotency_key, queue_input.submission_hash, queue_input.message_id),
             ).fetchone()
@@ -272,7 +280,7 @@ class RolloutExecutionQueueMixin:
                 "INSERT INTO execution_queue(checkpoint_ns,job_id,execution_id,admission_commit_id,input_json,input_hash,"
                 "queue_dispatch_policy,phase,created_at,updated_at,queue_position,priority,idle_eligible) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (checkpoint_ns, admission.job_id, admission.execution_id, cursor.commit_id,
-                 canonical_json_text(payload), digest, queue_input.queue_dispatch_policy,
+                 frozen_input, digest, queue_input.queue_dispatch_policy,
                  "queued" if outcome == "unknown" else "terminal", queue_input.created_at, queue_input.created_at,
                  cursor.commit_id, int(queue_input.background), int(idle_eligible)),
             )
@@ -339,6 +347,10 @@ class RolloutExecutionQueueMixin:
             )
         cursor = self.execution_admission_cursor(admission, connection=connection, checkpoint_ns=checkpoint_ns)
         payload = json.loads(row[2])
+        if admission.execution_origin == "turn":
+            payload["execution_binding"] = asdict(TurnExecutionIdentity(
+                admission.job_id, admission.turn_id, admission.admission_idempotency_key,
+            ))
         if row[1] != cursor.commit_id or sha256_jcs(payload) != row[3]:
             raise RuntimeError(f"执行队列输入与准入游标/hash 不一致: job_id={job_id}")
         queue_input = ExecutionQueueInput.from_dict(payload)
@@ -411,9 +423,10 @@ class RolloutExecutionQueueMixin:
             if job_id is not None else ComposerPendingRecord(
                 session_id, thread_id, *composer,
                 projection_input=self._composer_input(connection, composer[2]) if include_composer_payloads else None,
+                background_result=bool(background_result),
             )
-            for job_id, *composer in connection.execute(
-                "SELECT job_id,composer_operation_id,composer_message_id,composer_received_commit_id,"
+            for job_id, background_result, *composer in connection.execute(
+                "SELECT job_id,result_batch IS NOT NULL,composer_operation_id,composer_message_id,composer_received_commit_id,"
                 "queue_dispatch_policy,created_at,updated_at FROM execution_queue WHERE checkpoint_ns=? AND phase<>'terminal' "
                 f"ORDER BY {_QUEUE_ORDER}", (checkpoint_ns,),
             )
@@ -522,7 +535,7 @@ class RolloutExecutionQueueMixin:
                 "SELECT q.rowid,COALESCE(q.composer_message_id,json_extract(q.input_json,'$.message_id')),q.queue_position "
                 "FROM execution_queue q LEFT JOIN executions e ON e.execution_id=q.execution_id "
                 "WHERE q.checkpoint_ns='' AND q.phase='queued' AND q.priority=0 AND "
-                "((q.composer_operation_id IS NOT NULL AND q.composer_result IS NULL) OR "
+                "((q.composer_operation_id IS NOT NULL AND q.composer_result IS NULL AND q.result_batch IS NULL) OR "
                 "(e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL)) "
                 "ORDER BY q.queue_position,q.admission_commit_id",
             ).fetchall()
@@ -552,8 +565,9 @@ class RolloutExecutionQueueMixin:
     ) -> ExecutionModelPlanBinding | None:
         """只在首次准入写入冻结配置，恢复只读同一事实。"""
         owner = (admission.session_id, admission.thread_id, admission.execution_id, admission.job_id)
-        query = ("SELECT model_plan_binding_json FROM executions "
-                 "WHERE session_id=? AND thread_id=? AND execution_id=? AND job_id=?")
+        query = ("SELECT plan.binding_json FROM executions execution "
+                 "LEFT JOIN execution_model_plan_versions plan ON plan.plan_sequence=execution.model_plan_sequence "
+                 "WHERE execution.session_id=? AND execution.thread_id=? AND execution_id=? AND job_id=?")
         if binding is None:
             with self._storage.read_connection(admission.session_id, admission.thread_id, checkpoint_ns) as connection:
                 row = connection.execute(query, owner).fetchone()
@@ -563,17 +577,26 @@ class RolloutExecutionQueueMixin:
             self._storage._connect(admission.thread_id, checkpoint_ns, session_id=admission.session_id) as connection,
         ):
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "UPDATE executions SET model_plan_binding_json=? "
-                "WHERE session_id=? AND thread_id=? AND execution_id=? AND job_id=? "
-                "AND model_plan_binding_json IS NULL AND outcome='unknown'",
-                (canonical_json_text(dict(binding)), *owner),
-            )
             row = connection.execute(query, owner).fetchone()
-            if row is None or row[0] is None:
+            if row is None:
                 raise RuntimeError("无法绑定已准入 Execution 的模型方案")
+            encoded = row[0]
+            if encoded is None:
+                encoded = canonical_json_text(dict(binding))
+                connection.execute(
+                    "INSERT INTO execution_model_plan_versions(binding_json) VALUES (?) "
+                    "ON CONFLICT(binding_json) DO NOTHING",
+                    (encoded,),
+                )
+                if connection.execute(
+                    "UPDATE executions SET model_plan_sequence=("
+                    "SELECT plan_sequence FROM execution_model_plan_versions WHERE binding_json=?) "
+                    "WHERE session_id=? AND thread_id=? AND execution_id=? AND job_id=? AND outcome='unknown'",
+                    (encoded, *owner),
+                ).rowcount != 1:
+                    raise RuntimeError("无法绑定已结清 Execution 的模型方案")
             self._storage._commit_connection(connection)
-            return cast(ExecutionModelPlanBinding, json.loads(row[0]))
+            return cast(ExecutionModelPlanBinding, json.loads(encoded))
 
     def claim_execution_queue(
         self, session_id: str, thread_id: str, *, job_id: str, claim_owner: str,
@@ -658,10 +681,7 @@ class RolloutExecutionQueueMixin:
         view_id = self._storage._active_context_view_id(connection, checkpoint_ns, branch_id)
         message_sequence = connection.execute("SELECT user_message_sequence FROM turns WHERE turn_id=?", (admission.turn_id,)).fetchone()[0]
         ordinal = connection.execute("SELECT COALESCE(MAX(logical_turn_ordinal),0)+1 FROM context_view_turns WHERE view_id=?", (view_id,)).fetchone()[0]
-        connection.execute(
-            "INSERT INTO context_view_turns(view_id,turn_id,logical_turn_ordinal,user_message_sequence,root_input_item_id,fork_lineage_json) "
-            "VALUES(?,?,?,?,?,?)", (view_id, admission.turn_id, ordinal, message_sequence, root_id, '{"source":"dispatch"}'),
-        )
+        add_turn_coordinate(connection, view_id, (admission.turn_id, ordinal, message_sequence, None, root_id))
         connection.execute("UPDATE context_views SET head_turn_id=?,logical_turn_count=? WHERE view_id=?", (admission.turn_id, ordinal, view_id))
         connection.execute("UPDATE database_meta SET history_view_revision=history_view_revision+1 WHERE singleton_id=1")
 
@@ -709,9 +729,10 @@ class RolloutExecutionQueueMixin:
                 connection.execute("UPDATE database_meta SET history_view_revision=history_view_revision+1 WHERE singleton_id=1")
                 connection.execute(
                     "UPDATE execution_queue SET human_text_admitted=1 WHERE checkpoint_ns=? AND job_id=? AND EXISTS ("
-                    "SELECT 1 FROM turn_records turn JOIN item_projections p ON p.item_id=turn.root_input_item_id "
+                    "SELECT 1 FROM turn_records turn JOIN item_catalog item ON item.item_id=turn.root_input_item_id "
+                    "JOIN item_projections p USING(item_sequence) "
                     "WHERE turn.initial_execution_id=? AND turn.accepted_ingress_id IS NOT NULL "
-                    "AND p.semantic_kind='user_input' AND p.content_length>0)",
+                    "AND item.semantic_kind='user_input' AND p.content_length>0)",
                     (checkpoint_ns, job_id, started[0]),
                 )
                 first = connection.execute(
@@ -722,7 +743,7 @@ class RolloutExecutionQueueMixin:
                     view_id = self._storage._active_context_view_id(connection, checkpoint_ns)
                     row = connection.execute(
                         "SELECT member.logical_item_ordinal,turn.root_input_item_id FROM turn_records turn "
-                        "CROSS JOIN context_membership_items member ON member.item_id=turn.root_input_item_id "
+                        "CROSS JOIN context_membership_item_ids member ON member.item_id=turn.root_input_item_id "
                         "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
                         "WHERE turn.turn_id=?", (view_id, started[1]),
                     ).fetchone()

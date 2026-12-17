@@ -470,7 +470,7 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
                                            file_paths=case.service.file_paths)
         shortcut = await asyncio.to_thread(shortcut_store.add_session_shortcut, session_id,
                                            path=str(case.external), label="未注册")
-        assert shortcut.effective_shortcuts[0].path == uri
+        assert shortcut.session_shortcuts[0].path == uri
         listing = (await client.get("/api/v1/workspace/files", params={"path": uri})).json()["data"]
         intent = WorkspaceFileMutationIntentDTO(client_operation_id=create_prefixed_id("op"),
             client_sequence=1, directory_key=listing["directory_key"],
@@ -494,7 +494,7 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
         assert case.registry.targets() == registered
         case.service = case.make_service()
         await case.service.start()
-        reopened = await client.get("/api/v1/workspace/files/content", params={"path": shortcut_store.read_session_shortcuts(session_id).effective_shortcuts[0].path + "/created.txt"})
+        reopened = await client.get("/api/v1/workspace/files/content", params={"path": shortcut_store.read_session_shortcuts(session_id).session_shortcuts[0].path + "/created.txt"})
         assert reopened.status_code == 200, reopened.text
         assert case.service.file_operations.status([operation_id], actor="local").operations[0] == receipt
         assert not (case.external / ".boxteam").exists()

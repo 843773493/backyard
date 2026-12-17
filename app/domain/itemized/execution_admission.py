@@ -11,6 +11,7 @@ from app.domain.itemized.hashing import sha256_jcs
 
 ExecutionOrigin = Literal["turn", "internal"]
 TaskTrigger = Literal["goal", "persistent_task", "seed", "delegation", "communication", "follow_up"]
+DISPATCH_REJECTED = "dispatch_rejected"
 
 
 @dataclass(frozen=True, slots=True)

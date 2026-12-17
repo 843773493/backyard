@@ -29,6 +29,7 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents import agent_factory
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
@@ -828,6 +829,39 @@ async def _lease(case: RuntimeCase, admission: ExecutionAdmission, **overrides):
 
 
 @pytest.mark.asyncio
+async def test_real_runner_checkpoint_reuses_committed_model_response(runtime_case: RuntimeCase):
+    case = runtime_case
+    session_id, thread_id = await _session(case.runner)
+    encrypted = "encrypted-reasoning-single-copy"
+    reply = "模型回复单份落盘。"
+    case.response_chunks = lambda _request: [
+        {"choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_items": [
+            {"type": "reasoning", "id": "rs_single_copy", "summary": [], "encrypted_content": encrypted},
+        ]}}]},
+        {"choices": [{"index": 0, "delta": {"content": reply}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+
+    await _complete_job(case, session_id, thread_id)
+
+    rollout = case.runner.saver._storage.storage.jsonl_path(session_id, thread_id=thread_id)
+    raw = rollout.read_text(encoding="utf-8")
+    assert raw.count(encrypted) == 1
+    assert raw.count(reply) == 1
+    with (
+        RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions") as cold,
+        session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
+    ):
+        items = cold.read_canonical_items(session_id, thread_id)
+        assert [item.semantic_kind for item in items] == ["user_input", "reasoning", "assistant_output"]
+        checkpoint = await cold.aget_tuple(build_checkpoint_config(thread_id))
+        restored = (await acheckpoint_messages(cold, checkpoint))[-1]
+        assert restored.text == reply
+        assert encrypted in json.dumps(restored.content)
+        assert restored.response_metadata["canonical_item_manifests"][-1]["item_id"] == items[-1].item_id
+
+
+@pytest.mark.asyncio
 async def test_real_runner_reuses_main_graph_with_fresh_admissions_and_isolates_child(
     runtime_case: RuntimeCase,
 ):
@@ -1330,8 +1364,15 @@ async def test_real_http_queued_child_turn_is_readable_and_fenced_from_active_ex
                     for label, ranges in reads.items() if label != "generation" for start, end in ranges
                     for excluded_start, excluded_end in excluded_ranges), reads
                 assert not operation_reads.get("public-replay/branch-creation")
-                assert not any(sql.startswith("SELECT body_json FROM assembly_content_nodes")
+                assert not any(sql.startswith("SELECT snapshot_json")
                                for sql in sqlite_statements["public-replay/branch-creation"])
+                header_steps = [
+                    step[-1] for plan in plans if plan["sql"].startswith("SELECT header.value")
+                    for step in plan["plan"]
+                ]
+                assert any("block_directory_page_slot (directory_id=? AND page_ordinal=?)" in step for step in header_steps)
+                assert any("block_set_tail_slot (owner_set=?)" in step for step in header_steps)
+                assert not any("MATERIALIZE" in step or "SCAN view " in step for step in header_steps)
                 assert any("messages_turn_index (turn_id=?)" in step[-1] for plan in branch_plans for step in plan["plan"])
                 assert any("context_epoch_pending_namespace (checkpoint_ns=?)" in step[-1] for plan in branch_plans for step in plan["plan"])
                 assert replayed["replaced_message_id"] == second["message_id"]
@@ -1746,7 +1787,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
         transitions = connection.execute(
             "SELECT transition.transition_id,transition.status,transition.consumed_assembly_id,"
             "snapshot.source_assembly_id,snapshot.source_count,"
-            "(SELECT COUNT(*) FROM checkpoint_context_source_states AS state WHERE state.checkpoint_id=snapshot.checkpoint_id),"
+            "(SELECT COUNT(*) FROM checkpoint_context_source_entries AS state WHERE state.checkpoint_id=snapshot.checkpoint_id),"
             "transition.checkpoint_ns,transition.source_checkpoint_id,snapshot.session_id,snapshot.thread_id,snapshot.checkpoint_ns "
             "FROM context_epoch_transitions AS transition "
             "JOIN checkpoint_context_source_snapshots AS snapshot ON snapshot.checkpoint_id=transition.source_checkpoint_id "
@@ -2530,6 +2571,13 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
     job_drain = container.job_service.drain_finalizations
     fanout_stop = container.team_fanout_service.stop
     order: list[str] = []
+    recovery_entered = asyncio.Event()
+    fail_recovery = asyncio.Event()
+
+    async def recover_team():
+        recovery_entered.set()
+        await fail_recovery.wait()
+        raise OSError("团队账本读取失败")
 
     async def drain_jobs():
         await job_drain()
@@ -2558,6 +2606,7 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
         lifespan_patch.setattr(service, "start", start)
         lifespan_patch.setattr(service, "shutdown", close_runtime)
         lifespan_patch.setattr(container.job_service, "drain_finalizations", drain_jobs)
+        lifespan_patch.setattr(container.team_fanout_service, "_recover", recover_team)
         lifespan_patch.setattr(container.team_fanout_service, "stop", stop_fanout)
         # 生命周期用例由同一 lifespan 初始化配置资源并收尾，不能跳过 Skill source 激活。
         lifespan_patch.setattr(container.config_service, "start_watching", config_start)
@@ -2570,13 +2619,25 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
         lifespan_patch.setattr(main, "_model_stream_controller", None)
         async with main.lifespan(main.app) as _main_lifespan_state:
             await _main_lifespan_state["after_http_startup"]()
+            await asyncio.wait_for(recovery_entered.wait(), 5)
             assert service._sweep_task is not None and not service._sweep_task.done()
             assert case.tracker.snapshot(session_id, thread_id).residency == "cold"
             assert case.tracker.snapshot(session_id, thread_id).generation == 0
             assert case.compiled == [] and case.model_admissions == []
-            lease = await _lease(case, _admit(case.runner, session_id, thread_id, "user"))
-            async with lease:
-                lease.release()
+            with pytest.raises(ClientStateConflictError, match="团队贡献正在恢复"):
+                await container.team_service.create_team(
+                    requester_session_id=session_id, requester_thread_id=thread_id, name="恢复期间",
+                )
+            await _complete_job(case, session_id, thread_id)
+            fail_recovery.set()
+            with pytest.raises(OSError, match="团队账本读取失败"):
+                await container.team_fanout_service._worker
+            with pytest.raises(ClientStateConflictError, match="团队贡献后台工作失败"):
+                await container.team_service.create_team(
+                    requester_session_id=session_id, requester_thread_id=thread_id, name="恢复失败后",
+                )
+            await _complete_job(case, session_id, thread_id)
+            assert len(case.model_requests) == 2
     assert order == ["jobs-drained", "fanout-stopped", "runtime", "resource-platform"]
     assert main.app.state.workspace_container_registry is None
 

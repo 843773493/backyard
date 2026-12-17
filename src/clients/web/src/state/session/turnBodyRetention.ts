@@ -1,7 +1,6 @@
 import type { SessionTurnTimeline, TurnRecord } from "./turnTimeline";
 import type { InternalExecutionRecord } from "./internalExecutionHistory";
-
-const TERMINAL_STATUSES = new Set(["completed", "succeeded", "failed", "cancelled", "timed_out"]);
+import { TERMINAL_TURN_STATUSES } from "../conversations/conversationMerge";
 
 /** 这是前端正文占位记录，不是后端摘要；身份、版本和排序坐标仍来自实际读取。 */
 function withoutBody(turn: TurnRecord): TurnRecord {
@@ -25,7 +24,7 @@ export function compactTurnBodies(timeline: SessionTurnTimeline): SessionTurnTim
   const evicted = new Set<string>();
   for (const turnId of timeline.orderedTurnIds) {
     const turn = turnsById[turnId];
-    if (retained.has(turnId) || !TERMINAL_STATUSES.has(turn.status)) continue;
+    if (retained.has(turnId) || !TERMINAL_TURN_STATUSES.has(turn.status)) continue;
     if (turn.bodyEvicted && !summaryTurnsById[turnId]) continue;
     if (turnsById === timeline.turnsById) turnsById = { ...turnsById };
     if (summaryTurnsById === timeline.summaryTurnsById) summaryTurnsById = { ...summaryTurnsById };

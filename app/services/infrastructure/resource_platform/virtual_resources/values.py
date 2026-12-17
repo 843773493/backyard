@@ -31,7 +31,6 @@ _DESCRIPTOR_KINDS: Final = frozenset({"agent-spec", "skills"})
 _IDENTITY_FORBIDDEN: Final = ("/", "\\", "@", "%")
 _RESOURCE_IDENTITY_NAMESPACE: Final = UUID("75e37b63-cb5f-5b6f-8c0d-c5d61d280ed3")
 SESSION_RESOURCE_IDENTITY_NAMESPACE: Final = "session-resource-v1"
-CONTEXT_ASSEMBLY_IDENTITY_NAMESPACE: Final = "context-assembly-v1"
 ResourceIdentity = NewType("ResourceIdentity", str)
 
 ResourceShape = Literal["directory", "file", "domain_object"]

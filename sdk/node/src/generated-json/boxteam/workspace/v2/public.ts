@@ -620,6 +620,7 @@ export interface TeamMemberSummaryDTO {
   thread_id: string;
   role: string;
   work_mode: string;
+  blocking_task_id?: string | undefined;
 }
 
 export interface TeamTaskSummaryDTO {
@@ -635,6 +636,7 @@ export interface TeamTaskSummaryDTO {
   assigned_turn_id?: string | undefined;
   execution_id?: string | undefined;
   execution_state?: string | undefined;
+  cancellable?: boolean | undefined;
 }
 
 export interface TeamBoardSummaryDTO {
@@ -723,6 +725,17 @@ export interface SessionCatalogVersionDTO {
   workspace_id: string;
   catalog_revision: number;
   projection_revision: string;
+}
+
+export interface HistorySourceDirectoryRequest {
+  cursor?: string | undefined;
+  limit?: number | undefined;
+}
+
+export interface HistorySourceDirectoryPage {
+  catalog_revision: number;
+  thread_uris: string[];
+  next_cursor?: string | undefined;
 }
 
 export interface NavigationSnapshotDTO {
@@ -841,10 +854,8 @@ export interface ChildThreadSummaryDTO {
   thread_id: string;
   created_at: string | undefined;
   delegation_id?: string | undefined;
-  role?: string | undefined;
   subagent_type?: string | undefined;
   title?: string | undefined;
-  collaboration_state?: string | undefined;
   admission_state?:
     | string
     | undefined;
@@ -1243,9 +1254,7 @@ export interface MessageDTO {
 
 export interface MessageReplayAccepted {
   message_id: string;
-  job_id: string;
-  status: string;
-  dispatch: JobDispatchSnapshotDTO | undefined;
+  job_id?: string | undefined;
   session_id: string;
   action: string;
   replaced_message_id: string;
@@ -1253,6 +1262,13 @@ export interface MessageReplayAccepted {
   notice: string;
   thread_id: string;
   turn_id?: string | undefined;
+  operation_id: string;
+  delivery: string;
+  disposition: string;
+  received_commit_id: number;
+  revision: number;
+  execution_id?: string | undefined;
+  assembly_id?: string | undefined;
 }
 
 export interface MessageReplayAttachmentSelection {
@@ -1272,6 +1288,7 @@ export interface MessageReplayRequest {
     | undefined;
   /** 省略时沿用已冻结的技能；显式空对象表示移除全部。 */
   skill_selection: MessageSkillSelection | undefined;
+  operation_id?: string | undefined;
 }
 
 export interface MessageRunAccepted {
@@ -1715,6 +1732,20 @@ export interface PendingRequestReorderRequest {
   expected_thread_revision: number;
 }
 
+export interface PendingRequestWithdrawalRequest {
+  message_ids: string[];
+}
+
+export interface PendingRequestWithdrawalDTO {
+  snapshot: PendingRequestListDTO | undefined;
+  outcomes: { [key: string]: string };
+}
+
+export interface PendingRequestWithdrawalDTO_OutcomesEntry {
+  key: string;
+  value: string;
+}
+
 export interface UserQuestionDTO {
   question_id: string;
   sequence: number;
@@ -1733,6 +1764,7 @@ export interface ThreadActivityNotice {
 export interface ThreadActivityNoticePage {
   items: ThreadActivityNotice[];
   next_after?: string | undefined;
+  previous_before?: string | undefined;
 }
 
 export interface ThreadNoticeScope {
@@ -2509,9 +2541,6 @@ export interface SessionExecutionSnapshotDTO {
 export interface SessionFileTreeSettingsDTO {
   session_id: string;
   session_shortcuts: FileTreeShortcutDTO[];
-  workspace_shortcuts: FileTreeShortcutDTO[];
-  default_shortcuts: FileTreeShortcutDTO[];
-  effective_shortcuts: FileTreeShortcutDTO[];
 }
 
 export interface SessionNameSuggestionRequest {
@@ -2911,6 +2940,14 @@ export interface CommunicationAcceptanceRequest {
   target: GlobalThreadAddress | undefined;
   payload: CommunicationPayload | undefined;
   request_id: string;
+  directed?: DirectedCommunicationDelivery | undefined;
+  mailbox?: boolean | undefined;
+}
+
+export interface DirectedCommunicationDelivery {
+  mode: string;
+  execution_id?: string | undefined;
+  source_execution_id?: string | undefined;
 }
 
 export interface CommunicationReceipt {
@@ -2922,6 +2959,8 @@ export interface CommunicationReceipt {
   state: string;
   /** target 首次持久接受此通信的 UTC 时刻，与 inbox.created_at 同源；重放保留原值，不表示 execution 或 Job 开始。 */
   accepted_at: string;
+  delivery?: string | undefined;
+  targeted_execution_id?: string | undefined;
 }
 
 export interface CommunicationObservationRequest {
@@ -3363,6 +3402,13 @@ export interface ThreadDeleteRequest {
   operation_id: string;
   expected_session_node_revision: number;
   expected_thread_catalog_revision: number;
+  preview_operation_id?: string | undefined;
+}
+
+export interface ThreadDeleteTargetDTO {
+  thread_id: string;
+  parent_thread_id?: string | undefined;
+  title: string;
 }
 
 export interface ThreadDeleteResultDTO {
@@ -3377,6 +3423,7 @@ export interface ThreadDeleteResultDTO {
   parent_operation_id?: string | undefined;
   parent_settlement?: string | undefined;
   parent_receipt_revision?: number | undefined;
+  impact_tree: ThreadDeleteTargetDTO[];
 }
 
 export interface ThreadArchiveRequest {
@@ -3665,7 +3712,7 @@ export interface TurnBaseDTO {
   session_id: string;
   ordinal: number;
   revision: number;
-  /** Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；不是 Job 状态事实。 */
+  /** Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。 */
   status: string;
   /** 带时区 ISO8601 展示时刻：非空 Turn projection 的 created_at 会先校验为有效且带时区，即使消息自身有时间也不能省略。随后取本次实际加载的首个非 internal HumanMessage 的 response_metadata.created_at，否则取首个已加载消息；候选消息或其时间缺失时，回退已校验的 turns.created_at，两者均无可用时间则报错。非空但非法的消息日期字符串直接报错，不触发回退。消息时间保留显式时区偏移，无时区按 UTC 解释；展示值受 include 加载范围影响。 */
   created_at:
@@ -3675,7 +3722,7 @@ export interface TurnBaseDTO {
   updated_at:
     | string
     | undefined;
-  /** 直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。 */
+  /** 截断历史为空，其余直接映射 updated_at 的同一时刻。 */
   completed_at?:
     | string
     | undefined;
@@ -3721,7 +3768,7 @@ export interface TurnDetailDTO {
   session_id: string;
   ordinal: number;
   revision: number;
-  /** Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；不是 Job 状态事实。 */
+  /** Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。 */
   status: string;
   /** 带时区 ISO8601 展示时刻：非空 Turn projection 的 created_at 会先校验为有效且带时区，即使消息自身有时间也不能省略。随后取本次实际加载的首个非 internal HumanMessage 的 response_metadata.created_at，否则取首个已加载消息；候选消息或其时间缺失时，回退已校验的 turns.created_at，两者均无可用时间则报错。非空但非法的消息日期字符串直接报错，不触发回退。消息时间保留显式时区偏移，无时区按 UTC 解释；展示值受 include 加载范围影响。 */
   created_at:
@@ -3731,7 +3778,7 @@ export interface TurnDetailDTO {
   updated_at:
     | string
     | undefined;
-  /** 直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。 */
+  /** 截断历史为空，其余直接映射 updated_at 的同一时刻。 */
   completed_at?: string | undefined;
   items_view?: string | undefined;
   source_message_ids: string[];
@@ -4509,6 +4556,22 @@ export interface TaskConditionDTO {
 export interface TaskModelCheckDTO {
   thread_uri: string;
   instruction: string;
+  history?: TaskHistoryScopeDTO | undefined;
+}
+
+export interface TaskHistoryScopeDTO {
+  targets: TaskHistoryTargetDTO[];
+  range: string;
+  start?: string | undefined;
+  end?: string | undefined;
+  timezone: string;
+  include_tool_results: boolean;
+}
+
+export interface TaskHistoryTargetDTO {
+  gateway_id: string;
+  workspace_id: string;
+  connection_id?: string | undefined;
 }
 
 export interface TaskRuleCheckDTO {
@@ -4529,6 +4592,7 @@ export interface TaskActionDTO {
   target_uri?: string | undefined;
   delivery_mode?: string | undefined;
   queue_dispatch_policy?: string | undefined;
+  memory_audience?: string | undefined;
 }
 
 export interface TaskPoliciesDTO {
@@ -9046,7 +9110,7 @@ export const TeamThreadDTO: MessageFns<TeamThreadDTO> = {
 };
 
 function createBaseTeamMemberSummaryDTO(): TeamMemberSummaryDTO {
-  return { thread_id: "", role: "", work_mode: "" };
+  return { thread_id: "", role: "", work_mode: "", blocking_task_id: undefined };
 }
 
 export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
@@ -9055,6 +9119,7 @@ export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       role: isSet(object.role) ? globalThis.String(object.role) : "",
       work_mode: isSet(object.work_mode) ? globalThis.String(object.work_mode) : "",
+      blocking_task_id: isSet(object.blocking_task_id) ? globalThis.String(object.blocking_task_id) : undefined,
     };
   },
 
@@ -9069,6 +9134,9 @@ export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
     if (message.work_mode !== "") {
       obj.work_mode = message.work_mode;
     }
+    if (message.blocking_task_id !== undefined) {
+      obj.blocking_task_id = message.blocking_task_id;
+    }
     return obj;
   },
 
@@ -9080,6 +9148,7 @@ export const TeamMemberSummaryDTO: MessageFns<TeamMemberSummaryDTO> = {
     message.thread_id = object.thread_id ?? "";
     message.role = object.role ?? "";
     message.work_mode = object.work_mode ?? "";
+    message.blocking_task_id = object.blocking_task_id ?? undefined;
     return message;
   },
 };
@@ -9098,6 +9167,7 @@ function createBaseTeamTaskSummaryDTO(): TeamTaskSummaryDTO {
     assigned_turn_id: undefined,
     execution_id: undefined,
     execution_state: undefined,
+    cancellable: undefined,
   };
 }
 
@@ -9116,6 +9186,7 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
       assigned_turn_id: isSet(object.assigned_turn_id) ? globalThis.String(object.assigned_turn_id) : undefined,
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       execution_state: isSet(object.execution_state) ? globalThis.String(object.execution_state) : undefined,
+      cancellable: isSet(object.cancellable) ? globalThis.Boolean(object.cancellable) : undefined,
     };
   },
 
@@ -9157,6 +9228,9 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
     if (message.execution_state !== undefined) {
       obj.execution_state = message.execution_state;
     }
+    if (message.cancellable !== undefined) {
+      obj.cancellable = message.cancellable;
+    }
     return obj;
   },
 
@@ -9177,6 +9251,7 @@ export const TeamTaskSummaryDTO: MessageFns<TeamTaskSummaryDTO> = {
     message.assigned_turn_id = object.assigned_turn_id ?? undefined;
     message.execution_id = object.execution_id ?? undefined;
     message.execution_state = object.execution_state ?? undefined;
+    message.cancellable = object.cancellable ?? undefined;
     return message;
   },
 };
@@ -9771,6 +9846,83 @@ export const SessionCatalogVersionDTO: MessageFns<SessionCatalogVersionDTO> = {
     message.workspace_id = object.workspace_id ?? "";
     message.catalog_revision = object.catalog_revision ?? 0;
     message.projection_revision = object.projection_revision ?? "";
+    return message;
+  },
+};
+
+function createBaseHistorySourceDirectoryRequest(): HistorySourceDirectoryRequest {
+  return { cursor: undefined, limit: undefined };
+}
+
+export const HistorySourceDirectoryRequest: MessageFns<HistorySourceDirectoryRequest> = {
+  fromJSON(object: any): HistorySourceDirectoryRequest {
+    return {
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
+      limit: isSet(object.limit) ? globalThis.Number(object.limit) : undefined,
+    };
+  },
+
+  toJSON(message: HistorySourceDirectoryRequest): unknown {
+    const obj: any = {};
+    if (message.cursor !== undefined) {
+      obj.cursor = message.cursor;
+    }
+    if (message.limit !== undefined) {
+      obj.limit = Math.round(message.limit);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<HistorySourceDirectoryRequest>, I>>(base?: I): HistorySourceDirectoryRequest {
+    return HistorySourceDirectoryRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<HistorySourceDirectoryRequest>, I>>(
+    object: I,
+  ): HistorySourceDirectoryRequest {
+    const message = createBaseHistorySourceDirectoryRequest();
+    message.cursor = object.cursor ?? undefined;
+    message.limit = object.limit ?? undefined;
+    return message;
+  },
+};
+
+function createBaseHistorySourceDirectoryPage(): HistorySourceDirectoryPage {
+  return { catalog_revision: 0, thread_uris: [], next_cursor: undefined };
+}
+
+export const HistorySourceDirectoryPage: MessageFns<HistorySourceDirectoryPage> = {
+  fromJSON(object: any): HistorySourceDirectoryPage {
+    return {
+      catalog_revision: isSet(object.catalog_revision) ? globalThis.Number(object.catalog_revision) : 0,
+      thread_uris: globalThis.Array.isArray(object?.thread_uris)
+        ? object.thread_uris.map((e: any) => globalThis.String(e))
+        : [],
+      next_cursor: isSet(object.next_cursor) ? globalThis.String(object.next_cursor) : undefined,
+    };
+  },
+
+  toJSON(message: HistorySourceDirectoryPage): unknown {
+    const obj: any = {};
+    if (message.catalog_revision !== 0) {
+      obj.catalog_revision = Math.round(message.catalog_revision);
+    }
+    if (message.thread_uris?.length) {
+      obj.thread_uris = message.thread_uris;
+    }
+    if (message.next_cursor !== undefined) {
+      obj.next_cursor = message.next_cursor;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<HistorySourceDirectoryPage>, I>>(base?: I): HistorySourceDirectoryPage {
+    return HistorySourceDirectoryPage.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<HistorySourceDirectoryPage>, I>>(object: I): HistorySourceDirectoryPage {
+    const message = createBaseHistorySourceDirectoryPage();
+    message.catalog_revision = object.catalog_revision ?? 0;
+    message.thread_uris = object.thread_uris?.map((e) => e) || [];
+    message.next_cursor = object.next_cursor ?? undefined;
     return message;
   },
 };
@@ -10544,10 +10696,8 @@ function createBaseChildThreadSummaryDTO(): ChildThreadSummaryDTO {
     thread_id: "",
     created_at: undefined,
     delegation_id: undefined,
-    role: undefined,
     subagent_type: undefined,
     title: undefined,
-    collaboration_state: undefined,
     admission_state: undefined,
     status: "",
     runtime: undefined,
@@ -10564,12 +10714,8 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
       delegation_id: isSet(object.delegation_id) ? globalThis.String(object.delegation_id) : undefined,
-      role: isSet(object.role) ? globalThis.String(object.role) : undefined,
       subagent_type: isSet(object.subagent_type) ? globalThis.String(object.subagent_type) : undefined,
       title: isSet(object.title) ? globalThis.String(object.title) : undefined,
-      collaboration_state: isSet(object.collaboration_state)
-        ? globalThis.String(object.collaboration_state)
-        : undefined,
       admission_state: isSet(object.admission_state) ? globalThis.String(object.admission_state) : undefined,
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       runtime: isSet(object.runtime) ? ChildThreadRuntimeDTO.fromJSON(object.runtime) : undefined,
@@ -10595,17 +10741,11 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
     if (message.delegation_id !== undefined) {
       obj.delegation_id = message.delegation_id;
     }
-    if (message.role !== undefined) {
-      obj.role = message.role;
-    }
     if (message.subagent_type !== undefined) {
       obj.subagent_type = message.subagent_type;
     }
     if (message.title !== undefined) {
       obj.title = message.title;
-    }
-    if (message.collaboration_state !== undefined) {
-      obj.collaboration_state = message.collaboration_state;
     }
     if (message.admission_state !== undefined) {
       obj.admission_state = message.admission_state;
@@ -10639,10 +10779,8 @@ export const ChildThreadSummaryDTO: MessageFns<ChildThreadSummaryDTO> = {
     message.thread_id = object.thread_id ?? "";
     message.created_at = object.created_at ?? undefined;
     message.delegation_id = object.delegation_id ?? undefined;
-    message.role = object.role ?? undefined;
     message.subagent_type = object.subagent_type ?? undefined;
     message.title = object.title ?? undefined;
-    message.collaboration_state = object.collaboration_state ?? undefined;
     message.admission_state = object.admission_state ?? undefined;
     message.status = object.status ?? "";
     message.runtime = (object.runtime !== undefined && object.runtime !== null)
@@ -13104,9 +13242,7 @@ export const MessageDTO: MessageFns<MessageDTO> = {
 function createBaseMessageReplayAccepted(): MessageReplayAccepted {
   return {
     message_id: "",
-    job_id: "",
-    status: "",
-    dispatch: undefined,
+    job_id: undefined,
     session_id: "",
     action: "",
     replaced_message_id: "",
@@ -13114,6 +13250,13 @@ function createBaseMessageReplayAccepted(): MessageReplayAccepted {
     notice: "",
     thread_id: "",
     turn_id: undefined,
+    operation_id: "",
+    delivery: "",
+    disposition: "",
+    received_commit_id: 0,
+    revision: 0,
+    execution_id: undefined,
+    assembly_id: undefined,
   };
 }
 
@@ -13121,9 +13264,7 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
   fromJSON(object: any): MessageReplayAccepted {
     return {
       message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
-      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : "",
-      status: isSet(object.status) ? globalThis.String(object.status) : "",
-      dispatch: isSet(object.dispatch) ? JobDispatchSnapshotDTO.fromJSON(object.dispatch) : undefined,
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       action: isSet(object.action) ? globalThis.String(object.action) : "",
       replaced_message_id: isSet(object.replaced_message_id) ? globalThis.String(object.replaced_message_id) : "",
@@ -13133,6 +13274,13 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
       notice: isSet(object.notice) ? globalThis.String(object.notice) : "",
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      delivery: isSet(object.delivery) ? globalThis.String(object.delivery) : "",
+      disposition: isSet(object.disposition) ? globalThis.String(object.disposition) : "",
+      received_commit_id: isSet(object.received_commit_id) ? globalThis.Number(object.received_commit_id) : 0,
+      revision: isSet(object.revision) ? globalThis.Number(object.revision) : 0,
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
     };
   },
 
@@ -13141,14 +13289,8 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     if (message.message_id !== "") {
       obj.message_id = message.message_id;
     }
-    if (message.job_id !== "") {
+    if (message.job_id !== undefined) {
       obj.job_id = message.job_id;
-    }
-    if (message.status !== "") {
-      obj.status = message.status;
-    }
-    if (message.dispatch !== undefined) {
-      obj.dispatch = JobDispatchSnapshotDTO.toJSON(message.dispatch);
     }
     if (message.session_id !== "") {
       obj.session_id = message.session_id;
@@ -13171,6 +13313,27 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     if (message.turn_id !== undefined) {
       obj.turn_id = message.turn_id;
     }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.delivery !== "") {
+      obj.delivery = message.delivery;
+    }
+    if (message.disposition !== "") {
+      obj.disposition = message.disposition;
+    }
+    if (message.received_commit_id !== 0) {
+      obj.received_commit_id = Math.round(message.received_commit_id);
+    }
+    if (message.revision !== 0) {
+      obj.revision = Math.round(message.revision);
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.assembly_id !== undefined) {
+      obj.assembly_id = message.assembly_id;
+    }
     return obj;
   },
 
@@ -13180,11 +13343,7 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
   fromPartial<I extends Exact<DeepPartial<MessageReplayAccepted>, I>>(object: I): MessageReplayAccepted {
     const message = createBaseMessageReplayAccepted();
     message.message_id = object.message_id ?? "";
-    message.job_id = object.job_id ?? "";
-    message.status = object.status ?? "";
-    message.dispatch = (object.dispatch !== undefined && object.dispatch !== null)
-      ? JobDispatchSnapshotDTO.fromPartial(object.dispatch)
-      : undefined;
+    message.job_id = object.job_id ?? undefined;
     message.session_id = object.session_id ?? "";
     message.action = object.action ?? "";
     message.replaced_message_id = object.replaced_message_id ?? "";
@@ -13192,6 +13351,13 @@ export const MessageReplayAccepted: MessageFns<MessageReplayAccepted> = {
     message.notice = object.notice ?? "";
     message.thread_id = object.thread_id ?? "";
     message.turn_id = object.turn_id ?? undefined;
+    message.operation_id = object.operation_id ?? "";
+    message.delivery = object.delivery ?? "";
+    message.disposition = object.disposition ?? "";
+    message.received_commit_id = object.received_commit_id ?? 0;
+    message.revision = object.revision ?? 0;
+    message.execution_id = object.execution_id ?? undefined;
+    message.assembly_id = object.assembly_id ?? undefined;
     return message;
   },
 };
@@ -13239,6 +13405,7 @@ function createBaseMessageReplayRequest(): MessageReplayRequest {
     selection_revision: undefined,
     attachment_selection: undefined,
     skill_selection: undefined,
+    operation_id: undefined,
   };
 }
 
@@ -13257,6 +13424,7 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
       skill_selection: isSet(object.skill_selection)
         ? MessageSkillSelection.fromJSON(object.skill_selection)
         : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
@@ -13280,6 +13448,9 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     if (message.skill_selection !== undefined) {
       obj.skill_selection = MessageSkillSelection.toJSON(message.skill_selection);
     }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -13298,6 +13469,7 @@ export const MessageReplayRequest: MessageFns<MessageReplayRequest> = {
     message.skill_selection = (object.skill_selection !== undefined && object.skill_selection !== null)
       ? MessageSkillSelection.fromPartial(object.skill_selection)
       : undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };
@@ -16299,6 +16471,140 @@ export const PendingRequestReorderRequest: MessageFns<PendingRequestReorderReque
   },
 };
 
+function createBasePendingRequestWithdrawalRequest(): PendingRequestWithdrawalRequest {
+  return { message_ids: [] };
+}
+
+export const PendingRequestWithdrawalRequest: MessageFns<PendingRequestWithdrawalRequest> = {
+  fromJSON(object: any): PendingRequestWithdrawalRequest {
+    return {
+      message_ids: globalThis.Array.isArray(object?.message_ids)
+        ? object.message_ids.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: PendingRequestWithdrawalRequest): unknown {
+    const obj: any = {};
+    if (message.message_ids?.length) {
+      obj.message_ids = message.message_ids;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PendingRequestWithdrawalRequest>, I>>(base?: I): PendingRequestWithdrawalRequest {
+    return PendingRequestWithdrawalRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PendingRequestWithdrawalRequest>, I>>(
+    object: I,
+  ): PendingRequestWithdrawalRequest {
+    const message = createBasePendingRequestWithdrawalRequest();
+    message.message_ids = object.message_ids?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBasePendingRequestWithdrawalDTO(): PendingRequestWithdrawalDTO {
+  return { snapshot: undefined, outcomes: {} };
+}
+
+export const PendingRequestWithdrawalDTO: MessageFns<PendingRequestWithdrawalDTO> = {
+  fromJSON(object: any): PendingRequestWithdrawalDTO {
+    return {
+      snapshot: isSet(object.snapshot) ? PendingRequestListDTO.fromJSON(object.snapshot) : undefined,
+      outcomes: isObject(object.outcomes)
+        ? (globalThis.Object.entries(object.outcomes) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: PendingRequestWithdrawalDTO): unknown {
+    const obj: any = {};
+    if (message.snapshot !== undefined) {
+      obj.snapshot = PendingRequestListDTO.toJSON(message.snapshot);
+    }
+    if (message.outcomes) {
+      const entries = globalThis.Object.entries(message.outcomes) as [string, string][];
+      if (entries.length > 0) {
+        obj.outcomes = {};
+        entries.forEach(([k, v]) => {
+          obj.outcomes[k] = v;
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PendingRequestWithdrawalDTO>, I>>(base?: I): PendingRequestWithdrawalDTO {
+    return PendingRequestWithdrawalDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PendingRequestWithdrawalDTO>, I>>(object: I): PendingRequestWithdrawalDTO {
+    const message = createBasePendingRequestWithdrawalDTO();
+    message.snapshot = (object.snapshot !== undefined && object.snapshot !== null)
+      ? PendingRequestListDTO.fromPartial(object.snapshot)
+      : undefined;
+    message.outcomes = (globalThis.Object.entries(object.outcomes ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBasePendingRequestWithdrawalDTO_OutcomesEntry(): PendingRequestWithdrawalDTO_OutcomesEntry {
+  return { key: "", value: "" };
+}
+
+export const PendingRequestWithdrawalDTO_OutcomesEntry: MessageFns<PendingRequestWithdrawalDTO_OutcomesEntry> = {
+  fromJSON(object: any): PendingRequestWithdrawalDTO_OutcomesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: PendingRequestWithdrawalDTO_OutcomesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PendingRequestWithdrawalDTO_OutcomesEntry>, I>>(
+    base?: I,
+  ): PendingRequestWithdrawalDTO_OutcomesEntry {
+    return PendingRequestWithdrawalDTO_OutcomesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PendingRequestWithdrawalDTO_OutcomesEntry>, I>>(
+    object: I,
+  ): PendingRequestWithdrawalDTO_OutcomesEntry {
+    const message = createBasePendingRequestWithdrawalDTO_OutcomesEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
 function createBaseUserQuestionDTO(): UserQuestionDTO {
   return { question_id: "", sequence: 0, markdown: "", turn_id: undefined, created_at: "" };
 }
@@ -16393,7 +16699,7 @@ export const ThreadActivityNotice: MessageFns<ThreadActivityNotice> = {
 };
 
 function createBaseThreadActivityNoticePage(): ThreadActivityNoticePage {
-  return { items: [], next_after: undefined };
+  return { items: [], next_after: undefined, previous_before: undefined };
 }
 
 export const ThreadActivityNoticePage: MessageFns<ThreadActivityNoticePage> = {
@@ -16403,6 +16709,7 @@ export const ThreadActivityNoticePage: MessageFns<ThreadActivityNoticePage> = {
         ? object.items.map((e: any) => ThreadActivityNotice.fromJSON(e))
         : [],
       next_after: isSet(object.next_after) ? globalThis.String(object.next_after) : undefined,
+      previous_before: isSet(object.previous_before) ? globalThis.String(object.previous_before) : undefined,
     };
   },
 
@@ -16414,6 +16721,9 @@ export const ThreadActivityNoticePage: MessageFns<ThreadActivityNoticePage> = {
     if (message.next_after !== undefined) {
       obj.next_after = message.next_after;
     }
+    if (message.previous_before !== undefined) {
+      obj.previous_before = message.previous_before;
+    }
     return obj;
   },
 
@@ -16424,6 +16734,7 @@ export const ThreadActivityNoticePage: MessageFns<ThreadActivityNoticePage> = {
     const message = createBaseThreadActivityNoticePage();
     message.items = object.items?.map((e) => ThreadActivityNotice.fromPartial(e)) || [];
     message.next_after = object.next_after ?? undefined;
+    message.previous_before = object.previous_before ?? undefined;
     return message;
   },
 };
@@ -21476,13 +21787,7 @@ export const SessionExecutionSnapshotDTO: MessageFns<SessionExecutionSnapshotDTO
 };
 
 function createBaseSessionFileTreeSettingsDTO(): SessionFileTreeSettingsDTO {
-  return {
-    session_id: "",
-    session_shortcuts: [],
-    workspace_shortcuts: [],
-    default_shortcuts: [],
-    effective_shortcuts: [],
-  };
+  return { session_id: "", session_shortcuts: [] };
 }
 
 export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> = {
@@ -21491,15 +21796,6 @@ export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> 
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       session_shortcuts: globalThis.Array.isArray(object?.session_shortcuts)
         ? object.session_shortcuts.map((e: any) => FileTreeShortcutDTO.fromJSON(e))
-        : [],
-      workspace_shortcuts: globalThis.Array.isArray(object?.workspace_shortcuts)
-        ? object.workspace_shortcuts.map((e: any) => FileTreeShortcutDTO.fromJSON(e))
-        : [],
-      default_shortcuts: globalThis.Array.isArray(object?.default_shortcuts)
-        ? object.default_shortcuts.map((e: any) => FileTreeShortcutDTO.fromJSON(e))
-        : [],
-      effective_shortcuts: globalThis.Array.isArray(object?.effective_shortcuts)
-        ? object.effective_shortcuts.map((e: any) => FileTreeShortcutDTO.fromJSON(e))
         : [],
     };
   },
@@ -21512,15 +21808,6 @@ export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> 
     if (message.session_shortcuts?.length) {
       obj.session_shortcuts = message.session_shortcuts.map((e) => FileTreeShortcutDTO.toJSON(e));
     }
-    if (message.workspace_shortcuts?.length) {
-      obj.workspace_shortcuts = message.workspace_shortcuts.map((e) => FileTreeShortcutDTO.toJSON(e));
-    }
-    if (message.default_shortcuts?.length) {
-      obj.default_shortcuts = message.default_shortcuts.map((e) => FileTreeShortcutDTO.toJSON(e));
-    }
-    if (message.effective_shortcuts?.length) {
-      obj.effective_shortcuts = message.effective_shortcuts.map((e) => FileTreeShortcutDTO.toJSON(e));
-    }
     return obj;
   },
 
@@ -21531,9 +21818,6 @@ export const SessionFileTreeSettingsDTO: MessageFns<SessionFileTreeSettingsDTO> 
     const message = createBaseSessionFileTreeSettingsDTO();
     message.session_id = object.session_id ?? "";
     message.session_shortcuts = object.session_shortcuts?.map((e) => FileTreeShortcutDTO.fromPartial(e)) || [];
-    message.workspace_shortcuts = object.workspace_shortcuts?.map((e) => FileTreeShortcutDTO.fromPartial(e)) || [];
-    message.default_shortcuts = object.default_shortcuts?.map((e) => FileTreeShortcutDTO.fromPartial(e)) || [];
-    message.effective_shortcuts = object.effective_shortcuts?.map((e) => FileTreeShortcutDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -23763,7 +24047,15 @@ export const CommunicationDiscoveryRequest: MessageFns<CommunicationDiscoveryReq
 };
 
 function createBaseCommunicationAcceptanceRequest(): CommunicationAcceptanceRequest {
-  return { communication_id: "", source: undefined, target: undefined, payload: undefined, request_id: "" };
+  return {
+    communication_id: "",
+    source: undefined,
+    target: undefined,
+    payload: undefined,
+    request_id: "",
+    directed: undefined,
+    mailbox: undefined,
+  };
 }
 
 export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceRequest> = {
@@ -23774,6 +24066,8 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
       target: isSet(object.target) ? GlobalThreadAddress.fromJSON(object.target) : undefined,
       payload: isSet(object.payload) ? CommunicationPayload.fromJSON(object.payload) : undefined,
       request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : "",
+      directed: isSet(object.directed) ? DirectedCommunicationDelivery.fromJSON(object.directed) : undefined,
+      mailbox: isSet(object.mailbox) ? globalThis.Boolean(object.mailbox) : undefined,
     };
   },
 
@@ -23793,6 +24087,12 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
     }
     if (message.request_id !== "") {
       obj.request_id = message.request_id;
+    }
+    if (message.directed !== undefined) {
+      obj.directed = DirectedCommunicationDelivery.toJSON(message.directed);
+    }
+    if (message.mailbox !== undefined) {
+      obj.mailbox = message.mailbox;
     }
     return obj;
   },
@@ -23815,6 +24115,53 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
       ? CommunicationPayload.fromPartial(object.payload)
       : undefined;
     message.request_id = object.request_id ?? "";
+    message.directed = (object.directed !== undefined && object.directed !== null)
+      ? DirectedCommunicationDelivery.fromPartial(object.directed)
+      : undefined;
+    message.mailbox = object.mailbox ?? undefined;
+    return message;
+  },
+};
+
+function createBaseDirectedCommunicationDelivery(): DirectedCommunicationDelivery {
+  return { mode: "", execution_id: undefined, source_execution_id: undefined };
+}
+
+export const DirectedCommunicationDelivery: MessageFns<DirectedCommunicationDelivery> = {
+  fromJSON(object: any): DirectedCommunicationDelivery {
+    return {
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      source_execution_id: isSet(object.source_execution_id)
+        ? globalThis.String(object.source_execution_id)
+        : undefined,
+    };
+  },
+
+  toJSON(message: DirectedCommunicationDelivery): unknown {
+    const obj: any = {};
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.source_execution_id !== undefined) {
+      obj.source_execution_id = message.source_execution_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DirectedCommunicationDelivery>, I>>(base?: I): DirectedCommunicationDelivery {
+    return DirectedCommunicationDelivery.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DirectedCommunicationDelivery>, I>>(
+    object: I,
+  ): DirectedCommunicationDelivery {
+    const message = createBaseDirectedCommunicationDelivery();
+    message.mode = object.mode ?? "";
+    message.execution_id = object.execution_id ?? undefined;
+    message.source_execution_id = object.source_execution_id ?? undefined;
     return message;
   },
 };
@@ -23828,6 +24175,8 @@ function createBaseCommunicationReceipt(): CommunicationReceipt {
     admission_id: "",
     state: "",
     accepted_at: "",
+    delivery: undefined,
+    targeted_execution_id: undefined,
   };
 }
 
@@ -23841,6 +24190,10 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
       admission_id: isSet(object.admission_id) ? globalThis.String(object.admission_id) : "",
       state: isSet(object.state) ? globalThis.String(object.state) : "",
       accepted_at: isSet(object.accepted_at) ? globalThis.String(object.accepted_at) : "",
+      delivery: isSet(object.delivery) ? globalThis.String(object.delivery) : undefined,
+      targeted_execution_id: isSet(object.targeted_execution_id)
+        ? globalThis.String(object.targeted_execution_id)
+        : undefined,
     };
   },
 
@@ -23867,6 +24220,12 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
     if (message.accepted_at !== "") {
       obj.accepted_at = message.accepted_at;
     }
+    if (message.delivery !== undefined) {
+      obj.delivery = message.delivery;
+    }
+    if (message.targeted_execution_id !== undefined) {
+      obj.targeted_execution_id = message.targeted_execution_id;
+    }
     return obj;
   },
 
@@ -23886,6 +24245,8 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
     message.admission_id = object.admission_id ?? "";
     message.state = object.state ?? "";
     message.accepted_at = object.accepted_at ?? "";
+    message.delivery = object.delivery ?? undefined;
+    message.targeted_execution_id = object.targeted_execution_id ?? undefined;
     return message;
   },
 };
@@ -26620,7 +26981,12 @@ export const ThreadSelectionDTO: MessageFns<ThreadSelectionDTO> = {
 };
 
 function createBaseThreadDeleteRequest(): ThreadDeleteRequest {
-  return { operation_id: "", expected_session_node_revision: 0, expected_thread_catalog_revision: 0 };
+  return {
+    operation_id: "",
+    expected_session_node_revision: 0,
+    expected_thread_catalog_revision: 0,
+    preview_operation_id: undefined,
+  };
 }
 
 export const ThreadDeleteRequest: MessageFns<ThreadDeleteRequest> = {
@@ -26633,6 +26999,9 @@ export const ThreadDeleteRequest: MessageFns<ThreadDeleteRequest> = {
       expected_thread_catalog_revision: isSet(object.expected_thread_catalog_revision)
         ? globalThis.Number(object.expected_thread_catalog_revision)
         : 0,
+      preview_operation_id: isSet(object.preview_operation_id)
+        ? globalThis.String(object.preview_operation_id)
+        : undefined,
     };
   },
 
@@ -26647,6 +27016,9 @@ export const ThreadDeleteRequest: MessageFns<ThreadDeleteRequest> = {
     if (message.expected_thread_catalog_revision !== 0) {
       obj.expected_thread_catalog_revision = Math.round(message.expected_thread_catalog_revision);
     }
+    if (message.preview_operation_id !== undefined) {
+      obj.preview_operation_id = message.preview_operation_id;
+    }
     return obj;
   },
 
@@ -26658,6 +27030,46 @@ export const ThreadDeleteRequest: MessageFns<ThreadDeleteRequest> = {
     message.operation_id = object.operation_id ?? "";
     message.expected_session_node_revision = object.expected_session_node_revision ?? 0;
     message.expected_thread_catalog_revision = object.expected_thread_catalog_revision ?? 0;
+    message.preview_operation_id = object.preview_operation_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadDeleteTargetDTO(): ThreadDeleteTargetDTO {
+  return { thread_id: "", parent_thread_id: undefined, title: "" };
+}
+
+export const ThreadDeleteTargetDTO: MessageFns<ThreadDeleteTargetDTO> = {
+  fromJSON(object: any): ThreadDeleteTargetDTO {
+    return {
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      parent_thread_id: isSet(object.parent_thread_id) ? globalThis.String(object.parent_thread_id) : undefined,
+      title: isSet(object.title) ? globalThis.String(object.title) : "",
+    };
+  },
+
+  toJSON(message: ThreadDeleteTargetDTO): unknown {
+    const obj: any = {};
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.parent_thread_id !== undefined) {
+      obj.parent_thread_id = message.parent_thread_id;
+    }
+    if (message.title !== "") {
+      obj.title = message.title;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadDeleteTargetDTO>, I>>(base?: I): ThreadDeleteTargetDTO {
+    return ThreadDeleteTargetDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadDeleteTargetDTO>, I>>(object: I): ThreadDeleteTargetDTO {
+    const message = createBaseThreadDeleteTargetDTO();
+    message.thread_id = object.thread_id ?? "";
+    message.parent_thread_id = object.parent_thread_id ?? undefined;
+    message.title = object.title ?? "";
     return message;
   },
 };
@@ -26675,6 +27087,7 @@ function createBaseThreadDeleteResultDTO(): ThreadDeleteResultDTO {
     parent_operation_id: undefined,
     parent_settlement: undefined,
     parent_receipt_revision: undefined,
+    impact_tree: [],
   };
 }
 
@@ -26696,6 +27109,9 @@ export const ThreadDeleteResultDTO: MessageFns<ThreadDeleteResultDTO> = {
       parent_receipt_revision: isSet(object.parent_receipt_revision)
         ? globalThis.Number(object.parent_receipt_revision)
         : undefined,
+      impact_tree: globalThis.Array.isArray(object?.impact_tree)
+        ? object.impact_tree.map((e: any) => ThreadDeleteTargetDTO.fromJSON(e))
+        : [],
     };
   },
 
@@ -26734,6 +27150,9 @@ export const ThreadDeleteResultDTO: MessageFns<ThreadDeleteResultDTO> = {
     if (message.parent_receipt_revision !== undefined) {
       obj.parent_receipt_revision = Math.round(message.parent_receipt_revision);
     }
+    if (message.impact_tree?.length) {
+      obj.impact_tree = message.impact_tree.map((e) => ThreadDeleteTargetDTO.toJSON(e));
+    }
     return obj;
   },
 
@@ -26753,6 +27172,7 @@ export const ThreadDeleteResultDTO: MessageFns<ThreadDeleteResultDTO> = {
     message.parent_operation_id = object.parent_operation_id ?? undefined;
     message.parent_settlement = object.parent_settlement ?? undefined;
     message.parent_receipt_revision = object.parent_receipt_revision ?? undefined;
+    message.impact_tree = object.impact_tree?.map((e) => ThreadDeleteTargetDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -33501,7 +33921,7 @@ export const TaskConditionDTO: MessageFns<TaskConditionDTO> = {
 };
 
 function createBaseTaskModelCheckDTO(): TaskModelCheckDTO {
-  return { thread_uri: "", instruction: "" };
+  return { thread_uri: "", instruction: "", history: undefined };
 }
 
 export const TaskModelCheckDTO: MessageFns<TaskModelCheckDTO> = {
@@ -33509,6 +33929,7 @@ export const TaskModelCheckDTO: MessageFns<TaskModelCheckDTO> = {
     return {
       thread_uri: isSet(object.thread_uri) ? globalThis.String(object.thread_uri) : "",
       instruction: isSet(object.instruction) ? globalThis.String(object.instruction) : "",
+      history: isSet(object.history) ? TaskHistoryScopeDTO.fromJSON(object.history) : undefined,
     };
   },
 
@@ -33520,6 +33941,9 @@ export const TaskModelCheckDTO: MessageFns<TaskModelCheckDTO> = {
     if (message.instruction !== "") {
       obj.instruction = message.instruction;
     }
+    if (message.history !== undefined) {
+      obj.history = TaskHistoryScopeDTO.toJSON(message.history);
+    }
     return obj;
   },
 
@@ -33530,6 +33954,106 @@ export const TaskModelCheckDTO: MessageFns<TaskModelCheckDTO> = {
     const message = createBaseTaskModelCheckDTO();
     message.thread_uri = object.thread_uri ?? "";
     message.instruction = object.instruction ?? "";
+    message.history = (object.history !== undefined && object.history !== null)
+      ? TaskHistoryScopeDTO.fromPartial(object.history)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseTaskHistoryScopeDTO(): TaskHistoryScopeDTO {
+  return { targets: [], range: "", start: undefined, end: undefined, timezone: "", include_tool_results: false };
+}
+
+export const TaskHistoryScopeDTO: MessageFns<TaskHistoryScopeDTO> = {
+  fromJSON(object: any): TaskHistoryScopeDTO {
+    return {
+      targets: globalThis.Array.isArray(object?.targets)
+        ? object.targets.map((e: any) => TaskHistoryTargetDTO.fromJSON(e))
+        : [],
+      range: isSet(object.range) ? globalThis.String(object.range) : "",
+      start: isSet(object.start) ? globalThis.String(object.start) : undefined,
+      end: isSet(object.end) ? globalThis.String(object.end) : undefined,
+      timezone: isSet(object.timezone) ? globalThis.String(object.timezone) : "",
+      include_tool_results: isSet(object.include_tool_results)
+        ? globalThis.Boolean(object.include_tool_results)
+        : false,
+    };
+  },
+
+  toJSON(message: TaskHistoryScopeDTO): unknown {
+    const obj: any = {};
+    if (message.targets?.length) {
+      obj.targets = message.targets.map((e) => TaskHistoryTargetDTO.toJSON(e));
+    }
+    if (message.range !== "") {
+      obj.range = message.range;
+    }
+    if (message.start !== undefined) {
+      obj.start = message.start;
+    }
+    if (message.end !== undefined) {
+      obj.end = message.end;
+    }
+    if (message.timezone !== "") {
+      obj.timezone = message.timezone;
+    }
+    if (message.include_tool_results !== false) {
+      obj.include_tool_results = message.include_tool_results;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TaskHistoryScopeDTO>, I>>(base?: I): TaskHistoryScopeDTO {
+    return TaskHistoryScopeDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TaskHistoryScopeDTO>, I>>(object: I): TaskHistoryScopeDTO {
+    const message = createBaseTaskHistoryScopeDTO();
+    message.targets = object.targets?.map((e) => TaskHistoryTargetDTO.fromPartial(e)) || [];
+    message.range = object.range ?? "";
+    message.start = object.start ?? undefined;
+    message.end = object.end ?? undefined;
+    message.timezone = object.timezone ?? "";
+    message.include_tool_results = object.include_tool_results ?? false;
+    return message;
+  },
+};
+
+function createBaseTaskHistoryTargetDTO(): TaskHistoryTargetDTO {
+  return { gateway_id: "", workspace_id: "", connection_id: undefined };
+}
+
+export const TaskHistoryTargetDTO: MessageFns<TaskHistoryTargetDTO> = {
+  fromJSON(object: any): TaskHistoryTargetDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      connection_id: isSet(object.connection_id) ? globalThis.String(object.connection_id) : undefined,
+    };
+  },
+
+  toJSON(message: TaskHistoryTargetDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.connection_id !== undefined) {
+      obj.connection_id = message.connection_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TaskHistoryTargetDTO>, I>>(base?: I): TaskHistoryTargetDTO {
+    return TaskHistoryTargetDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TaskHistoryTargetDTO>, I>>(object: I): TaskHistoryTargetDTO {
+    const message = createBaseTaskHistoryTargetDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.connection_id = object.connection_id ?? undefined;
     return message;
   },
 };
@@ -33619,6 +34143,7 @@ function createBaseTaskActionDTO(): TaskActionDTO {
     target_uri: undefined,
     delivery_mode: undefined,
     queue_dispatch_policy: undefined,
+    memory_audience: undefined,
   };
 }
 
@@ -33632,6 +34157,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
       queue_dispatch_policy: isSet(object.queue_dispatch_policy)
         ? globalThis.String(object.queue_dispatch_policy)
         : undefined,
+      memory_audience: isSet(object.memory_audience) ? globalThis.String(object.memory_audience) : undefined,
     };
   },
 
@@ -33652,6 +34178,9 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     if (message.queue_dispatch_policy !== undefined) {
       obj.queue_dispatch_policy = message.queue_dispatch_policy;
     }
+    if (message.memory_audience !== undefined) {
+      obj.memory_audience = message.memory_audience;
+    }
     return obj;
   },
 
@@ -33665,6 +34194,7 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     message.target_uri = object.target_uri ?? undefined;
     message.delivery_mode = object.delivery_mode ?? undefined;
     message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
+    message.memory_audience = object.memory_audience ?? undefined;
     return message;
   },
 };

@@ -18,7 +18,6 @@ from app.domain.itemized.records import CanonicalItemRecord
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    context_assembly_identity,
     session_resource_uri,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -52,6 +51,7 @@ from tests.support.processes.workspace import (
 from tests.support.rollout.itemized_projection import (
     register_projection_draft,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["inspection_resource_registry", "native_http_server"]
 
@@ -110,9 +110,7 @@ def context_artifacts(request: pytest.FixtureRequest) -> Path:
 def _resource(session, snapshot=None):
     resource = {key: session[key] for key in ("resource_identity", "uri", "scope")}
     if snapshot is not None:
-        resource["assembly_ref"] = context_assembly_identity(
-            session["resource_identity"], snapshot.assembly_id
-        )
+        resource["assembly_ref"] = snapshot.assembly_id
     return resource
 
 
@@ -236,11 +234,11 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
         "user", "assistant_text", "reasoning_detail", "tool_call", "tool_result", "metadata",
     ])
     thread_id = saver._storage.storage.main_thread_id(session_id)
-    prepare = saver.prepare_context_for_provider
-    def observe_prepare(*args, **kwargs):
+    seal = saver.seal_context_for_provider
+    def observe_seal(*args, **kwargs):
         (before,) = saver.load_history(session_id, thread_id, history_query).items
         canonical = saver.read_canonical_items(session_id, saver._storage.storage.main_thread_id(session_id))
-        result = prepare(*args, **kwargs)
+        result = seal(*args, **kwargs)
         (after,) = saver.load_history(session_id, thread_id, history_query).items
         assert result["resource_refs"], "必须真正封存 request-only resource binding"
         assert after.activity_stats == before.activity_stats, "封存资源不能改变 Turn 统计或计时"
@@ -251,8 +249,8 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
         prepared.append(result)
         return result
     with monkeypatch.context() as patch:
-        patch.setattr(saver, "prepare_context_for_provider", observe_prepare)
-        await invoke_provider_dispatch(
+        patch.setattr(saver, "seal_context_for_provider", observe_seal)
+        execution_state = await invoke_provider_dispatch(
             saver, session_id, turn_id, endpoint, state.api_key,
             target_format=target_format, mode=mode,
         )
@@ -260,7 +258,8 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
     logs = [json.loads(path.read_text(encoding="utf-8")) for path in (session_node / "logs/llm_requests").glob("*.json")]
     assert len(logs) == 1
     attempts = logs[0]["upstream"]["attempts"]
-    (snapshot,) = saver.list_context_assemblies(
+    (snapshot,) = read_retained_request_snapshots(
+        saver._storage,
         session_id, saver._storage.storage.main_thread_id(session_id)
     )
     resource = _resource(session, snapshot)
@@ -271,7 +270,6 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
     assert len(projected.resource_activation.bindings) == 2
     expected_resources = project_sealed_resource_refs(projected.resource_activation)
     assert len(binding_activity) == 1
-    assert binding_activity[0]["before"]["activity_stats"]["item_count"] == 0
     (state.artifacts / "request-only-turn-stats.json").write_text(
         json.dumps(binding_activity, ensure_ascii=False, indent=2), encoding="utf-8",
     )
@@ -346,6 +344,28 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
         assert "native-http-result" in response.text
         assert "HTTP overlay" not in response.text
 
+    def settle_dispatch(sealed, result):
+        # 协议装具直接运行模型图；沿 Step 原有的调用登记和终态入口结清执行。
+        with dispatch_execution_scope(saver, session_id, sealed.turn_id):
+            saver.register_model_call(
+                session_id, thread_id=thread_id, execution_id=sealed.execution_id,
+                model_call_id=sealed.model_call_id, attempt=1, provider="http-contract",
+                assembly_id=sealed.assembly_id, dispatch_state="dispatched",
+            )
+            final_message = result["messages"][-1]
+            final_item = next(
+                item for item in saver.read_canonical_items(session_id, thread_id)
+                if item.semantic_kind == "assistant_output"
+                and item.projection_identity is not None
+                and item.projection_identity.projection_message_id == final_message.id
+            )
+            saver.converge_execution(
+                session_id, thread_id=thread_id, execution_id=sealed.execution_id,
+                turn_id=sealed.turn_id, outcome="completed", turn_status="completed",
+                items=(), final_item_id=final_item.item_id,
+            )
+
+    settle_dispatch(snapshot, execution_state)
     previous_handle = context_backend[0]
     previous_pid = previous_handle.process.pid
     await asyncio.to_thread(close_backend_process, previous_handle)
@@ -379,17 +399,25 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
     assert restored_pages[0]["revision"] == pages[0]["revision"]
 
     # 新 request 使 history revision 前进，旧 assembly 的分页游标仍绑定旧快照。
-    await invoke_provider_dispatch(
-        saver, session_id, turn_id, endpoint, state.api_key,
+    accepted = saver.accept_turn(
+        session_id, thread_id=thread_id, accepted_ingress_id="http-user-followup",
+        acceptance_idempotency_key="native-http-followup", job_id="native-http-followup-job",
+        admission_idempotency_key="native-http-followup-admission", payload="HTTP canonical followup",
+    )
+    second_turn_id = accepted["turn_id"]
+    second_state = await invoke_provider_dispatch(
+        saver, session_id, second_turn_id, endpoint, state.api_key,
         target_format=target_format, mode=mode,
     )
     second = next(
         value
-        for value in saver.list_context_assemblies(
+        for value in read_retained_request_snapshots(
+            saver._storage,
             session_id, saver._storage.storage.main_thread_id(session_id)
         )
         if value.assembly_id != snapshot.assembly_id
     )
+    settle_dispatch(second, second_state)
     assert second.history_view_revision > snapshot.history_view_revision
     response = await integration_client.post(
         "/api/v1/context/read",
@@ -551,9 +579,7 @@ async def test_context_http_rejects_invalid_selectors_and_cross_owner_cursors(
         ({"assembly_ref": "bad/path"}, 422),
         (
             {
-                "assembly_ref": context_assembly_identity(
-                    session["resource_identity"], "missing"
-                )
+                "assembly_ref": "missing"
             },
             404,
         ),
@@ -582,14 +608,15 @@ async def test_context_http_rejects_invalid_selectors_and_cross_owner_cursors(
     (context_artifacts / "context-errors.json").write_text(
         json.dumps(errors, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    assert saver.list_context_assemblies(
+    assert read_retained_request_snapshots(
+        saver._storage,
         session_id, saver._storage.storage.main_thread_id(session_id)
     ) == tuple(snapshots)
     other_thread = saver._storage.storage.main_thread_id(other_id)
     other_rollout = saver._storage.storage.root(other_id, thread_id=other_thread)
     assert not other_rollout.exists()
     with pytest.raises(RolloutNotMaterializedError):
-        saver.list_context_assemblies(other_id, other_thread)
+        read_retained_request_snapshots(saver._storage, other_id, other_thread)
     response = await integration_client.post(
         "/api/v1/context/read",
         json={**_resource(other.json()["data"]), "view": "assemblies"},

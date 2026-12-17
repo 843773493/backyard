@@ -222,7 +222,9 @@ async def test_equal_blocks_survive_fork_source_deletion_and_backend_hard_restar
     assert [part["text"] for part in reasoning] == ["独立的相同推理", "独立的相同推理"]
     assert len({part["id"] for part in reasoning}) == 2
     assert original["final_response"] == "".join(text_parts)
-    final, = [part for part in original["response_items"] if part["kind"] == "final_text"]
+    final_parts = [part for part in original["response_items"] if part["kind"] == "final_text"]
+    assert [part["text"] for part in final_parts] == list(text_parts)
+    final = final_parts[-1]
     await case.plan(source_session, [{"content": "后缀回答不得进入目标"}])
     suffix = await _send(case, source_session, "后缀问题不得进入目标")
     assert isinstance(suffix["job_id"], str)
@@ -299,7 +301,7 @@ async def test_equal_blocks_survive_fork_source_deletion_and_backend_hard_restar
     assert len(case.requests()) == 3
     case.write_actual("independent-content-fork-restart", {
         "original": original, "restored": restored, "forked": forked, "request": request,
-        "original_assemblies": original_assemblies,
+        "original_assemblies": [(*row[:-1], row[-1].hex()) for row in original_assemblies],
         "backend_pids": [backend.process.pid for backend in case.backends],
         "backend_exit_codes": [backend.process.poll() for backend in case.backends],
     })

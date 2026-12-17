@@ -272,6 +272,33 @@ async def thread_transcript_events(
 
 
 @router.get(
+    "/{session_id}/threads/{thread_id}/history/events",
+    response_class=StreamingResponse,
+    responses=event_responses("Thread 已提交历史版本", {"transcript.history_version": TranscriptPositionDTO}),
+)
+async def thread_history_events(
+    session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    request: Request,
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[SessionService, Depends(get_session_service)],
+    history: Annotated[SessionTurnHistoryService, Depends(get_session_turn_history_service)],
+    store: Annotated[MessageStreamStore, Depends(get_message_stream_store)],
+    read_scope: MessageStreamReadScope,
+) -> StreamingResponse:
+    await _admit_read(session_id, thread_id, service, store, read_scope)
+    return StreamingResponse(
+        _stream_message_events(read_scope.observe(store.thread_records(
+            session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+            read_history_version=partial(history.transcript_version, session_id, thread_id),
+            history_only=True,
+        )), request=request),
+        media_type="application/x-ndjson",
+        headers=EVENT_NO_CACHE_HEADERS,
+    )
+
+
+@router.get(
     "/{session_id}/turns/{turn_id}/message-stream",
     response_class=StreamingResponse,
     summary="订阅 Turn 消息流",

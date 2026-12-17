@@ -396,17 +396,6 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 
 .chat-supplement-receipt.is-not_applied { color: var(--bt-status-warning); }
 
-.chat-user-raw-status,
-.chat-user-raw-error {
-  margin-top: 8px;
-  font-size: var(--bt-font-size-small);
-  line-height: var(--bt-line-height-small);
-}
-
-.chat-user-raw-status {
-  color: var(--bt-text-muted);
-}
-
 .chat-user-raw-details {
   max-width: min(80vw, 760px);
   margin-top: 8px;
@@ -660,10 +649,6 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 .chat-markdown .chat-code-block pre.chat-code-wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.chat-code-toolbar .chat-code-copy-failed {
-  color: var(--bt-status-danger);
 }
 
 .chat-markdown table {
@@ -1250,3 +1235,5 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 @container (max-width: 160px) {
   .chat-activity-group > .chat-thinking-toggle > .chat-activity-summary { display: none; }
 }
+
+.chat-file-reference[aria-invalid="true"] .codicon-error { color: var(--bt-error-foreground); }

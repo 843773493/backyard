@@ -10,6 +10,7 @@ import commentjson
 import pytest
 
 from app.core.path_utils import get_session_path_resolver, workspace_context
+from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.protocol.federation import (
@@ -305,6 +306,7 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
     source_address = {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id,
                       "session_id": source_session, "thread_id": source_main}
     uri = session_resource_uri(target.workspace_id, target_session, gateway_authority=target.gateway_id)
+    thread_uri = thread_resource_uri(target.workspace_id, target_session, target_main, gateway_authority=target.gateway_id)
     cold_uri = session_resource_uri(target.workspace_id, cold_session, gateway_authority=target.gateway_id)
     cold_main = (await target.client.get(f"/api/v1/sessions/{cold_session}/main-thread")).json()["data"]["thread_id"]
     with workspace_context(target.workspace_id, target.workspace):
@@ -337,7 +339,7 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
     control = case.replay.control
     await case.plan(target, target_session, [{"content": "a06-target-completed"}, {"content": "a06-target-completed"}])
     first_call, = await case.plan(source, source_session, [
-        _tool("send_message_to_session", {"target_session_id": target_session,
+        _tool("send_message_to_thread", {"target_thread_uri": thread_uri,
               "content": "a06-message-0", "kind": "result"}, "call_a06_send_0"),
     ])
     send_call = first_call + ":tool-call:call_a06_send_0"
@@ -374,9 +376,9 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
             )
             assert reconnection.status_code == 200, reconnection.text
             middle = await case.plan(source, source_session, [
-                _tool("wait_for_session", {"target_session_id": target_session,
+                _tool("wait_for_thread", {"target_thread_uri": thread_uri,
                       "communication_id": receipt["communication_id"], "timeout_seconds": 30}, "call_a06_wait_0"),
-                _tool("send_message_to_session", {"target_session_id": uri,
+                _tool("send_message_to_thread", {"target_thread_uri": thread_uri,
                       "content": "a06-message-1", "kind": "result"}, "call_a06_send_1"),
             ])
             second_send = middle[-1] + ":tool-call:call_a06_send_1"
@@ -388,7 +390,7 @@ async def test_a06_bare_and_uri_send_wait_read_share_frozen_target_across_activa
             await asyncio.to_thread(control.acknowledged, second_send, "test.tool_result.committed", 30)
             second_receipt = json.loads(case.tool_result(source_session, second_send)["content"])
             following = await case.plan(source, source_session, [
-                _tool("wait_for_session", {"target_session_id": uri,
+                _tool("wait_for_thread", {"target_thread_uri": thread_uri,
                       "communication_id": second_receipt["communication_id"], "timeout_seconds": 30}, "call_a06_wait_1"),
                 _tool("invoke_extension_tool", {"tool_name": "read_context", "arguments": {
                     "resource_identity": str(session_resource_identity(target.workspace_id, target_session)),

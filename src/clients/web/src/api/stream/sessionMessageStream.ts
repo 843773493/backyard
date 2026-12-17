@@ -21,6 +21,7 @@ export type TranscriptHistoryVersion = {
   projection_epoch: number;
   history_view_revision: number;
   active_turn_stream_id: string | null;
+  internal_execution_id?: string | null;
 };
 
 export async function streamThreadTranscript(
@@ -171,6 +172,7 @@ const MESSAGE_STREAM_EVENT_TYPES = [
     "tool_call.completed",
     "tool.started",
     "tool.completed",
+    "tool.items_committed",
     "activity.started",
     "activity.updated",
     "activity.completed",

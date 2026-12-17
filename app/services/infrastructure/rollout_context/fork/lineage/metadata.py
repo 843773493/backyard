@@ -7,18 +7,16 @@
 from __future__ import annotations
 
 from app.core.filesystem import native_io_path
-from app.core.identifier import create_uuid_hex
 from app.core.session_catalog_store import (
     ForkRetentionClaim,
     SessionCatalogStore,
 )
-from app.core.sqlite_state import utc_now_text as _now
 from app.services.infrastructure.rollout_context.fork.validation import (
     optional_text,
     required_text,
 )
-from app.services.infrastructure.rollout_context.storage.primitives import (
-    RolloutNotMaterializedError,
+from app.services.infrastructure.rollout_context.storage.fork_retention import (
+    retain_fork_reference,
 )
 
 
@@ -101,8 +99,6 @@ class ForkMetadataMixin:
             raise TypeError("fork retention checkpoint_ns 必须是字符串")
         if source_view_id is None and source_checkpoint_id is None:
             raise RuntimeError("pinned fork retention 缺少真实 source view/checkpoint")
-        if self._storage.fork_paths.source_snapshot(source_session_id) is not None:
-            raise RuntimeError("fork retention 不能写入冻结 source snapshot")
         # 只消费 capture 前已建立的同一 claim；完成/恢复均禁止首次补写。
         claim = self._catalog_store().get_fork_retention_claim(fork_id)
         if (claim.workspace_id, claim.source_session_id, claim.target_session_id) != (
@@ -113,28 +109,10 @@ class ForkMetadataMixin:
             raise RuntimeError("fork retention source lifecycle generation 已漂移")
         if claim.state not in {"preparing", "active"}:
             raise RuntimeError("fork retention 已 released，禁止迟到 activation")
-        source_owner_thread_id = self._storage.fork_paths.thread_identity(source_session_id, source_thread_id)
-        index = self._storage.index_path(source_session_id, checkpoint_ns, thread_id=source_owner_thread_id)
-        if not native_io_path(index).is_file():
-            raise RuntimeError(f"fork retention source index 缺失: {index}")
-        with (
-            self._storage._lock(source_owner_thread_id, checkpoint_ns, session_id=source_session_id),
-            self._storage._connect(source_owner_thread_id, checkpoint_ns, session_id=source_session_id) as connection,
-        ):
-            self._storage._require_current_rollout_format(connection)
-            existing = connection.execute(
-                "SELECT owner_session_id, status, target_view_id FROM retention_refs WHERE reference_kind = 'fork' AND reference_id = ?",
-                (fork_id,),
-            ).fetchall()
-            if existing and existing != [(owner_session_id, "active", source_view_id)]:
-                raise RuntimeError("fork retention source ref 与冻结 target/view 不一致")
-            if not existing:
-                cursor = connection.execute(
-                    "INSERT INTO retention_refs(retention_id, reference_kind, reference_id, target_view_id, target_message_sequence, owner_session_id, expires_at, status, created_at) VALUES (?, 'fork', ?, ?, NULL, ?, NULL, 'active', ?)",
-                    (create_uuid_hex(), fork_id, source_view_id, owner_session_id, _now()),
-                )
-                if cursor.rowcount != 1:
-                    raise RuntimeError(f"fork retention 未写入: {fork_id}")
+        retain_fork_reference(
+            self._storage, session_id=source_session_id, thread_id=source_thread_id, checkpoint_ns=checkpoint_ns,
+            fork_id=fork_id, target_session_id=owner_session_id, view_id=source_view_id,
+        )
         self.activate_pinned_fork_retention_claim(
             fork_id, expected_generation=claim.source_lifecycle_generation,
         )
@@ -164,30 +142,3 @@ class ForkMetadataMixin:
         finally:
             control.close()
         return int(generation)
-
-    def pinned_fork_children(
-        self, source_session_id: str, checkpoint_ns: str = ""
-    ) -> tuple[str, ...]:
-        source_session_id = required_text(source_session_id, field="source_session_id")
-        if not isinstance(checkpoint_ns, str):
-            raise TypeError("pinned_fork_children.checkpoint_ns 必须是字符串")
-        source_owner_thread_id = self._storage.main_thread_id(source_session_id)
-        root = self._storage.root(
-            source_session_id, checkpoint_ns, thread_id=source_owner_thread_id
-        )
-        if self._storage._is_removed_rollout_layout(root):
-            # 旧 rollout 没有新 schema 的 retention_refs，删除整棵会话目录时
-            # 不应触发 initialize()，否则用户无法清理原型阶段遗留的会话。
-            return ()
-        try:
-            with self._storage.read_connection(source_session_id, source_owner_thread_id, checkpoint_ns) as connection:
-                self._storage._require_current_rollout_format(connection)
-                rows = connection.execute(
-                    "SELECT DISTINCT owner_session_id FROM retention_refs WHERE reference_kind = 'fork' AND status = 'active' AND owner_session_id IS NOT NULL ORDER BY owner_session_id"
-                ).fetchall()
-        except RolloutNotMaterializedError:
-            return ()
-        return tuple(
-            required_text(row[0], field="retention_refs.owner_session_id")
-            for row in rows
-        )

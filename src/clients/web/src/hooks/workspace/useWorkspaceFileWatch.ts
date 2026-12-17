@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import {
   registerWorkspaceObservation,
@@ -29,11 +29,17 @@ export function useWorkspaceFileWatch({
   paths,
   onOverflow,
   onStatusChange,
-}: UseWorkspaceFileWatchOptions): void {
+}: UseWorkspaceFileWatchOptions) {
+  // 展示错误会触发重渲染，回调身份变化不能重建订阅或重置重试预算。
+  const handlers = useRef({ onOverflow, onStatusChange });
+  useLayoutEffect(() => { handlers.current = { onOverflow, onStatusChange }; });
+  const [failure, setFailure] = useState<string>();
+  const [revision, setRevision] = useState(0);
   const observationState = useWorkspaceObservationState(workspaceId);
   const pathKey = JSON.stringify([...new Set(paths)].sort());
 
   useEffect(() => {
+    setFailure(undefined);
     if (!active || observationState.paused) {
       return;
     }
@@ -43,11 +49,11 @@ export function useWorkspaceFileWatch({
     const unregisterObservation = registerWorkspaceObservation(workspaceId, controller);
     const handleBatch = (batch: WorkspaceFileStreamBatch) => {
       if (batch.overflow) {
-        onOverflow(batch.invalidated_roots);
-        onStatusChange(t("fileTree.watch.overflow"));
+        handlers.current.onOverflow(batch.invalidated_roots);
+        handlers.current.onStatusChange(t("fileTree.watch.overflow"));
         return;
       }
-      if (batch.invalidated_roots.length) onOverflow(batch.invalidated_roots);
+      if (batch.invalidated_roots.length) handlers.current.onOverflow(batch.invalidated_roots);
       dispatchWorkspaceFileChanges(workspaceId, batch.changes, batch.directories);
     };
 
@@ -60,8 +66,8 @@ export function useWorkspaceFileWatch({
           signal: controller.signal,
           onBatch: handleBatch,
           onReady: roots => {
-            onOverflow(roots, true);
-            if (connected) onStatusChange(t("fileTree.watch.recovered"));
+            handlers.current.onOverflow(roots, true);
+            if (connected) handlers.current.onStatusChange(t("fileTree.watch.recovered"));
             connected = true;
           },
         });
@@ -72,7 +78,8 @@ export function useWorkspaceFileWatch({
         if (controller.signal.aborted) {
           return;
         }
-        onStatusChange(errorMessage(error));
+        setFailure(errorMessage(error));
+        handlers.current.onStatusChange(errorMessage(error));
       }
     };
 
@@ -84,5 +91,6 @@ export function useWorkspaceFileWatch({
       unregisterObservation();
       controller.abort();
     };
-  }, [active, observationState, onOverflow, onStatusChange, pathKey, port, workspaceId]);
+  }, [active, observationState, pathKey, port, workspaceId, revision]);
+  return { failure, retry: () => setRevision(value => value + 1) };
 }

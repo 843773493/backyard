@@ -96,22 +96,22 @@ test("revision冲突后读回完整对象，保留后端错误且不伪造暂停
   await mount();
   records = [{ ...original, revision: 2, definition_revision: 2, reason: "另一客户端已编辑", configuration: { ...original.configuration!, name: "完整新任务", context: { ...original.configuration!.context!, content: "完整新正文" } } }];
   await act(async () => { expect(await value.run(original, "pause")).toBe(false); });
-  expect(value.error).toContain("revision已变化");
+  expect(value.actionError).toContain("revision已变化");
   expect(value.items).toEqual(records);
   expect(value.items[0].lifecycle).toBe("active");
   expect(value.busy).toBe(false);
   expect(control.mock.calls[0][2]).toBe(original);
   act(() => streams[0].publish(snapshot(records)));
-  expect(value.error).toContain("revision已变化");
+  expect(value.actionError).toContain("revision已变化");
 });
 
 test("隐藏后重新订阅成功清除旧连接错误", async () => {
   spyOn(api, "watchPersistentTasks").mockRejectedValueOnce(new Error("旧连接失败"));
   await mount();
-  expect(value.error).toBe("旧连接失败");
+  expect(value.listError).toBe("旧连接失败");
   await act(async () => { renderer.update(<Probe owner={target} active={false} />); });
   await act(async () => { renderer.update(<Probe owner={target} />); });
-  expect(value.loaded).toBe(true); expect(value.items).toEqual(records); expect(value.error).toBeNull();
+  expect(value.loaded).toBe(true); expect(value.items).toEqual(records); expect(value.listError).toBeNull();
 });
 
 test("写入保持状态订阅，较早操作回执不能覆盖已收到的新状态", async () => {

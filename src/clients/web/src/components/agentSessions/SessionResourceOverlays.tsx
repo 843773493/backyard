@@ -170,7 +170,7 @@ export default function SessionResourceOverlays({
                   .catch((error) => handleError(t('navigation.clipboard.workspaceFolderIdFailed'), error));
               }}>
                 <span className="codicon codicon-copy agent-sessions-menu-item-icon" aria-hidden="true" />
-                <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyFolderId')}</span>
+                <span className="agent-sessions-menu-item-label">{t('navigation.clipboard.copyGroupId')}</span>
               </button>
               {workspaceFolderMenu.parentNodeId ? (
                 <button type="button" role="menuitem" onClick={() => {
@@ -198,7 +198,7 @@ export default function SessionResourceOverlays({
                 });
               }}>
                 <span className="codicon codicon-trash agent-sessions-menu-item-icon" aria-hidden="true" />
-                <span className="agent-sessions-menu-item-label">{t('navigation.folder.delete')}</span>
+                <span className="agent-sessions-menu-item-label">{t('navigation.workspace.deleteFolder')}</span>
               </button>
             </>
           ) : null}

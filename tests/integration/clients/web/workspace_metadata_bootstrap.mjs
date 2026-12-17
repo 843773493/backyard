@@ -197,14 +197,14 @@ try {
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
   await thread.getByRole("tab", { name: "文件", exact: true }).click();
   const tree = thread.getByRole("tree", { name: "工作区文件树", exact: true });
-  const shortcut = tree.locator("button.files-tree-quick-main").filter({ hasText: "未注册目录" });
+  const shortcut = tree.locator("button.files-tree-favorite-main").filter({ hasText: "未注册目录" });
   await shortcut.waitFor({ state: "visible", timeout: 30_000 });
-  check(await shortcut.getAttribute("title") === native.rootUri, "快捷目录未保存URI");
+  check(await shortcut.getAttribute("data-file-uri") === native.rootUri, "快捷目录未保存URI");
   if (await shortcut.getAttribute("aria-expanded") !== "true") await shortcut.click();
   const file = tree.locator("button.files-tree-item").filter({
     has: page.locator(".file-label").getByText(native.fileName, { exact: true }),
   });
-  const fileUri = await file.getAttribute("title");
+  const fileUri = await file.getAttribute("data-file-uri");
   check(fileUri?.startsWith(native.rootUri + "/"), "文件行所属的快捷目录不正确");
   await file.click();
   const editor = await filePreviewEditor(page, thread, fileUri);

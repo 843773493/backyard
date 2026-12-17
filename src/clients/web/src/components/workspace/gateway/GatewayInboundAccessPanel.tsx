@@ -1,3 +1,6 @@
+import { ActionButton } from '../../feedback/ActionButton.js';
+import ListFeedback from '../../feedback/ListFeedback.js';
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import {
@@ -12,7 +15,6 @@ import type {
 import { formatLocalDateTime } from "../../../utils/format";
 import { useWarmConfirm } from "../../shell/WarmConfirmProvider";
 import { errorDiagnostic, errorMessage } from "../../../utils/errorMessage";
-import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { ComposerDiagnosticsContext } from "../../composer/ComposerDiagnosticsContext";
 
 interface GatewayInboundAccessPanelProps {
@@ -86,13 +88,14 @@ export default function GatewayInboundAccessPanel({
       <div className="gateway-connection-section-heading">
         <div>
           <h2 id="gateway-external-device-title">{t("gateway.inbound.title")}</h2>
+
           <p>{t("gateway.inbound.description")}</p>
         </div>
-
+        {error && (inbound || devices.length > 0) && <PanelFeedback message={t("gateway.inbound.operationFailed") + " · " + error}
+          retry={() => void load()} retrying={loading} />}
       </div>
 
-      {error ? <div className="panel-feedback" role="alert"><span className="codicon codicon-error" aria-hidden="true" /><div><strong>{t("gateway.inbound.operationFailed")}</strong><span className="failure-summary">{failureSummary(error)}</span></div></div> : null}
-
+      {error && !inbound && !devices.length && <ListFeedback kind="error" message={error} retry={() => void load()} retrying={loading} />}
       {inbound ? <div className="gateway-federation-peers" aria-label={t("gateway.inbound.scope")}>
         <h3>{t("gateway.inbound.owner")}</h3>
         <code>{inbound.gateway_id}</code>
@@ -110,13 +113,12 @@ export default function GatewayInboundAccessPanel({
             <article key={device.connection_id}>
               <span className="gateway-device-icon"><span className="codicon codicon-device-mobile" aria-hidden="true" /></span>
               <div className="gateway-device-copy">
-                <div><strong>{device.device_name}</strong><span className={`gateway-authorization-status ${device.status}`}>{device.status === "authorized" ? t("gateway.inbound.authorized") : t("gateway.inbound.expired")}</span></div>
+                <div><strong>{device.device_name}</strong><span className={`gateway-status ${device.status}`}>{device.status === "authorized" ? t("gateway.inbound.authorized") : t("gateway.inbound.expired")}</span></div>
                 <small>{t("gateway.inbound.credentialExpiresAt", formatLocalDateTime(device.credential_expires_at))}</small>
                 <code title={device.connection_id}>{device.connection_id}</code>
               </div>
-              <button type="button" className="danger" disabled={revokingId === device.connection_id} onClick={() => void revoke(device)}>
-                {revokingId === device.connection_id ? t("gateway.inbound.revoking") : t("gateway.inbound.revoke")}
-              </button>
+              <ActionButton className="danger" busy={revokingId === device.connection_id} onClick={() => void revoke(device)}
+                label={t("gateway.inbound.revoke")} progress={t("gateway.inbound.revoking")} />
             </article>
           ))}
         </div>
@@ -135,7 +137,7 @@ export default function GatewayInboundAccessPanel({
             <article key={peer.connection_id}>
               <span className="codicon codicon-remote" aria-hidden="true" />
               <div><strong>{peer.peer_gateway_id}</strong><small>{peer.connection_id}</small><small>{t("gateway.inbound.credentialExpiresAt", formatLocalDateTime(peer.credential_expires_at))}</small></div>
-              <span className="gateway-authorization-status authorized">{t("gateway.inbound.authorized")}</span>
+              <span className="gateway-status authorized">{t("gateway.inbound.authorized")}</span>
             </article>
           ))}
         </div>

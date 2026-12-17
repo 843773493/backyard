@@ -1,3 +1,4 @@
+import { chooseConfigurationScope } from '../../../../support/workbench/settings.mjs';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -62,19 +63,15 @@ try {
     await expect(page.locator(selector)).toBeVisible();
   };
   const settings = page.locator('.settings-editor:visible');
-  const targetSelector = settings.getByRole('combobox', { name: /^运行目标 · / });
-  const dropdown = page.locator('.monaco-select-box-dropdown-container.visible');
+  const targetSelector = settings.getByRole('button', { name: /^运行目标 · / });
+  const dropdown = page.locator('.boxteam-search-dropdown');
   const targetOptions = dropdown.getByRole('listbox');
   const targetOption = name => targetOptions.getByRole('option')
     .filter({ has: page.getByText(name, { exact: true }) });
   const menuColor = () => dropdown.evaluate(node => getComputedStyle(node).backgroundColor);
-  const scope = settings.getByRole('combobox', { name: '配置范围', exact: true });
+  const scope = settings.getByRole('button', { name: '配置范围', exact: true });
   const workspaceName = gatewayId => directory.items.find(item => item.gateway_id === gatewayId && item.workspace_id === input.workspaceId).name;
-  const selectWorkspace = async gatewayId => {
-    await scope.click();
-    await dropdown.getByRole('option', { name: `${workspaceName(gatewayId)}. 工作区`, exact: true }).click({ delay: 150 });
-    await expect(dropdown).toBeHidden();
-  };
+  const selectWorkspace = gatewayId => chooseConfigurationScope(page, scope, workspaceName(gatewayId));
   const openTargetMenu = async (keyboard = false) => {
     if (keyboard) await targetSelector.press('Enter');
     else await targetSelector.click();
@@ -93,7 +90,11 @@ try {
   assert(localRead, '首次 Agent 管理必须读取本地 Gateway 的首个工作区');
   await selectTheme('Dark Modern', '.monaco-workbench.vs-dark');
   await openTargetMenu(true);
-  await expect(targetSelector).toHaveValue('本地');
+  await expect(targetSelector).toHaveText('本地');
+  await expect(dropdown.getByRole('combobox')).toHaveCount(0);
+  await expect(targetOptions).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(targetOptions.getByRole('option').first()).toHaveClass(/is-active/);
   const [triggerBounds, menuBounds] = await Promise.all([targetSelector.boundingBox(), dropdown.boundingBox()]);
   assert(Math.abs(triggerBounds.x - menuBounds.x) < 12
     && Math.abs(triggerBounds.y + triggerBounds.height - menuBounds.y) < 12, '菜单应贴在运行目标按钮下方');
@@ -104,7 +105,7 @@ try {
   await expect(targetSelector).toHaveAttribute('aria-expanded', 'false');
   await expect(targetSelector).toBeFocused();
   await selectWorkspace(input.gatewayA);
-  await expect(scope).toHaveValue(workspaceName(input.gatewayA));
+  await expect(scope).toHaveText(workspaceName(input.gatewayA));
   const tabCount = await page.locator('.tabs-container .tab').count();
 
   result.phase = 'explicit-remote';
@@ -118,7 +119,7 @@ try {
   await expect.poll(() => settings.evaluate(element => element.getBoundingClientRect().width)).toBeLessThan(600);
   const [targetRect, scopeRect] = await Promise.all([targetSelector.boundingBox(), scope.boundingBox()]);
   assert(targetRect.x + targetRect.width <= scopeRect.x, '长目标名不能遮挡后面的范围选择器');
-  await expect(targetSelector).toHaveCSS('text-overflow', 'ellipsis');
+  await expect(targetSelector.locator('span').first()).toHaveCSS('text-overflow', 'ellipsis');
   await targetSelector.hover();
   const hover = page.locator('.monaco-hover:visible').filter({ hasText: input.remoteName });
   await expect(hover.getByText(input.remoteName, { exact: true })).toBeVisible();
@@ -143,10 +144,10 @@ try {
   const returnedLocalRead = result.sourceReads.slice(readsBeforeLocal).find(read =>
     read.gateway_id === input.gatewayA && read.workspace_id === input.workspaceId);
   assert(returnedLocalRead, '切回本地后设置来源读取必须回到 Gateway A');
-  await expect(scope).toHaveValue(workspaceName(input.gatewayA));
+  await expect(scope).toHaveText(workspaceName(input.gatewayA));
   await selectTarget(input.remoteName);
   await expect(header).toContainText(input.gatewayB);
-  await expect(scope).toHaveValue(workspaceName(input.gatewayB));
+  await expect(scope).toHaveText(workspaceName(input.gatewayB));
   await selectTheme('Light Modern', '.monaco-workbench.vs');
   await openTargetMenu();
   assert.notEqual(await menuColor(), darkMenuColor, '运行目标菜单应跟随 Workbench 明暗主题');

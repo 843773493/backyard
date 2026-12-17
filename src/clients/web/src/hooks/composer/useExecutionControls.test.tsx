@@ -72,16 +72,17 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
 });
 
 test("订阅被拒绝时明确显示原因且不能发送控制，重新激活后取得新的后端快照", async () => {
-  let healthy = false;
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let authorized = false;
   let controls!: ReturnType<typeof useExecutionControls>;
   let posts = 0;
   installGatewayFetch(({ path, method }) => {
     if (method === "POST") posts++;
     expect(path).toBe("/api/v1/jobs/control/events");
     // 503 由共享传输层重连；这里验证不重试的拒绝被交付给执行控制。
-    if (!healthy) return apiErrorResponse(403, "当前无权观察执行");
+    if (!authorized) return apiErrorResponse(403, "当前无权观察执行");
     return new Response(new ReadableStream<Uint8Array>({ start(controller) {
-      controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n"));
+      stream = controller;
     } }), { headers: { "Content-Type": "application/x-ndjson" } });
   });
   function Probe({ active }: { active: boolean }) {
@@ -95,8 +96,13 @@ test("订阅被拒绝时明确显示原因且不能发送控制，重新激活�
   await act(async () => { await controls.control("resume"); });
   expect(posts).toBe(0);
   await act(async () => { renderer!.update(<Probe active={false} />); });
-  healthy = true;
+  expect(controls.error).toBe("");
+  authorized = true;
   await act(async () => { renderer!.update(<Probe active />); });
+  await until(() => stream !== undefined);
+  expect(controls.snapshot).toBeNull();
+  expect(controls.error).toBe("");
+  await act(async () => { stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n")); });
   await until(() => controls.snapshot?.can_resume === true);
   expect(controls.error).toBe("");
 });

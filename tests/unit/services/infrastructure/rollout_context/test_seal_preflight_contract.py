@@ -569,6 +569,49 @@ def test_canonical_tool_pairings_fail_closed_on_duplicate_call_id() -> None:
     assert error.value.code == "seal-dispatch-tool-pairing-conflict"
 
 
+def test_canonical_tool_pairings_keep_imported_turns_separate() -> None:
+    calls, results = [], []
+    for turn_id in ("first-turn", "second-turn"):
+        calls.append(_canonical_record(
+            f"{turn_id}-call", semantic_kind=SemanticKind.TOOL_CALL.value,
+            payload_kind=PayloadKind.TOOL_CALL.value,
+            payload={"tool_calls": [{"id": "tc-1", "name": "tool", "args": {}}]},
+            turn_id=turn_id,
+        ))
+        results.append(_canonical_record(
+            f"{turn_id}-result", semantic_kind=SemanticKind.TOOL_RESULT.value,
+            payload_kind=PayloadKind.TOOL_RESULT.value,
+            payload={"tool_call_id": "tc-1", "result_id": "result", "content": "ok", "execution_confirmed": True},
+            turn_id=turn_id,
+        ))
+
+    assert canonical_tool_pairings(_tool_registry((*calls, *results))) == _pair_keys(tuple(
+        (call.item_id, result.item_id) for call, result in zip(calls, results, strict=True)
+    ))
+    assert canonical_tool_pairings(_tool_registry((calls[0], results[1]))) == ()
+
+
+@pytest.mark.parametrize("unfinished_member", ["call", "result"])
+def test_canonical_tool_pairings_reject_unfinished_members(unfinished_member: str) -> None:
+    call = _canonical_record(
+        "call-1", semantic_kind=SemanticKind.TOOL_CALL.value,
+        payload_kind=PayloadKind.TOOL_CALL.value,
+        payload={"tool_calls": [{"id": "tc-1", "name": "tool", "args": {}}]},
+    )
+    result = _canonical_record(
+        "result-1", semantic_kind=SemanticKind.TOOL_RESULT.value,
+        payload_kind=PayloadKind.TOOL_RESULT.value,
+        payload={"tool_call_id": "tc-1", "result_id": "res-1", "content": "ok", "execution_confirmed": True},
+    )
+    if unfinished_member == "call":
+        call = replace(call, status=CanonicalItemStatus.PARTIAL.value)
+    else:
+        result = replace(result, status=CanonicalItemStatus.PARTIAL.value)
+
+    with pytest.raises(ContextAssemblySealPreflightError, match="工具成员尚未完成"):
+        canonical_tool_pairings(_tool_registry((call, result)))
+
+
 def test_canonical_tool_pairings_restore_scoped_stream_call_id() -> None:
     # stream carrier 保存 model-call scoped ID；result 保存 provider 原始 ID。
     stream_call = _canonical_record(
@@ -777,6 +820,10 @@ def test_parallel_tool_group_canonicalizes_dual_completion_carriers() -> None:
     assert {result_ref for _, result_ref in pairings} == {
         ("canonical_item", item.item_id, "thread-1") for item in checkpoint_results
     }
+    for carrier in (stream_results[0], checkpoint_results[0]):
+        duplicate = replace(carrier, item_id=f"duplicate-{carrier.item_id}")
+        with pytest.raises(ContextAssemblySealPreflightError, match="工具结果 carrier 身份不唯一"):
+            canonical_tool_pairings(_tool_registry((*items, duplicate)))
     refs = tuple(
         _canonical_ref(
             item.item_id,

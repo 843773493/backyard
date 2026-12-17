@@ -59,10 +59,11 @@ interface ComposerUserPreferences {
 
 export const ComposerUserPreferencesContext = React.createContext<ComposerUserPreferences | undefined>(undefined);
 
-function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unavailable }: Pick<ChatTurnHandlers, "onReplayTurn"> & {
-  readOnly?: { message: string; action?: { label: string; run: () => void } };
-  unavailable?: { message: string; onRetry?: () => void; accessDenied?: boolean }; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
+function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, historyReadBlocked }: Pick<ChatTurnHandlers, "onReplayTurn"> & {
+  accessDenied?: boolean; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
+  historyReadBlocked?: boolean;
   status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId" | "queueEditAction"> }) {
+  const readOnly = status?.availability?.kind === "archived";
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const preferences = useContext(ComposerUserPreferencesContext);
   const {
@@ -112,16 +113,16 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
   const sessionKey = currentSessionId && currentWorkspaceId
     ? sessionScopeKey(currentWorkspaceId, currentSessionId) : currentSessionId;
   const selectedThreadId = threadId ?? state.currentSession?.thread_id;
-  const currentSessionCacheKey = selectedThreadId === undefined ? sessionKey
+  const currentThreadScopeKey = selectedThreadId === undefined ? sessionKey
     : JSON.stringify([currentWorkspaceId, currentSessionId, selectedThreadId]);
   // 迟到的操作结果和失败回填只归发起时的 Thread。
-  const currentScopeKeyRef = useRef(currentSessionCacheKey);
-  currentScopeKeyRef.current = currentSessionCacheKey;
+  const currentScopeKeyRef = useRef(currentThreadScopeKey);
+  currentScopeKeyRef.current = currentThreadScopeKey;
   const setComposerError = useCallback((message: string) => {
-    if (currentScopeKeyRef.current !== currentSessionCacheKey) return;
-    setComposerFailure(message ? { scope: currentSessionCacheKey, message } : undefined);
-  }, [currentSessionCacheKey]);
-  const currentComposerFailure = composerFailure?.scope === currentSessionCacheKey ? composerFailure : undefined;
+    if (currentScopeKeyRef.current !== currentThreadScopeKey) return;
+    setComposerFailure(message ? { scope: currentThreadScopeKey, message } : undefined);
+  }, [currentThreadScopeKey]);
+  const currentComposerFailure = composerFailure?.scope === currentThreadScopeKey ? composerFailure : undefined;
   const [input, setInput, draftController] = useComposerDraft(
     currentWorkspaceId,
     currentSessionId,
@@ -144,10 +145,10 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
   const [attachments, setAttachments, attachmentsReady] = useComposerAttachments(draftScopeKey, setComposerError);
   const [skills, setSkills, skillsReady] = useComposerSkills(draftScopeKey, setComposerError);
   const setComposerNotice = useCallback((message: string, kind: "feedback" | "compaction" = "feedback") => {
-    if (currentScopeKeyRef.current !== currentSessionCacheKey) return;
-    setComposerFeedback(message ? { scope: currentSessionCacheKey,
+    if (currentScopeKeyRef.current !== currentThreadScopeKey) return;
+    setComposerFeedback(message ? { scope: currentThreadScopeKey,
       notice: { id: `composer:${++feedbackSequence.current}`, kind, message } } : undefined);
-  }, [currentSessionCacheKey]);
+  }, [currentThreadScopeKey]);
   const attachmentUpload = useAttachmentUpload({
     apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT,
     sessionId: currentSessionId, workspaceId: currentWorkspaceId, threadId: selectedThreadId,
@@ -157,7 +158,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     setComposerNotice("");
     void attachmentUpload.addFiles(files);
   };
-  const previousSessionIdRef = useRef<string | null>(currentSessionCacheKey);
+  const previousSessionIdRef = useRef<string | null>(currentThreadScopeKey);
   const visibleGoal = state.currentGoalSessionId === currentSessionId
     ? state.currentGoal
     : null;
@@ -192,7 +193,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
   const executionControls = useExecutionControls({
     apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT, workspaceId: currentWorkspaceId,
     sessionId: currentSessionId, threadId: threadId ?? state.currentSession?.thread_id ?? null,
-    active: status?.active ?? true, requireWrite: threadWrite?.require,
+    active: (status?.active ?? true) && !accessDenied && !historyReadBlocked, requireWrite: threadWrite?.require,
   });
   const hasActiveJob = Boolean(executionControls.snapshot?.job_id);
   useEffect(() => { if (executionControls.error) reportDiagnostic(executionControls.error); }, [executionControls.error, reportDiagnostic]);
@@ -201,10 +202,10 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
   };
 
   useEffect(() => {
-    if (previousSessionIdRef.current === currentSessionCacheKey) {
+    if (previousSessionIdRef.current === currentThreadScopeKey) {
       return;
     }
-    previousSessionIdRef.current = currentSessionCacheKey;
+    previousSessionIdRef.current = currentThreadScopeKey;
     setComposerError("");
     setComposerNotice("");
     setSendFailure(undefined);
@@ -214,7 +215,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     setRenameDialogOpen(false);
     setRenameDialogError(null);
     setRenameDialogSubmitting(false);
-  }, [currentSessionCacheKey, setComposerError, setComposerNotice]);
+  }, [currentThreadScopeKey, setComposerError, setComposerNotice]);
 
   const renameCurrentSession = (inlineTitle: string) => {
     const session = state.currentSession;
@@ -394,7 +395,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     state,
     sessionId: currentSessionId,
     workspaceId: currentWorkspaceId,
-    scopeKey: currentSessionCacheKey,
+    scopeKey: currentThreadScopeKey,
     setNotice: setComposerNotice,
     setError: setComposerError,
   });
@@ -525,7 +526,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
       content,
       skillKey,
       delivery,
-      scopeKey: currentSessionCacheKey,
+      scopeKey: currentThreadScopeKey,
       draftScopeKey: composerDraftScopeKey(
         currentWorkspaceId,
         currentSessionId,
@@ -651,23 +652,27 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
     <>
       <footer className="composer">
         <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT} backendBlocked={submitBlocked} requireWrite={threadWrite?.requireSubmit}
-          conversations={status?.conversations}
+          conversations={accessDenied ? undefined : status?.conversations}
           echoOperationId={status?.echoOperationId}
           owner={currentWorkspaceId && currentSessionId && (threadId ?? state.currentSession?.thread_id)
             ? { workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: (threadId ?? state.currentSession!.thread_id)! } : null}
           onAccepted={refreshTurnHistory} render={submission => {
             const conversations = status?.conversations ?? [];
-            const failure = (sendFailure?.scope === currentSessionCacheKey ? sendFailure.notice : undefined) ?? submission.rejection;
-            const selectedNotice = status?.systemNotices?.selected;
+            const failure = (sendFailure?.scope === currentThreadScopeKey ? sendFailure.notice : undefined) ?? submission.rejection;
+            const historicalNotice = {
+              selected: status?.systemNotices?.selected, onLocate: status?.systemNotices?.onLocate,
+              onCloseHistoricalNotice: status?.systemNotices?.onCloseHistoricalNotice,
+            };
             const latest = latestThreadExecution(conversations, status?.timeline);
             const latestNotice = latest && threadExecutionNotice(latest);
             const inputMessage = latest?.userMessage;
-            const retryExecution = latestNotice?.recovery && inputMessage && !inputMessage.metadata?.summary && onReplayTurn && !backendBlocked
+            const turnId = latest?.turnId;
+            const retryExecution = turnId && latestNotice?.recovery && inputMessage && !inputMessage.metadata?.summary && onReplayTurn && !backendBlocked
               && !hasActiveJob && !state.currentActiveJobId ? {
                 noticeId: latestNotice.id,
-                run: () => onReplayTurn(inputMessage.message_id, "retry_failed", inputMessage.content, undefined, inputMessage.attachments),
+                run: () => onReplayTurn(turnId, "retry_failed"),
               } : undefined;
-            const feedback = composerNotice?.scope === currentSessionCacheKey ? composerNotice.notice : undefined;
+            const feedback = composerNotice?.scope === currentThreadScopeKey ? composerNotice.notice : undefined;
             const controlFailure: ThreadSystemNotice | undefined = executionControls.error ? {
               id: `execution-control:${executionControls.error}`, kind: "execution-control", message: executionControls.error,
             } : undefined;
@@ -678,31 +683,30 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
             const notices = [failure, latestNotice,
               controlFailure, inputFailure, ...(status?.systemNotices?.notices ?? []), feedback]
               .filter((notice): notice is ThreadSystemNotice => Boolean(notice));
-            const viewOnly = Boolean(readOnly || status?.historySync?.cached || unavailable?.accessDenied);
+            const historyOnly = Boolean(status?.timeline?.restoredFromCache || status?.availability?.kind === "cached" || accessDenied);
+            const viewOnly = Boolean(readOnly) || historyOnly;
             const statusBlocked = backendBlocked || viewOnly;
-            return <ThreadStatusBar key={currentSessionCacheKey} {...(viewOnly ? undefined : status)}
-              conversations={viewOnly ? [] : conversations} timeline={viewOnly ? null : status?.timeline ?? null}
+            return <ThreadStatusBar key={currentThreadScopeKey} {...(viewOnly ? undefined : status)}
+              conversations={historyOnly ? [] : readOnly ? conversations.filter(item => !item.pending) : conversations}
+              timeline={historyOnly ? null : status?.timeline ?? null}
+              threadOwner={status?.threadOwner}
               backendBlocked={statusBlocked}
-              availability={readOnly ? { ...readOnly, archived: true } : unavailable ? {
-                message: unavailable.message,
-                action: unavailable.onRetry ? { label: t("thread.connection.retry"), run: unavailable.onRetry } : undefined,
-              } : status?.historySync?.cached ? {
-                message: status.historySync.error ?? t("thread.status.cached"),
-                action: status.historySync.error && status.historySync.onRetry
-                  ? { label: t("thread.connection.retry"), run: status.historySync.onRetry } : undefined,
-              } : undefined}
+              noticeReadBlocked={historyOnly || (historyReadBlocked ?? backendBlocked)}
+              availability={status?.availability}
               queueEditAction={!statusBlocked && withdrawQueuedMessage
                 ? { run: editQueuedMessage, unavailable: queueEditUnavailable } : undefined}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
-              syncError={state.sessionExecutionSyncError} submission={viewOnly ? undefined : submission}
-              historySync={status?.historySync}
+              syncError={accessDenied ? null : state.sessionExecutionSyncError} submission={viewOnly ? undefined : submission}
               onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
               onRetrySync={refreshTurnHistory}
-              systemNotices={unavailable?.accessDenied ? undefined : viewOnly ? {
-                selected: selectedNotice, onLocate: status?.systemNotices?.onLocate,
-                notices: inputFailure && !readOnly ? [inputFailure] : undefined,
+              systemNotices={accessDenied ? undefined : historyOnly ? {
+                ...historicalNotice,
+                notices: inputFailure ? [inputFailure] : undefined,
+              } : readOnly ? {
+                ...historicalNotice,
+                notices: latestNotice ? [latestNotice] : undefined,
               } : {
-                ...status?.systemNotices, notices, selected: selectedNotice, retryExecution,
+                ...status?.systemNotices, notices, retryExecution,
                 onRefreshExecution: backendBlocked ? undefined : refreshExecutionControls,
                 onInspectContext: currentSessionId && !backendBlocked ? status?.systemNotices?.onInspectContext : undefined,
                 onPickModel: backendBlocked ? undefined : selection.pickModelForNotice }} />;
@@ -758,7 +762,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, readOnly, unav
                 : t("composer.sendHint")} · {t("composer.supplementShortcut", appleKeyboard ? "⌘+Enter" : "Ctrl+Enter")}</div>}
           </>}
           actions={<ComposerActionButtons
-            key={currentSessionCacheKey}
+            key={currentThreadScopeKey}
             hasContent={hasContent}
             backendBlocked={backendBlocked}
             sendBlocked={editingQueuedDraft || (!slashInput && (submitBlocked || selection.blocked || attachmentUpload.blocksSubmit()))}

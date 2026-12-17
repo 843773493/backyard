@@ -222,12 +222,11 @@ async def test_two_workers_claim_conflict_classified(harness: StoreHarness) -> N
     assert [attempt.outcome for attempt in attempts] == ["skipped_claim_held"]
 
 
-async def test_stale_generation_is_rejected(harness: StoreHarness) -> None:
+async def test_stale_generation_is_rejected(harness: StoreHarness, monkeypatch: pytest.MonkeyPatch) -> None:
     inbox = seed_pending_inbox(harness)
     newer = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        claim_generation=2,
         binder=FakeBinder(),
     )
     newer.start()
@@ -243,10 +242,10 @@ async def test_stale_generation_is_rejected(harness: StoreHarness) -> None:
     harness.store.claim_communication_inbox_admission(
         fresh.communication_id, claim_owner="worker-a", claim_generation=3
     )
+    monkeypatch.setattr(harness.store, "list_target_accepted_communication_inboxes", lambda: (fresh,))
     stale = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        claim_generation=1,
         binder=FakeBinder(),
     )
     stale.start()
@@ -270,18 +269,23 @@ async def test_binder_failure_keeps_recoverable_then_retries(
     assert current.state == "target_accepted"
     assert current.last_error is not None
     assert "stage=execution_binding, error_type=RuntimeError" in current.last_error
-    # 失败后重试：同 owner 同 generation claim 幂等重入，绑定成功。
+    other = seed_pending_inbox(harness)
+    harness.store.claim_communication_inbox_admission(
+        other.communication_id, claim_owner="worker-a", claim_generation=8,
+    )
+    # 定点重试从当前收件的代次接管。其它收件保留在原队列。
     recovered = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
         binder=FakeBinder(job_id=_new_execution_job_id()),
     )
     recovered.start()
-    attempts = (await recovered.admit_pending_once())
+    attempts = await recovered.admit_pending_once(communication_id=inbox.communication_id)
     assert [attempt.outcome for attempt in attempts] == ["bound"]
-    assert harness.store.get_communication_inbox(inbox.communication_id).state == (
-        "execution_bound"
-    )
+    bound = harness.store.get_communication_inbox(inbox.communication_id)
+    assert (bound.state, bound.admission_claim_generation) == ("execution_bound", 2)
+    pending = harness.store.get_communication_inbox(other.communication_id)
+    assert (pending.state, pending.admission_claim_generation) == ("target_accepted", 8)
 
 
 async def test_binder_receives_frozen_wakeup_key(harness: StoreHarness) -> None:

@@ -1,11 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { componentOrigin } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { componentChannelObject, componentOrigin } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 
-export async function stageComponentNpmPackage({ projectRoot, directory, signed, baseUrl }) {
+export async function stageComponentNpmPackage({ projectRoot, directory, signed, baseUrl, channel }) {
   const { manifest, digest, publicKey } = signed;
   if (manifest.os === "win32") throw new Error("Windows 桌面更新清单不能作为 npm 后台运行时");
+  const descriptor = {
+    target: manifest.target, version: manifest.version,
+    manifest_sha256: digest, public_key: publicKey, base_url: componentOrigin(baseUrl).href,
+  };
+  if (channel !== undefined) {
+    componentChannelObject(manifest.target, channel);
+    descriptor.channel = channel;
+  }
   const source = path.join(projectRoot, "packages/launcher/src/configuration");
   const root = path.join(directory, manifest.target);
   await mkdir(root, { recursive: true });
@@ -21,10 +29,6 @@ export async function stageComponentNpmPackage({ projectRoot, directory, signed,
     exports: { "./component-release.json": "./component-release.json" },
     scripts: { postinstall: "node prepare-npm-runtime.mjs" },
     files: ["component-release.json", "component-*.mjs", "prepare-npm-runtime.mjs"],
-  };
-  const descriptor = {
-    target: manifest.target, version: manifest.version,
-    manifest_sha256: digest, public_key: publicKey, base_url: componentOrigin(baseUrl).href,
   };
   await Promise.all([
     copyFile(path.join(projectRoot, "LICENSE"), path.join(root, "LICENSE")),

@@ -49,7 +49,6 @@ from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    context_assembly_identity,
     session_resource_identity,
     session_resource_uri,
     workspace_session_inventory_identity,
@@ -225,7 +224,6 @@ class _FakeInformationSource:
                 session_id=session.session_id,
                 workspace_id=session.workspace_id,
                 title=session.title,
-                current_agent_id=session.current_agent_id,
                 parent_session_id=session.parent_session_id,
                 kind=session.kind,
                 created_at=session.created_at,
@@ -338,7 +336,6 @@ async def test_assembly_history_projection_uses_session_thread_pair():
     snapshot.projector_version = "1"
     snapshot.selection = ()
     snapshot.loss = ()
-    assembly_source.list_context_assembly_ids.return_value = (snapshot.assembly_id,)
     message = AIMessage(id="msg-protected", content=[{
         "type": "reasoning_items", "reasoning_items": [{
             "type": "reasoning", "content": [{"type": "reasoning_text", "text": "保留正文"}],
@@ -354,10 +351,7 @@ async def test_assembly_history_projection_uses_session_thread_pair():
         assembly_source=assembly_source,
         workspace_id=BACKEND_WORKSPACE_ID,
     )
-    assembly_ref = context_assembly_identity(
-        session_resource_identity(BACKEND_WORKSPACE_ID, "ses_target"),
-        "asm_target",
-    )
+    assembly_ref = "asm_target"
 
     result = await service.read_context(
         _session_request(view="assembly", assembly_ref=assembly_ref, include=["reasoning", "raw_record"])
@@ -374,10 +368,6 @@ async def test_assembly_history_projection_uses_session_thread_pair():
     assert isinstance(inner, dict)
     assert inner["encrypted_content"] == "assembly-opaque-fixture"
 
-    assembly_source.list_context_assembly_ids.assert_called_once_with(
-        "ses_target",
-        "thread_target",
-    )
     assembly_source.list_context_assembly_summaries.assert_not_called()
     assembly_source.read_context_assembly_history.assert_called_once_with(
         "ses_target",
@@ -443,7 +433,6 @@ def assembly_selection_query() -> AssemblySelectionQueryFixture:
     )
     assembly_source = create_autospec(SessionContextAssemblySourceProtocol, spec_set=True)
     assembly_source.list_context_assembly_summaries.return_value = (snapshot,)
-    assembly_source.list_context_assembly_ids.return_value = (snapshot.assembly_id,)
     assembly_source.read_context_assembly_history.return_value = SessionContextHistoryProjection(
         assembly=snapshot, messages=[], losses=(), resource_activation=None,
     )
@@ -464,9 +453,7 @@ async def test_default_assembly_projection_hides_sensitive_hashes_and_tool_body(
     service = assembly_selection_query.query_service
     snapshot = assembly_selection_query.assembly_snapshot
     internal = tuple(entry.to_dict() for entry in snapshot.selection)
-    assembly_ref = context_assembly_identity(
-        session_resource_identity(BACKEND_WORKSPACE_ID, "ses_target"), "asm_target",
-    )
+    assembly_ref = "asm_target"
 
     result = await service.read_context(_session_request(
         view="assembly", assembly_ref=assembly_ref, max_chars=65_536,
@@ -514,9 +501,7 @@ async def test_default_assembly_revision_and_cursor_use_structure_without_body_h
 ):
     service = assembly_selection_query.query_service
     snapshot = assembly_selection_query.assembly_snapshot
-    assembly_ref = context_assembly_identity(
-        session_resource_identity(BACKEND_WORKSPACE_ID, "ses_target"), "asm_target",
-    )
+    assembly_ref = "asm_target"
     request = _session_request(
         view="assembly", assembly_ref=assembly_ref, include=["visible_text"],
         limit=1, max_chars=65_536,
@@ -557,12 +542,12 @@ async def test_default_assembly_revision_and_cursor_use_structure_without_body_h
     service._assembly_source.list_context_assembly_summaries.return_value = (snapshot, second)
     list_request = _session_request(view="assemblies", limit=1, max_chars=65_536)
     listing = await service.read_context(list_request)
-    list_revision = "assemblies:" + hashlib.sha256(
+    list_revision = "assemblies:v2:" + hashlib.sha256(
         json.dumps(["asm_second", "asm_target"]).encode("utf-8"),
     ).hexdigest()
     assert listing.revision == list_revision
     assert listing.has_more and listing.next_cursor is not None
-    assert listing.items[0].data["assembly_id"] == "asm_second"
+    assert listing.items[0].assembly_ref == listing.items[0].data["assembly_id"] == "asm_second"
     assert "plan_hash" not in listing.items[0].data
     list_payload = json.loads(base64.urlsafe_b64decode(
         listing.next_cursor + "=" * (-len(listing.next_cursor) % 4),

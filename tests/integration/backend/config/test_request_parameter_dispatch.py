@@ -24,6 +24,7 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
 from tests.integration.backend.sessions.test_itemized_dispatch_contract import (
     dispatch_bridge,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["dispatch_bridge", "dispatch_saver", "native_dispatch_workspace", "native_http_server"]
 
@@ -87,7 +88,7 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
                 else:
                     await execution.aexecute(invalid)
             assert state.requests == []
-            assert saver.list_context_assemblies(session_id, thread_id) == ()
+            assert read_retained_request_snapshots(saver._storage, session_id, thread_id) == ()
         with dispatch_execution_scope(saver, session_id, turn_id):
             if mode == "sync":
                 await asyncio.to_thread(execution.execute, request)
@@ -106,7 +107,7 @@ async def test_temporary_parameter_nodes_match_sealed_hash_and_actual_sdk_body(
             assert body["stream_options"] == {"include_usage": True}
         else:
             assert "stream_options" not in body
-        snapshot, = saver.list_context_assemblies(session_id, thread_id)
+        snapshot, = read_retained_request_snapshots(saver._storage, session_id, thread_id)
         snapshot.validate_hashes()
         assert snapshot.request_hash_preimage == normalize_wire_request(body)
         assert snapshot.request_hash == context_request_hash(

@@ -1,3 +1,5 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { ActionButton } from '../../feedback/ActionButton.js';
 import { useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
 import { nodeAttributes, itemPresentationNode, responseNodeMembers, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
 import { t } from "../../../../../shared/core/i18n/index.js";
@@ -95,16 +97,15 @@ function OutputContentPart({item, parentNode, menu, load}: {
   const {key, pending, loading, error, read} = useResponseBody(item, undefined, load);
   return <section className="chat-response-bubble chat-output-content" {...nodeAttributes(key, parentNode)} {...menu} aria-busy={loading}
     data-transcript-pending={pending ? loading ? "loading" : "true" : undefined}>
-    {pending ? <button type="button" disabled={!load || loading} onClick={() => void read()}>
-      {t(loading ? "chat.activity.loading" : "chat.output.load")}</button>
+    {pending ? <ActionButton disabled={!load} busy={loading} onClick={() => void read()} label={t("chat.output.load")} progress={t("chat.activity.loading")} />
       : item.truncated ? <p role="status">{t("chat.output.tooLarge")}</p>
         : item.media ? <TranscriptMedia kind={item.media.kind} source={item.media.source}
           name={t(item.media.kind === "image" ? "chat.output.image" : item.media.kind === "audio" ? "chat.output.audio" : "chat.output.video")}
           onError={() => setMediaError(true)} />
           : item.content ? <details><summary>{t("chat.output.structured")}</summary><pre>{JSON.stringify(item.content, null, 2)}</pre></details>
             : <p role="status">{t("chat.output.pending")}</p>}
-    {error ? <p className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p> : null}
-    {mediaError ? <p className="chat-inline-error bt-error-notice" role="alert">{t("chat.output.loadFailed")}</p> : null}
+    {error && <PanelFeedback message={error} summary={failureSummary(error)} retry={read} />}
+    {!error && mediaError && <span className="feedback-corner"><PanelFeedback message={t("chat.output.loadFailed")} /></span>}
   </section>;
 }
 
@@ -125,10 +126,9 @@ function CompactionPart({item, parentNode, menu, load}: {
     <button ref={focus.header} type="button" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
       aria-expanded={open} aria-busy={loading} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>{t("chat.status.compactionSummary")}</button>
     {open ? <div {...nodeAttributes(bodyKey, key)} data-transcript-pending={pending ? loading ? "loading" : "true" : undefined}>
-      {pending ? <button type="button" disabled={!load || loading} onClick={() => void read()}>
-        {t(loading ? "chat.activity.loading" : "chat.output.load")}</button>
+      {pending ? <ActionButton disabled={!load} busy={loading} onClick={() => void read()} label={t("chat.output.load")} progress={t("chat.activity.loading")} />
         : <MarkdownContent value={item.text} renderMode="plain" />}
-      {error ? <p className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p> : null}
+      {error && <PanelFeedback message={error} summary={failureSummary(error)} retry={read} />}
     </div> : null}
   </section>;
 }

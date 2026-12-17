@@ -56,8 +56,8 @@ function appState(): AppState {
     },
     agents: [agent("default")],
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
     currentGoal: null,
     currentGoalSessionId: null,
     goalLoading: false,
@@ -392,7 +392,7 @@ test("缓存历史期间本地草稿保存失败仍有折叠提示", async () =>
   installComposerEnvironment();
   const renderer = mountComposer(appState(), baseActions(), { status: {
     conversations: [], timeline: null, active: true,
-    historySync: { error: null, cached: true, onRetry() {} },
+    availability: { kind: "cached", message: "正在显示本机历史缓存" },
   } });
   try {
     const input = "草稿".repeat(50_001);

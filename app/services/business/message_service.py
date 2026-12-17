@@ -75,6 +75,9 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.metadata impor
     canonical_message_anchor,
     message_annotations,
 )
+from app.services.infrastructure.rollout_context.checkpoint.owner.context_replay import (
+    TurnReplacement,
+)
 from app.services.mapping.agent_state_messages import project_agent_state_records
 from app.services.mapping.itemized.message_reasoning_merge import (
     merge_canonical_reasoning,
@@ -202,7 +205,7 @@ class MessageService:
                 return message
         raise ValueError(f"Message {message_id} not found in session {session_id}")
 
-    async def create(self, session_id: str, message_create: MessageCreateRequest, *, thread_id: str | None = None,
+    async def prepare_user_input(self, session_id: str, message_create: MessageCreateRequest, *, thread_id: str | None = None,
                      retained_skill_content: object = None) -> MessageDTO:
         """创建一条用户消息 DTO。
 
@@ -284,7 +287,7 @@ class MessageService:
     def enqueue_composer_input(
         self, message: MessageDTO, *, operation_id: str, submission_hash: str, delivery: ComposerDelivery,
         agent_id: str, model_plan_id: str, gateway_id: str | None, request_id: str | None,
-        reasoning_effort: str | None = None,
+        reasoning_effort: str | None = None, replacement: TurnReplacement | None = None,
     ) -> ComposerQueueReceipt:
         saver = self._checkpointer
         if saver is None or message.thread_id is None:
@@ -292,7 +295,7 @@ class MessageService:
         payload, extensions = self._user_input_content(message)
         receipt = saver.enqueue_composer_input(
             message.session_id, message.thread_id, operation_id=operation_id, message_id=message.message_id,
-            submission_hash=submission_hash, delivery=delivery, frozen=ComposerQueueInput(
+            submission_hash=submission_hash, delivery=delivery, replacement=replacement, frozen=ComposerQueueInput(
                 agent_id, model_plan_id, gateway_id, request_id, message.created_at.isoformat(), payload,
                 "text" if isinstance(payload, str) else "structured_content", extensions, reasoning_effort,
             ),

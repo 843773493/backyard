@@ -27,11 +27,8 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "boxteam.version:rollout.schema",
     "boxteam.contract-files:schema_*.py",
     "boxteam.contract-files:migrations/*.sql",
-    "boxteam.contract-files:migrations/execution/execution_queue_current.sql",
-    "boxteam.contract-files:migrations/views/bounded_view_text.sql",
-    "boxteam.contract-files:migrations/execution/first_human_text_index.sql",
-    "boxteam.contract-files:migrations/assembly/plan_registry.sql",
-] = 43
+] = 82
+RETIRED_CHECKPOINT_ENVELOPE_FIELDS = load_sql(__package__, "migrations/checkpoint/retired_checkpoint_envelope_fields.sql")
 THREAD_NOTICE_SCHEMA_SQL = load_sql(__package__, "migrations/v41_sqlite_to_v42_sqlite.sql")
 BOUNDED_VIEW_TEXT_SQL = load_sql(__package__, "migrations/views/bounded_view_text.sql")
 FIRST_HUMAN_TEXT_INDEX_SQL = load_sql(__package__, "migrations/execution/first_human_text_index.sql")
@@ -56,6 +53,7 @@ SKILL_SELECTION_MIGRATION_SQL = load_sql("app.services.infrastructure.rollout_co
 VIEW_CREATION_SCHEMA_SQL = load_sql(__package__, "migrations/views/view_creation.sql")
 VIEW_CREATION_MIGRATION_SQL = load_sql(__package__, "migrations/views/view_creation_025_026.sql") + VIEW_CREATION_SCHEMA_SQL
 
+ROLLOUT_PAGE_SIZE = 2048
 MESSAGE_FORMAT_VERSION = 1
 ROLLOUT_FORMAT_VERSION = CANONICAL_ITEM_FORMAT_VERSION
 
@@ -84,7 +82,7 @@ CONTEXT_SOURCE_CONTROL_STATE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     load_sql(__package__, "migrations/context_sources/context_source_control_states.sql"),
     load_sql(__package__, "migrations/context_sources/context_source_control_states_owner_index.sql"),
 )
-"""CSM 控制状态的唯一 DDL 定义；新库与既有 v4 库共用同一份语句。"""
+"""CSM 控制状态的 DDL 由 rollout 存储 owner 统一加载。"""
 
 CONTEXT_SOURCE_CONTROL_STATE_SCHEMA_SQL = "\n".join(
     CONTEXT_SOURCE_CONTROL_STATE_SCHEMA_STATEMENTS
@@ -99,7 +97,7 @@ def ensure_query_indexes(connection: sqlite3.Connection) -> None:
     for script in (
         ITEM_CATALOG_LOCATOR_INDEX_SQL, COMMIT_IDEMPOTENCY_INDEX_SQL,
         ITEM_CATALOG_MODEL_TOOL_INDEX_SQL, REPORTED_INPUT_INDEX_SQL, MODEL_CALLS_ASSEMBLY_INDEX_SQL,
-        CONTEXT_CONTRIBUTIONS_SOURCE_REF_INDEX_SQL, CONTEXT_CONTRIBUTIONS_OVERLAY_INDEX_SQL,
+        CONTEXT_CONTRIBUTIONS_OVERLAY_INDEX_SQL,
         SOURCE_OVERLAY_LOCATOR_INDEXES_SQL, TOOL_CALLS_MESSAGE_INDEX_SQL,
         load_sql(__package__, "migrations/execution/item_catalog_background_result_identity.sql"),
         load_sql(__package__, "migrations/catalog/runtime_state_locator_index.sql"),
@@ -108,9 +106,9 @@ def ensure_query_indexes(connection: sqlite3.Connection) -> None:
 
 
 def has_fork_indexes(connection: sqlite3.Connection) -> bool:
-    # 成员块表及同批定位索引在同一事务发布。
+    # 前缀范围索引与成员引用一同发布。
     return connection.execute(
-        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='context_view_block_bounds'",
+        "SELECT 1 FROM sqlite_schema WHERE type='index' AND name IN ('block_directory_context_cutoff','view_block_context_cutoff')",
     ).fetchone() is not None
 
 
@@ -121,12 +119,18 @@ def ensure_fork_indexes(connection: sqlite3.Connection) -> None:
         _execute_migration_sql(connection, load_sql(__package__, "migrations/views/fork_member_bounds.sql"))
 
 
+def configure_rollout_pages(connection: sqlite3.Connection) -> None:
+    """在新文件或停写候选上启用有界回收，已有文件由 VACUUM 一次性应用。"""
+    connection.execute(f"PRAGMA page_size={ROLLOUT_PAGE_SIZE}")
+    connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
+
+
 def initialize_rollout_schema(
     connection: sqlite3.Connection,
     *,
     initialize_activation: Callable[[sqlite3.Connection], None],
 ) -> None:
-    """开启新库初始化事务；由调用方连同 owner metadata 一起提交。"""
+    """用共享 DDL 在一笔事务内建立当前结构，由调用方连同 owner metadata 提交。"""
     connection.executescript(
         "BEGIN IMMEDIATE;\n"
         + PLAN_REGISTRY_SCHEMA_SQL
@@ -143,7 +147,6 @@ def initialize_rollout_schema(
         + TASK_TURN_SCHEMA_SQL
         + load_sql(__package__, "migrations/rollout.sql")
         + VIEW_CREATION_SCHEMA_SQL
-        + ASSEMBLY_CONTENT_SCHEMA_SQL
         + VIEW_MEMBERSHIP_SCHEMA_SQL
         + CHECKPOINT_REWIND_SCHEMA_SQL
         + TURNLESS_EXECUTION_INDEX_SQL
@@ -155,6 +158,42 @@ def initialize_rollout_schema(
         + THREAD_NOTICE_SCHEMA_SQL
         + EXECUTION_PAUSE_SCHEMA_SQL
         + COMPACTION_CANDIDATES_SCHEMA_SQL
+        + load_sql(__package__, "migrations/v43_sqlite_to_v44_sqlite.sql")
+        + load_sql(__package__, "migrations/v44_sqlite_to_v45_sqlite.sql")
+        + load_sql(__package__, "migrations/v45_sqlite_to_v46_sqlite.sql")
+        + load_sql(__package__, "migrations/views/fork_member_bounds.sql")
+        + load_sql(__package__, "migrations/v46_sqlite_to_v47_sqlite.sql")
+        + load_sql(__package__, "migrations/v47_sqlite_to_v48_sqlite.sql")
+        + load_sql(__package__, "migrations/v48_sqlite_to_v49_sqlite.sql")
+        + load_sql(__package__, "migrations/v49_sqlite_to_v50_sqlite.sql")
+        + load_sql(__package__, "migrations/v50_sqlite_to_v51_sqlite.sql")
+        + load_sql(__package__, "migrations/v51_sqlite_to_v52_sqlite.sql")
+        + load_sql(__package__, "migrations/v52_sqlite_to_v53_sqlite.sql")
+        + load_sql(__package__, "migrations/v53_sqlite_to_v54_sqlite.sql")
+        + load_sql(__package__, "migrations/v54_sqlite_to_v55_sqlite.sql")
+        + load_sql(__package__, "migrations/v55_sqlite_to_v56_sqlite.sql")
+        + load_sql(__package__, "migrations/v56_sqlite_to_v57_sqlite.sql")
+        + load_sql(__package__, "migrations/v59_sqlite_to_v60_sqlite.sql")
+        + load_sql(__package__, "migrations/v62_sqlite_to_v63_sqlite.sql")
+        + load_sql(__package__, "migrations/v63_sqlite_to_v64_sqlite.sql")
+        + load_sql(__package__, "migrations/v64_sqlite_to_v65_sqlite.sql")
+        + load_sql(__package__, "migrations/v65_sqlite_to_v66_sqlite.sql")
+        + load_sql(__package__, "migrations/v66_sqlite_to_v67_sqlite.sql")
+        + load_sql(__package__, "migrations/v67_sqlite_to_v68_sqlite.sql")
+        + load_sql(__package__, "migrations/v68_sqlite_to_v69_sqlite.sql")
+        + load_sql(__package__, "migrations/v69_sqlite_to_v70_sqlite.sql")
+        + load_sql(__package__, "migrations/v70_sqlite_to_v71_sqlite.sql")
+        + load_sql(__package__, "migrations/v71_sqlite_to_v72_sqlite.sql")
+        + load_sql(__package__, "migrations/v72_sqlite_to_v73_sqlite.sql")
+        + load_sql(__package__, "migrations/v73_sqlite_to_v74_sqlite.sql")
+        + load_sql(__package__, "migrations/v74_sqlite_to_v75_sqlite.sql")
+        + load_sql(__package__, "migrations/v75_sqlite_to_v76_sqlite.sql")
+        + load_sql(__package__, "migrations/v76_sqlite_to_v77_sqlite.sql")
+        + load_sql(__package__, "migrations/v77_sqlite_to_v78_sqlite.sql")
+        + load_sql(__package__, "migrations/v78_sqlite_to_v79_sqlite.sql")
+        + load_sql(__package__, "migrations/v79_sqlite_to_v80_sqlite.sql")
+        + load_sql(__package__, "migrations/v80_sqlite_to_v81_sqlite.sql")
+        + load_sql(__package__, "migrations/v81_sqlite_to_v82_sqlite.sql")
     )
 
     ensure_query_indexes(connection)

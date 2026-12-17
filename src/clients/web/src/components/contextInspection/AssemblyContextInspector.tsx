@@ -1,3 +1,4 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
 import { t, formatNumber } from "../../../../shared/core/i18n/index.js";
 import { useMemo, useState, type ReactNode } from "react";
 
@@ -5,6 +6,7 @@ import { useContextInspection, type InspectionOwner } from "../../hooks/contextI
 import { objectField, textField, type ContextItem } from "../../state/contextInspection/pagination";
 import "../../styles/inspection/contextInspection.css";
 import { prettyJson } from "../../utils/jsonDisplay";
+import { SearchDropdownField } from "../overlays/SearchDropdownField";
 
 const MESSAGE_PREVIEW_CHAR_LIMIT = 2_000;
 
@@ -108,30 +110,31 @@ function ProjectionItem({ item }: { item: ContextItem }) {
 
 export default function AssemblyContextInspector(owner: InspectionOwner) {
   const inspection = useContextInspection(owner);
+  const requests = inspection.catalog.items.flatMap(item => item.assembly_ref ? [{
+    id: item.assembly_ref, label: textField(item.data, "assembly_id"),
+    description: `history ${String(objectField(item.data).history_view_revision)}`,
+  }] : []);
+  const current = inspection.assemblyRef && !requests.some(item => item.id === inspection.assemblyRef)
+    ? [{ id: inspection.assemblyRef, label: t("inspection.context.current", inspection.assemblyId) }] : [];
   return <section className="context-inspector panel-feedback-host" aria-busy={inspection.catalogLoading || inspection.projectionLoading} aria-label={t("inspection.context.aria")} data-owner-session-id={owner.session?.session_id ?? ""}>
     <p>{t("inspection.context.hint")}</p>
     <div className="context-inspector-controls">
-      <label>{t("inspection.context.request")} <select aria-label={t("inspection.context.select")} value={inspection.assemblyRef}
-        onChange={(event) => {
-          const item = inspection.catalog.items.find((candidate) => candidate.assembly_ref === event.target.value);
+      {inspection.catalogError && <PanelFeedback message={t("inspection.context.catalogFailed", inspection.catalogError)}
+        retry={() => void inspection.loadCatalog(true)} retrying={inspection.catalogLoading} />}
+      {inspection.projectionError && <PanelFeedback message={t("inspection.context.failed", inspection.projectionError)}
+        retry={() => void inspection.loadProjection(inspection.selectedAssembly, true)} retrying={inspection.projectionLoading} />}
+      <label>{t("inspection.context.request")} <SearchDropdownField label={t("inspection.context.select")}
+        searchLabel={t("inspection.context.searchLoaded")}
+        selected={inspection.assemblyRef ?? ""} fixed={[{ id: "", label: t("inspection.context.selectPrompt") }, ...current]}
+        items={requests} onSelect={({ id }) => {
+          if (id && id === inspection.assemblyRef) return;
+          const item = inspection.catalog.items.find(candidate => candidate.assembly_ref === id);
           void inspection.loadProjection(item ?? null, true);
-        }}>
-        <option value="">{t("inspection.context.selectPrompt")}</option>
-        {inspection.assemblyRef && !inspection.catalog.items.some((item) => item.assembly_ref === inspection.assemblyRef)
-          ? <option value={inspection.assemblyRef}>{t("inspection.context.current", inspection.assemblyId)}</option> : null}
-        {inspection.catalog.items.map((item) => <option key={item.assembly_ref} value={item.assembly_ref ?? ""}>
-          {textField(item.data, "assembly_id")} · history {String(objectField(item.data).history_view_revision)}
-        </option>)}
-      </select></label>
+        }} /></label>
       <button type="button" disabled={inspection.catalogLoading} onClick={() => void inspection.loadCatalog(true)}><span className={`codicon codicon-refresh${inspection.catalogLoading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />{t("inspection.context.refresh")}</button>
       {inspection.catalog.hasMore ? <button type="button" disabled={inspection.catalogLoading} onClick={() => void inspection.loadCatalog()}>{t("inspection.context.older")}</button> : null}
     </div>
 
-    <div className="panel-feedback" role="alert">
-      {inspection.catalogError ? <p>{t("inspection.context.catalogFailed", inspection.catalogError)}</p> : null}
-      {inspection.projectionError ? <div><p>{t("inspection.context.failed", inspection.projectionError)}</p>
-        <button type="button" className="bt-error-action" onClick={() => void inspection.loadProjection(inspection.selectedAssembly, true)}>{t("inspection.context.retry")}</button></div> : null}
-    </div>
     {!inspection.catalogLoading && !inspection.catalogError && !inspection.catalog.items.length ? <p>{t("inspection.context.empty")}</p> : null}
     {inspection.assemblyRef ? <div className="context-projection" data-assembly-id={inspection.assemblyId}>
       <p>{t(inspection.projection.hasMore ? "inspection.context.loadedMore" : "inspection.context.loaded", formatNumber(inspection.projection.items.length))}</p>

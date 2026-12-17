@@ -360,10 +360,10 @@ try {
   const toggle = thread.getByRole('button', { name: '切换会话资源', exact: true });
   await toggle.click();
   await thread.getByRole('tab', { name: '文件', exact: true }).click();
-  const root = thread.getByTitle(listing.path, { exact: true }).and(thread.locator('button.root'));
+  const root = thread.locator("[data-file-uri=" + JSON.stringify(listing.path) + "]").and(thread.locator('button.root'));
   await expect(root).toBeVisible();
   if (await root.getAttribute('aria-expanded') !== 'true') await root.click();
-  const row = thread.getByTitle(fileUri, { exact: true }).and(thread.locator('button.files-tree-item'));
+  const row = thread.locator("[data-file-uri=" + JSON.stringify(fileUri) + "]").and(thread.locator('button.files-tree-item'));
   await expect(row).toHaveCount(1);
   await row.click();
   await expect(thread.getByRole('region', { name: '文件代码预览区', exact: true })).toContainText('统一测试工作区');

@@ -5,7 +5,7 @@ import path from "node:path";
 import { c as createTar } from "tar";
 import { inspectComponent, sha256File, verifyComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import {
-  COMPONENT_PROTOCOL, componentObject, componentTargets, manifestObject, readComponentManifest, readSignedObject, sha256,
+  COMPONENT_PROTOCOL, componentChannelObject, componentObject, componentTargets, manifestObject, readComponentManifest, readSignedObject, sha256,
 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 
 const runtimeGroups = [
@@ -163,19 +163,17 @@ export async function publishComponentRelease({ source, destination, privateKey,
   await placeFixed(path.join(destination, object), digest, (temporary) => writeFile(temporary, bytes, { flag: "wx" }));
   const publicKey = createPublicKey(key).export({ type: "spki", format: "pem" });
   if (channel) {
-    if (manifest.target !== "windows-x64" || !/^[a-z][a-z0-9-]*$/.test(channel.name) ||
-        !Number.isSafeInteger(channel.sequence) || channel.sequence < 1 ||
-        !(Date.parse(channel.expiresAt) > Date.now()) || !channel.sources.length ||
-        channel.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))) throw new Error("Windows 渠道发布参数无效");
+    const channelPath = path.join(destination, componentChannelObject(manifest.target, channel.name));
+    if (!(Date.parse(channel.expiresAt) > Date.now()) || !channel.sources.length ||
+        channel.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))) throw new Error("组件渠道发布参数无效");
     const index = signedObject({
       protocol: COMPONENT_PROTOCOL, product: manifest.product, target: manifest.target, channel: channel.name,
       sequence: channel.sequence, expires_at: channel.expiresAt, sources: channel.sources,
       version: manifest.version, manifest_sha256: digest,
     }, key);
-    const channelPath = path.join(destination, "channels", channel.name + ".json");
     await mkdir(path.dirname(channelPath), { recursive: true });
     // 固定序号先写入，禁止发布重试用同一序号替换索引内容。
-    await placeFixed(path.join(destination, "channels", channel.name, channel.sequence + ".json"),
+    await placeFixed(path.join(destination, componentChannelObject(manifest.target, channel.name, channel.sequence)),
       sha256(index), (temporary) => writeFile(temporary, index, { flag: "wx" }));
     const { Lock, openLock } = await import("@lickle/lock");
     const guard = await openLock(channelPath + ".lock", Lock.Exclusive, { timeout: 5_000 });

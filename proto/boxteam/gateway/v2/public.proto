@@ -856,6 +856,8 @@ message GatewayManagementTargetDTO {
   optional string configuration_revision = 13;
   optional string status = 14;
   optional bool enabled = 15;
+  optional string reverse_access_status = 16;
+  optional string reverse_access_revision = 17;
 }
 
 message GatewayManagementDirectoryDTO {
@@ -964,6 +966,11 @@ message UpdateRemoteGatewayRequest {
   string name = 2;
   AddRemoteGatewayRequest connection = 3;
   optional bool enabled = 4;
+}
+
+message UpdateReverseGatewayAccessRequest {
+  string expected_revision = 1;
+  bool allowed = 2;
 }
 
 message RemoteGatewayTestRequest {

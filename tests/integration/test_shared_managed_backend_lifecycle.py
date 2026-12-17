@@ -791,6 +791,33 @@ async def test_real_delete_member_blocks_job_then_force_commits_durable_interrup
 
 
 @pytest.mark.asyncio
+async def test_installation_update_waits_for_active_job_then_stops_managed_gateway(
+    shared_backend_case: SharedBackendCase,
+) -> None:
+    case = shared_backend_case
+    primary, secondary, _ = await _join_group(case)
+    headers = {"X-BoxTeam-Workspace-Id": secondary}
+    session = await case.data("POST", "/api/v1/sessions", headers=headers, json={"title": "更新前的任务"})
+    session_id = session["session_id"]
+    call = await case.plan(secondary, session_id, "任务完成后允许更新")
+    endpoint = "/api/gateway/internal/installation-update/stop-when-idle"
+    case.replay.control.arm(call, "model.response_ready")
+    try:
+        job = await case.submit_turn(secondary, session_id, "在另一挂载中保留运行中的任务")
+        await asyncio.to_thread(case.replay.control.acknowledged, call, "model.response_ready", 60)
+        assert await case.data("POST", endpoint) is False
+        assert case.gateway.process.poll() is None
+        for workspace in (primary, secondary):
+            status = await case.data("GET", "/api/v1/runtime/status", headers={"X-BoxTeam-Workspace-Id": workspace})
+            assert status["lifecycle_state"] == "ready" and status["accepting_jobs"]
+    finally:
+        case.replay.control.release(call, "model.response_ready")
+    await case.wait_for_completed_turn(secondary, session_id, job)
+    assert await case.data("POST", endpoint) is True
+    assert await asyncio.to_thread(case.gateway.process.wait, 35) == 0
+
+
+@pytest.mark.asyncio
 async def test_stopped_member_keeps_registration_but_is_not_restored_after_gateway_restart(
     shared_backend_case: SharedBackendCase,
 ) -> None:

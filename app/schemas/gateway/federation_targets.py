@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
+from app.core.identifier import validate_session_id, validate_thread_id
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
 )
@@ -15,7 +16,7 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
 
 @dataclass(frozen=True, slots=True)
 class GrantTarget:
-    """规范 target：gateway/workspace-qualified session，不含 connection/channel locator。
+    """通信目标绑定精确 Thread，不含 connection/channel locator。
 
     ``gateway_id`` 是稳定身份（不是连接、channel 或 route）；它是 operation
     grant 的 audience 判定与 hub transit 转发的路由依据。
@@ -24,12 +25,18 @@ class GrantTarget:
     gateway_id: str
     workspace_id: str
     session_id: str
+    thread_id: str
+
+    def __post_init__(self) -> None:
+        validate_session_id(self.session_id)
+        validate_thread_id(self.thread_id)
 
     def to_payload(self) -> dict[str, object]:
         return {
             "gateway_id": self.gateway_id,
             "workspace_id": self.workspace_id,
             "session_id": self.session_id,
+            "thread_id": self.thread_id,
         }
 
 

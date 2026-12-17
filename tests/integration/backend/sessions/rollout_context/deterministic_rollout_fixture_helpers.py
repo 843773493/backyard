@@ -1,4 +1,4 @@
-"""由真实 Saver 生成确定性 v2 集成 history，绝非真实 Provider 录制。"""
+"""由真实 Saver 生成确定性的 canonical 历史和工具结果。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from tests.support.rollout.fixture_output import commit_fixture_output
 
 
-def seed_deterministic_v2_rollout(
+def seed_deterministic_rollout(
     workspace: Path, session_bundle_factory, prepare_execution,
 ) -> tuple[str, dict[str, str]]:
     sessions = workspace / ".boxteam" / "sessions"

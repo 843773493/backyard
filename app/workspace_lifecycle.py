@@ -95,10 +95,12 @@ async def _expire_draft_attachments(container: AppContainer) -> None:
         logger.info("清理 Workspace 过期未发送附件: removed=%s", removed)
 
 
-async def _prune_context_plan_details(container: AppContainer) -> None:
-    removed = await container.rollout_checkpoint_runtime.prune_context_plan_details()
+async def _prune_rollout_history_storage(container: AppContainer) -> None:
+    removed = await container.rollout_checkpoint_runtime.prune_rollout_history_storage(
+        background_tasks=container.background_task_registry,
+    )
     if removed:
-        logger.info("清理 Workspace 过期且无引用的 context detail: removed=%s", removed)
+        logger.info("回收 Workspace rollout 的旧运行载荷与无引用详情: removed=%s", removed)
 
 
 def _report_maintenance_failure(task_id: str, identity: object, elapsed_ms: float, error: Exception) -> None:
@@ -135,10 +137,12 @@ class WorkspaceLifespan:
         self._business_ready: asyncio.Future[None] | None = None
         self._closing_before_activation = False
         self._owner: asyncio.Task[None] | None = None
+        team_fanout = container.team_fanout_service
         self._steps: deque[tuple[str, CloseAction]] = deque([
             ("search.close", container.workspace_search_service.aclose),
             ("navigation_operations.stop", container.session_catalog_service.operations.stop),
             ("thread_archives.close", container.session_service.close_thread_archives),
+            ("thread_deletion.close", container.thread_deletion.close),
             ("jobs.close_admission", partial(_drain_workspace_jobs, container)),
             ("jobs.drain_finalizations", container.job_service.drain_finalizations),
             ("persistent_tasks.stop", container.persistent_task_runtime.stop),
@@ -151,9 +155,10 @@ class WorkspaceLifespan:
             ("communication.stop", container.session_communication_service.stop),
             ("config.close", container.config_service.close),
             ("background_tasks.stop", container.background_task_registry.stop),
-            ("team_fanout.stop", container.team_fanout_service.stop),
+            *([("team_fanout.stop", team_fanout.stop)] if team_fanout is not None else []),
             ("runtime.shutdown", container.agent_execution_service.shutdown),
             ("compaction_policy.close", container.summarization_compactor.close),
+            ("memory.close", container.memory_store.close),
             ("workspace_git.stop", container.workspace_service.git.stop),
             ("resource_platform.close", container.resource_platform.close),
             ("tool_test.shutdown", container.tool_test_service.shutdown),
@@ -444,6 +449,8 @@ class WorkspaceLifespan:
                 reconciled = await container.runtime_service.reconcile_stale_executions()
             if reconciled:
                 logger.warning("已收敛 %s 项遗留 Job 与消息流执行状态", reconciled)
+            with _workspace_startup_stage(container, "agent_memory_service.recover_history_rewrites"):
+                await container.agent_memory_service.recover_history_rewrites()
             with _workspace_startup_stage(container, "session_service.recover_context_controls"):
                 controls = await container.session_service.recover_context_controls()
             if controls:
@@ -469,8 +476,6 @@ class WorkspaceLifespan:
                 logger.info("已按目录基线释放 %s 个无修改附件工作副本", len(released))
             with _workspace_startup_stage(container, "agent_execution_service.start"):
                 await container.agent_execution_service.start()
-            with _workspace_startup_stage(container, "team_fanout_service.start"):
-                await container.team_fanout_service.start()
             with _workspace_startup_stage(container, "background_mailbox.reconcile"):
                 await container.background_mailbox.reconcile(container.checkpointer)
             with _workspace_startup_stage(container, "background_task_registry.start"):
@@ -494,16 +499,19 @@ class WorkspaceLifespan:
             if resumed:
                 logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
             with _workspace_startup_stage(container, "thread_deletion.recover"):
-                await container.session_service.thread_deletion.recover()
+                await container.thread_deletion.recover()
             with _workspace_startup_stage(container, "thread_archives.recover"):
                 await container.session_service.recover_thread_archives()
             with _workspace_startup_stage(container, "navigation_operations.start"):
                 await operations.start()
+            if container.team_fanout_service is not None:
+                container.team_fanout_service.start()
             logger.info(
                 "导航 queue worker 已取得 owner 并完成恢复: workspace_id=%s state=%s",
                 container.workspace_id,
                 operations.worker_state,
             )
+            await container.agent_memory_service.observe_remote_history(self._maintenance_scope)
             interval_ms = 3_600_000
             start_maintenance(
                 [
@@ -528,15 +536,15 @@ class WorkspaceLifespan:
                         container.session_context_fork_service.workspace_copy.collect_abandoned,
                     ),
                     MaintenanceTask(
-                        "workspace-context-plan-detail-prune", interval_ms, False,
-                        partial(_prune_context_plan_details, container),
+                        "workspace-rollout-history-storage-prune", 300_000, False,
+                        partial(_prune_rollout_history_storage, container),
                     ),
                     MaintenanceTask(
                         "workspace-compaction-policy-prune", interval_ms, False,
                         container.summarization_compactor.prune_policy,
                     ),
                     MaintenanceTask(
-                        "workspace-message-stream-retire", interval_ms, False,
+                        "workspace-message-stream-retire", 60_000, False,
                         partial(
                             container.message_stream_store.retire_settled_streams,
                             container.checkpointer, container.session_service.message_stream_retirement_admission,

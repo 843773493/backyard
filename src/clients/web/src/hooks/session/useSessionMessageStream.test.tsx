@@ -50,15 +50,14 @@ afterEach(() => {
 /** 逐字复用的 AppState 镜像：会话级 map 全部给空值，用例只覆盖关心的字段。 */
 function minimalState(): AppState {
   return {
-    eventQueuesBySession: new Map(),
-    sessionTraceHistoryBySession: new Map(),
+    eventQueuesByThreadScope: new Map(),
+    sessionTraceHistoryByThreadScope: new Map(),
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    sessionViewStates: new Map(),
+    activeJobIdsByThreadScope: new Map(),
     sessionAttachmentSummaries: new Map(),
     sessionsByWorkspace: new Map(),
     sessionGatewayWorkspaceById: new Map(),
-    turnTimelinesBySession: new Map(),
+    turnTimelinesByThreadScope: new Map(),
     messageStreamsByTurnStream: new Map(),
   } as unknown as AppState;
 }
@@ -607,7 +606,7 @@ describe("useSessionMessageStream 首次连接", () => {
       mirror.setState((previous) => ({ ...previous,
         currentSession: { session_id: sessionId, thread_id: child } as NonNullable<AppState["currentSession"]>,
         currentSessionWorkspaceId: "workspace_thread", activeGatewayWorkspaceId: "workspace_thread", status: "child 正在运行",
-        activeJobIdsBySession: new Map([[scope, "another-job"]]),
+        activeJobIdsByThreadScope: new Map([[scope, "another-job"]]),
         pendingConversations: new Map([[scope, [{ conversationId: "same-message", displayMode: "live", sessionId,
           threadId: child, turnId, jobId: "child-job", executionId: "execution-child", userMessage: null, assistantMessages: [], events: [],
           status: "running", pending: true, source: "pending" }]]]),
@@ -617,10 +616,10 @@ describe("useSessionMessageStream 首次连接", () => {
         code: "old-failure", message: "main 的迟到失败", resumable: false,
       }), thread_id: main }); });
       expect(mirror.current()).toBe(before);
-      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("another-job");
+      expect(mirror.current().activeJobIdsByThreadScope.get(scope)).toBe("another-job");
       expect(mirror.current().pendingConversations.get(scope)?.[0]?.pending).toBe(true);
       await act(async () => { callbacks.get(child)!({ ...streamEvent("same", sessionId, turnId, 2, "stream.completed", {}), thread_id: child, job_id: "child-job" }); });
-      expect(mirror.current().activeJobIdsBySession.get(scope)).toBe("another-job");
+      expect(mirror.current().activeJobIdsByThreadScope.get(scope)).toBe("another-job");
       expect(mirror.current().pendingConversations.get(scope)?.[0]).toMatchObject({ jobId: "child-job", pending: false, status: "done" });
       expect(mirror.current().messageStreamsByTurnStream?.get(`${scope}::${child}::strm_same`)?.streamStatus).toBe("completed");
     } finally {
@@ -770,7 +769,7 @@ describe("useSessionMessageStream 首次连接", () => {
     );
 
     const initialState = minimalState();
-    initialState.activeJobIdsBySession.set(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"), "job_stream_open");
+    initialState.activeJobIdsByThreadScope.set(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"), "job_stream_open");
     initialState.pendingConversations.set(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"), [{
       conversationId: "msg_stream_open", threadId: "thr_00000000400070008000000000000002", displayMode: "live", sessionId: "ses_stream_open",
       userMessage: null, events: [], status: "running", jobId: "job_stream_open",
@@ -785,7 +784,7 @@ describe("useSessionMessageStream 首次连接", () => {
     });
     await runFor(Harness, 200);
 
-    expect(mirror.current().activeJobIdsBySession.has(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"))).toBe(false);
+    expect(mirror.current().activeJobIdsByThreadScope.has(sessionScopeKey(WORKSPACE_KEY, "ses_stream_open"))).toBe(false);
     expect(streamOf(mirror)?.streamStatus).toBe("completed");
   });
 
@@ -812,7 +811,7 @@ describe("useSessionMessageStream 首次连接", () => {
     initialState.activeGatewayWorkspaceId = oldWorkspaceId;
     initialState.status = "旧 owner 状态";
     initialState.sessionsByWorkspace.set(oldWorkspaceId, [{ session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>]);
-    initialState.activeJobIdsBySession.set(oldScope, "job_old_owner");
+    initialState.activeJobIdsByThreadScope.set(oldScope, "job_old_owner");
     initialState.pendingConversations.set(oldScope, [{
       conversationId: "msg_old_owner", threadId: "thr_00000000400070008000000000000002",
       displayMode: "live",
@@ -870,7 +869,7 @@ describe("useSessionMessageStream 首次连接", () => {
     });
 
     expect(latestState.status).toBe("新 owner 状态");
-    expect(latestState.activeJobIdsBySession.has(oldScope)).toBe(false);
+    expect(latestState.activeJobIdsByThreadScope.has(oldScope)).toBe(false);
     expect(latestState.pendingConversations.get(oldScope)?.[0]?.turnStatus).toBe("cancelled");
     act(() => renderer!.unmount());
     streamSpy.mockRestore();
@@ -1047,7 +1046,7 @@ describe("useSessionMessageStream 连接与终态语义", () => {
     initialState.currentSession = { session_id: "ses_cancel", thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>;
     initialState.currentSessionWorkspaceId = WORKSPACE_KEY;
     initialState.activeGatewayWorkspaceId = WORKSPACE_KEY;
-    initialState.activeJobIdsBySession.set(sessionScopeKey(WORKSPACE_KEY, "ses_cancel"), "job_cancel");
+    initialState.activeJobIdsByThreadScope.set(sessionScopeKey(WORKSPACE_KEY, "ses_cancel"), "job_cancel");
     initialState.pendingConversations.set(sessionScopeKey(WORKSPACE_KEY, "ses_cancel"), [
       {
         conversationId: "msg_cancel", threadId: "thr_00000000400070008000000000000002",

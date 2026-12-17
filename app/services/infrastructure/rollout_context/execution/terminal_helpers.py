@@ -21,6 +21,10 @@ from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    add_turn_coordinate,
+    update_turn_coordinate,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     load_committed_storage_commit,
     strict_non_negative_int,
@@ -120,6 +124,7 @@ def execution_lost_tool_results(
 
 def read_terminal_result(
     connection: sqlite3.Connection, *, execution_id: str, turn_id: str | None,
+    through_commit: int | None = None,
 ) -> ExecutionTerminalResult | None:
     """由已校验 owner 的同一快照，按原稳定提交键定位执行结果。"""
     subject = turn_id or execution_id
@@ -132,8 +137,9 @@ def read_terminal_result(
         "SELECT commit_id FROM storage_commits WHERE subject_id=? "
         "AND commit_kind='terminal_convergence' AND status='committed' "
         "AND (idempotency_key=?||outcome OR idempotency_key=?) "
+        "AND (? IS NULL OR commit_id<=?) "
         "ORDER BY commit_id DESC LIMIT 1",
-        (subject, prefix, loss_key),
+        (subject, prefix, loss_key, through_commit, through_commit),
     ).fetchone()
     if row is None:
         return None
@@ -262,12 +268,7 @@ class RolloutTerminalProjectionMixin:
             return
         view_id = self._storage._writable_active_context_view_id(connection, checkpoint_ns, branch_id)
         if existing is not None:
-            connection.execute(
-                "UPDATE context_view_turns SET user_message_sequence = ?, "
-                "final_message_sequence = ?, root_input_item_id = ? "
-                "WHERE view_id = ? AND turn_id = ?",
-                (user_sequence, final_sequence, root_item_id, view_id, turn_id),
-            )
+            update_turn_coordinate(connection, view_id, turn_id, user_sequence, final_sequence, root_item_id)
             return
         ordinal = strict_non_negative_int(
             connection.execute(
@@ -277,19 +278,7 @@ class RolloutTerminalProjectionMixin:
             ).fetchone()[0],
             field="context_view_turns.logical_turn_ordinal",
         )
-        connection.execute(
-            "INSERT INTO context_view_turns(view_id, turn_id, logical_turn_ordinal, "
-            "user_message_sequence, final_message_sequence, root_input_item_id, "
-            "fork_lineage_json) VALUES (?, ?, ?, ?, ?, ?, '{}')",
-            (
-                view_id,
-                turn_id,
-                ordinal,
-                user_sequence,
-                final_sequence,
-                root_item_id,
-            ),
-        )
+        add_turn_coordinate(connection, view_id, (turn_id, ordinal, user_sequence, final_sequence, root_item_id))
 
 
 __all__ = ["RolloutTerminalProjectionMixin"]

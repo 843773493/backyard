@@ -123,7 +123,7 @@ def _internal_display_provenance(
     return InternalDisplayProvenance.from_dict(value)
 
 
-def _runtime_notice_payload(
+def runtime_notice_payload(
     prompt: object,
     response_metadata: Mapping[str, object],
 ) -> RuntimeNoticePayload | None:
@@ -408,7 +408,7 @@ class LangChainMessageCodec:
         response_metadata = self._metadata(message)
         item_status = CanonicalItemStatus.COMPLETED
         display_payload = (
-            _runtime_notice_payload(content, response_metadata)
+            runtime_notice_payload(content, response_metadata)
             if (
                 isinstance(message, HumanMessage)
                 and internal_prompt_metadata(response_metadata) is not None

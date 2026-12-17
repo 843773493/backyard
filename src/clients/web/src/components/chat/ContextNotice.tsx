@@ -39,6 +39,7 @@ const NOTICE_NAMES: Readonly<Record<string, string>> = {
   persistent_task: "persistentTask",
   persistent_task_check: "persistentTaskCheck",
   session_message: "sessionMessage",
+  team_state: "team",
   team_membership: "teamMembership",
   team_task_assignment: "teamTask",
   team_task_update: "teamTaskUpdate",
@@ -62,7 +63,6 @@ function noticeName(notice: TurnResponseItem, taskTrigger: ConversationView["tas
   if (kind === "task_input") return t(taskTrigger === "goal" ? "chat.contextNotice.goalAdvance" : "chat.contextNotice.task");
   if (kind.endsWith("_retry")) return t("chat.contextNotice.retry");
   if (kind.startsWith("persistent_task")) return t("chat.contextNotice.persistentTask");
-  if (kind.startsWith("team_") || kind === "session_message") return t("chat.contextNotice.team");
   return t("chat.contextNotice.runtimeNotice");
 }
 

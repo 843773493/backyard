@@ -6,8 +6,10 @@ import { useComposerDraft, useComposerAttachments, type ComposerDraftController 
 import { composerDraftScopeKey, readComposerDraft, writeComposerDraft } from "../../state/composerDrafts/storage";
 import * as drafts from "../../state/composerDrafts/storage";
 import { readBrowserView } from "../../state/browserViewStore";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type { SelectedAttachment } from "../../utils/media/mediaAttachments";
 
+const workspaceKey = (workspaceId: string) => gatewayWorkspaceKey({ gatewayId: "gateway", workspaceId });
 const renderers: ReactTestRenderer[] = [];
 afterEach(() => { for (const renderer of renderers.splice(0)) act(() => renderer.unmount()); });
 const flush = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -17,7 +19,7 @@ async function mount(workspace: string, initialThread = "a") {
   const setters = new Map<string, React.Dispatch<React.SetStateAction<string>>>();
   const errors: string[] = [];
   function Draft({ thread }: { thread: string }) {
-    const [value, update] = useComposerDraft(workspace, "session", "gateway", thread, message => errors.push(message));
+    const [value, update] = useComposerDraft(workspaceKey(workspace), "session", "gateway", thread, message => errors.push(message));
     values.set(thread, value); setters.set(thread, update);
     return <span>{value}</span>;
   }
@@ -37,8 +39,8 @@ test("未选择用户也保存草稿，两个 Thread 切换及重新挂载分别
   expect(m.values.get("a")).toBe("A 未发送");
   const other = await mount("thread-drafts", "b");
   expect(other.values.get("b")).toBe("B 未发送");
-  await writeComposerDraft(composerDraftScopeKey("guest-draft", "session", null), "无需登录");
-  expect(await readComposerDraft(composerDraftScopeKey("guest-draft", "session", null))).toBe("无需登录");
+  await writeComposerDraft(composerDraftScopeKey(workspaceKey("guest-draft"), "session", null), "无需登录");
+  expect(await readComposerDraft(composerDraftScopeKey(workspaceKey("guest-draft"), "session", null))).toBe("无需登录");
 });
 
 test("恢复中的旧读取不能覆盖新输入，也不能跨 Thread 回填", async () => {
@@ -48,12 +50,12 @@ test("恢复中的旧读取不能覆盖新输入，也不能跨 Thread 回填", 
     const m = await mount("pending-draft");
     await act(async () => { m.setters.get("a")!("用户新输入"); finish("旧值"); await flush(); });
     expect(m.values.get("a")).toBe("用户新输入");
-    expect(await readBrowserView<string>(`draft:${composerDraftScopeKey("pending-draft", "session", "gateway", "a")}`)).toBe("用户新输入");
+    expect(await readBrowserView<string>(`draft:${composerDraftScopeKey(workspaceKey("pending-draft"), "session", "gateway", "a")}`)).toBe("用户新输入");
   } finally { reader.mockRestore(); }
 });
 
 test("超长输入保留在界面，明确报告未保存且不覆盖已有草稿", async () => {
-  const key = composerDraftScopeKey("overflow", "session", "gateway", "a");
+  const key = composerDraftScopeKey(workspaceKey("overflow"), "session", "gateway", "a");
   await writeComposerDraft(key, "已保存原值");
   const m = await mount("overflow");
   await act(async () => { m.setters.get("a")!("x".repeat(100_001)); await flush(); });
@@ -73,7 +75,7 @@ test("存储错误不会伪装保存成功，当前输入继续可编辑", async
 });
 
 test.each([undefined, "uploading"] as const)("未发送附件在卸载后恢复，已中断上传转为失败待重试（%s）", async uploadState => {
-  const key = composerDraftScopeKey("attachments", "session", "gateway", "a");
+  const key = composerDraftScopeKey(workspaceKey("attachments"), "session", "gateway", "a");
   let value: SelectedAttachment[] = [], update!: React.Dispatch<React.SetStateAction<SelectedAttachment[]>>;
   function Attachments() { [value, update] = useComposerAttachments(key, message => { throw new Error(message); }); return null; }
   let renderer!: ReactTestRenderer;
@@ -93,9 +95,9 @@ test("切换 Thread 后，前一个 Thread 的在途读取不能显示在当前�
   try {
     const m = await mount("switch-pending");
     await act(async () => { m.renderer.update(<m.Draft thread="b" />); await flush(); });
-    await act(async () => { pending.get(composerDraftScopeKey("switch-pending", "session", "gateway", "a")!)!("A 的迟到内容"); await flush(); });
+    await act(async () => { pending.get(composerDraftScopeKey(workspaceKey("switch-pending"), "session", "gateway", "a")!)!("A 的迟到内容"); await flush(); });
     expect(m.values.get("b")).toBe("");
-    await act(async () => { pending.get(composerDraftScopeKey("switch-pending", "session", "gateway", "b")!)!("B 的内容"); await flush(); });
+    await act(async () => { pending.get(composerDraftScopeKey(workspaceKey("switch-pending"), "session", "gateway", "b")!)!("B 的内容"); await flush(); });
     expect(m.values.get("b")).toBe("B 的内容");
   } finally { reader.mockRestore(); }
 });
@@ -105,7 +107,7 @@ test("外部附加沿原草稿writer保存最新输入，旧Thread句柄在切�
   const values = new Map<string, string>(), controllers = new Map<string, ComposerDraftController | undefined>();
   const setters = new Map<string, React.Dispatch<React.SetStateAction<string>>>();
   function Draft({ thread }: { thread: string }) {
-    const [value, update, controller] = useComposerDraft("external-draft", "session", "gateway", thread);
+    const [value, update, controller] = useComposerDraft(workspaceKey("external-draft"), "session", "gateway", thread);
     values.set(thread, value); setters.set(thread, update); controllers.set(thread, controller);
     return null;
   }
@@ -115,7 +117,7 @@ test("外部附加沿原草稿writer保存最新输入，旧Thread句柄在切�
   const first = controllers.get("a")!;
   await act(async () => { setters.get("a")!("刚输入的正文"); await first.append("boxteam://明确来源"); });
   expect(values.get("a")).toBe("刚输入的正文\nboxteam://明确来源");
-  expect(await readComposerDraft(composerDraftScopeKey("external-draft", "session", "gateway", "a"))).toBe(values.get("a")!);
+  expect(await readComposerDraft(composerDraftScopeKey(workspaceKey("external-draft"), "session", "gateway", "a"))).toBe(values.get("a")!);
   await act(async () => { renderer.update(<Draft thread="b" />); await flush(); });
   await expect(first.append("不得改投B")).rejects.toThrow("接收草稿已关闭或改变");
   expect(values.get("b")).toBe("");
@@ -130,7 +132,7 @@ test("草稿恢复前不发布外部writer，附加写入失败保留输入并�
   let value = "", controller: ComposerDraftController | undefined;
   const errors: string[] = [];
   function Draft() {
-    [value, , controller] = useComposerDraft("external-restore", "session", "gateway", "a", message => errors.push(message));
+    [value, , controller] = useComposerDraft(workspaceKey("external-restore"), "session", "gateway", "a", message => errors.push(message));
     return null;
   }
   let renderer!: ReactTestRenderer;

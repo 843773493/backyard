@@ -119,8 +119,8 @@ function preserveTerminalJobView(
   );
   // Job API 已确认终态后，实时镜像不再代表可运行任务，但要保留它作为
   // 当前视图的已完成回合；下一次 bootstrap 会用 canonical 历史替换它。
-  if (next.activeJobIdsBySession.get(sessionCacheKey) === terminalEvent.job_id) {
-    next.activeJobIdsBySession.delete(sessionCacheKey);
+  if (next.activeJobIdsByThreadScope.get(sessionCacheKey) === terminalEvent.job_id) {
+    next.activeJobIdsByThreadScope.delete(sessionCacheKey);
   }
   if (latestSessionMatches(next, sessionId)) {
     next.status = turnStatus === "completed"
@@ -205,7 +205,7 @@ async function refreshTerminalSessionInternal(
     }
     writePendingSnapshot(
       latestNext.pendingConversations,
-      latestNext.activeJobIdsBySession,
+      latestNext.activeJobIdsByThreadScope,
       pendingSnapshot,
       sessionCacheKey,
       latestNext.pendingQueueVersions,

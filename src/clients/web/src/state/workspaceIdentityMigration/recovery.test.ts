@@ -1,12 +1,14 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { browserViewKey, readBrowserView, updateBrowserView } from "../browserViewStore";
-import type { SessionSelection } from "../sessionViewState";
+
 import { openWorkspaceFileIntentStore } from "../workspaceFiles/intentStore";
 import { createIndexedDbCatalogOutboxPort, openCatalogOutboxDatabase } from "../session/sessionCatalogOutboxStore";
 import { addCatalogOutboxIntent, catalogOutboxPartitionKey, createCatalogOutbox } from "../session/sessionCatalogOutbox";
 import { recoverWorkspaceIdentity } from "./recovery";
 import { parseWorkspaceIdentityRecoveries, parseWorkspaceIdentityRecovery, recoverThreadEditor, type WorkspaceIdentityRecovery } from "./material";
+
+type SessionSelection = { gateway_id: string; workspace_id: string; session_id: string };
 
 const UUID = "10000000-0000-0000-0000-000000000001";
 const OTHER_UUID = "20000000-0000-0000-0000-000000000002";

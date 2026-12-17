@@ -9,9 +9,11 @@ from collections.abc import AsyncIterator
 from httpx import AsyncClient, HTTPStatusError, RequestError, Timeout, TimeoutException
 
 from app.abstractions.terminal.resources import (
+    TERMINAL_COMPLETION_GENERATION_CONFLICT,
     TERMINAL_EXECUTION_CAPACITY_CODE,
     TERMINAL_INDEPENDENT_REJECTIONS,
     IndependentTerminalCommand,
+    TerminalCompletionSuperseded,
     TerminalPluginDisabled,
     TerminalRequestError,
 )
@@ -185,9 +187,12 @@ class TerminalPluginClient:
         )
         return self._require_terminal_envelope(response)
 
-    async def mark_terminal_backgrounded(self, terminal_id: str) -> dict[str, object]:
+    async def mark_terminal_backgrounded(
+        self, terminal_id: str, *, source_execution_id: str | None,
+    ) -> dict[str, object]:
         response = await self._json_request(
-            "POST", f"/api/terminals/{terminal_id}/background"
+            "POST", f"/api/terminals/{terminal_id}/background",
+            {"source_execution_id": source_execution_id},
         )
         return self._require_normalized_terminal_record(response)
 
@@ -370,15 +375,21 @@ class TerminalPluginClient:
                         error.independent_rejection = TERMINAL_INDEPENDENT_REJECTIONS.get(code)
                     if payload.get("code") == TERMINAL_EXECUTION_CAPACITY_CODE and type(limit) is int and limit > 0:
                         error.capacity_limit = limit
-            elif method == "POST" and path.endswith("/write") and exc.response.status_code == 409:
+            elif method == "POST" and exc.response.status_code == 409:
                 try:
                     payload = json.loads(detail)
                 except json.JSONDecodeError:
                     payload = None
-                if isinstance(payload, dict) and payload.get("code") == "terminal_input_not_accepted":
+                code = payload.get("code") if isinstance(payload, dict) else None
+                action = path.rsplit("/", 1)[-1]
+                if action == "write" and code == "terminal_input_not_accepted":
                     raise ResourceRequestNotDispatched("原终端当前不能接纳输入，请查询其状态。") from exc
-                if isinstance(payload, dict) and payload.get("code") == "terminal_independent_input_not_allowed":
+                if action == "write" and code == "terminal_independent_input_not_allowed":
                     raise ResourceRequestNotDispatched("独立后台命令只支持读取输出，不能写入输入。") from exc
+                if action in {"claim-completion-notification", "finish-completion-notification"} and (
+                    code == TERMINAL_COMPLETION_GENERATION_CONFLICT
+                ):
+                    raise TerminalCompletionSuperseded("原终端完成事件已被新的命令代替。") from exc
             raise error from exc
         except TimeoutException as exc:
             raise TimeoutError("终端管理器传输超时") from exc

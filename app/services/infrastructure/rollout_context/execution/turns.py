@@ -45,6 +45,9 @@ from app.domain.itemized.schema import validate_extensions
 from app.services.infrastructure.rollout_context.execution.admission_reads import (
     acceptance_metadata,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    add_turn_coordinate,
+)
 from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text as _json,
 )
@@ -604,15 +607,6 @@ class RolloutTurnsMixin:
                 branch_value,
                 _now(),
             )
-            commit_update = connection.execute(
-                "UPDATE storage_commits SET first_message_sequence = ?, "
-                "last_message_sequence = ? WHERE commit_id = ?",
-                (root_message_sequence, root_message_sequence, commit_id),
-            )
-            if commit_update.rowcount != 1:
-                raise RuntimeError(
-                    "acceptance storage commit message sequence 更新失败"
-                )
             meta_update = connection.execute(
                 "UPDATE database_meta SET last_message_sequence = ?, "
                 "history_view_revision = history_view_revision + 1, "
@@ -692,16 +686,8 @@ class RolloutTurnsMixin:
                         ).fetchone()[0],
                         field="context_view_turns.logical_turn_ordinal",
                     )
-                    connection.execute(
-                        "INSERT INTO context_view_turns(view_id, turn_id, logical_turn_ordinal, user_message_sequence, final_message_sequence, root_input_item_id, fork_lineage_json) VALUES (?, ?, ?, ?, NULL, ?, ?)",
-                        (
-                            view_id,
-                            turn_value,
-                            next_turn_ordinal,
-                            root_message_sequence,
-                            root.item_id,
-                            _json({"source": "acceptance"}),
-                        ),
+                    add_turn_coordinate(
+                        connection, view_id, (turn_value, next_turn_ordinal, root_message_sequence, None, root.item_id),
                     )
                     connection.execute(
                         "UPDATE context_views SET head_turn_id = ?, logical_turn_count = MAX(logical_turn_count, ?) WHERE view_id = ?",

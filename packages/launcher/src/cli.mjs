@@ -7,6 +7,7 @@ const SUPPORTED_COMMANDS = new Set([
   "start",
   "stop",
   "restart",
+  "update",
   "doctor",
   "config",
   "gateway",
@@ -75,10 +76,15 @@ export async function main(args, { onReady } = {}) {
   );
   const explicitManifest = environment.BOXTEAM_RUNTIME_MANIFEST?.trim();
   const { discoverRuntime, discoverNpmComponentRelease } = await import("./configuration/runtime-discovery.mjs");
+  const explicitRuntime = explicitManifest ? discoverRuntime({ environment }) : null;
   const installedNpm = !explicitManifest && (process.platform === "linux" || process.platform === "darwin");
+  let installedHome = null;
+  if (process.platform === "win32" && explicitRuntime?.distribution === "standalone") {
+    const { readWindowsInstalledHome } = await import("./configuration/windows-trial.mjs");
+    installedHome = readWindowsInstalledHome(path.dirname(explicitRuntime.runtimeRoot));
+  }
   const boxteamHome = path.resolve(
-    environment.BOXTEAM_HOME?.trim() ||
-    defaultBoxteamHome(explicitManifest ? discoverRuntime({ environment }).distribution : "npm"),
+    installedHome || environment.BOXTEAM_HOME?.trim() || defaultBoxteamHome(explicitRuntime?.distribution ?? "npm"),
   );
   environment.BOXTEAM_HOME = boxteamHome;
   if (command === "installations") {
@@ -109,17 +115,36 @@ export async function main(args, { onReady } = {}) {
     return;
   }
   let npmSelection;
+  if (command === "update" && !installedNpm) throw new Error("boxteam update 仅适用于 Linux npm 渠道安装");
   if (installedNpm) {
     const release = discoverNpmComponentRelease(packageVersion());
-    const { preparedGeneration, prepareRuntimeGeneration } = await import("./configuration/component-installation.mjs");
-    const selected = command === "doctor" ? await preparedGeneration(boxteamHome, release) :
-      await prepareRuntimeGeneration({ boxteamHome, release, pin: true, onComponent(event) {
-        process.stderr.write(`BoxTeam 组件 ${event.id}: ${event.reused ? "复用" : `下载 ${event.transferred} 字节`}\n`);
-      } });
+    const { enabledNpmRelease, preparedGeneration, prepareRuntimeGeneration } =
+      await import("./configuration/component-installation.mjs");
+    const entry = fileURLToPath(new URL("../package.json", import.meta.url));
+    const enabled = release.channel ? await enabledNpmRelease(boxteamHome, entry, release) : null;
+    const selectedRelease = enabled ?? release;
+    function onComponent(event) {
+      process.stderr.write(`BoxTeam 组件 ${event.id}: ${event.reused ? "复用" : `下载 ${event.transferred} 字节`}\n`);
+    }
+    delete environment.BOXTEAM_NPM_CHANNEL_FOLLOW;
+    if (release.channel && environment.BOXTEAM_AUTO_UPDATE !== "0") {
+      environment.BOXTEAM_NPM_CHANNEL_FOLLOW = "1";
+    }
+    if (command === "update") {
+      if (effectiveArgs.length || release.target !== "linux-x64" || !release.channel) {
+        throw new Error("用法：boxteam update（Linux npm 签名渠道安装）");
+      }
+      const { updateNpmRuntime } = await import("./npm-switch.mjs");
+      const result = await updateNpmRuntime({ boxteamHome, entry, release, current: selectedRelease, environment, onComponent });
+      process.stdout.write(JSON.stringify(result) + "\n");
+      return;
+    }
+    const selected = command === "doctor" ? await preparedGeneration(boxteamHome, selectedRelease) :
+      await prepareRuntimeGeneration({ boxteamHome, release: selectedRelease, pin: true, onComponent });
     const { readLauncherLock, processIsAlive } = await import("./instance-lock.mjs");
     const running = readLauncherLock(boxteamHome)?.value;
-    npmSelection = { selected: release.version, prepared: selected ? release.version : null,
-      running: running && processIsAlive(running.pid) ? running.version : null };
+    npmSelection = { selected: release.version, prepared: selected ? selectedRelease.version : null,
+      enabled: enabled?.version ?? null, running: running && processIsAlive(running.pid) ? running.version : null };
     if (selected === null) {
       if (effectiveArgs.some((arg) => arg !== "--json")) throw new Error("未知 doctor 参数");
       const detail = { ok: false, distribution: "npm", boxteam_home: boxteamHome, npm: npmSelection };
@@ -128,17 +153,30 @@ export async function main(args, { onReady } = {}) {
       return;
     }
     environment.BOXTEAM_RUNTIME_MANIFEST = path.join(selected, "runtime-manifest.json");
-    environment.BOXTEAM_NPM_ENTRY = fileURLToPath(new URL("../package.json", import.meta.url));
+    environment.BOXTEAM_NPM_ENTRY = entry;
     const runtime = discoverRuntime({ environment });
-    if (runtime.version !== release.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与 npm 选择不一致");
+    if (runtime.version !== selectedRelease.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与 npm 选择不一致");
+    if (command === "restart") {
+      const { switchNpmRuntime } = await import("./npm-switch.mjs");
+      const url = await switchNpmRuntime(runtime, boxteamHome, environment);
+      if (url) {
+        process.stdout.write(`BoxTeam ${runtime.version} 已启用: ${url}\n`);
+        onReady?.(url);
+        if (!effectiveArgs.includes("--no-open")) {
+          const { openGatewayClient } = await import("./gateway/client.mjs");
+          await openGatewayClient({ runtime, environment, url, logger: { warning: message => process.stderr.write(`${message}\n`) } });
+        }
+        return;
+      }
+    }
     if (command !== "doctor") {
       if (typeof process.execve !== "function") throw new Error("BoxTeam npm 入口需要支持 execve 的 Node.js 22.17 或以上");
       process.execve(runtime.nodeExecutable, [runtime.nodeExecutable, path.join(selected, "launcher/bin/boxteam.mjs"),
-        command, ...effectiveArgs], environment);
+        command === "restart" ? "start" : command, ...effectiveArgs], environment);
       throw new Error("未能进入已经准备的 BoxTeam 运行时代");
     }
   }
-  const runtime = discoverRuntime({ environment });
+  const runtime = explicitRuntime ?? discoverRuntime({ environment });
   if (process.platform === "win32" && runtime.distribution === "standalone" &&
       (command === "start" || command === "restart" || command === "config")) {
     const { readWindowsTrial, windowsTrialPath } = await import("./configuration/windows-trial.mjs");
@@ -162,26 +200,12 @@ export async function main(args, { onReady } = {}) {
     return;
   }
   if (command === "restart") {
-    if (environment.BOXTEAM_NPM_ENTRY && runtime.distribution === "npm") {
-      const { switchNpmRuntime } = await import("./npm-switch.mjs");
-      const url = await switchNpmRuntime(runtime, boxteamHome, environment);
-      if (url) {
-        process.stdout.write(`BoxTeam ${runtime.version} 已启用: ${url}\n`);
-        onReady?.(url);
-        if (!effectiveArgs.includes("--no-open")) {
-          const { openGatewayClient } = await import("./gateway/client.mjs");
-          await openGatewayClient({ runtime, environment, url, logger: { warning: message => process.stderr.write(`${message}\n`) } });
-        }
-        return;
-      }
-    } else {
-      const { stopLauncher } = await import("./stop.mjs");
-      const result = await stopLauncher({ boxteamHome });
-      if (result.status !== "not-running") {
-        process.stdout.write(
-          `BoxTeam 旧实例已停止: pid=${String(result.pid)} status=${result.status}\n`,
-        );
-      }
+    const { stopLauncher } = await import("./stop.mjs");
+    const result = await stopLauncher({ boxteamHome });
+    if (result.status !== "not-running") {
+      process.stdout.write(
+        `BoxTeam 旧实例已停止: pid=${String(result.pid)} status=${result.status}\n`,
+      );
     }
   }
   if (command === "gateway") {
@@ -238,6 +262,7 @@ export async function main(args, { onReady } = {}) {
   }
   let serviceLog = null;
   let gatewayLog = null;
+  let cancelUpdateCheck;
   try {
     const applicationRequire = createRequire(path.join(runtime.applicationRoot, "package.json"));
     const [
@@ -275,6 +300,10 @@ export async function main(args, { onReady } = {}) {
       launcherLogger.info(`配置: ${bootstrap.output}`);
     }
     gatewayLog = await openServiceLog({ boxteamHome, contract: logContract, environment: logEnvironment, role: "gateway" });
+    if (lock.value.npm_entry && environment.BOXTEAM_NPM_CHANNEL_FOLLOW === "1") {
+      const { scheduleNpmUpdate } = await import("./npm-switch.mjs");
+      cancelUpdateCheck = scheduleNpmUpdate({ boxteamHome, environment, runtime, logger: launcherLogger });
+    }
     const exitCode = await superviseGateway({
       runtime,
       environment: bootstrap.environment,
@@ -298,6 +327,7 @@ export async function main(args, { onReady } = {}) {
     });
     process.exitCode = exitCode;
   } finally {
+    cancelUpdateCheck?.();
     try {
       try {
         await gatewayLog?.close();

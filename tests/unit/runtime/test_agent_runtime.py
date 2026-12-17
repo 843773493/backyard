@@ -17,9 +17,8 @@ def test_assemble_agent_injects_job_service() -> None:
     job_service = MagicMock()
     dependency_provider.get_job_service.return_value = job_service
     dependency_provider.get_checkpointer.return_value = MagicMock()
-    mcp_tools = [MagicMock()]
     visibility_overrides = {"write_file": False}
-    dependency_provider.get_mcp_tools.return_value = mcp_tools
+    dependency_provider.get_contribution_tool_specs.return_value = ()
     resource_registry = MagicMock()
     resource_activation = MagicMock()
     skill_catalog = MagicMock()
@@ -40,7 +39,6 @@ def test_assemble_agent_injects_job_service() -> None:
             background_mailbox=MagicMock(),
             job_event_bus=MagicMock(),
             dependency_provider=dependency_provider,
-            mcp_tools=mcp_tools,
             graph_binding=DEEP_AGENT_GRAPH_BINDING,
             model_visibility_overrides=visibility_overrides,
             resource_registry=resource_registry,
@@ -49,7 +47,7 @@ def test_assemble_agent_injects_job_service() -> None:
         )
 
     assert create_runtime.call_args.kwargs["job_service"] is job_service
-    assert create_runtime.call_args.kwargs["mcp_tools"] is mcp_tools
+    assert create_runtime.call_args.kwargs["mcp_catalog_owner"] is dependency_provider.get_mcp_catalog_owner.return_value
     assert create_runtime.call_args.kwargs["resource_registry"] is resource_registry
     assert create_runtime.call_args.kwargs["resource_activation"] is resource_activation
     assert create_runtime.call_args.kwargs["resource_navigation"] is dependency_provider.get_resource_navigation.return_value
@@ -59,7 +57,6 @@ def test_assemble_agent_injects_job_service() -> None:
         is dependency_provider.get_node_debug_service.return_value
     )
     assert create_runtime.call_args.kwargs["skill_catalog"] is skill_catalog
-    dependency_provider.get_mcp_tools.assert_not_called()
     assert (
         create_runtime.call_args.kwargs["model_visibility_overrides"]
         is visibility_overrides

@@ -383,7 +383,7 @@ describe("未提交父 Folder 的两条真实 Web 入口", () => {
       expect(mounted.childQueries).not.toContain(parentId);
       expect(mounted.childQueries).not.toContain(parent.client_operation_id);
       if (entry === "shell") expect(mounted.statuses).toEqual([
-        "会话文件夹已保存本地待同步变更，等待提交", "会话文件夹已保存本地待同步变更，等待提交",
+        "会话分组已保存本地待同步变更，等待提交", "会话分组已保存本地待同步变更，等待提交",
       ]);
       await mounted.settle();
       expect(mounted.childQueries).toContain(parentId);

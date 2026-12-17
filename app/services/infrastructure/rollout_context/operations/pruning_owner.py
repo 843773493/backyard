@@ -14,15 +14,37 @@ from app.core.sqlite_state import utc_now_text as _now
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
     update_pruned_checkpoint_rewind_bases,
 )
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutNotMaterializedError,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.primitives import (
-        RolloutPruningCandidate,
         RolloutPruningPlan,
     )
     from app.services.infrastructure.rollout_context.storage.service import (
         RolloutStorage,
     )
+
+# 计划与提交共用资格条件。保留记录可以独立于消息水位变化。
+_PRUNABLE = """
+    c.status = 'active'
+    AND NOT EXISTS (
+        SELECT 1 FROM checkpoint_namespace_state AS ns
+        JOIN branches AS branch ON branch.branch_id = ns.active_branch_id
+        WHERE ns.checkpoint_ns = c.checkpoint_ns
+          AND branch.status = 'active' AND branch.head_checkpoint_id = c.checkpoint_id
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM retention_refs AS ref
+        WHERE ref.status = 'active' AND (ref.target_view_id = c.view_id OR ref.reference_id = c.checkpoint_id)
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM fork_origins AS fork
+        WHERE fork.relationship = 'pinned'
+          AND (fork.source_view_id = c.view_id OR fork.source_checkpoint_id = c.checkpoint_id)
+    )
+"""
 
 
 class RolloutPruningOwner:
@@ -30,6 +52,24 @@ class RolloutPruningOwner:
 
     def __init__(self, host: RolloutStorage) -> None:
         self._host = host
+
+    def reclaim_free_pages(self, session_id: str, thread_id: str) -> None:
+        """每轮限量回收空闲页，保留隐式 rowid 和已发出的历史游标。"""
+        try:
+            with self._host.read_connection(session_id, thread_id) as connection:
+                free_pages, = connection.execute("PRAGMA freelist_count").fetchone()
+                if free_pages < 32:
+                    pages, = connection.execute("PRAGMA page_count").fetchone()
+                    page_size, = connection.execute("PRAGMA page_size").fetchone()
+                    index = self._host.index_path(session_id, thread_id=thread_id)
+                    if index.stat().st_size == pages * page_size:
+                        return
+        except RolloutNotMaterializedError:
+            return
+        with self._host.write_connection(session_id, thread_id) as connection:
+            connection.execute("PRAGMA incremental_vacuum(256)").fetchall()
+            # 不等待正在翻页的读快照；若主文件仍大于已提交页数，下轮补做 checkpoint。
+            connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
 
     def plan_pruning(
         self,
@@ -48,25 +88,11 @@ class RolloutPruningOwner:
         retained = tuple(dict.fromkeys(retain_checkpoint_ids))
         with self._host.open_read_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
             connection = snapshot.connection
-            self._host._require_current_rollout_format(connection)
-            meta = connection.execute(
-                "SELECT active_branch_id, projection_epoch, last_message_sequence FROM database_meta WHERE singleton_id = 1"
-            ).fetchone()
-            if meta is None:
-                raise RuntimeError("rollout database_meta 缺失")
-            active_branch_id, _projection_epoch = self._host._namespace_state(
-                connection, checkpoint_ns
-            )
-            query = """
-                SELECT c.checkpoint_id, c.view_id, c.commit_id
-                FROM checkpoints c
-                WHERE c.checkpoint_ns = ? AND c.status = 'active'
-                  AND c.checkpoint_id NOT IN (
-                      SELECT head_checkpoint_id FROM branches
-                      WHERE branch_id = ? AND status = 'active' AND head_checkpoint_id IS NOT NULL
-                  )
-            """
-            params: list[object] = [checkpoint_ns, active_branch_id]
+            shared_segments = self._host._path_resolver.retained_shared_fork_segments(session_id, thread_id)
+            held_views = {segment.view_id for segment in shared_segments}
+            held_checkpoints = {segment.checkpoint_id for segment in shared_segments}
+            query = f"SELECT c.checkpoint_id,c.view_id FROM checkpoints AS c WHERE c.checkpoint_ns=? AND {_PRUNABLE}"
+            params: list[object] = [checkpoint_ns]
             if retained:
                 query += (
                     " AND c.checkpoint_id NOT IN ("
@@ -78,77 +104,48 @@ class RolloutPruningOwner:
                 query += " AND c.commit_id < ?"
                 params.append(audit_before_sequence)
             query += " ORDER BY c.commit_id"
-            rows = connection.execute(query, tuple(params)).fetchall()
-            candidates: list[RolloutPruningCandidate] = []
-            for checkpoint_id, view_id, _commit_id in rows:
-                protected = connection.execute(
-                    """
-                    SELECT 1 FROM retention_refs
-                    WHERE status = 'active' AND (target_view_id = ? OR reference_id = ?)
-                    UNION ALL
-                    SELECT 1 FROM fork_origins
-                    WHERE relationship = 'pinned' AND (source_view_id = ? OR source_checkpoint_id = ?)
-                    LIMIT 1
-                    """,
-                    (view_id, checkpoint_id, view_id, checkpoint_id),
-                ).fetchone()
-                if protected is not None:
-                    continue
-                candidates.append(
-                    RolloutPruningCandidate(
-                        checkpoint_id=str(checkpoint_id),
-                        view_id=str(view_id),
-                        reason="unreferenced_checkpoint",
-                    )
+            candidates = tuple(
+                RolloutPruningCandidate(
+                    checkpoint_id=str(checkpoint_id), view_id=str(view_id),
+                    reason="unreferenced_checkpoint",
                 )
+                for checkpoint_id, view_id in connection.execute(query, params)
+                if view_id not in held_views and checkpoint_id not in held_checkpoints
+            )
             return RolloutPruningPlan(
-                snapshot.rollout_id, snapshot.manifest.committed_sequence, tuple(candidates),
+                snapshot.rollout_id, snapshot.manifest.committed_sequence, candidates,
             )
 
     def execute_pruning(
         self, thread_id: str, plan: RolloutPruningPlan, checkpoint_ns: str = ""
     ) -> tuple[str, ...]:
         session_id = self._host._session_id_from_owner_scope(thread_id)
-        current = self._host.initialize(
-            session_id, checkpoint_ns, thread_id=thread_id
-        )
-        if (
-            current.rollout_id != plan.rollout_id
-            or current.committed_sequence != plan.committed_sequence
-        ):
-            raise RuntimeError("pruning plan 不属于当前 rollout 水位")
-        if not plan.candidates:
-            return ()
-        with (
-            self._host._lock(
-                thread_id, checkpoint_ns, session_id=session_id
-            ),
-            self._host._connect(
-                thread_id, checkpoint_ns, session_id=session_id
-            ) as connection,
-        ):
-            self._host._require_current_rollout_format(connection)
+        with self._host.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._host._manifest_from_connection(connection, checkpoint_ns)
+            if (current.rollout_id, current.committed_sequence) != (plan.rollout_id, plan.committed_sequence):
+                raise RuntimeError("pruning plan 不属于当前 rollout 水位")
+            if not plan.candidates:
+                connection.rollback()
+                return ()
+            shared_segments = self._host._path_resolver.retained_shared_fork_segments(session_id, thread_id)
+            held_views = {segment.view_id for segment in shared_segments}
+            held_checkpoints = {segment.checkpoint_id for segment in shared_segments}
             transaction_id = create_uuid_hex()
             timestamp = _now()
             checkpoint_ids = tuple(candidate.checkpoint_id for candidate in plan.candidates)
-            connection.execute("BEGIN IMMEDIATE")
             for candidate in plan.candidates:
-                row = connection.execute(
-                    "SELECT status, view_id FROM checkpoints WHERE checkpoint_id = ? AND checkpoint_ns = ?",
-                    (candidate.checkpoint_id, checkpoint_ns),
-                ).fetchone()
-                if row is None:
-                    raise RuntimeError(
-                        f"pruning checkpoint 不存在: {candidate.checkpoint_id}"
-                    )
-                if row[0] != "active" or row[1] != candidate.view_id:
-                    raise RuntimeError(
-                        f"pruning checkpoint 状态或 view 已变化: {candidate.checkpoint_id}"
-                    )
-                connection.execute(
-                    "UPDATE checkpoints SET status = 'pruned' WHERE checkpoint_id = ? AND checkpoint_ns = ?",
-                    (candidate.checkpoint_id, checkpoint_ns),
+                if candidate.view_id in held_views or candidate.checkpoint_id in held_checkpoints:
+                    raise RuntimeError(f"pruning checkpoint 已受 Fork 保留: {candidate.checkpoint_id}")
+                marked = connection.execute(
+                    "UPDATE checkpoints AS c SET status='pruned' "
+                    f"WHERE c.checkpoint_id=? AND c.checkpoint_ns=? AND c.view_id=? AND {_PRUNABLE}",
+                    (candidate.checkpoint_id, checkpoint_ns, candidate.view_id),
                 )
+                if marked.rowcount != 1:
+                    raise RuntimeError(
+                        f"pruning checkpoint 已受保留或状态变化: {candidate.checkpoint_id}"
+                    )
                 self._host._insert_control(
                     connection,
                     "prune_marked",

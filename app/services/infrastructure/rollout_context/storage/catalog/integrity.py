@@ -6,16 +6,18 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 
 from cachetools import LRUCache
 
-from app.domain.itemized.errors import FormatDispatchError, ItemSchemaError
+from app.domain.itemized.enums import SemanticKind
+from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import payload_content_length
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
+from app.domain.itemized.identity.model_source import MODEL_SOURCE_EXTENSION
 from app.domain.itemized.records import (
     CANONICAL_ITEM_FORMAT_VERSION,
     CanonicalItemRecord,
@@ -28,8 +30,6 @@ from app.services.infrastructure.rollout_context.storage.serialization import (
     canonical_json_text,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
-    strict_non_negative_int,
-    strict_optional_text,
     strict_text,
 )
 
@@ -102,6 +102,24 @@ def catalog_body_validation_scope(
         successful.clear()
 
 
+def catalog_projection_manifest(manifest: dict[str, object]) -> str:
+    """历史只消费模型显示名；续聊和来源授权从 canonical Item 取得完整来源。"""
+    extensions = dict(manifest["extensions"])
+    source = extensions.pop(MODEL_SOURCE_EXTENSION, None)
+    if isinstance(source, Mapping) and isinstance(value := source.get("value"), Mapping) and "model" in value:
+        extensions[MODEL_SOURCE_EXTENSION] = {**source, "value": {"model": value["model"]}}
+    return canonical_json_text({**manifest, "extensions": extensions})
+
+
+def encode_item_projection(item: CanonicalItemRecord) -> str:
+    manifest = item.projection_manifest()
+    if item.semantic_kind == SemanticKind.COMPACTION_SUMMARY:
+        manifest["provenance_relations"] = [
+            relation.to_dict() for relation in item.provenance_relations if relation.relation == "replaces"
+        ]
+    return catalog_projection_manifest(manifest)
+
+
 def validate_catalog_projection(
     item: CanonicalItemRecord,
     *,
@@ -109,19 +127,20 @@ def validate_catalog_projection(
     projection_manifest_json: str,
     tool_call_id: str | None,
     relation_rows: Sequence[tuple[object, ...]],
+    encode_manifest: Callable[[CanonicalItemRecord], str] = encode_item_projection,
 ) -> None:
     """所有正文读取入口共用 typed 镜像与有序关系索引校验。"""
     # JSONL item 已完成 typed 校验；直接比较其 JCS 镜像，失败时才解析目录以保留格式诊断。
-    if canonical_json_text(item.projection_manifest()) != projection_manifest_json:
+    if encode_manifest(item) != projection_manifest_json:
         ItemProjectionManifest.from_dict(json.loads(projection_manifest_json))
         raise RuntimeError(f"item catalog 与 JSONL typed projection manifest 不一致: {item.item_id}")
     if tool_call_id != item.tool_call_id:
         raise RuntimeError(f"item catalog 与 JSONL tool_call_id 不一致: {item.item_id}")
     expected = [
-        (ordinal, relation.relation, item.item_id, canonical_json_text(relation.to_dict()))
+        (ordinal, relation.relation, relation.to_dict())
         for ordinal, relation in enumerate(item.provenance_relations)
     ]
-    if list(relation_rows) != expected:
+    if [(ordinal, relation, json.loads(target)) for ordinal, relation, target in relation_rows] != expected:
         raise RuntimeError(f"item relation index 与 canonical typed relations 不一致: {item.item_id}")
     if item.projection_group is None or item.projection_group.ordinal == item.projection_group.size - 1:
         validate_message_revision_source(connection, item)
@@ -214,89 +233,30 @@ def _validated_catalog_body(key: _BodyValidationKey) -> CanonicalItemRecord:
     return item
 
 
-def validate_projection_membership(connection: sqlite3.Connection) -> None:
+def validate_projection_membership(connection: sqlite3.Connection, *, schema_version: int) -> None:
     """完整审计 projection 的 catalog 归属及全部 view 的成员坐标与顺序。"""
-    _validate_context_view_ranges(connection)
+    # v26 的有序迁移直接用旧 rowid 初始化创建顺序。
+    sequence = "creation_sequence" if schema_version >= 26 else "rowid"
+    invalid_parent = connection.execute(
+        "SELECT child.view_id,child.parent_view_id FROM context_views child "
+        "LEFT JOIN context_views parent ON parent.view_id=child.parent_view_id "
+        "WHERE child.parent_view_id IS NOT NULL AND "
+        f"(parent.view_id IS NULL OR parent.{sequence}>=child.{sequence}) LIMIT 1",
+    ).fetchone()
+    if invalid_parent is not None:
+        raise RuntimeError(f"context view parent 非法或成环: {invalid_parent[0]} -> {invalid_parent[1]}")
     _validate_context_view_orders(connection)
+    # 旧 schema 只在停写迁移的校验中核对冗余身份。
+    identity = " AND c.item_id=p.item_id" if schema_version < 52 else ""
     orphan = connection.execute(
-        "SELECT p.item_id FROM item_projections p LEFT JOIN item_catalog c "
-        "ON c.item_id = p.item_id AND c.item_sequence = p.item_sequence "
-        "WHERE c.item_id IS NULL LIMIT 1"
+        "SELECT p.item_sequence FROM item_projections p LEFT JOIN item_catalog c "
+        "ON c.item_sequence=p.item_sequence" + identity + " WHERE c.item_sequence IS NULL LIMIT 1"
     ).fetchone()
     if orphan is not None:
         raise RuntimeError(
             f"item projection 与 canonical catalog membership 不一致: "
             f"orphan={orphan}"
         )
-
-
-def _validate_context_view_ranges(connection: sqlite3.Connection) -> None:
-    """完整审计 range 图、父引用及范围格式；普通读取只消费目标 membership。"""
-    # 一次取齐图结构，共享祖先只走一次，不为每个 view 重建历史闭包。
-    views = {
-        strict_text(row[0], field="context_views.view_id"): row[1:]
-        for row in connection.execute(
-            "SELECT view_id, view_kind, parent_view_id FROM context_views",
-        )
-    }
-    ranges_by_view: dict[str, list[tuple[object, ...]]] = {}
-    for view_id, *row in connection.execute(
-        "SELECT view_id, source_kind, source_view_id, start_message_sequence, end_message_sequence "
-        "FROM context_view_ranges ORDER BY view_id, range_index",
-    ):
-        if view_id not in views:
-            raise RuntimeError(f"context view 不存在: {view_id}")
-        ranges_by_view.setdefault(view_id, []).append(tuple(row))
-    active: set[str] = set()
-    completed: set[str] = set()
-    pending = [(view_id, False) for view_id in reversed(views)]
-    while pending:
-        current, exiting = pending.pop()
-        if exiting:
-            active.remove(current)
-            completed.add(current)
-            continue
-        if current in active:
-            raise RuntimeError(f"context view 引用形成循环: {current}")
-        if current in completed:
-            continue
-        active.add(current)
-        view_row = views.get(current)
-        if view_row is None:
-            raise RuntimeError(f"context view 不存在: {current}")
-        view_kind = strict_text(view_row[0], field=f"context_views.view_kind: {current}")
-        parent_view_id = strict_optional_text(
-            view_row[1], field=f"context_views.parent_view_id: {current}"
-        )
-        ranges = ranges_by_view.get(current, ())
-        sources: list[str] = []
-        for source_kind, source_view, start, end in ranges:
-            source_kind = strict_text(
-                source_kind, field=f"context_view_ranges.source_kind: {current}"
-            )
-            if source_kind == "view":
-                sources.append(strict_text(
-                    source_view, field=f"context_view_ranges.source_view_id: {current}"
-                ))
-            elif source_kind == "messages":
-                start_value = strict_non_negative_int(start, field=f"context view range start: {current}")
-                end_value = strict_non_negative_int(end, field=f"context view range end: {current}")
-                if start_value == 0 or end_value < start_value:
-                    raise RuntimeError(
-                        f"context view range 不能反向: view={current}, start={start_value}, end={end_value}"
-                    )
-            else:
-                raise RuntimeError(
-                    f"context view range source_kind 非法: view={current}, source_kind={source_kind}"
-                )
-        if view_kind in {"checkpoint", "checkpoint_messages"} and parent_view_id is not None and parent_view_id not in sources:
-            raise FormatDispatchError(
-                f"v2_migration_required: checkpoint view 缺少显式 parent range: view_id={current}"
-            )
-        pending.append((current, True))
-        pending.extend((source, False) for source in reversed(sources))
-    # range 保留来源证据；前缀 fork 会合法裁去未选正文，不能要求原范围
-    # 在当前库连续存在。实际读取按冻结 membership 定位并校验本地正文。
 
 
 def _validate_context_view_orders(connection: sqlite3.Connection) -> None:
@@ -334,57 +294,43 @@ def _validate_context_view_orders(connection: sqlite3.Connection) -> None:
             f"{strict_text(unknown_membership[1], field='context_view_items.source_kind')}"
         )
 
-    missing_membership = connection.execute(
-        "SELECT cvt.view_id, cvt.turn_id FROM context_view_turns AS cvt "
-        "JOIN turn_records AS canonical_turn ON canonical_turn.turn_id = cvt.turn_id "
-        "JOIN item_catalog AS root ON root.item_id = canonical_turn.root_input_item_id "
-        "LEFT JOIN context_view_items AS membership "
-        "ON membership.view_id = cvt.view_id AND membership.item_id = root.item_id "
-        "WHERE root.turn_id = canonical_turn.turn_id "
-        "AND root.semantic_kind IN ('user_input', 'task_input') AND root.turn_scope = 'turn_root' "
-        "AND root.status = 'completed' AND membership.item_id IS NULL LIMIT 1",
-    ).fetchone()
-    if missing_membership is not None:
-        raise RuntimeError(
-            "context view projection integrity error: Turn root 缺少 view membership "
-            f"view_id={missing_membership[0]}, turn_id={missing_membership[1]}"
+    # 一次展开根成员。逐 Turn 左连接完整的共享目录视图会重复查找同一份历史。
+    invalid_root = connection.execute(
+        """
+        WITH root_members AS MATERIALIZED (
+            SELECT member.view_id,member.item_id,member.source_kind,member.logical_item_ordinal
+            FROM context_view_items member
+            CROSS JOIN item_catalog root ON root.item_id=member.item_id
+            WHERE root.semantic_kind IN ('user_input','task_input') AND root.turn_scope='turn_root'
+                AND root.status='completed'
+        ), turn_roots AS MATERIALIZED (
+            SELECT cvt.view_id,cvt.turn_id,cvt.logical_turn_ordinal,cvt.root_input_item_id,
+                root.item_id AS canonical_root,member.source_kind,member.logical_item_ordinal AS root_ordinal
+            FROM context_view_turns cvt
+            JOIN turn_records canonical_turn ON canonical_turn.turn_id=cvt.turn_id
+            JOIN item_catalog root ON root.item_id=canonical_turn.root_input_item_id
+            LEFT JOIN root_members member ON member.view_id=cvt.view_id AND member.item_id=root.item_id
+            WHERE root.turn_id=canonical_turn.turn_id AND root.semantic_kind IN ('user_input','task_input')
+                AND root.turn_scope='turn_root' AND root.status='completed'
+        ), ordered AS (
+            SELECT view_id,turn_id,logical_turn_ordinal,root_ordinal,
+                LAG(root_ordinal) OVER (PARTITION BY view_id ORDER BY logical_turn_ordinal) AS previous_root
+            FROM turn_roots WHERE source_kind='canonical' AND root_input_item_id=canonical_root
         )
-
-    invalid_root_membership = connection.execute(
-        "SELECT cvt.view_id, cvt.turn_id FROM context_view_turns AS cvt "
-        "JOIN turn_records AS canonical_turn ON canonical_turn.turn_id = cvt.turn_id "
-        "JOIN item_catalog AS root ON root.item_id = canonical_turn.root_input_item_id "
-        "JOIN context_view_items AS membership "
-        "ON membership.view_id = cvt.view_id AND membership.item_id = root.item_id "
-        "WHERE root.turn_id = canonical_turn.turn_id "
-        "AND root.semantic_kind IN ('user_input', 'task_input') AND root.turn_scope = 'turn_root' "
-        "AND root.status = 'completed' AND membership.source_kind != 'canonical' LIMIT 1",
+        SELECT view_id,turn_id,logical_turn_ordinal,root_ordinal,NULL,
+            CASE WHEN source_kind IS NULL THEN 'Turn root 缺少 view membership'
+                ELSE 'Turn root 不是 canonical member' END
+        FROM turn_roots WHERE source_kind IS NOT 'canonical'
+        UNION ALL
+        SELECT view_id,turn_id,logical_turn_ordinal,root_ordinal,previous_root,
+            'Turn root membership 顺序与 Turn ordinal 冲突'
+        FROM ordered WHERE root_ordinal<=previous_root LIMIT 1
+        """,
     ).fetchone()
-    if invalid_root_membership is not None:
-        raise RuntimeError(
-            "context view projection integrity error: Turn root 不是 canonical member "
-            f"view_id={invalid_root_membership[0]}, turn_id={invalid_root_membership[1]}"
+    if invalid_root is not None:
+        view_id, turn_id, turn_ordinal, root_ordinal, previous_root, reason = invalid_root
+        detail = (
+            f", turn_ordinal={turn_ordinal}, root_ordinal={root_ordinal}, previous_root_ordinal={previous_root}"
+            if previous_root is not None else ""
         )
-
-    unordered_roots = connection.execute(
-        "SELECT view_id, turn_id, logical_turn_ordinal, root_ordinal, previous_root_ordinal FROM ("
-        "SELECT cvt.view_id, cvt.turn_id, cvt.logical_turn_ordinal, membership.logical_item_ordinal AS root_ordinal, "
-        "LAG(membership.logical_item_ordinal) OVER (PARTITION BY cvt.view_id ORDER BY cvt.logical_turn_ordinal) AS previous_root_ordinal "
-        "FROM context_view_turns AS cvt "
-        "JOIN turn_records AS canonical_turn ON canonical_turn.turn_id = cvt.turn_id "
-        "JOIN item_catalog AS root ON root.item_id = canonical_turn.root_input_item_id "
-        "JOIN context_view_items AS membership "
-        "ON membership.view_id = cvt.view_id AND membership.item_id = root.item_id "
-        "WHERE cvt.root_input_item_id = canonical_turn.root_input_item_id "
-        "AND root.turn_id = canonical_turn.turn_id AND root.semantic_kind IN ('user_input', 'task_input') "
-        "AND root.turn_scope = 'turn_root' AND root.status = 'completed' "
-        "AND membership.source_kind = 'canonical'"
-        ") WHERE previous_root_ordinal IS NOT NULL AND root_ordinal <= previous_root_ordinal LIMIT 1",
-    ).fetchone()
-    if unordered_roots is not None:
-        raise RuntimeError(
-            "context view projection integrity error: Turn root membership 顺序与 Turn ordinal 冲突 "
-            f"view_id={unordered_roots[0]}, turn_id={unordered_roots[1]}, "
-            f"turn_ordinal={unordered_roots[2]}, root_ordinal={unordered_roots[3]}, "
-            f"previous_root_ordinal={unordered_roots[4]}"
-        )
+        raise RuntimeError(f"context view projection integrity error: {reason} view_id={view_id}, turn_id={turn_id}{detail}")

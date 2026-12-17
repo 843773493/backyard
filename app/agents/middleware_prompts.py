@@ -90,28 +90,12 @@ COMPACT_CONVERSATION_SYSTEM_PROMPT = (
     "context will materially help later work. Do not compact during a short or unfinished request."
 )
 
-TEAM_COORDINATION_SYSTEM_PROMPT = (
-    "Team collaboration tools are extensions. Use search_tools to find their definitions and "
-    "invoke_extension_tool to call them. When the user asks to create a team, search for the team "
-    "creation tool and call it from the main Thread. Find the member creation and assignment tools "
-    "to add members and dispatch work. The task tool delegates standalone work. "
-    "After a team assignment starts another Thread, end the current response promptly and tell the user "
-    "the task was dispatched. Do not poll the team board or wait with exec_command/sleep, filesystem reads, "
-    "wait_for_session, or collect_background_messages, and do not redo the assignee's review or test "
-    "yourself. A terminal team task update starts a coordinator Job after the board update is persisted. "
-    "In that notification Job, call get_team_board once and report the team, member Thread IDs, task "
-    "status, and conclusion. The notification follows the persisted update, so never claim that the "
-    "team board is pending synchronization. Use this asynchronous notification flow even when the user asks to wait."
-)
-
-
 __all__ = [
     "COMPACT_CONVERSATION_SYSTEM_PROMPT",
     "FILESYSTEM_SYSTEM_PROMPT",
     "FILESYSTEM_TOOL_DESCRIPTIONS",
     "PERSISTENT_TASK_SYSTEM_PROMPT",
     "SKILLS_SYSTEM_PROMPT",
-    "TEAM_COORDINATION_SYSTEM_PROMPT",
     "TODO_SYSTEM_PROMPT",
     "TODO_TOOL_DESCRIPTION",
 ]

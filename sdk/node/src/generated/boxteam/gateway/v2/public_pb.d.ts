@@ -3648,6 +3648,16 @@ export declare type GatewayManagementTargetDTO = Message<"boxteam.gateway.v2.Gat
    * @generated from field: optional bool enabled = 15;
    */
   enabled?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string reverse_access_status = 16;
+   */
+  reverseAccessStatus?: string | undefined;
+
+  /**
+   * @generated from field: optional string reverse_access_revision = 17;
+   */
+  reverseAccessRevision?: string | undefined;
 };
 
 /**
@@ -4097,6 +4107,27 @@ export declare type UpdateRemoteGatewayRequest = Message<"boxteam.gateway.v2.Upd
  * Use `create(UpdateRemoteGatewayRequestSchema)` to create a new message.
  */
 export declare const UpdateRemoteGatewayRequestSchema: GenMessage<UpdateRemoteGatewayRequest>;
+
+/**
+ * @generated from message boxteam.gateway.v2.UpdateReverseGatewayAccessRequest
+ */
+export declare type UpdateReverseGatewayAccessRequest = Message<"boxteam.gateway.v2.UpdateReverseGatewayAccessRequest"> & {
+  /**
+   * @generated from field: string expected_revision = 1;
+   */
+  expectedRevision: string;
+
+  /**
+   * @generated from field: bool allowed = 2;
+   */
+  allowed: boolean;
+};
+
+/**
+ * Describes the message boxteam.gateway.v2.UpdateReverseGatewayAccessRequest.
+ * Use `create(UpdateReverseGatewayAccessRequestSchema)` to create a new message.
+ */
+export declare const UpdateReverseGatewayAccessRequestSchema: GenMessage<UpdateReverseGatewayAccessRequest>;
 
 /**
  * @generated from message boxteam.gateway.v2.RemoteGatewayTestRequest

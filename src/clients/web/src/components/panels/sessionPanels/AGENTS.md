@@ -7,7 +7,7 @@
 - `components/agentSessions/`：会话树、筛选菜单、上下文菜单、文件夹资源浏览器与树状态 hook 的内部实现；本目录只做面板级组合与编排。
 - `components/panels/`：其它可停靠面板容器（对话、事件、请求、资源树、底部面板族、Agent 状态）；本目录只承载会话与子线程这一条链路。
 - `components/workspace/`：工作区文件、端口与 Gateway 工作区面板；本目录的会话面板只通过回调触发工作区动作，不实现工作区面板。
-- `components/chat/`：对话回合渲染单元；与本目录无耦合。
+- `components/chat/`：内嵌对话从这里复用消息正文、附件、技能与回合活动渲染，面板决定可用动作及报告定位。
 - `components/shell/`：应用外壳与工具栏；本目录只消费 AnchoredOverlay 等通用浮层，不实现外壳。
 - `state/display/`：权威数据的展示投影（资源、事件队列、Agent State、工具）；本目录不复制其展示映射。子线程状态文案来自 `state/childThreadDisplay`。
 - `state/uiSettings/`：会话侧栏持久化偏好的唯一权威；本目录只读写其中的纯函数，不另存一份集合切换实现。
@@ -16,7 +16,7 @@
 
 - 会话面板的筛选、搜索、分组、折叠与工作区会话目录编排。
 - 子线程面板的列表渲染、对话打开、Fork 与复制交互。
-- 选定 child 的独立对话、runtime/报告/未读展示与发送、报告跳转回调；请求及草稿编排归 `hooks/sessionTurnHistory/useChildThreadConversation.ts`，组件不自行创建历史或业务状态。
+- 选定子 Thread 的独立对话、运行状态、报告、未读提示、发送及报告定位。请求及草稿编排归 `hooks/session/useInlineThreadConversation.ts`，组件通过其返回值渲染。
 - 面板级对话框（重命名工作区、新建工作区、新建会话文件夹）的接线。
 - 与上述逻辑直接相关的组件测试。
 

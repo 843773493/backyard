@@ -41,7 +41,7 @@ describe("Activity Renderer", () => {
   test("未知 Activity 的所有生命周期状态都有明确文案", () => {
     const labels = [
       ["running", "正在处理 provider.private"],
-      ["waiting", "等待继续 provider.private"],
+      ["waiting", "等待中 provider.private"],
       ["stopping", "正在停止 provider.private"],
       ["completed", "已完成 provider.private"],
       ["failed", "处理失败 provider.private"],

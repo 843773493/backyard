@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -32,6 +33,7 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
+    read_selected_tool_carriers,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
@@ -40,8 +42,10 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     require_historical_scope,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_text_ranges import (
+    INLINE_HISTORY_ITEM_BYTES,
     history_line_locators,
     read_history_page,
+    summary_history_items,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
     is_view_ancestor,
@@ -107,22 +111,98 @@ class RolloutCompactionCandidates:
         self._storage = context.storage
         self._details = ContextPlanDetailStore(self._storage.sessions_dir)
 
+    def _source_items(
+        self, connection: sqlite3.Connection, session_id: str, thread_id: str,
+        checkpoint_ns: str, ids: Sequence[str],
+    ) -> dict[str, tuple[CanonicalItemRecord, tuple[str, str]]]:
+        owners = {item_id: (owner_session or session_id, owner_thread or thread_id)
+                      for item_id, owner_session, owner_thread in connection.execute(
+            "SELECT item.item_id,execution.session_id,execution.thread_id FROM json_each(?) selected "
+            "JOIN item_catalog item ON item.item_id=selected.value "
+            "LEFT JOIN executions execution USING(execution_id)", (canonical_json_text(ids),),
+        )}
+        local = self._storage.read_items(session_id, thread_id, checkpoint_ns=checkpoint_ns,
+                                         item_ids=owners, connection=connection)
+        resolved = {item.item_id: (item, owners[item.item_id]) for item in local}
+        missing = tuple(item_id for item_id in ids if item_id not in resolved)
+        if missing and not checkpoint_ns:
+            resolved.update(self._storage.read_shared_fork_items(session_id, thread_id, missing))
+        if len(resolved) != len(set(ids)):
+            raise ValueError("compaction-source-unavailable: 冻结范围缺少 canonical Item")
+        return resolved
+
+    @staticmethod
+    def merge_shared_context(
+        connection: sqlite3.Connection, inherited: Sequence[CanonicalItemRecord], local: Sequence[CanonicalItemRecord],
+    ) -> tuple[CanonicalItemRecord, ...]:
+        """从有效摘要的不可变来源关系恢复共享段，含已再次分 Fork 的冻结历史。"""
+        if not inherited:
+            return tuple(local)
+        # 压缩覆盖的是原消息载体，先消掉流式分块，避免采用后让旧内容复活。
+        prefix = select_item_carriers(tuple(inherited))
+        shared_ids = {item.item_id for item in prefix}
+        ordered = {item.item_id: item for item in (*prefix, *local)}
+        coverage: dict[str, set[str]] = {}
+        for summary in tuple(ordered.values()):
+            if summary.semantic_kind != "compaction_summary":
+                continue
+            summary_id = summary.item_id
+            covered = {relation.target_id for relation in summary.provenance_relations
+                       if relation.relation == "derived_from" and relation.target_kind == "canonical_item"}
+            if covered:
+                # 只展开摘要直接边，保留共享来源的覆盖关系，无须持久化展平后的副本。
+                covered.update(item_id for (item_id,) in connection.execute(
+                    "WITH RECURSIVE origins(item_id) AS (SELECT value FROM json_each(?) UNION "
+                    "SELECT relation.target_id FROM origins CROSS JOIN item_catalog summary USING(item_id) "
+                    "CROSS JOIN canonical_item_relation_targets relation USING(item_sequence) "
+                    "WHERE summary.semantic_kind='compaction_summary' AND relation.relation='derived_from' "
+                    "AND relation.target_kind='canonical_item') SELECT item_id FROM origins",
+                    (canonical_json_text(sorted(covered)),),
+                ))
+            hidden = covered & shared_ids
+            hidden.update(item_id for item_id in shared_ids & coverage.keys()
+                          if coverage[item_id] and coverage[item_id] < covered)
+            coverage[summary_id] = covered
+            if not hidden:
+                continue
+            # 摘要占原共享范围的起点。留在本地段的其它 Item 保持原序。
+            revised = {}
+            for item_id, item in ordered.items():
+                if item_id in hidden or item_id == summary_id:
+                    revised.setdefault(summary_id, summary)
+                else:
+                    revised[item_id] = item
+            ordered = revised
+            shared_ids.difference_update(hidden)
+            shared_ids.add(summary_id)
+        return tuple(ordered.values())
+
     def selected_item_ids(
         self, connection: sqlite3.Connection, frozen: FrozenCompactionRange, *,
         view_id: str, context_range: tuple[int, int] | None = None,
     ) -> tuple[str, ...]:
         """范围只读实际成员及同 ModelCall 的载体，识别首尾外晚到的 winner。"""
-        bounds = " AND context_ordinal BETWEEN ? AND ?" if context_range is not None else ""
+        inherited = self._storage.read_shared_fork_items(frozen.session_id, frozen.thread_id) if not frozen.checkpoint_ns else {}
+        bounds = " AND context_ordinal BETWEEN ? AND ?" if context_range is not None and not inherited else ""
         members = tuple(connection.execute(
             "SELECT item_id,context_ordinal FROM context_view_items WHERE view_id=? AND visible=1 "
             "AND context_selected=1 AND source_kind='canonical'" + bounds + " ORDER BY context_ordinal",
-            (view_id, *(() if context_range is None else context_range)),
+            (view_id, *(context_range if bounds else ())),
         ))
         ids = tuple(row[0] for row in members)
         by_id = {item.item_id: item for item in self._storage.read_items(
             frozen.session_id, frozen.thread_id, item_ids=ids,
             checkpoint_ns=frozen.checkpoint_ns, connection=connection,
         )}
+        if inherited:
+            merged = self.merge_shared_context(connection, tuple(item for item, _scope in inherited.values()),
+                                               tuple(by_id[item_id] for item_id in ids))
+            effective = tuple(item.item_id for item in select_item_carriers(merged))
+            if context_range is not None:
+                first, last = context_range
+                selected = {item.item_id for item in merged[first:last + 1]}
+                return tuple(item_id for item_id in effective if item_id in selected)
+            return effective
         carrier_ids = ids
         if context_range is not None:
             scopes = tuple(dict.fromkeys(item.projection_identity.model_call_id for item in by_id.values()
@@ -161,31 +241,43 @@ class RolloutCompactionCandidates:
             return "source-lineage-changed"
         original_ids = [ref.ref_id for ref in frozen.refs]
         relevant_ids = [*original_ids, *(() if frozen.predecessor is None else (frozen.predecessor.summary_item_id,))]
-        selected = connection.execute(
-            "SELECT member.item_id,member.context_ordinal FROM context_view_items member "
-            "WHERE member.view_id=? AND member.visible=1 AND member.context_selected=1 AND member.source_kind='canonical' "
-            "AND member.item_id IN (SELECT value FROM json_each(?)) ORDER BY member.context_ordinal",
-            (branch[1], canonical_json_text(relevant_ids)),
-        ).fetchall()
-        actual = compaction_selection_ids(frozen, [row[0] for row in selected])
-        if actual is None:
-            return "source-selection-changed"
-        positions = {row[0]: row[1] for row in selected}
-        selected_range = self.selected_item_ids(
-            connection, frozen, view_id=branch[1],
-            context_range=(positions[actual[0]], positions[actual[-1]]),
-        )
-        if selected_range != actual:
-            return "source-selection-changed"
-        rows = {row[0]: row[1:] for row in connection.execute(
-            "SELECT item_id,content_hash,source_revision FROM item_catalog WHERE item_id IN (SELECT value FROM json_each(?))",
-            (canonical_json_text(original_ids),),
-        )}
-        for ref in frozen.refs:
-            require_historical_scope(connection, ref.session_id, ref.thread_id,
-                                     current_owner=(frozen.session_id, frozen.thread_id))
-            if rows.get(ref.ref_id) != (ref.content_hash, ref.source_revision):
-                return "source-content-changed"
+        # 共享段的顺序来自冻结成员和当前 view 中有效摘要的来源关系。
+        if not frozen.checkpoint_ns and self._storage.fork_history_segments(frozen.session_id, frozen.thread_id):
+            selected_ids = self.selected_item_ids(connection, frozen, view_id=branch[1])
+            actual = compaction_selection_ids(frozen, selected_ids)
+            if actual is None:
+                return "source-selection-changed"
+            items = self._source_items(connection, frozen.session_id, frozen.thread_id, frozen.checkpoint_ns, original_ids)
+            for ref in frozen.refs:
+                item, (session_id, thread_id) = items[ref.ref_id]
+                if ContextRef.canonical_item(item, session_id=session_id, thread_id=thread_id) != ref:
+                    return "source-content-changed"
+        else:
+            selected = connection.execute(
+                "SELECT member.item_id,member.context_ordinal FROM context_view_items member "
+                "WHERE member.view_id=? AND member.visible=1 AND member.context_selected=1 AND member.source_kind='canonical' "
+                "AND member.item_id IN (SELECT value FROM json_each(?)) ORDER BY member.context_ordinal",
+                (branch[1], canonical_json_text(relevant_ids)),
+            ).fetchall()
+            actual = compaction_selection_ids(frozen, [row[0] for row in selected])
+            if actual is None:
+                return "source-selection-changed"
+            positions = {row[0]: row[1] for row in selected}
+            selected_range = self.selected_item_ids(
+                connection, frozen, view_id=branch[1],
+                context_range=(positions[actual[0]], positions[actual[-1]]),
+            )
+            if selected_range != actual:
+                return "source-selection-changed"
+            rows = {row[0]: row[1:] for row in connection.execute(
+                "SELECT item_id,content_hash,source_revision FROM item_catalog WHERE item_id IN (SELECT value FROM json_each(?))",
+                (canonical_json_text(original_ids),),
+            )}
+            for ref in frozen.refs:
+                require_historical_scope(connection, ref.session_id, ref.thread_id,
+                                         current_owner=(frozen.session_id, frozen.thread_id))
+                if rows.get(ref.ref_id) != (ref.content_hash, ref.source_revision):
+                    return "source-content-changed"
         if frozen.predecessor is not None:
             previous = connection.execute(
                 "SELECT result_detail_ref,discarded_reason,applied_summary_item_id FROM context_compaction_candidates WHERE candidate_id=?",
@@ -257,18 +349,9 @@ class RolloutCompactionCandidates:
             ).fetchone()
             if branch is None or branch[1] is None:
                 raise ValueError("compaction-source-unavailable: 没有活动 view")
-            items = self._storage.read_items(session_id, thread_id, item_ids=ids,
-                                             checkpoint_ns=checkpoint_ns, connection=connection)
-            by_id = {item.item_id: item for item in items}
-            refs = []
-            for item_id in ids:
-                item = by_id[item_id]
-                owner = connection.execute(
-                    "SELECT execution.session_id,execution.thread_id FROM item_catalog item "
-                    "LEFT JOIN executions execution USING(execution_id) WHERE item.item_id=?", (item_id,),
-                ).fetchone()
-                historical_owner = owner if owner[0] is not None else (session_id, thread_id)
-                refs.append(ContextRef.canonical_item(item, session_id=historical_owner[0], thread_id=historical_owner[1]))
+            items = self._source_items(connection, session_id, thread_id, checkpoint_ns, ids)
+            refs = [ContextRef.canonical_item(items[item_id][0], session_id=items[item_id][1][0],
+                                             thread_id=items[item_id][1][1]) for item_id in ids]
             predecessor = None
             if predecessor_candidate_id is not None:
                 previous, previous_result, discarded = self._read(connection, session_id, thread_id, predecessor_candidate_id, checkpoint_ns)
@@ -298,14 +381,25 @@ class RolloutCompactionCandidates:
             if error is not None:
                 raise ValueError(f"compaction-source-unavailable: {error}")
             # 真实配对 owner 核验该范围；不能以完整原历史闭合来掩盖单块孤立结果。
-            sequences = [row[0] for row in connection.execute(
-                "SELECT DISTINCT message.message_sequence,member.context_ordinal FROM context_view_items member "
-                "JOIN item_catalog item USING(item_id) JOIN messages message "
-                "ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
-                "WHERE member.view_id=? AND member.item_id IN (SELECT value FROM json_each(?)) "
-                "ORDER BY member.context_ordinal", (branch[1], canonical_json_text(ids)),
-            )]
-            ToolProtocolBoundary(connection, list(dict.fromkeys(sequences))).validate(len(set(sequences)))
+            selection_sql = "SELECT value AS item_id, key AS context_ordinal FROM json_each(?)"
+            sequences, declarations = read_selected_tool_carriers(connection, selection_sql, (canonical_json_text(ids),))
+            ToolProtocolBoundary(connection, sequences, selected_declarations=declarations).validate(len(sequences))
+            if not checkpoint_ns:
+                remaining = set(ids)
+                for segment in reversed(self._storage.fork_history_segments(session_id, thread_id)):
+                    with self._storage.open_frozen_fork_snapshot(session_id, segment) as (source, _head):
+                        members = self._storage.shared_fork_members(source, segment, remaining)
+                        member_ids = tuple(item_id for item_id, _session, _thread in members)
+                        if member_ids:
+                            source_sequences, source_declarations = read_selected_tool_carriers(
+                                source.connection, selection_sql, (canonical_json_text(member_ids),),
+                            )
+                            ToolProtocolBoundary(source.connection, source_sequences, selected_declarations=source_declarations).validate(
+                                len(source_sequences),
+                            )
+                            remaining.difference_update(member_ids)
+                        if not remaining:
+                            break
             timestamp = utc_now_text()
             connection.execute(
                 "INSERT INTO context_compaction_candidates(candidate_id,task_id,checkpoint_ns,source_view_id,manifest_json,created_at,predecessor_result_detail_ref) "
@@ -353,6 +447,45 @@ class RolloutCompactionCandidates:
         except RolloutNotMaterializedError:
             return False
 
+    def retire_settled(self, session_id: str, thread_id: str, *, active_task_ids: Sequence[str]) -> int:
+        """保留当前状态与仍被依赖的候选。已提交摘要和原文目录独立于候选。"""
+        try:
+            with self._storage.read_connection(session_id, thread_id) as connection:
+                if connection.execute("SELECT 1 FROM context_compaction_candidates LIMIT 1 OFFSET 1").fetchone() is None:
+                    return 0
+        except RolloutNotMaterializedError:
+            return 0
+        with self._storage.write_connection(session_id, thread_id) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            active = canonical_json_text(active_task_ids)
+            # 已结清候选只保留回执。它的历史前序身份仍在 manifest，正文不再由回执续租。
+            connection.execute(
+                "UPDATE context_compaction_candidates SET predecessor_result_detail_ref=NULL "
+                "WHERE predecessor_result_detail_ref IS NOT NULL AND task_id NOT IN (SELECT value FROM json_each(?)) "
+                "AND (applied_view_id IS NOT NULL OR discarded_reason IS NOT NULL)",
+                (active,),
+            )
+            retired = connection.execute(
+                "WITH recent AS (SELECT candidate_id,task_id,result_detail_ref,applied_view_id,discarded_reason,"
+                "ROW_NUMBER() OVER (PARTITION BY checkpoint_ns ORDER BY created_at DESC,rowid DESC) AS latest,"
+                "ROW_NUMBER() OVER (PARTITION BY checkpoint_ns,apply_on_next_request ORDER BY created_at DESC,rowid DESC) AS manual_rank,"
+                "ROW_NUMBER() OVER (PARTITION BY checkpoint_ns,applied_view_id IS NOT NULL ORDER BY created_at DESC,rowid DESC) AS applied_rank,"
+                "apply_on_next_request FROM context_compaction_candidates) "
+                "DELETE FROM context_compaction_candidates WHERE candidate_id IN (SELECT candidate_id FROM recent "
+                "WHERE (applied_view_id IS NOT NULL OR discarded_reason='superseded-by-successor') "
+                "AND latest>1 AND (apply_on_next_request=0 OR manual_rank>1) "
+                "AND (applied_view_id IS NULL OR applied_rank>1) AND task_id NOT IN (SELECT value FROM json_each(?))"
+                " AND NOT EXISTS (SELECT 1 FROM context_compaction_candidates dependent "
+                "WHERE dependent.predecessor_result_detail_ref=recent.result_detail_ref)) RETURNING candidate_id",
+                (active,),
+            ).fetchall()
+            connection.executemany(
+                "DELETE FROM retention_refs WHERE retention_id=? AND status='released'",
+                ((f"compaction:{candidate_id}",) for (candidate_id,) in retired),
+            )
+            self._storage._commit_connection(connection)
+            return len(retired)
+
     def reusable_prefix(self, session_id: str, thread_id: str, item_ids: Sequence[str], *, checkpoint_ns: str = "") -> FrozenCompactionRange | None:
         """只复用当前真实范围的完整前缀；不产生候选或读取全部历史。"""
         ids = tuple(item_ids)
@@ -360,12 +493,13 @@ class RolloutCompactionCandidates:
             rows = connection.execute(
                 "SELECT candidate_id,applied_summary_item_id FROM context_compaction_candidates WHERE checkpoint_ns=? "
                 "AND result_detail_ref IS NOT NULL AND discarded_reason IS NULL "
-                "ORDER BY created_at DESC,rowid DESC LIMIT 2", (checkpoint_ns,),
+                "AND (applied_view_id IS NULL OR applied_summary_item_id=?) "
+                "ORDER BY created_at DESC,rowid DESC LIMIT 2", (checkpoint_ns, ids[0] if len(ids) == 1 else None),
             ).fetchall()
             for candidate_id, summary_id in rows:
                 frozen, _result, _discarded = self._read(connection, session_id, thread_id, candidate_id, checkpoint_ns)
                 selected = compaction_selection_ids(frozen, ids)
-                if summary_id is not None and ids and ids[0] == summary_id:
+                if summary_id is not None:
                     body = self._read_result_manifest(connection, frozen, detail_ref_from_key(_result))
                     versions = (*frozen.source_versions, *(tuple(pair) for pair in body["source_versions"]))
                     if _source_version_error(connection, frozen, versions) is None:
@@ -647,44 +781,51 @@ class RolloutCompactionCandidates:
         """只按本次实际采用顺序追加未登记原件，原位置不受 rewind／裁剪影响。"""
         control = connection.execute("SELECT control_sequence FROM context_views WHERE view_id=?", (view_id,)).fetchone()[0]
         next_line = connection.execute(
-            "SELECT COALESCE(MAX(line_start+line_count),1) FROM compaction_history_ranges WHERE checkpoint_ns=?", (frozen.checkpoint_ns,),
+            "SELECT COALESCE((SELECT line_start+line_count FROM compaction_history_range_index WHERE checkpoint_ns=? "
+            "ORDER BY line_start DESC LIMIT 1),1)", (frozen.checkpoint_ns,),
         ).fetchone()[0]
+        originals = self._source_items(connection, frozen.session_id, frozen.thread_id, frozen.checkpoint_ns,
+                                       [ref.ref_id for ref in frozen.refs])
         for ref in frozen.refs:
             if connection.execute(
-                "SELECT 1 FROM compaction_history_ranges WHERE checkpoint_ns=? AND item_id=? AND source_revision=?",
-                (frozen.checkpoint_ns, ref.ref_id, ref.source_revision),
+                "SELECT 1 FROM item_catalog item CROSS JOIN compaction_history_range_index history USING(item_sequence) "
+                "WHERE item.item_id=? AND item.source_revision=? AND history.checkpoint_ns=? "
+                "UNION ALL SELECT 1 FROM compaction_history_range_index "
+                "WHERE checkpoint_ns=? AND item_sequence IS NULL AND detached_item_id=? AND detached_revision=?",
+                (ref.ref_id, ref.source_revision, frozen.checkpoint_ns, frozen.checkpoint_ns, ref.ref_id, ref.source_revision),
             ).fetchone() is not None:
                 continue
-            item = self._storage.read_items(frozen.session_id, frozen.thread_id, item_ids=(ref.ref_id,),
-                                            checkpoint_ns=frozen.checkpoint_ns, connection=connection)[0]
-            if ContextRef.canonical_item(item, session_id=ref.session_id, thread_id=ref.thread_id) != ref:
+            item, (session_id, thread_id) = originals[ref.ref_id]
+            if ContextRef.canonical_item(item, session_id=session_id, thread_id=thread_id) != ref:
                 raise ValueError("source-mismatch: 原文索引与候选冻结版本不一致")
             if item.semantic_kind == "compaction_summary":
                 # 摘要不是原文；fork 已复制原采用事件的行范围，即使正文缺失也保留其位置。
-                origins = [relation.to_dict() for relation in item.provenance_relations
-                           if relation.relation == "derived_from" and relation.target_kind == "canonical_item"]
-                if connection.execute(
-                    "SELECT 1 FROM json_each(?) origin JOIN compaction_history_ranges history "
-                    "ON history.item_id=json_extract(origin.value,'$.target_id') "
-                    "AND json_extract(history.ref_json,'$.session_id')=json_extract(origin.value,'$.target_session_id') "
-                    "AND json_extract(history.ref_json,'$.thread_id')=json_extract(origin.value,'$.target_thread_id') "
-                    "WHERE history.checkpoint_ns=? LIMIT 1",
-                    (canonical_json_text(origins), frozen.checkpoint_ns),
-                ).fetchone() is None:
+                if not summary_history_items(connection, item.item_id, checkpoint_ns=frozen.checkpoint_ns, limit=1):
                     raise ValueError("detail-unavailable: 来源摘要缺少原采用事件的回读范围")
                 continue
-            lines = history_line_locators(canonical_json_line(item.to_dict()), compaction_history_fields(item),
+            raw = canonical_json_line(item.to_dict())
+            lines = history_line_locators(raw, compaction_history_fields(item),
                                           header=f"[{item.semantic_kind} {item.item_id}]")
             count = len(lines)
+            local_item = connection.execute(
+                "SELECT item_sequence FROM item_catalog WHERE item_id=?", (item.item_id,),
+            ).fetchone()
+            stored_item = (
+                (local_item[0], None, None, None) if local_item
+                else (None, item.item_id, ref.source_revision, item.content_hash)
+            )
             connection.execute(
-                "INSERT INTO compaction_history_ranges(checkpoint_ns,item_id,source_revision,ref_json,render_version,line_start,line_count,adopted_control_sequence) "
-                "VALUES (?,?,?,?,2,?,?,?)", (frozen.checkpoint_ns, ref.ref_id, ref.source_revision, canonical_json_text(ref.to_dict()), next_line, count, control),
+                "INSERT INTO compaction_history_range_index(checkpoint_ns,line_start,line_count,adopted_control_sequence,"
+                "source_session_id,source_thread_id,item_sequence,detached_item_id,detached_revision,detached_hash) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (frozen.checkpoint_ns, next_line, count, control, ref.session_id, ref.thread_id, *stored_item),
             )
-            connection.executemany(
-                "INSERT INTO compaction_history_lines(checkpoint_ns,item_id,source_revision,line_ordinal,prefix,source_offset,source_length,source_hash,quoted,literal) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)", [(frozen.checkpoint_ns, ref.ref_id, ref.source_revision, index, *line)
-                                           for index, line in enumerate(lines)],
-            )
+            if len(raw) > INLINE_HISTORY_ITEM_BYTES:
+                connection.executemany(
+                    "INSERT INTO compaction_history_lines(checkpoint_ns,line_start,line_ordinal,prefix,"
+                    "source_offset,source_length,source_hash,quoted,literal) VALUES (?,?,?,?,?,?,?,?,?)",
+                    ((frozen.checkpoint_ns, next_line, index, *line) for index, line in enumerate(lines)),
+                )
             next_line += count
 
     def read_history(self, session_id: str, thread_id: str, *, line_offset: int = 1, limit: int = 200,
@@ -694,9 +835,12 @@ class RolloutCompactionCandidates:
             raise ValueError("压缩原文要求 line_offset>=1 且 1<=limit<=2000")
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
             ranges = connection.execute(
-                "SELECT ref_json,line_start,line_count,render_version FROM compaction_history_ranges WHERE checkpoint_ns=? "
+                "SELECT item_id,source_revision,content_hash,source_session_id,source_thread_id,line_start,line_count "
+                "FROM compaction_history_ranges WHERE checkpoint_ns=? "
+                "AND line_start>=COALESCE((SELECT line_start FROM compaction_history_range_index "
+                "WHERE checkpoint_ns=? AND line_start<=? ORDER BY line_start DESC LIMIT 1),?) "
                 "AND line_start<? AND line_start+line_count>? ORDER BY line_start LIMIT ?",
-                (checkpoint_ns, line_offset + limit, line_offset, limit),
+                (checkpoint_ns, checkpoint_ns, line_offset, line_offset, line_offset + limit, line_offset, limit),
             ).fetchall()
             if not ranges:
                 if connection.execute(
@@ -706,14 +850,33 @@ class RolloutCompactionCandidates:
                 return ""
             lines: list[str] = []
             byte_count = 0
-            with self._storage.jsonl_path(session_id, checkpoint_ns, thread_id=thread_id).open("rb") as stream:
-                for raw, start, count, version in ranges:
-                    if version != 2:
-                        raise ValueError("compaction-history-format-unsupported: 原文渲染版本未知")
+            local_ids = {row[0] for row in connection.execute(
+                "SELECT item_id FROM item_catalog WHERE item_id IN (SELECT value FROM json_each(?))",
+                (canonical_json_text([row[0] for row in ranges]),),
+            )}
+            missing = {row[0] for row in ranges if row[0] not in local_ids}
+            with ExitStack() as stack:
+                stream = stack.enter_context(self._storage.jsonl_path(session_id, checkpoint_ns, thread_id=thread_id).open("rb"))
+                sources = {}
+                if missing and not checkpoint_ns:
+                    for segment in reversed(self._storage.fork_history_segments(session_id, thread_id)):
+                        snapshot, _ = stack.enter_context(self._storage.open_frozen_fork_snapshot(session_id, segment))
+                        members = self._storage.shared_fork_members(snapshot, segment, missing)
+                        if members:
+                            source_stream = stack.enter_context((snapshot.thread_node / "rollout/rollout.jsonl").open("rb"))
+                            for item_id, _session, _thread in members:
+                                sources[item_id] = (snapshot.connection, source_stream)
+                                missing.discard(item_id)
+                        if not missing:
+                            break
+                for item_id, revision, digest, source_session, source_thread, start, count in ranges:
                     first, end = max(0, line_offset-start), min(count, line_offset+limit-start)
-                    page = read_history_page(connection, stream, checkpoint_ns=checkpoint_ns,
-                                             ref=parse_context_ref(json.loads(raw)), line_start=start,
-                                             first=first, end=end, max_bytes=max_bytes-byte_count)
+                    catalog, body = sources.get(item_id, (connection, stream))
+                    page = read_history_page(connection, body, checkpoint_ns=checkpoint_ns,
+                                             item_id=item_id, revision=revision, content_hash=digest,
+                                             source_session_id=source_session, source_thread_id=source_thread,
+                                             line_start=start, line_count=count, first=first, end=end,
+                                             max_bytes=max_bytes-byte_count, source_catalog=catalog)
                     if not page and not lines:
                         raise ValueError(f"detail-unavailable: 原文单行超过工具字节上限，line_offset={start+first}")
                     lines.extend(page)

@@ -21,6 +21,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 使用当前文件的隔离工作区和真实 Terminal。
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.skipif(os.name == "nt", reason="真实 POSIX 符号链接循环；Windows 原生路径另行验收")
@@ -97,7 +98,7 @@ async def test_native_workdir_failure_is_private_durable_and_recoverable(
     previous_job = await case.client.get(f"/api/v1/jobs/{job_id}")
     assert previous_job.status_code == 200 and previous_job.json()["data"] == job
     assert case.call_count(session_id, thread_id) == 4
-    for assembly in case.container.checkpointer._storage.assemblies.list_context_assemblies(session_id, thread_id):
+    for assembly in read_retained_request_snapshots(case.container.checkpointer._storage, session_id, thread_id):
         assert (assembly.session_id, assembly.thread_id) == (session_id, thread_id)
         assert isinstance(assembly.model_call_id, str)
         assert assembly.request_hash_preimage == normalize_wire_request(case.request(assembly.model_call_id))

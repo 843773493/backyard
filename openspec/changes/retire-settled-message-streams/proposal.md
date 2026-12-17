@@ -4,9 +4,9 @@
 
 ## What Changes
 
-- Workspace 在现有后台维护中分批回收超过续播期限、已确认完成持久交接的消息流。
+- Workspace 在现有后台维护中分批回收已确认完成持久交接且无在途依赖的消息流。
 - 保留历史正文、执行终态与可继续查看的失败活动摘要。长时间离线的客户端从原历史按范围补读，再接回可用的实时流。
-- **BREAKING** 直接读取已过期流的事件、快照或有限订阅时返回可区分的 HTTP 410。仍可读取保留窗口内的原过程。
+- **BREAKING** 直接读取已过期流的事件、快照或有限订阅时返回可区分的 HTTP 410。原过程在回收前仍可读取。
 - 沿消息流 owner 完成旧版本预检、派生索引升级和异常恢复。首次升级保留原事件文件。
 
 ## Capabilities
@@ -15,7 +15,7 @@
 
 ### Modified Capabilities
 
-- `background-maintenance` 定义消息流保留窗口、回收准入、后台批次及中断恢复。
+- `background-maintenance` 定义消息流回收准入、后台批次及中断恢复。
 - `cross-end-state-sync` 定义流过期后有限读取、Thread 订阅与 Composer 提示的行为。
 
 ## Impact

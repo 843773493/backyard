@@ -71,8 +71,11 @@ def decode_grant_target(raw: object) -> grant_targets.FederationGrantTarget:
     """grant 和实际 RPC 请求共用同一闭集 decoder，不猜测或补齐目标字段。"""
     if not isinstance(raw, dict):
         raise FederationError(FEDERATION_MALFORMED_FRAME, "grant target 必须是对象")
-    if set(raw) == {"gateway_id", "workspace_id", "session_id"}:
-        return grant_targets.GrantTarget(**{key: _require_str(raw, key) for key in raw})
+    if set(raw) == {"gateway_id", "workspace_id", "session_id", "thread_id"}:
+        try:
+            return grant_targets.GrantTarget(**{key: _require_str(raw, key) for key in raw})
+        except ValueError as error:
+            raise FederationError(FEDERATION_MALFORMED_FRAME, "通信 grant target 无效") from error
     if set(raw) == {"gateway_id", "uri"}:
         try:
             return grant_targets.ResourceNavigationGrantTarget(**{key: _require_str(raw, key) for key in raw})

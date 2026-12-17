@@ -1,3 +1,4 @@
+import { t } from "../../../shared/core/i18n/index.js";
 import { conversationFromTurn } from "./conversations/turnProjection";
 import type { ConversationView } from "../types/frontend";
 import type { SessionTurnTimeline } from "./session/turnTimeline";
@@ -6,7 +7,7 @@ import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
 export interface ThreadSystemNotice {
   id: string;
   sharedId?: string;
-  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "activity" | "history-sync" | "execution-sync" | "composer-operation";
+  kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "activity" | "execution-sync" | "composer-operation";
   message: string;
   diagnostic?: string;
   jobId?: string;
@@ -57,6 +58,24 @@ export interface ThreadStatusInput {
   activeJobId: string | null;
   active: boolean;
   syncError?: string | null;
+}
+
+export interface ThreadStatusAvailability {
+  kind: "initializing" | "cached" | "connection" | "archived" | "history-sync";
+  message: string;
+  action?: { label: string; run: () => void };
+}
+
+export function threadHistoryAvailability({ cached, initializing = false, error, retry }: {
+  cached: boolean; initializing?: boolean; error?: string | null; retry: () => void;
+}): ThreadStatusAvailability | undefined {
+  if (!initializing && !cached && !error) return undefined;
+  return {
+    kind: cached ? "cached" : initializing ? "initializing" : "history-sync",
+    message: error ? t(initializing && !cached ? "thread.host.initializeFailed" : "thread.host.syncFailed", error)
+      : t(cached ? "thread.status.cached" : "thread.host.restoring"),
+    action: error ? { label: t("thread.connection.retry"), run: retry } : undefined,
+  };
 }
 
 /** 只统计后端已接受的队列；提交结果未知不能冒充已排队。 */

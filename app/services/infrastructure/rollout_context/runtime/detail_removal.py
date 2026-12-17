@@ -34,7 +34,7 @@ class DetailRemoval:
         # 两个位置全部 preflight 后再删除；保留普通 manifest 到最后，便于重试。
         paths = self._files.remove_paths(ref, storage_owner=storage_owner)
         for path in reversed(paths):
-            path.unlink()
+            path.unlink(missing_ok=True)
         return bool(paths)
 
     def gc(
@@ -44,6 +44,7 @@ class DetailRemoval:
         thread_id: str,
         expired_before: datetime,
         allowed_refs: Iterable[DetailRef],
+        retired_refs: frozenset[DetailRef] = frozenset(),
     ) -> tuple[DetailRef, ...]:
         """仅处理已提交 tombstone 的候选，不扫描目录推导身份或 GC 资格。"""
         if not isinstance(session_id, str) or not session_id or "\x00" in session_id:
@@ -65,10 +66,7 @@ class DetailRemoval:
             set(refs), key=lambda item: (item.assembly_id, item.detail_id)
         ):
             paths = self._files.remove_paths(ref, storage_owner=storage_owner)
-            if not paths:
-                continue
-            manifest = self._files.path(ref, storage_owner=storage_owner)
-            if manifest is not None and manifest in paths:
+            if paths and ref not in retired_refs:
                 _payload, record = parse_detail_payload(
                     self._files.read(
                         ref, session_id=session_id, thread_id=thread_id
@@ -79,7 +77,9 @@ class DetailRemoval:
                 if expires is None or expires > expired_before:
                     continue
             # manifest 已缺失时，owner 的 tombstone 仍授权删除该 ref 的残留正文文件。
-            if self._remove_ref(ref, storage_owner=storage_owner):
+            for path in paths:
+                path.unlink(missing_ok=True)
+            if paths or ref in retired_refs:
                 removed.append(ref)
         return tuple(removed)
 

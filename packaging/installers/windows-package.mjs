@@ -21,7 +21,14 @@ async function writePayload(packageRoot, directory, release, online) {
   );
   for (const { id, paths, content_sha256: digest } of components) {
     manifest.push(`${id}=${digest}`);
-    if (id !== 'application') {
+    const canRetain = online || id !== 'application';
+    if (canRetain) {
+      if (online) {
+        // 计划要求重新安装的组件应使用已核实的暂存，整组路径在下面校验。
+        for (const source of paths) {
+          stage.push(`  IfFileExists "$Incoming\\${windowsPath(source)}" extract_${id}`);
+        }
+      }
       for (const source of paths) {
         stage.push(`  IfFileExists "$INSTDIR\\${windowsPath(source)}" 0 extract_${id}`);
       }
@@ -33,7 +40,7 @@ async function writePayload(packageRoot, directory, release, online) {
       const destination = windowsPath(directory ? source : path.posix.dirname(source));
       const parent = windowsPath(path.posix.dirname(source));
       const entry = windowsPath(source);
-      if (id !== 'application') retained.push(`  !insertmacro \${ACTION} "${id}" "${id}_${index}" "${entry}" "${parent}"`);
+      if (canRetain) retained.push(`  !insertmacro \${ACTION} "${id}" "${id}_${index}" "${entry}" "${parent}"`);
       if (online) {
         stage.push(`  IfFileExists "$Incoming\\${entry}" staged_${id}_${index}`,
           `  !insertmacro Fail "" "更新暂存缺少 ${entry}，原程序未修改。"`,
@@ -45,7 +52,7 @@ async function writePayload(packageRoot, directory, release, online) {
       stage.push(`  File ${directory ? '/nonfatal /r ' : ''}"\${INPUTDIR}\\${input}"`);
       stage.push('  \${If} \${Errors}', `    !insertmacro Fail "" "无法解包 ${entry}，原程序未修改。"`, '  \${EndIf}');
     });
-    if (id !== 'application') stage.push(`  payload_done_${id}:`);
+    if (canRetain) stage.push(`  payload_done_${id}:`);
   }
   const manifestPath = path.join(directory, 'components.ini');
   writeFileSync(manifestPath, manifest.join('\r\n') + '\r\n');

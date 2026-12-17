@@ -52,26 +52,6 @@
   font-size: 16px;
 }
 
-.gateway-authorization-status {
-  display: inline-flex;
-  align-items: center;
-  min-height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: var(--bt-font-size-small);
-  font-weight: 650;
-}
-
-.gateway-authorization-status.authorized {
-  background: color-mix(in srgb, var(--bt-status-success) 10%, transparent);
-  color: var(--bt-status-success);
-}
-
-.gateway-authorization-status.expired {
-  background: color-mix(in srgb, var(--bt-status-danger) 9%, transparent);
-  color: var(--bt-status-danger);
-}
-
 .gateway-connection-section,
 .gateway-device-section {
   margin-top: 14px;
@@ -281,7 +261,7 @@
 
 .gateway-connection-dialog > header {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: flex-start;
   gap: 11px;
   padding: 18px 19px 14px;

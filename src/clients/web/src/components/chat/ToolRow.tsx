@@ -1,3 +1,4 @@
+import { useDelayedBusy } from "../feedback/ActionButton";
 import { useTranscriptDisclosure, useDisclosureFocus } from "./TranscriptViewContext";
 import { itemPresentationNode, nodeAttributes, nodeKey, responseNode, responseNodeMembers, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { t } from "../../../../shared/core/i18n/index.js";
@@ -11,6 +12,8 @@ import { MessageSearchLocation, MessageSearchLocationContext } from "./messageSe
 import { useWorkspaceFileReferenceContext } from "../workspace/WorkspaceFileReferenceContext";
 import TooltipButton from "../overlays/TooltipButton";
 import { useHoverCard } from "../overlays/TooltipButton";
+import { responseItemForkActions, responseItemMenuActions, responseItemTarget, TranscriptCodeMenuContext,
+  useChatItemMenu, type ForkItem } from "./itemContextMenu";
 
 type ToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
@@ -61,19 +64,22 @@ function toolStatus(item: ToolItem, toolLabel?: string): {
 function ToolRow({
   item,
   showRawDetails,
-  onLoadDetails, parentNode,
+  onLoadDetails, parentNode, onForkItem,
 }: {
   item: ToolItem;
   showRawDetails: boolean;
   onLoadDetails?: (itemId?: string) => Promise<void>;
   parentNode?: TranscriptNodeKey;
+  onForkItem?: ForkItem;
 }): React.ReactNode {
   const { message, tool, item: locatedItem, onMount, close, watchDetailFailure } = React.useContext(MessageSearchLocationContext);
   const navigationTarget = locatedItem ?? tool ?? message;
   const locatedToolId = tool && item.responseSources?.some(entry => entry.source?.item_id === tool.item_id) ? tool.item_id : undefined;
   const locatedItemId = message?.role === "tool" && item.responseSources?.some(entry => entry.source?.item_id === message.reference?.item_id)
     ? message.reference?.item_id : undefined;
-  const key = itemPresentationNode(item, "header");
+  const inputSource = item.responseSources?.find(part => part.kind === "tool_call");
+  const inputPoint = inputSource?.source.fork_point;
+  const key = inputSource ? responseNode(inputSource, "header") : itemPresentationNode(item, "header");
   const [open, setOpen] = useTranscriptDisclosure(key);
   const focus = useDisclosureFocus(open);
   const exactId = locatedToolId ?? locatedItem?.item_id;
@@ -81,6 +87,7 @@ function ToolRow({
   const containsTarget = Boolean(locatedItemId || exactSource);
   const locateRef = React.useCallback((element: HTMLElement | null) => { if (element && locatedToolId && open) onMount(); }, [locatedToolId, open, onMount]);
   const [loading, setLoading] = React.useState(false);
+  const loadingVisible = useDelayedBusy(loading);
   const [downloading, setDownloading] = React.useState(false);
   const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -123,8 +130,11 @@ function ToolRow({
   }, [open, exactSource, locatedItemId, canLoadDetails, onLoadDetails, error]);
   const handleClick = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
 
-  const inputSource = item.responseSources?.find(part => part.kind === "tool_call");
   const resultSource = item.responseSources?.find(part => part.kind === "tool_result");
+  const inputTarget = () => responseItemTarget(item, "tool_call");
+  const resultTarget = () => responseItemTarget(item, "tool_result");
+  const inputMenu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem, "tool_call"), Boolean(inputSource), inputTarget);
+  const resultMenu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem, "tool_result"), Boolean(resultSource), resultTarget);
   return (
     <section {...parameterTrigger} ref={element => { focus.root.current = element; locateRef(element); parameterAnchor.current = element; }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
       {parameterOverlay}
@@ -132,13 +142,14 @@ function ToolRow({
         <TooltipButton ref={focus.header}
           type="button"
           className="chat-tool-summary" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
+          data-fork-view-id={inputPoint?.view_id} data-fork-view-revision={inputPoint?.view_revision}
           aria-expanded={open}
-          aria-busy={loading}
+          aria-busy={loading} aria-description={loading ? t("chat.tool.loading") : undefined}
           tooltip={toolLabel && hasDetails && !open ? t("chat.tool.viewRawResult") : undefined}
           disabled={!hasDetails}
           onClick={() => void handleClick()}
         >
-          <span className={`codicon ${status.icon}`} aria-hidden="true" />
+          <span className={`codicon ${loadingVisible ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
           <span className="chat-tool-label">{status.label}</span>
           {!download || !fileReferences ? <span className="chat-tool-preview">{previewText}</span> : null}
           {hasDetails ? (
@@ -149,7 +160,7 @@ function ToolRow({
           ) : null}
         </TooltipButton>
         {download && fileReferences ? <TooltipButton type="button" className="chat-file-reference chat-tool-download"
-          tooltip={downloadLabel} aria-label={downloadLabel}
+          tooltip={downloadError ? failureSummary(downloadError) : downloadLabel} aria-label={downloadLabel} aria-invalid={!!downloadError}
           disabled={downloading} aria-busy={downloading} onClick={async () => {
             setDownloading(true);
             setDownloadError(null);
@@ -161,28 +172,35 @@ function ToolRow({
               setDownloading(false);
             }
           }}>
-          <span className="codicon codicon-cloud-download" aria-hidden="true" />
+          <span className={downloadError ? "codicon codicon-error" : "codicon codicon-cloud-download"} aria-hidden="true" />
           <span>{downloadLabel}</span>
         </TooltipButton> : null}
       </div>
-      {downloadError ? <div className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(downloadError)}</div> : null}
+      {downloadError ? <div className="feedback-announcement" role="alert">{failureSummary(downloadError)}</div> : null}
       {open ? (
         <div className="chat-tool-details">
-          {loading ? <span role="status">{t("chat.tool.loading")}</span> : null}
           {locatedItemId ? <MessageSearchLocation itemId={locatedItemId} /> : null}
           {error ? (
             <div className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div>
           ) : null}
-          {detailsContent && (inputSource || detailsContent.input) ? <div {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}
+          {detailsContent && (inputSource || detailsContent.input) ? <div {...inputMenu} {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}
             data-transcript-pending={inputSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>
-            <MarkdownContent value={detailsContent.input} />
+            <TranscriptCodeMenuContext.Provider value={inputSource ? {
+              actions: () => responseItemForkActions(item, onForkItem, "tool_call"), target: inputTarget,
+            } : null}>
+              <MarkdownContent value={detailsContent.input} />
+            </TranscriptCodeMenuContext.Provider>
           </div> : null}
-          {detailsContent && (resultSource || detailsContent.result) ? <div {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}
+          {detailsContent && (resultSource || detailsContent.result) ? <div {...resultMenu} {...nodeAttributes(resultSource ? responseNode(resultSource,"tool_output") : nodeKey({kind: "stream", id: item.id}, "tool_output"), key)}
             data-transcript-pending={resultSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>
             {detailsContent.rawResult
               ? detailsContent.result && <pre className="chat-tool-result-raw" role="region"
                 aria-label={t("chat.tool.rawResult")} tabIndex={0}>{detailsContent.result}</pre>
-              : <MarkdownContent value={detailsContent.result} />}
+              : <TranscriptCodeMenuContext.Provider value={resultSource ? {
+                actions: () => responseItemForkActions(item, onForkItem, "tool_result"), target: resultTarget,
+              } : null}>
+                <MarkdownContent value={detailsContent.result} />
+              </TranscriptCodeMenuContext.Provider>}
           </div> : null}
           {showRawDetails ? (
             <details className="chat-tool-raw">

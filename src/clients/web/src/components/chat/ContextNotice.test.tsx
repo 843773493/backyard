@@ -101,6 +101,7 @@ test("注入来源按 structured_prompt_kind 显示各自的简短标题", async
     ["persistent_task", "持久任务"],
     ["persistent_task_check", "持久任务判定"],
     ["session_message", "会话消息"],
+    ["team_state", "协作信息更新"],
     ["team_membership", "团队加入"],
     ["team_task_assignment", "团队任务"],
     ["team_task_update", "团队任务更新"],
@@ -110,7 +111,8 @@ test("注入来源按 structured_prompt_kind 显示各自的简短标题", async
     ["execution_resume", "执行恢复"],
     ["checkpoint_reminder", "执行恢复提示"],
     ["empty_response_retry", "重试与纠偏提示"],
-    ["unrecognized-kind", "运行时上下文"],
+    ["team_unrecognized_kind", "运行时上下文（第 17 项）"],
+    ["unrecognized-kind", "运行时上下文（第 18 项）"],
   ];
   const notices: TurnResponseItem[] = expectations.map(([kind], index) => ({ ...notice,
     id: `injected:${index}`, context_kind: kind, context_source_id: `injected:${kind}` }));

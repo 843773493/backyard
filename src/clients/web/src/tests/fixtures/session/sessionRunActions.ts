@@ -52,7 +52,7 @@ export function mountSessionRunActions(options: {
       threadSelection: options.state.threadSelection,
       activeGatewayWorkspaceId: gatewayWorkspaceId,
       currentSessionGatewayWorkspaceId: gatewayWorkspaceId,
-      currentSessionCacheKey: cacheKey,
+      currentThreadScopeKey: cacheKey,
       defaultGatewayWorkspaceId: gatewayWorkspaceId,
       contentView: "default",
       setState: mirror.setState,

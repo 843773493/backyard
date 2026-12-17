@@ -1,3 +1,5 @@
+import PanelFeedback from '../../../feedback/PanelFeedback.js';
+import ListFeedback from '../../../feedback/ListFeedback.js';
 import { useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { changeChannelBinding } from '../../../../api/gateway/channels.js';
@@ -13,13 +15,13 @@ export default function ChannelBindingDialog({ target, onClose }: {
   onClose: () => void;
 }) {
   const gateway = { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id };
-  const { snapshot, error, mutate } = useChannelSnapshot(gateway);
+  const { snapshot, error, mutate, retry, reading } = useChannelSnapshot(gateway);
   const [selected, setSelected] = useState<{ chat: ChannelChatIdentity; revision: number }>();
   const [query, setQuery] = useState('');
   const search = query.trim().toLocaleLowerCase();
   const candidates = snapshot ? channelChats(snapshot).filter(chat => !search || [chat.name, chat.identity.conversation_id, chat.preview].some(value => value.toLocaleLowerCase().includes(search))) : [];
   return <WarmActionDialog open title={t('channels.bindTitle')} description={t('channels.bindHint')}
-    confirmText={t('channels.bind')} confirmDisabled={!selected || !snapshot} onClose={onClose} onConfirm={async () => {
+    confirmText={t('channels.confirmBind')} confirmDisabled={!selected || !snapshot} onClose={onClose} onConfirm={async () => {
       if (!selected) return;
       await mutate(signal => changeChannelBinding({ target: gateway, action: 'bind', chat: selected.chat,
         binding_target: { gateway_id: target.gateway_id, workspace_id: target.workspace_id,
@@ -28,9 +30,11 @@ export default function ChannelBindingDialog({ target, onClose }: {
     <div className="gateway-channel-binding workspace-dialog-wide">
       <div className="gateway-channel-bind-target"><span className="codicon codicon-comment-discussion" aria-hidden="true" />
         <div><small>{t('channels.bindTo')}</small><strong>{target.sessionTitle || shortId(target.session_id)}</strong>
-          <small>{target.workspaceName || shortId(target.workspace_id)}</small></div></div>
-      {error ? <p className="gateway-channel-error" role="alert">{error}</p> : null}
-      {!snapshot ? <p role="status">{t('gateway.control.loadingPage')}</p> : !snapshot.chats.length && !snapshot.bindings.length ? <p>{t('channels.noChats')}</p> : <>
+          <small>{target.workspaceName || shortId(target.workspace_id)}</small></div>
+        {snapshot && error && <PanelFeedback message={error} retry={retry} retrying={reading} />}
+      </div>
+      {!snapshot ? error ? <ListFeedback kind="error" message={error} retry={retry} retrying={reading} />
+        : <ListFeedback kind="loading" message={t('channels.loading')} /> : !snapshot.chats.length && !snapshot.bindings.length ? <p>{t('channels.noChats')}</p> : <>
         <input className="gateway-channel-binding-search" type="search" aria-label={t('channels.search')} placeholder={t('channels.search')} value={query} onChange={event => setQuery(event.target.value)} />
         {!candidates.length ? <p>{t('channels.noMatches')}</p> : null}
         <div className="gateway-channel-binding-list">{candidates.map(chat => {

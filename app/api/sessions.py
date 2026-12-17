@@ -21,6 +21,7 @@ from app.api.deps import (
     get_file_tree_shortcut_store,
     get_goal_service,
     get_llm_request_log_reader,
+    get_optional_team_service,
     get_persistent_task_runtime,
     get_rollout_checkpoint_saver,
     get_session_context_fork_service,
@@ -31,6 +32,7 @@ from app.api.deps import (
     get_session_stop_service,
     get_session_title_service,
     get_team_service,
+    get_thread_deletion,
     get_thread_residency_tracker,
     get_trace_event_store,
     verify_local_token,
@@ -152,6 +154,7 @@ from app.services.business.session_skill_untrack import (
     SessionSkillUntrackService,
 )
 from app.services.business.team.service import TeamCoordinationService
+from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.file_tree_shortcut_store import (
@@ -395,29 +398,6 @@ async def get_session(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.get("/{session_id}/threads/{thread_id}/history/events", response_class=StreamingResponse, responses=event_responses(
-    "Thread 历史失效通知", {"history_changed": WorkspaceResourceChangesDTO},
-))
-async def thread_history_events(
-    session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
-    _: Annotated[str, Depends(verify_local_token)],
-    service: Annotated[SessionService, Depends(get_session_service)],
-    traces: Annotated[TraceEventStore, Depends(get_trace_event_store)],
-):
-    await service.ensure_trace_cursor(session_id, None, thread_id=thread_id)
-    async def events():
-        async with aclosing(stream_events_with_heartbeat(
-            traces.changes(session_id, thread_id),
-            heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
-        )) as source:
-            async for change in source:
-                if isinstance(change, str):
-                    yield change
-                else:
-                    yield encode_event("history_changed", {"resource_ids": None})
-    return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
-
-
 @router.get("/{session_id}/threads/{thread_id}/selection", response_model=APIResponse[ThreadSelectionDTO])
 async def get_thread_selection(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
@@ -516,10 +496,10 @@ async def read_session_thread_deletion(
     operation_id: Annotated[str, Query(pattern=r"^op_[0-9a-f]{32}$")],
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    service: Annotated[SessionService, Depends(get_session_service)],
+    service: Annotated[ThreadDeletionService, Depends(get_thread_deletion)],
 ):
     try:
-        result = await service.thread_deletion.read(session_id, thread_id, (
+        result = await service.read(session_id, thread_id, (
             require_current_gateway_id("Thread 删除回执"), require_current_navigation_actor("Thread 删除回执"), operation_id,
         ))
     except ClientStateConflictError as error:
@@ -532,10 +512,10 @@ async def delete_session_thread(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadDeleteRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    service: Annotated[SessionService, Depends(get_session_service)],
+    service: Annotated[ThreadDeletionService, Depends(get_thread_deletion)],
 ):
     try:
-        result = await service.thread_deletion.delete(
+        result = await service.delete(
             session_id, thread_id, payload, gateway_id=require_current_gateway_id("Thread 删除"),
             actor=require_current_navigation_actor("Thread 删除"),
         )
@@ -656,12 +636,15 @@ async def list_session_teams(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationService | None, Depends(get_optional_team_service)],
     include_details: bool = False,
 ):
     try:
         async with session_service.session_read_admission(session_id):
-            result = await team_service.list_directory(session_id, include_details=include_details)
+            result = (
+                await team_service.list_directory(session_id, include_details=include_details)
+                if team_service is not None else SessionTeamDirectoryDTO(session_id=session_id, items=[])
+            )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except (RuntimeError, TimeoutError) as error:
@@ -687,7 +670,7 @@ async def create_session_team(
         raise not_found_http_error(error) from error
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
-    except SessionDeletionPendingError as error:
+    except (SessionDeletionPendingError, ClientStateConflictError) as error:
         raise state_conflict_http_error(error) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -754,7 +737,7 @@ async def change_session_team_membership(
         raise not_found_http_error(error) from error
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
-    except (SessionDeletionPendingError, ValueError) as error:
+    except (SessionDeletionPendingError, ClientStateConflictError, ValueError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
@@ -871,21 +854,24 @@ async def get_session_information(
 )
 async def get_fork_source_point(
     session_id: CanonicalSessionId,
-    thread_id: str | None = Query(default=None, min_length=1),
-    turn_id: str | None = Query(default=None, min_length=1),
-    item_id: str | None = Query(default=None, min_length=1),
-    source_view_id: str | None = Query(default=None, min_length=1),
-    source_view_revision: int | None = Query(default=None, ge=0),
-    mode: SessionForkMode = Query(default="view_prefix_fork"),
-    anchor_mode: Literal["inclusive", "before"] = Query(default="inclusive"),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    fork_service: Annotated[SessionContextForkService, Depends(get_session_context_fork_service)],
+    thread_id: Annotated[str | None, Query(min_length=1)] = None,
+    turn_id: Annotated[str | None, Query(min_length=1)] = None,
+    item_id: Annotated[str | None, Query(min_length=1)] = None,
+    group_item_id: Annotated[list[str] | None, Query(min_length=2)] = None,
+    upper_bound_item_id: Annotated[str | None, Query(min_length=1)] = None,
+    source_view_id: Annotated[str | None, Query(min_length=1)] = None,
+    source_view_revision: Annotated[int | None, Query(ge=0)] = None,
+    mode: Annotated[SessionForkMode, Query()] = "view_prefix_fork",
+    anchor_mode: Annotated[Literal["inclusive", "before"], Query()] = "inclusive",
     quick: Annotated[bool, Query()] = False,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    fork_service: SessionContextForkService = Depends(get_session_context_fork_service),
 ):
     try:
         result = await fork_service.source_point(
             session_id=session_id, thread_id=thread_id, turn_id=turn_id, item_id=item_id,
+            upper_bound_item_id=upper_bound_item_id, group_item_ids=group_item_id,
             source_view_id=source_view_id, source_view_revision=source_view_revision,
             mode=mode, anchor_mode=anchor_mode, quick=quick,
         )
@@ -956,6 +942,8 @@ async def fork_session_context(
         if source_session_id != session_id:
             raise ValueError("fork_source_mismatch: source_uri 与路径 Session 不一致")
         result = await fork_service.fork(payload)
+    except ToolProtocolBoundaryConflict as error:
+        raise HTTPException(status_code=409, detail={"code": error.code, "message": str(error)}) from error
     except ClientStateConflictError as error:
         raise state_conflict_error(error) from error
     except WorkspaceSessionContextAccessError as error:
@@ -1365,52 +1353,6 @@ async def remove_session_file_tree_shortcut(
 ):
     try:
         result = await asyncio.to_thread(shortcut_store.remove_session_shortcut,session_id, path=path)
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/{session_id}/file-tree-shortcuts/apply-to-workspace",
-    response_model=APIResponse[SessionFileTreeSettingsDTO],
-    summary="将会话快捷路径设为新会话默认值",
-)
-async def apply_file_tree_shortcut_to_workspace(
-    session_id: CanonicalSessionId,
-    payload: FileTreeShortcutRequest,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    shortcut_store: FileTreeShortcutStore = Depends(get_file_tree_shortcut_store),
-):
-    try:
-        result = await asyncio.to_thread(shortcut_store.set_workspace_default,
-            session_id,
-            path=payload.path,
-            label=payload.label,
-        )
-    except KeyError as error:
-        raise not_found_http_error(error) from error
-    except (FileNotFoundError, NotADirectoryError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.delete(
-    "/{session_id}/workspace-file-tree-shortcuts",
-    response_model=APIResponse[SessionFileTreeSettingsDTO],
-    summary="删除新会话默认文件树快捷路径",
-)
-async def remove_workspace_file_tree_shortcut(
-    session_id: CanonicalSessionId,
-    path: str = Query(min_length=1, max_length=4096),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    shortcut_store: FileTreeShortcutStore = Depends(get_file_tree_shortcut_store),
-):
-    try:
-        result = await asyncio.to_thread(shortcut_store.remove_workspace_default,session_id, path=path)
     except KeyError as error:
         raise not_found_http_error(error) from error
     except ValueError as error:

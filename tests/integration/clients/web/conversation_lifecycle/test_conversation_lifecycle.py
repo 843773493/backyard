@@ -755,16 +755,13 @@ async def test_conversation_lifecycle_through_real_workbench(
         if "compaction" in selected:
             compaction = result["section8"]["compaction"]
             recovery = compaction["activationRecovery"]
-            refs = json.loads(recovery["control"]["payload_json"])["resource_activation_refs"]
-            assert refs == recovery["refs"] and refs
-            assert len({ref["assembly_id"] for ref in refs}) == len(refs)
+            payload = json.loads(recovery["control"]["payload_json"])
+            assert payload["candidate_id"]
+            assert "resource_activation_refs" not in payload
             frozen = {row["assembly_id"]: row for row in recovery["frozenAtRestart"]}
-            for ref in refs:
-                assert ref == {key: value for key, value in frozen[ref["assembly_id"]].items() if key != "snapshot_json"}
             assert len(recovery["frozenBefore"]) >= len(compaction["prepared"]) == 3
             for row in recovery["frozenBefore"]:
                 assert frozen[row["assembly_id"]] == row
-                assert row["assembly_id"] in {ref["assembly_id"] for ref in refs}
             assert recovery["frozenAfter"] == recovery["frozenAtRestart"]
             assert recovery["killed"]["before_pid"] != recovery["restarted"]["after_pid"]
             assert len(recovery["evidence"]["turns"]) == 4

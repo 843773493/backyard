@@ -49,14 +49,14 @@ try {
   const templates = panel.getByRole("region", { name: "选择任务类型", exact: true });
   for (const title of ["Goal", "定时执行", "脚本条件", "模型判断", "自定义"]) assert.equal(await templates.getByRole("button", { name: title, exact: true }).count(), 1);
   await templates.getByRole("button", { name: "Goal", exact: true }).click();
-  await page.getByRole("region", { name: "当前 Goal", exact: true }).getByText("同一owner的暂停目标", { exact: true }).waitFor();
-  const goalCard = page.getByRole("region", { name: "当前 Goal", exact: true });
+  await page.getByRole("region", { name: "当前会话目标", exact: true }).getByText("同一owner的暂停目标", { exact: true }).waitFor();
+  const goalCard = page.getByRole("region", { name: "当前会话目标", exact: true });
   await goalCard.getByRole("button", { name: "编辑", exact: true }).click();
-  const goalEditor = page.getByRole("dialog", { name: "编辑 Goal", exact: true });
+  const goalEditor = page.getByRole("dialog", { name: "编辑会话目标", exact: true });
   const objective = goalEditor.getByRole("textbox");
   await expect(objective).toHaveValue("同一owner的暂停目标");
   await objective.fill("同一owner的编辑目标");
-  await goalEditor.getByRole("button", { name: "保存 Goal", exact: true }).click();
+  await goalEditor.getByRole("button", { name: "保存会话目标", exact: true }).click();
   await panel.getByRole("button", { name: /同一owner的编辑目标/ }).waitFor();
   const editorTabs = page.locator(".editor-group-container .tab[role=tab]");
   const initialTabCount = await editorTabs.count();
@@ -78,7 +78,7 @@ try {
   await expect(tasksTrigger).toHaveAttribute("aria-expanded", "true");
   await page.getByRole("menuitem", { name: "打开会话任务", exact: true }).click({ delay: 120 });
   await expect(goalHistory).toHaveCount(0);
-  await linked.getByRole("region", { name: "当前 Goal", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
+  await linked.getByRole("region", { name: "当前会话目标", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
   for (const [title, field] of [["脚本条件", "程序"], ["模型判断", "判断说明"], ["自定义", "触发方式"]]) {
     await panel.getByRole("button", { name: "新建任务", exact: true }).click();
     await panel.getByRole("region", { name: "选择任务类型", exact: true }).getByRole("button", { name: title, exact: true }).click();
@@ -97,7 +97,7 @@ try {
   assert.equal(await form.getByLabel("判断方式", { exact: true }).count(), 0);
   await form.getByLabel("任务名称", { exact: true }).fill("浏览器创建的任务");
   await form.getByLabel("间隔（秒）", { exact: true }).fill("3600");
-  await form.getByLabel("工作 Thread URI", { exact: true }).fill(fixture.targetUri);
+  await form.getByLabel("工作线程链接", { exact: true }).fill(fixture.targetUri);
   await form.getByLabel("提示内容", { exact: true }).fill("浏览器创建的提示正文");
   await form.getByLabel("动作", { exact: true }).selectOption("context_only");
   const created = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/persistent-tasks" && response.request().method() === "POST");
@@ -179,7 +179,7 @@ try {
   await panel.getByRole("button", { name: /另一客户端修改的任务/ }).click();
   assert.match(await panel.innerText(), /已终止/);
   await panel.getByRole("button", { name: /同一owner的编辑目标/ }).click();
-  await panel.getByRole("region", { name: "当前 Goal", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
+  await panel.getByRole("region", { name: "当前会话目标", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
   linked = await sessionTasks(page, fixture.owner, 0);
   await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).click();
   await linked.getByRole("heading", { name: "另一客户端修改的任务", exact: true }).waitFor();
@@ -203,7 +203,7 @@ try {
   await expect(page.locator(".editor-group-container")).toHaveCount(2);
   let right = await sessionTasks(page, fixture.owner, 1);
   await right.getByRole("button", { name: "运行记录", exact: true }).click();
-  await right.getByRole("region", { name: "当前 Goal", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
+  await right.getByRole("region", { name: "当前会话目标", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
   await expect(linked.getByRole("heading", { name: "另一客户端修改的任务", exact: true })).toBeVisible();
   right = await sessionTasks(page, fixture.otherOwner, 1);
   await right.getByText("当前会话暂无其他任务", { exact: true }).waitFor();

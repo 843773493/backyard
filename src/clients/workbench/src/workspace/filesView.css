@@ -8,6 +8,7 @@
 .browse-workspace-files .files-tree-search { margin: 4px 8px 0; }
 .browse-workspace-files .files-tree-search-status { margin-inline: 8px; }
 .browse-workspace-files .files-tree-search-status[aria-hidden="true"] { display: none; }
+.files-workspace-controls { display: flex; align-items: center; margin: 3px 8px 5px; gap: 4px; min-height: 22px; }
 .files-workspace-select {
   --bt-button-hover-background: var(--bt-hover-background);
   background-color: transparent;
@@ -16,8 +17,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  width: calc(100% - 16px);
-  margin: 3px 8px 5px;
+  flex: 1;
   justify-content: flex-start;
 }
 .files-workspace-select > span:nth-child(2) { min-width: 0; flex: 1; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

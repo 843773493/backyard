@@ -75,8 +75,8 @@ async def prepare_goal_context(runtime: PersistentTaskRuntime, admission: Execut
         admission.session_id, admission.thread_id, message, source_id=GOAL_STATE_SOURCE,
         idempotency_key=key, context_mode="state",
     ) is None:
-        await runtime._orchestrator.publish_runtime_context(
-            admission.session_id, message, thread_id=admission.thread_id, source_id=GOAL_STATE_SOURCE,
+        await runtime._dispatcher.publish_context(
+            admission.session_id, admission.thread_id, message, source_id=GOAL_STATE_SOURCE,
             idempotency_key=key, context_mode="state",
         )
     if state.status != GoalStatus.budget_limited:
@@ -118,8 +118,8 @@ async def _submit(runtime: PersistentTaskRuntime, goal: SessionGoalStateDTO,
     if wakeup is None:
         if dispatch.message is None:
             raise RuntimeError("任务已记录投递，但原准入回执缺失")
-        await runtime._orchestrator.submit_runtime_event(
-            goal.session_id, dispatch.message, thread_id=goal.thread_id, source_id=dispatch.source_id,
+        await runtime._dispatcher.submit(
+            goal.session_id, goal.thread_id, dispatch.message, source_id=dispatch.source_id,
             idempotency_key=key, queue_dispatch_policy="after_execution", background=True,
             task_trigger="goal",
         )

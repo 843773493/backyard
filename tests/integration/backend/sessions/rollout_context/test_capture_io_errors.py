@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import os
 from dataclasses import asdict
@@ -17,6 +18,7 @@ from app.container import AppContainer
 from app.core.execution_identity import get_current_gateway_id
 from app.core.trace_middleware import TraceMiddleware
 from app.schemas.internal_v2.session import SessionDTO
+from app.services.infrastructure.rollout_context.checkpoint import fork_owner
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -79,10 +81,28 @@ async def test_public_fork_capture_io_failure_keeps_original_and_can_retry(
     app.dependency_overrides[sessions.verify_local_token] = lambda: "test-local-token"
     app.dependency_overrides[sessions.get_session_context_fork_service] = lambda: container.session_context_fork_service
     headers = {"X-BoxTeam-Gateway-Id": get_current_gateway_id()}
+    endpoint = f"/api/v1/sessions/{source.session_id}/fork-context"
+    body = request.model_dump(mode="json")
+    key = container.session_context_fork_service._creation_key(request.idempotency_key)
+    catalog = container.session_service.path_resolver.catalog_store
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://workspace", headers=headers) as client:
+        if fault in {"marker_read", "manifest_read", "control_read"}:
+            observe = fork_owner.observe_phase
+
+            async def interrupt_after_marker(operation_id, phase, **kwargs):
+                await observe(operation_id, phase, **kwargs)
+                if operation_id == key and phase == "copy.source.before_captured_cas":
+                    raise asyncio.CancelledError("模拟冻结制品发布后中断")
+
+            # 首次物化直接消费已冻结的内存结果；只有恢复同一操作才重读制品。
+            with monkeypatch.context() as patch:
+                patch.setattr(fork_owner, "observe_phase", interrupt_after_marker)
+                with pytest.raises(asyncio.CancelledError, match="冻结制品发布后中断"):
+                    await client.post(endpoint, json=body)
+            assert catalog.get_creation_record(key).state == "preparing"
         with monkeypatch.context() as patch:
             patch.setattr(owner, operation, denied)
-            failed = await client.post(f"/api/v1/sessions/{source.session_id}/fork-context", json=request.model_dump(mode="json"))
+            failed = await client.post(endpoint, json=body)
         assert failed.status_code == 500, failed.text
         stage = "publication" if fault in {"scan", "marker_write", "marker_replace"} else fault
         assert "artifact=fork_capture stage=" + stage in caplog.text
@@ -93,12 +113,11 @@ async def test_public_fork_capture_io_failure_keeps_original_and_can_retry(
         assert failed.headers["X-Request-ID"] == failed.json()["request_id"]
         assert canonical.read_bytes() == original
         assert {item.session_id for item in (await container.session_service.list()).items} == original_sessions
-        key = container.session_context_fork_service._creation_key(request.idempotency_key)
-        record = container.session_service.path_resolver.catalog_store.get_creation_record(key)
+        record = catalog.get_creation_record(key)
         assert record.state == "aborted"
         assert str(container.workspace_root) not in str(asdict(record))
         retry = request.model_copy(update={"idempotency_key": f"fork-{uuid4().hex}"})
-        recovered = await client.post(f"/api/v1/sessions/{source.session_id}/fork-context", json=retry.model_dump(mode="json"))
+        recovered = await client.post(endpoint, json=retry.model_dump(mode="json"))
         assert recovered.status_code == 200, recovered.text
         result = recovered.json()["data"]
         target_session, target_thread = result["session"]["session_id"], result["thread_id"]

@@ -3,12 +3,12 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ChildThreadSummary, TurnDetail } from "../../../types/backend";
-import type { useChildThreadConversation } from "../../../hooks/sessionTurnHistory/useChildThreadConversation";
+import type { useInlineThreadConversation } from "../../../hooks/session/useInlineThreadConversation";
 import type { ChildThreadForkPoint } from "./ChildThreadConversation";
 import {
   childThreadStatusClass,
   childThreadStatusLabel,
-} from "../../../state/childThreadDisplay";
+} from "./childThreadStatus";
 import ChildThreadPanel from "./ChildThreadPanel";
 import { ChatItemMenuContext, type ChatItemMenuRequest } from "../../chat/itemContextMenu";
 import { VirtuosoMockContext } from "react-virtuoso";
@@ -56,7 +56,6 @@ function thread(
     delegation_id: `del_child_${index}`,
     title: `委派：子任务 ${index}`,
     created_at: "2026-09-15T12:00:00Z",
-    collaboration_state: "published",
     admission_state: "bound",
     status: "running",
     subagent_type: "general-purpose",
@@ -86,8 +85,8 @@ function panelProps(overrides: {
       selectionIntent: null,
       submissionRecovery: null,
       snapshot: { history: null, report: null, view: "history" as const, draft: "", loading: false, sending: false, error: null, accepted: null, paged: false },
-      selectThread: () => {}, selectThreadForOwner: () => {}, close: () => {}, setDraft: () => {},
-    loadProcessDetails: async () => {}, refresh: async () => {}, openReport: async () => {}, loadEarlier: async () => {}, send: async () => {}, isUnread: () => false,
+      submitBlocked: null, selectThread: () => {}, selectThreadForOwner: () => {}, close: () => {}, setDraft: () => {},
+    loadProcessDetails: async () => {}, refresh: async () => {}, refreshAfterSubmission: async () => {}, openReport: async () => {}, loadEarlier: async () => {}, send: async () => {}, isUnread: () => false,
       retainExecutionBodies: async () => {}, reportHistoryError: () => {},
     },
   };
@@ -101,7 +100,7 @@ function openThreadMenu(renderer: ReactTestRenderer, threadId: string) {
 }
 
 describe("子会话线程面板", () => {
-  test("打开菜单后报告更新保持原行和 Fork 目标，关闭后恢复目录排序", () => {
+  test("打开菜单后报告更新保持原行和 Fork 目标，关闭后恢复目录排序", async () => {
     const children = [thread(1), thread(2)];
     const forks: { threadId: string; point: ChildThreadForkPoint }[] = [];
     const opened: ChildThreadSummary[] = [];
@@ -126,7 +125,7 @@ describe("子会话线程面板", () => {
       const childRows = () => renderer.root.findAllByType("article")
         .map(item => item.props["data-thread-id"]).filter(id => id?.startsWith("thr_child_"));
       expect(childRows()).toEqual([children[0].thread_id, completed.thread_id]);
-      act(() => menu?.actions.find(action => action.id === "forkThread")?.run());
+      await act(async () => { await menu?.actions.find(action => action.id === "forkThread")?.run(); });
       expect(forks).toEqual([{ threadId: children[1].thread_id, point: {} }]);
       act(() => menu?.onVisibilityChange?.(false));
       expect(childRows()).toEqual([completed.thread_id, children[0].thread_id]);
@@ -192,7 +191,8 @@ describe("子会话线程面板", () => {
         { id: "child_after", kind: "reasoning", projection: "detail", status: "completed",
           source: { message_sequence: 3, item_id: "child_item_after", logical_item_ordinal: 3 }, text: "压缩后思考" },
         { id: "child_final", kind: "final_text", projection: "detail", status: "completed", final: true,
-          source: { message_sequence: 4, item_id: "child_item_final", logical_item_ordinal: 4 }, text: "最终响应" },
+          source: { message_sequence: 4, item_id: "child_item_final", logical_item_ordinal: 4,
+            fork_point: { view_id: "view_child_final", view_revision: 4 } }, text: "最终响应" },
         { id: "child_context", kind: "context_notice", projection: "summary", context_kind: "agent_instructions",
           source: { message_sequence: 0, turn_id: "turn_child_order" }, context_model_call_id: "child_call",
           context_anchor: "before_user_message", context_anchor_ordinal: 0,
@@ -200,7 +200,7 @@ describe("子会话线程面板", () => {
       ],
     };
     const props = panelProps();
-    const conversation: ReturnType<typeof useChildThreadConversation> = {
+    const conversation: ReturnType<typeof useInlineThreadConversation> = {
       ...props.conversation,
       selectedThread: selected,
       snapshot: { ...props.conversation.snapshot, history: {
@@ -243,7 +243,7 @@ describe("子会话线程面板", () => {
     expect(sources()).toEqual([expected[3]]);
     act(() => { forkAt("child_item_final"); });
     expect(clicks).toEqual([{ threadId: selected.thread_id, point: {
-      sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision, itemId: "child_item_final",
+      sourceViewId: "view_child_final", sourceViewRevision: 4, itemId: "child_item_final",
     } }]);
     const toggle = renderer!.root.findByProps({ className: "chat-thinking-toggle" });
     await act(async () => { await toggle.props.onClick(); });
@@ -268,7 +268,7 @@ describe("子会话线程面板", () => {
       menu!.actions.find(action => action.id === "forkItem")!.run();
     });
     expect(clicks).toEqual([{ threadId: selected.thread_id, point: {
-      sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision, itemId: "child_item_final",
+      sourceViewId: "view_child_final", sourceViewRevision: 4, itemId: "child_item_final",
     } }, { threadId: selected.thread_id, point: {
       sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision, itemId: "child_item_after",
     } }]);
@@ -297,8 +297,7 @@ describe("子会话线程面板", () => {
             title: "委派：等待中任务",
           }),
           thread(3, {
-            collaboration_state: "cancelled",
-            admission_state: "pending",
+            admission_state: "cancelled",
             status: "failed",
           }),
         ]}
@@ -323,7 +322,7 @@ describe("子会话线程面板", () => {
 
   test("空态与错误态互斥展示", () => {
     const emptyHtml = renderToStaticMarkup(<ChildThreadPanel {...panelProps()} mainThreadId={null} />);
-    expect(emptyHtml).toContain("当前会话还没有子 Thread");
+    expect(emptyHtml).toContain("当前会话还没有子线程");
 
     const errorHtml = renderToStaticMarkup(
       <ChildThreadPanel
@@ -333,12 +332,12 @@ describe("子会话线程面板", () => {
     );
     expect(errorHtml).toContain("会话线程加载失败");
     expect(errorHtml).toContain("会话目录索引异常");
-    expect(errorHtml).not.toContain("当前会话还没有子 Thread");
+    expect(errorHtml).not.toContain("当前会话还没有子线程");
 
     const noSessionHtml = renderToStaticMarkup(
       <ChildThreadPanel {...panelProps()} sessionId="" />,
     );
-    expect(noSessionHtml).toContain("选择会话后查看其 Thread");
+    expect(noSessionHtml).toContain("选择会话后查看其线程");
   });
 
   test("主 Thread 直接展示为列表项并打开对话", () => {
@@ -350,12 +349,12 @@ describe("子会话线程面板", () => {
         onOpenMainThread={() => opened.push(props.mainThreadId)} />); });
       expect(tree.root.findAllByProps({ "data-thread-id": props.mainThreadId })).toHaveLength(1);
       expect(tree.root.findAllByProps({ className: "empty-state" })).toHaveLength(0);
-      act(() => tree.root.findByProps({ "aria-label": "打开主 Thread 对话" }).props.onClick());
+      act(() => tree.root.findByProps({ "aria-label": "打开主线程对话" }).props.onClick());
       expect(opened).toEqual([props.mainThreadId]);
     } finally { act(() => tree?.unmount()); }
   });
 
-  test("只在加载失败时显示重试按钮，会话缺失时禁用", () => {
+  test("只在加载失败时显示重试按钮，会话缺失时不提供重试", () => {
     let refreshes = 0;
     let renderer: ReactTestRenderer;
     act(() => {
@@ -368,12 +367,11 @@ describe("子会话线程面板", () => {
       );
     });
 
-    const refreshButton = renderer!.root.findByProps({
-      "aria-label": "刷新会话线程",
-    });
+    act(() => renderer!.root.findByProps({ className: "panel-feedback-toggle" }).props.onClick());
+    const refreshButton = renderer!.root.findAllByType("button").find(button => button.props["aria-label"] === "重试")!;
     act(() => refreshButton.props.onClick());
     expect(refreshes).toBe(1);
-    expect(refreshButton.props.disabled).toBe(false);
+    expect(refreshButton.props.disabled).toBeFalsy();
     renderer!.unmount();
 
     let disabledRenderer: ReactTestRenderer;
@@ -382,10 +380,8 @@ describe("子会话线程面板", () => {
         <ChildThreadPanel {...panelProps()} sessionId="" error="请求失败" />,
       );
     });
-    const disabledButton = disabledRenderer!.root.findByProps({
-      "aria-label": "刷新会话线程",
-    });
-    expect(disabledButton.props.disabled).toBe(true);
+    act(() => disabledRenderer!.root.findByProps({ className: "panel-feedback-toggle" }).props.onClick());
+    expect(disabledRenderer!.root.findAllByProps({ "aria-label": "重试" })).toHaveLength(0);
     disabledRenderer!.unmount();
   });
 
@@ -403,7 +399,7 @@ describe("子会话线程面板", () => {
       );
     });
 
-    const mainRow = renderer!.root.findAllByType("button").find(node => node.props["aria-label"] === "打开主 Thread 对话")!;
+    const mainRow = renderer!.root.findAllByType("button").find(node => node.props["aria-label"] === "打开主线程对话")!;
     expect(mainRow.props.disabled).toBe(true);
     act(() => mainRow.props.onClick());
     expect(selected).toEqual([]);
@@ -431,7 +427,7 @@ describe("子会话线程面板", () => {
     expect(renderer!.root.findAllByProps({ className: "codicon codicon-debug" })).toHaveLength(0);
     expect(renderer!.root.findAllByType("button").filter(node => String(node.props["aria-label"]).startsWith("调试子线程："))).toHaveLength(0);
     act(() => rows[0]!.props.onClick());
-    const mainRow = renderer!.root.findAllByType("button").find(node => node.props["aria-label"] === "打开主 Thread 对话")!;
+    const mainRow = renderer!.root.findAllByType("button").find(node => node.props["aria-label"] === "打开主线程对话")!;
     act(() => mainRow.props.onClick());
     expect(selected).toEqual(["thr_child_1", "thr_main_canonical"]);
     // 打开对话仍保留真实执行状态与当前编辑器的选中态。
@@ -475,21 +471,9 @@ describe("子会话线程面板", () => {
         await menu!.actions.find(action => action.id === "copyThreadId")!.run();
       });
       expect(written).toEqual(["thr_child_1"]);
-      const noticeSlot = renderer!.root.findByProps({
-        className: "child-thread-notice-slot",
-      });
-      const notice = renderer!.root.findByProps({
-        className: "child-thread-notice",
-      });
-      expect(textOf(notice)).toContain("已复制 child thread ID");
-      expect(notice.findAllByType("span")[0].children[0]).toBe("已复制 child thread ID: thr_child_1");
-      expect(noticeSlot.findByProps({ className: "child-thread-notice" })).toBeDefined();
-      await act(async () => {
-        renderer!.root.findByProps({ "aria-label": "关闭提示" }).props.onClick();
-      });
-      expect(
-        renderer!.root.findAllByProps({ className: "child-thread-notice-slot" }),
-      ).toHaveLength(0);
+      expect(renderer!.root.findByProps({ className: "feedback-announcement" }).children).toEqual(["已复制 child thread ID: thr_child_1"]);
+      expect(renderer!.root.findByProps({ className: "child-thread-icon codicon codicon-check" })).toBeDefined();
+      expect(renderer!.root.findAllByProps({ className: "child-thread-notice-slot" })).toHaveLength(0);
       renderer!.unmount();
     } finally {
       Object.defineProperty(navigator, "clipboard", {

@@ -719,7 +719,7 @@ async def test_inflight_old_prefix_gets_one_successor_with_shared_deadline_and_o
     try:
         first = await compactor.request(
             owner, agent_id="default", item_ids=tuple(item.item_id for item in items[:2]),
-            model_plan=compactor._config.freeze_model_plan_binding("default", "summary"),
+            model_plan=compactor._config.freeze_model_plan("default", "summary"),
         )
         async with asyncio.timeout(10):
             await entered.wait()

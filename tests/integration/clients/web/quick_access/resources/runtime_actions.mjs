@@ -285,8 +285,9 @@ try {
     await route.continue();
   }, { times: 1 });
   await sessionRow.locator('.resource-action-cancel').click();
-  await expect(sessionPanel.locator('.resource-notice')).toContainText('未能终止。');
-  await expect(sessionPanel.locator('.resource-notice details')).toContainText('资源版本已变化');
+  await sessionPanel.getByRole('button', { name: /未能终止/ }).click();
+  await expect(page.locator('.panel-feedback-details')).toContainText('资源版本已变化');
+  await page.keyboard.press('Escape');
   // 原 loader 在强制重读时卸载资源行，刷新后重新展开权威版本。
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.locator('.resource-tree-chevron').click();
@@ -332,8 +333,9 @@ try {
     await route.abort('failed');
   }, { times: 1 });
   await browserStopRow.locator('.resource-action-cancel').click();
-  await expect(sessionPanel.locator('.resource-notice')).toContainText('未能关闭。');
-  await expect(sessionPanel.locator('.resource-notice details')).toContainText('fetch');
+  await sessionPanel.getByRole('button', { name: /未能关闭/ }).click();
+  await expect(page.locator('.panel-feedback-details')).toContainText('fetch');
+  await page.keyboard.press('Escape');
   await expect.poll(() => result.requests.some(item => item.phase === 'session-stop-browser-unknown' && item.method === 'GET'
     && item.path === `/api/v1/sessions/${sessions[0].session_id}/resources`)).toBe(true);
   const stoppedBrowser = await current(a, stopBrowser.resource_id);

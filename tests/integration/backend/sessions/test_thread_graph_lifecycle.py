@@ -37,6 +37,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     thread_message_history_client as thread_message_history_client,  # noqa: PLC0414 - 复用真实 HTTP 入口
 )
 from tests.support.rollout.execution import _session
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 def _durable_snapshot(
@@ -99,7 +100,7 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
         for thread in threads
     }
     assemblies = {
-        thread: saver.list_context_assemblies(session_id, thread)
+        thread: read_retained_request_snapshots(saver._storage, session_id, thread)
         for thread in threads
     }
     sealed_bytes = {}
@@ -187,7 +188,7 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
     assert _durable_snapshot(case, session_id, threads) == durable_before
     for thread in threads:
         assert saver.load_context_source_control_states(ContextSourceOwnerKey(session_id, thread)) == control_states[thread]
-        restored = saver.list_context_assemblies(session_id, thread)
+        restored = read_retained_request_snapshots(saver._storage, session_id, thread)
         restored_sealed = {
             assembly.assembly_id: assembly.to_dict()
             for assembly in restored if assembly.seal_binding is not None
@@ -206,7 +207,7 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
     assert all(case.tracker.snapshot(session_id, thread).residency == "cold" for thread in (main, sibling))
     for thread in threads:
         assert saver.load_context_source_control_states(ContextSourceOwnerKey(session_id, thread)) == control_states[thread]
-        restored = saver.list_context_assemblies(session_id, thread)
+        restored = read_retained_request_snapshots(saver._storage, session_id, thread)
         restored_sealed = {
             assembly.assembly_id: assembly.to_dict()
             for assembly in restored if assembly.seal_binding is not None
@@ -231,7 +232,7 @@ async def test_real_cold_nonempty_http_history_preserves_graph_binding_until_rea
     assert case.tracker.snapshot(session_id, sibling).residency == "cold"
     for thread in (main, child, sibling):
         assert saver.load_context_source_control_states(ContextSourceOwnerKey(session_id, thread)) == control_states[thread]
-        restored = saver.list_context_assemblies(session_id, thread)
+        restored = read_retained_request_snapshots(saver._storage, session_id, thread)
         restored_sealed = {
             assembly.assembly_id: assembly.to_dict()
             for assembly in restored if assembly.seal_binding is not None

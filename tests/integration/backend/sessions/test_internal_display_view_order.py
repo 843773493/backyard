@@ -37,6 +37,9 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 from app.services.infrastructure.rollout_context.checkpoint.reader import (
     RolloutContextReader,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    add_turn_coordinate,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutReadSnapshot,
 )
@@ -301,20 +304,13 @@ def _seed_rollout(
         view_id = str(branch_row[0])
         connection.execute(
             "INSERT INTO storage_commits "
-            "(commit_id, transaction_id, first_message_sequence, last_message_sequence, "
-            "jsonl_start_offset, jsonl_end_offset, first_control_sequence, "
-            "last_control_sequence, jsonl_fsync_at, status, created_at, committed_at, "
-            "commit_kind, commit_mode, jsonl_offset_before, jsonl_offset_after, "
-            "jsonl_record_count, subject_id, idempotency_key, outcome, metadata_json) "
-            "VALUES (1, 'fixture-transaction', NULL, NULL, 0, ?, NULL, NULL, ?, "
-            "'committed', ?, ?, 'item_convergence', 'item_bearing', 0, ?, ?, ?, "
+            "(commit_id, jsonl_start_offset, jsonl_end_offset, status, created_at, commit_kind, commit_mode, "
+            "jsonl_record_count, subject_id, idempotency_value, outcome, metadata_json) "
+            "VALUES (1, 0, ?, 'committed', ?, 'item_convergence', 'item_bearing', ?, ?, "
             "'fixture-items', NULL, '{}')",
             (
                 len(jsonl_bytes),
-                _UPDATED_AT,
                 _CREATED_AT,
-                _UPDATED_AT,
-                len(jsonl_bytes),
                 len(items),
                 items[0][0].item_id,
             ),
@@ -417,17 +413,8 @@ def _seed_rollout(
                     _UPDATED_AT,
                 ),
             )
-            connection.execute(
-                "INSERT INTO context_view_turns "
-                "(view_id, turn_id, logical_turn_ordinal, user_message_sequence, "
-                "root_input_item_id, fork_lineage_json) VALUES (?, ?, ?, ?, ?, '{}')",
-                (
-                    view_id,
-                    spec.turn_id,
-                    spec.ordinal,
-                    spec.item_sequence,
-                    root_item_id,
-                ),
+            add_turn_coordinate(
+                connection, view_id, (spec.turn_id, spec.ordinal, spec.item_sequence, None, root_item_id),
             )
 
         for execution_id in dict.fromkeys(_internal_execution_id(spec) for spec in displays):
@@ -571,6 +558,39 @@ def _turn_specs(count: int) -> tuple[TurnSpec, ...]:
         TurnSpec(f"job-{ordinal:04d}", ordinal, ordinal, ordinal)
         for ordinal in range(1, count + 1)
     )
+
+
+def test_turn_id_lookup_does_not_walk_unrequested_view_coordinates(history_environment):
+    environment = history_environment(turns=_turn_specs(2048), displays=())
+    with environment.open_snapshot() as snapshot:
+        # 两个稀疏定位只查相应坐标，扫描这份视图会在 SQLite 步数上限处失败。
+        snapshot.connection.set_progress_handler(lambda: 1, 1500)
+        try:
+            rows = environment.storage.storage.read_context_turn_ids(
+                snapshot, environment.view_id, ["job-2048", "absent", "job-0002"],
+            )
+        finally:
+            snapshot.connection.set_progress_handler(None, 0)
+    assert [(row[0], row[3]) for row in rows] == [("job-0002", 2), ("job-2048", 2048)]
+
+
+def test_sparse_internal_history_page_skips_normal_turns(history_environment):
+    # 一条内部活动位于 2048 条普通 Turn 之前。尾页在两个方向上都通过稀疏索引定位。
+    turns = tuple(TurnSpec(f"job-{ordinal:04d}", ordinal, ordinal + 1, ordinal + 1)
+                  for ordinal in range(1, 2049))
+    environment = history_environment(turns=turns, displays=(DisplaySpec(1, 1),))
+    with environment.open_snapshot() as snapshot:
+        snapshot.connection.set_progress_handler(lambda: 1, 5000)
+        try:
+            page = environment.storage.storage.read_internal_execution_history_page(
+                snapshot, environment.view_id, direction="before", anchor_logical_item_ordinal=2049,
+                lower_logical_item_ordinal=None, upper_logical_item_ordinal=2049,
+                snapshot_upper_logical_item_ordinal=2049, limit=1, outline=True,
+            )
+        finally:
+            snapshot.connection.set_progress_handler(None, 0)
+    assert [entry.item.item_id for entry in page.entries if entry.item is not None] == ["internal-item-1"]
+    assert not page.has_more
 
 
 def _load_history(

@@ -123,6 +123,33 @@ def test_restart_reconciles_operation_against_current_server_configuration(
     )
 
 
+@pytest.mark.parametrize(("change", "reason"), [
+    (None, None),
+    ("failed", "operation_failed"),
+    ("removed", "connection_not_ready"),
+    ("replaced", "connection_replaced"),
+    ("configuration", "connection_configuration_changed"),
+])
+def test_continuation_uses_the_original_operation_and_current_publication(
+    connection_case: ConnectionCase, change: str | None, reason: str | None,
+) -> None:
+    case = connection_case
+    operation = case.operation.model_copy(update={"status": "succeeded", "stage": "complete"})
+    if change == "failed":
+        operation = operation.model_copy(update={"status": "failed"})
+    elif change == "removed":
+        case.owner.list_servers.return_value = []
+    elif change == "configuration":
+        case.owner.server_configuration.return_value = replace(case.server, enabled=False)
+    case.operations.continuation_operation.return_value = (
+        operation, case.operations.configuration_ref.return_value, change == "replaced",
+    )
+
+    assert case.service.continuation_block_reason(
+        operation.operation_id, connection_id=operation.connection_id,
+    ) == reason
+
+
 async def test_management_observers_share_baseline_and_read_only_changed_connection(
     connection_case: ConnectionCase,
 ) -> None:

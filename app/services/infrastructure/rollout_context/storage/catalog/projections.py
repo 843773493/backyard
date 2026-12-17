@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
+from zlib import compress, decompressobj
 
 from app.domain.itemized.derived_execution import BoundedDerivedText, DerivedTextField
 from app.domain.itemized.enums import (
@@ -15,6 +17,7 @@ from app.domain.itemized.enums import (
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
+    RolloutReadSnapshot,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
@@ -23,24 +26,84 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 )
 
 _VISIBLE_TEXT_LIMIT = 64 * 1024
+# 零长度 BLOB 的正文可在已有 canonical Item 边界内读取；压缩正文始终非空。
+CANONICAL_PROJECTION_BODY = b""
+_CANONICAL_BODY_LIMIT = 32 * 1024
 _RECENT_TEXT = (("question", 2048), ("summary", 3072), ("previous_reply", 2048))
 
-_READ_VIEW_TEXT = """
-WITH candidate_block AS MATERIALIZED (
-    SELECT block_ordinal FROM context_view_text_bounds
-    WHERE view_id=:view AND facet=:facet AND first_ordinal<=:cutoff
-    ORDER BY first_ordinal DESC LIMIT 1
+_READ_VIEW_TEXT = {facet: f"""
+WITH selected_set AS MATERIALIZED (
+    SELECT sets.set_sequence,sets.directory_id,sets.prefix_end
+    FROM context_views view JOIN context_block_sets sets ON sets.set_sequence=view.block_set_sequence
+    WHERE view.view_id=:view
+), prefix_boundary AS MATERIALIZED (
+    SELECT MAX(member.logical_item_ordinal) AS last_ordinal FROM context_membership_items member
+    WHERE member.block_id=(
+        SELECT block_id FROM context_block_page_entries
+        WHERE page_id=(
+            SELECT page_id FROM context_block_page_refs
+            WHERE directory_id=(SELECT directory_id FROM selected_set) AND page_ordinal<(SELECT prefix_end FROM selected_set)
+            ORDER BY page_ordinal DESC LIMIT 1
+        )
+        ORDER BY block_ordinal DESC LIMIT 1
+    )
+), directory_candidate AS MATERIALIZED (
+    SELECT page_id,{facet}_ordinal FROM context_block_page_refs
+    WHERE directory_id=(SELECT directory_id FROM selected_set)
+      AND {facet}_ordinal<=MIN(:cutoff,(SELECT last_ordinal FROM prefix_boundary))
+    ORDER BY {facet}_ordinal DESC LIMIT 1
+), candidate_page AS MATERIALIZED (
+    SELECT page_id,{facet}_ordinal FROM directory_candidate
+    UNION ALL
+    SELECT page_id,{facet}_ordinal FROM context_block_page_refs
+    WHERE owner_set=(SELECT set_sequence FROM selected_set) AND {facet}_ordinal<=:cutoff
+    ORDER BY {facet}_ordinal DESC LIMIT 1
+), candidate_block AS MATERIALIZED (
+    SELECT block_id FROM candidate_page
+    CROSS JOIN context_block_page_entries entry USING(page_id)
+    WHERE entry.{facet}_ordinal<=:cutoff
+    ORDER BY entry.{facet}_ordinal DESC LIMIT 1
 ), selected AS MATERIALIZED (
-    SELECT member.item_id FROM candidate_block candidate
-    CROSS JOIN context_view_item_blocks refs ON refs.view_id=:view AND refs.block_ordinal=candidate.block_ordinal
-    CROSS JOIN context_text_members member ON member.block_id=refs.block_id AND member.facet=:facet
+    SELECT member.item_sequence FROM candidate_block candidate
+    CROSS JOIN context_text_members member ON member.block_id=candidate.block_id AND member.facet=:facet
     WHERE member.logical_item_ordinal<=:cutoff
     ORDER BY member.logical_item_ordinal DESC LIMIT 1
 )
-SELECT selected.item_id, substr(CAST(projection.content AS BLOB), 1, :limit)
+SELECT item.item_id, projection.content
 FROM candidate_block LEFT JOIN selected ON 1
-LEFT JOIN item_projections projection USING(item_id)
-"""
+LEFT JOIN item_catalog item USING(item_sequence)
+LEFT JOIN item_projections projection ON projection.item_sequence=selected.item_sequence
+""" for facet, _ in _RECENT_TEXT}
+
+
+def pack_projection_text(text: str) -> str | bytes:
+    """短文本直接存 UTF-8；较长预览按单条记录压缩。"""
+    raw = text.encode("utf-8")
+    if len(raw) < 128:
+        return text
+    packed = compress(raw, level=1)
+    return packed if len(packed) < len(raw) else text
+
+
+def unpack_projection_text(value: str | bytes) -> str:
+    if isinstance(value, bytes):
+        decoder = decompressobj()
+        raw = decoder.decompress(value, _VISIBLE_TEXT_LIMIT * 4)
+        if not decoder.eof:
+            raise RuntimeError("item_projections 压缩文本不完整或超过单条预览上限")
+        return raw.decode("utf-8")
+    return strict_text(value, field="item_projections.content", allow_empty=True)
+
+
+def download_confirmation_preview(text: str) -> str:
+    """历史轮廓只内联待用户确认的下载回执；其余工具正文按需读 canonical。"""
+    if not text.lstrip().startswith("{"):
+        return ""
+    try:
+        receipt = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return ""
+    return text if isinstance(receipt, dict) and receipt.get("state") == "awaiting_user_confirmation" else ""
 
 
 def _preview_text_parts(value: object) -> Iterator[str]:
@@ -87,7 +150,7 @@ def _projection_text_parts(item: CanonicalItemRecord) -> Iterator[str]:
                 yield call["name"]
                 separator = ", "
     elif item.semantic_kind == SemanticKind.TOOL_RESULT:
-        value = payload.get("content") if isinstance(payload, Mapping) else None
+        value = payload.get("content") if isinstance(payload, Mapping) else payload
         yield from _preview_text_parts(value)
     elif item.semantic_kind == SemanticKind.COMPACTION_SUMMARY:
         value = payload.get("summary") if isinstance(payload, Mapping) else None
@@ -115,12 +178,9 @@ def _projection_bool(value: object, *, field: str) -> int:
 
 
 def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
-    if len(row) != 20:
-        raise RuntimeError("item_projections 字段数量不一致")
     (
         item_sequence,
         item_id,
-        projection_id,
         semantic_kind,
         payload_kind,
         status,
@@ -131,11 +191,8 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
         content,
         content_length,
         content_truncated,
-        has_reasoning,
-        has_tool_calls,
         phase,
         content_hash,
-        projection_version,
         created_at,
         updated_at,
     ) = row
@@ -145,9 +202,6 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
     if item_sequence == 0:
         raise RuntimeError("item_projections.item_sequence 必须大于 0")
     item_id = strict_text(item_id, field="item_projections.item_id")
-    projection_id = strict_text(projection_id, field="item_projections.id")
-    if projection_id != item_id:
-        raise RuntimeError(f"item_projections.id 与 item_id 不一致: {item_id}")
     semantic_kind = strict_text(
         semantic_kind, field=f"item_projections.semantic_kind:{item_id}"
     )
@@ -178,11 +232,7 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
     wire_role = strict_optional_text(
         wire_role, field=f"item_projections.wire_role:{item_id}"
     )
-    content = strict_text(
-        content,
-        field=f"item_projections.content:{item_id}",
-        allow_empty=True,
-    )
+    content = unpack_projection_text(content)
     content_length = strict_non_negative_int(
         content_length, field=f"item_projections.content_length:{item_id}"
     )
@@ -194,27 +244,16 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
         and (len(content) != _VISIBLE_TEXT_LIMIT or content_length <= len(content))
     ) or (not content_truncated and content_length != len(content)):
         raise RuntimeError(f"item_projections.content_length/truncated 不一致: {item_id}")
-    has_reasoning = _projection_bool(
-        has_reasoning, field=f"item_projections.has_reasoning:{item_id}"
-    )
-    has_tool_calls = _projection_bool(
-        has_tool_calls, field=f"item_projections.has_tool_calls:{item_id}"
-    )
     phase = strict_optional_text(phase, field=f"item_projections.phase:{item_id}")
     content_hash = strict_text(
         content_hash, field=f"item_projections.content_hash:{item_id}"
     )
-    projection_version = strict_non_negative_int(
-        projection_version, field=f"item_projections.projection_version:{item_id}"
-    )
-    if projection_version == 0:
-        raise RuntimeError(f"item_projections.projection_version 必须大于 0: {item_id}")
     created_at = strict_text(created_at, field=f"item_projections.created_at:{item_id}")
     updated_at = strict_text(updated_at, field=f"item_projections.updated_at:{item_id}")
     return {
         "item_sequence": item_sequence,
         "item_id": item_id,
-        "id": projection_id,
+        "id": item_id,
         "semantic_kind": semantic_kind,
         "payload_kind": payload_kind,
         "status": status,
@@ -225,11 +264,11 @@ def _decode_item_projection_row(row: tuple[object, ...]) -> dict[str, object]:
         "content": content,
         "content_length": content_length,
         "content_truncated": content_truncated,
-        "has_reasoning": has_reasoning,
-        "has_tool_calls": has_tool_calls,
+        "has_reasoning": int(semantic_kind == SemanticKind.REASONING),
+        "has_tool_calls": int(semantic_kind == SemanticKind.TOOL_CALL),
         "phase": phase,
         "content_hash": content_hash,
-        "projection_version": projection_version,
+        "projection_version": 1,
         "created_at": created_at,
         "updated_at": updated_at,
     }
@@ -243,9 +282,11 @@ class RolloutProjectionMixin:
         if view_id is None:
             return None
         row = connection.execute(
-            "SELECT member.logical_item_ordinal FROM (SELECT block_id FROM context_view_item_blocks "
-            "WHERE view_id=? ORDER BY block_ordinal DESC LIMIT 1) tail "
-            "CROSS JOIN context_membership_items member USING(block_id) "
+            "SELECT member.logical_item_ordinal FROM context_views view "
+            "CROSS JOIN context_block_page_refs tail ON tail.owner_set=view.block_set_sequence "
+            "CROSS JOIN context_membership_items member ON member.block_id=(SELECT block_id "
+            "FROM context_block_page_entries WHERE page_id=tail.page_id ORDER BY block_ordinal DESC LIMIT 1) "
+            "WHERE view.view_id=? "
             "ORDER BY member.logical_item_ordinal DESC LIMIT 1", (view_id,),
         ).fetchone()
         return view_id, None if row is None else row[0]
@@ -265,7 +306,8 @@ class RolloutProjectionMixin:
     ) -> BoundedDerivedText | None:
         """在一次读事务中索引定位。指定 cut 时绝不改读 view 的实时尾部。"""
         try:
-            with self.read_connection(session_id, thread_id) as connection:
+            with self.open_read_snapshot(session_id, thread_id) as snapshot:
+                connection = snapshot.connection
                 if cut is not None:
                     view_id, upper = cut
                     if connection.execute("SELECT 1 FROM context_views WHERE view_id=?", (view_id,)).fetchone() is None:
@@ -280,11 +322,16 @@ class RolloutProjectionMixin:
                 fields = []
                 for facet, limit in _RECENT_TEXT if recent_context else _RECENT_TEXT[:1]:
                     row = connection.execute(
-                        _READ_VIEW_TEXT, {"view": view_id, "facet": facet, "cutoff": upper, "limit": limit},
+                        _READ_VIEW_TEXT[facet], {"view": view_id, "facet": facet, "cutoff": upper},
                     ).fetchone()
                     if row is not None and (row[0] is None or row[1] is None):
                         raise RuntimeError(f"命名视图的文本定位缺少投影: {view_id}/{facet}/{upper}")
-                    text = "" if row is None else row[1].decode("utf-8", errors="ignore").strip()
+                    text = ""
+                    if row is not None:
+                        item_id, packed = row
+                        text = self.read_projection_texts(
+                            session_id, thread_id, ((item_id, packed),), snapshot=snapshot,
+                        )[item_id].encode("utf-8")[:limit].decode("utf-8", errors="ignore").strip()
                     if facet == "question":
                         if required_question_id is not None and (row is None or row[0] != required_question_id):
                             raise RuntimeError(f"命名视图与实际准入正文不一致: {required_question_id}")
@@ -303,16 +350,22 @@ class RolloutProjectionMixin:
         connection: sqlite3.Connection,
         item: CanonicalItemRecord,
         commit_recorded_at: str,
+        *,
+        jsonl_length: int,
     ) -> None:
         """写入 bounded projection；updated_at 取本次提交记录时刻。"""
         # 摘要只保留前缀；逐段累计原始字符数，避免先拼接完整长正文再丢弃。
         parts: list[str] = []
         content_length = 0
-        for text in _projection_text_parts(item):
-            if content_length < _VISIBLE_TEXT_LIMIT:
-                parts.append(text[:_VISIBLE_TEXT_LIMIT - content_length])
-            content_length += len(text)
+        if item.semantic_kind != SemanticKind.REASONING:
+            for text in _projection_text_parts(item):
+                if content_length < _VISIBLE_TEXT_LIMIT:
+                    parts.append(text[:_VISIBLE_TEXT_LIMIT - content_length])
+                content_length += len(text)
         content = "".join(parts)
+        if item.semantic_kind == SemanticKind.TOOL_RESULT:
+            content = download_confirmation_preview(content) if content_length <= _VISIBLE_TEXT_LIMIT else ""
+            content_length = len(content)
         if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT, SemanticKind.COMPACTION_SUMMARY} and not content.strip():
             content, content_length = "", 0
         phase = {
@@ -324,34 +377,47 @@ class RolloutProjectionMixin:
             SemanticKind.RUNTIME_NOTICE: "runtime_notice",
             SemanticKind.COMPACTION_SUMMARY: "summary",
         }.get(item.semantic_kind)
+        packed = pack_projection_text(content)
+        if (item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT, SemanticKind.COMPACTION_SUMMARY}
+                and jsonl_length <= _CANONICAL_BODY_LIMIT and len(packed) >= 128):
+            packed = CANONICAL_PROJECTION_BODY
         result = connection.execute(
-            "INSERT INTO item_projections(item_sequence, item_id, id, semantic_kind, payload_kind, status, turn_id, turn_scope, message_group_id, wire_role, content, content_length, content_truncated, has_reasoning, has_tool_calls, phase, content_hash, projection_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO item_projections(item_sequence, content, content_length, content_truncated, is_refusal, "
+            "phase, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 item.item_sequence,
-                item.item_id,
-                item.item_id,
-                item.semantic_kind,
-                item.payload_kind,
-                item.status,
-                item.turn_id,
-                item.turn_scope,
-                item.message_group_id,
-                item.wire_role,
-                content,
+                packed,
                 content_length,
                 int(content_length > _VISIBLE_TEXT_LIMIT),
-                int(item.semantic_kind == SemanticKind.REASONING),
-                int(item.semantic_kind == SemanticKind.TOOL_CALL),
+                int(content.startswith("[拒绝]")),
                 phase,
-                item.content_hash,
-                1,
-                item.created_at,
                 commit_recorded_at,
             ),
         )
         if result.rowcount != 1:
             raise RuntimeError(f"item projection 写入影响行数异常: {item.item_id}")
 
+
+    def read_projection_texts(
+        self,
+        session_id: str,
+        thread_id: str,
+        bodies: Iterable[tuple[str, str | bytes]],
+        *,
+        checkpoint_ns: str = "",
+        snapshot: RolloutReadSnapshot | None = None,
+        connection: sqlite3.Connection | None = None,
+    ) -> dict[str, str]:
+        """只补读调用方已选定的短 canonical Item，复用同一 rollout 快照。"""
+        packed = dict(bodies)
+        ids = tuple(item_id for item_id, body in packed.items() if body == CANONICAL_PROJECTION_BODY)
+        if ids:
+            for item in self.read_items(
+                session_id, thread_id, item_ids=ids, checkpoint_ns=checkpoint_ns, snapshot=snapshot,
+                connection=connection, max_item_bytes=_CANONICAL_BODY_LIMIT,
+            ):
+                packed[item.item_id] = canonical_projection_content(item)
+        return {item_id: unpack_projection_text(body) for item_id, body in packed.items()}
 
     def read_item_projections(
         self,
@@ -361,35 +427,19 @@ class RolloutProjectionMixin:
         checkpoint_ns: str = "",
         item_ids: Iterable[str] | None = None,
     ) -> list[dict[str, object]]:
-        """读取 item 级轻量 projection，不打开 JSONL 正文。"""
+        """先读取 Item 投影，再按请求的 Item 身份补读未重复存储的正文。"""
         values = tuple(dict.fromkeys(item_ids or ()))
         try:
-            with self.read_connection(session_id, thread_id, checkpoint_ns) as connection:
-                columns = "ip.item_sequence, ip.item_id, ip.id, ip.semantic_kind, ip.payload_kind, ip.status, ip.turn_id, ip.turn_scope, ip.message_group_id, ip.wire_role, ip.content, ip.content_length, ip.content_truncated, ip.has_reasoning, ip.has_tool_calls, ip.phase, ip.content_hash, ip.projection_version, ip.created_at, ip.updated_at"
-                # 身份校验与读取共用本次选中的行，不为读取单条投影审计全部历史。
+            with self.open_read_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
                 query = (
-                    f"SELECT {columns}, ic.item_id FROM item_projections AS ip "
-                    "LEFT JOIN item_catalog AS ic ON ic.item_id = ip.item_id "
-                    "AND ic.item_sequence = ip.item_sequence "
-                    "AND ic.semantic_kind = ip.semantic_kind "
-                    "AND ic.payload_kind = ip.payload_kind "
-                    "AND ic.status = ip.status "
-                    "AND ic.turn_id IS ip.turn_id "
-                    "AND ic.turn_scope IS ip.turn_scope "
-                    "AND ic.message_group_id IS ip.message_group_id "
-                    "AND ic.wire_role IS ip.wire_role "
-                    "AND ic.content_hash = ip.content_hash "
-                    "AND ic.created_at = ip.created_at "
+                    "SELECT ic.item_sequence, ic.item_id, ic.semantic_kind, ic.payload_kind, ic.status, "
+                    "ic.turn_id, ic.turn_scope, ic.message_group_id, ic.wire_role, ip.content, "
+                    "ip.content_length, ip.content_truncated, ip.phase, ic.content_hash, ic.created_at, ip.updated_at "
+                    "FROM item_catalog AS ic CROSS JOIN item_projections AS ip ON ip.item_sequence=ic.item_sequence "
                 )
                 if values:
-                    query += f"WHERE ip.item_id IN ({','.join('?' for _ in values)}) "
-                rows = connection.execute(query + "ORDER BY ip.item_sequence", values).fetchall()
-                invalid = next((row[1] for row in rows if row[-1] is None), None)
-                if invalid is not None:
-                    raise RuntimeError(
-                        "item projection 与 canonical catalog identity/hash 不一致: "
-                        f"{invalid}"
-                    )
+                    query += f"WHERE ic.item_id IN ({','.join('?' for _ in values)}) "
+                rows = snapshot.connection.execute(query + "ORDER BY ic.item_sequence", values).fetchall()
                 if values:
                     found_ids = {
                         strict_text(row[1], field="item_projections.item_id")
@@ -403,10 +453,14 @@ class RolloutProjectionMixin:
                             "item projection 缺少请求的 canonical item: "
                             + ",".join(missing_ids)
                         )
+                texts = self.read_projection_texts(
+                    session_id, thread_id, ((row[1], row[9]) for row in rows), checkpoint_ns=checkpoint_ns,
+                    snapshot=snapshot,
+                )
         except RolloutNotMaterializedError:
             if values:
                 raise KeyError(
                     "item projection 缺少请求的 canonical item: " + ",".join(values)
                 ) from None
             return []
-        return [_decode_item_projection_row(row[:-1]) for row in rows]
+        return [_decode_item_projection_row((*row[:9], texts[row[1]], *row[10:])) for row in rows]

@@ -5,13 +5,12 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import type { FileTreeShortcutControls } from "./WorkspaceFileTree";
 import type { FileTreeShortcut } from "../../../types/backend";
 import { parentFileTreePath } from "./workspaceFileTreePaths";
-import type { FileTreeContextMenuTarget, WorkspaceFileTreeContextMenuApi } from "./useWorkspaceFileTreeContextMenu";
+import { canChangeEntry, type FileTreeContextMenuTarget, type WorkspaceFileTreeContextMenuApi } from "./useWorkspaceFileTreeContextMenu";
 
 interface WorkspaceFileTreeContextMenuProps {
   active: boolean;
   menu: WorkspaceFileTreeContextMenuApi;
   shortcuts: readonly FileTreeShortcut[];
-  defaultShortcutPaths: ReadonlySet<string>;
   shortcutControls?: FileTreeShortcutControls;
   showFileTreeMenu?: ShowFileTreeMenu;
 }
@@ -37,49 +36,30 @@ export type ShowFileTreeMenu = (request: FileTreeMenuRequest) => () => void;
 export default function WorkspaceFileTreeContextMenu(props: WorkspaceFileTreeContextMenuProps) {
   const { active, menu } = props;
   const target = menu.contextMenu;
-  const [change, setChange] = useState<{ kind: "delete" | "rename"; target: FileTreeContextMenuTarget } | null>(null);
+  const [change, setChange] = useState<{ kind: "delete" | "rename" | "file" | "directory"; target: FileTreeContextMenuTarget } | null>(null);
   const current = useRef(props);
   useLayoutEffect(() => { current.current = props; });
 
   // 菜单只随右击目标的生命周期打开，后台目录更新不会打断它的键盘焦点。
   useLayoutEffect(() => {
-    const { showFileTreeMenu, shortcuts, defaultShortcutPaths, shortcutControls, menu } = current.current;
+    const { showFileTreeMenu, shortcuts, shortcutControls, menu } = current.current;
     if (!active || !target || !showFileTreeMenu) return;
 
     const isRoot = parentFileTreePath(target.treePath) === target.treePath;
     const root = resourceFileRootUri(target.uri);
-    const canChange = root?.includes("/resources/files/") && !isRoot
-      && !target.shortcutSource && !target.createdByOperationId && (target.kind === "file" || target.kind === "directory");
+    const canChange = canChangeEntry(target);
     const perform = (id: string, label: string, failure: string, run: () => Promise<unknown>): FileTreeMenuAction => ({
       id, label, run: () => menu.runContextAction(failure, run),
     });
-    const report = (id: string, label: string, failure: string, run: () => Promise<unknown>): FileTreeMenuAction => ({
-      id, label, run: () => menu.runStatusAction(failure, run),
-    });
     const shortcutsGroup: FileTreeMenuAction[] = [];
-    if (shortcutControls && target.shortcutSource) {
-      const isDefault = defaultShortcutPaths.has(target.uri);
-      shortcutsGroup.push(
-        perform("removeShortcut", t("fileTree.menu.removeCurrentShortcut"), t("fileTree.menu.removeShortcutFailed"),
-          () => shortcutControls.remove(target.uri, false)),
-        report("updateDefaultShortcut", t(isDefault ? "fileTree.shortcut.removeCurrentAndDefault" : "fileTree.shortcut.addCurrentAndDefault"),
-          t("fileTree.shortcut.updateCurrentAndDefaultFailed"), async () => {
-            const shortcut = shortcuts.find(item => item.path === target.uri);
-            if (!shortcut) {
-              menu.onStatusChange(t("fileTree.shortcut.invalid", target.uri));
-              return;
-            }
-            if (isDefault) await shortcutControls.remove(shortcut.path, true);
-            else await shortcutControls.add(shortcut.path, shortcut.label, true);
-          }),
-      );
-    } else if (shortcutControls && target.kind === "directory") {
-      shortcutsGroup.push(
-        perform("addShortcut", t("fileTree.menu.addToCurrentShortcuts"), t("fileTree.menu.addShortcutFailed"),
-          () => shortcutControls.add(target.uri, target.label, false)),
-        perform("addDefaultShortcut", t("fileTree.shortcut.addCurrentAndDefault"), t("fileTree.shortcut.addCurrentAndDefaultFailed"),
-          () => shortcutControls.add(target.uri, target.label, true)),
-      );
+    if (shortcutControls && target.kind === "directory" && shortcutControls.entries) {
+      const isSession = shortcutControls.scope === "session";
+      const isFavorite = target.shortcutSource || shortcuts.some(item => item.path === target.uri);
+      shortcutsGroup.push(isFavorite
+        ? perform("removeShortcut", t(isSession ? "fileTree.menu.removeCurrentShortcut" : "fileTree.menu.removeWorkspaceShortcut"),
+          t("fileTree.menu.removeShortcutFailed"), () => shortcutControls.remove(target.uri))
+        : perform("addShortcut", t(isSession ? "fileTree.menu.addToCurrentShortcuts" : "fileTree.menu.addWorkspaceShortcut"),
+          t("fileTree.menu.addShortcutFailed"), () => shortcutControls.add(target.uri, target.label)));
     }
 
     return showFileTreeMenu({
@@ -87,15 +67,15 @@ export default function WorkspaceFileTreeContextMenu(props: WorkspaceFileTreeCon
       onHide: () => menu.closeContextMenu(target),
       groups: [
         [
-          perform("createFile", t("fileTree.menu.createFile"), t("fileTree.menu.createFileFailed"), () => menu.createEntry(target, "file")),
-          perform("createFolder", t("fileTree.menu.createFolder"), t("fileTree.menu.createFolderFailed"), () => menu.createEntry(target, "directory")),
+          { id: "createFile", label: t("fileTree.menu.createFile"), run: () => setChange({ kind: "file", target }) },
+          { id: "createFolder", label: t("fileTree.menu.createFolder"), run: () => setChange({ kind: "directory", target }) },
           { id: "upload", label: t("fileTree.menu.uploadLocal"), run: () => menu.requestUpload(target) },
         ],
         [
-          ...(!isRoot ? [report("copy", t("fileTree.menu.copy"), t("fileTree.menu.copyFileFailed"), () => menu.copyEntryToClipboard(target))] : []),
+          ...(!isRoot ? [perform("copy", t("fileTree.menu.copy"), t("fileTree.menu.copyFileFailed"), () => menu.copyEntryToClipboard(target))] : []),
           ...(canChange ? [perform("cut", t("fileTree.relocation.cut"), t("fileTree.menu.copyFileFailed"), () => menu.copyEntryToClipboard(target, true))] : []),
-          perform("paste", t(menu.copiedEntry?.cut ? "fileTree.relocation.pasteMove" : "fileTree.menu.paste"),
-            t("fileTree.menu.pasteFailed"), () => menu.pasteEntries(target, menu.copiedEntry?.uri)),
+          perform("paste", t("fileTree.menu.paste"),
+            t("fileTree.menu.pasteFailed"), () => menu.pasteEntries(target)),
           ...(canChange ? (["rename", "delete"] as const).map(kind => ({
             id: kind, label: t(kind === "delete" ? "fileTree.relocation.delete" : "fileTree.relocation.rename"),
             run: () => setChange({ kind, target }),
@@ -103,26 +83,35 @@ export default function WorkspaceFileTreeContextMenu(props: WorkspaceFileTreeCon
         ],
         shortcutsGroup,
         [
-          report("copyPath", t("fileTree.menu.copyPath"), t("fileTree.menu.copyPathFailed"), () => menu.copyPathToClipboard(target)),
+          perform("copyAbsolutePath", t("fileTree.menu.copyAbsolutePath"), t("fileTree.menu.copyPathFailed"), () => menu.copyPathToClipboard(target, "absolute")),
+          ...(root?.startsWith("boxteam://workspace/") && root.includes("/resources/files/root")
+            ? [perform("copyRelativePath", t("fileTree.menu.copyRelativePath"), t("fileTree.menu.copyPathFailed"), () => menu.copyPathToClipboard(target, "relative"))] : []),
           ...(!isRoot ? [perform("download", t("fileTree.menu.download"), t("fileTree.menu.downloadFailed"), () => menu.downloadEntry(target))] : []),
           perform("reveal", t("fileTree.menu.reveal"), t("fileTree.menu.revealFailed"), () => menu.revealEntry(target)),
-          perform("refresh", t("fileTree.menu.refreshRoot"), t("fileTree.menu.refreshDirectoryFailed"), () => menu.refreshTargetDirectory(target)),
+          perform("refresh", t(target.kind === "directory" ? "fileTree.menu.refreshDirectory" : "fileTree.menu.refreshParentDirectory"), t("fileTree.menu.refreshDirectoryFailed"), () => menu.refreshTargetDirectory(target)),
         ],
       ],
     });
   }, [target, active]);
 
-  return change && <WarmActionDialog
+  if (!change) return null;
+  const title = t(change.kind === "delete" ? "fileTree.relocation.delete" : change.kind === "rename"
+    ? "fileTree.relocation.rename" : change.kind === "file" ? "fileTree.menu.createFile" : "fileTree.menu.createFolder");
+  const inputLabel = change.kind === "delete" ? undefined : t(change.kind === "rename"
+    ? "fileTree.relocation.newName" : change.kind === "file" ? "fileTree.create.fileName" : "fileTree.create.directoryName");
+  return <WarmActionDialog
     open
-    title={t(change.kind === "delete" ? "fileTree.relocation.delete" : "fileTree.relocation.rename")}
+    title={title}
     description={change.kind === "delete" ? t(change.target.kind === "directory"
       ? "fileTree.relocation.confirmDeleteDirectory" : "fileTree.relocation.confirmDeleteFile", change.target.label) : undefined}
-    inputLabel={change.kind === "rename" ? t("fileTree.relocation.newName") : undefined}
+    inputLabel={inputLabel}
     initialValue={change.kind === "rename" ? change.target.label : ""}
     inputMaxLength={255}
-    confirmText={t(change.kind === "delete" ? "fileTree.relocation.delete" : "fileTree.relocation.rename")}
+    confirmText={title}
     danger={change.kind === "delete"}
     onClose={() => setChange(null)}
-    onConfirm={name => menu.changeEntry(change.target, change.kind === "rename" ? name : undefined)}
+    onConfirm={name => change.kind === "file" || change.kind === "directory"
+      ? menu.createEntry(change.target, change.kind, name)
+      : menu.changeEntry(change.target, change.kind === "rename" ? name : undefined)}
   />;
 }

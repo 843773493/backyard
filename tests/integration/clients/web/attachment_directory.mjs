@@ -65,21 +65,21 @@ try {
   // section 有显式名称，按可访问角色取得真实附件预览。
   const adding = page.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname === `/api/v1/sessions/${fixture.sessionId}/file-tree-shortcuts`);
-  await preview.getByRole("button", { name: "添加附件目录快捷路径", exact: true }).click();
+  await preview.getByRole("button", { name: "收藏附件目录到当前会话", exact: true }).click();
   const added = await adding;
   assert.equal(added.status(), 200, await added.text());
   const receipt = await added.json();
   assert.equal(added.headers()["x-request-id"], receipt.request_id);
-  assert.ok(receipt.data.effective_shortcuts.some((shortcut) => shortcut.path === fixture.directoryUri));
+  assert.ok(receipt.data.session_shortcuts.some((shortcut) => shortcut.path === fixture.directoryUri));
   const owner = await added.request().allHeaders();
   assert.equal(owner["x-boxteam-workspace-id"], fixture.workspaceId);
   assert.equal(owner["x-boxteam-target-gateway-id"], fixture.gatewayId);
   const openResult = async () => {
     await thread.getByRole("tab", { name: "文件", exact: true }).click();
     const tree = thread.getByRole("tree", { name: "工作区文件树", exact: true });
-    const shortcut = tree.locator("button.files-tree-quick-main").filter({ hasText: `附件：${fixture.attachment.name}` });
+    const shortcut = tree.locator("button.files-tree-favorite-main").filter({ hasText: `附件：${fixture.attachment.name}` });
     await shortcut.waitFor({ state: "visible" });
-    assert.equal(await shortcut.getAttribute("title"), fixture.directoryUri);
+    assert.equal(await shortcut.getAttribute("data-file-uri"), fixture.directoryUri);
     if (await shortcut.getAttribute("aria-expanded") !== "true") await shortcut.click();
     const derived = tree.getByText("derived", { exact: true }).locator("..");
     if (await derived.locator(".codicon-chevron-down").count() === 0) await derived.click();
@@ -168,7 +168,7 @@ try {
   await expect(peerThread.getByRole("region", { name: `附件预览：${fixture.attachment.name}` })).toBeVisible();
   await peerThread.getByRole("tab", { name: "文件", exact: true }).click();
   const fileTree = pane => pane.getByRole("tree", { name: "工作区文件树", exact: true });
-  const peerShortcut = fileTree(peerThread).locator("button.files-tree-quick-main").filter({ hasText: `附件：${fixture.attachment.name}` });
+  const peerShortcut = fileTree(peerThread).locator("button.files-tree-favorite-main").filter({ hasText: `附件：${fixture.attachment.name}` });
   await expect(peerShortcut).toBeVisible();
   if (await peerShortcut.getAttribute("aria-expanded") !== "true") await peerShortcut.click();
   const peerDerived = fileTree(peerThread).getByText("derived", { exact: true }).locator("..");
@@ -178,7 +178,7 @@ try {
   await expect.poll(() => readFilePreviewText(peerEditor)).toBe(fixture.edited);
 
   for (const pane of [thread, peerThread]) {
-    const root = fileTree(pane).locator(`button[title=${JSON.stringify(fixture.workspaceUri)}]`);
+    const root = fileTree(pane).locator(`button[data-file-uri=${JSON.stringify(fixture.workspaceUri)}]`);
     await expect(root).toBeEnabled();
     if (await root.getAttribute("aria-expanded") !== "true") await root.click();
   }

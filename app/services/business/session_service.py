@@ -13,7 +13,7 @@ from contextlib import (
 )
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 
@@ -97,12 +97,8 @@ from app.services.infrastructure.session_trace.trace_cursor import (
     bind_trace_cursor,
     unbind_trace_cursor,
 )
+from app.services.mapping.thread_deletion import thread_delete_result
 from app.services.mapping.trace_event_mapper import trace_event_to_dto
-
-if TYPE_CHECKING:
-    from app.services.business.thread_deletion import ThreadDeletionService
-
-from app.services.business.thread_deletion import thread_delete_result
 
 
 class SessionService:
@@ -133,7 +129,6 @@ class SessionService:
         self._job_service: JobServiceProtocol | None = None
         self._archive_stop: Callable[[str, str | None], Awaitable[None]] | None = None
         self._archive_fork_abort: Callable[[str, ThreadCreationRecord], Awaitable[bool]] | None = None
-        self._thread_deletion: ThreadDeletionService | None = None
         self._thread_archives = LifetimeScope(f"thread-archives:{workspace_id}")
         self._thread_archive_tasks: set[tuple[str, int]] = set()
         self._creation_operations = KeyLockPool()
@@ -160,15 +155,6 @@ class SessionService:
         self._archive_stop = stop
         self._archive_fork_abort = fork_abort
 
-    def bind_thread_deletion(self, service: ThreadDeletionService) -> None:
-        self._thread_deletion = service
-
-    @property
-    def thread_deletion(self) -> ThreadDeletionService:
-        if self._thread_deletion is None:
-            raise RuntimeError("Thread 删除未绑定目录 owner")
-        return self._thread_deletion
-
     async def settle_thread_creations(self, session_id: str, thread_id: str | None, *, reason: str) -> None:
         session_dir = self._path_resolver.resolve_session_node(session_id)
         with closing(SessionControlStore(session_dir / CONTROL_DATABASE_NAME)) as control:
@@ -192,6 +178,9 @@ class SessionService:
         for listener in tuple(self._change_listeners):
             listener(action, session_id)
 
+    def notify_session_archived(self, session_id: str) -> None:
+        self._notify_changed("archive_session", session_id)
+
     @classmethod
     def _infer_created_title_source(
         cls,
@@ -210,24 +199,8 @@ class SessionService:
                 f"backend_workspace_id={self._workspace_id}"
             )
 
-    @staticmethod
-    def _assert_session_node_active(node: SessionCatalogNodeProjection) -> SessionCatalogSessionProjection:
-        if not isinstance(node, SessionCatalogSessionProjection):
-            raise NotFoundError(f"Session {node.node_id} not found")
-        if node.state != "active":
-            raise SessionDeletionPendingError(
-                "session_deletion_pending: catalog owner 正在删除，"
-                f"拒绝新业务准入: session_id={node.node_id!r}, state={node.state!r}"
-            )
-        return node
-
     def assert_session_active(self, session_id: str) -> None:
-        """拒绝删除中的 owner 进入新业务准入，目录与清理读取仍可见。"""
-        try:
-            node = self._path_resolver.get_node(session_id)
-        except KeyError as error:
-            raise NotFoundError(f"Session {session_id} not found") from error
-        self._assert_session_node_active(node)
+        self._path_resolver.require_active_session(session_id)
 
     def assert_new_work(
         self, session_id: str, thread_id: str | None = None,
@@ -236,7 +209,7 @@ class SessionService:
         self._assert_new_work(self._path_resolver.get_node(session_id), thread_id)
 
     def _assert_new_work(self, node: SessionCatalogNodeProjection, thread_id: str | None) -> None:
-        node = self._assert_session_node_active(node)
+        node = self._path_resolver.require_active_session_node(node)
         session_id = node.node_id
         self._path_resolver.catalog_store.require_session_archive_open(session_id, node.archived_at, thread_id)
         if thread_id is not None:
@@ -266,11 +239,9 @@ class SessionService:
                 raise SessionArchiveConflictError("archive_in_progress", session_id, child, "停止范围包含正在归档的 Thread")
 
     @asynccontextmanager
-    async def archive_admission(self, session_id: str, *, require_active: bool = True) -> AsyncIterator[None]:
-        """Thread 目录变更与新工作准入使用同一跨进程边界。"""
-        async with self._navigation_topology_gate.exclusive(), self._session_lifecycle_gate.exclusive(session_id):
-            if require_active:
-                self.assert_session_active(session_id)
+    async def archive_admission(self, session_id: str) -> AsyncIterator[None]:
+        async with self._path_resolver.directory_write_admission(session_id):
+            self.assert_session_active(session_id)
             yield
 
     @asynccontextmanager
@@ -283,8 +254,9 @@ class SessionService:
     async def session_read_admission(self, session_id: str) -> AsyncIterator[None]:
         """短 topology 准入后以 Session shared guard 保护全部读取句柄。"""
         async with AsyncExitStack() as admission:
-            async with self._navigation_topology_gate.shared():
-                await admission.enter_async_context(self._session_lifecycle_gate.shared(session_id))
+            async with self._session_lifecycle_gate.admit(
+                self._navigation_topology_gate, admission, session_id, exclusive=False,
+            ):
                 await run_sync_shielded(self.assert_session_active, session_id)
             yield
 
@@ -302,10 +274,9 @@ class SessionService:
     ) -> AsyncIterator[SessionCatalogNodeProjection]:
         """共同短锁序；active 准入和原租约结算在各自入口裁决。"""
         async with AsyncExitStack() as session_gate:
-            async with self._navigation_topology_gate.shared():
-                await session_gate.enter_async_context(
-                    self._session_lifecycle_gate.exclusive(session_id)
-                )
+            async with self._session_lifecycle_gate.admit(
+                self._navigation_topology_gate, session_gate, session_id, exclusive=True,
+            ):
                 try:
                     node = await run_sync_shielded(self._path_resolver.get_node, session_id)
                 except KeyError as error:
@@ -325,7 +296,7 @@ class SessionService:
             if thread_id is not None:
                 self._assert_new_work(node, thread_id)
             else:
-                self._assert_session_node_active(node)
+                self._path_resolver.require_active_session_node(node)
             if new_operation and self._job_service is not None:
                 self._job_service.assert_session_control_open(session_id)
             yield
@@ -362,8 +333,9 @@ class SessionService:
         async with AsyncExitStack() as admission:
             lease: SessionOperationLease | None = None
             try:
-                async with self._navigation_topology_gate.shared():
-                    await admission.enter_async_context(self._session_lifecycle_gate.exclusive(session_id))
+                async with self._session_lifecycle_gate.admit(
+                    self._navigation_topology_gate, admission, session_id, exclusive=True,
+                ):
                     self.assert_new_work(session_id, thread_id)
                     try:
                         self._path_resolver.resolve_thread_node(session_id, thread_id)
@@ -564,7 +536,7 @@ class SessionService:
             selected.thread_archive_operation = self._archive_receipt(thread_operation)
         deletion = committed_delete(control, thread_id)
         if deletion is not None:
-            selected.thread_delete_operation = thread_delete_result(node.node_id, deletion)
+            selected.thread_delete_operation = thread_delete_result(node.node_id, deletion, observed_thread_id=thread_id)
         return selected
 
     @staticmethod
@@ -652,8 +624,6 @@ class SessionService:
 
     async def close_thread_archives(self) -> None:
         await self._thread_archives.close()
-        if self._thread_deletion is not None:
-            await self._thread_deletion.close()
 
     async def _complete_thread_archive(self, session_id: str, thread_id: str, sequence: int) -> None:
         async def write(state: str, error_detail: str | None = None) -> None:
@@ -677,6 +647,8 @@ class SessionService:
                 "Thread 归档未完成: session_id=%s, thread_id=%s, sequence=%s", session_id, thread_id, sequence,
             )
             await write("rejected", str(error))
+        else:
+            self._notify_changed("archive_thread", session_id)
 
     async def initial_main_thread_selection(self, session_id: str) -> ThreadSelection:
         record = await run_sync_shielded(
@@ -823,8 +795,8 @@ class SessionService:
         """列出 owner Session 的 durable child thread（8.5-B 权威投影）。
 
         数据来自 owner ``session-control.sqlite```：thread_catalog 的
-        child row 是唯一可见性提交点产物，collaboration ledger/member 提供
-        delegation 语义，initial execution intent 提供 admission 状态。
+        child row 是唯一可见性提交点，创建记录提供委派关系，
+        initial execution intent 提供 admission 状态。
         调用方持有 session_read_admission，覆盖控制库读取及后续运行态投影；
         本方法不再取得第二次准入，避免持 Session guard 时反向等待 topology。
         旧 delegated child Session 链路已下线，不再读 manifest。
@@ -847,12 +819,6 @@ class SessionService:
                 row["thread_id"]: self._archive_receipt(row)
                 for row in control.active_thread_archive_operations() if row["state"] in {"running", "rejected"}
             } if whole_list else {}
-            members = {
-                member["child_thread_id"]: member
-                for member in control.list_collaboration_member_summaries(
-                    coordinator_session_id=session_id, active_threads_only=True,
-                )
-            } if whole_list else {}
             intents = {
                 intent.thread_id: intent
                 for intent in control.list_initial_execution_intents(active_threads_only=whole_list, thread_id=report_thread_id)
@@ -864,32 +830,22 @@ class SessionService:
         self._path_resolver.resolve_thread_nodes(session_id, [thread.thread_id for thread in threads])
         items: list[ChildThreadSummaryDTO] = []
         for thread in threads:
-            member = members.get(thread.thread_id)
             intent = intents.get(thread.thread_id)
             fork = forks.get(thread.thread_id)
             items.append(
                 ChildThreadSummaryDTO(
                     thread_id=thread.thread_id,
                     created_at=thread.created_at,
-                    delegation_id=(
-                        member["delegation_id"] if member is not None else None
-                    ),
-                    role=member["role"] if member is not None else None,
-                    subagent_type=(
-                        member["subagent_type"] if member is not None else None
-                    ),
-                    title=(
-                        member["title"] if member is not None else thread.title
-                    ),
-                    collaboration_state=(member["state"] if member is not None else None),
+                    delegation_id=thread.delegation_id,
+                    subagent_type=thread.subagent_type,
+                    title=thread.title,
                     admission_state=(intent.state if intent is not None else None),
                     report_execution_id=intent.execution_binding_id if intent is not None else None,
                     status=(
                         "running"
                         if intent is not None and intent.state == "bound"
                         else "failed"
-                        if (intent is not None and intent.state == "cancelled")
-                        or (member is not None and member["state"] == "cancelled")
+                        if intent is not None and intent.state == "cancelled"
                         else "idle" if fork is not None else "pending"
                     ),
                     archive_operation=archive_operations.get(thread.thread_id),

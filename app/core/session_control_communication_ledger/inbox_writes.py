@@ -11,6 +11,8 @@ from app.core.session_control_primitives import (
     SHA256_HEX_PATTERN,
     validate_claim_fields,
 )
+from app.core.session_lifecycle_gate import SessionOperationLease
+from app.domain.background_work import BackgroundMessageDTO
 
 from .reads import (
     _INBOX_REPLY_DIRECTION_FIELDS,
@@ -54,15 +56,15 @@ class InboxWritesMixin:
         queue_dispatch_policy: str,
         request_id: str,
         collaboration_json: str | None = None,
-        require_team: Callable[[sqlite3.Connection], None] | None = None,
+        authorize: Callable[[sqlite3.Connection], None] | None = None,
+        mailbox_delivery: tuple[BackgroundMessageDTO, SessionOperationLease] | None = None,
     ) -> tuple[CommunicationInboxRecord, bool]:
         """create-or-get target inbox（gate 内短事务调用）。
 
         - PK = communication_id（target session 命名空间即本库）；同
           communication_id 重试必须逐字段复现全部身份字段，漂移 fail
           closed。
-        - main binding：target_thread_id 必须等于 thread_catalog 唯一
-          main row（同事务内 fresh 校验，catalog 漂移立即失败）。
+        - 新记录的 target_thread_id 必须存在于本 Session 的 Thread 目录。
         - admission_id/wakeup_key 由 (communication_id, payload_hash)
           确定性派生。
         - kind=reply 要求本库（target session）已存在被回复 communication
@@ -92,24 +94,6 @@ class InboxWritesMixin:
             communication_id, payload_hash
         )
         with self._write_transaction() as connection:
-            if require_team is None:
-                main_row = connection.execute(
-                    "SELECT thread_id FROM thread_catalog WHERE kind = 'main'"
-                ).fetchall()
-                if len(main_row) != 1:
-                    raise RuntimeError(
-                        "session control main row 缺失或不唯一，拒绝建立 "
-                        f"communication inbox（fail closed）: path={self.database_path}, "
-                        f"main_rows={len(main_row)}"
-                    )
-                main_thread_id = str(main_row[0]["thread_id"])
-                if main_thread_id != target_thread_id:
-                    raise RuntimeError(
-                        "communication inbox 目标必须解析 main thread（main "
-                        f"binding 漂移，fail closed）: session_id={session_id!r}, "
-                        f"main_thread_id={main_thread_id!r}, "
-                        f"target_thread_id={target_thread_id!r}"
-                    )
             if kind == "reply":
                 row = _fetch_outbox_row_by_communication(
                     connection, str(reply_to_communication_id)
@@ -167,8 +151,17 @@ class InboxWritesMixin:
                         f"漂移字段={mismatches}"
                     )
                 return record, False
-            if require_team is not None:
-                require_team(connection)
+            if connection.execute("SELECT 1 FROM thread_catalog WHERE thread_id=?", (target_thread_id,)).fetchone() is None:
+                raise KeyError(f"通信目标不属于指定 Session: {session_id}/{target_thread_id}")
+            if authorize is not None:
+                authorize(connection)
+            if mailbox_delivery is not None:
+                mailbox_message, lease = mailbox_delivery
+                self._insert_background_message(connection, mailbox_message)
+                self.settle_lease(
+                    lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token,
+                    outcome="completed", transaction_connection=connection,
+                )
             now_text = datetime.now(UTC).isoformat()
             connection.execute(
                 f"INSERT INTO communication_inbox ({_COMMUNICATION_INBOX_COLUMNS}) "

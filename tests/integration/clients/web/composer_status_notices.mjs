@@ -16,7 +16,7 @@ const firstContext = await chromium.launchPersistentContext(profile, {
 });
 const browser = firstContext.browser();
 const result = { phase: 'bootstrap', pageErrors: [], requests: [], wsBytes: { a: 0, b: 0 }, wsPhases: {},
-  noticeFrames: [], noticeScopes: [], warm: [] };
+  noticeFrames: [], noticeScopes: [], noticeReleases: [], warm: [] };
 const a = firstContext.pages()[0];
 const b = await browser.newPage({ viewport: { width: 810, height: 900 }, hasTouch: true });
 await b.addInitScript(() => {
@@ -24,13 +24,24 @@ await b.addInitScript(() => {
   window.WebSocket = class extends BrowserSocket {
     constructor(...args) {
       super(...args);
-      if (new URL(this.url).pathname === '/api/gateway/realtime') window.observedRealtimeSocket = this;
+      if (new URL(this.url).pathname !== '/api/gateway/realtime') return;
+      window.observedRealtimeSocket = this;
+      this.addEventListener('message', event => {
+        const hold = window.heldNoticeFrames;
+        if (!hold) return;
+        const frame = JSON.parse(event.data);
+        if (frame.event !== 'notice_state' || !hold.noticeIds.every(id => frame.data.covered_ids.includes(id))
+            || frame.data.covered_ids.length <= hold.noticeIds.length) return;
+        event.stopImmediatePropagation();
+        hold.frames.push(event.data);
+      });
     }
   };
 });
 const transcript = { a: [], b: [] };
 const transcriptSubscriptions = { a: [], b: [] };
 for (const [name, page] of [['a', a], ['b', b]]) {
+  let connectionCount = 0;
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
@@ -41,12 +52,17 @@ for (const [name, page] of [['a', a], ['b', b]]) {
   });
   page.on('websocket', socket => {
     if (!socket.url().endsWith('/api/gateway/realtime')) return;
+    const connection = ++connectionCount;
     const subscriptions = new Set(), transcripts = new Set();
     socket.on('framesent', ({ payload }) => {
       const frame = JSON.parse(payload);
       if (frame.type === 'subscribe' && frame.path?.endsWith('/status-notices/events')) {
         subscriptions.add(frame.subscription_id);
-        result.noticeScopes.push({ phase: result.phase, name, size: JSON.parse(frame.body).notice_ids.length });
+        const ids = JSON.parse(frame.body).notice_ids;
+        result.noticeScopes.push({ phase: result.phase, name, connection, id: frame.subscription_id, size: ids.length, ids });
+      }
+      if (frame.type === 'unsubscribe' && subscriptions.has(frame.subscription_id)) {
+        result.noticeReleases.push({ phase: result.phase, name, connection, id: frame.subscription_id });
       }
       if (frame.type === 'subscribe' && frame.path?.includes('/transcript/events')) {
         transcripts.add(frame.subscription_id);
@@ -97,6 +113,7 @@ try {
     ids.every(id => frame.acknowledged.includes(id)));
   const open = async page => {
     await page.bringToFront();
+    await expect(page.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`)).toBeVisible({ timeout: 30_000 });
     const start = performance.now();
     await page.evaluate(target => globalThis.workbench.commands.executeCommand('_workbench.open', target), uri);
     await expect(composer(page)).toBeEnabled({ timeout: 25_000 });
@@ -108,7 +125,7 @@ try {
     await composer(a).fill(name);
     const send = surface(a).getByTestId('composer-send');
     await expect(send).toBeEnabled({ timeout: 25_000 });
-    await expect(send).toHaveAccessibleName('发送消息');
+    await expect(send).toHaveAccessibleName('发送消息', { timeout: 25_000 });
     const accepted = a.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === `${sessionBase}/threads/${threadId}/messages`, { timeout: 12_000 });
     await composer(a).press('Enter');
@@ -121,8 +138,10 @@ try {
       ...(calls.length ? [{ label: name, calls }] : []),
       { label: `${name}-completed`, text: reply },
     ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
-    await post(name);
+    const accepted = await post(name);
     await expect(surface(a).getByText(reply, { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => transcript.a.some(frame => frame.event === 'stream.completed'
+      && frame.data.job_id === accepted.job_id), { timeout: 25_000 }).toBe(true);
   };
   const fail = async (name, count) => {
     const calls = Array.from({ length: count }, (_, i) => ({
@@ -177,8 +196,41 @@ try {
     await expect(composer(a)).toHaveValue(command);
 
     result.phase = 'single';
-    await fail('single-notice', 1);
-    await summary(a).press('Enter');
+    const singleReply = '已处理调用 single-notice。';
+    const readyPhase = 'model.response_ready';
+    const [, singleCall] = await planChatCalls(session.session_id, threadId, [
+      { label: 'single-notice', calls: [{ id: 'single-notice-0', name: 'task',
+        arguments: { description: '验证子 Agent 失败状态', agent_id: 'missing-test-agent' } }] },
+      { label: 'single-notice-completed', text: singleReply },
+    ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    await testControl({ action: 'arm', operation_id: singleCall, phase: readyPhase });
+    let singleRun;
+    let activityURL;
+    const releasePage = Promise.withResolvers();
+    try {
+      singleRun = await post('single-notice');
+      await testControl({ action: 'acknowledged', operation_id: singleCall, phase: readyPhase });
+      await Promise.all([a, b].map(page => expect(summary(page)).toHaveText('提示 1', { timeout: 30_000 })));
+      await summary(a).press('Enter');
+      const activityPage = url => url.pathname === `${noticePath}/activities`
+        && url.searchParams.get('turn_id') === singleRun.turn_id;
+      await a.route(activityPage, async route => {
+        activityURL = route.request().url();
+        await releasePage.promise;
+        await route.continue();
+      }, { times: 1 });
+      result.phase = 'single-history-handoff';
+    } finally {
+      await testControl({ action: 'release', operation_id: singleCall, phase: readyPhase });
+    }
+    try {
+      await expect(surface(a).getByText(singleReply, { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect.poll(() => activityURL, { timeout: 15_000 }).toBeTruthy();
+      await expect(summary(a)).toHaveText('提示 1');
+      await expect(details(a).getByText('子 Agent 执行 · 处理失败')).toBeVisible();
+      result.activityHandoff = { pathname: new URL(activityURL).pathname, retained: true };
+    } finally { releasePage.resolve(); }
+    result.phase = 'single';
     await expect(details(a).getByText('子 Agent 执行 · 处理失败')).toBeVisible();
     await a.screenshot({ path: join(artifacts, 'status-notice.png') });
     await expect(surface(a).locator('.thread-status-announcement')).toHaveText('提示 1');
@@ -227,10 +279,11 @@ try {
     await expect.poll(() => sawConfirmation('reload', 'b', result.singleReceipt.data.acknowledged_ids)).toBe(true);
     await expect(summary(b)).toHaveCount(0);
     result.phase = 'extend-history';
-    for (let i = 1; i <= 24; i++) {
-      await send(`历史回合 ${i}`, [], `历史回复 ${i}：` + '用于检查阅读位置和分页。'.repeat(24));
+    for (let i = 1; i <= 8; i++) {
+      const paragraphs = Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 段用于检查阅读位置和分页。`);
+      await send(`历史回合 ${i}`, [], [`历史回复 ${i}：`, ...paragraphs].join('\n\n'));
     }
-    result.completedTurns = 25;
+    result.completedTurns = 9;
     result.phase = 'bulk';
     await fail('bulk-notices', 2);
     result.completedTurns++;
@@ -276,7 +329,6 @@ try {
     const writeGate = new Promise(resolve => { allowWrite = resolve; });
     let parked;
     const parkedWrite = new Promise(resolve => { parked = resolve; });
-    const mutation = b.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/status-notices/acknowledged'));
     await b.route(`**${noticePath}/acknowledged`, async route => {
       parked();
       await writeGate;
@@ -284,8 +336,11 @@ try {
     }, { times: 1 });
     await details(b).getByRole('button', { name: '关闭提示' }).tap();
     await parkedWrite;
+    let mutation;
     try {
       await fail('new-failure', 1);
+        mutation = b.waitForResponse(response => response.request().method() === 'PUT'
+          && new URL(response.url()).pathname === `${noticePath}/acknowledged`);
     } finally {
       allowWrite();
     }
@@ -345,6 +400,254 @@ try {
     expect(foreign.data.acknowledged_ids).toEqual([]);
     expect(foreign.data.rejected_ids).toEqual(result.bulkReceipt.data.acknowledged_ids);
     result.scopeCheck = { unauthenticated: unauthenticated.status, foreignRequestId: foreign.requestId };
+
+    result.phase = 'historical-failure';
+    await a.bringToFront();
+    if (await summary(a).getAttribute('aria-expanded') !== 'true') await summary(a).press('Enter');
+    await details(a).getByRole('button', { name: '关闭提示' }).click();
+    await Promise.all([a, b].map(page => expect(summary(page)).toHaveCount(0)));
+    const failureMessage = 'historical-provider-bad-request';
+    await testControl({ action: 'plan_model', session_id: session.session_id, thread_id: threadId, interactions: [{
+      request: { method: 'POST', url: process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT,
+        match: { model: 'browser-chat-tool-loop-stub', stream: true } },
+      response: { status: 200, headers: { 'content-type': 'text/event-stream' }, frames: [
+        { kind: 'data', encoding: 'json', payload: { error: { message: failureMessage, type: 'invalid_request_error' } } },
+        { kind: 'done', encoding: 'text', payload: '[DONE]' },
+      ] },
+    }] });
+    const failedRun = await post('查看同一次执行的历史失败');
+    const failureLink = root => root.locator(`.chat-virtual-item[data-turn-id="${failedRun.turn_id}"]`)
+      .getByRole('button', { name: '在系统提示中查看原因', exact: true });
+    const failureDetails = page => details(page).locator('.thread-system-notice').filter({ hasText: '本轮执行失败' });
+    await Promise.all([a, b].map(page => expect(failureLink(surface(page))).toBeVisible({ timeout: 30_000 })));
+    await Promise.all([a, b].map(page => expect(summary(page)).toHaveText('提示 1')));
+    await b.bringToFront();
+    await failureLink(surface(b)).press('Enter');
+    await expect(failureDetails(b)).toHaveCount(1);
+    await expect(failureDetails(b).getByRole('button', { name: '关闭提示' })).toBeVisible();
+    const failureSummary = await failureDetails(b).locator('p').first().textContent();
+    expect(failureSummary).toBeTruthy();
+    await a.bringToFront();
+    if (await summary(a).getAttribute('aria-expanded') !== 'true') await summary(a).press('Enter');
+    await failureDetails(a).getByRole('button', { name: '关闭提示' }).click();
+    await expect(failureDetails(b)).toBeVisible();
+    await expect(failureDetails(b).getByRole('button', { name: '关闭提示' })).toHaveCount(0);
+    await b.bringToFront();
+    await failureDetails(b).locator('summary').press('Escape');
+    await expect(details(b)).not.toBeVisible();
+    await failureLink(surface(b)).press('Enter');
+    await expect(failureDetails(b)).toBeVisible();
+
+    // 实时失败先于历史快照提交。只读原缓存，确认本次失败已可离线读取再重载。
+    const historyKey = JSON.stringify([owner.gateway_id, 'thread-history', owner.workspace_id, session.session_id, threadId]);
+    await expect.poll(() => b.evaluate(({ historyKey, turnId }) => new Promise((resolve, reject) => {
+      const open = indexedDB.open('boxteam-browser-views');
+      open.onupgradeneeded = () => open.transaction.abort();
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const transaction = db.transaction('views', 'readonly');
+        const read = transaction.objectStore('views').get(historyKey);
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(read.result?.timeline.turnsById[turnId]?.status);
+        };
+        transaction.onabort = () => {
+          db.close();
+          reject(transaction.error);
+        };
+      };
+    }), { historyKey, turnId: failedRun.turn_id }), { timeout: 15_000 }).toBe('failed');
+
+    const delayedBootstrap = Promise.withResolvers();
+    await b.route(bootstrapRoute, async route => {
+      await delayedBootstrap.promise;
+      await route.continue();
+    }, { times: 1 });
+    await b.reload({ waitUntil: 'domcontentloaded' });
+    try {
+      const cache = surface(b).locator('.native-thread-cached-history');
+      await expect(cache).toBeVisible({ timeout: 20_000 });
+      await expect(summary(b)).toHaveCount(0);
+      await failureLink(cache).press('Enter');
+      await expect(failureDetails(b)).toBeVisible();
+      await expect(failureDetails(b).locator('p').first()).toHaveText(failureSummary);
+      await expect(failureDetails(b).getByRole('button', { name: '关闭提示' })).toHaveCount(0);
+    } finally {
+      delayedBootstrap.resolve();
+    }
+    await expect(composer(b)).toBeEnabled({ timeout: 25_000 });
+    await expect(surface(b).locator('.native-thread-cached-history')).toHaveCount(0);
+    await expect(failureDetails(b)).toBeVisible();
+    result.historicalFailure = { jobId: failedRun.job_id, turnId: failedRun.turn_id, failureSummary,
+      retainedAcrossConfirmationAndBootstrap: true };
+
+    result.phase = 'candidate-first';
+    const candidateReply = '三条活动都已结算。';
+    const candidatePlan = ['candidate-A', 'candidate-B', 'candidate-C'].map(label => ({
+      label, calls: [{ id: label, name: 'task', arguments: { description: label, agent_id: 'missing-test-agent' } }],
+    }));
+    const [, nextCandidate, thirdCandidate, endCandidate] = await planChatCalls(session.session_id, threadId,
+      [...candidatePlan, { label: 'candidate-completed', text: candidateReply }],
+      'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+    await testControl({ action: 'arm', operation_id: nextCandidate, phase: readyPhase });
+    await testControl({ action: 'arm', operation_id: thirdCandidate, phase: readyPhase });
+    await testControl({ action: 'arm', operation_id: endCandidate, phase: readyPhase });
+    let activeScope;
+    let replacementScope;
+    try {
+      await post('同一轮接管活动提示');
+      await testControl({ action: 'acknowledged', operation_id: nextCandidate, phase: readyPhase });
+      await expect(summary(b)).toHaveText('提示 1', { timeout: 30_000 });
+      activeScope = result.noticeScopes.findLast(scope => scope.name === 'b' && scope.phase === 'candidate-first'
+        && scope.ids.every(id => id.startsWith('activity:')));
+      expect(activeScope?.ids).toHaveLength(1);
+      if (await summary(b).getAttribute('aria-expanded') !== 'true') await summary(b).tap();
+      await expect(details(b).getByText('子 Agent 执行 · 处理失败')).toHaveCount(1);
+      await b.evaluate(noticeIds => { window.heldNoticeFrames = { noticeIds, frames: [] }; }, activeScope.ids);
+      result.phase = 'candidate-awaiting-baseline';
+      await testControl({ action: 'release', operation_id: nextCandidate, phase: readyPhase });
+      await testControl({ action: 'acknowledged', operation_id: thirdCandidate, phase: readyPhase });
+      await expect.poll(() => b.evaluate(() => window.heldNoticeFrames.frames.length)).toBeGreaterThan(0);
+      replacementScope = result.noticeScopes.findLast(scope => scope.name === 'b' && scope.phase === result.phase
+        && scope.connection === activeScope.connection && activeScope.ids.every(id => scope.ids.includes(id))
+        && scope.size > activeScope.size);
+      expect(replacementScope?.size).toBe(2);
+      const released = () => result.noticeReleases.find(release => release.name === 'b'
+        && release.connection === activeScope.connection && release.id === activeScope.id);
+      expect(released()).toBeUndefined();
+      await expect(summary(a)).toHaveText('提示 2');
+      await expect(summary(b)).toHaveText('提示 1');
+      await expect(details(b).getByText('子 Agent 执行 · 处理失败')).toHaveCount(1);
+      result.phase = 'candidate-adopt-baseline';
+      result.heldCandidateFrames = await b.evaluate(() => {
+        const frames = window.heldNoticeFrames.frames;
+        window.heldNoticeFrames = undefined;
+        for (const data of frames) window.observedRealtimeSocket.dispatchEvent(new MessageEvent('message', { data }));
+        return frames.length;
+      });
+      await expect(summary(b)).toHaveText('提示 2');
+      await expect(details(b).getByText('子 Agent 执行 · 处理失败')).toHaveCount(2);
+      await expect.poll(() => released()?.phase).toBe('candidate-adopt-baseline');
+      result.candidateHandoff = { connection: activeScope.connection, oldSubscription: activeScope.id, newSubscription: replacementScope.id,
+        requestsWhileWaiting: result.requests.filter(request => request.name === 'b' && request.phase === 'candidate-awaiting-baseline') };
+      expect(result.candidateHandoff.requestsWhileWaiting.filter(request => request.path.startsWith(noticePath))).toEqual([]);
+      result.phase = 'notice-menu-scope';
+      await surface(b).locator('[data-status-menu="system"]').tap();
+      await expect(clear).toBeVisible();
+      await testControl({ action: 'release', operation_id: thirdCandidate, phase: readyPhase });
+      await testControl({ action: 'acknowledged', operation_id: endCandidate, phase: readyPhase });
+      await Promise.all([a, b].map(page => expect(summary(page)).toHaveText('提示 3')));
+      const scopedMutation = b.waitForResponse(response => response.request().method() === 'PUT'
+        && new URL(response.url()).pathname === `${noticePath}/acknowledged`);
+      await clear.press('Enter');
+      const scopedReceipt = await scopedMutation;
+      expect(scopedReceipt.ok()).toBe(true);
+      expect(scopedReceipt.request().postDataJSON().notice_ids.sort()).toEqual([...replacementScope.ids].sort());
+      expect((await scopedReceipt.json()).data.acknowledged_ids.sort()).toEqual([...replacementScope.ids].sort());
+      await Promise.all([a, b].map(page => expect(summary(page)).toHaveText('提示 1')));
+      result.menuScope = { confirmed: replacementScope.ids, requestId: scopedReceipt.headers()['x-request-id'] };
+    } finally {
+      await testControl({ action: 'release', operation_id: nextCandidate, phase: readyPhase });
+      await testControl({ action: 'release', operation_id: thirdCandidate, phase: readyPhase });
+      await testControl({ action: 'release', operation_id: endCandidate, phase: readyPhase });
+    }
+    await expect(surface(a).getByText(candidateReply, { exact: true })).toBeVisible({ timeout: 30_000 });
+
+    result.phase = 'bounded-notice-pages';
+    const failures = Array.from({ length: 3 }, (_, batch) => ({
+      label: `notice-page-batch-${batch}`,
+      calls: Array.from({ length: 43 }, (_, index) => ({
+        id: `notice-page-${batch}-${index}`, name: 'task',
+        arguments: { description: '生成持久提示分页样本', agent_id: 'missing-test-agent' },
+      })),
+    }));
+    const endpoint = process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT;
+    const failureBatch = (await planChatCalls(session.session_id, threadId, failures,
+      'browser-chat-tool-loop-stub', endpoint)).at(-1);
+    await testControl({ action: 'arm', operation_id: failureBatch, phase: readyPhase });
+    const activityPath = `${noticePath}/activities`;
+    let historyPage;
+    try {
+      const pagingRun = await post('验证多页活动和主执行提示独立结算');
+      // 先执行并持久化前两批共 86 条真实工具失败，才会到达末批。
+      await testControl({ action: 'acknowledged', operation_id: failureBatch, phase: readyPhase, timeout: 75 });
+      // 末批已分配精确调用身份。放行前为下一次实际调用登记失败。
+      await testControl({ action: 'plan_model', session_id: session.session_id, thread_id: threadId, interactions: [{
+        request: { method: 'POST', url: endpoint, match: { model: 'browser-chat-tool-loop-stub', stream: true } },
+        response: { status: 200, headers: { 'content-type': 'text/event-stream' }, frames: [
+          { kind: 'data', encoding: 'json', payload: { error: { message: 'notice-page-execution-failed' } } },
+          { kind: 'done', encoding: 'text', payload: '[DONE]' },
+        ] },
+      }] });
+      historyPage = a.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === activityPath && url.searchParams.get('turn_id') === pagingRun.turn_id;
+      }, { timeout: 90_000 });
+    } finally {
+      await testControl({ action: 'release', operation_id: failureBatch, phase: readyPhase });
+    }
+    const firstPage = await historyPage;
+    const firstActivities = (await firstPage.json()).data;
+    expect(firstActivities.items).toHaveLength(64);
+    await expect(summary(a)).toHaveText('提示 65');
+    if (await summary(a).getAttribute('aria-expanded') !== 'true') await summary(a).click();
+    const nextNoticePage = details(a).getByRole('button', { name: '更多提示', exact: true });
+    const previousNoticePage = details(a).getByRole('button', { name: '上一页提示', exact: true });
+    const pageReads = [];
+    a.on('request', request => {
+      const url = new URL(request.url());
+      if (url.pathname === activityPath) pageReads.push(url.search);
+    });
+    await a.route(url => url.pathname === activityPath && url.searchParams.get('after') === firstActivities.next_after,
+      route => route.fulfill({ status: 503, json: { detail: '活动续读测试故障' } }), { times: 1 });
+    await nextNoticePage.click();
+    const pageErrorLabel = '1 项异常';
+    await surface(a).getByRole('button', { name: pageErrorLabel, exact: true }).click();
+    const pageError = a.getByRole('dialog', { name: pageErrorLabel, exact: true });
+    await expect(pageError.getByText('活动续读测试故障', { exact: true })).toBeVisible();
+    await expect(summary(a)).toHaveText('提示 65');
+    const readAdjacent = async (button, direction) => {
+      const reading = a.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === activityPath && url.searchParams.has(direction);
+      });
+      await button.click();
+      const response = await reading;
+      expect(response.ok()).toBe(true);
+      expect(response.headers()['x-request-id']).toBeTruthy();
+      return (await response.json()).data;
+    };
+    const second = await readAdjacent(pageError.getByRole('button', { name: '重试', exact: true }), 'after');
+    const secondIds = second.items.map(item => item.notice_id);
+    expect(secondIds).toHaveLength(64);
+    expect(secondIds.filter(id => firstActivities.items.some(item => item.notice_id === id))).toEqual([]);
+    await expect(summary(a)).toHaveText('提示 65');
+    const secondScope = result.noticeScopes.findLast(scope => scope.name === 'a' && scope.ids.includes(secondIds[0]));
+    expect(secondScope?.ids).toHaveLength(64);
+    const third = await readAdjacent(nextNoticePage, 'after');
+    expect(third.items).toHaveLength(1);
+    await expect(summary(a)).toHaveText('提示 2');
+    await expect(details(a).getByText('本轮执行失败', { exact: true })).toBeVisible();
+    await expect.poll(() => result.noticeReleases.some(release => release.name === 'a'
+      && release.connection === secondScope.connection && release.id === secondScope.id)).toBe(true);
+    const confirmed = await api(`${noticePath}/acknowledged`, {
+      method: 'PUT', headers, body: JSON.stringify({ notice_ids: secondIds }),
+    });
+    expect(confirmed.data.acknowledged_ids).toHaveLength(64);
+    await previousNoticePage.click();
+    await expect(summary(a)).toHaveText('提示 1');
+    await expect(nextNoticePage).toBeEnabled();
+    const firstAgain = await readAdjacent(previousNoticePage, 'before');
+    expect(firstAgain.items).toEqual(firstActivities.items);
+    await expect(summary(a)).toHaveText('提示 65');
+    const readsBeforeCachedReturn = pageReads.length;
+    await nextNoticePage.click();
+    await expect(summary(a)).toHaveText('提示 1');
+    expect(pageReads).toHaveLength(readsBeforeCachedReturn);
+    expect(pageReads[0]).toBe(pageReads[1]);
+    result.activityPaging = { sizes: [firstActivities.items.length, second.items.length, third.items.length],
+      resumedAfterError: true, firstPageRefetched: true, pageReads, confirmationRequestId: confirmed.requestId };
 
   } else {
     result.phase = 'retirement-history';

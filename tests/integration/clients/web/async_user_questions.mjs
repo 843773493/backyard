@@ -41,8 +41,7 @@ try {
   const thread = await api(`/api/v1/sessions/${session.session_id}/main-thread`, { headers });
   const base = `/api/v1/sessions/${session.session_id}`, questions = `${base}/threads/${thread.thread_id}/questions`;
   result.owner = { ...owner, session_id: session.session_id, thread_id: thread.thread_id };
-  const uri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${thread.thread_id}`;
-  await page.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri), uri);
+  await page.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`).click({ timeout: 30_000 });
   const surface = page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${thread.thread_id}"]`);
   const composer = surface.locator('[data-testid="composer-input"]');
   const send = async (text, queued = false) => {
@@ -121,39 +120,69 @@ try {
       && new URL(response.url()).pathname === `${base}/threads/${thread.thread_id}/pending-requests/order`), action()]);
     expect(response.ok(), await response.text()).toBe(true);
   };
-  await send('批量撤回一', true);
-  await send('批量撤回二', true);
+  const firstWithdrawal = await send('批量撤回一', true);
+  const secondWithdrawal = await send('批量撤回二', true);
   await expect(rows).toHaveCount(2);
+  const statusRow = status.locator('.thread-status-row');
+  const overflow = statusRow.getByRole('button', { name: '更多线程状态', exact: true });
+  const announcement = ['留言 2', '队列 2'];
+  const announcementSections = status.getByRole('status').locator(':scope > span');
+  await expect(announcementSections).toHaveText(announcement);
+  // 只约束状态栏实际可用宽度，继续使用生产 ResizeObserver 和 Workbench 菜单。
+  await statusRow.evaluate(row => { row.style.maxWidth = '86px'; });
+  await expect(statusRow.getByRole('button')).toHaveCount(1);
+  await expect(status.getByRole('status')).toHaveAttribute('aria-atomic', 'false');
+  await expect(announcementSections).toHaveText(announcement);
+  await overflow.press('Enter');
+  const openQueue = page.getByRole('menuitemcheckbox', { name: '队列 2', exact: true });
+  await expect(openQueue).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(openQueue).toBeFocused();
+  await page.keyboard.press('Enter');
+  const queueDetails = status.locator('[data-status-panel="queue"]');
+  await expect(queueDetails).toBeVisible();
+  await expect(overflow).toBeFocused();
+  await expect(overflow).toHaveAttribute('aria-describedby', /.+/);
+  await page.keyboard.press('Escape');
+  await expect(overflow).not.toHaveAttribute('aria-describedby', /.+/);
+  await expect(queueDetails).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(queueDetails).not.toBeVisible();
+  await statusRow.evaluate(row => { row.style.removeProperty('max-width'); });
+  await expect(statusRow.locator('button[data-status-section]:focus')).toBeVisible();
+  result.narrowStatus = { width: 86, announcement, focusRestored: true };
   await expect(queueTrigger).toHaveAttribute('aria-expanded', 'false');
   await queueTrigger.click();
-  const batchCommit = Promise.withResolvers();
+  const batchArrived = Promise.withResolvers();
   const releaseBatch = Promise.withResolvers();
-  await page.route(url => url.pathname === queuePath, async route => {
-    if (route.request().method() !== 'DELETE') return route.fallback();
-    const response = await route.fetch();
-    batchCommit.resolve({ status: response.status(), body: await response.json() });
+  const batchPath = `${base}/threads/${thread.thread_id}/pending-requests/withdraw`;
+  const isBatch = request => request.method() === 'POST' && new URL(request.url()).pathname === batchPath;
+  await page.route(url => url.pathname === batchPath, async route => {
+    batchArrived.resolve(route.request().postDataJSON());
     await releaseBatch.promise;
-    await route.fulfill({ response });
+    await route.continue();
   });
-  const isBatch = request => request.method() === 'DELETE' && new URL(request.url()).pathname === queuePath;
-  let batchResponse;
+  const batchResponse = page.waitForResponse(response => isBatch(response.request()));
+  void batchResponse.catch(() => {});
   let acceptedA;
   try {
     await status.locator('[data-status-menu="queue"]').press('Enter');
     await expect(withdrawAll).toBeVisible();
     await Promise.all([page.waitForRequest(isBatch), withdrawAll.press('Enter')]);
-    batchResponse = page.waitForResponse(response => isBatch(response.request()));
-    const committed = await batchCommit.promise;
-    expect(committed.status).toBe(200);
-    expect(committed.body.data.requests).toEqual([]);
+    const selection = await batchArrived.promise;
+    expect(selection.message_ids).toEqual([firstWithdrawal.message_id, secondWithdrawal.message_id]);
     await expect(rows).toHaveCount(0);
     acceptedA = await send('A 普通消息', true);
     await expect(rows.first()).toContainText('A 普通消息');
-    result.batchWithdrawal = { requestId: committed.body.request_id, concurrentMessageId: acceptedA.message_id };
   } finally {
     releaseBatch.resolve();
   }
-  await batchResponse;
+  const committed = await batchResponse;
+  expect(committed.ok()).toBe(true);
+  const receipt = await committed.json();
+  expect(receipt.data.outcomes).toEqual({ [firstWithdrawal.message_id]: 'withdrawn', [secondWithdrawal.message_id]: 'withdrawn' });
+  expect(receipt.data.snapshot.requests.map(row => row.message_id)).toEqual([acceptedA.message_id]);
+  result.batchWithdrawal = { requestId: receipt.request_id, concurrentMessageId: acceptedA.message_id };
   await expect.poll(order).toEqual(['A 普通消息']);
   await expect(rows).toHaveCount(1);
   await expect(queueTrigger).toHaveAttribute('aria-expanded', 'false');
@@ -181,7 +210,7 @@ try {
   const rowHeight = (await disposableRow.boundingBox()).height;
   const pending = (await api(`${queuePath}?thread_id=${thread.thread_id}`, { headers })).requests
     .find(entry => entry.message_id === acceptedDisposable.message_id);
-  const deliveryName = { after_execution: '执行结束后', after_execution_interrupt: '执行打断后', supplement: '补充执行' };
+  const deliveryName = { after_execution: '执行结束后', after_execution_interrupt: '等待当前执行被打断后投递', supplement: '补充执行' };
   await queuedActions.press('Enter');
   expect(deliveryName[pending.queue_dispatch_policy]).toBeTruthy();
   await expect(menu.getByRole('menuitemradio', { checked: true })).toHaveText(deliveryName[pending.queue_dispatch_policy]);
@@ -261,7 +290,7 @@ try {
   await expect(statusOverflow).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(statusOverflow).toHaveCount(0);
-  await expect(composer).toBeFocused();
+  await expect(status.locator('button[data-status-section="questions"]')).toBeFocused();
   await page.setViewportSize({ width: 720, height: 600 });
   await trigger.click();
   await expect(surface.locator('.composer-question')).toHaveCount(2);

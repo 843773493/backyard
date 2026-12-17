@@ -102,7 +102,7 @@ try {
     await expect(settings.locator('.settings-network-content')).toBeVisible();
     await settings.locator('.settings-toc-container').getByText('连接与远程目标', { exact: true }).click();
     await settings.getByRole('button', { name: '切换到 Gateway 设置' }).click();
-    await expect(settings.locator('.settings-category-context select[aria-label="配置范围"] option:checked')).toHaveText('Gateway 设置');
+    await expect(settings.locator('.settings-category-context .settings-scope-button')).toHaveText('Gateway 设置');
     const detail = settings.locator('.gateway-connection-detail');
     await expect(detail).toContainText('添加 SSH 连接');
     await shot('connections-' + scheme, settings);
@@ -120,7 +120,7 @@ try {
       const [parent, child] = text.split(' › ');
       assert.notEqual(child, parent, '分类与子组重名 ' + text);
     }
-    await expect(settings.locator('.settings-category-context select[aria-label="配置范围"] option:checked')).toHaveText('home');
+    await expect(settings.locator('.settings-category-context .settings-scope-button')).toHaveText('home');
     await providers.locator('.configuration-definition-selector nav button').first().click();
     await expect(providers.locator('.configuration-connection-section')).toBeVisible();
     await shot('settings-narrow-' + scheme, providers);

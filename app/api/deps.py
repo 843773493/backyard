@@ -39,6 +39,7 @@ from app.services.business.session_skill_untrack import (
 from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.business.team.service import TeamCoordinationService
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
+from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.business.workspace_resources.owner import WorkspaceResourceOwner
 from app.services.infrastructure.artifact_service import ArtifactService
 from app.services.infrastructure.attachment_blob_catalog.store import (
@@ -129,6 +130,7 @@ class _AppContainerProtocol(Protocol):
     terminal_resource_owner: TerminalResourceOwner
     browser_resource_owner: BrowserResourceOwner
     session_service: SessionService
+    thread_deletion: ThreadDeletionService
     llm_request_log_reader: LLMRequestLogReader
     html_snapshot_store: HtmlSnapshotStore
     agent_tool_settings_service: AgentToolSettingsService
@@ -141,7 +143,7 @@ class _AppContainerProtocol(Protocol):
     session_orchestrator: SessionMessageOrchestrator
     session_catalog_service: SessionCatalogService
     session_communication_service: SessionCommunicationService
-    team_service: TeamCoordinationService
+    team_service: TeamCoordinationService | None
     mcp_catalog_owner: McpCatalogOwner
     mcp_connection_service: McpConnectionService
     workspace_activity_service: WorkspaceActivityService
@@ -387,6 +389,10 @@ def get_session_service(request: Request) -> SessionService:
     return _require_service(request, "session_service", SessionService, "SessionService 尚未在应用启动阶段初始化")
 
 
+def get_thread_deletion(request: Request) -> ThreadDeletionService:
+    return _require_service(request, "thread_deletion", ThreadDeletionService, "ThreadDeletionService 尚未在应用启动阶段初始化")
+
+
 def get_session_title_service(request: Request) -> SessionTitleService:
     return _require_service(request, "session_title_service", SessionTitleService, "SessionTitleService 尚未在应用启动阶段初始化")
 
@@ -475,8 +481,16 @@ def get_session_communication_service(request: Request) -> SessionCommunicationS
     return _require_service(request, "session_communication_service", SessionCommunicationService, "SessionCommunicationService 尚未在应用启动阶段初始化")
 
 
-def get_team_service(request: Request) -> TeamCoordinationService:
-    return _require_service(request, "team_service", TeamCoordinationService, "TeamCoordinationService 尚未初始化")
+def get_optional_team_service(request: Request) -> TeamCoordinationService | None:
+    return _get_container(request).team_service
+
+
+def get_team_service(
+    service: Annotated[TeamCoordinationService | None, Depends(get_optional_team_service)],
+) -> TeamCoordinationService:
+    if service is None:
+        raise HTTPException(status_code=409, detail="当前 Workspace 未启用团队贡献")
+    return service
 
 
 def get_session_orchestrator(request: Request) -> SessionMessageOrchestrator:

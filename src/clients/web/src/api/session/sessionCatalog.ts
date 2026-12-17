@@ -9,12 +9,13 @@ import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "../h
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 import type { SessionNameSuggestionDTO, SessionNameSuggestionRequest } from "../../types/protocol_generated/boxteam/workspace/v2/public.js";
 
-type CatalogReadOptions = { signal?: AbortSignal; minimumCatalogRevision?: number; knownRevision?: string };
+type CatalogReadOptions = { signal?: AbortSignal; minimumCatalogRevision?: number; knownRevision?: string; requireCurrent?: boolean };
 
 function readHeaders(target: GatewayWorkspaceRequestTarget, options: CatalogReadOptions): Record<string, string> {
   return {
     ...gatewayWorkspaceRequestHeaders(target),
     ...(options.knownRevision ? { "X-BoxTeam-Catalog-Revision": options.knownRevision } : {}),
+    ...(options.requireCurrent ? { "Cache-Control": "no-cache" } : {}),
   };
 }
 

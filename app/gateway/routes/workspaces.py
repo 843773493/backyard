@@ -76,6 +76,8 @@ def management_directory(registry: GatewayWorkspaceRegistry) -> GatewayManagemen
         username=connection.username, ssh_config_host=connection.ssh_config_host, private_key_path=connection.private_key_path,
         configuration_revision=registry.remote_connection_revision(connection.connection_id),
         enabled=connection.enabled,
+        reverse_access_status=connection.reverse_access.status if connection.reverse_access else None,
+        reverse_access_revision=connection.reverse_access.revision if connection.reverse_access else None,
         status="disconnected" if not connection.enabled else "error" if connection.connection_error else "connected" if connection.connection_id in registry._remote_gateway_runtimes else "disconnected",
         ) for connection in registry.remote_gateway_connections())
     return GatewayManagementDirectoryDTO(local_gateway_id=registry.gateway_id, items=items, revision=registry.registry_revision)

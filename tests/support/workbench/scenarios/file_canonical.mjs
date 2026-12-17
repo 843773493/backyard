@@ -169,11 +169,11 @@ export async function runFileCanonical({ run, launch }) {
     const toggle = thread.getByRole('button', { name: '切换会话资源', exact: true });
     if (await toggle.getAttribute('aria-expanded') !== 'true') await observe('tree.expandResources', () => toggle.click());
     await observe('tree.filesTab', () => thread.getByRole('tab', { name: '文件', exact: true }).click());
-    const workspaceRoot = thread.getByTitle(targets[0].rootUri, { exact: true }).and(thread.locator('button.root'));
+    const workspaceRoot = thread.locator("[data-file-uri=" + JSON.stringify(targets[0].rootUri) + "]").and(thread.locator('button.root'));
     if (await workspaceRoot.getAttribute('aria-expanded') !== 'true') await observe('tree.expandWorkspace', () => workspaceRoot.click());
-    const mixed = thread.getByTitle(targets[0].rootUri + '/Mixed', { exact: true }).and(thread.locator('button.files-tree-item'));
+    const mixed = thread.locator("[data-file-uri=" + JSON.stringify(targets[0].rootUri + '/Mixed') + "]").and(thread.locator('button.files-tree-item'));
     await observe('tree.expandMixed', () => mixed.click());
-    const fileRow = thread.getByTitle(targets[0].rootUri + '/Mixed/Doc.json', { exact: true }).and(thread.locator('button.files-tree-item'));
+    const fileRow = thread.locator("[data-file-uri=" + JSON.stringify(targets[0].rootUri + '/Mixed/Doc.json') + "]").and(thread.locator('button.files-tree-item'));
     const tabsBeforePreview = await groups().getByRole('tab').count();
     await observe('tree.file.singleClick', () => fileRow.click());
     await observe('tree.file.sessionPreview', async () => {

@@ -11,6 +11,10 @@ from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.internal_v2.common import JobStatus
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+)
 from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 from app.schemas.internal_v2.turn import (
     SessionTurnBootstrapDTO,
@@ -203,7 +207,9 @@ class SessionTurnHistoryService:
                 return ThreadItemInspectionDTO(content_ref=reference, contents=context_source_contents(body))
             if isinstance(reference, CanonicalContextContentReference):
                 request = request.model_copy(update={"item_id": reference.item_id, "content_ref": None})
-            result = await run_sync_shielded(self._checkpointer.inspect_history_item, session_id, thread_id, request)
+            result, source_thread_id = await run_sync_shielded(
+                self._checkpointer.inspect_history_item, session_id, thread_id, request,
+            )
             location = result.location
             if location is None:
                 raise RuntimeError("canonical Item inspection 缺少真实位置")
@@ -211,10 +217,13 @@ class SessionTurnHistoryService:
             if request.operation == "trace":
                 if not location.job_id:
                     raise NotFoundError("此 Item 没有所属执行 Trace")
-                result.trace = await run_sync_shielded(self._trace_event_store.locate_job_start, session_id, thread_id, location.job_id)
+                result.trace = await run_sync_shielded(
+                    self._trace_event_store.locate_job_start, session_id, source_thread_id, location.job_id,
+                )
             elif request.operation == "request":
                 result.request_log = await run_sync_shielded(request_logs.find_item_request, session_id,
-                    model_call_id=location.model_call_id, message_id=location.message_id, job_id=location.job_id)
+                    thread_id=source_thread_id, model_call_id=location.model_call_id,
+                    message_id=location.message_id, job_id=location.job_id)
             return result
 
     def _inspect_execution_output(self, reference: ExecutionOutputContentReference, operation: str) -> ThreadItemInspectionDTO:
@@ -263,6 +272,18 @@ class SessionTurnHistoryService:
             return await run_sync_shielded(
                 self._checkpointer.search_history_messages, session_id, thread_id, request, budget=budget,
             )
+
+    async def read_evidence(
+        self, session_id: str, thread_id: str, request: HistoryEvidenceRequest,
+    ) -> HistoryEvidencePage:
+        async with self._session_service.session_read_admission(session_id):
+            thread_id = await self._session_service.resolve_thread(session_id, thread_id)
+            return await run_sync_shielded(self._checkpointer.read_history_evidence, session_id, thread_id, request)
+
+    async def check_evidence_boundary(self, session_id: str, thread_id: str, boundary: str) -> None:
+        async with self._session_service.session_read_admission(session_id):
+            thread_id = await self._session_service.resolve_thread(session_id, thread_id)
+            await run_sync_shielded(self._checkpointer.check_history_evidence_boundary, session_id, thread_id, boundary)
 
 
 __all__ = ["SessionTurnHistoryService"]

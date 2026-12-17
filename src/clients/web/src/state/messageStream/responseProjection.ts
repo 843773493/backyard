@@ -217,7 +217,7 @@ export function messageStreamToResponseItems(
         kind: "tool_call",
         projection: "streaming",
         status,
-        source: { message_sequence: 0, model_call_id: stringValue(toolCall?.model_call_id) ?? undefined },
+        source: toolItemSource(toolCall, "arguments_anchor"),
         text: "",
         tool_call_id: execution.tool_call_id,
         tool_name: execution.tool_name,
@@ -240,7 +240,7 @@ export function messageStreamToResponseItems(
           kind: "tool_result",
           projection: "streaming",
           status,
-          source: { message_sequence: 0, model_call_id: stringValue(toolCall?.model_call_id) ?? undefined },
+          source: toolItemSource(toolCall, "result_anchor"),
           text: execution.result ?? execution.error ?? "",
           result: execution.result ?? execution.error ?? "",
           tool_call_id: execution.tool_call_id,
@@ -264,7 +264,7 @@ export function messageStreamToResponseItems(
       status: callStatus === "cancelled" ? "cancelled"
         : callStatus === "incomplete" ? "failed"
           : toolCall.arguments_complete === true ? "pending" : "running",
-      source: { message_sequence: 0, model_call_id: stringValue(toolCall.model_call_id) ?? undefined },
+      source: toolItemSource(toolCall, "arguments_anchor"),
       text: "",
       tool_call_id: toolCallId,
       tool_name: stringValue(toolCall.tool_name) ?? "tool",
@@ -276,6 +276,15 @@ export function messageStreamToResponseItems(
     });
   }
   return parts;
+}
+
+function toolItemSource(toolCall: Record<string, unknown> | undefined, field: "arguments_anchor" | "result_anchor"): TurnResponseItem["source"] {
+  const anchor = toolCall?.[field];
+  const part = { message_sequence: 0, model_call_id: stringValue(toolCall?.model_call_id) ?? undefined };
+  return isRecord(anchor) && typeof anchor.item_id === "string"
+    && typeof anchor.view_id === "string" && typeof anchor.view_revision === "number"
+    ? { ...part, item_id: anchor.item_id, fork_point: { view_id: anchor.view_id, view_revision: anchor.view_revision } }
+    : part;
 }
 
 /** 活动轻摘要与正文窗口分离，直接读取同一个实体镜像。 */

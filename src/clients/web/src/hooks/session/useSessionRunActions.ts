@@ -10,7 +10,7 @@ import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../.
 import {
   compactSessionContext as apiCompactSessionContext,
   DEFAULT_SESSION_TITLE,
-  replayMessageTurn as apiReplayMessageTurn,
+  rewindAndReplaceTurn,
   sendUserMessage as apiSendMessage,
 } from "../../api";
 import type {
@@ -24,9 +24,6 @@ import type {
 } from "../../types/backend";
 import type { AppState, ConversationContentView, ConversationView } from "../../types/frontend";
 import { updateSessionAttachmentSummary } from "../../state/attachments";
-import {
-  writeDispatchActiveJob,
-} from "../../state/conversations";
 import { appendFrontendEvent } from "../../state/traceEvents";
 import { errorMessage } from "../../utils/errorMessage";
 import type { SetAppState } from "../contentViewLoaderTypes";
@@ -57,7 +54,7 @@ export function useSessionRunActions({
   threadSelection,
   activeGatewayWorkspaceId,
   currentSessionGatewayWorkspaceId,
-  currentSessionCacheKey,
+  currentThreadScopeKey,
   defaultGatewayWorkspaceId,
   active = true,
   contentView,
@@ -73,7 +70,7 @@ export function useSessionRunActions({
   threadSelection?: ThreadSelectionDTO | null;
   activeGatewayWorkspaceId: string | null;
   currentSessionGatewayWorkspaceId: string | null;
-  currentSessionCacheKey: string | null;
+  currentThreadScopeKey: string | null;
   defaultGatewayWorkspaceId: string | null;
   active?: boolean;
   contentView: ConversationContentView;
@@ -88,14 +85,14 @@ export function useSessionRunActions({
     currentSession,
     currentThreadId,
     currentSessionGatewayWorkspaceId,
-    currentSessionCacheKey,
+    currentThreadScopeKey,
     requireThreadAction,
     setState,
   });
   const submissionThread = currentThreadId ?? currentSession?.thread_id;
   const submissionSession = currentSession?.session_id;
   useEffect(() => {
-    if (!active || !submissionSession || !submissionThread || !currentSessionGatewayWorkspaceId || !currentSessionCacheKey) return;
+    if (!active || !submissionSession || !submissionThread || !currentSessionGatewayWorkspaceId || !currentThreadScopeKey) return;
     const owner = { workspaceKey: currentSessionGatewayWorkspaceId, sessionId: submissionSession, threadId: submissionThread };
     const storageKey = messageSubmissionKey(owner);
     let observing = true;
@@ -107,13 +104,13 @@ export function useSessionRunActions({
       setState(previous => {
         if (!canPublish()) return previous;
         const next = { ...previous, pendingConversations: new Map(previous.pendingConversations) };
-        let pending = next.pendingConversations.get(currentSessionCacheKey) ?? [];
+        let pending = next.pendingConversations.get(currentThreadScopeKey) ?? [];
         for (const { record, accepted } of results) {
           pending = accepted
             ? pending.filter(item => item.pendingSubmissionId !== accepted.operation_id)
             : mergeSubmissionConversation(pending, submissionConversation(record));
         }
-        next.pendingConversations.set(currentSessionCacheKey, pending);
+        next.pendingConversations.set(currentThreadScopeKey, pending);
         return next;
       });
     };
@@ -123,12 +120,12 @@ export function useSessionRunActions({
       if (!canPublish()) return;
       setState(previous => {
         if (!canPublish() || signal?.aborted) return previous;
-        const pending = previous.pendingConversations.get(currentSessionCacheKey) ?? [];
+        const pending = previous.pendingConversations.get(currentThreadScopeKey) ?? [];
         const ids = new Set(records.map(record => record.request.operation_id));
         const retained = pending.filter(item => !item.pendingSubmissionId || item.jobId
           || !tracked.has(item.pendingSubmissionId) || ids.has(item.pendingSubmissionId));
         for (const id of ids) tracked.add(id);
-        return { ...previous, pendingConversations: new Map(previous.pendingConversations).set(currentSessionCacheKey, retained) };
+        return { ...previous, pendingConversations: new Map(previous.pendingConversations).set(currentThreadScopeKey, retained) };
       });
       apply(records.map(record => ({ record, accepted: null })));
     };
@@ -164,7 +161,7 @@ export function useSessionRunActions({
       window.removeEventListener("focus", refresh); window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentSessionCacheKey, setState]);
+  }, [active, apiPort, submissionSession, submissionThread, currentSessionGatewayWorkspaceId, currentThreadScopeKey, setState]);
   const pendingCreation = useRef<{ workspace: string; key: string }>();
   const sendMessage = useCallback(
     async (
@@ -197,8 +194,8 @@ export function useSessionRunActions({
         throw new Error("发送前需确认当前 Thread 的 Agent 和模型方案");
       }
       const activeSessionCacheKey =
-        currentSession && currentSessionCacheKey
-          ? currentSessionCacheKey
+        currentSession && currentThreadScopeKey
+          ? currentThreadScopeKey
           : sessionScopeKey(activeSessionGatewayWorkspaceId, activeSession.session_id);
       const pendingSubmissionId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
       const submittedAt = new Date().toISOString();
@@ -207,7 +204,6 @@ export function useSessionRunActions({
         const next = {
           ...prev,
           pendingConversations: new Map(prev.pendingConversations),
-          pendingQueueVersions: new Map(prev.pendingQueueVersions),
           sessionAttachmentSummaries: attachments.length > 0
             ? new Map(prev.sessionAttachmentSummaries)
             : prev.sessionAttachmentSummaries,
@@ -249,7 +245,7 @@ export function useSessionRunActions({
         );
         const pendingList =
           next.pendingConversations.get(activeSessionCacheKey) ?? [];
-        if (echo && !prev.transcriptSubmission && !prev.activeJobIdsBySession.get(activeSessionCacheKey)
+        if (echo && !prev.transcriptSubmission && !prev.activeJobIdsByThreadScope.get(activeSessionCacheKey)
           && !pendingList.some(item => item.pending)) {
           next.transcriptSubmission = { scopeKey: activeSessionCacheKey, conversation, queued: false };
         }
@@ -280,15 +276,12 @@ export function useSessionRunActions({
           skillRefs,
           requireThreadAction && (() => { requireThreadAction("submit"); }),
         );
-        if (currentThreadId !== undefined && accepted.thread_id !== targetThreadId) throw new Error("消息接受结果的 Thread 归属不一致");
       } catch (error) {
         const message = errorMessage(error);
         setState((prev) => {
           const next = {
             ...prev,
             pendingConversations: new Map(prev.pendingConversations),
-            pendingQueueVersions: new Map(prev.pendingQueueVersions),
-            activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
           };
           const pendingList = next.pendingConversations.get(activeSessionCacheKey) ?? [];
           if (next.transcriptSubmission?.conversation.pendingSubmissionId === pendingSubmissionId) {
@@ -354,7 +347,7 @@ export function useSessionRunActions({
       currentSession,
       currentThreadId,
       threadSelection,
-      currentSessionCacheKey,
+      currentThreadScopeKey,
       currentSessionGatewayWorkspaceId,
       createSession,
       defaultGatewayWorkspaceId,
@@ -387,7 +380,7 @@ export function useSessionRunActions({
       setState((prev) => {
         const next = {
           ...prev,
-          eventQueuesBySession: new Map(prev.eventQueuesBySession),
+          eventQueuesByThreadScope: new Map(prev.eventQueuesByThreadScope),
         };
         next.compactLoading = false;
         next.lastCompactResult = result;
@@ -399,7 +392,7 @@ export function useSessionRunActions({
             : `上下文未压缩: ${result.message}`;
         }
         appendFrontendEvent(
-          next.eventQueuesBySession,
+          next.eventQueuesByThreadScope,
           result.session_id,
           "context_compacted",
           result.status === "scheduled"
@@ -419,7 +412,7 @@ export function useSessionRunActions({
             retained_message_count: result.retained_message_count,
           },
           result.message,
-          currentSessionCacheKey ?? result.session_id,
+          currentThreadScopeKey ?? result.session_id,
         );
         return next;
       });
@@ -438,17 +431,17 @@ export function useSessionRunActions({
     currentSession,
     currentThreadId,
     threadSelection,
-    currentSessionCacheKey,
+    currentThreadScopeKey,
     currentSessionGatewayWorkspaceId,
     refreshAgentStateSnapshot,
     requireThreadAction,
     setState,
   ]);
 
+  const replayAttempts = useRef(new Map<string, MessageReplayRequest & { operation_id: string }>());
   const replayTurn = useCallback(async (
-    targetMessageId: string,
+    targetTurnId: string,
     action: MessageReplayRequest["action"],
-    displayContent: string,
     content?: string,
     attachments?: AttachmentRef[],
     skillRefs?: string[],
@@ -458,8 +451,22 @@ export function useSessionRunActions({
       throw new Error("当前没有可操作的会话");
     }
     const selection = requireThreadAction?.("submit") ?? threadSelection;
+    const threadId = currentThreadId ?? session.thread_id;
     const workspaceId = currentSessionGatewayWorkspaceId;
-    const sessionCacheKey = currentSessionCacheKey ?? session.session_id;
+    if (!selection || selection.thread_id !== threadId || !workspaceId) throw new Error("回退前需确认目标 Thread 的选择");
+    const owner = { workspaceKey: workspaceId, sessionId: session.session_id, threadId };
+    const request: MessageReplayRequest = {
+      action,
+      content: action === "edit_and_continue" ? content : undefined,
+      attachment_selection: action === "edit_and_continue" && attachments !== undefined ? { attachments } : undefined,
+      skill_selection: action === "edit_and_continue" && skillRefs !== undefined ? { skill_refs: skillRefs } : undefined,
+      acknowledge_context_only: true,
+    };
+    const key = JSON.stringify([owner, targetTurnId, request]);
+    const attempt = replayAttempts.current.get(key) ?? {
+      ...request, selection_revision: selection.revision, operation_id: `op_${crypto.randomUUID()}`,
+    };
+    replayAttempts.current.set(key, attempt);
     setState((prev) => ({
       ...prev,
       status: action === "edit_and_continue"
@@ -470,87 +477,16 @@ export function useSessionRunActions({
     }));
 
     try {
-      // TODO: 回放 API 当前只支持主线程，接通精确 Thread 合同后移除此限制。
-      if (currentThreadId && currentThreadId !== session.thread_id) throw new Error("子线程轮次回放尚未接入");
-      if (!selection || selection.thread_id !== session.thread_id) throw new Error("回放前需确认主 Thread 的选择");
-      const accepted = await apiReplayMessageTurn(
-        apiPort,
-        session.session_id,
-        targetMessageId,
-        {
-          action,
-          content: action === "edit_and_continue" ? content : undefined,
-          attachment_selection: action === "edit_and_continue" && attachments !== undefined
-            ? { attachments }
-            : undefined,
-          skill_selection: action === "edit_and_continue" && skillRefs !== undefined ? { skill_refs: skillRefs } : undefined,
-          acknowledge_context_only: true,
-          selection_revision: selection.revision,
-        },
-        workspaceId,
-      );
-      const submittedAt = new Date().toISOString();
-      const replacementContent = action === "edit_and_continue"
-        ? (content ?? "").trim()
-        : displayContent;
-      setState((prev) => {
-        const next = {
-          ...prev,
-          pendingConversations: new Map(prev.pendingConversations),
-          pendingQueueVersions: new Map(prev.pendingQueueVersions),
-          activeJobIdsBySession: new Map(prev.activeJobIdsBySession),
-        };
-        const conversation: ConversationView = {
-          conversationId: accepted.message_id,
-          displayMode: "live",
-          sessionId: session.session_id,
-          threadId: accepted.thread_id,
-          userMessage: {
-            message_id: accepted.message_id,
-            session_id: session.session_id,
-            thread_id: accepted.thread_id,
-            role: "user",
-            content: replacementContent,
-            attachments: attachments ?? [],
-            metadata: {
-              source: "optimistic_replay",
-              job_id: accepted.job_id,
-              replay_action: action,
-              replaced_message_id: targetMessageId,
-            },
-            created_at: submittedAt,
-            updated_at: submittedAt,
-          },
-          assistantMessages: [],
-          events: [],
-          status: "running",
-          jobId: accepted.job_id,
-          turnId: accepted.turn_id ?? undefined,
-          pending: true,
-          // replay 已经被后端接受并创建 Job；历史投影刷新期间也必须留在 transcript。
-          activeJobOverlay: true,
-          source: "pending",
-        };
-        const pendingList = next.pendingConversations.get(sessionCacheKey) ?? [];
-        next.pendingConversations.set(sessionCacheKey, [
-          ...pendingList,
-          conversation,
-        ]);
-        writeDispatchActiveJob(
-          next.activeJobIdsBySession,
-          accepted.dispatch,
-          sessionCacheKey,
-          next.pendingQueueVersions,
-        );
-        next.sessionHistoryReloadNonce = prev.sessionHistoryReloadNonce + 1;
-        // 会话已切走时，旧会话的回放结果不得改写新会话状态栏；历史重载与乐观
-        // 回合本身仍按会话作用域落回发起会话。
-        if (isCurrentSessionOwner(prev, session.session_id, workspaceId)) {
-          next.status = `${accepted.notice} 正在生成新回复。`;
-        }
-        return next;
-      });
+      const accepted = await rewindAndReplaceTurn(apiPort, owner, targetTurnId, attempt);
+      replayAttempts.current.delete(key);
+      setState(prev => ({
+        ...prev,
+        sessionHistoryReloadNonce: prev.sessionHistoryReloadNonce + 1,
+        ...(isCurrentSessionOwner(prev, session.session_id, workspaceId)
+          ? { status: accepted.disposition === "queued" ? "已加入待发队列" : "替换消息已接收" } : {}),
+      }));
     } catch (error) {
+      if (!(error instanceof MessageSubmissionUnknownError)) replayAttempts.current.delete(key);
       const message = errorMessage(error);
       // 轮次回放失败只是当前会话的一次动作失败，不属于「工作区初始化失败」；
       // 只写 status，绝不能写 error —— 那是初始化失败出口的专属状态。
@@ -572,7 +508,6 @@ export function useSessionRunActions({
     currentSession,
     currentThreadId,
     threadSelection,
-    currentSessionCacheKey,
     currentSessionGatewayWorkspaceId,
     requireThreadAction,
     setState,

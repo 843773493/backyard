@@ -237,10 +237,9 @@ async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload
     assert settings.status_code == 200, settings.text
     shortcut, = settings.json()["data"]["session_shortcuts"]
     assert shortcut["path"] == normalized
-    assert settings.json()["data"]["default_shortcuts"] == []
     fresh = await create_session(client, "附件快捷路径不扩散")
     other = await client.get(f"/api/v1/sessions/{fresh}/file-tree-settings")
-    assert other.status_code == 200 and other.json()["data"]["effective_shortcuts"] == [], other.text
+    assert other.status_code == 200 and other.json()["data"]["session_shortcuts"] == [], other.text
     for uri, expected in ((attachment["file_id"], original), (derived, edited)):
         response = await client.get("/api/v1/workspace/files/content", params={"path": uri})
         assert response.status_code == 200 and response.json()["data"]["content"] == expected, response.text

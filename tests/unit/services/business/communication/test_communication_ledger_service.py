@@ -21,7 +21,6 @@ from app.core.session_lifecycle_gate import (
 )
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
-    ResolvedMainTargetBinding,
 )
 from app.services.business.communication.admission import (
     CommunicationPayload,
@@ -95,11 +94,7 @@ def make_send_request(
 ) -> CommunicationSendRequest:
     return CommunicationSendRequest(
         source=source,
-        target_binding=ResolvedMainTargetBinding(
-            target_session_id=target.session_id,
-            target_main_thread_id=target.thread_id,
-            target=target,
-        ),
+        target=target,
         send_operation_id=f"send-op-{uuid.uuid4().hex[:8]}",
         payload=CommunicationPayload(content="周报数据"),
     )
@@ -162,7 +157,7 @@ async def test_admit_outgoing_send_payload_drift_conflicts(
     , request_id="req-communication-test", target_ref="fixture-target")
     drifted = CommunicationSendRequest(
         source=request.source,
-        target_binding=request.target_binding,
+        target=request.target,
         send_operation_id=request.send_operation_id,
         payload=CommunicationPayload(content="改写后的内容"),
     )
@@ -265,11 +260,7 @@ async def test_reply_round_trip_and_forgery_rejected(
     await harness_b.facade.admit_outgoing_send(
         request=CommunicationSendRequest(
             source=harness_b.address(),
-            target_binding=ResolvedMainTargetBinding(
-                target_session_id=harness_a.session_id,
-                target_main_thread_id=harness_a.main_thread_id,
-                target=harness_a.address(),
-            ),
+            target=harness_a.address(),
             send_operation_id=f"send-op-{uuid.uuid4().hex[:8]}",
             payload=CommunicationPayload(
                 content="回复", kind="reply", reply_to_communication_id=question_id

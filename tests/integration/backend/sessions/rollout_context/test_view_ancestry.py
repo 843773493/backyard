@@ -8,10 +8,19 @@ from pathlib import Path
 import pytest
 
 from app.core.sqlite_state import utc_now_text
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    freeze_turn_coordinates,
+    update_turn_coordinate,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_ancestry import (
+    is_view_ancestor,
+)
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_context_epoch_transition import (
-    epoch_case as epoch_case,
-    epoch_db as epoch_db,
+    epoch_case as epoch_case,  # noqa: PLC0414
+)
+from tests.integration.backend.sessions.rollout_context.test_context_epoch_transition import (
+    epoch_db as epoch_db,  # noqa: PLC0414
 )
 
 
@@ -67,9 +76,11 @@ def test_view_ancestry_work_is_independent_of_unrelated_views(epoch_case, monkey
                     case.connection.set_progress_handler(None, 0)
                 measurement[kind + "_steps"] = steps
             assert case.connection.execute(
-                "SELECT ancestor_view_id,ancestor_depth FROM context_view_jumps WHERE view_id=? AND jump_level=0",
-                (child,),
-            ).fetchone() == (parent, 1)
+                "SELECT lineage_depth FROM context_views WHERE view_id=?", (child,),
+            ).fetchone()[0] == case.connection.execute(
+                "SELECT lineage_depth+1 FROM context_views WHERE view_id=?", (parent,),
+            ).fetchone()[0]
+            assert is_view_ancestor(case.connection, parent, child)
         measurements.append(measurement)
 
     assert canonical.read_bytes() == original_bytes
@@ -84,31 +95,77 @@ def test_view_ancestry_work_is_independent_of_unrelated_views(epoch_case, monkey
         assert measurements[1][key] <= measurements[0][key] + 200, measurements
 
 
-def test_view_jumps_match_parent_chain_at_power_boundaries(epoch_case):
+def test_turn_coordinates_share_frozen_views_and_split_on_write(epoch_case):
+    case = epoch_case
+    connection = case.connection
+    storage = case.saver._storage.storage
+    parent = case.active_view()
+    branch, frozen_set = connection.execute(
+        "SELECT branch_id,turn_set_sequence FROM context_views WHERE view_id=?", (parent,),
+    ).fetchone()
+    turns = connection.execute(
+        "SELECT turn_id,logical_turn_ordinal,user_message_sequence,final_message_sequence,root_input_item_id "
+        "FROM context_view_turns WHERE view_id=? ORDER BY logical_turn_ordinal", (parent,),
+    ).fetchall()
+    assert turns and frozen_set is not None
+    turn_id, _, user_sequence, final_sequence, root_item_id = turns[-1]
+    replacement_final = user_sequence if final_sequence is None else None
+    assert replacement_final != final_sequence
+    now = utc_now_text()
+    with connection:
+        active = storage._create_view(connection, branch, parent, (), now, view_kind="active")
+        assert connection.execute(
+            "SELECT turn_set_sequence FROM context_views WHERE view_id=?", (active,),
+        ).fetchone() == (frozen_set,)
+        update_turn_coordinate(connection, active, turn_id, user_sequence, replacement_final, root_item_id)
+        assert dict(connection.execute(
+            "SELECT view_id,final_message_sequence FROM context_view_turns "
+            "WHERE turn_id=? AND view_id IN (?,?)", (turn_id, parent, active),
+        )) == {parent: final_sequence, active: replacement_final}
+        first, second = (
+            storage._create_view(connection, branch, None, (), now, view_kind="history_replay")
+            for _ in range(2)
+        )
+        freeze_turn_coordinates(connection, first, turns)
+        freeze_turn_coordinates(connection, second, turns)
+        assert connection.execute(
+            "SELECT COUNT(DISTINCT turn_set_sequence) FROM context_views WHERE view_id IN (?,?)", (first, second),
+        ).fetchone() == (1,)
+
+
+def test_view_skips_bound_long_parent_chain_queries(epoch_case):
     case = epoch_case
     storage = case.saver._storage.storage
     branch = case.connection.execute("SELECT branch_id FROM context_views WHERE view_id=?", (case.active_view(),)).fetchone()[0]
-    chain = []
-    for depth in range(18):
-        with case.connection:
-            view = storage._create_view(
-                case.connection, branch, chain[-1] if chain else None, (), utc_now_text(), view_kind="history_replay",
-            )
-        chain.append(view)
-        expected = [(level, chain[-1 - (1 << level)], 1 << level) for level in range(depth.bit_length())]
-        assert case.connection.execute(
-            "SELECT jump_level,ancestor_view_id,ancestor_depth FROM context_view_jumps WHERE view_id=? ORDER BY jump_level",
-            (view,),
-        ).fetchall() == expected
-        with case.scope():
-            case.saver._storage.checkpoints.validate_context_view_chain(case.owner.thread_id, "", view)
+    now = utc_now_text()
+    with case.connection:
+        chain = []
+        for _ in range(2049):
+            chain.append(storage._create_view(
+                case.connection, branch, chain[-1] if chain else None, (), now, view_kind="history_replay",
+            ))
+        other_branch = storage._create_view(
+            case.connection, branch, chain[0], (), now, view_kind="history_replay",
+        )
+    for size in (32, 256, 2048):
+        for depth in (0, 1, 2, size // 2 - 1, size // 2 + 1, size - 1, size):
+            queries = []
+            case.connection.set_trace_callback(queries.append)
+            try:
+                assert is_view_ancestor(case.connection, chain[depth], chain[size])
+                assert not is_view_ancestor(case.connection, other_branch, chain[size])
+            finally:
+                case.connection.set_trace_callback(None)
+            assert len(queries) <= 6 * size.bit_length(), (size, depth, len(queries))
+    with case.scope():
+        case.saver._storage.checkpoints.validate_context_view_chain(case.owner.thread_id, "", chain[-1])
 
 
 @pytest.mark.parametrize("corruption,error", [
     ("cycle", "父链成环"),
     ("missing_parent", "引用不存在的 parent"),
     ("wrong_jump", "jump 非法"),
-    ("huge_jump", "jump 越界"),
+    ("wrong_depth", "jump 非法"),
 ])
 def test_view_ancestry_corruption_fails_without_rewriting_history(epoch_case, corruption, error):
     case = epoch_case
@@ -125,11 +182,11 @@ def test_view_ancestry_corruption_fails_without_rewriting_history(epoch_case, co
             )
         elif corruption == "wrong_jump":
             case.connection.execute(
-                "UPDATE context_view_jumps SET ancestor_view_id=? WHERE view_id=? AND jump_level=0", (view, view),
+                "UPDATE context_views SET lineage_skip_sequence=creation_sequence WHERE view_id=?", (view,),
             )
         else:
             case.connection.execute(
-                "INSERT INTO context_view_jumps VALUES (?,1000000000,?,1)", (view, view),
+                "UPDATE context_views SET lineage_depth=1000000000 WHERE view_id=?", (view,),
             )
     original_database = tuple(case.connection.iterdump())
     with case.scope(), pytest.raises(RuntimeError, match=error):

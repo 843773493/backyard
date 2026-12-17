@@ -440,6 +440,22 @@ def test_gateway_skill_update_policy_defaults_to_events_and_reports_current_scop
     assert not decision.policy_missing and decision.policy == "immediate_read" and decision.activation_scope == "current"
 
 
+def test_team_contribution_defaults_to_enabled_and_changes_require_restart(tmp_path: Path) -> None:
+    from app.services.infrastructure.config.policy import workspace_config_policy
+
+    config = _base_config()
+    config_path = _write_workspace_config(tmp_path, config)
+    assert ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path).is_team_contribution_enabled()
+
+    config["settings"]["workspace"]["runtime"] = {"team": {"enabled": False}}
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert not ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path).is_team_contribution_enabled()
+
+    decision, = workspace_config_policy().classify(("/runtime/team/enabled",))
+    assert not decision.policy_missing
+    assert decision.policy == decision.activation_scope == "restart_workspace"
+
+
 def test_private_http_sources_load_through_effective_workspace_config(tmp_path: Path) -> None:
     from app.services.infrastructure.config.policy import workspace_config_policy
 
@@ -1164,14 +1180,14 @@ def test_discovered_mcp_tools_reject_unknown_configured_tool(tmp_path: Path) -> 
 def test_config_loading_fails_on_delegation_dependency_conflict(tmp_path: Path):
     config = _base_config()
     config["settings"]["workspace"]["agents"]["default"]["tools"] = {
-        "denylist": ["send_message_to_session"],
+        "denylist": ["send_message_to_thread"],
     }
     config_path = _write_workspace_config(tmp_path, config)
     service = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
 
     with pytest.raises(
         ValueError,
-        match="create_team_member, task 依赖 send_message_to_session",
+        match="task 依赖 send_message_to_thread",
     ):
         service.list_agents()
 

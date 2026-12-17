@@ -1,6 +1,6 @@
 # 目录用途
 
-`components/workspace/gateway/` 存放 Gateway 控制面的专用组件：原生设置内容 GatewaySettingsContent、连接列表 GatewayConnectionsPanel、内嵌 SSH 编辑器 GatewayConnectionEditor、设备授权对话框 GatewayConnectionDialog、入站访问面板 GatewayInboundAccessPanel、诊断面板 GatewayDiagnosticsPanel、背景资源 GatewayBackgroundAssets，以及工作区分组纯逻辑 gatewayWorkspacePresentation。
+`components/workspace/gateway/` 存放 Gateway 控制面的专用组件：原生设置内容 GatewaySettingsContent、连接列表 GatewayConnectionsPanel、内嵌 SSH 编辑器 GatewayConnectionEditor、设备授权对话框 GatewayDeviceAuthorizationDialog、入站访问面板 GatewayInboundAccessPanel、诊断面板 GatewayDiagnosticsPanel、背景资源 GatewayBackgroundAssets，以及工作区分组纯逻辑 gatewayWorkspacePresentation。
 
 `channels/` 中的 GatewayChannelsPanel 展示同一目标 Gateway 的通道声明、注册、账号、发现和绑定；ChannelBindingDialog 固定会话树节点目标。useChannelSnapshot 仅维护实时快照镜像，修改交原 Gateway API，绑定 CAS 固定用户选择时的修订，冲突不覆盖输入。
 
@@ -11,7 +11,7 @@
 - `components/workspace/`：工作区会话级组件（文件、编辑器、预览）的平铺实现，本目录只承载 Gateway 控制面单一目标的渲染与交互。
 - `components/panels/`：可停靠面板容器；本目录的组件不是停靠面板，其日志展示纯逻辑仍复用 `components/panels/gatewayLogPresentation`。
 - `components/shell/`：应用外壳；本目录只消费其 WarmConfirmProvider。
-- `components/overlays/`：通用浮层；GatewayConnectionDialog 是 Gateway 专属对话框，暂不并入。
+- `components/overlays/`：通用浮层；GatewayDeviceAuthorizationDialog 是 Gateway 专属对话框，暂不并入。
 - `state/display/`：展示态镜像；本目录不保存任何 Gateway 业务权威状态。
 
 # 可修改内容

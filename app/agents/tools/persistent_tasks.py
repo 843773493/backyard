@@ -194,10 +194,16 @@ def create_manage_task_tool(*, service: PersistentTaskService, invocation_contex
                 "脚本正常完成时退出码为 0，stdout 只输出一个 JSON 对象，含 decision（wait 或 proceed）和 reason；"
                 "条件不满足应返回 wait，不是以非零退出码报错。"
                 "模型判断使用独立于动作目标和执行结束来源的 Thread。"
+                "完整处理历史时用 condition.type_id=builtin.model 和 condition.model.history。"
+                "targets 列出选定的 gateway_id、workspace_id 和适用的 connection_id。"
+                "range 用 absolute、current_week 或 previous_week；绝对范围传带时区的 start、end（半开区间），"
+                "相对周传用户的 IANA timezone。按用户要求用 include_tool_results 纳入工具结果。"
                 "正文用 context.type_id=builtin.literal 和 content。"
                 "向当前 Thread 投递用 action.type_id=builtin.runtime_source；先用 kind=persistent_task、action=list，"
                 "将返回的 thread_uri 原样用作 action.target_uri，不要写 current 或自行拼接。"
                 "delivery_mode=context_only 只发布上下文；context_and_run 会再启动一轮。"
+                "用户明确选择长期记忆作为完整历史任务的输出时，用 action.type_id=builtin.history_memory，"
+                "以当前 Thread 为 target_uri，memory_audience 用用户选定的 workspace 或 home。"
                 "只需要首次成功投递时用 policies.completion=after_delivery。"
             )),
         ] = None,

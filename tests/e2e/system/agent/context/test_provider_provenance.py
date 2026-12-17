@@ -35,9 +35,6 @@ from app.domain.itemized.hashing import (
 )
 from app.schemas.internal_v2.session_context import SessionContextReadResultDTO
 from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
-from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    context_assembly_identity,
-)
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
 )
@@ -327,16 +324,7 @@ def _audit_attempt(
         assert len(snapshot.tool_set_refs) == 1
         tool_ref = snapshot.tool_set_refs[0]
         assert binding.applied_toolset_revision == tool_ref.source_revision
-        tools = cursor.execute(
-            "SELECT source_revision, content_hash, tools_json, tool_policy_json FROM tool_set_snapshots "
-            "WHERE assembly_id=? AND tool_set_snapshot_id=?",
-            (snapshot.assembly_id, tool_ref.ref_id),
-        ).fetchone()
-        assert tools is not None
-        assert tools["source_revision"] == binding.applied_toolset_revision
-        assert tools["content_hash"] == tool_ref.content_hash
-        assert json.loads(tools["tools_json"]) == list(tool_ref.tools)
-        assert json.loads(tools["tool_policy_json"]) == tool_ref.tool_policy
+        assert list(snapshot.tool_snapshot) == list(tool_ref.tools)
         selection = [tuple(selected) for selected in cursor.execute(
             "SELECT plan_ordinal, ref_type, ref_id, ref_thread_id, included, content_hash, source_revision "
             "FROM context_assembly_selections WHERE assembly_id=? ORDER BY plan_ordinal",
@@ -362,8 +350,10 @@ def _audit_attempt(
                 if identity[0] not in history_message_ids:
                     history_message_ids.append(identity[0])
         checkpoint = cursor.execute(
-            "SELECT p.checkpoint_id, p.view_id, p.checkpoint_json, p.metadata_json, s.source_assembly_id "
+            "SELECT p.checkpoint_id,p.view_id,COALESCE(r.checkpoint_json,p.checkpoint_json) AS checkpoint_json,"
+            "COALESCE(r.metadata_json,p.metadata_json) AS metadata_json,s.source_assembly_id "
             "FROM checkpoints p JOIN checkpoint_context_source_snapshots s USING(checkpoint_id) "
+            "LEFT JOIN checkpoint_runtime r USING(checkpoint_id) "
             "WHERE p.checkpoint_ns=? AND s.session_id=? AND s.thread_id=? "
             "ORDER BY p.commit_id DESC, p.rowid DESC LIMIT 1",
             (reference["checkpoint_ns"], session_id, thread_id),
@@ -436,7 +426,7 @@ async def _assembly_history(
 ) -> list[dict]:
     request = {key: session[key] for key in ("resource_identity", "uri", "scope")}
     request.update({
-        "view": "assembly", "assembly_ref": context_assembly_identity(session["resource_identity"], snapshot.assembly_id),
+        "view": "assembly", "assembly_ref": snapshot.assembly_id,
         "include": ["visible_text", "reasoning", "tool_calls", "tool_results", "system", "raw_record"],
         "limit": 200, "max_chars": 65536,
     })
@@ -536,15 +526,12 @@ def _checkpoint_state(thread_node: Path) -> dict:
             "state_values": ("checkpoint_state_values", "value_id"),
             "pending_writes": ("pending_writes", "checkpoint_id, task_id, task_path, write_index"),
             "assemblies": ("context_assemblies", "assembly_id"),
-            "assembly_content": ("assembly_content_nodes", "session_id, thread_id, node_id"),
             "views": ("context_views", "view_id"),
-            "view_ranges": ("context_view_ranges", "view_id, range_index"),
-            "view_jumps": ("context_view_jumps", "view_id, jump_level"),
             "membership_blocks": ("context_membership_blocks", "block_id"),
             "membership_items": ("context_membership_items", "block_id, member_index"),
             "view_blocks": ("context_view_item_blocks", "view_id, block_ordinal"),
             "source_snapshots": ("checkpoint_context_source_snapshots", "checkpoint_id"),
-            "source_states": ("checkpoint_context_source_states", "checkpoint_id, source_id"),
+            "source_states": ("checkpoint_context_source_entries", "checkpoint_id, source_id"),
         }
         state: dict[str, object] = {
             name: [tuple({"blob_hex": value.hex()} if isinstance(value, bytes) else value for value in row)

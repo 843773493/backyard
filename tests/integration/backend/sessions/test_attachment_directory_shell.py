@@ -68,7 +68,7 @@ async def test_verified_startup_failure_releases_the_real_attachment_workdir(
 ) -> None:
     container, session_id, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(
+    message = await container.message_service.prepare_user_input(
         session_id, MessageCreateRequest(content="启动失败目录占用", attachments=[upload(b"original-for-startup-failure")]),
     )
     ref, = message.attachments
@@ -125,7 +125,7 @@ async def test_shell_process_holds_directory_after_tool_returns_until_verified_s
 ) -> None:
     container, session_id, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(session_id, MessageCreateRequest(content="Shell 处理原件", attachments=[upload(b"original-for-shell")]))
+    message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(content="Shell 处理原件", attachments=[upload(b"original-for-shell")]))
     ref, = message.attachments
     local_directory_uri = parse_resource_uri(ref.directory_uri, local_gateway_id=shell_gateway).display_uri
     directory = store.resolve_directory_uri(parse_resource_uri(local_directory_uri))
@@ -191,7 +191,7 @@ async def test_shell_directory_admission_and_process_lease_exclude_working_copy_
 ) -> None:
     container, session_id, _context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
         content="Shell 准入与回收互斥", attachments=[upload(b"keep-during-admission")],
     ))
     ref, = message.attachments
@@ -250,7 +250,7 @@ async def test_pending_stop_receipt_keeps_its_directory_but_does_not_block_anoth
     stopping = None
     try:
         for index in range(2):
-            message = await container.message_service.create(session_id, MessageCreateRequest(
+            message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
                 content=f"独立处理目录 {index}", attachments=[upload(f"original-{index}".encode())],
             ))
             ref, = message.attachments
@@ -336,7 +336,7 @@ async def test_failed_directory_lease_settlement_blocks_release_until_original_s
 ) -> None:
     container, session_id, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
         content="停止回执持久失败", attachments=[upload(b"keep-until-durable-settlement")],
     ))
     ref, = message.attachments
@@ -432,7 +432,7 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
             owner, store = container.terminal_resource_owner, container.attachment_blob_store
             execute = create_exec_command_tool(session_id, terminal_owner=owner, invocation_context=context)
             for index in range(2):
-                message = await container.message_service.create(session_id, MessageCreateRequest(
+                message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
                     content=f"冷恢复目录 {index}", attachments=[upload(f"cold-original-{index}".encode())],
                 ))
                 ref, = message.attachments
@@ -528,7 +528,7 @@ async def test_owner_terminal_commit_failure_keeps_real_workdir_until_durable_re
 ) -> None:
     container, session_id, context = terminal_runtime
     store, owner, leases = container.attachment_blob_store, container.terminal_resource_owner, container.external_resource_leases
-    message = await container.message_service.create(session_id, MessageCreateRequest(
+    message = await container.message_service.prepare_user_input(session_id, MessageCreateRequest(
         content="终态持久化失败仍保留目录", attachments=[upload(b"preserve-until-owner-commit")],
     ))
     ref, = message.attachments

@@ -28,7 +28,7 @@
 │   ├── canonical_id_at.py / graph_binding.py  确定性身份与图绑定
 │   ├── catalog_session_bundle.py          catalog、物理节点和会话控制数据的统一播种
 │   ├── job_thread_fixture.py              Job测试的Thread与执行绑定
-│   └── rollout/                            canonical历史与视图场景装具
+│   └── rollout/                            canonical 历史、视图和留存请求观察装具
 │       ├── context_registry.py             正式Session、执行准入和registry数据库fixture
 │       ├── workspace.py / execution.py    rollout 工作区、Runner 执行准入与持久状态观察
 │       ├── itemized_projection.py         投影 fixture、历史快照和结果观察

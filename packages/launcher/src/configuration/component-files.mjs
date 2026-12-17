@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { lstat, mkdir, readdir, readlink, rename, rm } from "node:fs/promises";
+import { get as httpGet } from "node:http";
+import { get as httpsGet } from "node:https";
 import path from "node:path";
-import { Readable, Transform } from "node:stream";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { x as extractTar } from "tar";
 import { componentPath } from "./component-manifest.mjs";
@@ -67,55 +69,70 @@ export async function verifyComponentArchive(file, component) {
   }
 }
 
+function readReleaseResponse(url, signal) {
+  // Electron 内置 Undici 在 Connection: close 的组件响应上可能触发
+  // Parser.finish 断言。原生 IncomingMessage 直接接入 Node 流。
+  const get = url.protocol === "https:" ? httpsGet : httpGet;
+  return new Promise((resolve, reject) => {
+    get(url, { signal, headers: { "Accept-Encoding": "identity" } }, resolve).once("error", reject);
+  });
+}
+
 export async function fetchReleaseDocument(base, object, signal) {
-  const controller = new AbortController();
+  const timeout = AbortSignal.timeout(30_000);
+  const response = await readReleaseResponse(new URL(object, base), signal ? AbortSignal.any([signal, timeout]) : timeout);
   try {
-    const response = await fetch(new URL(object, base), {
-      redirect: "error",
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
-    });
-    if (!response.ok || !response.body) throw new Error(`下载发行清单失败: HTTP ${response.status} (${object})`);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw new Error(`下载发行清单失败: HTTP ${response.statusCode} (${object})`);
+    }
     const chunks = [];
     let size = 0;
-    for await (const chunk of response.body) {
+    for await (const chunk of response) {
       size += chunk.length;
       if (size > 256 * 1024) throw new Error(`发行清单超过 256 KiB: ${object}`);
       chunks.push(chunk);
     }
     return Buffer.concat(chunks, size);
   } finally {
-    controller.abort();
+    response.destroy();
   }
 }
 
-export async function fetchComponent(base, component, file, { signal, onBytes } = {}) {
-  const part = `${file}.${randomUUID()}.part`;
+// 调用方持有私有暂存路径，只有校验成功后才交给解包或发布。
+export async function writeVerifiedComponentArchive(source, file, component, { signal, onBytes } = {}) {
   const hash = createHash("sha256");
   let size = 0;
   const output = new Transform({
     transform(bytes, _encoding, callback) {
       size += bytes.length;
-      if (size > component.archive_bytes) return callback(new Error(`组件下载超出清单大小: ${component.id}`));
+      if (size > component.archive_bytes) return callback(new Error(`组件归档超出清单大小: ${component.id}`));
       hash.update(bytes);
       onBytes?.(bytes.length);
       callback(null, bytes);
     },
   });
-  const controller = new AbortController();
+  await pipeline(source, output, createWriteStream(file, { flags: "wx", mode: 0o600 }), { signal });
+  signal?.throwIfAborted();
+  if (size !== component.archive_bytes || hash.digest("hex") !== component.archive_sha256) {
+    throw new Error(`组件归档大小或 SHA-256 不匹配: ${component.id}`);
+  }
+  return size;
+}
+
+export async function fetchComponent(base, component, file, { signal, onBytes } = {}) {
+  const part = `${file}.${randomUUID()}.part`;
+  const timeout = AbortSignal.timeout(15 * 60 * 1000);
+  const transferSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const response = await readReleaseResponse(new URL(component.archive, base), transferSignal);
   try {
-    const response = await fetch(new URL(component.archive, base), {
-      redirect: "error",
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15 * 60 * 1000), ...(signal ? [signal] : [])]),
-    });
-    if (!response.ok || !response.body) throw new Error(`下载组件 ${component.id} 失败: HTTP ${response.status}`);
-    await pipeline(Readable.fromWeb(response.body), output, createWriteStream(part, { flags: "wx", mode: 0o600 }));
-    if (size !== component.archive_bytes || hash.digest("hex") !== component.archive_sha256) {
-      throw new Error(`下载组件大小或 SHA-256 不匹配: ${component.id}`);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw new Error(`下载组件 ${component.id} 失败: HTTP ${response.statusCode}`);
     }
+    const size = await writeVerifiedComponentArchive(response, part, component, { signal: transferSignal, onBytes });
     await rename(part, file);
     return size;
   } finally {
-    controller.abort();
+    response.destroy();
     await rm(part, { force: true });
   }
 }

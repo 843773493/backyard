@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -148,6 +149,34 @@ def test_startup_recovers_empty_attempt_without_schema_upgrade_and_is_idempotent
     settled = _dump(case.store.path)
     assert case.startup() == {}
     assert _dump(case.store.path) == settled
+
+
+@pytest.mark.parametrize("recovery_case", ["gateway"], indirect=True)
+@pytest.mark.parametrize("recorded_at", ["2000-01-01T00:00:00+00:00", None], ids=["reused-pid", "live-owner"])
+def test_startup_distinguishes_reused_pid_from_live_gateway(
+    recovery_case: RecoveryCase, recorded_at: str | None,
+) -> None:
+    case = recovery_case
+    reused = recorded_at is not None
+    registered = recorded_at or datetime.now(UTC).isoformat()
+    _apply(case)
+    with closing(case.store.connection()) as connection:
+        connection.execute(
+            "INSERT INTO gateway_runtime_generation "
+            "(config_domain,generation_id,process_id,loaded_source,effective_digest,listener_state,state,created_at,updated_at) "
+            "VALUES ('gateway','old-generation',?,'active','digest','serving','active',?,?)",
+            (os.getpid(), registered, registered),
+        )
+    case.store.close()
+    if not reused:
+        before = _dump(case.store.path)
+        with pytest.raises(ValueError, match="runtime old-generation"):
+            case.startup()
+        assert _dump(case.store.path) == before
+        return
+    assert case.startup(preview=True)["configuration"]["state"] == "migration_required"
+    assert case.startup()["configuration"]["state"] == "completed"
+    assert case.startup() == {}
 
 
 @pytest.mark.parametrize("effect", [

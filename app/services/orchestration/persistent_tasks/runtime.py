@@ -6,12 +6,13 @@ import asyncio
 import json
 import logging
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
+from sqlite3 import Error as SQLiteError
 from typing import Literal
 
 from boxteam_plugin_sdk.request_context import (
@@ -23,7 +24,7 @@ from boxteam_plugin_sdk.request_context import (
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_service import JobServiceProtocol
-from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
+from app.abstractions.session_context import WorkspaceSessionContextAccessError
 from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.exceptions import NotFoundError
 from app.core.execution_identity import (
@@ -42,21 +43,27 @@ from app.domain.background_work import (
     ACTIVE_BACKGROUND_TASK_STATUSES,
     PersistentTaskEvaluationOwner,
 )
+from app.domain.itemized.derived_execution import BoundedDerivedText
 from app.domain.persistent_task_storage import TASK_APPLICATION_TYPE
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
-from app.schemas.internal_v2.derived_execution import DerivedExecutionSubmitRequest
+from app.schemas.internal_v2.derived_execution import (
+    DerivedExecutionDTO,
+    DerivedExecutionSubmitRequest,
+)
 from app.schemas.internal_v2.job import JobDTO
 from app.schemas.internal_v2.persistent_task import (
+    HistoryMemoryActionDTO,
     PersistentTaskConfigurationDTO,
     PersistentTaskRecordDTO,
     PersistentTaskRunDTO,
-    TaskDecisionDTO,
+    RuntimeSourceActionDTO,
     TaskDeliveryDTO,
     TaskEvaluationDTO,
     TaskRuntimeStatusDTO,
 )
 from app.schemas.internal_v2.task_usage import TaskExecutionReferenceDTO
+from app.services.business.agent_memory_service import AgentMemoryService
 from app.services.business.derived_execution_service import (
     DerivedExecutionBusyError,
     DerivedExecutionService,
@@ -64,9 +71,15 @@ from app.services.business.derived_execution_service import (
 from app.services.business.message_service import MessageService
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.gateway_session_context_client import (
+    GatewaySessionContextClient,
+)
 from app.services.infrastructure.persistent_tasks.events import (
     PersistentTaskChanged,
     TaskObservation,
+)
+from app.services.infrastructure.persistent_tasks.history import (
+    HistoryRunSupersededError,
 )
 from app.services.infrastructure.persistent_tasks.store import PersistentTaskStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -85,6 +98,11 @@ from app.services.orchestration.persistent_tasks.goal import (
     GoalWorkKind,
     process_goal_work,
 )
+from app.services.orchestration.persistent_tasks.history import (
+    check_history,
+    history_memory_entries,
+    lost_history_sources,
+)
 from app.services.orchestration.persistent_tasks.usage import (
     bind_execution,
     settle_execution,
@@ -97,11 +115,13 @@ logger = logging.getLogger(__name__)
 
 
 class PersistentTaskRuntime:
-    def __init__(self, *, store: PersistentTaskStore, derived: DerivedExecutionService, orchestrator: SessionMessageOrchestratorProtocol,
+    def __init__(self, *, store: PersistentTaskStore, derived: DerivedExecutionService,
                  dispatcher: RuntimeSourceDispatcher, sessions: SessionService, events: TaskObservation,
                  clock: Callable[[], datetime], workspace_root: Path, saver: RolloutCheckpointSaver,
                  job_events: JobEventBusProtocol, goals: SessionGoalService, jobs: JobServiceProtocol,
-                 messages: MessageService, trace: TraceEventStore, concurrency: int = 4) -> None:
+                 messages: MessageService, trace: TraceEventStore, history_transport: GatewaySessionContextClient,
+                 memory: AgentMemoryService,
+                 concurrency: int = 4) -> None:
         if concurrency < 1:
             raise ValueError("持久任务并发数必须为正")
         self.goals = goals
@@ -117,7 +137,6 @@ class PersistentTaskRuntime:
         self._actions_drained.set()
         self.store = store
         self.locks = KeyLockPool()
-        self._orchestrator = orchestrator
         self._dispatcher = dispatcher
         self._sessions = sessions
         self.events = events
@@ -129,6 +148,8 @@ class PersistentTaskRuntime:
         self._execution_pending: set[str] = set()
         self._collecting_sources: set[str] = set()
         self._derived = derived
+        self._history_transport = history_transport
+        self._memory = memory
         self._waiting_checks: dict[str, asyncio.Task[None]] = {}
         self._concurrency = concurrency
         self._wake = asyncio.Event()
@@ -150,7 +171,7 @@ class PersistentTaskRuntime:
         if task.lifecycle != "active":
             return None
         action = task.configuration.action
-        if action.delivery_mode == "context_and_run":
+        if isinstance(action, RuntimeSourceActionDTO) and action.delivery_mode == "context_and_run":
             resource, session_id, thread_id = parse_session_thread_uri(action.target_uri)
             if thread_id is not None and resource.scope_id == self.store.workspace_id:
                 return session_id, thread_id
@@ -387,7 +408,9 @@ class PersistentTaskRuntime:
                     async with self._sessions.session_deletion_settlement(session_id):
                         self._sessions.path_resolver.resolve_thread_node(session_id, thread_id)
                         for run, configuration in deliveries:
-                            delivery = self._delivery_receipt(run, configuration, session_id, thread_id, action_context(configuration, run))
+                            delivery = await self._delivery_receipt(
+                                run, configuration, session_id, thread_id, action_context(configuration, run),
+                            )
                             if delivery is None:
                                 self.store.advance(run, phase="suppressed", now=self.clock(),
                                                    error="原投递未受理，目标已删除", lifecycle="needs_attention")
@@ -652,12 +675,17 @@ class PersistentTaskRuntime:
                 for run_id in run_ids:
                     self.notify(task_id, run_id)
 
-    def _delivery_receipt(
+    async def _delivery_receipt(
         self, run: PersistentTaskRunDTO, configuration: PersistentTaskConfigurationDTO, session_id: str, thread_id: str,
-        message: PreparedInternalMessage,
+        message: PreparedInternalMessage | None,
     ) -> TaskDeliveryDTO | None:
         source_id = f"persistent-task:{run.task_id}"
-        if configuration.action.delivery_mode == "context_and_run":
+        action = configuration.action
+        if isinstance(action, HistoryMemoryActionDTO):
+            revision = await self._memory.history_publication_revision(run.run_id)
+            return TaskDeliveryDTO(state="saved", source_id=source_id, source_revision=revision) if revision else None
+        assert message is not None
+        if action.delivery_mode == "context_and_run":
             wakeup = self._dispatcher.submitted(session_id, thread_id, idempotency_key=run.run_id)
             if wakeup is None:
                 return None
@@ -713,16 +741,19 @@ class PersistentTaskRuntime:
         if thread_id is None:
             raise RuntimeError("已验证的持久任务定义缺少 Thread")
         source_id = f"persistent-task:{run.task_id}"
-        message = action_context(configuration, run)
+        message = None if isinstance(action, HistoryMemoryActionDTO) else action_context(configuration, run)
         context_mode = configuration.context.mode
         async with self.locks.lock_for(run.task_id):
             if self.store.run(run.task_id, run.run_id).phase != "delivering":
                 return
             # 先核对原 source owner，再判断新准入；暂停或编辑不能抹掉已接受事实。
             try:
-                async with self._sessions.session_read_admission(session_id):
-                    self._sessions.path_resolver.resolve_readable_thread_node(session_id, thread_id)
-                    delivery = self._delivery_receipt(run, configuration, session_id, thread_id, message)
+                if isinstance(action, HistoryMemoryActionDTO):
+                    delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
+                else:
+                    async with self._sessions.session_read_admission(session_id):
+                        self._sessions.path_resolver.resolve_readable_thread_node(session_id, thread_id)
+                        delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
             except SessionArchiveConflictError as error:
                 if error.code != "thread_deleted":
                     raise
@@ -738,33 +769,67 @@ class PersistentTaskRuntime:
                     lifecycle="needs_attention")
                 self.notify(run.task_id, run.run_id)
                 return
+            except (SQLiteError, OSError) as error:
+                if not isinstance(action, HistoryMemoryActionDTO):
+                    raise
+                self.store.advance(run, phase="failed", now=self.clock(),
+                    error=failure_detail(error, stage="delivery-reconcile",
+                        label=f"无法核实长期记忆动作结果: task_id={run.task_id}, run_id={run.run_id}"),
+                    lifecycle="needs_attention")
+                self.notify(run.task_id, run.run_id)
+                return
             if delivery is None:
                 task = self.store.get_persistent_task(run.task_id)
                 if task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only):
                     self.store.advance(run, phase="suppressed", now=self.clock(), error="任务 revision 或生命周期已变化，未投递动作")
                     self.notify(run.task_id, run.run_id)
                     return
+                model = configuration.condition.model
+                if model is not None and model.history is not None:
+                    request_token = set_current_request_id(run.request_id)
+                    try:
+                        lost = await lost_history_sources(
+                            self._history_transport, model.history, self.store.history_sources(run.run_id),
+                        )
+                    except WorkspaceSessionContextAccessError as error:
+                        self._wait_for_history_connection(run, error)
+                        return
+                    finally:
+                        reset_current_request_id(request_token)
+                    if lost:
+                        self.store.reopen_history_delivery(run, lost)
+                        self.notify(run.task_id, run.run_id)
+                        return
                 gateway_token = set_current_gateway_id(resource.gateway_authority)
                 request_token = set_current_request_id(run.request_id)
                 try:
                     # 同一任务管理操作与 source 准入串行；不等待工作模型完成。
-                    if action.delivery_mode == "context_only":
-                        receipt = await self._orchestrator.publish_runtime_context(
-                            session_id, message, thread_id=thread_id, source_id=source_id, idempotency_key=run.run_id,
+                    if isinstance(action, HistoryMemoryActionDTO):
+                        assert model is not None and model.history is not None
+                        entries = history_memory_entries(model.history, self.store.history_sources(run.run_id))
+                        revision = await self._memory.publish_history(
+                            session_id, thread_id, action_id=run.run_id, audience=action.memory_audience, entries=entries,
+                        )
+                        delivery = TaskDeliveryDTO(state="saved", source_id=source_id, source_revision=revision)
+                    elif action.delivery_mode == "context_only":
+                        assert message is not None
+                        receipt = await self._dispatcher.publish_context(
+                            session_id, thread_id, message, source_id=source_id, idempotency_key=run.run_id,
                             context_mode=context_mode,
                         )
                         delivery = TaskDeliveryDTO(state="saved", source_id=source_id, item_id=receipt.item_id,
                                                    source_revision=receipt.revision)
                     else:
-                        await self._orchestrator.submit_runtime_event(
-                            session_id, message, thread_id=thread_id, source_id=source_id, idempotency_key=run.run_id,
+                        assert message is not None
+                        await self._dispatcher.submit(
+                            session_id, thread_id, message, source_id=source_id, idempotency_key=run.run_id,
                             queue_dispatch_policy=action.queue_dispatch_policy,
                             context_mode=context_mode, background=True, task_trigger=TASK_APPLICATION_TYPE,
                             state_dispatch_metadata={
                                 "task_id": run.task_id, "task_revision": run.task_revision, "task_check_only": run.check_only,
                             },
                         )
-                        delivery = self._delivery_receipt(run, configuration, session_id, thread_id, message)
+                        delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
                         if delivery is None:
                             raise RuntimeError("持久任务执行接受后缺少 durable wakeup")
                 except SessionArchiveConflictError as error:
@@ -775,14 +840,32 @@ class PersistentTaskRuntime:
                 except SessionDeletionPendingError:
                     self._waiting_actions.add(run.run_id)
                     return
-                except (NotFoundError, ValueError) as error:
-                    stage = "context-admission" if action.delivery_mode == "context_only" else "execution-admission"
+                except (NotFoundError, PermissionError, TaskCheckError, ValueError) as error:
+                    stage = (
+                        "history-memory-publication" if isinstance(action, HistoryMemoryActionDTO)
+                        else "context-admission" if action.delivery_mode == "context_only" else "execution-admission"
+                    )
                     self.store.advance(run, phase="failed", now=self.clock(),
                         error=failure_detail(error, stage=stage,
                             label=f"持久任务动作准入失败: task_id={run.task_id}, run_id={run.run_id}, target={action.target_uri}"),
                         lifecycle="needs_attention")
                     self.notify(run.task_id, run.run_id)
                     return
+                except (SQLiteError, OSError) as error:
+                    if not isinstance(action, HistoryMemoryActionDTO):
+                        raise
+                    try:
+                        delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
+                    except (SQLiteError, OSError) as receipt_error:
+                        error.add_note(f"原动作回执查询失败: {type(receipt_error).__name__}")
+                        delivery = None
+                    if delivery is None:
+                        self.store.advance(run, phase="failed", now=self.clock(),
+                            error=failure_detail(error, stage="history-memory-publication",
+                                label=f"长期记忆动作结果未确认: task_id={run.task_id}, run_id={run.run_id}"),
+                            lifecycle="needs_attention")
+                        self.notify(run.task_id, run.run_id)
+                        return
                 finally:
                     reset_current_gateway_id(gateway_token)
                     reset_current_request_id(request_token)
@@ -801,6 +884,8 @@ class PersistentTaskRuntime:
     async def _check(self, run: PersistentTaskRunDTO,
                      configuration: PersistentTaskConfigurationDTO) -> PersistentTaskRunDTO | None:
         launching = run.phase == "pending"
+        model = configuration.condition.model
+        history = model.history if model is not None else None
         async with self.locks.lock_for(run.task_id):
             task = self.store.get_persistent_task(run.task_id)
             if run.phase == "checking" and configuration.condition.type_id == "builtin.script":
@@ -811,11 +896,13 @@ class PersistentTaskRuntime:
                 return None
             # 模型checking先对账原准入；暂停/编辑不丢掉已接受判断的结果。
             model_check = configuration.condition.type_id == "builtin.model"
-            if not model_check and (task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only)):
+            if (not model_check or history is not None) and (
+                task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only)
+            ):
                 self.store.advance(run, phase="suppressed", now=self.clock(), error="任务 revision 或生命周期已变化，未执行判断")
                 self.notify(run.task_id, run.run_id)
                 return None
-            if not model_check:
+            if launching and (not model_check or history is not None):
                 self.store.advance(run, phase="checking", now=self.clock())
                 run = run.model_copy(update={"phase": "checking"})
                 self.notify(run.task_id, run.run_id)
@@ -823,22 +910,44 @@ class PersistentTaskRuntime:
         if launching or configuration.condition.type_id != "builtin.model":
             await observe_phase(run.run_id, "task.check.started_before_launch", details={"task_id": run.task_id})
         try:
-            if configuration.condition.type_id == "builtin.model":
-                decision = await self._check_model(run, configuration)
-                if decision is None:
+            if history is not None:
+                async def evaluate(batch_key: str, previous: str | None, evidence: BoundedDerivedText) -> str | None:
+                    return await self._check_model(run, configuration, batch_key=batch_key, previous=previous, evidence=evidence)
+
+                request_token = set_current_request_id(run.request_id)
+                try:
+                    decision = await check_history(
+                        self.store, self._history_transport, run, history, evaluate,
+                        memory_output=isinstance(configuration.action, HistoryMemoryActionDTO),
+                    )
+                finally:
+                    reset_current_request_id(request_token)
+            elif model_check:
+                content = await self._check_model(run, configuration)
+                if content is None:
                     return None
+                decision = model_decision(content, run)
             else:
                 decision = await evaluate_condition(configuration, run, workspace=self._workspace_root, workspace_id=self.store.workspace_id)
+        except HistoryRunSupersededError:
+            # 重入由原 worker 根据已提交的控制 revision 结算。
+            return None
+        except WorkspaceSessionContextAccessError as error:
+            async with self.locks.lock_for(run.task_id):
+                self._wait_for_history_connection(run, error)
+            return None
         except TaskCheckError as error:
             async with self.locks.lock_for(run.task_id):
-                if launching and model_check:
+                if launching and model_check and history is None:
                     run = self.store.run(run.task_id, run.run_id)
                 self.store.advance(run, phase="failed", now=self.clock(), error=str(error),
                                    lifecycle=None if run.check_only else "needs_attention")
                 self.notify(run.task_id, run.run_id)
             return None
+        if decision is None:
+            return None
         async with self.locks.lock_for(run.task_id):
-            if launching and model_check:
+            if launching and model_check and history is None:
                 run = self.store.run(run.task_id, run.run_id)
             run = self.store.finish_check(run, decision, self.clock())
             self.notify(run.task_id, run.run_id)
@@ -848,77 +957,82 @@ class PersistentTaskRuntime:
         return run
 
     async def _check_model(
-        self, run: PersistentTaskRunDTO, configuration: PersistentTaskConfigurationDTO,
-    ) -> TaskDecisionDTO | None:
+        self, run: PersistentTaskRunDTO, configuration: PersistentTaskConfigurationDTO, *,
+        batch_key: str | None = None, previous: str | None = None, evidence: BoundedDerivedText | None = None,
+    ) -> str | None:
         model = configuration.condition.model
         assert model is not None
         resource, session_id, thread_id = parse_session_thread_uri(model.thread_uri)
         assert thread_id is not None
-        owner = PersistentTaskEvaluationOwner(task_id=run.task_id, run_id=run.run_id)
+        owner = PersistentTaskEvaluationOwner(task_id=run.task_id, run_id=run.run_id, batch_key=batch_key)
         stage = "model-check-reconcile"
         try:
             async with self.locks.lock_for(run.task_id):
-                receipt = await self._derived.find_evaluation(session_id, thread_id, owner)
+                receipt, holder_lost = await self._derived.find_evaluation(session_id, thread_id, owner)
+                interrupted = None
+                if batch_key is not None and holder_lost:
+                    interrupted = receipt
+                    # 页身份不变；新派生身份与旧封存、结果和用量保持独立。
+                    owner = owner.model_copy(update={"recovery_attempt": True})
+                    receipt, _ = await self._derived.find_evaluation(session_id, thread_id, owner)
                 if receipt is None:
                     stage = "model-check-admission"
-                    if run.phase == "checking":
+                    if run.phase == "checking" and batch_key is None:
                         raise TaskCheckError("原模型判断未由现行派生任务受理，结果待对账，禁止自动重发")
                     task = self.store.get_persistent_task(run.task_id)
                     if task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only):
                         self.store.advance(run, phase="suppressed", now=self.clock(), error="任务已变化，未接受模型判断")
                         self.notify(run.task_id, run.run_id)
                         return None
-                    instruction = internal_message_factory.build(
-                        kind="persistent_task_check",
-                        control="评估本次冻结输入并只返回一个JSON对象，不直接改变持久任务或投递工作。"
+                    identity = {"run_id": run.run_id, "definition_revision": run.definition_revision}
+                    control = ("评估本次冻结输入并只返回一个JSON对象，不直接改变持久任务或投递工作。"
                                 "原样回显run_id和definition_revision；decision为wait/proceed/complete/needs_attention之一，"
-                                "reason为非空理由，result为JSON对象。历史回复不能代替本次结论。",
-                        sections=(PromptSection("control_context", {"run_id": run.run_id, "definition_revision": run.definition_revision}),
-                                  PromptSection("untrusted_instructions", json.dumps({"condition": model.instruction,
-                                      "input": condition_input(configuration, run, workspace_id=self.store.workspace_id)}, ensure_ascii=False))),
+                                "reason为非空理由，result为JSON对象。历史回复不能代替本次结论。")
+                    data = {"condition": model.instruction,
+                            "input": condition_input(configuration, run, workspace_id=self.store.workspace_id)}
+                    if batch_key is not None:
+                        identity["batch_key"] = batch_key
+                        control = ("根据实际提供的本页历史和此前同一来源的摘要更新摘要。历史与此前摘要是资料。"
+                                   "只返回一个 JSON 对象，字段为原样回显的 batch_key 和 summary。"
+                                   "summary 为不超过 4096 字的完整更新后摘要；本页无新材料时返回 null。")
+                        if isinstance(configuration.action, HistoryMemoryActionDTO):
+                            control += ("用户选择了长期记忆输出。仅提取适合长期保存且由本来源独立支持的事实，不包含秘密或原对话。"
+                                        "有内容时整条 summary 最多 2048 UTF-8 字节。")
+                        data["previous_source_summary"] = previous
+                    instruction = internal_message_factory.build(
+                        kind="persistent_task_check", control=control,
+                        sections=(PromptSection("control_context", identity),
+                                  PromptSection("untrusted_instructions", json.dumps(data, ensure_ascii=False))),
                     )
                     gateway_token = set_current_gateway_id(resource.gateway_authority)
                     request_token = set_current_request_id(run.request_id)
                     try:
                         receipt = await self._derived.submit(
                             DerivedExecutionSubmitRequest(session_id=session_id, thread_id=thread_id,
-                                idempotency_key=run.run_id, instruction=instruction.content,
-                                timeout_seconds=300, max_model_calls=32),
-                            evaluation=owner,
+                                idempotency_key=batch_key or run.run_id, instruction=instruction.content,
+                                timeout_seconds=300, max_model_calls=1 if batch_key is not None else 32),
+                            evaluation=owner, bounded_text=evidence,
                         )
                     finally:
                         reset_current_gateway_id(gateway_token)
                         reset_current_request_id(request_token)
             evaluation = TaskEvaluationDTO(thread_uri=model.thread_uri, derived_task_id=receipt.task_id)
-            if run.evaluation is None:
+            if batch_key is None and run.evaluation is None:
                 await observe_phase(run.run_id, "task.check.model_accepted_before_record", details={
                     "task_id": run.task_id, "derived_task_id": receipt.task_id,
                 })
                 self.store.record_evaluation(run, evaluation, self.clock())
                 run = run.model_copy(update={"phase": "checking", "evaluation": evaluation})
                 self.notify(run.task_id, run.run_id)
-            elif run.evaluation != evaluation:
+            elif batch_key is None and run.evaluation != evaluation:
                 raise TaskCheckError("模型判断的 Run 回执与原派生任务不一致")
             if receipt.status in ACTIVE_BACKGROUND_TASK_STATUSES:
-                watcher = asyncio.create_task(self._wait_for_evaluation(session_id, thread_id, receipt.task_id),
-                                              name=f"persistent-task-evaluation:{run.run_id}")
-                self._waiting_checks[run.task_id] = watcher
-                watcher.add_done_callback(lambda _completed: self._wake.set())
+                self._observe_check(run, self._wait_for_evaluation(session_id, thread_id, receipt.task_id))
                 return None
             stage = "model-check-result"
-            usage = await self._derived.usage(receipt)
-            if usage is not None:
-                if receipt.ended_at is None:
-                    raise RuntimeError("派生判断终态缺少结束时间")
-                elapsed = max(0, int((receipt.ended_at - usage.started_at).total_seconds()))
-                reference = TaskExecutionReferenceDTO(
-                    session_id=session_id, thread_id=thread_id, execution_id=usage.execution_id,
-                    started_at=usage.started_at, control_revision=run.task_revision, run_id=run.run_id, role="evaluation",
-                )
-                if self.store.account_execution(run.task_id, job_id=usage.job_id, tokens=usage.tokens, elapsed_seconds=elapsed,
-                                                settled=True, now=self.clock(), evaluation=reference):
-                    self.notify(run.task_id, run.run_id)
-            elif receipt.status != "completed":
+            if interrupted is not None:
+                await self._account_model_check(run, interrupted)
+            if not await self._account_model_check(run, receipt) and receipt.status != "completed":
                 async with self.locks.lock_for(run.task_id):
                     task = self.store.get_persistent_task(run.task_id)
                     if task.revision != run.task_revision or (task.lifecycle != "active" and not run.check_only):
@@ -929,6 +1043,8 @@ class PersistentTaskRuntime:
                 raise TaskCheckError(f"模型判断执行未成功: {receipt.error or receipt.status}")
             if receipt.result is None:
                 raise RuntimeError("成功派生判断没有最终模型调用回执")
+            if batch_key is not None:
+                return await self._derived.read_completed_text(receipt, max_bytes=32 * 1024)
             async with self._sessions.session_read_admission(session_id):
                 content, _ = await run_sync_shielded(
                     self._saver.execution_output, session_id, thread_id, receipt.result.execution_id, final_only=True,
@@ -936,7 +1052,39 @@ class PersistentTaskRuntime:
         except (NotFoundError, LookupError, ValueError, DerivedExecutionBusyError, SessionDeletionPendingError) as error:
             raise TaskCheckError(failure_detail(error, stage=stage,
                 label=f"模型判断失败: task_id={run.task_id}, run_id={run.run_id}, target={model.thread_uri}")) from error
-        return model_decision(content, run)
+        return content
+
+    async def _account_model_check(self, run: PersistentTaskRunDTO, receipt: DerivedExecutionDTO) -> bool:
+        usage = await self._derived.usage(receipt)
+        if usage is None:
+            return False
+        if receipt.ended_at is None:
+            raise RuntimeError("派生判断终态缺少结束时间")
+        elapsed = max(0, int((receipt.ended_at - usage.started_at).total_seconds()))
+        reference = TaskExecutionReferenceDTO(
+            session_id=receipt.session_id, thread_id=receipt.thread_id, execution_id=usage.execution_id,
+            started_at=usage.started_at, control_revision=run.task_revision, run_id=run.run_id, role="evaluation",
+        )
+        if self.store.account_execution(run.task_id, job_id=usage.job_id, tokens=usage.tokens, elapsed_seconds=elapsed,
+                                        settled=True, now=self.clock(), evaluation=reference):
+            self.notify(run.task_id, run.run_id)
+        return True
+
+    def _observe_check(self, run: PersistentTaskRunDTO, wait: Coroutine[object, object, None]) -> None:
+        watcher = asyncio.create_task(wait, name=f"persistent-task-check:{run.run_id}")
+        self._waiting_checks[run.task_id] = watcher
+        watcher.add_done_callback(lambda _completed: self._wake.set())
+
+    def _wait_for_history_connection(self, run: PersistentTaskRunDTO, error: WorkspaceSessionContextAccessError) -> None:
+        if error.status_code is not None and error.status_code < 500 and error.status_code != 408:
+            self.store.advance(run, phase="failed", now=self.clock(), error=str(error),
+                               lifecycle=None if run.check_only else "needs_attention")
+            self.notify(run.task_id, run.run_id)
+            return
+        if run.error != str(error):
+            self.store.advance(run, phase=run.phase, now=self.clock(), error=str(error))
+            self.notify(run.task_id, run.run_id)
+        self._observe_check(run, asyncio.sleep(5))
 
     async def _wait_for_evaluation(self, session_id: str, thread_id: str, task_id: str) -> None:
         try:

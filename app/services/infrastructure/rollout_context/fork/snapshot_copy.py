@@ -28,6 +28,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     bind_captured_namespace,
     current_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    freeze_turn_coordinates,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.unreferenced_content import (
     collect_unreferenced_content,
 )
@@ -41,8 +44,8 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_lineage impo
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     require_checkpoint_state_values,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v43_sqlite import (
-    upgrade_rollout_v42,
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v82_sqlite import (
+    ROLLOUT_STORAGE_UPGRADES,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     _storage_failure,
@@ -97,8 +100,7 @@ def stage_captured_rollout(
                         writer.write(chunk)
                         digest.update(chunk)
                         length += len(chunk)
-                    writer.flush()
-                    os.fsync(writer.fileno())
+                # 暂存可在中断后重建，目标准备完成时统一同步文件和目录。
                 if (length, digest.hexdigest()) != (captured.size_bytes, captured.sha256):
                     raise _storage_failure(source, RuntimeError("source-mismatch: captured rollout 文件 hash/length 不一致"),
                         "staging_copy", artifact="fork_target")
@@ -112,8 +114,8 @@ def stage_captured_rollout(
 def install_captured_rollout(
     storage: RolloutStorage, snapshot: ForkSourceSnapshot, capture: ForkSourceCaptureRecord, *,
     fork_store: RolloutForkStore, source_uri: str, source_view_id: str, checkpoint_ns: str,
-    prefix: bool, anchor_item_id: str | None, anchor_mode: str,
-    source_view_revision: int | None, source_checkpoint_id: str | None,
+    prefix: bool, anchor_item_id: str | None, context_cutoff: int | None,
+    source_checkpoint_id: str | None,
 ) -> str:
     """在同一个目标写锁下读取恢复状态、准备暂存库并发布。"""
     if snapshot.snapshot_sha256 != capture.snapshot_sha256:
@@ -142,7 +144,7 @@ def install_captured_rollout(
                 target_meta=target_meta, target_session_id=session, target_thread_id=thread,
                 source_uri=source_uri, source_view_id=source_view_id, checkpoint_ns=checkpoint_ns,
                 materialization_id=materialization_id, prefix=prefix, anchor_item_id=anchor_item_id,
-                anchor_mode=anchor_mode, source_view_revision=source_view_revision,
+                context_cutoff=context_cutoff,
                 source_checkpoint_id=source_checkpoint_id,
             )
             publish_target_snapshot(
@@ -164,8 +166,7 @@ def prepare_target_snapshot(
     target_meta: tuple[str, int] | None,
     target_session_id: str, target_thread_id: str, source_uri: str,
     source_view_id: str, checkpoint_ns: str, materialization_id: str,
-    prefix: bool, anchor_item_id: str | None, anchor_mode: str,
-    source_view_revision: int | None,
+    prefix: bool, anchor_item_id: str | None, context_cutoff: int | None,
     source_checkpoint_id: str | None,
 ) -> str:
     """只创建目标协调事实与 view；历史业务行、封存 hash 和 bytes 不重写。"""
@@ -176,17 +177,26 @@ def prepare_target_snapshot(
         raise ValueError("source-mismatch: namespace binding 必须使用精确来源 Thread URI")
     with closing(sqlite3.connect(sqlite_file_uri(stage / "index.sqlite"), uri=True)) as connection:
         connection.execute("PRAGMA journal_mode=DELETE")
-        if current_scope(connection) != (snapshot.source_session_id, snapshot.source_thread_id):
+        logical_owner = (snapshot.source_session_id, snapshot.source_thread_id)
+        physical_owner = snapshot.rollout.physical_owner or logical_owner
+        if current_scope(connection) != physical_owner:
             raise ValueError("source-mismatch: captured SQLite 与精确 source Thread 不一致")
         version = connection.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone()[0]
-        # TODO: 0.0.77 的冻结制品移出支持窗口后，删除此处的 v42 转换。
-        # 只转换已按冻结 hash 验证的目标私有副本，保留来源制品原字节。
-        if version == 42:
-            upgrade_rollout_v42(connection, jsonl=stage / "rollout.jsonl")
-        elif version != ROLLOUT_SCHEMA_VERSION:
-            raise ValueError(f"source-mismatch: captured SQLite schema v{version} 不受支持")
+        # TODO: 0.0.77／0.0.78 的冻结制品移出支持窗口后，删除私有副本升级入口。
+        if version != ROLLOUT_SCHEMA_VERSION:
+            registered = ROLLOUT_STORAGE_UPGRADES.get(version)
+            if registered is None:
+                raise ValueError(f"source-mismatch: captured SQLite schema v{version} 不受支持")
+            _, upgrade = registered
+            upgrade(connection, jsonl=stage / "rollout.jsonl")
         connection.execute(HISTORY_NAMESPACE_SCHEMA_SQL)
+        if prefix and not snapshot.rollout.selected_prefix:
+            # 旧冻结制品可能携带整库。当前前缀由 source owner 直接捕获选集。
+            # 裁剪会替换成员块；文本定位随块引用级联删除，完整闭包在提交时校验。
+            connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("BEGIN IMMEDIATE")
+        if prefix and not snapshot.rollout.selected_prefix:
+            connection.execute("PRAGMA defer_foreign_keys=ON")
         ensure_fork_indexes(connection)
         # 队列/claim 属于当前执行控制，不能随历史复制到目标。
         connection.execute("DELETE FROM user_questions")
@@ -199,15 +209,14 @@ def prepare_target_snapshot(
             "SELECT rollout_id FROM database_meta WHERE singleton_id = 1",
         ).fetchone()[0]
         bind_captured_namespace(connection, HistoricalNamespaceBinding(
-            session_id=snapshot.source_session_id, thread_id=snapshot.source_thread_id,
+            session_id=physical_owner[0], thread_id=physical_owner[1],
             source_uri=parsed.display_uri, source_rollout_id=source_rollout_id,
             source_snapshot_sha256=snapshot.snapshot_sha256,
         ))
         if prefix and not snapshot.rollout.selected_prefix:
             select_view_prefix(
                 storage, connection, stage=stage, source_view_id=source_view_id,
-                anchor_item_id=anchor_item_id, anchor_mode=anchor_mode,
-                source_view_revision=source_view_revision,
+                anchor_item_id=anchor_item_id, context_cutoff=context_cutoff,
                 source_checkpoint_id=source_checkpoint_id, checkpoint_ns=checkpoint_ns,
             )
         # 候选记录属于来源 Thread 的任务，已采用记录也不能成为目标的任务。
@@ -311,8 +320,10 @@ def _new_target_view(
         ).fetchone()
     connection.execute(
         "INSERT INTO context_views (view_id, branch_id, parent_view_id, view_kind, "
-        "head_turn_id, head_message_sequence, logical_turn_count, control_sequence, created_at) "
-        "VALUES (?, ?, NULL, 'fork', ?, ?, ?, NULL, ?)", (view_id, branch_id, *header, now),
+        "head_turn_id, head_message_sequence, logical_turn_count, control_sequence, created_at, turn_set_sequence) "
+        "VALUES (?, ?, NULL, 'fork', ?, ?, ?, NULL, ?, "
+        "(SELECT turn_set_sequence FROM context_views WHERE view_id=?))",
+        (view_id, branch_id, *header, now, None if selected_prefix else source_view_id),
     )
     if selected_prefix:
         members = connection.execute(
@@ -328,41 +339,18 @@ def _new_target_view(
             "WHERE selected.visible_ordinal IS NULL ORDER BY 2", (source_view_id, source_view_id),
         )
         insert_ordered_members(connection, view_id, members)
-        connection.execute(
-            "INSERT INTO context_view_turns(view_id,turn_id,logical_turn_ordinal,user_message_sequence,"
-            "final_message_sequence,root_input_item_id,fork_lineage_json) "
-            "SELECT ?,turn_id,logical_turn_ordinal,user_message_sequence,"
+        coordinates = connection.execute(
+            "SELECT turn_id,logical_turn_ordinal,user_message_sequence,"
             "CASE WHEN final_message_sequence IN (SELECT message_sequence FROM fork_visible_messages) "
-            "THEN final_message_sequence END,root_input_item_id,fork_lineage_json "
+            "THEN final_message_sequence END,root_input_item_id "
             "FROM context_view_turns old WHERE view_id=? AND EXISTS "
             "(SELECT 1 FROM fork_selected_items selected JOIN item_catalog item "
             "ON item.item_id=selected.item_id WHERE item.turn_id=old.turn_id "
-            "AND selected.visible_ordinal IS NOT NULL)", (view_id, source_view_id),
+            "AND selected.visible_ordinal IS NOT NULL) ORDER BY logical_turn_ordinal", (source_view_id,),
         )
-        connection.execute(
-            "INSERT INTO context_view_ranges(view_id,range_index,source_kind,start_message_sequence,end_message_sequence) "
-            "SELECT ?,ROW_NUMBER() OVER (ORDER BY MIN(message_sequence))-1,'messages',"
-            "MIN(message_sequence),MAX(message_sequence) FROM "
-            "(SELECT message_sequence,message_sequence-ROW_NUMBER() OVER "
-            "(ORDER BY message_sequence) AS island FROM fork_visible_messages) GROUP BY island",
-            (view_id,),
-        )
+        freeze_turn_coordinates(connection, view_id, coordinates)
     else:
         clone_members(connection, source_view_id, view_id)
-        for table, columns in (
-            ("context_view_turns", ("turn_id,logical_turn_ordinal,user_message_sequence,"
-                                   "final_message_sequence,root_input_item_id,fork_lineage_json")),
-        ):
-            connection.execute(
-                f"INSERT INTO {table}(view_id,{columns}) SELECT ?,{columns} "
-                f"FROM {table} WHERE view_id=?", (view_id, source_view_id),
-            )
-        columns = tuple(row[1] for row in connection.execute("PRAGMA table_info(context_view_ranges)") if row[1] != "view_id")
-        names = ",".join(columns)
-        connection.execute(
-            f"INSERT INTO context_view_ranges(view_id,{names}) SELECT ?,{names} "
-            "FROM context_view_ranges WHERE view_id=?", (view_id, source_view_id),
-        )
     return view_id
 
 

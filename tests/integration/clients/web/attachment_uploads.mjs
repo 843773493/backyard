@@ -94,10 +94,11 @@ try {
     const panel = targetPage.locator(".boxteam-file-transfers");
     await expect(panel).toBeVisible();
     if (all) {
-      const selector = targetPage.getByRole("toolbar", { name: "文件传输操作" }).locator("select.monaco-select-box")
-        .filter({ has: targetPage.locator("option").filter({ hasText: /^全部可访问工作区$/ }) });
-      await selector.selectOption({ label: "全部可访问工作区" }, { timeout: 20_000 });
-      await expect(selector.locator("option:checked")).toHaveText("全部可访问工作区");
+      const selector = targetPage.getByRole("toolbar", { name: "文件传输操作" }).locator('[data-scope-command$=".product.transferScope"]');
+      await selector.click();
+      await targetPage.locator(".boxteam-search-dropdown .search-dropdown-fixed")
+        .getByRole("option", { name: "全部可访问工作区", exact: true }).click();
+      await expect(selector).toHaveText("全部可访问工作区");
     }
     return panel;
   };
@@ -311,7 +312,9 @@ try {
   await expect(thread.locator("footer.composer .composer-agent-label")).toHaveText("Code Reviewer");
   const planChange = selectionResponse();
   await form.locator(".composer-model-pill").click();
-  await page.locator(".action-widget .monaco-list-row").filter({ hasText: "历史审查方案" }).click();
+  await page.locator(".boxteam-search-dropdown").getByRole("option").filter({
+    has: page.getByText("历史审查方案", { exact: true }),
+  }).click();
   const planResponse = await planChange;
   assert.equal(planResponse.status(), 200, await planResponse.text());
   const changedSelection = (await planResponse.json()).data;

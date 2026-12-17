@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import threading
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -20,6 +23,8 @@ from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegist
 from app.core.path_utils import workspace_context
 from app.core.session_control_store import SessionControlStore
 from app.schemas.internal_v2.session import SessionCreateRequest
+from app.services.business.resource_derivations.team import team_guidance_content
+from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.orchestration.message_stream.activities import (
     ActivityHandlerRegistry,
     ActivityRuntime,
@@ -52,7 +57,38 @@ async def deletion_case(navigation_api: tuple[AppContainer, httpx.AsyncClient, s
     try:
         yield container, client, session_id, children[0].child_thread_id, children[1].child_thread_id
     finally:
-        await sessions.thread_deletion.close()
+        await container.thread_deletion.close()
+
+
+async def test_waiting_for_source_read_does_not_block_unrelated_session_creation(deletion_case, monkeypatch):
+    container, client, session, child, _ = deletion_case
+    sessions = container.session_service
+    selection = await sessions.thread_selection(session, child)
+    entered = asyncio.Event()
+    deletion = container.thread_deletion
+    admit_delete = deletion._admit_delete
+
+    @asynccontextmanager
+    async def observe_admission(session_id):
+        entered.set()
+        async with admit_delete(session_id):
+            yield
+
+    monkeypatch.setattr(deletion, "_admit_delete", observe_admission)
+    async with asyncio.TaskGroup() as requests, sessions.session_read_admission(session):
+        delete = requests.create_task(client.put(f"/api/v1/sessions/{session}/threads/{child}/deletion", json={
+            "operation_id": create_prefixed_id("op"),
+            "expected_session_node_revision": selection.session_node_revision,
+            "expected_thread_catalog_revision": selection.thread_catalog_revision,
+        }))
+        await asyncio.wait_for(entered.wait(), 5)
+        assert not delete.done()
+        other = await asyncio.wait_for(client.post("/api/v1/sessions", json={"title": "另一个会话仍可创建"}), 5)
+        assert other.raise_for_status().json()["data"]["session_id"] != session
+        assert not delete.done()
+        assert sessions.path_resolver.resolve_thread_node(session, child).is_dir()
+    result = delete.result().raise_for_status().json()["data"]
+    assert result["state"] == "deleting"
 
 
 async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case, monkeypatch):
@@ -113,7 +149,7 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
         "expected_session_node_revision": selection.session_node_revision,
         "expected_thread_catalog_revision": selection.thread_catalog_revision,
     }
-    deletion = sessions.thread_deletion
+    deletion = container.thread_deletion
     original_cleanup = deletion._cleanup
     started = asyncio.Event()
     release = asyncio.Event()
@@ -151,6 +187,10 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     assert path.is_dir()
     assert (await client.get(route)).json()["data"]["thread_delete_operation"] == accepted
     assert (await submit(child, request)) == accepted
+    overlap = await submit(child, {**request, "operation_id": create_prefixed_id("op")})
+    assert overlap["state"] == "rejected" and overlap["error_code"] == "thread_deletion_in_progress"
+    assert overlap["committed_revision"] is None
+    assert (await read_receipt(child, overlap["operation_id"])).json()["data"] == overlap
     conflict = await client.put(f"/api/v1/sessions/{session}/threads/{sibling}/deletion", json=request)
     assert conflict.status_code == 409
     assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
@@ -170,9 +210,10 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
         return released, [OSError("模拟消息流目录同步失败")]
 
     monkeypatch.setattr(streams, "_remove_process_files", remove_then_report_failure)
-    resumed = type(deletion)(sessions, deletion._factory, original_cleanup, deletion._participants,
-                             deletion._queue_revision, deletion._covering_delete)
-    sessions.bind_thread_deletion(resumed)
+    resumed = ThreadDeletionService(
+        sessions.path_resolver, deletion._open_control, original_cleanup, deletion._queue_revision, deletion._covering_delete,
+    )
+    container.thread_deletion = resumed
     await resumed.recover()
     async with asyncio.timeout(8):
         while True:
@@ -234,90 +275,302 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
             await jobs.shutdown()
 
 
-async def test_delete_settles_team_only_after_all_participants_pass(deletion_case, monkeypatch):
+async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(deletion_case, monkeypatch):
+    container, client, session, source, dependent = deletion_case
+    sessions = container.session_service
+    resolver = sessions.path_resolver
+    paths = {thread: resolver.resolve_thread_node(session, thread) for thread in (source, dependent)}
+    main = await sessions.resolve_main_thread(session)
+    main_path = resolver.resolve_thread_node(session, main)
+    deletion = container.thread_deletion
+    team = container.team_service
+    fanout = container.team_fanout_service
+    requester = {"requester_session_id": session, "requester_thread_id": main}
+    await fanout.start()
+    try:
+        board = await team.create_team(**requester, name="引用树团队")
+        assignments = {}
+        for thread_id in (source, dependent):
+            await team.change_membership(session_id=session, team_id=board.team_id, child_thread_id=thread_id, join=True)
+            assigned = await team.assign_task(
+                **requester, team_id=board.team_id, assignee_thread_id=thread_id, title="引用树任务",
+                description="删除后按原回执结算", phase="test", cycle=1, depends_on_task_ids=[], start_assignee=False,
+            )
+            assignments[thread_id] = assigned.task.task_id
+    finally:
+        await fanout.stop()
+
+    # 只给此装具接入已发布引用边。冻结前缀的实际存储和读取由 Rollout 场景验证。
+    with deletion._open_control(session, False) as control:
+        control.connection.execute(
+            "UPDATE thread_creation_records SET fork_completion_json=? WHERE child_thread_id=?",
+            (json.dumps({"shared_prefix": {"source_thread_id": source, "has_dependencies": True}}), dependent),
+        )
+    selection = await sessions.thread_selection(session, source)
+    revisions = {
+        "expected_session_node_revision": selection.session_node_revision,
+        "expected_thread_catalog_revision": selection.thread_catalog_revision,
+    }
+
+    def route(thread_id):
+        return f"/api/v1/sessions/{session}/threads/{thread_id}/deletion"
+
+    async def delete(thread, **arguments):
+        return (await client.put(route(thread), json={
+            **revisions, "operation_id": create_prefixed_id("op"), **arguments,
+        })).raise_for_status().json()["data"]
+
+    async def read(thread, operation):
+        return (await client.get(route(thread), params={
+            "operation_id": operation,
+        })).raise_for_status().json()["data"]
+
+    preview = await delete(source)
+    assert preview["state"] == "confirmation_required"
+    assert [(node["thread_id"], node["parent_thread_id"]) for node in preview["impact_tree"]] == [
+        (source, None), (dependent, source),
+    ]
+    assert await read(source, preview["operation_id"]) == preview
+    assert all(path.is_dir() for path in paths.values())
+    assert {item.thread_id for item in (await sessions.list_child_threads(session)).items} == {source, dependent}
+
+    cleanup = deletion._cleanup
+    child_started, release_child, root_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    attempted = []
+    released = []
+    request_thread = threading.get_ident()
+    attachments = container.attachment_blob_store
+    release_references = attachments.release_thread_references
+
+    def release_in_worker(session_id, thread_id):
+        assert threading.get_ident() != request_thread
+        release_references(session_id, thread_id)
+        released.append(thread_id)
+
+    monkeypatch.setattr(attachments, "release_thread_references", release_in_worker)
+
+    async def fail_first_root(session_id, thread_id):
+        attempted.append(thread_id)
+        if thread_id == dependent:
+            child_started.set()
+            await release_child.wait()
+        else:
+            assert not paths[dependent].exists()
+            root_started.set()
+            raise OSError("验证冻结范围恢复")
+        await cleanup(session_id, thread_id)
+
+    monkeypatch.setattr(deletion, "_cleanup", fail_first_root)
+    confirmed = await delete(source, preview_operation_id=preview["operation_id"])
+    assert confirmed["state"] == "deleting"
+    assert (await sessions.list_child_threads(session)).items == []
+    try:
+        await asyncio.wait_for(child_started.wait(), 8)
+        assert all(path.is_dir() for path in paths.values())
+        overlap = await delete(dependent)
+        assert overlap["error_code"] == "thread_deletion_in_progress"
+    finally:
+        release_child.set()
+    await asyncio.wait_for(root_started.wait(), 8)
+    async with asyncio.timeout(8):
+        while (await read(source, confirmed["operation_id"]))["error_code"] != "cleanup_failed":
+            await asyncio.sleep(0.02)
+    assert attempted == [dependent, source]
+
+    await deletion.close()
+    resumed = ThreadDeletionService(
+        sessions.path_resolver, deletion._open_control, cleanup, deletion._queue_revision, deletion._covering_delete,
+    )
+    container.thread_deletion = resumed
+    await resumed.recover()
+    async with asyncio.timeout(8):
+        while (await read(source, confirmed["operation_id"]))["state"] != "completed":
+            await asyncio.sleep(0.02)
+    assert all(not path.exists() for path in paths.values()) and main_path.is_dir()
+    assert released == [dependent, source]
+    await fanout.start()
+    try:
+        async with asyncio.timeout(8):
+            while True:
+                settled = await team.get_board(**requester, team_id=board.team_id)
+                if {member.thread_id for member in settled.members} == {main}:
+                    break
+                await asyncio.sleep(0.02)
+        assert {task.task_id: task.status for task in settled.tasks} == {
+            task_id: "cancelled" for task_id in assignments.values()
+        }
+        assert {
+            event.payload["thread_id"]: (event.payload["delete_operation_id"], event.payload["cancelled_task_ids"])
+            for event in settled.recent_events if event.type == "member.left"
+        } == {thread_id: (confirmed["operation_id"], [task_id]) for thread_id, task_id in assignments.items()}
+    finally:
+        await fanout.stop()
+
+
+async def test_source_delete_settles_unpublished_shared_fork(deletion_case, monkeypatch):
+    container, client, session, source, sibling = deletion_case
+    sessions = container.session_service
+    deletion = container.thread_deletion
+    source_path = sessions.path_resolver.resolve_thread_node(session, source)
+
+    def prepare(control, key, parent, mode):
+        return control.create_or_get_thread_creation_record(
+            idempotency_key=key, initial_state="idle", preimage_hash=key, purpose="fork",
+            graph_binding=json.dumps(asdict(DEEP_AGENT_GRAPH_BINDING), sort_keys=True, separators=(",", ":")),
+            capability_profile=json.dumps(dict(DEEP_AGENT_CAPABILITY_PROFILE), sort_keys=True, separators=(",", ":")),
+            request_intent_json=json.dumps({
+                "source_session_id": session, "source_thread_id": parent, "storage_mode": mode,
+            }, sort_keys=True, separators=(",", ":")),
+        )
+
+    cleanup = deletion._cleanup
+    closing_source, release = asyncio.Event(), asyncio.Event()
+
+    async def wait_before_cleanup(session_id, thread_id):
+        closing_source.set()
+        await release.wait()
+        await cleanup(session_id, thread_id)
+
+    monkeypatch.setattr(deletion, "_cleanup", wait_before_cleanup)
+    with deletion._open_control(session, False) as control:
+        fork = prepare(control, "delete-shared-source", source, "shared_prefix")
+    selection = await sessions.thread_selection(session, source)
+    route = f"/api/v1/sessions/{session}/threads/{source}/deletion"
+    operation_id = create_prefixed_id("op")
+    response = await client.put(route, json={
+        "operation_id": operation_id,
+        "expected_session_node_revision": selection.session_node_revision,
+        "expected_thread_catalog_revision": selection.thread_catalog_revision,
+    })
+    assert response.raise_for_status().json()["data"]["state"] == "deleting"
+    try:
+        await asyncio.wait_for(closing_source.wait(), 8)
+        # 启动恢复先于删除 worker 重启。原目录删除决定该操作的结算归属。
+        assert await container.session_context_fork_service.recover_prepared_forks() == 0
+        with deletion._open_control(session, False) as control:
+            assert control.get_thread_creation_record(fork.thread_creation_idempotency_key) == fork
+            other = prepare(control, "delete-shared-unrelated", sibling, "shared_prefix")
+            detached = prepare(control, "delete-shared-detached", source, "detached")
+    finally:
+        release.set()
+
+    async with asyncio.timeout(8):
+        while True:
+            receipt = (await client.get(route, params={
+                "operation_id": operation_id,
+            })).raise_for_status().json()["data"]
+            if receipt["state"] == "completed":
+                break
+            await asyncio.sleep(0.02)
+    assert not source_path.exists()
+    with deletion._open_control(session, False) as control:
+        aborted = prepare(control, "delete-shared-source", source, "shared_prefix")
+        assert aborted.child_thread_id == fork.child_thread_id
+        assert (aborted.state, aborted.abort_reason) == ("aborted", "thread_deleted")
+        assert control.get_thread_creation_record(other.thread_creation_idempotency_key) == other
+        assert control.get_thread_creation_record(detached.thread_creation_idempotency_key) == detached
+        with pytest.raises(RuntimeError, match="thread_deleted"):
+            prepare(control, "delete-shared-too-late", source, "shared_prefix")
+        with pytest.raises(KeyError):
+            control.get_thread_creation_record("delete-shared-too-late")
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["live", "recover-without-notification"])
+async def test_delete_completes_before_team_settles_original_member(deletion_case, monkeypatch, recover):
     container, client, session, child, sibling = deletion_case
     sessions = container.session_service
     main = await sessions.resolve_main_thread(session)
     team = container.team_service
-    requester = {"requester_session_id": session, "requester_thread_id": main}
-    board = await team.create_team(**requester, name="删除资格测试")
-    membership = {"session_id": session, "team_id": board.team_id, "child_thread_id": child}
-    await team.change_membership(**membership, join=True)
-    await team.change_membership(**{**membership, "child_thread_id": sibling}, join=True)
-    await team.change_membership(**{**membership, "child_thread_id": sibling}, join=False)
-    assert sessions.path_resolver.resolve_thread_node(session, sibling).is_dir()
+    fanout = container.team_fanout_service
+    await fanout.start()
+    try:
+        requester = {"requester_session_id": session, "requester_thread_id": main}
+        board = await team.create_team(**requester, name="删除资格测试")
+        await team.change_membership(session_id=session, team_id=board.team_id, child_thread_id=child, join=True)
+        await team.change_membership(session_id=session, team_id=board.team_id, child_thread_id=sibling, join=True)
+        assignment = {
+            **requester, "team_id": board.team_id, "assignee_thread_id": child, "title": "未结工作",
+            "description": "等待原负责人", "phase": "test", "cycle": 1, "depends_on_task_ids": [],
+            "start_assignee": False,
+        }
+        work = await team.assign_task(**assignment)
+        sibling_work = await team.assign_task(**{**assignment, "assignee_thread_id": sibling})
+        selection = await sessions.thread_selection(session, child)
+        operation_id = create_prefixed_id("op")
+        route = f"/api/v1/sessions/{session}/threads/{child}/deletion"
+        deletion = container.thread_deletion
+        if recover:
+            await fanout.stop()
+            # 模拟进程在目录提交后丢失内存通知。恢复只依赖 SQLite 中的原操作。
+            monkeypatch.setattr(deletion, "_commit_listeners", [])
+        else:
+            store = team._store
+            commit = store.commit
+            waiting_to_register = asyncio.Event()
+            resume_registration = asyncio.Event()
 
-    selection = await sessions.thread_selection(session, child)
-    operation = {
-        "operation_id": create_prefixed_id("op"),
-        "expected_session_node_revision": selection.session_node_revision,
-        "expected_thread_catalog_revision": selection.thread_catalog_revision,
-    }
-    route = f"/api/v1/sessions/{session}/threads/{child}/deletion"
+            async def delay_assignment(board, event, *, wakeup=None):
+                if event.type == "task.assigned":
+                    waiting_to_register.set()
+                    await resume_registration.wait()
+                return await commit(board, event, wakeup=wakeup)
 
-    async def submit(**changes):
-        response = await client.put(route, json={**operation, **changes})
-        assert response.status_code == 200, response.text
-        return response.json()["data"]
+            monkeypatch.setattr(store, "commit", delay_assignment)
+            pending = asyncio.create_task(team.assign_task(**{**assignment, "start_assignee": True}))
+            await asyncio.wait_for(waiting_to_register.wait(), 5)
 
-    assignment = {**requester, "team_id": board.team_id, "assignee_thread_id": child, "title": "只登记",
-                  "description": "不立即派发", "phase": "test", "cycle": 1, "depends_on_task_ids": [],
-                  "start_assignee": False}
-    work = await team.assign_task(**assignment)
-    assert work.dispatched_job_id is None
-    rejected = await submit()
-    assert rejected["state"] == "rejected" and work.task.task_id in rejected["error_detail"]
-    assert (await sessions.thread_selection(session, child)).thread_catalog_revision == selection.thread_catalog_revision
-    await team.update_task(**requester, team_id=board.team_id, task_id=work.task.task_id, status="completed", summary="结清")
-    assert await submit() == rejected
+        # 团队 owner 的 holder 被占用时，删除仍须提交并完成物理收尾。
+        async with fanout._holder.lock_for(session):
+            try:
+                accepted = (await client.put(route, json={
+                    "operation_id": operation_id, "expected_session_node_revision": selection.session_node_revision,
+                    "expected_thread_catalog_revision": selection.thread_catalog_revision,
+                })).raise_for_status().json()["data"]
+                assert accepted["state"] == "deleting"
+                async with asyncio.timeout(8):
+                    while True:
+                        receipt = (await client.get(route, params={"operation_id": operation_id})).raise_for_status().json()["data"]
+                        assert receipt["error_code"] is None
+                        if receipt["state"] == "completed":
+                            break
+                        await asyncio.sleep(0.02)
+                current = await team.get_board(**requester, team_id=board.team_id)
+                assert any(member.thread_id == child for member in current.members)
+                assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
+            finally:
+                if not recover:
+                    resume_registration.set()
+                    with pytest.raises(SessionArchiveConflictError, match="Thread 已删除"):
+                        await pending
 
-    deletion = sessions.thread_deletion
-    participants = deletion._participants
-
-    def blocked(_control, session_id, thread_id, _operation_id):
-        assert (session_id, thread_id) == (session, child)
-        raise ValueError("另一个业务绑定仍有工作")
-
-    monkeypatch.setattr(deletion, "_participants", (*participants, blocked))
-    failed = await submit(operation_id=create_prefixed_id("op"))
-    assert failed["state"] == "rejected" and failed["error_detail"] == "另一个业务绑定仍有工作"
-    current = await team.get_board(**requester, team_id=board.team_id)
-    assert any(member.thread_id == child for member in current.members)
-    assert sessions.path_resolver.resolve_thread_node(session, child).is_dir()
-
-    monkeypatch.setattr(deletion, "_participants", participants)
-    store = team._store
-    commit = store.commit
-    waiting_to_register = asyncio.Event()
-    resume_registration = asyncio.Event()
-
-    async def delayed_registration(board, event, *, wakeup=None):
-        if event.type == "task.assigned":
-            waiting_to_register.set()
-            await resume_registration.wait()
-        return await commit(board, event, wakeup=wakeup)
-
-    # 登记方已读取旧团队资格，真正提交时必须服从删除的目标准入。
-    monkeypatch.setattr(store, "commit", delayed_registration)
-    async with asyncio.timeout(5):
-        delayed = asyncio.create_task(team.assign_task(**{**assignment, "start_assignee": True}))
-        try:
-            await waiting_to_register.wait()
-            accepted = await submit(operation_id=create_prefixed_id("op"))
-        finally:
-            resume_registration.set()
-        with pytest.raises(SessionArchiveConflictError, match="Thread 已删除"):
-            await delayed
-    assert accepted["state"] == "deleting"
-    with pytest.raises(PermissionError, match="Thread 不是团队成员"):
-        await team.assign_task(**assignment)
-    current = await team.get_board(**requester, team_id=board.team_id)
-    assert all(member.thread_id != child for member in current.members)
-    assert any(task.task_id == work.task.task_id and task.status == "completed" for task in current.tasks)
-    assert any(event.type == "member.left" and event.payload.get("thread_id") == child for event in current.recent_events)
+        if recover:
+            await fanout.start()
+        async with asyncio.timeout(8):
+            while True:
+                current = await team.get_board(**requester, team_id=board.team_id)
+                if all(member.thread_id != child for member in current.members):
+                    break
+                await asyncio.sleep(0.02)
+        assert {member.thread_id for member in current.members} == {main, sibling}
+        assert {task.task_id: task.status for task in current.tasks} == {
+            work.task.task_id: "cancelled", sibling_work.task.task_id: "in_progress",
+        }
+        await fanout.reconcile(session)
+        task_source, = (snapshot for snapshot in fanout.capture_sources(session, main).snapshots if snapshot.facet == "tasks")
+        projected_board, = json.loads(team_guidance_content(task_source.payload))["tasks"]
+        assert projected_board["version"] == current.version
+        assert {task["task_id"]: task["status"] for task in projected_board["tasks"]} == {
+            work.task.task_id: "cancelled", sibling_work.task.task_id: "in_progress",
+        }
+        assert [event.payload for event in current.recent_events if event.type == "member.left"] == [{
+            "thread_id": child, "delete_operation_id": operation_id, "cancelled_task_ids": [work.task.task_id],
+        }]
+        assert (await client.get(route, params={"operation_id": operation_id})).raise_for_status().json()["data"] == receipt
+    finally:
+        await fanout.stop()
 
 
-@pytest.mark.parametrize("notification", ["directory", "receipt", "team"])
+@pytest.mark.parametrize("notification", ["directory", "receipt"])
 async def test_notification_failure_does_not_interrupt_committed_deletion(
     deletion_case, monkeypatch, caplog, notification,
 ):
@@ -331,7 +584,7 @@ async def test_notification_failure_does_not_interrupt_committed_deletion(
             raise OSError(reason)
 
         monkeypatch.setattr(SessionControlStore, "notify_thread_directory_change", staticmethod(fail_directory))
-    elif notification == "receipt":
+    else:
         notify = SessionControlStore.notify_change
 
         def fail_receipt(path, *, thread_id=None, topic=None):
@@ -340,18 +593,6 @@ async def test_notification_failure_does_not_interrupt_committed_deletion(
             notify(path, thread_id=thread_id, topic=topic)
 
         monkeypatch.setattr(SessionControlStore, "notify_change", staticmethod(fail_receipt))
-    else:
-        main = await sessions.resolve_main_thread(session)
-        requester = {"requester_session_id": session, "requester_thread_id": main}
-        team = container.team_service
-        board = await team.create_team(**requester, name="通知失败资格测试")
-        await team.change_membership(session_id=session, team_id=board.team_id, child_thread_id=child, join=True)
-        factory = container.thread_initial_execution_service._factory
-
-        def fail_team(_record):
-            raise OSError(reason)
-
-        monkeypatch.setattr(factory, "_collaboration_publication", fail_team)
 
     selection = await sessions.thread_selection(session, child)
     route = f"/api/v1/sessions/{session}/threads/{child}/deletion"
@@ -370,10 +611,6 @@ async def test_notification_failure_does_not_interrupt_committed_deletion(
     assert reason in caplog.text and operation in caplog.text
     assert not child_path.exists()
     assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
-    if notification == "team":
-        current = await team.get_board(**requester, team_id=board.team_id)
-        assert all(member.thread_id != child for member in current.members)
-        assert any(event.payload.get("delete_operation_id") == operation for event in current.recent_events)
 
 
 @pytest.mark.parametrize("child_first, fail_parent", [(True, False), (False, False), (True, True)],
@@ -394,7 +631,7 @@ async def test_parent_and_child_delete_follow_committed_order(deletion_case, mon
     absent_path = f"/api/v1/sessions/{session}/threads/{create_prefixed_id('thr')}/deletion"
     unknown = await client.get(absent_path, params={"operation_id": child_operation["operation_id"]})
     assert unknown.raise_for_status().json()["data"] is None
-    deletion = sessions.thread_deletion
+    deletion = container.thread_deletion
     original_cleanup = deletion._cleanup
     original_drain = deletion.drain_for_session_delete
     child_draining = asyncio.Event()
@@ -505,7 +742,7 @@ async def test_startup_settles_persisted_input_before_removing_child_history(del
             parent_cleanup_started.set()
             await never_finish.wait()
 
-        monkeypatch.setattr(sessions.thread_deletion, "_cleanup", pause_child)
+        monkeypatch.setattr(container.thread_deletion, "_cleanup", pause_child)
         selection = await sessions.thread_selection(session, child)
         deletion = create_prefixed_id("op")
         accepted = (await client.put(f"{root}/{child}/deletion", json={
@@ -567,7 +804,7 @@ async def test_startup_settles_persisted_input_before_removing_child_history(del
                 identity = (client.headers["X-BoxTeam-Gateway-Id"], client.headers["X-BoxTeam-Navigation-Actor"], deletion)
                 async with asyncio.timeout(5):
                     while True:
-                        recovered = await resumed.session_service.thread_deletion.read(session, child, identity)
+                        recovered = await resumed.thread_deletion.read(session, child, identity)
                         assert recovered is not None and recovered.error_code is None
                         if recovered.state == "completed":
                             break

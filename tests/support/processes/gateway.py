@@ -162,10 +162,11 @@ def start_gateway_process(
     env.pop("BOXTEAM_DEFAULT_BACKEND_URL", None)
     env["PYTHONUNBUFFERED"] = "1"
     env["BOXTEAM_PYTHON_BIN"] = overrides.get("BOXTEAM_PYTHON_BIN", str(python_executable))
-    node_executable = overrides.get("BOXTEAM_NODE_BIN") or shutil.which("node", path=env.get("PATH"))
-    if node_executable is None:
-        raise RuntimeError("Gateway 测试需要 PATH 中存在 node")
-    env["BOXTEAM_NODE_BIN"] = node_executable
+    if "BOXTEAM_NODE_BIN" not in overrides:
+        node_executable = shutil.which("node", path=env.get("PATH"))
+        if node_executable is None:
+            raise RuntimeError("Gateway 测试需要 PATH 中存在 node")
+        env["BOXTEAM_NODE_BIN"] = node_executable
     gateway_root = boxteam_home / "state" / "gateway"
     credential_path = gateway_root / "credentials" / "local-token"
     credential_path.parent.mkdir(parents=True, exist_ok=True)

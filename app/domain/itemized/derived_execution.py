@@ -32,7 +32,7 @@ class DerivedTextField(BaseModel):
 
     name: str = Field(min_length=1, max_length=64)
     item_id: str = Field(min_length=1, max_length=256)
-    text: str = Field(min_length=1, max_length=3072)
+    text: str = Field(min_length=1, max_length=256 * 1024)
 
 
 class BoundedDerivedText(BaseModel):
@@ -40,14 +40,17 @@ class BoundedDerivedText(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    view_id: str = Field(min_length=1)
-    last_included_ordinal: int = Field(ge=0)
-    fields: Annotated[tuple[DerivedTextField, ...], Field(min_length=1, max_length=3)]
+    view_id: str | None = Field(default=None, min_length=1)
+    last_included_ordinal: int | None = Field(default=None, ge=0)
+    fields: Annotated[tuple[DerivedTextField, ...], Field(min_length=1, max_length=64)]
 
     @model_validator(mode="after")
     def _validate_fields(self) -> BoundedDerivedText:
+        if (self.view_id is None) != (self.last_included_ordinal is None):
+            raise ValueError("本地派生来源需要同时提供原 view 和序号")
+        byte_limit = 256 * 1024 if self.view_id is None else 7168
         if (len({field.name for field in self.fields}) != len(self.fields)
-                or sum(len(field.text.encode("utf-8")) for field in self.fields) > 7168):
+                or sum(len(field.text.encode("utf-8")) for field in self.fields) > byte_limit):
             raise ValueError("派生文本字段重复或正文超出限额")
         return self
 
@@ -120,7 +123,7 @@ class FrozenDerivedInput:
         if self.initial_tool_set is not None and set(self.initial_tool_set.tool_names) - set(self.allowed_tool_ids):
             raise ValueError("派生初始可见工具必须属于首次允许列表")
         if self.bounded_text is not None and (
-            self.bounded_text.view_id != self.source_view_id or self.refs or self.initial_sources
+            self.bounded_text.view_id not in {None, self.source_view_id} or self.refs or self.initial_sources
             or self.initial_tool_set is not None or self.allowed_tool_ids
         ):
             raise ValueError("有界文本不能与历史来源或工具混合")

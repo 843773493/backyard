@@ -25,6 +25,10 @@ if TYPE_CHECKING:
     )
 
 from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
+from app.schemas.internal_v2.history_evidence import (
+    HistoryEvidencePage,
+    HistoryEvidenceRequest,
+)
 from app.schemas.internal_v2.session import (
     SessionInformationSnapshotDTO,
 )
@@ -66,9 +70,10 @@ class WorkspaceCopyTransportError(RuntimeError):
 class WorkspaceSessionContextAccessError(RuntimeError):
     """模型可通过修正目标标识或提醒用户来处理的跨工作区访问错误。"""
 
-    def __init__(self, message: str, *, owner_rejected: bool = False) -> None:
+    def __init__(self, message: str, *, owner_rejected: bool = False, status_code: int | None = None) -> None:
         super().__init__(message)
         self.owner_rejected = owner_rejected
+        self.status_code = status_code
 
 
 class ForkTargetAgentUnavailableError(ClientStateConflictError):
@@ -169,14 +174,6 @@ class SessionContextAssemblySummary:
 class SessionContextAssemblySourceProtocol(Protocol):
     """上下文检查面只消费 Saver 冻结的 assembly 和 history diagnostics。"""
 
-    def list_context_assembly_ids(
-        self,
-        session_id: str,
-        thread_id: str,
-        *,
-        turn_id: str | None = None,
-    ) -> tuple[str, ...]: ...
-
     def list_context_assembly_summaries(
         self,
         session_id: str,
@@ -218,6 +215,10 @@ class SessionContextQueryProtocol(Protocol):
 
 
 class WorkspaceSessionContextClientProtocol(Protocol):
+    async def read_history_evidence(
+        self, thread_uri: str, request: HistoryEvidenceRequest, connection_id: str | None,
+    ) -> HistoryEvidencePage: ...
+
     @property
     def resource_search(self) -> GatewayResourceSearchProtocol: ...
 
@@ -242,6 +243,10 @@ class WorkspaceSessionContextClientProtocol(Protocol):
 
 
 class WorkspaceSessionContextTransportProtocol(Protocol):
+    async def read_history_evidence(
+        self, thread_uri: str, request: HistoryEvidenceRequest, connection_id: str | None,
+    ) -> HistoryEvidencePage: ...
+
     async def read_resource_context(
         self, request: SessionContextReadRequest,
     ) -> SessionContextReadResultDTO: ...

@@ -91,6 +91,7 @@
 .configuration-option-scalar form > .configuration-tab-completion-hint { flex: 1 0 100%; }
 .configuration-entity-field > button { align-self: flex-start; font-weight: 400; }
 .configuration-catalog-select { display: flex; flex-direction: column; gap: 4px; max-width: 220px; min-width: 0; font-weight: 400; }
+.configuration-catalog-input > .panel-feedback-toggle { align-self: center; }
 .configuration-catalog-input { display: flex; align-items: stretch; min-width: 0; }
 .configuration-catalog-input > input { flex: 1; min-width: 0; width: 100%; padding-right: 26px; }
 .configuration-entity-content .configuration-catalog-trigger { display: flex; align-items: center; justify-content: center;
@@ -248,7 +249,6 @@
 .configuration-model-inspection table { width: 100%; border-collapse: collapse; }
 .configuration-model-inspection th, .configuration-model-inspection td { text-align: start; vertical-align: top; padding: 4px; overflow-wrap: anywhere; }
 
-.configuration-draft-status { color: var(--bt-text-muted); font-size: var(--bt-font-size-small); }
 .configuration-models-section .configuration-model-probe { margin-top: 0; border-top: 0; }
 .configuration-model-probe > .configuration-section-heading { justify-content: space-between; }
 .configuration-model-probe > .configuration-section-heading > h3 { margin-block: 4px; }
@@ -260,6 +260,7 @@
 .configuration-upstream-name small { display: block; }
 .configuration-probe-models > label > small { max-width: 45%; text-align: end; }
 .configuration-entity-content .configuration-request-parameter { display: grid; grid-template-columns: minmax(100px, 1fr) auto; column-gap: 8px; padding-block: 6px; }
+.configuration-request-parameter > [role="alert"] { max-width: 24ch; overflow-wrap: anywhere; }
 .configuration-request-parameter > .configuration-option-json { grid-column: 1 / -1; }
 .configuration-option-scalar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .configuration-option-scalar form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1 1 240px; min-width: 0; }
@@ -284,7 +285,10 @@
 .configuration-plans nav button small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .configuration-plans .configuration-plans-back { display: none; }
 .configuration-agent-defaults, .configuration-agent-plans { display: grid; gap: 8px 16px; }
+.configuration-agent-problem { position: absolute; inset: 0 0 auto auto; }
 .configuration-agent-defaults {
+  position: relative;
+  padding-inline-end: 26px;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
   padding-block-end: 10px;
   margin-block-end: 12px;

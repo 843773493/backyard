@@ -44,7 +44,7 @@ def pending_stream_recovery(tool_result_sink: AsyncMock) -> _PendingStreamRecove
             },
             {
                 "id": "done",
-                "name": "send_message_to_session",
+                "name": "send_message_to_thread",
                 "args": {},
                 "type": "tool_call",
             },
@@ -79,7 +79,7 @@ def pending_stream_recovery(tool_result_sink: AsyncMock) -> _PendingStreamRecove
             {
                 "tool_call_id": "model:tool-call:done",
                 "tool_execution_id": "original-done",
-                "tool_name": "send_message_to_session",
+                "tool_name": "send_message_to_thread",
                 "status": "completed",
             },
         ],
@@ -125,7 +125,7 @@ async def test_pending_attempt_finishes_once_and_completed_batch_member_stays_te
     recovery.model_call_registrar.assert_not_awaited()
     recovery.message_stream_writer.commit.assert_not_awaited()
     for provider_tool_call_id, tool_name in (
-        ("done", "send_message_to_session"),
+        ("done", "send_message_to_thread"),
         ("pending", "read_context"),
     ):
         callback_run_id = f"new-callback-{provider_tool_call_id}"

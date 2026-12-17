@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
-from typing import Annotated
+from typing import Annotated, cast
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
+from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
@@ -18,7 +19,8 @@ from app.core.update_units import UpdateRegistry
 from app.gateway.auth import verify_gateway_token
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.registry.core import WorkspaceTarget
-from app.gateway.routes._shared import get_registry
+from app.gateway.routes._shared import get_registry, get_workspace_runtime_controller
+from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.server.maintenance_coordinator import MaintenanceCoordinator
 from app.gateway.server.workspace_proxy import _http_client
 from app.schemas.internal_v2.common import APIResponse
@@ -33,6 +35,24 @@ from app.schemas.update_status import (
 )
 
 router = APIRouter(dependencies=[Depends(verify_gateway_token)])
+
+
+def _request_process_shutdown(request: Request) -> Callable[[], Awaitable[None]]:
+    callback = request.scope.get("state", {}).get("request_process_shutdown")
+    if callback is None:
+        raise HTTPException(503, "当前 HTTP 进程未由受管 runner 启动")
+    return cast(Callable[[], Awaitable[None]], callback)
+
+
+@router.post("/api/gateway/internal/installation-update/stop-when-idle", include_in_schema=False,
+             dependencies=[Depends(verify_local_control_request)])
+async def stop_when_idle(
+    controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)],
+    request_shutdown: Annotated[Callable[[], Awaitable[None]], Depends(_request_process_shutdown)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[bool]:
+    accepted = await controller.stop_when_idle(request_shutdown, request_id=request_id)
+    return APIResponse(data=accepted, request_id=request_id)
 
 # 状态读取只是本机回环的只读探测；超时或不可达都要显式投影，不能拖慢面板。
 _WORKSPACE_STATUS_TIMEOUT_SECONDS = 1.5

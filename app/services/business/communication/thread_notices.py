@@ -41,13 +41,14 @@ class ThreadNoticeService:
 
     async def activities(
         self, session_id: str, thread_id: str, *,
-        turn_id: str | None = None, execution_id: str | None = None, after: str | None = None,
+        turn_id: str | None = None, execution_id: str | None = None,
+        after: str | None = None, before: str | None = None,
     ) -> ThreadActivityNoticePage:
         async with self._sessions.session_read_admission(session_id):
             await self._sessions.resolve_thread(session_id, thread_id)
             try:
-                if after is not None:
-                    return await self._streams.older_activity_notices(session_id, thread_id, after)
+                if (cursor := before or after) is not None:
+                    return await self._streams.adjacent_activity_notices(session_id, thread_id, cursor, newer=before is not None)
                 if turn_id is None:
                     raise ValueError("读取活动提醒缺少 Turn 身份")
                 return await self._streams.failed_activity_notices(session_id, thread_id, turn_id, execution_id=execution_id)

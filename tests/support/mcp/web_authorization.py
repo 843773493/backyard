@@ -18,6 +18,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from tests.support.api_helpers import create_session
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.paths import chromium_temporary_environment
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.fixture
@@ -108,7 +109,7 @@ async def verify_web_authorization(
         assert all(secret not in json.dumps(records) for secret in secrets)
         resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
         with RolloutCheckpointSaver(resolver.sessions_root) as saver:
-            assemblies = saver.list_context_assemblies(session, thread)
+            assemblies = read_retained_request_snapshots(saver._storage, session, thread)
             assert len(assemblies) == len(records) == 6
             for assembly, record in zip(assemblies, records, strict=True):
                 assert assembly.request_hash_preimage == normalize_wire_request(record)

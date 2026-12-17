@@ -89,7 +89,8 @@ def select_withdrawal_candidates(
     # 使用只读 attach；任何写入及领取/封存竞争仍走原 owner。
     has_rollout = rollout_index.is_file()
     sql = ("SELECT i.acceptance_sequence, i.communication_id, i.kind FROM communication_inbox i "
-           "WHERE i.state='target_accepted' AND " + where)
+           "WHERE i.state='target_accepted' "
+           "AND (json_extract(i.collaboration_json,'$.mailbox') IS NOT 1 OR i.admission_claim_owner IS NULL) AND " + where)
     if has_rollout:
         connection.execute("ATTACH DATABASE ? AS execution_owner", (rollout_index.as_uri() + "?mode=ro",))
         sql += """

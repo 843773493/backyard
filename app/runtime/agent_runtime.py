@@ -21,7 +21,7 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
-from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
+from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
@@ -69,13 +69,16 @@ if TYPE_CHECKING:
         CapabilityRoutingMiddleware,
         ProviderModelCandidate,
     )
+    from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
     from app.agents.skill_catalog import PublishedSkillCatalog
     from app.runtime.context_compaction import AgentSummarizationCompactor
     from app.runtime.provider_model import ProviderInvocationPurpose
+    from app.services.business.agent_memory_service import AgentMemoryService
     from app.services.business.communication.user_questions import UserQuestionService
     from app.services.business.message_service import MessageService
     from app.services.business.persistent_task_service import PersistentTaskService
     from app.services.business.session_service import SessionService
+    from app.services.business.session_turn_history import SessionTurnHistoryService
     from app.services.infrastructure.rollout_context.checkpoint.saver import (
         RolloutCheckpointSaver,
     )
@@ -248,11 +251,17 @@ class AgentRuntimeDependencyProvider(Protocol):
 
     def get_session_service(self) -> SessionService: ...
 
-    def get_session_orchestrator(self) -> SessionMessageOrchestratorProtocol: ...
+    def get_runtime_source_dispatcher(self) -> RuntimeSourceDispatcher: ...
 
     def get_session_subagent_service(self) -> SessionSubagentProtocol: ...
 
-    def get_team_service(self) -> TeamCoordinationProtocol: ...
+    def get_team_service(self) -> TeamCoordinationProtocol | None: ...
+
+    def get_agent_memory_service(self) -> AgentMemoryService | None: ...
+
+    def get_session_turn_history_service(self) -> SessionTurnHistoryService | None: ...
+
+    def get_contribution_tool_specs(self) -> tuple[ParsedCustomToolSpec, ...]: ...
 
     def get_job_service(self) -> JobServiceProtocol: ...
 
@@ -328,7 +337,7 @@ def assemble_agent(
     persistent_task_service = dependency_provider.get_persistent_task_service()
     message_service = dependency_provider.get_message_service()
     session_service = dependency_provider.get_session_service()
-    session_orchestrator = dependency_provider.get_session_orchestrator()
+    runtime_source_dispatcher = dependency_provider.get_runtime_source_dispatcher()
     session_subagent_service = dependency_provider.get_session_subagent_service()
     team_service = dependency_provider.get_team_service()
     terminal_resource_owner = dependency_provider.get_terminal_resource_owner()
@@ -350,6 +359,7 @@ def assemble_agent(
     custom_tool_specs = resolve_agent_custom_tool_specs(
         tool_config["custom"],
         context=f"agent {resolved_agent_id} 的 tools.custom",
+        contributions=dependency_provider.get_contribution_tool_specs(),
     )
     configured_custom_tool_names = {spec.name for spec in custom_tool_specs}
     custom_tool_confirmation_names = confirmation_tool_names & configured_custom_tool_names
@@ -385,9 +395,11 @@ def assemble_agent(
         user_question_service=dependency_provider.get_user_question_service(),
         message_service=message_service,
         session_service=session_service,
-        session_orchestrator=session_orchestrator,
+        runtime_source_dispatcher=runtime_source_dispatcher,
         session_subagent_service=session_subagent_service,
         team_service=team_service,
+        agent_memory_service=dependency_provider.get_agent_memory_service(),
+        session_turn_history_service=dependency_provider.get_session_turn_history_service(),
         terminal_resource_owner=terminal_resource_owner,
         browser_resource_owner=browser_resource_owner,
         node_debug_service=node_debug_service,

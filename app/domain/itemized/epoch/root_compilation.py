@@ -42,13 +42,16 @@ from app.domain.itemized.hashing import (
 from app.domain.itemized.validation import _non_empty_string
 
 SourcePolicyKey = Literal[
-    "team_coordination", "todo_list", "compact_conversation", "filesystem_rules", "skill_catalog", "persistent_tasks",
+    "todo_list", "compact_conversation", "filesystem_rules", "skill_catalog", "persistent_tasks",
     # 已封存 ToolSet 的原 key 仍参与原哈希，不再用于新请求。
-    "goal_control",
+    "goal_control", "team_coordination",
 ]
 SOURCE_POLICY_KEYS: frozenset[str] = frozenset(get_args(SourcePolicyKey))
-# 历史仍可检查和重放，但新 epoch 不复活已被持久任务说明取代的旧来源。
-RETIRED_INSTRUCTION_SOURCE_IDS = frozenset({"instruction:goal-control"})
+# 已封存历史保留原来源，新 epoch 采用持久任务说明和明确登记的团队来源。
+RETIRED_INSTRUCTION_SOURCE_IDS = frozenset({
+    "instruction:goal-control", "instruction:team-coordination-policy",
+    "team-source:membership:v1", "team-source:tasks:v1",
+})
 
 RootPlacement = Literal["root_eligible", "tail_only"]
 """source owner 声明的根资格;默认外部内容与未受信指引恒为 tail_only。"""

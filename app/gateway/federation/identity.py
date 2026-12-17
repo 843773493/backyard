@@ -7,6 +7,7 @@ channel 握手用既有 federation token 认证对端，再把对端在 hello �
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -87,6 +88,10 @@ class FederationPeerIdentity:
     gateway_id: str
     connection_id: str
     public_key_pem: str
+
+    @property
+    def signing_key_fingerprint(self) -> str:
+        return hashlib.sha256(load_public_key(self.public_key_pem).public_bytes_raw()).hexdigest()
 
     def verify(self, canonical_bytes: bytes, signature: bytes) -> None:
         try:

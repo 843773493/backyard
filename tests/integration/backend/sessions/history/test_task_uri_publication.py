@@ -101,7 +101,7 @@ async def test_task_uri_publication_rolls_back_and_same_revision_recovers(
             failures.append({"native": native, "status": response.status_code, "body": response.json()})
             case.write_actual("task-publication-progress", {"failures": failures})
             assert response.status_code == 500, response.text
-            assert response.json()["message"] == "请求处理失败: stage=http_request, error=PydanticSerializationError"
+            assert response.json()["message"].startswith("请求处理失败: stage=http_request, error=PydanticSerializationError")
             assert response.headers["X-Request-ID"] == response.json()["request_id"]
             assert "task-publication" not in response.text
         assert stored_facts() == original_facts

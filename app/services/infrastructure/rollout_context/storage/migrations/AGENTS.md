@@ -1,6 +1,6 @@
 # 目录用途
 
-保存 rollout 当前结构及显式 assembly refs 18→19、状态版本引用19→20、消息版本20→21迁移及assembly共享内容21→22、view成员共享22→23、执行队列23→24、Skill选择次序24→25、view创建顺序25→26、执行调度与异步留言26→27、团队投递回执27→28，以及 Thread 暂停意图28→29结构。
+保存 rollout 当前结构和历史转换。当前版本以 [schema.py](../schema.py) 的 `ROLLOUT_SCHEMA_VERSION` 为准，普通读写只打开当前结构。
 
 `reasoning_blocks` 自 SQLite31 起按 canonical `item_id` 保存单行安全视图。未验收开发数据没有自动30→31升级；支持来源与显式转换由原维护 owner 核定，不以重建表或改版本号吸收旧数据。
 
@@ -16,6 +16,24 @@ migrations/
 ├── v29_sqlite_to_v30_sqlite.py  已授权 v29 消息活动轮廓补算
 ├── v41_sqlite_to_v42_sqlite.py  停写、备份后增加 Thread 提示确认表
 ├── v42_sqlite_to_v43_sqlite.py  合并相同上下文清单并移除 draft ref 投影
+├── v42_sqlite_to_v82_sqlite.py  v42／v43 到当前结构的有序转换入口
+├── v65_sqlite_to_v66_sqlite.{py,sql}  已派发调用的上下文标记投影
+├── v66_sqlite_to_v67_sqlite.{py,sql}  共享冻结 Turn 坐标选集
+├── v67_sqlite_to_v68_sqlite.{py,sql}  复用原文范围的行坐标
+├── v68_sqlite_to_v69_sqlite.{py,sql}  精简控制事件与压缩原文定位
+├── v69_sqlite_to_v70_sqlite.{py,sql}  共享视图成员块坐标
+├── v70_sqlite_to_v71_sqlite.{py,sql}  按页共享冻结 Turn 坐标
+├── v71_sqlite_to_v72_sqlite.{py,sql}  从原字段生成 Item 默认版本并精简封存回执
+├── v72_sqlite_to_v73_sqlite.{py,sql}  用 Item 整数坐标索引 canonical 关系
+├── v73_sqlite_to_v74_sqlite.{py,sql}  每个 view 保存单个祖先跳点
+├── v74_sqlite_to_v75_sqlite.{py,sql}  原文行范围复用本地 Item locator
+├── v75_sqlite_to_v76_sqlite.{py,sql}  共享 checkpoint 冻结来源版本
+├── v76_sqlite_to_v77_sqlite.{py,sql}  共享冻结视图块页
+├── v77_sqlite_to_v78_sqlite.{py,sql}  共享执行模型方案
+├── v78_sqlite_to_v79_sqlite.{py,sql}  分开短寿命恢复状态和历史 checkpoint
+├── v79_sqlite_to_v80_sqlite.{py,sql}  独立编号检查点，精简退役请求、提交账本和来源索引
+├── v80_sqlite_to_v81_sqlite.{py,sql}  分离 Item 页目录前缀与选集末页
+├── v81_sqlite_to_v82_sqlite.{py,sql}  迁入冻结 Fork 工具结果、后台投递批次与 Item 时间索引
 ├── assembly/         请求引用、共享内容、计划与工具快照
 ├── checkpoint/       通道值与消息版本
 ├── context_sources/  来源控制状态、版本与索引
@@ -42,7 +60,7 @@ migrations/
 - 按职责归组仅改变资源路径，不改变既有 SQL 名称、schema 版本、加载后的语句文本或有序迁移登记。
 - 修改后验证建库、冷重开、失败回滚及对应 fork/activation 入口。
 - v41→v42 沿原维护入口验证提交边界和候选完整性，确认表只保存对应 Thread 中已确认的发生身份。业务写入不改动原执行正文和消息流。
-- v42→v43 沿原会话历史维护入口保留备份。只合并字节相同的初始清单和当前草稿，保留修订前清单及原 hash；重复的 draft ref 投影由已校验的草稿 refs 取代。
+- `ROLLOUT_STORAGE_UPGRADES` 统一登记 v42／v43 的来源提交与转换。工作区启动升级和 `--rollout-storage` 经原会话维护入口停写、备份并发布；恢复已冻结的 Fork 时，只在未发布的私有副本转换。v44～v81 只在候选内部过渡，最终统一使旧游标失效并执行一次 `VACUUM`。历史标记投影从原派发和封存 view 补出，普通翻页直接定位已冻结序号。新建空库也复用这些 DDL，由 `initialize_rollout_schema` 在一次事务内建立当前结构。
 - v29→v30 仅通过显式维护入口执行，复用原 owner 的停写锁、备份、事务与 codec；正常读取不自动转换开发数据，不能只更改版本号或填空轮廓。
 - v34→v35 仅供用户授权的固定 dev 来源：队列已终结、无唤醒记录；DDL 固定为原 v35 定义。可编辑调度列和冻结输入的投递字段分别转换，核验原 hash 后重算目标 hash，完整旧输入由原库备份保留，canonical JSONL 不改写。显式入口仍为 `configs.maintenance.session_history --queue-dispatch`。
 - v36 SQLite 和 v3 canonical JSONL 的固定 dev 来源由 `configs.maintenance.session_history --task-turns` 一起转换。复用 `execution/task_turns.sql` 初始化现行表，保留旧 Turn、execution、Item 和模型调用身份及 JSONL 定位。保留无待派发的历史唤醒；缺失的执行开始时间保持为空。

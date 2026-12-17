@@ -23,7 +23,6 @@ import type {
   AppState,
   ConversationContentView,
 } from "../../types/frontend";
-import type { SessionViewStatePayload } from "../session/useSessionViewState";
 import type { ComposerStateSnapshot } from "../../state/composerState";
 import type { ModelPickerRequest } from "../../state/modelPlanState";
 import type { SessionCreationOptions } from "../../api/session/sessions";
@@ -45,7 +44,7 @@ export interface AppContextType {
     skillRefs?: string[],
   ) => Promise<void>;
   removePendingRequest: (messageId: string) => Promise<void>;
-  clearPendingRequests: () => Promise<void>;
+  withdrawPendingRequests: (targets: readonly import("../../pendingRequestsApi").PendingWithdrawalTarget[]) => Promise<Record<string, string>>;
   updatePendingRequestPolicy: (
     messageId: string,
     queueDispatchPolicy: ComposerDelivery,
@@ -135,7 +134,6 @@ export interface AppContextType {
     action: SessionResourceAction,
   ) => Promise<void>;
   toggleAgentSessionsPanel: () => void;
-  toggleExpandDetails: (expand: boolean) => void;
   switchContentView: (view: ConversationContentView) => void;
   activateGatewayWorkspace: (
     workspaceId: string,
@@ -159,7 +157,6 @@ export interface AppContextType {
   updateUiSettings: (
     input: WebUiSettingsUpdate | ((current: WebUiSettings) => WebUiSettingsUpdate),
   ) => Promise<void>;
-  saveSessionViewState: (payload: SessionViewStatePayload) => void;
 }
 
 type HotReloadContextStore = {

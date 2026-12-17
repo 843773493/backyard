@@ -23,20 +23,27 @@ from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.identity.item_projection import ItemProjectionManifest
-from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.identity.tool_call_identity import (
     matches_tool_call_id,
     provider_tool_call_id,
 )
 from app.domain.itemized.plans.request import ContextRequestPlan
-from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+from app.domain.itemized.resource_activation import (
+    ResourceActivationSnapshotRef,
+    ResourceProvenanceRef,
+)
+from app.domain.itemized.serde.assembly import parse_context_selection_entry
 from app.schemas.internal_v2.session_context import SessionContextResourceDTO
 from app.services.infrastructure.rollout_context.assembly.plans.registry import (
     _ValidatedPredecessors,
     read_registration,
+    require_plan_not_retired,
 )
 from app.services.infrastructure.rollout_context.assembly.plans.types import (
     ContextPlanRegistration,
+)
+from app.services.infrastructure.rollout_context.assembly.reader import (
+    read_committed_assembly_manifest,
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundary,
@@ -52,6 +59,10 @@ from app.services.infrastructure.rollout_context.checkpoint.seal.preparation imp
     prepare_context_or_reuse_seal,
     prepared_context_plan_id,
     seal_prepared_context,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
+    MEMORY_CONTEXT_SOURCE,
+    withdrawn_memory_frame_refs,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
@@ -125,6 +136,18 @@ class ContextDispatchOwnerMixin:
             wire_profile: ChatWireProfile | ResponsesWireProfile | None = None,
         ) -> ContextProjectionResult: ...
 
+    def require_current_memory_dispatch(self, snapshot: ContextAssemblySnapshot) -> None:
+        """已封存正文仍是历史事实，实际派发按当前接收者资格校验。"""
+        if not any(source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind for source in snapshot.contributions):
+            return
+        reader = self.read_memory_view
+        if reader is None or snapshot.seal_binding is None or withdrawn_memory_frame_refs(
+            snapshot.seal_binding.prefix.state.frames, reader(),
+        ):
+            raise mark_public_failure(RuntimeError(
+                "memory-source-withdrawn: 封存请求含当前不可发送的记忆，无法复用该请求",
+            ))
+
     def issue_context_dispatch_ref(
         self, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str = "",
         attempt_key: str, callback_model_call_id: str,
@@ -166,11 +189,11 @@ class ContextDispatchOwnerMixin:
             result["native_projection"] = projection.native
         return result
 
-    def load_tool_call_context_assembly(
+    def _read_tool_call_context_manifest(
         self, session_id: str, *, thread_id: str, tool_call_id: str,
         model_call_id: str | None = None, checkpoint_ns: str = "",
-    ) -> ContextAssemblySnapshot:
-        """按 canonical emitting assistant 定位工具原来的冻结请求，不读最新 view。"""
+    ) -> dict[str, object]:
+        """沿 canonical emitting assistant 定位工具冻结身份和选择，直接读取封存清单。"""
         checkpoint_ns = self.context_owner_namespace(checkpoint_ns)
         with self._storage.storage._connect(
             thread_id, checkpoint_ns, session_id=session_id, read_only=True,
@@ -217,13 +240,10 @@ class ContextDispatchOwnerMixin:
             if row is None or not row[0]:
                 raise RuntimeError(f"tool_call 原 model-call 缺少 sealed assembly: {tool_call_id}")
             require_historical_scope(connection, row[1], row[2], current_owner=(session_id, thread_id))
-            assembly_id = row[0]
-        assembly = self._storage.assemblies.get_context_assembly(
-            session_id, thread_id, assembly_id=assembly_id, checkpoint_ns=checkpoint_ns,
-        )
-        if assembly.model_call_id != resolved_model_call_id:
-            raise RuntimeError("tool_call 原 assembly model-call identity 不一致")
-        return assembly
+            manifest = read_committed_assembly_manifest(connection, session_id, thread_id, assembly_id=row[0])
+            if manifest["model_call_id"] != resolved_model_call_id:
+                raise RuntimeError("tool_call 原 assembly model-call identity 不一致")
+            return manifest
 
     def find_sealed_context_for_provider_creation(
         self, session_id: str, thread_id: str, *,
@@ -243,8 +263,11 @@ class ContextDispatchOwnerMixin:
                 (session_id, thread_id, plan_id),
             ).fetchone()
             if row is None:
+                require_plan_not_retired(connection, session_id, thread_id, plan_id)
                 return None
-            registered = read_registration(connection, session_id, thread_id, plan_id)
+            registered = read_registration(
+                connection, session_id, thread_id, plan_id,
+            )
             if registered.plan_state != "sealed":
                 return None
             if registered.assembly_id is None:
@@ -280,6 +303,7 @@ class ContextDispatchOwnerMixin:
         model_call_id: str,
         callback_model_call_id: str | None = None,
         activation_snapshot: ResourceActivationSnapshotRef,
+        authorize_frozen_sources: Callable[[tuple[ResourceProvenanceRef, ...]], frozenset[str]] | None = None,
         frozen_plan: ContextRequestPlan | None = None,
         context_preparation: ContextSealPreparation | None = None,
         request_only_content: Mapping[str, object] | None = None,
@@ -314,6 +338,7 @@ class ContextDispatchOwnerMixin:
                 wire_params=wire_params,
                 target_format=target_format,
                 model_call_id=model_call_id, activation_snapshot=activation_snapshot,
+                authorize_frozen_sources=authorize_frozen_sources,
                 checkpoint_ns=self.context_owner_namespace(checkpoint_ns),
                 frozen_plan=frozen_plan, context_preparation=context_preparation,
                 request_only_content=request_only_content,
@@ -538,9 +563,8 @@ class ContextDispatchOwnerMixin:
                 items = self._storage.checkpoints.committed_context_items(
                     snapshot, predecessor=predecessor,
                 )
-                sequences = self._storage.checkpoints.selected_context_message_sequences(snapshot, items=items)
                 try:
-                    ToolProtocolBoundary(snapshot.connection, sequences).validate(len(sequences))
+                    self._storage.checkpoints.validate_selected_tool_boundary(snapshot, items=items)
                 except ToolProtocolBoundaryConflict as conflict:
                     return conflict, predecessor
         return None, predecessor
@@ -616,14 +640,13 @@ class ContextDispatchOwnerMixin:
         if self._attachment_store is None:
             raise RuntimeError("附件工具未装配唯一 AttachmentBlobStore")
         target = parse_attachment_uri(file_id, local_gateway_id=get_current_gateway_id(), require_file=True).display_uri
-        assembly = self.load_tool_call_context_assembly(
+        manifest = self._read_tool_call_context_manifest(
             session_id, thread_id=thread_id, tool_call_id=tool_call_id,
             model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
         )
         entries = tuple(
-            entry for entry in assembly.selection
-            if entry.included and isinstance(entry.ref, ContextRef)
-            and entry.ref.ref_type == "canonical_item"
+            parse_context_selection_entry(entry) for entry in manifest["selection"]
+            if entry["included"] and entry["ref"]["ref_type"] == "canonical_item"
         )
         items = self._storage.storage.read_ref_items(
             session_id, thread_id, checkpoint_ns=self.context_owner_namespace(checkpoint_ns),

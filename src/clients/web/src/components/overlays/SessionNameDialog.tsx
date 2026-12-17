@@ -87,7 +87,7 @@ export default function SessionNameDialog({
   };
 
   return (
-    <ModalDialog className="session-name-dialog" labelledBy={`${inputId}-title`}
+    <ModalDialog className="compact-dialog" labelledBy={`${inputId}-title`}
       initialFocus="input" dismissOnBackdrop busy={submitting} onClose={onCancel}
     >
       <form
@@ -123,7 +123,7 @@ export default function SessionNameDialog({
           />
         </label>
         {message ? <div className="session-name-error">{message}</div> : null}
-        <div className="session-name-actions">
+        <div className="compact-dialog-actions">
           {suggest ? <button type="button" disabled={submitting || suggesting} onClick={() => requestSuggestion(suggest)}>
             {t(suggesting ? 'navigation.sessions.suggestingName' : 'navigation.sessions.suggestName')}
           </button> : null}

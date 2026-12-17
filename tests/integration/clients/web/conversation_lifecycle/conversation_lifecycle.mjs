@@ -1957,10 +1957,10 @@ async function runGoalOwner(surface) {
   await readResponse(refresh);
   await expect((await openSystemNotices(owner)).getByText(initial.objective, { exact: false })).toBeVisible();
   await command("/goal edit");
-  const dialog = owner.page.getByRole("dialog", { name: "编辑 Goal", exact: true });
+  const dialog = owner.page.getByRole("dialog", { name: "编辑会话目标", exact: true });
   await dialog.getByRole("textbox").fill("浏览器已编辑的暂停目标");
   const update = responseFor("PUT");
-  await dialog.getByRole("button", { name: "保存 Goal", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存会话目标", exact: true }).click();
   const edited = await readResponse(update);
   assert.equal(edited.goal_id, initial.goal_id);
   assert.equal(edited.status, "paused");
@@ -1984,7 +1984,7 @@ async function runGoalOwner(surface) {
   const clearedRead = responseFor("GET");
   await command("/goal");
   assert.equal(await readResponse(clearedRead), null);
-  await expect((await openSystemNotices(owner)).getByText("当前会话没有 Goal")).toBeVisible();
+  await expect((await openSystemNotices(owner)).getByText("当前会话没有目标")).toBeVisible();
   return { ...expectedOwner, initial, edited, cleared };
 }
 
@@ -2141,6 +2141,10 @@ function toolResponse(label, name, args, reasoning = `${label}：执行真实产
   return { label, reasoning, calls: [{ id: label, name, arguments: args }] };
 }
 
+function teamToolResponse(label, toolName, args) {
+  return toolResponse(label, "invoke_extension_tool", { tool_name: toolName, arguments: args });
+}
+
 function assertBoundToolResult(owner, sent, turn, modelCallId, providerCallId, toolName) {
   assert.deepEqual([turn.session_id, turn.job_id, turn.turn_id], [owner.sessionId, sent.jobId, sent.turnId]);
   assert.equal(sent.accepted.thread_id, owner.threadId);
@@ -2286,7 +2290,9 @@ async function validateThreadHistoryPage(owner, value, timing) {
     assert.equal(value.data.thread_id, owner.threadId);
     assert.ok(value.data.items.every((turn) => turn.session_id === owner.sessionId));
     for (const turn of value.data.items) {
-      canonicalUuid7(turn.turn_id, "turn");
+      // 历史可包含由任务 owner 冻结身份的 Turn。用户消息入口单独校验 UUID。
+      assert.equal(typeof turn.turn_id, "string");
+      assert.ok(turn.turn_id.trim());
       assert.deepEqual([turn.source_view_id, turn.source_view_revision],
         [value.data.source_view_id, value.data.source_view_revision], "Turn 坐标必须对应本页实际读取快照");
       assert.equal(typeof turn.job_id, "string");
@@ -2570,7 +2576,8 @@ function runHistoryRecoveryClassifierSelfTest() {
   const tail = { ...owner, kind: "history", method: "POST", status: 200, requestedAt: 131, receivedAt: 140,
     requestId: "tail", parameters: { direction: "tail", turns: 5 },
     body: { request_id: "tail", threadId: owner.threadId, projectionEpoch: 2, historyViewRevision: 11 } };
-  const proof = { ...owner, workspaceId: owner.workspaceHeader, gatewayId: owner.targetGatewayHeader, verifiedAt: 150 };
+  const proof = { ...owner, workspaceId: owner.workspaceHeader, gatewayId: owner.targetGatewayHeader,
+    turnIds: ["turn-a"], verifiedAt: 150 };
   const classify = (overrides = {}) => classifyConsoleErrors({ consoleErrors: [text],
     consoleErrorFacts: [{ ...owner, url, text, index: 0 }], failedRequests: [],
     conflictResponses: [conflict], historyRecoveryResponses: [bootstrap, tail], historyLiveProofs: [proof],
@@ -2585,6 +2592,20 @@ function runHistoryRecoveryClassifierSelfTest() {
   assert.deepEqual(classify({ conflictResponses: [detailRead],
     historyRecoveryResponses: [recoveredBootstrap, tail] }).unhandledConsoleErrors, [],
     "旧视图的定向详情读取也可由同文档的响应后恢复证明归因");
+  const around = { ...tail, requestedAt: 121,
+    parameters: { direction: "around", turn_ids: ["turn-a"] } };
+  const classifyDetailRetry = (response, liveProof = proof) => classify({
+    conflictResponses: [detailRead], historyRecoveryResponses: [response], historyLiveProofs: [liveProof],
+  }).unhandledConsoleErrors;
+  assert.deepEqual(classifyDetailRetry(around), [],
+    "局部重读应以同文档的新视图及原 Turn 正文完成恢复");
+  for (const response of [
+    { ...around, requestedAt: 119 },
+    { ...around, parameters: { ...around.parameters, turn_ids: ["other-turn"] } },
+    { ...around, body: { ...around.body, historyViewRevision: 10 } },
+    { ...around, documentId: 3 },
+  ]) assert.deepEqual(classifyDetailRetry(response), [text]);
+  assert.deepEqual(classifyDetailRetry(around, { ...proof, turnIds: [] }), [text]);
   for (const overrides of [
     { historyLiveProofs: [] }, { historyRecoveryResponses: [bootstrap] },
     { conflictResponses: [{ ...conflict, requestedAt: 106 }] },
@@ -2665,13 +2686,18 @@ async function assertTranscriptDom(owner, history, stage, { onTurn = null, navig
   const scroller = shell.locator(".chat-virtual-list");
   let requestedHistory = expected.length < 2;
   await waitUntil(async () => {
-    if (requestedHistory && Number(await shell.getAttribute("data-turn-count")) === history.items.length
-      && Number(await shell.getAttribute("data-transcript-item-count")) === expected.length) return true;
-    // 回看多轮时先用真实滚轮退出跟随最新。首轮在初始测量时短暂可见，正文补读后仍可能被移出窗口。
-    await scrollTranscript(owner, scroller, -await scroller.evaluate((element) => Math.max(1, element.clientHeight)));
+    const window = await shell.evaluate(element => ({
+      firstTurnId: element.getAttribute("data-first-turn-id"),
+      turns: Number(element.getAttribute("data-turn-count")),
+      items: Number(element.getAttribute("data-transcript-item-count")),
+    }));
+    if (requestedHistory && window.turns === history.items.length && window.items === expected.length) return true;
+    // 搜索定位或恢复可从旧窗口开始。已到历史起点时继续向后翻新页。
+    const direction = requestedHistory && window.firstTurnId === expected[0]?.turnId ? 1 : -1;
+    await scrollTranscript(owner, scroller, direction * await scroller.evaluate((element) => Math.max(1, element.clientHeight)));
     requestedHistory = true;
     return false;
-  }, `${stage}: 正常向上滚动加载全部 owner Turn`);
+  }, `${stage}: 通过滚动加载全部 owner Turn`);
   const actual = [];
   for (const [index, entry] of expected.entries()) {
     inspectedIndex = index;
@@ -2795,7 +2821,18 @@ async function assertTurnDom(owner, turn, stage, history, timing = null,
     await recordActivityCheckpoint("before activity expansion");
     if (turn.activity_stats.item_count > 0) {
       assert.equal(await toggle.evaluate((element) => element.tagName), "BUTTON");
-      if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+      if (await toggle.getAttribute("aria-expanded") !== "true") {
+        try {
+          await toggle.click({ timeout: 3_000 });
+        } catch (error) {
+          // 历史校准可能在点击前卸载虚拟行。只在原行消失时，通过真实滚动重新定位。
+          if (error.name !== "TimeoutError" || await article.count() !== 0) throw error;
+          const items = expectedTranscript(history);
+          await visitTranscriptIndex(owner, items, items.findIndex(entry => entry.turnId === turn.turn_id));
+          await assertVisibleTurn(owner, turn);
+          if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+        }
+      }
     } else {
       // 用量标题仍可操作，包括查看模型请求。没有过程内容就不提供展开状态。
       assert.equal(await toggle.getAttribute("aria-expanded"), null, `${stage}: 零活动 Turn 只显示不可展开统计`);
@@ -3117,14 +3154,16 @@ async function verifyOwnerTurns(owner, { reload = true, historyTiming = null } =
       turnVisitCount: navigationCounts[stage],
     };
   };
+  const recordHistoryProof = () => historyLiveProofs.push({
+    pageId: owner.page.diagnosticId, documentId: owner.page.diagnosticDocumentId,
+    sessionId: owner.sessionId, threadId: owner.threadId, workspaceId: owner.workspaceId, gatewayId: owner.gatewayId,
+    turnIds: page.items.map((turn) => turn.turn_id),
+    internalExecutionIds: page.internal_executions.map((execution) => execution.execution_id), verifiedAt: Date.now(),
+  });
   const live = await verifyStage("live");
   const facts = live.facts;
   const internal = await assertInternalHistory(owner, page, "live");
-  // 必须在测试驱动主动刷新之前证明当前页面已完成真实历史校准。
-  historyLiveProofs.push({ pageId: owner.page.diagnosticId, documentId: owner.page.diagnosticDocumentId,
-    sessionId: owner.sessionId, threadId: owner.threadId, workspaceId: owner.workspaceId, gatewayId: owner.gatewayId,
-    turnIds: page.items.map((turn) => turn.turn_id),
-    internalExecutionIds: page.internal_executions.map((execution) => execution.execution_id), verifiedAt: Date.now() });
+  recordHistoryProof();
   const turnNavigationProof = {
     pageId: owner.page.diagnosticId, documentId: owner.page.diagnosticDocumentId,
     sessionId: owner.sessionId, threadId: owner.threadId, child: Boolean(owner.child),
@@ -3139,6 +3178,7 @@ async function verifyOwnerTurns(owner, { reload = true, historyTiming = null } =
     for (let index = 0; index < page.items.length; index += 1) assert.deepEqual(refresh.facts[index], facts[index]);
     turnNavigationProof.refreshTurnVisits = refresh.turnVisitCount;
     assert.deepEqual(await assertInternalHistory(owner, page, "refresh"), internal);
+    recordHistoryProof();
   }
   return { turns: facts, internal: page.internal_executions,
     turnNavigation: { live: turnNavigationProof.liveTurnVisits, refresh: turnNavigationProof.refreshTurnVisits } };
@@ -3551,7 +3591,7 @@ async function runObservationDeletion(surfaces) {
         const calls = await planChatCalls(source.sessionId, source.threadId, [
           operation === "read"
             ? toolResponse(label, "invoke_extension_tool", { tool_name: "read_context", arguments: query })
-            : toolResponse(label, "wait_for_session", { target_session_id: target.sessionId, until: "terminal", timeout_seconds: 300 }),
+            : toolResponse(label, "wait_for_thread", { target_thread_uri: `${target.resource.uri}/threads/${target.threadId}`, until: "terminal", timeout_seconds: 300 }),
           ...(operation === "read"
             ? [finalResponse(`${label}-done`, "目标寻址已拒绝，没有建立新观察。")] : []),
         ]);
@@ -3624,9 +3664,9 @@ async function runObservationDeletion(surfaces) {
           const results = recovered.turn.response_items.filter((part) => part.kind === "tool_result");
           assert.equal(results.length, 1, "同 source call 的新授权重放只提交一份 ToolResult");
           const result = assertBoundToolResult(source, sent, recovered.turn, calls[0], label,
-            operation === "read" ? "invoke_extension_tool" : "wait_for_session");
+            operation === "read" ? "invoke_extension_tool" : "wait_for_thread");
           assert.equal(result.result, operation === "read" ? "target-deleted"
-            : `工具执行失败: tool=wait_for_session, call_id=${label}: stage=tool-execution, error=RemoteObservationError`);
+            : `工具执行失败: tool=wait_for_thread, call_id=${label}: stage=tool-execution, error=RemoteObservationError`);
           if (operation === "read") {
             assert.deepEqual(recovered.turn.response_items.filter((part) => part.kind === "final_text").map((part) => part.text),
               ["目标寻址已拒绝，没有建立新观察。"]);
@@ -3649,7 +3689,7 @@ async function runObservationDeletion(surfaces) {
           const turn = (await loadThreadHistory(source, { turn_ids: [sent.turnId] })).items[0];
           assert.equal(turn.response_items.filter((part) => part.kind === "tool_result").length, 1);
           const result = assertBoundToolResult(source, sent, turn, calls[0], label,
-            operation === "read" ? "invoke_extension_tool" : "wait_for_session");
+            operation === "read" ? "invoke_extension_tool" : "wait_for_thread");
           const discoveryRejection = await assertDiscoveryRejection(source, sent, result, target.sessionId,
             operation === "wait" ? label : null);
           assert.equal(turn.status, expectedTurnStatus);
@@ -3879,25 +3919,25 @@ async function runLifecycleAdmissionDeletion(surfaces) {
       const owner = await createProductSession(surfaces.a, `I team ${boundary}`);
       const teamId = `team_${await testControl({ action: "next_uuid", namespace: "team" })}`;
       await completeOwnerTurn(owner, `建立 I 团队 ${boundary}。`, [
-        toolResponse(`I-${boundary}-team`, "create_team", { name: `I 团队 ${boundary}` }), finalResponse(`I-${boundary}-created`, "原团队已创建。"),
+        teamToolResponse(`I-${boundary}-team`, "create_team", { name: `I 团队 ${boundary}` }), finalResponse(`I-${boundary}-created`, "原团队已创建。"),
       ]);
       const childId = `thr_${await testControl({ action: "next_uuid", namespace: "thr" })}`;
-      await planChatCalls(owner.sessionId, childId, [finalResponse(`I-${boundary}-child`, "真实成员初始化结束。")]);
+      const startupText = "真实成员初始化结束。";
+      await planChatCalls(owner.sessionId, childId, [finalResponse(`I-${boundary}-child`, startupText)]);
       await completeOwnerTurn(owner, "创建用于原 fanout 的成员。", [
-        toolResponse(`I-${boundary}-member`, "create_team_member", { team_id: teamId, role: "reviewer", startup_prompt: "只确认角色，不修改文件。", work_mode: "read_only" }),
-        finalResponse(`I-${boundary}-member-created`, "成员创建已结束。"), finalResponse(`I-${boundary}-report`, "成员初始化报告已处理。"),
+        teamToolResponse(`I-${boundary}-member`, "create_team_member", { team_id: teamId, role: "reviewer", startup_prompt: "只确认角色，不修改文件。", work_mode: "read_only" }),
+        finalResponse(`I-${boundary}-member-created`, "成员创建已结束。"),
       ]);
+      await waitForTeamStartup({ ...owner, threadId: childId, child: true }, startupText);
       await waitUntil(async () => {
-        const board = await teamBoard(owner, teamId);
-        return ["completed", "completed_empty"].includes(board.children.find((child) => child.thread_id === childId)?.report_status)
-          && (await readControl(owner, "SELECT COUNT(*) AS pending FROM collaboration_fanouts WHERE state='pending'"))[0].pending === 0;
-      }, "真实团队初始化与既有 fanout 全部结算", 120_000);
+        return (await readControl(owner, "SELECT COUNT(*) AS pending FROM collaboration_fanouts WHERE state='pending'"))[0].pending === 0;
+      }, "既有 fanout 全部结算");
       const node = await sessionCatalogNode(owner);
       const revision = (await readFrozenControl(owner, node, "SELECT revision FROM collaboration_ledger WHERE id=1"))[0].revision;
       const deletion = await prepareDelete(owner);
       const label = `I-${boundary}-assign`;
       const calls = await planChatCalls(owner.sessionId, owner.threadId, [
-        toolResponse(label, "assign_team_task", { team_id: teamId, assignee_thread_id: childId, title: label, description: "登记原任务，不启动额外 Job。", phase: "review", start_assignee: false }),
+        teamToolResponse(label, "assign_team_task", { team_id: teamId, assignee_thread_id: childId, title: label, description: "登记原任务，不启动额外 Job。", phase: "review", start_assignee: false }),
         finalResponse(`${label}-done`, "原团队任务调用已结束。"),
       ]);
       const mutation = boundary === "deletion_first" ? await arm(calls[0], "model.response_ready")
@@ -3939,7 +3979,7 @@ async function runLifecycleAdmissionDeletion(surfaces) {
       const label = `I-inbox-${boundary}`;
       await planChatCalls(target.sessionId, target.threadId, [finalResponse(`${label}-target`, "原 inbox 只绑定一个 execution。")]);
       const calls = await planChatCalls(source.sessionId, source.threadId, [
-        toolResponse(label, "send_message_to_session", { target_session_id: target.sessionId, content: label, kind: "result" }),
+        toolResponse(label, "send_message_to_thread", { target_thread_uri: `${target.resource.uri}/threads/${target.threadId}`, content: label, kind: "result" }),
         ...(boundary === "deletion_first" ? [] : [finalResponse(`${label}-done`, "原 send 调用已结束。")]),
       ]);
       const operationId = softwareOperation("send", source, calls[0], label);
@@ -3983,7 +4023,7 @@ async function runLifecycleAdmissionDeletion(surfaces) {
         assert.deepEqual(after, []);
         assert.deepEqual(afterRollout, before, "删除先行不能注入 inbox/ambient/context/Job/root");
         // 裸 ID 在 tombstone 后不再是 discovery 候选；沿原公开错误拒绝，不暴露被删除目标。
-        const result = assertBoundToolResult(source, sent, history, calls[0], label, "send_message_to_session");
+        const result = assertBoundToolResult(source, sent, history, calls[0], label, "send_message_to_thread");
         discoveryRejection = await assertDiscoveryRejection(source, sent, result, target.sessionId, label);
         assert.equal(job.error_message, discoveryRejection.message, "builtin send 必须保留原 discovery owner 异常");
         assert.equal(history.response_items.filter((part) => part.kind === "final_text").length, 0);
@@ -4294,28 +4334,27 @@ async function catalogFolderDialog(surface, { name, parentName = null, renameNam
     ? namedCatalogRow(surface, parentName || renameName || deleteName)
     : surface.page.getByTestId(`workspace-node-${workspaceSelectionKey(surface)}`);
   await row.click({ button: "right" });
-  const item = deleteName ? "删除文件夹及内容" : renameName ? "重命名" : "新建会话文件夹";
+  const item = deleteName ? "删除分组及内容" : renameName ? "重命名" : "新建会话分组";
   await surface.page.getByRole("menuitem", { name: item, exact: true }).click();
-  const title = deleteName ? "永久删除会话文件夹" : renameName ? "重命名会话文件夹" : "新建会话文件夹";
+  const title = deleteName ? "永久删除会话分组" : renameName ? "重命名会话分组" : "新建会话分组";
   const dialog = surface.page.getByRole("dialog", { name: title, exact: true });
   await dialog.waitFor({ state: "visible" });
-  if (!deleteName) await dialog.getByRole("textbox", { name: "文件夹名称", exact: true }).fill(name);
+  if (!deleteName) await dialog.getByRole("textbox", { name: "分组名称", exact: true }).fill(name);
   await dialog.getByRole("button", { name: deleteName ? "删除" : renameName ? "保存" : "创建", exact: true }).click();
   return dialog;
 }
 
 async function navigationContextState(owner, calls) {
-  const [binding, leases, sources, toolSets, epochs, sealed, lifecycle] = await Promise.all([
+  const [binding, leases, sources, epochs, sealed, lifecycle] = await Promise.all([
     graphBinding(owner),
     readControl(owner, "SELECT * FROM session_operation_leases ORDER BY lease_id"),
     readRollout(owner, "SELECT * FROM context_source_control_states ORDER BY source_id"),
-    readRollout(owner, "SELECT * FROM tool_set_snapshots ORDER BY plan_id,tool_set_snapshot_id"),
     readRollout(owner, "SELECT * FROM context_epoch_transitions ORDER BY transition_id"),
     mcpAssemblies(owner, calls),
     graphLifecycle(owner),
   ]);
   // 进程关闭可以释放 scope；只有实际执行才可新增建图与 acquire 事实。
-  return { binding, leases, sources, toolSets, epochs, sealed,
+  return { binding, leases, sources, epochs, sealed,
     runtime: { compiled: lifecycle.compiled, built: lifecycle.built, acquired: lifecycle.acquired } };
 }
 
@@ -8382,7 +8421,7 @@ async function runRealCompaction(surface) {
       toolResponse(`compact-seed-${index}`, "read_file", { path: "README.md" }),
       finalResponse(`compact-seed-final-${index}`, `第 ${index} 轮已确认 README。${"这是待压缩的详细过程。".repeat(160)}`),
     ]));
-  const activationQuery = "SELECT a.assembly_id,a.turn_id,b.activation_snapshot_id,b.plan_hash,b.request_hash,b.bindings_hash,b.activation_provenance_hash,a.snapshot_json FROM context_assemblies a JOIN resource_activation_assembly_bindings b ON b.assembly_id=a.assembly_id WHERE a.status IN ('sealed','terminal') ORDER BY a.assembly_id";
+  const activationQuery = "SELECT a.assembly_id,a.turn_id,b.activation_snapshot_id,b.plan_hash,b.request_hash,b.bindings_hash,b.activation_provenance_hash,hex(a.snapshot_json) AS snapshot_json FROM context_assemblies a JOIN resource_activation_assembly_bindings b ON b.assembly_id=a.assembly_id WHERE a.status IN ('sealed','terminal') ORDER BY a.assembly_id";
   const frozenBefore = await readRollout(owner, activationQuery);
   assert.ok(frozenBefore.length >= prepared.length, "压缩前每个真实 Turn 必须已有封存资源绑定");
   const compactCall = { ...toolResponse("compact-real-tool", "compact_conversation", {}), usage: { input: 100000, output: 16 } };
@@ -8428,18 +8467,13 @@ async function runRealCompaction(surface) {
     "SELECT event.checkpoint_id,event.payload_json FROM control_events event JOIN checkpoints checkpoint ON checkpoint.checkpoint_id=event.checkpoint_id WHERE event.control_kind='checkpoint_created' AND checkpoint.checkpoint_kind='compaction' ORDER BY event.control_sequence");
   assert.equal(controls.length, 1, "一次真实压缩必须提交唯一 compaction checkpoint control event");
   const [control] = controls;
-  const refs = JSON.parse(control.payload_json).resource_activation_refs;
-  assert.ok(Array.isArray(refs) && refs.length >= frozenBefore.length);
-  assert.equal(new Set(refs.map((ref) => ref.assembly_id)).size, refs.length);
+  const payload = JSON.parse(control.payload_json);
+  assert.equal(typeof payload.candidate_id, "string");
+  assert.ok(!Object.hasOwn(payload, "resource_activation_refs"));
   const frozenAtRestart = await readRollout(owner, activationQuery);
   const frozenById = new Map(frozenAtRestart.map((row) => [row.assembly_id, row]));
-  for (const ref of refs) {
-    const { snapshot_json: _snapshot, ...binding } = frozenById.get(ref.assembly_id);
-    assert.deepEqual(ref, binding, "control 引用必须逐字段对应原封存 assembly");
-  }
   for (const row of frozenBefore) {
     assert.deepEqual(frozenById.get(row.assembly_id), row, "压缩不得改写旧 assembly bytes");
-    assert.ok(refs.some((ref) => ref.assembly_id === row.assembly_id), "被压缩的原资源引用不能丢失");
   }
   const reopen = await replaceNodePage(surface, [owner]);
   const killed = await testControl({ action: "process", name: surface.name, operation: "kill" });
@@ -8522,7 +8556,7 @@ async function runRealCompaction(surface) {
     compactedRequest: compactedRequest.identity, activity: turn.activity_stats,
     forkSuccessor: { request: prefixFork.request, result: prefixFork.result, excludedRootIds, expectedIds,
       predecessor: forkPredecessor, imported, successor, sealed: forkSealed, transportIdentity: forkTransport.identity },
-    activationRecovery: { frozenBefore, frozenAtRestart, frozenAfter, control, refs, killed, restarted, evidence } };
+    activationRecovery: { frozenBefore, frozenAtRestart, frozenAfter, control, killed, restarted, evidence } };
 }
 
 async function runBackgroundMailboxRecovery(surface) {
@@ -9249,7 +9283,7 @@ async function runCommunicationRecovery(surfaces) {
     await planChatCalls(target.sessionId, target.threadId, [finalResponse(`${boundary}-target`, "通信只注入一次。")]);
     const label = `${boundary}-send`;
     const calls = await planChatCalls(source.sessionId, source.threadId, [
-      toolResponse(label, "send_message_to_session", { target_session_id: target.sessionId, content: "恢复同一通信调用。", kind: "result" }),
+      toolResponse(label, "send_message_to_thread", { target_thread_uri: `${target.resource.uri}/threads/${target.threadId}`, content: "恢复同一通信调用。", kind: "result" }),
       finalResponse(`${boundary}-final`, "原 send 调用已恢复。"),
     ]);
     const operationId = softwareOperation("send", source, calls[0], label);
@@ -9486,7 +9520,7 @@ async function runWaitRecovery(surfaces) {
     const targetSent = await sendOwnerPrompt(target, "保持旧目标任务，验证 frozen baseline。");
     await testControl({ action: "acknowledged", operation_id: targetToolCallId, phase: "canonical.tool_result.before_commit" });
     const label = `wait-source-${changeOrigin}`;
-    const calls = await planChatCalls(source.sessionId, source.threadId, [toolResponse(label, "wait_for_session", { target_session_id: target.sessionId, until: "terminal", timeout_seconds: changeOrigin ? 300 : 60 }), finalResponse(`${label}-final`, "等待沿原预算结束。")]);
+    const calls = await planChatCalls(source.sessionId, source.threadId, [toolResponse(label, "wait_for_thread", { target_thread_uri: `${target.resource.uri}/threads/${target.threadId}`, until: "terminal", timeout_seconds: changeOrigin ? 300 : 60 }), finalResponse(`${label}-final`, "等待沿原预算结束。")]);
     const sourceCallId = softwareOperation("wait", source, calls[0], label);
     const barrier = { operation_id: sourceCallId, phase: "observation.target.baseline_frozen" };
     await testControl({ action: "arm", ...barrier });
@@ -10003,8 +10037,8 @@ async function runWeeklyReport(surfaces) {
   const communicationId = `comm_${createHash("sha256").update(`communication\0${operationId}`).digest("hex").slice(0, 32)}`;
   await planChatCalls(implementation.sessionId, implementation.threadId, [finalResponse("weekly-target-accepted", "实施：周报回执已核对。")]);
   const responses = [
-    toolResponse("weekly-send-remote", "send_message_to_session", { target_session_id: implementation.sessionId, content: "请确认实施周报素材。", kind: "result" }),
-    toolResponse("weekly-wait-remote", "wait_for_session", { target_session_id: implementation.sessionId, communication_id: communicationId, until: "terminal", timeout_seconds: 60 }),
+    toolResponse("weekly-send-remote", "send_message_to_thread", { target_thread_uri: `${implementation.resource.uri}/threads/${implementation.threadId}`, content: "请确认实施周报素材。", kind: "result" }),
+    toolResponse("weekly-wait-remote", "wait_for_thread", { target_thread_uri: `${implementation.resource.uri}/threads/${implementation.threadId}`, communication_id: communicationId, until: "terminal", timeout_seconds: 60 }),
     toolResponse("weekly-load-context-skill", "skill_load", { name: "gateway-context" }),
     toolResponse("weekly-read-local", "invoke_extension_tool", { tool_name: "read_context", arguments: { ...git.resource, view: "messages", recent_rounds: 50, limit: 20, max_chars: 16384 } }),
     toolResponse("weekly-read-hub", "invoke_extension_tool", { tool_name: "read_context", arguments: { ...analysis.resource, view: "messages", recent_rounds: 50, limit: 20, max_chars: 16384 } }),
@@ -10055,11 +10089,13 @@ async function assertTeamDom(owner, board) {
   await openOwner(owner);
   await activateOwnerTab(owner);
   const teams = await openSessionTeams(owner.page, owner);
-  await teams.getByRole("combobox", { name: "选择团队" }).selectOption(board.team_id);
+  const picker = teams.getByRole("button", { name: "选择团队" });
+  await picker.click();
+  await owner.page.locator(".boxteam-search-dropdown").getByText(board.name, { exact: true }).click();
   const element = teams.locator(`[data-team-id="${board.team_id}"]`);
   await waitUntil(async () => await element.getAttribute("data-team-version") === String(board.version), "右侧侧边栏更新团队版本");
   const text = await element.innerText();
-  await expect(teams.locator("option:checked")).toHaveText(board.name);
+  await expect(picker).toHaveText(board.name);
   assert.ok(!text.includes(board.coordinator_thread_id) && !text.includes("团队版本"));
   assert.equal(await element.locator("[data-team-member-thread-id]").count(), board.members.length);
   for (const member of board.members) {
@@ -10186,14 +10222,18 @@ async function runTeamMemberMessage(surface) {
     && new URL(response.url()).pathname === teamPath);
   await initialTeams.getByRole("button", { name: "新建团队", exact: true }).click();
   const { team_id: teamId } = (await (await created).json()).data;
-  await expect(initialTeams.getByRole("combobox", { name: "选择团队" })).toHaveValue(teamId);
+  await expect(initialTeams.locator(`[data-team-id="${teamId}"]`)).toBeVisible();
   const request = await freezeForkRequest(owner, { creationKind: "new_child_thread" });
   const fork = await requestForkResponse(owner, request);
   assert.equal(fork.backendState, "completed");
   assert.equal(fork.body.data.session.session_id, owner.sessionId);
   const member = { ...owner, threadId: fork.body.data.thread_id, child: true };
   await initialTeams.getByRole("button", { name: "添加成员", exact: true }).click();
-  await initialTeams.getByRole("combobox", { name: "选择子 Thread" }).selectOption(member.threadId);
+  const { children } = await teamBoard(owner, teamId);
+  const child = children.find(item => item.thread_id === member.threadId);
+  assert(child);
+  await initialTeams.getByRole("button", { name: "选择子线程", exact: true }).click();
+  await owner.page.locator(".boxteam-search-dropdown").getByRole("option", { name: child.title || "未命名线程", exact: true }).click();
   const joining = owner.page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname === `${teamPath}/${teamId}/members/${member.threadId}/join`);
   await initialTeams.getByRole("button", { name: "添加成员", exact: true }).click();
@@ -10271,9 +10311,10 @@ async function runTeamMemberMessage(surface) {
     await expect(memberSurface.getByText(memberMessage, { exact: true }).first()).toBeVisible();
     assert.ok(!JSON.stringify((await modelRequest(calls[0])).request.messages).includes(memberMessage));
     assert.ok(JSON.stringify((await modelRequest(calls[1])).request.messages).includes(memberMessage));
-    const history = await loadThreadHistory(member);
-    assert.ok(history.items.some(turn => turn.turn_id === prompt.turnId &&
+    assert.ok((await loadThreadHistory(member)).items.some(turn => turn.turn_id === prompt.turnId &&
       turn.user_messages.some(message => message.message_id === messageReceipt.message_id)));
+    const tasks = await exerciseTeamTaskDelivery(owner, member, teamId);
+    const history = await loadThreadHistory(member);
     const sealed = await mcpAssemblies(member, calls);
     await activateOwnerTab(owner);
     await openSessionTeams(owner.page, owner);
@@ -10295,7 +10336,9 @@ async function runTeamMemberMessage(surface) {
     assert.deepEqual(await loadThreadHistory(member), history);
     assert.deepEqual(await mcpAssemblies(member, calls), sealed);
 
-    const expectedMembers = leftBody.data.members.map(({ thread_id, role, work_mode }) => ({ thread_id, role, work_mode }));
+    const expectedMembers = leftBody.data.members.map(({ thread_id, role, work_mode }) => ({
+      thread_id, role, work_mode, blocking_task_id: null,
+    }));
     const samples = [];
     for (let i = 0; i < 20; i++) {
       const timing = {};
@@ -10313,34 +10356,125 @@ async function runTeamMemberMessage(surface) {
     assert.ok(latency.p95Ms <= 500 && latency.maxMs <= 1500 && openToComposerMs <= 2000, JSON.stringify(latency));
 
     return { sessionId: owner.sessionId, threadId: member.threadId, operationId: messagePayload.operation_id,
-      messageReceipt, leaveRequestId: leftBody.request_id, frozenCalls: calls };
+      messageReceipt, leaveRequestId: leftBody.request_id, frozenCalls: calls, tasks };
   } finally {
     await testControl({ action: "release", operation_id, phase });
   }
 }
 
+async function exerciseTeamTaskDelivery(owner, member, teamId) {
+  const summary = "成员完成工作台派发，并提交原任务结论。";
+  const assign = async (title, label) => {
+    const assigned = await completeOwnerTurn(owner, title, [
+      teamToolResponse(label, "assign_team_task", {
+        team_id: teamId, assignee_thread_id: member.threadId, title, description: "检查 README。", phase: "review",
+      }), finalResponse(`${label}-done`, "任务已派发。"),
+    ], [], { verifyHistory: false });
+    const part = assigned.turn.response_items.find(item => item.kind === "tool_result");
+    const receipt = JSON.parse(part.result);
+    assert.equal(receipt.task.assignee_thread_id, member.threadId);
+    assert.ok(receipt.dispatched_job_id);
+    return receipt;
+  };
+  const [review] = await planChatCalls(owner.sessionId, member.threadId, [
+    toolResponse("team-review-read", "read_file", { path: "README.md" }),
+  ]);
+  const reviewTool = `${review}:tool-call:team-review-read`;
+  const toolPhase = "canonical.tool_result.before_commit";
+  await testControl({ action: "arm", operation_id: reviewTool, phase: toolPhase });
+  let completedTaskId;
+  let coordinatorModelCallId;
+  try {
+    const completed = await assign("验证派发与结论", "team-review-assign");
+    const taskId = completedTaskId = completed.task.task_id;
+    await testControl({ action: "acknowledged", operation_id: reviewTool, phase: toolPhase });
+    await planChatCalls(owner.sessionId, member.threadId, [
+      teamToolResponse("team-review-report", "update_team_task", { team_id: teamId, task_id: taskId, status: "completed", summary }),
+      finalResponse("team-review-final", "复核已完成。"),
+    ]);
+    [coordinatorModelCallId] = await planChatCalls(owner.sessionId, owner.threadId, [
+      finalResponse("team-review-adopted", "已收到成员结论。"),
+    ]);
+    await testControl({ action: "release", operation_id: reviewTool, phase: toolPhase });
+    await waitForJobStatus(member, completed.dispatched_job_id);
+    await waitForPlannedExecutions(owner, [coordinatorModelCallId], "completed");
+    const request = (await modelRequest(coordinatorModelCallId)).request.messages;
+    assert.equal(JSON.stringify(request).split(summary).length - 1, 1, "成员结论只从原任务来源交付一次");
+    const panel = await openSessionTeams(owner.page, owner);
+    const row = panel.locator(`[data-team-task-id="${taskId}"]`);
+    await expect(row).toHaveAttribute("data-team-task-status", "completed");
+    await row.locator("summary").click({ position: { x: 8, y: 8 } });
+    await expect(row.getByText(summary, { exact: true })).toBeVisible();
+  } finally {
+    await testControl({ action: "release", operation_id: reviewTool, phase: toolPhase });
+  }
+
+  const title = "验证取消原任务";
+  const [pending] = await planChatCalls(owner.sessionId, member.threadId, [
+    finalResponse("team-cancel-unused", "取消后不能发布这条回复。"),
+  ]);
+  const modelPhase = "model.response_ready";
+  await testControl({ action: "arm", operation_id: pending, phase: modelPhase });
+  try {
+    const assigned = await assign(title, "team-cancel-assign");
+    const taskId = assigned.task.task_id;
+    await testControl({ action: "acknowledged", operation_id: pending, phase: modelPhase });
+    const panel = await openSessionTeams(owner.page, owner);
+    const row = panel.locator(`[data-team-task-id="${taskId}"]`);
+    await expect(row).toHaveAttribute("data-team-execution-state", "running");
+    await row.getByRole("button", { name: `${title} 的更多操作`, exact: true }).click();
+    await owner.page.getByRole("menuitem", { name: "取消任务", exact: true }).click({ delay: 120 });
+    const [cancelled] = await Promise.all([
+      owner.page.waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/teams/${teamId}/tasks/${taskId}/control/cancel`),
+      owner.page.getByRole("button", { name: "确认取消任务", exact: true }).click(),
+    ]);
+    assert.equal(cancelled.status(), 200, await cancelled.text());
+    const receipt = (await cancelled.json()).data;
+    assert.equal(receipt.task_id, taskId);
+    assert.equal(receipt.status, "cancelled");
+    assert.ok(cancelled.request().postDataJSON().expected_execution_id);
+    await expect(row).toHaveAttribute("data-team-task-status", "cancelled");
+    return { completedTaskId, cancelledTaskId: taskId,
+      cancelledRequestId: (await cancelled.allHeaders())["x-request-id"], coordinatorModelCallId };
+  } finally {
+    await testControl({ action: "release", operation_id: pending, phase: modelPhase });
+  }
+}
+
+async function waitForTeamStartup(member, finalText) {
+  // 团队启动只产生普通 Thread 的实际执行，没有委派报告。
+  await waitUntil(async () => {
+    const history = await loadThreadHistory(member);
+    const turn = history.items.find(item => item.status === "completed"
+      && item.response_items.some(part => part.kind === "final_text" && part.text === finalText));
+    if (!turn) return false;
+    assert.match(turn.execution_id, /^rexec_[0-9a-f]{64}$/);
+    assert.equal(turn.turn_id, `turn-${turn.execution_id}`);
+    return true;
+  }, "成员真实启动完成", 35_000);
+}
+
 async function runTeamActivation(surface, boundary, foreign) {
   const owner = await createProductSession(surface, `团队激活边界 ${boundary}`);
   const teamId = `team_${await testControl({ action: "next_uuid", namespace: "team" })}`;
+  await openOwner(owner, { reload: false });
   const setup = [await completeOwnerTurn(owner, "建立用于实际 child 协作的团队。", [
-    toolResponse(`${boundary}-team-create`, "create_team", { name: `团队 ${boundary}` }), finalResponse(`${boundary}-team-created`, "团队面板已创建。"),
-  ])];
+    teamToolResponse(`${boundary}-team-create`, "create_team", { name: `团队 ${boundary}` }), finalResponse(`${boundary}-team-created`, "团队面板已创建。"),
+  ], [], { openBeforeSend: false })];
   const createMember = async (coordinator, role) => {
     const threadId = `thr_${await testControl({ action: "next_uuid", namespace: "thr" })}`;
     const before = (await loadThreadHistory(owner)).internal_executions.length;
-    await planChatCalls(owner.sessionId, threadId, [finalResponse(`${boundary}-${role}-initial`, `${role} 已确认角色，等待正式工作。`)]);
+    const startupText = `${role} 已确认角色，等待正式工作。`;
+    await planChatCalls(owner.sessionId, threadId, [finalResponse(`${boundary}-${role}-initial`, startupText)]);
     const creation = await completeOwnerTurn(coordinator, `创建 ${role} 团队成员。`, [
-      toolResponse(`${boundary}-${role}-create`, "create_team_member", { team_id: teamId, role, startup_prompt: "只确认团队角色与协议，不修改文件。", work_mode: "read_only" }),
-      finalResponse(`${boundary}-${role}-created`, `${role} 已加入团队。`), finalResponse(`${boundary}-${role}-report`, `${role} 初始报告已确认。`),
+      teamToolResponse(`${boundary}-${role}-create`, "create_team_member", { team_id: teamId, role, startup_prompt: "只确认团队角色与协议，不修改文件。", work_mode: "read_only" }),
+      finalResponse(`${boundary}-${role}-created`, `${role} 已加入团队。`),
     ]);
-    await waitUntil(async () => {
-      const { children } = await teamBoard(owner, teamId);
-      const child = children.find((entry) => entry.thread_id === threadId);
-      const history = await loadThreadHistory(owner);
-      return ["completed", "completed_empty"].includes(child?.report_status) && history.internal_executions.length > before
-        && ["completed", "completed_empty"].includes(history.internal_executions.at(-1).status);
-    }, "成员及 coordinator 的真实报告结束", 120_000);
     const member = { ...owner, threadId, child: true, role };
+    await waitForTeamStartup(member, startupText);
+    assert.equal((await loadThreadHistory(owner)).internal_executions.length, before,
+      "成员启动仅登记团队状态，无协调者接续执行");
     const { board } = await teamBoard(owner, teamId);
     assert.equal(board.members.find((entry) => entry.thread_id === threadId)?.role, role);
     return { member, creation };
@@ -10364,7 +10498,7 @@ async function runTeamActivation(surface, boundary, foreign) {
   await status.locator("button[data-status-section=teams]").click();
   await status.getByRole("button", { name: initial.board.name, exact: true }).click();
   const teams = editor.getByRole("tabpanel", { name: "团队", exact: true });
-  await expect(teams.getByRole("combobox", { name: "选择团队" })).toHaveValue(teamId);
+  await expect(teams.locator(`[data-team-id="${teamId}"]`)).toBeVisible();
   await expect(teams.locator(`[data-team-member-thread-id="${reviewer.threadId}"]`)).toBeVisible();
   await expect(teams.locator(`[data-team-member-thread-id="${unassigned.threadId}"]`)).toHaveCount(0);
   const threads = await openOwnerThreads(owner);
@@ -10397,14 +10531,19 @@ async function runTeamActivation(surface, boundary, foreign) {
     await openOwner(reviewer);
     const first = await sendOwnerPrompt(reviewer, "第一条：读取 README，等待后续核对。");
     await testControl({ action: "acknowledged", operation_id: firstTool, phase: "canonical.tool_result.before_commit" });
-    const queued = await sendOwnerPrompt(reviewer, "第二条：在 active slot 冻结最新团队事实。");
-    assert.equal((await loadThreadHistory(reviewer)).items.at(-1).status, "accepted");
+    const queuedPrompt = "第二条：在 active slot 冻结最新团队事实。";
+    const queued = await sendPrompt(reviewer, queuedPrompt, { expectQueued: true });
+    const pending = await ownerApi(reviewer,
+      `/api/v1/sessions/${reviewer.sessionId}/pending-requests?thread_id=${reviewer.threadId}`);
+    const waiting = pending.data.requests.find(item => item.message_id === queued.accepted.message_id);
+    assert.ok(waiting, "团队成员的普通输入应留在原 Thread 队列");
+    assert.equal(waiting.job_id, null);
     const queuedTitle = `排队期间登记-${boundary}`;
     const activeTitle = `active-slot后登记-${boundary}`;
     const queuedRole = `queued-observer-${boundary}`;
     const activeRole = `active-observer-${boundary}`;
     const assign = (label, title) => completeOwnerTurn(coordinator, title, [
-      toolResponse(label, "assign_team_task", { team_id: teamId, assignee_thread_id: reviewer.threadId, title, description: "核对 README 并保留团队冻结证据。", phase: "review", start_assignee: false }),
+      teamToolResponse(label, "assign_team_task", { team_id: teamId, assignee_thread_id: reviewer.threadId, title, description: "核对 README 并保留团队冻结证据。", phase: "review", start_assignee: false }),
       finalResponse(`${label}-done`, `${title} 已登记，不启动额外 Job。`),
     ]);
     const delivered = () => waitUntil(async () => (await readControl(owner, "SELECT COUNT(*) AS pending FROM collaboration_fanouts WHERE state='pending'"))[0].pending === 0, "团队 revision 全部持久投递");
@@ -10418,6 +10557,15 @@ async function runTeamActivation(surface, boundary, foreign) {
     await testControl({ action: "release", operation_id: firstTool, phase: "canonical.tool_result.before_commit" });
     await waitForJobStatus(reviewer, first.jobId);
     await testControl({ action: "acknowledged", operation_id: queuedTool, phase: "canonical.tool_result.before_commit" });
+    const submission = (await ownerApi(reviewer,
+      `/api/v1/sessions/${reviewer.sessionId}/threads/${reviewer.threadId}/message-submissions/${queued.accepted.operation_id}`)).data;
+    assert.equal(submission.status, "accepted");
+    const opened = submission.accepted;
+    assert.equal(opened.disposition, "opened");
+    assert.equal(opened.message_id, queued.accepted.message_id);
+    await assertAcceptedTurn(reviewer, {
+      accepted: opened, jobId: opened.job_id, turnId: opened.turn_id, prompt: queuedPrompt,
+    });
     const activeMember = await createMember(coordinator, activeRole);
     const activeMutation = await assign(`${boundary}-active-task`, activeTitle);
     await delivered();
@@ -10428,7 +10576,7 @@ async function runTeamActivation(surface, boundary, foreign) {
     assert.equal((await teamBoard(coordinator, teamId)).children.find((entry) => entry.thread_id === tester.threadId).runtime.residency, "cold", "fanout 不能唤醒 cold child");
     assert.deepEqual(await loadThreadHistory(tester), coldHistory, "fanout 不能创建 cold child execution 或用户 Turn");
     await testControl({ action: "release", operation_id: queuedTool, phase: "canonical.tool_result.before_commit" });
-    await waitForJobStatus(reviewer, queued.jobId);
+    await waitForJobStatus(reviewer, opened.job_id);
     const displayed = await verifyOwnerTurns(reviewer);
     const requests = await Promise.all(calls.map(modelRequest));
     const messages = requests.map((request) => JSON.stringify(request.request.messages));
@@ -10447,7 +10595,7 @@ async function runTeamActivation(surface, boundary, foreign) {
       assert.equal(messages[3].includes(marker), boundary === "model_call", "active slot 后新增成员仅在显式 ModelCall 边界激活");
     }
     const snapshots = await readRollout(reviewer, "SELECT s.execution_id,s.turn_id,s.snapshot_kind,s.model_call_id,b.resource_id,b.revision,b.effective_boundary,b.activation_ordinal FROM resource_activation_snapshots s JOIN resource_activation_bindings b USING(session_id,thread_id,activation_snapshot_id) WHERE b.resource_kind='team_state' ORDER BY s.created_at,b.activation_ordinal");
-    const current = snapshots.filter((row) => [first.turnId, queued.turnId].includes(row.turn_id));
+    const current = snapshots.filter((row) => [first.turnId, opened.turn_id].includes(row.turn_id));
     assert.ok(current.length >= 4 && current.every((row) => row.effective_boundary === boundary));
     const unique = current.map((row) => [row.execution_id, row.model_call_id, row.resource_id].join("/"));
     assert.equal(new Set(unique).size, unique.length, "冻结 snapshot 的 facet 不得重影");
@@ -10469,29 +10617,33 @@ async function runTeamActivation(surface, boundary, foreign) {
     // 非成员属于确定业务失败，必须收敛 failed Job/Turn，而不是继续向模型返回 schema 错误。
     const membershipCallId = `${boundary}-foreign-member`;
     const foreignMember = await completeOwnerTurn(coordinator, "拒绝跨 Session 团队成员。", [
-      toolResponse(membershipCallId, "assign_team_task", { team_id: teamId, assignee_thread_id: foreign.threadId, title: "非法跨 Session member", description: "不允许附着。", phase: "review", start_assignee: false }),
+      teamToolResponse(membershipCallId, "assign_team_task", { team_id: teamId, assignee_thread_id: foreign.threadId, title: "非法跨 Session member", description: "不允许附着。", phase: "review", start_assignee: false }),
     ], [], { expectedJobStatus: "failed", expectedExecutionOutcome: "failed", expectedTurnStatus: "failed" });
     const publicMembershipError = "执行系统 I/O 失败: error=PermissionError, errno=None";
     assert.equal(foreignMember.job.error_message, publicMembershipError);
     const memberResults = foreignMember.turn.response_items.filter((part) => part.kind === "tool_result");
     assert.equal(memberResults.length, 1, "业务失败只产生原工具调用的一个完整失败事实");
-    assert.equal(memberResults[0].tool_name, "assign_team_task");
+    assert.equal(memberResults[0].tool_name, "invoke_extension_tool");
     assert.equal(memberResults[0].status, "completed", "完整错误结果的 Item 终态不冒充工具执行成功");
-    assertBoundToolResult(owner, foreignMember.sent, foreignMember.turn, foreignMember.calls[0], membershipCallId, "assign_team_task");
-    const toolMembershipError = `工具执行失败: tool=assign_team_task, call_id=${membershipCallId}: stage=tool-execution, error=PermissionError, errno=None`;
+    assertBoundToolResult(owner, foreignMember.sent, foreignMember.turn, foreignMember.calls[0], membershipCallId, "invoke_extension_tool");
+    const membershipReason = `Thread 不是团队成员: ${foreign.threadId}`;
+    const toolMembershipError = `工具执行失败: tool=invoke_extension_tool, call_id=${membershipCallId}: stage=tool-execution, error=PermissionError, errno=None, reason=${membershipReason}`;
     assert.equal(memberResults[0].result, toolMembershipError);
     assert.equal(foreignMember.turn.response_items.filter((part) => part.kind === "final_text").length, 0);
     const log = (await readFile(owner.backendLog, "utf8")).split("\n");
-    const diagnostics = [publicMembershipError, toolMembershipError].map(message => {
+    const diagnostics = [
+      ["app.services.orchestration.execution_step.runner", publicMembershipError],
+      ["app.core.failures", toolMembershipError],
+    ].map(([logger, message]) => {
       const entries = log.map((line, index) => ({ line, index })).filter(({ line }) => line.includes("[ERROR]")
-        && line.includes("logger=app.core.failures ")
+        && line.includes(`logger=${logger} `)
         && line.includes(`request_id="${foreignMember.sent.requestId}"`)
-        && line.endsWith(`${message}；完整诊断见异常链`));
+        && line.endsWith(message));
       assert.equal(entries.length, 1, "团队拒绝的 Job／工具公开错误须各自匹配同一准入 request_id 的唯一日志");
       const following = log.slice(entries[0].index + 1);
       const next = following.findIndex(line => /^\d{4}-\d{2}-\d{2}T/.test(line));
       const diagnostic = following.slice(0, next < 0 ? undefined : next).join("\n");
-      assert.ok(diagnostic.split("\n").includes(`PermissionError: Thread 不是团队成员: ${foreign.threadId}`),
+      assert.ok(diagnostic.split("\n").includes(`PermissionError: ${membershipReason}`),
         "两层公开错误均须由同一请求的原始异常证明精确 foreign Thread 拒绝原因");
       return { message, diagnostic };
     });
@@ -10501,18 +10653,18 @@ async function runTeamActivation(surface, boundary, foreign) {
     // extra=forbid 的三项参数错误返回错误 ToolMessage；模型仍可继续完成同一 Turn。
     const forbiddenFields = ["team_state", "team_task", "goal_state"];
     const statePayload = await completeOwnerTurn(coordinator, "拒绝携带业务状态的跨 Session send。", [
-      ...forbiddenFields.map((field) => toolResponse(`${boundary}-foreign-${field}`, "send_message_to_session", { target_session_id: foreign.resource.uri, content: "禁止携带业务状态。", [field]: { status: "completed" } })),
+      ...forbiddenFields.map((field) => toolResponse(`${boundary}-foreign-${field}`, "send_message_to_thread", { target_thread_uri: `${foreign.resource.uri}/threads/${foreign.threadId}`, content: "禁止携带业务状态。", [field]: { status: "completed" } })),
       finalResponse(`${boundary}-negative-final`, "业务状态通信均已拒绝。"),
     ]);
     const errors = statePayload.turn.response_items.filter((part) => part.kind === "tool_result");
     assert.equal(errors.length, forbiddenFields.length);
     for (const [index, part] of errors.entries()) {
-      assert.equal(part.tool_name, "send_message_to_session");
+      assert.equal(part.tool_name, "send_message_to_thread");
       assert.ok(part.result.includes("Error invoking tool") && part.result.includes(forbiddenFields[index]), "每项非法参数必须明确返回原字段的 schema 错误");
     }
     await assertNegativeIsolation();
     const negative = { foreignMember, statePayload };
-    return { sessionId: owner.sessionId, teamId, boundary, setup, initial, first, queued, queuedMember, activeMember, queuedMutation, activeMutation, afterQueued, afterActive, current, displayed, negative };
+    return { sessionId: owner.sessionId, teamId, boundary, setup, initial, first, queued, opened, queuedMember, activeMember, queuedMutation, activeMutation, afterQueued, afterActive, current, displayed, negative };
   } finally {
     await drainPageResponseBodies(operatorPage);
     await operatorPage.close();
@@ -10977,7 +11129,7 @@ async function runForkSuccessorRewind(surfaces) {
   const imported = async (entry) => {
     const { owner, fork } = entry;
     const headers = await readRollout(owner,
-      "SELECT assembly_id,model_call_id AS call,snapshot_json AS bytes FROM context_assemblies "
+      "SELECT assembly_id,model_call_id AS call,lower(hex(snapshot_json)) AS bytes FROM context_assemblies "
         + "WHERE session_id=? AND thread_id=? ORDER BY model_call_id",
       [source.sessionId, source.threadId]);
     assert.deepEqual(headers, [...sourceSealed].sort((a, b) => a.call.localeCompare(b.call))
@@ -11092,7 +11244,7 @@ async function runForkSuccessorRewind(surfaces) {
   const edit = form.getByRole("textbox", { name: "编辑用户消息", exact: true });
   await expect(edit).toHaveValue(main.first.sent.prompt);
   await edit.fill(replacement);
-  const replayPath = `/api/v1/sessions/${main.owner.sessionId}/messages/${main.first.sent.accepted.message_id}/replay`;
+  const replayPath = `/api/v1/sessions/${main.owner.sessionId}/threads/${main.owner.threadId}/turns/${main.first.sent.turnId}/replay`;
   const [response] = await Promise.all([
     main.owner.page.waitForResponse(item => item.request().method() === "POST"
       && new URL(item.url()).pathname === replayPath, { timeout: 30_000 }),
@@ -11100,8 +11252,9 @@ async function runForkSuccessorRewind(surfaces) {
   ]);
   assert.equal(response.status(), 200, await response.text());
   const replayRequest = response.request();
-  const { selection_revision: selectionRevision, ...replayBody } = replayRequest.postDataJSON();
+  const { selection_revision: selectionRevision, operation_id: operationId, ...replayBody } = replayRequest.postDataJSON();
   assert.ok(Number.isInteger(selectionRevision) && selectionRevision >= 1);
+  assert.match(operationId, /^op_/);
   assert.deepEqual(replayBody, { action: "edit_and_continue", content: replacement, acknowledge_context_only: true,
     attachment_selection: { attachments: [] } });
   assert.deepEqual([replayRequest.headers()["x-boxteam-workspace-id"], replayRequest.headers()["x-boxteam-target-gateway-id"]],
@@ -11670,6 +11823,17 @@ function classifyConsoleErrors(input = {}) {
           && response.body?.request_id === response.requestId
           && response.requestId && response.body.threadId === proof.threadId
           && response.body.projectionEpoch === detail.current_epoch && response.receivedAt <= proof.verifiedAt);
+        if (detailRead && query.turn_ids.every(id => proof.turnIds?.includes(id))) {
+          // 定向详情冲突由原加载器重读指定 Turn，不需要重置主分页。
+          const refreshed = responses.find(response => response.kind === "history" && response.method === "POST"
+            && response.requestedAt >= conflict.receivedAt
+            && Number.isInteger(response.body.historyViewRevision)
+            && response.body.historyViewRevision >= detail.current_history_view_revision
+            && response.parameters?.direction === "around" && response.parameters.cursor == null
+            && query.turn_ids.every(id => response.parameters.turn_ids?.includes(id)));
+          if (refreshed) return { conflictRequestId: conflict.requestId,
+            refreshedDetailRequestId: refreshed.requestId, liveProofIndex };
+        }
         for (const bootstrap of responses.filter((response) => response.kind === "bootstrap"
           && response.method === "GET" && response.body.sessionId === proof.sessionId
           && response.requestedAt >= conflict.requestedAt && response.receivedAt >= conflict.receivedAt)) {

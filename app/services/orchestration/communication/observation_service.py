@@ -7,7 +7,7 @@ import json
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager, closing
+from contextlib import aclosing, asynccontextmanager, closing, nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,7 +37,10 @@ from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextReadResultDTO,
 )
-from app.services.business.communication.addresses import GlobalThreadAddress
+from app.services.business.communication.addresses import (
+    GlobalThreadAddress,
+    exact_thread_address,
+)
 from app.services.business.communication.wait import (
     DeadlineTimer,
     DurableDeadline,
@@ -61,6 +64,7 @@ from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    ParsedSessionContextResource,
     parse_session_context_ref,
     session_resource_identity,
     session_resource_uri,
@@ -184,7 +188,7 @@ class CommunicationObservationService:
     async def _source_call(
         self, *, session_id: str, thread_id: str, source_call_id: str,
         source_call_created_at: datetime, operation: Literal["read", "wait"],
-        target_session_id: str, target_workspace_id: str | None, query: dict[str, object],
+        destination: GlobalThreadAddress | ParsedSessionContextResource | str, query: dict[str, object],
     ) -> dict[str, object]:
         service = self._communication
         service._check_failure()
@@ -198,7 +202,13 @@ class CommunicationObservationService:
         source = GlobalThreadAddress(require_current_gateway_id("通信 source"), service._sessions.workspace_id, session_id, thread_id)
         page_id = _observation_page_identity(source, source_call_id)
         observation_id = "obs_" + _observation_hash([asdict(source), source_call_id])
-        input_value = {"target_session_id": target_session_id, "target_workspace_id": target_workspace_id, "operation": operation, "query": _frozen_read_parameters(query) if operation == "read" else query}
+        if isinstance(destination, GlobalThreadAddress):
+            selection = {"target": asdict(destination)}
+        elif isinstance(destination, str):
+            selection = {"target_communication_id": destination}
+        else:
+            selection = {"target_session_id": destination.uri, "target_workspace_id": destination.scope_id}
+        input_value = {**selection, "operation": operation, "query": _frozen_read_parameters(query) if operation == "read" else query}
         cursor = query.get("cursor") if operation == "read" else None
         ordinal, target_cursor = 0, None
         if cursor is not None:
@@ -241,7 +251,12 @@ class CommunicationObservationService:
                         envelope = None
             if envelope is None:
                 try:
-                    target = (await service.resolve_main(source, target_session_id, target_workspace_id)).target
+                    if isinstance(destination, GlobalThreadAddress):
+                        target = destination
+                    elif isinstance(destination, str):
+                        target = await service._resolve_operation_target(source, None, None, destination)
+                    else:
+                        target = (await service.resolve_main(source, destination.uri, destination.scope_id)).target
                 except _DELETED as error:
                     raise RemoteObservationError("target-deleted") from error
                 frozen_query = {"read": {**query, "resource_identity": session_resource_identity(target.workspace_id, target.session_id), "uri": session_resource_uri(target.workspace_id, target.session_id, gateway_authority=None if target.gateway_id == source.gateway_id else target.gateway_id), "cursor": None}} if operation == "read" else {**query, "deadline": asdict(freeze_wait_deadline(clock=self._clock, timeout_seconds=cast(int, query["timeout_seconds"])))}
@@ -349,14 +364,22 @@ class CommunicationObservationService:
         resource = parse_session_context_ref(resource_identity=request.resource_identity, uri=request.uri, scope=request.scope)
         if resource.kind != "session" or resource.session_id is None:
             raise ValueError("通信 read 只接受单个 Session 资源")
-        result = await self._source_call(session_id=session_id, thread_id=thread_id, source_call_id=source_call_id, source_call_created_at=source_call_created_at, operation="read", target_session_id=resource.uri, target_workspace_id=resource.scope_id, query=request.model_dump(mode="json"))
+        result = await self._source_call(session_id=session_id, thread_id=thread_id, source_call_id=source_call_id, source_call_created_at=source_call_created_at, operation="read", destination=resource, query=request.model_dump(mode="json"))
         return SessionContextReadResultDTO.model_validate(result)
 
-    async def wait(self, *, session_id: str, thread_id: str, source_call_id: str, source_call_created_at: datetime, target_session_id: str, selector: WaitSelector | None, until: WaitUntil, timeout_seconds: int) -> dict[str, object]:
+    async def wait(
+        self, *, session_id: str, thread_id: str, source_call_id: str, source_call_created_at: datetime,
+        target_thread_id: str | None, target_thread_uri: str | None,
+        selector: WaitSelector | None, until: WaitUntil, timeout_seconds: int,
+    ) -> dict[str, object]:
         freeze_wait_deadline(clock=self._clock, timeout_seconds=timeout_seconds)
         if until not in {"terminal", "state_change"}:
             raise ValueError("wait until 必须为 terminal|state_change")
-        return await self._source_call(session_id=session_id, thread_id=thread_id, source_call_id=source_call_id, source_call_created_at=source_call_created_at, operation="wait", target_session_id=target_session_id, target_workspace_id=None, query={"selector": asdict(selector) if selector is not None else None, "until": until, "timeout_seconds": timeout_seconds})
+        source = GlobalThreadAddress(require_current_gateway_id("通信 source"), self._communication._sessions.workspace_id, session_id, thread_id)
+        target = (selector.selector_id if target_thread_id is None and target_thread_uri is None
+                  and selector is not None and selector.kind == "communication"
+                  else exact_thread_address(source, target_thread_id=target_thread_id, target_thread_uri=target_thread_uri))
+        return await self._source_call(session_id=session_id, thread_id=thread_id, source_call_id=source_call_id, source_call_created_at=source_call_created_at, operation="wait", destination=target, query={"selector": asdict(selector) if selector is not None else None, "until": until, "timeout_seconds": timeout_seconds})
 
     @staticmethod
     def _root_request(request: CommunicationObservationRequest) -> dict[str, object]:
@@ -491,8 +514,10 @@ class CommunicationObservationService:
         root_lease = page_lease = None
         try:
             async with service._sessions.session_write_admission(target.session_id, new_operation=not recovery):
-                if not recovery and await service._sessions.resolve_main_thread(target.session_id) != target.thread_id:
-                    raise RemoteObservationError("read-snapshot-mismatch")
+                if not recovery:
+                    if request.operation == "read" and await service._sessions.resolve_main_thread(target.session_id) != target.thread_id:
+                        raise RemoteObservationError("read-snapshot-mismatch")
+                    await service._sessions.resolve_thread(target.session_id, target.thread_id)
                 with closing(service._store(target.session_id)) as store:
                     prepared = None
                     if not recovery and request.operation == "read" and read_query.cursor is not None:
@@ -505,8 +530,8 @@ class CommunicationObservationService:
                     root_lease = _get_or_takeover_observation_lease(store, "target-observation|" + request.observation_id, root_request)
                     previous = store.admit_remote_page(request.observation_id, side="target", page_identity=request.page_identity, page_ordinal=request.page_ordinal, request=request.model_dump(mode="json"))
                     page_lease = _get_or_takeover_observation_lease(store, "target-page|" + request.page_identity, request.model_dump(mode="json"))
-                    if recovery and await service._sessions.resolve_main_thread(target.session_id) != target.thread_id:
-                        raise RemoteObservationError("read-snapshot-mismatch")
+                    if recovery:
+                        await service._sessions.resolve_thread(target.session_id, target.thread_id)
             await observe_phase(request.source_call_id, "observation.target.admitted", details={
                 "operation": request.operation, "session_id": target.session_id,
                 "observation_id": request.observation_id, "page_identity": request.page_identity,
@@ -563,10 +588,6 @@ class CommunicationObservationService:
         with closing(service._store(target.session_id)) as store:
             if identities is None:
                 if selector is not None and selector.kind == "communication":
-                    try:
-                        store.get_communication_inbox(selector.selector_id)
-                    except KeyError:
-                        raise RemoteObservationError("selector_not_found") from None
                     identities = [{"kind": "communication", "id": selector.selector_id}]
                 else:
                     rows = service._saver.cold_execution_observations(target.session_id, target.thread_id, job_ids=[selector.selector_id] if selector is not None and selector.kind == "job" else None, turn_id=selector.selector_id if selector is not None and selector.kind == "turn" else None)
@@ -576,29 +597,42 @@ class CommunicationObservationService:
                         rows = [row for row in rows if row["state"] in {"pending", "running"}]
                     identities = [{"kind": selector.kind if selector is not None else "job", "id": selector.selector_id if selector is not None else row["job_id"], "job_id": row["job_id"], "execution_id": row["execution_id"]} for row in rows]
                     if selector is None:
-                        identities.extend({"kind": "communication", "id": inbox.communication_id} for inbox in store.list_target_accepted_communication_inboxes())
+                        identities.extend({"kind": "communication", "id": communication_id}
+                                          for communication_id in store.pending_thread_communication_ids(target.thread_id))
             observed = []
             for identity in identities:
                 if identity["kind"] == "communication":
-                    inbox = store.get_communication_inbox(identity["id"])
-                    if inbox.target_thread_id != target.thread_id:
+                    try:
+                        inbox = store.get_communication_receipt(identity["id"])
+                    except KeyError:
+                        raise RemoteObservationError("selector_not_found") from None
+                    if inbox["target_thread_id"] != target.thread_id:
                         raise RemoteObservationError("selector_not_found")
-                    if inbox.state in {"cancelled", "failed"} or inbox.terminal_outcome is not None:
-                        state = "failed" if inbox.state == "failed" or (inbox.terminal_outcome or "").startswith("steer-") else "cancelled"
-                        observed.append(WaitObservation("communication", inbox.communication_id, state, inbox.updated_at))
+                    communication_id = identity["id"]
+                    if inbox["collaboration_json"] is not None:
+                        delivery = json.loads(inbox["collaboration_json"])
+                        if delivery.get("mailbox"):
+                            identity["delivery"] = "mailbox"
+                    else:
+                        delivery = {}
+                    if inbox["terminal_outcome"] == "mailbox_consumed":
+                        observed.append(WaitObservation("communication", communication_id, "completed", inbox["updated_at"]))
                         continue
-                    if inbox.collaboration_json is not None:
-                        directed = json.loads(inbox.collaboration_json).get("directed")
-                        if directed is not None and directed["mode"] == "steer":
-                            steer = service._saver.get_execution_steer_receipt(target.session_id, target.thread_id, inbox.admission_id)
-                            if steer is not None:
-                                state = {"pending": "pending", "applied": "completed", "not_applied": "cancelled"}[steer.status]
-                                observed.append(WaitObservation("communication", inbox.communication_id, state, str(steer.revision)))
-                                continue
-                    if inbox.job_id is None:
-                        observed.append(WaitObservation("communication", inbox.communication_id, "pending", inbox.state))
+                    if inbox["state"] in {"cancelled", "failed"} or inbox["terminal_outcome"] is not None:
+                        state = "failed" if inbox["state"] == "failed" or (inbox["terminal_outcome"] or "").startswith("steer-") else "cancelled"
+                        observed.append(WaitObservation("communication", communication_id, state, inbox["updated_at"]))
                         continue
-                    job_id, execution_id = inbox.job_id, inbox.execution_id
+                    directed = delivery.get("directed")
+                    if directed is not None and directed["mode"] == "steer":
+                        steer = service._saver.get_execution_steer_receipt(target.session_id, target.thread_id, inbox["admission_id"])
+                        if steer is not None:
+                            state = {"pending": "pending", "applied": "completed", "not_applied": "cancelled"}[steer.status]
+                            observed.append(WaitObservation("communication", communication_id, state, str(steer.revision)))
+                            continue
+                    if inbox["job_id"] is None:
+                        observed.append(WaitObservation("communication", communication_id, "pending", inbox["state"]))
+                        continue
+                    job_id, execution_id = inbox["job_id"], inbox["execution_id"]
                 else:
                     job_id, execution_id = identity["job_id"], identity["execution_id"]
                 rows = service._saver.cold_execution_observations(target.session_id, target.thread_id, job_ids=[job_id])
@@ -626,6 +660,25 @@ class CommunicationObservationService:
                     store.commit_remote_observation(request.observation_id, side="target", snapshot=frozen)
         await observe_phase(request.source_call_id, "observation.target.baseline_frozen")
         identities = frozen["identities"]
+        mailbox_path = (
+            service._sessions.path_resolver.resolve_session_node(request.target.session_id) / CONTROL_DATABASE_NAME
+            if len(identities) == 1 and identities[0].get("delivery") == "mailbox" else None
+        )
+        source = (
+            aclosing(SessionControlStore.changes(mailbox_path))
+            if mailbox_path is not None else nullcontext()
+        )
+        async with source as mailbox_changes:
+            if mailbox_changes is not None:
+                await anext(mailbox_changes)
+            return await self._wait_for_snapshot(request, frozen, lease, deadline, until, mailbox_changes)
+
+    async def _wait_for_snapshot(
+        self, request: CommunicationObservationRequest, frozen: dict[str, object], lease: SessionOperationLease,
+        deadline: DurableDeadline, until: WaitUntil, mailbox_changes: AsyncIterator[None] | None,
+    ) -> dict[str, object]:
+        service = self._communication
+        identities = frozen["identities"]
         while True:
             revision = self._change_revision
             async with self._gate().shared(request.target.session_id):
@@ -641,6 +694,12 @@ class CommunicationObservationService:
             terminal = all(item.state in {"completed", "failed", "cancelled"} for item in observed)
             if expired or (terminal if until == "terminal" else changed) or not identities:
                 return {"status": status, "target_session_id": request.target.session_id, "target": asdict(request.target), "observed": [asdict(item) for item in observed], "baseline_revision": frozen["baseline_revision"], "latest_revision": latest, "observation_id": request.observation_id}
+            if mailbox_changes is not None:
+                try:
+                    await self._deadline_timer.wait(anext(mailbox_changes), remaining)
+                except TimeoutError:
+                    pass
+                continue
             # 不持 gate/store 等待；revision 复核覆盖快照与订阅间的通知竞态。
             async with self._changed:
                 if revision != self._change_revision:

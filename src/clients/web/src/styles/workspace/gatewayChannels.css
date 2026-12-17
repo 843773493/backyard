@@ -1,7 +1,9 @@
 .gateway-channels { max-width: 1000px; min-width: 0; container-type: inline-size; padding-bottom: 24px; }
 .gateway-channel-intro { margin: 0 0 20px; }
 .gateway-channel-intro p { margin: 0 0 7px; line-height: 1.6; }
-.gateway-channel-intro > span, .gateway-channel-info small, .gateway-channel-hint, .gateway-channel-details, .gateway-channel-kind { color: var(--bt-text-muted); }
+.gateway-channel-summary { display: flex; min-width: 0; align-items: center; gap: 6px; min-height: 22px; }
+.gateway-channel-summary > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; }
+.gateway-channel-summary, .gateway-channel-info small, .gateway-channel-hint, .gateway-channel-details, .gateway-channel-kind { color: var(--bt-text-muted); }
 .gateway-channel-toolbar { display: flex; gap: 8px; margin-bottom: 20px; }
 .gateway-channel-search { display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px; padding-left: 8px; background: var(--bt-input-background); border: 1px solid var(--bt-input-border, transparent); }
 .gateway-channel-search input { border: 0 !important; flex: 1; }
@@ -16,8 +18,8 @@
 .gateway-channel-info > strong { font-size: 13px; }
 .gateway-channel-info small { display: block; font-size: 12px; margin-top: 3px; }
 .gateway-channel-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.gateway-channels button { font: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 4px 10px; min-height: 28px; border: 1px solid var(--bt-button-border, transparent); color: var(--bt-button-secondary-foreground); background: var(--bt-button-secondary-background); cursor: pointer; }
-.gateway-channels button:hover { background: var(--bt-button-secondary-hover-background); }
+.gateway-channels button:where(:not(.panel-feedback-toggle)) { font: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 4px 10px; min-height: 28px; border: 1px solid var(--bt-button-border, transparent); color: var(--bt-button-secondary-foreground); background: var(--bt-button-secondary-background); cursor: pointer; }
+.gateway-channels button:where(:not(.panel-feedback-toggle)):hover { background: var(--bt-button-secondary-hover-background); }
 .gateway-channels button.primary { color: var(--bt-button-foreground); background: var(--bt-button-background); }
 .gateway-channels button.primary:hover { background: var(--bt-button-primary-hover-background); }
 .gateway-channels button:disabled { opacity: .5; cursor: default; }
@@ -29,9 +31,6 @@
 .gateway-channels .gateway-channel-account-expand { flex: 1; justify-content: flex-start; text-align: left; background: transparent; color: inherit; border: 0; padding: 0; min-width: 100px; }
 .gateway-channels .gateway-channel-account-expand:hover { background: transparent; }
 .gateway-channel-avatar { color: var(--bt-text-muted); font-size: 20px; }
-.gateway-channel-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--bt-text-muted); white-space: nowrap; }
-.gateway-channel-status i { height: 6px; width: 6px; border-radius: 50%; background: currentColor; }
-.gateway-channel-status.is-connected { color: var(--bt-chart-success); }
 .gateway-channel-chat-list { margin: 0 16px 0 28px; padding-left: 16px; border-left: 1px solid var(--bt-widget-border, var(--bt-panel-border)); }
 .gateway-channel-chat { padding: 4px 0 14px; }
 .gateway-channel-chat + .gateway-channel-chat { padding-top: 14px; border-top: 1px solid var(--bt-widget-border, var(--bt-panel-border)); }
@@ -42,7 +41,7 @@
 .gateway-channel-badge.is-bound { color: var(--bt-link-foreground); }
 .gateway-channel-preview { color: var(--bt-text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 7px 0; font-size: 12px; }
 .gateway-channel-destination { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; }
-.gateway-channel-destination > span[title] { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gateway-channel-destination > [data-bt-tooltip-text] { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gateway-channel-destination .gateway-channel-unbind { margin-left: auto; color: var(--bt-text-muted); }
 .gateway-channel-delivery { display: flex; align-items: center; gap: 6px; color: var(--bt-text-muted); font-size: 12px; margin: 9px 0 4px; flex-wrap: wrap; }
 .gateway-channel-delivery time { margin-left: auto; }
@@ -57,12 +56,8 @@
 .gateway-channel-provider-empty, .gateway-channel-discovery-hint { margin: 0 16px 16px 44px; }
 .gateway-channel-hint { line-height: 1.6; font-size: 12px; }
 .gateway-channel-pending { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bt-quote-background); }
-.gateway-channel-empty { display: flex; align-items: center; flex-direction: column; padding: 40px 20px; text-align: center; gap: 12px; }
-.gateway-channel-empty > .codicon { font-size: 32px; color: var(--bt-text-muted); }
-.gateway-channel-empty p { color: var(--bt-text-muted); margin: 0; }
 .gateway-channel-error { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding: 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
-.gateway-channel-account > .gateway-channel-error, .gateway-channel-provider > .gateway-channel-error { margin: 0 16px 12px; }
-.gateway-channels :is(input, select), .gateway-channel-registration :is(input, select), .gateway-channel-binding-search { box-sizing: border-box; min-width: 0; padding: 6px 8px; font: inherit; border: 1px solid var(--bt-input-border, transparent); background: var(--bt-input-background); color: var(--bt-input-foreground); }
+.gateway-channels :is(input, select), .gateway-channel-registration input, .gateway-channel-binding-search { box-sizing: border-box; min-width: 0; padding: 6px 8px; font: inherit; border: 1px solid var(--bt-input-border, transparent); background: var(--bt-input-background); color: var(--bt-input-foreground); }
 .gateway-channels :is(input, select, button, summary):focus-visible, .gateway-channel-binding :is(input, summary):focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
 .gateway-channel-registration, .gateway-channel-binding { min-width: 0; }
 .gateway-channel-fields, .gateway-channel-fields label { display: flex; flex-direction: column; gap: 7px; }

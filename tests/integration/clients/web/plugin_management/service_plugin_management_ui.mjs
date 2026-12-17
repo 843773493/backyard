@@ -1023,7 +1023,7 @@ try {
   await verifyScopeReads('defaults');
   const existingBeforeDefaults = await runtimeSlot('workspace-preference', active.workspace_id);
   const gatewayBeforeDefaults = await runtimeSlot('gateway-preference');
-  await enable('workspace-preference', 'gateway_mutable_override', '确认保存Gateway新建工作区默认模板', { scope: 'defaults' });
+  await enable('workspace-preference', 'gateway_mutable_override', '确认保存Gateway新工作区模板', { scope: 'defaults' });
   result.configOwners.push('defaults');
   assert.deepEqual(new Set(result.configOwners), new Set(['gateway', 'workspace', 'defaults']));
   assert.equal((await runtimeSlot('workspace-preference', active.workspace_id)).instance.instance_id, existingBeforeDefaults.instance.instance_id);
@@ -1054,7 +1054,7 @@ try {
   assert.equal((await runtimeSlot('workspace-preference', active.workspace_id)).instance.instance_id, existingBeforeDefaults.instance.instance_id);
   result.defaultsCreatedIndependentInstance = true;
 
-  await unbind('workspace-preference', 'gateway_mutable_override', '确认保存Gateway新建工作区默认模板', undefined, 'defaults');
+  await unbind('workspace-preference', 'gateway_mutable_override', '确认保存Gateway新工作区模板', undefined, 'defaults');
   assert.equal((await runtimeSlot('workspace-preference', created.workspace_id)).instance.instance_id, createdRuntime.instance.instance_id);
   const later = await createWorkspace(input.laterWorkspacePath, 'Plugin Defaults Cleared');
   assert.deepEqual((await workspaceSource(later.workspace_id)).effective.plugins.runtime.entries, []);
@@ -1168,7 +1168,7 @@ try {
   const subscription = pluginStatusSubscriptions.get(request);
   const socket = realtime.active.get(request);
   await selectPluginScope(page, 'defaults');
-  await expect(view.getByRole('combobox', { name: '配置范围', exact: true })).toHaveValue('新建工作区默认配置');
+  await expect(view.getByRole('button', { name: /^配置范围 · / })).toHaveText('新工作区模板');
   await expect.poll(() => subscription.termination).toBe('unsubscribe');
   assert.equal(socket.isClosed(), false);
   assert.equal(pluginRequests.filter(path => path === pluginStatusPath).length, 0);

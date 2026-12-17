@@ -181,11 +181,13 @@ def test_internal_context_marker_has_execution_boundary_without_turn_root(notice
     with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
         rows = context_notice_metadata(connection, snapshot.active_view_id, turn_ids=[],
             execution_ids=[admission.execution_id])
-    assert len(rows) == 1
-    assert rows[0].turn_id is None
-    assert rows[0].anchor == "before_model_call"
-    assert rows[0].anchor_ordinal is not None
-    assert rows[0].item_id is None
+    assert [(row.source_id, row.kind) for row in rows] == [
+        ("instruction:internal-marker", "agent_instructions"),
+        ("msg-marker-boundary", "generated_session_result"),
+    ]
+    assert all(row.turn_id is None and row.anchor == "before_model_call" for row in rows)
+    assert rows[0].anchor_ordinal is not None and rows[0].anchor_ordinal == rows[1].anchor_ordinal
+    assert rows[0].item_id is None and rows[1].item_id is not None
 
 
 @pytest.fixture(params=["turn", "internal"])
@@ -400,9 +402,10 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
         put_messages("tool-successor", (root_message, *retained_pair, *messages), config)
         with case.saver._storage.storage.read_connection(case.session, case.thread, "") as connection:
             assert connection.execute(
-                "SELECT json_extract(payload_json,'$.context_append_only') FROM control_events "
-                "WHERE checkpoint_id='tool-successor' AND control_kind='checkpoint_created'",
-            ).fetchone() == (int(scenario != "removed-carrier"),)
+                "SELECT branch.last_context_rewrite_sequence=view.control_sequence FROM checkpoints checkpoint "
+                "JOIN branches branch USING(branch_id) JOIN context_views view USING(view_id) "
+                "WHERE checkpoint.checkpoint_id='tool-successor'",
+            ).fetchone() == (int(scenario == "removed-carrier"),)
     case.restart()
     checkpoints = case.saver._storage.checkpoints
     assemblies = case.saver._storage.assemblies
@@ -613,7 +616,7 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
         earlier_messages = ["earlier-assistant", "earlier-tool"] if scenario == "touched-old-pair" else []
         assert [message_ids[sequence] for sequence in appended_sequences] == earlier_messages + ["warm-assistant", "warm-tool"]
         assert any(sql.startswith("WITH selected(sequence) AS (VALUES") for sql, _ in provider_closure_plans)
-        assert all(0 < sample["vm_steps"] < 750 for sample in provider_closure_samples)
+        assert all(0 < sample["vm_steps"] < 750 for sample in provider_closure_samples), (provider_closure_samples[-1], provider_closure_plans)
         assert all(sample["old_prefix_jsonl_bytes"] == 0 for sample in provider_closure_samples)
     assert len(provider_projection_ms) == 1
     started = time.perf_counter_ns()

@@ -1,3 +1,5 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { BusyLabel, useActionFeedback, useDelayedBusy } from '../../feedback/ActionButton.js';
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { useMemo, useState } from "react";
@@ -20,9 +22,11 @@ export default function GatewayBackendRuntimePanel({
   onSafeRestartBackend, onForceRestartBackend, onShowForceRestart, onViewLogs,
 }: GatewayBackendRuntimeActions & { workspaces: GatewayWorkspace[]; workspaceKey: string; gatewayConnectionId?: string }) {
   const [query, setQuery] = useState("");
-  const [actionBusy, setActionBusy] = useState(false);
+  const [pending, setPending] = useState<'start' | 'load' | 'restart' | 'force' | 'unload'>();
+  const actionBusy = Boolean(pending);
+  const forcing = useDelayedBusy(pending === 'force');
   const [copyError, setCopyError] = useState<string | null>(null);
-  const [copiedBackendKey, setCopiedBackendKey] = useState<string>();
+  const [copyNotice, setCopyNotice] = useActionFeedback();
   const workspaceByKey = useMemo(() => {
     const index = new Map<string, GatewayWorkspace>();
     for (const workspace of workspaces) {
@@ -58,13 +62,12 @@ export default function GatewayBackendRuntimePanel({
   }, [workspaces, workspaceByKey]);
   const visibleBackends = backendRuntimes.filter(backend => backend.associatedWorkspaces.some(({ id }) =>
     gatewayWorkspaceKey({ gateway_id: backend.representativeWorkspace.gateway_id, workspace_id: id }) === workspaceKey));
-  const runRuntimeAction = async (runtimeAction: () => Promise<void>) => {
-    setActionBusy(true);
+  const runRuntimeAction = async (action: NonNullable<typeof pending>, runtimeAction: () => Promise<void>) => {
+    setPending(action);
     try { await runtimeAction(); }
-    finally { setActionBusy(false); }
+    finally { setPending(undefined); }
   };
   return <section aria-label={t("gateway.control.runtime")}>
-    {copyError ? <div className="gateway-console-alert failure-summary bt-error-notice" role="alert">{copyError}</div> : null}
     {visibleBackends.map(({ backendKey, representativeWorkspace, associatedWorkspaces, allWorkspacesReady }) => {
       const selectedWorkspace = workspaceByKey.get(workspaceKey) ?? representativeWorkspace;
       const selectedWorkspaceKey = gatewayWorkspaceKey(selectedWorkspace);
@@ -79,11 +82,12 @@ export default function GatewayBackendRuntimePanel({
       const unloadLabel = t("gateway.workspace.unloadAction");
       const term = associatedWorkspaces.length > 1 ? query.trim().toLowerCase() : "";
       const visible = associatedWorkspaces.filter(({ id, workspace }) => !term || [id, workspace?.name].some(value => value?.toLowerCase().includes(term)));
-      const copied = copiedBackendKey === backendKey;
+      const copied = copyNotice?.id === backendKey;
       const copyLabel = t(copied ? "gateway.connection.copied" : "gateway.runtime.copyDiagnostic");
       return <article className="gateway-runtime-summary" key={backendKey}>
         <header>
           <h2>{t("gateway.control.runtime")}</h2>
+          {copyError && <PanelFeedback message={copyError} />}
           <span className="gateway-runtime-state">
             <span className={`codicon codicon-${backendReady ? "pass" : "circle-outline"}`} aria-hidden="true" />
             {t(routeUnconfirmed ? "resources.status.unknown" : backendReady ? "gateway.runtime.running" : "gateway.runtime.offlineOrError")}
@@ -100,18 +104,19 @@ export default function GatewayBackendRuntimePanel({
             </TooltipButton>}
             {loadsTogether && !allWorkspacesReady ? <TooltipButton type="button" disabled={actionBusy}
               tooltip={t("gateway.workspace.startBackendDetail")}
-              onClick={() => void runRuntimeAction(() => onLoadWorkspace(gatewayWorkspaceKey(representativeWorkspace)))}>
-              {t("gateway.runtime.startBackend")}
+              onClick={() => void runRuntimeAction('start', () => onLoadWorkspace(gatewayWorkspaceKey(representativeWorkspace)))}>
+              <BusyLabel busy={pending === 'start'} label={t("gateway.runtime.startBackend")} progress={t('gateway.runtime.startPending')} />
             </TooltipButton> : null}
             <TooltipButton type="button" disabled={actionBusy || !backendGeneration}
               tooltip={t("gateway.workspace.safeRestartDetail")}
-              onClick={() => void runRuntimeAction(() => onSafeRestartBackend(selectedWorkspaceKey))}>
-              {t("gateway.workspace.safeRestartAction")}
+              onClick={() => void runRuntimeAction('restart', () => onSafeRestartBackend(selectedWorkspaceKey))}>
+              <BusyLabel busy={pending === 'restart'} label={t("gateway.workspace.safeRestartAction")} progress={t('gateway.runtime.restartPending')} />
             </TooltipButton>
             <TooltipButton type="button" className="icon-only" disabled={actionBusy || !backendGeneration}
               aria-haspopup="menu" aria-label={t("gateway.runtime.moreActions")} tooltip={t("gateway.runtime.moreActionsHint")}
-              onClick={event => onShowForceRestart(event.currentTarget, () => runRuntimeAction(() => onForceRestartBackend(selectedWorkspaceKey)))}>
-              <span className="codicon codicon-ellipsis" aria-hidden="true" />
+              onClick={event => onShowForceRestart(event.currentTarget, () => runRuntimeAction('force', () => onForceRestartBackend(selectedWorkspaceKey)))}>
+              {forcing ? <span className="codicon codicon-loading codicon-modifier-spin" role="status" aria-label={t("gateway.runtime.restartPending")} />
+                : <span className="codicon codicon-ellipsis" aria-hidden="true" />}
             </TooltipButton>
             <TooltipButton type="button" className="icon-only" aria-label={copyLabel} tooltip={copyLabel}
               onClick={() => {
@@ -120,7 +125,7 @@ export default function GatewayBackendRuntimePanel({
                   `Gateway: ${representativeWorkspace.gateway_id}`,
                   `Backend generation: ${backendGeneration ?? "-"}`,
                   ...associatedWorkspaces.map(({ id, workspace }) => `${workspace?.name ?? "Workspace"}: ${id}`),
-                ].join("\n")).then(() => setCopiedBackendKey(backendKey), failure => setCopyError(failureSummary(failure)));
+                ].join("\n")).then(() => setCopyNotice({ id: backendKey, message: t("gateway.connection.copied") }), failure => setCopyError(failureSummary(failure)));
               }}><span className={`codicon codicon-${copied ? "check" : "copy"}`} aria-hidden="true" /></TooltipButton>
           </div>
         </header>
@@ -134,8 +139,8 @@ export default function GatewayBackendRuntimePanel({
             {id === selectedWorkspace.workspace_id ? <div className="gateway-control-actions" role="group" aria-label={t("gateway.runtime.workspaceActions")}>
               {!loadsTogether ? <TooltipButton type="button" disabled={actionBusy || allWorkspacesReady}
                 tooltip={t("gateway.runtime.loadWorkspaceHint")}
-                onClick={() => void runRuntimeAction(() => onLoadWorkspace(selectedWorkspaceKey))}>
-                {t("gateway.workspace.loadAction")}
+                onClick={() => void runRuntimeAction('load', () => onLoadWorkspace(selectedWorkspaceKey))}>
+                <BusyLabel busy={pending === 'load'} label={t("gateway.workspace.loadAction")} progress={t('gateway.runtime.loadPending')} />
               </TooltipButton> : null}
               {unloadRestricted
                 ? <TooltipText className="gateway-runtime-disabled-action" tooltip={t("gateway.runtime.unloadProtectedWorkspaceHint")}>
@@ -143,13 +148,12 @@ export default function GatewayBackendRuntimePanel({
                 </TooltipText>
                 : <TooltipButton type="button" disabled={actionBusy || unloadUnavailable}
                   tooltip={t("gateway.runtime.unloadWorkspaceHint", selectedWorkspace.name)}
-                  onClick={() => void runRuntimeAction(() => onUnloadWorkspace(selectedWorkspaceKey))}>{unloadLabel}</TooltipButton>}
+                  onClick={() => void runRuntimeAction('unload', () => onUnloadWorkspace(selectedWorkspaceKey))}><BusyLabel busy={pending === 'unload'} label={unloadLabel} progress={t('gateway.runtime.unloadPending')} /></TooltipButton>}
             </div> : null}
           </li>)}
         </ul>
       </article>;
     })}
     {visibleBackends.length === 0 ? <p>{t("gateway.runtime.selectedWorkspaceNotManaged")}</p> : null}
-    {actionBusy ? <p role="status">{t("gateway.runtime.actionPending")}</p> : null}
   </section>;
 }

@@ -552,6 +552,23 @@ export async function superviseGateway({
             async onStop(payload) {
               if (typeof authorizeStop !== "function") throw new Error("Launcher 未提供停止授权入口");
               authorizeStop(payload);
+              if (payload.require_idle === true && !stopping) {
+                if (!gatewayOwnsPublicPort || currentChild === null || currentChild.exited) {
+                  return { accepted: false, pid: process.pid, error: "未就绪或开发中的 Gateway 无法应用组件更新" };
+                }
+                const response = await fetchImpl(`http://${endpoint.host}:${currentChild.childPort}/api/gateway/internal/installation-update/stop-when-idle`, {
+                  method: "POST", headers: { "X-Local-Token": payload.token },
+                  signal: AbortSignal.timeout(40_000), redirect: "error",
+                });
+                if (!response.ok) {
+                  const error = `Gateway 排空检查失败 (${response.status}): ${await response.text()}`;
+                  if ([401, 403, 404, 405].includes(response.status)) return { accepted: false, pid: process.pid, error };
+                  throw new Error(error);
+                }
+                const ready = (await response.json()).data;
+                if (ready === false) return { accepted: false, blocked: true, pid: process.pid };
+                if (ready !== true) throw new Error("Gateway 未返回有效的排空回执");
+              }
               // 同时关闭在途候选和 active，不等待候选180秒就绪期限；初始启动也可锁定停止意图。
               // 等实际退出结果，不能让 Launcher PID 消失掩盖 Gateway 非零退出或强制回收。
               const { code, signal, error } = await stopChildren() ?? { code: 0, signal: null };

@@ -150,7 +150,10 @@ class SessionForkRequest(BaseModel):
     creation_kind: SessionForkCreationKind = "new_child_thread"
     title: str | None = None
     reset_fork_number: bool = Field(default=False, exclude_if=lambda value: not value)
-    relationship: Literal["detached", "pinned"] = "detached"
+    relationship: Literal["detached", "pinned"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="显式请求独立副本或带保留的副本。省略时由目标创建 owner 决定。",
+    )
     resources: list[SessionForkResourceChoice] = Field(default_factory=list)
     goal: SessionForkGoalSelection | None = None
     target_agent_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
@@ -236,13 +239,20 @@ class ThreadDeleteRequest(BaseModel):
     operation_id: str = Field(pattern=r"^op_[0-9a-f]{32}$")
     expected_session_node_revision: int = Field(ge=1)
     expected_thread_catalog_revision: int = Field(ge=1)
+    preview_operation_id: str | None = Field(default=None, pattern=r"^op_[0-9a-f]{32}$")
+
+
+class ThreadDeleteTargetDTO(BaseModel):
+    thread_id: str
+    parent_thread_id: str | None
+    title: str
 
 
 class ThreadDeleteResultDTO(BaseModel):
     session_id: str
     thread_id: str
     operation_id: str
-    state: Literal["rejected", "deleting", "completed", "parent_deletion"]
+    state: Literal["confirmation_required", "rejected", "deleting", "completed", "parent_deletion"]
     receipt_revision: int
     committed_revision: int | None = None
     parent_operation_id: str | None = None
@@ -250,6 +260,7 @@ class ThreadDeleteResultDTO(BaseModel):
     parent_receipt_revision: int | None = None
     error_code: str | None = None
     error_detail: str | None = None
+    impact_tree: list[ThreadDeleteTargetDTO] = Field(default_factory=list)
 
 
 class ThreadSelectionDTO(BaseModel):
@@ -387,26 +398,17 @@ class ChildThreadRuntimeDTO(BaseModel):
 
 
 class ChildThreadSummaryDTO(BaseModel):
+    """同一 Session 下子 Thread 的目录、初始执行及报告投影。"""
+
     archive_operation: ArchiveOperationDTO | None = None
-    """owner Session 内 durable child thread 的只读投影。
-
-    数据来自 owner session-control.sqlite 的 thread_catalog（child
-    row）+ collaboration ledger/member + initial execution intent；
-    status 是组合 admission、协作成员、fork 和报告 outcome 的展示状态，
-    不是直接的执行运行状态；admission_state 与 collaboration_state
-    继续保留为诊断字段。
-    """
-
     thread_id: str
     created_at: datetime
     delegation_id: str | None = None
-    role: str | None = None
     subagent_type: str | None = None
     title: str | None = None
-    collaboration_state: str | None = None
     admission_state: str | None = None
     status: ChildThreadStatus = Field(
-        description="子线程合成展示状态：初始 intent pending→pending、bound→running；已取消协作成员→failed；已发布 fork→idle；报告 execution 有终态 outcome 时 completed/completed_empty→completed，其它已知失败终态→failed。bound 只表示 admission 已绑定，不保证 Job 已开始。",
+        description="子线程合成展示状态：初始 intent pending→pending、bound→running、cancelled→failed；已发布 fork→idle；报告 execution 有终态 outcome 时 completed/completed_empty→completed，其它已知失败终态→failed。bound 只表示 admission 已绑定，不保证 Job 已开始。",
     )
     runtime: ChildThreadRuntimeDTO | None = None
     report_execution_id: str | None = None
@@ -571,7 +573,7 @@ class ThreadCompactionStatusDTO(BaseModel):
 
     session_id: str
     thread_id: str
-    status: Literal["idle", "waiting", "compressing", "scheduled", "generating", "ready", "failed"]
+    status: Literal["idle", "waiting", "compressing", "recompressing", "scheduled", "generating", "ready", "failed"]
     task_id: str | None = None
     error: str | None = None
     attempt: int | None = Field(default=None, ge=0)

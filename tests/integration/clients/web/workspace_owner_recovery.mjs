@@ -279,7 +279,7 @@ try {
     await expect(parentPage.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
     await parentCommand('workbench.view.scm');
     await Promise.all([parentCommand('boxteam.workspaceFiles.selectWorkspace'),
-      parentPage.locator('.quick-input-widget:visible').getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
+      parentPage.locator('.boxteam-search-dropdown').getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
     await parentPage.locator('.part.sidebar .welcome-view').getByRole('button', { name: '打开存储库' }).click();
     await parentPage.locator('.quick-input-widget:visible').getByRole('option').filter({ hasText: /peer/ }).click();
     await writeUserSettings({ page: parentPage, command: parentCommand }, { 'scm.alwaysShowRepositories': true });
@@ -995,7 +995,7 @@ try {
     expect(previousReply).toEqual({ status: 200, gatewayId: targets[0].gateway_id, workspaceId: targets[0].workspace_id });
     result.phase = 'native-scm-parent-picker';
     await Promise.all([command('boxteam.workspaceFiles.selectWorkspace'),
-      gitQuick.getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
+      page.locator('.boxteam-search-dropdown').getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
     await expect(scm.getByRole('treeitem').filter({ hasText: 'only-owner-B.txt' })).toHaveCount(0);
     await expect(refresh).not.toBeVisible();
     await page.locator('.part.sidebar .welcome-view').getByRole('button', { name: '打开存储库' }).click();

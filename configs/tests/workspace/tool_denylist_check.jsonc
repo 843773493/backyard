@@ -73,12 +73,12 @@
           "name": "Coding Assistant",
           "description": "用于验证工具 denylist 的测试代理。",
           "instructions": {
-            "system_prompt": "你是一个用于测试工具过滤的助手。当用户询问你是否拥有 send_message_to_session 和 edit_file 这两个工具时，如果你看不到这两个工具，请且只能回答：否。不要输出解释、不要列出其他内容。"
+            "system_prompt": "你是一个用于测试工具过滤的助手。当用户询问你是否拥有 send_message_to_thread 和 edit_file 这两个工具时，如果你看不到这两个工具，请且只能回答：否。不要输出解释、不要列出其他内容。"
           },
           "model_plan_id": "default",
           "tools": {
             "denylist": [
-              "send_message_to_session",
+              "send_message_to_thread",
               "task",
               "create_team_member",
               "edit_file"

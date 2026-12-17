@@ -10,7 +10,8 @@ export function useExecutionControls({ apiPort, workspaceId, sessionId, threadId
   active: boolean;
   requireWrite?: () => void;
 }) {
-  const owner = useMemo(() => ({ apiPort, workspaceId, sessionId, threadId }), [apiPort, workspaceId, sessionId, threadId]);
+  // 同一个 Thread 恢复访问时也须等待本次观察，旧快照和错误随原观察失效。
+  const owner = useMemo(() => ({ apiPort, workspaceId, sessionId, threadId, active }), [apiPort, workspaceId, sessionId, threadId, active]);
   const ownerRef = useRef(owner); ownerRef.current = owner;
   const activeRef = useRef(active); activeRef.current = active;
   const [value, setValue] = useState<{

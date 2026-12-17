@@ -7,7 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -77,7 +77,9 @@ def capture_directory(sessions_root: Path, record: ForkSourceCaptureRecord) -> P
     return root / record.snapshot_id
 
 
-def publish_captured_snapshot(record: ForkSourceCaptureRecord, snapshot: ForkSourceSnapshot) -> str:
+def publish_captured_snapshot(
+    record: ForkSourceCaptureRecord, snapshot: ForkSourceSnapshot, *, export: bool,
+) -> str:
     """source guard 内写 marker；所有快照 bytes fsync 后原子 rename 并 fsync 目录。"""
     _verify_attachment_files(snapshot)
     payload = {
@@ -97,7 +99,7 @@ def publish_captured_snapshot(record: ForkSourceCaptureRecord, snapshot: ForkSou
         "claim_ids": sorted(item.claim_id for item in snapshot.attachments if item.claim_id is not None),
     }
     if snapshot.rollout.selected_prefix:
-        payload["rollout"]["prefix_selection"] = {"seed_checkpoint_id": snapshot.rollout.seed_checkpoint_id}
+        payload["rollout"]["prefix_selection"] = snapshot.rollout.prefix_selection
     payload["claim_manifest_sha256"] = hashlib.sha256(canonical_json_bytes(payload["claim_ids"])).hexdigest()
     root = snapshot.captured_root.parent
 
@@ -106,11 +108,13 @@ def publish_captured_snapshot(record: ForkSourceCaptureRecord, snapshot: ForkSou
 
     with _storage_io(root, "fork capture 发布失败", "publication", artifact="fork_capture"):
         index = native_io_path(root / TRANSFER_INDEX_NAME)
-        with index.open("xb"):
-            pass
+        if export:
+            with index.open("xb"):
+                pass
         # 此处只遍历当前 operation 已登记的私有快照，不定位或吸收 source 业务目录。
-        with closing(sqlite3.connect(sqlite_file_uri(index), uri=True)) as connection:
-            connection.execute(load_sql(__package__, "migrations/transfer_file_index.sql"))
+        with (closing(sqlite3.connect(sqlite_file_uri(index), uri=True)) if export else nullcontext()) as connection:
+            if connection is not None:
+                connection.execute(load_sql(__package__, "migrations/transfer_file_index.sql"))
             ordinal = 0
             for directory, directories, names in os.walk(native_io_path(root), onerror=fail_walk):
                 directories.sort()
@@ -121,25 +125,30 @@ def publish_captured_snapshot(record: ForkSourceCaptureRecord, snapshot: ForkSou
                     path = Path(directory) / name
                     if path.parent == index.parent:
                         # 根目录仅存发布证明。其它正文都位于被冻结的 Session 下。
-                        if name not in {TRANSFER_INDEX_NAME, TRANSFER_INDEX_NAME + "-journal"}:
+                        if not export or name not in {TRANSFER_INDEX_NAME, TRANSFER_INDEX_NAME + "-journal"}:
                             raise RuntimeError("fork captured snapshot 根目录含未登记文件")
                         continue
                     if path.is_symlink() or not path.is_file():
                         raise RuntimeError("fork captured snapshot 含非普通文件")
                     fsync_file(path)
-                    connection.execute(
-                        "INSERT INTO transfer_files VALUES (?,?,?)",
-                        (ordinal, path.relative_to(index.parent).as_posix(), path.stat().st_size),
-                    )
-                    ordinal += 1
-                fsync_directory(Path(directory))
-            connection.executemany(
-                "INSERT INTO transfer_files VALUES (?,?,NULL)",
-                ((ordinal, TRANSFER_INDEX_NAME), (ordinal + 1, "captured.json")),
-            )
-            connection.commit()
-        fsync_file(index)
-        payload["transfer_index_sha256"] = _file_sha256(index)
+                    if connection is not None:
+                        connection.execute(
+                            "INSERT INTO transfer_files VALUES (?,?,?)",
+                            (ordinal, path.relative_to(index.parent).as_posix(), path.stat().st_size),
+                        )
+                        ordinal += 1
+                # captured.json 的原子替换会同步根目录。其它目录在发布前同步。
+                if Path(directory) != index.parent:
+                    fsync_directory(Path(directory))
+            if connection is not None:
+                connection.executemany(
+                    "INSERT INTO transfer_files VALUES (?,?,NULL)",
+                    ((ordinal, TRANSFER_INDEX_NAME), (ordinal + 1, "captured.json")),
+                )
+                connection.commit()
+        if export:
+            fsync_file(index)
+            payload["transfer_index_sha256"] = _file_sha256(index)
         encoded = canonical_json_bytes(payload)
         temporary = root / "captured.preparing"
         with native_io_path(temporary).open("xb") as stream:
@@ -200,6 +209,10 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
     prefix = rollout.get("prefix_selection")
     if prefix is not None and json.loads(manifest_bytes)["prefix_selection"] != prefix:
         raise RuntimeError("fork captured prefix selection 与冻结 manifest 不一致")
+    physical_owner = prefix.get("physical_owner") if prefix is not None else None
+    if physical_owner is not None and (not isinstance(physical_owner, list) or len(physical_owner) != 2
+                                       or any(not isinstance(part, str) or not part for part in physical_owner)):
+        raise RuntimeError("fork captured prefix 的物理来源身份无效")
     digest = hashlib.sha256()
     with _storage_io(captured_root, "fork capture control 读取失败", "control_read", artifact="fork_capture"):
         if prefix is not None:
@@ -233,6 +246,7 @@ def read_captured_snapshot(sessions_root: Path, record: ForkSourceCaptureRecord)
             source_lifecycle_generation=rollout["source_lifecycle_generation"],
             selected_prefix=prefix is not None,
             seed_checkpoint_id=prefix["seed_checkpoint_id"] if prefix is not None else None,
+            physical_owner=(physical_owner[0], physical_owner[1]) if physical_owner is not None else None,
         ),
         attachments=tuple(attachment_snapshot_from_payload(item) for item in raw["attachments"]),
         # 旧格式只消费显式迁移后 journal 的原冻结坐标，不读取 live source。

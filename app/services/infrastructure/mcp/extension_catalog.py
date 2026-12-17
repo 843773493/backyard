@@ -257,16 +257,20 @@ class ExtensionCatalogBindingRef:
             "members": [member.to_dict() for member in self.members],
         }
 
+    def find_member(self, tool_name: str) -> ResourceMemberBinding | None:
+        index = bisect_left(self.members, tool_name, key=lambda member: member.member_id)
+        if index < len(self.members) and self.members[index].member_id == tool_name:
+            return self.members[index]
+        return None
+
     def resolve(self, tool_name: str) -> ExtensionTargetBinding:
         """按 sealed ref 解析精确 target；缺失显式失败，不回退 live 目录。"""
-        # 冻结 members 已校验并按名称排序；只定位当前工具，避免重建并校验整份 targets。
-        index = bisect_left(self.members, tool_name, key=lambda member: member.member_id)
-        if index == len(self.members) or self.members[index].member_id != tool_name:
+        member = self.find_member(tool_name)
+        if member is None:
             raise ExtensionTargetResolutionError(
                 "sealed extension catalog binding 中不存在 target: "
                 f"tool_name={tool_name!r} binding_id={self.binding_id}"
             )
-        member = self.members[index]
         readiness = member_readiness(member)
         if readiness != "ready":
             action = "完成授权" if readiness == "authorization_required" else "重新连接"

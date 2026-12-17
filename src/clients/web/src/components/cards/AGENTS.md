@@ -1,11 +1,11 @@
 # 目录用途
 
-存放卡片类展示组件：Goal 管理器卡片，负责把会话 Goal 状态渲染成独立可复用的卡片 UI。
+存放附件文件图标等嵌入式展示组件。会话目标卡片归 workspace/persistentTasks。
 
 本目录与相邻子包的分工边界：
 
 - `components/panels/`：停靠式面板容器；本目录是嵌入面板或对话流中的卡片，非面板。
-- `components/overlays/`：浮层与对话框；本目录的 GoalManagerCard 只消费浮层，不定义浮层。
+- `components/overlays/`：浮层与对话框；本目录不定义浮层。
 
 # 可修改内容
 

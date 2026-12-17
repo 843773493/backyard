@@ -62,12 +62,11 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
 THREAD_COLLABORATION_OPERATIONS = frozenset({
     "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw",
 })
-THREAD_COLLABORATION_CAPABILITY = "thread_collaboration_v1"
+THREAD_COLLABORATION_CAPABILITY = "thread_collaboration_v2"
 
 
-def require_relay_capability(channel: FederationChannelSession, operation: str) -> None:
-    if (operation in THREAD_COLLABORATION_OPERATIONS
-            and THREAD_COLLABORATION_CAPABILITY not in channel.handshake.capabilities):
+def require_thread_collaboration(channel: FederationChannelSession) -> None:
+    if THREAD_COLLABORATION_CAPABILITY not in channel.handshake.capabilities:
         raise FederationError(FEDERATION_CAPABILITY_DENIED, "对端 Gateway 不支持精确 Thread 协作")
 
 

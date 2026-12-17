@@ -6,7 +6,6 @@ import pytest
 from langchain_core.tools import StructuredTool
 
 from app.agents.policy import ToolMetadata, ToolPolicyResolver
-from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME, TOOL_DISCOVERY_NAME
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 
@@ -15,7 +14,7 @@ from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 def registered_producer_factory(tmp_path):
     store_index = 0
 
-    def create(tool_names=("read_file", "write_file"), *, include_structured_output=False, team_tool_metadata=()):
+    def create(tool_names=("read_file", "write_file"), *, include_structured_output=False):
         nonlocal store_index
         store = ToolSelectionStore(boxteam_root=tmp_path / f".boxteam-{store_index}")
         store_index += 1
@@ -34,7 +33,6 @@ def registered_producer_factory(tmp_path):
                 policy_defaults={}, policy_rules={}, restrictions={}
             ),
             tools=tools,
-            team_tool_metadata=team_tool_metadata,
             metadata={
                 tool.name: ToolMetadata(
                     tool_id=tool.name,
@@ -124,19 +122,6 @@ def test_registered_producer_factory_isolates_selection_stores(
 
     _second_store, second_producer, _second_tools = registered_producer_factory()
     assert second_producer.snapshot().tool_names == ("read_file", "write_file")
-
-
-def test_team_coordination_policy_requires_the_discoverable_workflow(registered_producer_factory):
-    tools = [
-        ToolMetadata(name, "custom", "extension", "team")
-        for name in ("create_team", "create_team_member", "assign_team_task", "get_team_board")
-    ]
-    store, producer, _ = registered_producer_factory(
-        (TOOL_DISCOVERY_NAME, EXTENSION_TOOL_INVOKER_NAME), team_tool_metadata=tools,
-    )
-    assert "team_coordination" in producer.snapshot().policy_keys
-    store.apply_changes(agent_id="default", changes={"create_team": (False, False)})
-    assert "team_coordination" not in producer.snapshot().policy_keys
 
 
 def test_snapshot_caches_default_visibility_but_resolves_overrides(

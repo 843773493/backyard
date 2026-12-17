@@ -83,7 +83,7 @@ Thread 编辑器的 Transcript 空白处 SHALL 提供「分支到子线程」和
 
 ### Requirement: 同 Session 的用户子 Thread Fork 默认共享冻结前缀
 
-用户创建同 Session 新子 Thread 的前缀 Fork 在未显式选择独立副本时 SHALL 共享冻结前缀。快捷入口、消息 Fork 弹窗和高级入口使用相同默认。前缀及必要依赖均为空时，目标不建立用于级联的引用。显式选择 `detached` 或 `pinned` 使用原复制与保留合同。完整磁盘复制、已存在的独立副本、不同 Session 的目标和委派创建沿其各自合同。
+用户创建同 Session 新子 Thread 的前缀 Fork 在省略 `relationship` 时 SHALL 共享冻结前缀，包括选定 Item 的 `view_prefix_fork` 和已有安全 Item 截点的 `last_completed_turn_fork`。快捷入口、消息 Fork 弹窗和高级入口使用相同默认。最近已完成轮没有 Item 截点时，沿原空来源或已完成 internal checkpoint 合同创建。前缀及必要依赖均为空时，目标不建立用于级联的引用。显式选择 `detached` 或 `pinned` 使用原复制与保留合同。完整磁盘复制、已存在的独立副本、不同 Session 的目标和委派创建沿其各自合同。
 
 现有 `relationship` 输入 SHALL 区分省略和显式值，DTO 与调用端不得用默认 `detached` 填补省略。创建 owner 在核实目标类型、所属 Session 和创建角色后决定实际存储方式。用户同 Session 的前缀 Fork 在省略时选择共享，其余省略情形沿原合同选择独立复制。预检和提交使用相同规则，现有创建意图冻结实际选择，重试和恢复不得重新决定。调用方改变实际存储方式或显式保留要求时，沿原幂等合同拒绝复用同一操作身份。
 
@@ -296,6 +296,11 @@ plan registry MUST 只保存真实创建的 plan 注册，保留原 initial/draf
 - **WHEN** `last_completed_turn_fork` 在显式 source thread 解析出最近完成的安全锚点，或 UI 直接提供同一 view/revision/item
 - **THEN** 两入口取得相同有效前缀及依赖，使用同一 capture、资源检查、staging 和发布合同，不另建 context 专属复制器
 
+#### Scenario: 独立副本保留完整工具输出
+
+- **WHEN** 已选入独立副本的工具结果具有完整输出引用，副本发布后删除来源 Session
+- **THEN** 目标中的工具正文搜索、命中定位和 Item 详情从该副本读取原完整输出，保留 Item 身份、原资源 URI 与已封存请求字节。从目标再次创建独立副本时沿目标的冻结制品取得正文
+
 #### Scenario: 初始 internal child 可成为精确来源
 
 - **WHEN** source child 没有任务 Turn，但其 seed/reference execution 已完成且 checkpoint、selection、detail 与 admission 绑定一致
@@ -359,6 +364,11 @@ target SHALL 保存唯一 copy-origin，绑定 source/target 资源身份、精�
 - **WHEN** 独立 target 的来源审计 claim 与 source 删除竞争
 - **THEN** 删除先关闭准入则 claim 不建立；claim 先提交则删除报告具体 blocker；target 恢复仅激活既有 claim，删除/abort 定点释放且不同时持两端 gate
 
+#### Scenario: 固定副本选中共享来源的继承历史
+
+- **WHEN** 用户从共享 Thread 的既有冻结段创建 `pinned` 独立副本
+- **THEN** 原冻结段继续由共享来源的创建回执保护。固定副本以原审计 claim 阻断包含该来源的删除，创建不要求来源已写入本地 Rollout。固定副本删除后按原回执释放 claim，来源可重新进入正常删除确认
+
 ### Requirement: Fork 物化必须可恢复提交
 
 fork SHALL 使用既有 operation journal 固定请求 preimage、来源 snapshot、目标创建意图/归属、资源处理清单和 staging 发布状态。重复同一 fork key 返回原目标；不同来源、锚点、目标或继承选项不得覆盖同一操作。中间文件、索引、资源保留关系和 Goal 均不得提前成为可用 target。
@@ -413,3 +423,12 @@ fork SHALL 如实保留复制范围内历史 checkpoint 的 channel、pending_se
 
 - **WHEN** 摘要 S 只以 provenance 指向大量已压缩 item
 - **THEN** target 继承 S 和选中成员，不读取或加入所有被摘要历史；缺失的必需正文引用与可保留的审计来源有不同结果
+
+### Requirement: Fork 引用资源必须按统一目标处理合同复用或迁移
+
+从引用型子 Thread 制作独立副本时，Fork SHALL 按冻结选集处理继承附件，由附件 owner 按独立目标的实际生命周期登记必要保活。
+
+#### Scenario: 冷分支中的继承附件随独立副本保留
+
+- **WHEN** 同工作区的引用型子 Thread 仍只读共享前缀，用户从它创建独立 Session 副本并删除来源 Session
+- **THEN** 目标按照自己的资源处理回执用原附件引用读取正文，附件保活不依赖来源 Session 或其 Thread 的运行目录

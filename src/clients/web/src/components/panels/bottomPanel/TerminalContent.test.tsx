@@ -406,8 +406,8 @@ describe("TerminalContent 终端连接兜底", () => {
     expect(textOf(rows[1]!.props.children)).toContain("已退出");
     expect(rows[1]!.props.title).toContain("退出码 0");
     // 仍显示后端真实错误；历史展示不修改或伪造 owner 的核实结果。
-    expect(textOf(renderer.root.findByProps({ className: "terminal-panel-error-slot" }).props.children)).toContain("身份或连接尚待核实");
-    expect(textOf(renderer.root.findByType("summary").props.children)).toBe("终端已退出，当前显示历史输出；资源恢复状态待确认");
+    expect(renderer.root.findByProps({ className: "feedback-announcement" }).props.children).toContain("身份或连接尚待核实");
+    expect(renderer.root.findByProps({ className: "feedback-announcement" }).props.children).toContain("终端已退出，当前显示历史输出；资源恢复状态待确认");
     act(() => renderer.update(<TerminalContent {...panelProps(items)} selectedId="terminal_live" />));
     expect(renderedFrame(renderer).src).toContain("terminal_live");
     expect(renderer.root.findAllByType("details")).toHaveLength(0);
@@ -510,7 +510,7 @@ describe("TerminalContent 终端连接兜底", () => {
     );
 
     const toolbar = renderer.root.findByType(PanelToolbar);
-    const errorSlot = renderer.root.findByProps({ className: "terminal-panel-error-slot" });
+    const errorSlot = renderer.root.findByProps({ className: "panel-corner-feedback" });
     const alert = errorSlot.findByProps({ role: "alert" });
     expect(toolbar.findAll((node) => node.props.role === "alert")).toHaveLength(0);
     expect(errorSlot.parent?.props.className).toBe("terminal-panel-viewer");

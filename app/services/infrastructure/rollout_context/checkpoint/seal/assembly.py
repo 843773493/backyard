@@ -52,7 +52,6 @@ from app.services.infrastructure.rollout_context.runtime.detail_store import (
     DetailUnavailableError,
     PreparedDetail,
 )
-from app.services.mapping.itemized.projection import build_projection_evidence
 
 
 class ActivationSealBinding(Protocol):
@@ -70,10 +69,6 @@ class ActivationSealBinding(Protocol):
         connection,
         *,
         assembly_id: str,
-        plan_id: str,
-        plan_hash: str,
-        request_hash: str,
-        selection_manifest_hash: str,
     ) -> None: ...
 
 
@@ -122,24 +117,15 @@ def _activation_binding_callable(
     activation_binding: ActivationSealBinding | None,
     snapshot: ContextAssemblySnapshot,
 ):
-    """把 activation 绑定参与者包装成 assembly 事务内的单次回调。
-
-    selection manifest hash 由同一 sealed snapshot 纯映射导出（无 I/O），必须与
-    assembly 的 plan/request hash 在同一次提交里绑定。
-    """
+    """把 activation 绑定加入原 assembly 事务。"""
 
     if activation_binding is None:
         return None
-    evidence = build_projection_evidence(snapshot, projection="assembly-seal")
 
     def _bind(connection) -> None:
         activation_binding.bind_assembly(
             connection,
             assembly_id=snapshot.assembly_id,
-            plan_id=snapshot.plan_id,
-            plan_hash=snapshot.plan_hash,
-            request_hash=snapshot.request_hash,
-            selection_manifest_hash=evidence.selection_manifest_hash,
         )
 
     return _bind
@@ -226,9 +212,19 @@ def seal_snapshot(
         )
     # seal 与已提交 retry 都必须先通过唯一 preflight；冲突 fail closed，
     # 不进入字节比对或 detail 写入。
+    fork_receipt_ids = {source.contribution_id for source in snapshot.contributions
+                        if source.contribution_kind == "fork_tool_receipt"}
+    fork_receipts = {}
+    if fork_receipt_ids and wire is not None:
+        # 正式 wire projector 已核验专用正文、冻结依据及帧内调用归属。
+        fork_receipts = {frame.content["call_item_id"]: frame.item_refs[0].ref_id
+                         for frame in snapshot.seal_binding.prefix.state.frames
+                         if frame.item_refs[0].ref_id in fork_receipt_ids}
     validate_seal_dispatch_invariants(
         snapshot,
-        tool_pairings=canonical_tool_pairings({key: item for key, item in items.items() if key in tool_keys}),
+        tool_pairings=canonical_tool_pairings(
+            {key: item for key, item in items.items() if key in tool_keys}, fork_receipts=fork_receipts,
+        ),
     )
     if (registered.session_id, registered.thread_id, registered.draft.plan_id) != (
         snapshot.session_id, snapshot.thread_id, snapshot.plan_id,

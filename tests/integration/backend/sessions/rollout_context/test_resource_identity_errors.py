@@ -27,6 +27,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 沿当前测试文件隔离工作区、端口和产物。
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 def _parallel_calls(calls: list[tuple[str, str, dict[str, object]]]) -> dict[str, object]:
@@ -150,7 +151,7 @@ async def test_identity_errors_and_corrections_share_canonical_and_model_request
     assert sorted(error.__notes__[0] for error in failures) == sorted(
         f"被拒绝的 ResourceIdentity resource_identity: {arguments['resource_identity']!r}" for _, _, arguments in invalid_calls
     )
-    assemblies = case.container.checkpointer._storage.assemblies.list_context_assemblies(session_id, thread_id)
+    assemblies = read_retained_request_snapshots(case.container.checkpointer._storage, session_id, thread_id)
     assert {assembly.model_call_id for assembly in assemblies} == set(calls)
     for assembly in assemblies:
         assert (assembly.session_id, assembly.thread_id) == (session_id, thread_id)

@@ -1,4 +1,5 @@
 .session-team-panel {
+  position: relative;
   color: var(--bt-text-primary);
   overflow-wrap: anywhere;
   container-type: inline-size;
@@ -10,6 +11,7 @@
   gap: 6px;
 }
 .session-team-panel :is(.team-toolbar, header, .team-picker) { flex-wrap: wrap; }
+.session-team-panel:has(> .panel-corner-feedback) .team-toolbar { padding-inline-end: 34px; }
 .session-team-panel .team-toolbar { padding-block: 2px 10px; }
 .session-team-panel .team-toolbar p { margin: 8px 0; flex: auto; }
 .session-team-panel header {
@@ -36,7 +38,6 @@
   font: inherit;
 }
 .session-team-panel .team-picker { flex-basis: 100%; padding: 6px 0; }
-.session-team-panel .team-picker .failure-summary { flex-basis: 100%; }
 .session-team-panel :is(.team-member, .team-task > summary) {
   min-height: 32px;
   border-radius: 4px;

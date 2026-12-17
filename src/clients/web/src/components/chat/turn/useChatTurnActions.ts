@@ -38,6 +38,7 @@ export function useChatTurnActions({
   const [editing, setEditing] = React.useState(false);
   const [actionRunning, setActionRunning] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
+  const { turnId } = conversation;
   const userMessage = conversation.userMessage;
   const summaryOnly = conversation.turnItemsView === "summary";
   const internalLabel = internalMessageLabel(userMessage?.metadata);
@@ -46,6 +47,7 @@ export function useChatTurnActions({
   const startEditing = React.useCallback(() => {
     if (
       !onReplayTurn
+      || !turnId
       || !userMessage
       || summaryOnly
       || isInternalDisplayMessage
@@ -60,6 +62,7 @@ export function useChatTurnActions({
     onReplayTurn,
     sessionBusy,
     summaryOnly,
+    turnId,
     userMessage,
   ]);
 
@@ -68,6 +71,7 @@ export function useChatTurnActions({
   ) => {
     if (
       !onReplayTurn
+      || !turnId
       || !userMessage
       || summaryOnly
       || actionRunning
@@ -77,9 +81,8 @@ export function useChatTurnActions({
     setActionError(null);
     try {
       await onReplayTurn(
-        userMessage.message_id,
+        turnId,
         "edit_and_continue",
-        userMessage.content,
         content,
         attachments,
         skillRefs,
@@ -90,10 +93,10 @@ export function useChatTurnActions({
     } finally {
       setActionRunning(false);
     }
-  }, [actionRunning, onReplayTurn, sessionBusy, summaryOnly, userMessage]);
+  }, [actionRunning, onReplayTurn, sessionBusy, summaryOnly, turnId, userMessage]);
 
   return {
-    canReplay: Boolean(onReplayTurn),
+    canReplay: Boolean(onReplayTurn && turnId),
     editing,
     actionRunning,
     actionError,

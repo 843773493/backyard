@@ -50,6 +50,7 @@ class TranscriptHistoryVersionDTO(_MessageStreamDTO):
 
 class TranscriptPositionDTO(TranscriptHistoryVersionDTO):
     active_turn_stream_id: str | None
+    internal_execution_id: str | None = Field(default=None, min_length=1)
 
 
 class TranscriptSettledDTO(_MessageStreamDTO):
@@ -114,6 +115,12 @@ class MessageStreamToolExecutionSnapshotDTO(_MessageStreamDTO):
     tool_attempt_id: str | None = None
 
 
+class MessageStreamToolItemAnchorDTO(_MessageStreamDTO):
+    item_id: str = Field(min_length=1)
+    view_id: str = Field(min_length=1)
+    view_revision: int = Field(ge=0)
+
+
 class MessageStreamToolCallDTO(_MessageStreamDTO):
     # tool_call_id 是对应模型调用作用域内的规范工具调用身份。
     tool_call_id: str = Field(min_length=1)
@@ -134,6 +141,8 @@ class MessageStreamToolCallDTO(_MessageStreamDTO):
     tool_attempt_id: str | None = None
     provider_call_index: int | None = Field(default=None, ge=0)
     model_call_id: str | None = Field(default=None, min_length=1)
+    arguments_anchor: MessageStreamToolItemAnchorDTO | None = None
+    result_anchor: MessageStreamToolItemAnchorDTO | None = None
 
 
 class MessageStreamModelCallSnapshotDTO(_MessageStreamDTO):

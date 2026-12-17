@@ -1,6 +1,6 @@
 # 目录用途
 
-`storage/` 负责格式3 canonical JSONL、catalog、commit 和恢复边界的基础持久化适配；SQLite 结构版本独立由原迁移清单登记。当前结构35在未发布的32语义 Item、33压缩候选／直接前序结果引用／原文行范围、34手动采用意图基础上冻结队列空闲准入资格；不为开发中间库自动迁移。
+`storage/` 负责现行 canonical JSONL、catalog、commit 和恢复边界的基础持久化适配；SQLite 结构版本由 [schema.py](schema.py) 的 `ROLLOUT_SCHEMA_VERSION` 唯一登记，与 [CanonicalItemRecord](../../../../domain/itemized/records.py) 的格式版本独立。普通运行只打开当前结构；支持版本的升级由 [migrations/](migrations/AGENTS.md) 中的原 owner 管理。
 
 # 可修改内容
 

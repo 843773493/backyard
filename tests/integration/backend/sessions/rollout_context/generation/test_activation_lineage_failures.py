@@ -36,6 +36,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 — 复用按当前文件隔离的产品装具。
 )
 from tests.support.api_helpers import create_session
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
@@ -54,7 +55,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
     assert isinstance(job_id, str) and isinstance(thread, str)
     await _job(case, job_id)
     saver = case.container.checkpointer
-    original, = saver.list_context_assemblies(session, thread)
+    original, = read_retained_request_snapshots(saver._storage, session, thread)
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=original.assembly_id,
         plan_hash=original.plan_hash, request_hash=original.request_hash,
@@ -69,7 +70,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
     next_job = second["job_id"]
     assert isinstance(next_job, str)
     await _job(case, next_job)
-    assemblies = saver.list_context_assemblies(session, thread)
+    assemblies = read_retained_request_snapshots(saver._storage, session, thread)
     latest, = [row for row in assemblies if row.model_call_id == second_call]
     latest_activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=latest.assembly_id,
@@ -104,7 +105,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
     canonical_before = canonical.read_bytes()
     snapshot_id = activation.activation_snapshot_id
     key, manifest_digest = case.sql(session, thread,
-        "SELECT lineage_detail_ref,lineage_manifest_digest FROM resource_activation_snapshots WHERE activation_snapshot_id=?",
+        "SELECT lineage_detail_ref,lineage_manifest_digest FROM resource_activation_snapshot_headers WHERE activation_snapshot_id=?",
         (snapshot_id,))[0]
     lineage_path = thread_node / detail_relative_path(detail_ref_from_key(key))
     lineage_bytes = lineage_path.read_bytes()
@@ -123,7 +124,7 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
                 lineage_path.write_bytes(canonical_json_bytes(tampered))
             else:
                 with sqlite3.connect(database) as connection:
-                    connection.execute("UPDATE resource_activation_snapshots SET lineage_manifest_digest=? WHERE activation_snapshot_id=?",
+                    connection.execute("UPDATE resource_activation_snapshot_facts SET lineage_manifest_digest=? WHERE facts_id=(SELECT facts_id FROM resource_activation_snapshots WHERE activation_snapshot_id=?)",
                         ("sha256:jcs:v1:" + "0" * 64, snapshot_id))
             with RolloutCheckpointSaver(resolver.sessions_root) as cold:
                 with pytest.raises(ResourceActivationStoreError) as caught:
@@ -141,13 +142,13 @@ async def test_committed_lineage_corruption_rejects_public_read_and_cold_restore
             assert original_source.strip() not in rejected.text and current_source.strip() not in rejected.text
             assert canonical.read_bytes() == canonical_before
             assert {row.assembly_id: canonical_json_bytes(row.to_dict())
-                    for row in saver.list_context_assemblies(session, thread)} == originals
+                    for row in read_retained_request_snapshots(saver._storage, session, thread)} == originals
             failures.append({"fault": fault, "restore_code": caught.value.code, "response": failure})
         finally:
             # 恢复原件仅用于隔离故障场景，不代表产品提供自动修复能力。
             lineage_path.write_bytes(lineage_bytes)
             with sqlite3.connect(database) as connection:
-                connection.execute("UPDATE resource_activation_snapshots SET lineage_manifest_digest=? WHERE activation_snapshot_id=?",
+                connection.execute("UPDATE resource_activation_snapshot_facts SET lineage_manifest_digest=? WHERE facts_id=(SELECT facts_id FROM resource_activation_snapshots WHERE activation_snapshot_id=?)",
                     (manifest_digest, snapshot_id))
 
     agents.unlink()

@@ -30,21 +30,23 @@ function desktopQuitChannel(id) {
   return `\\\\.\\pipe\\BoxTeam-desktop-quit-${id}`;
 }
 
+/** @param {string} root @param {string} boxteamHome */
 export function previewWindowsStartupUpgrade(root, boxteamHome) {
   const incoming = path.join(root, '.boxteam-incoming', 'runtime');
+  /** @param {...string} parts */
   const stagedOrRetained = (...parts) => {
     const staged = path.join(incoming, ...parts);
     return existsSync(staged) ? staged : path.join(root, 'runtime', ...parts);
   };
-  const application = path.join(incoming, 'application');
-  // 解释器和依赖可复用原组件，配置预检始终读取候选程序。
+  const application = stagedOrRetained('application');
+  // 每个路径都按候选计划选取；仅更新运行时也可复用原应用和配置。
   const preview = execFileSync(stagedOrRetained('python', 'python.exe'),
     ['-I', '-S', '-B', '-X', 'utf8', '-c',
       'import sys, site; site.addsitedir(sys.argv.pop()); sys.path.insert(0, sys.argv.pop()); from configs.cli import main; main()',
       'migrate', '--preview', '--project-root', application, application,
       stagedOrRetained('python', 'Lib', 'site-packages')],
     { cwd: application, env: { ...process.env, BOXTEAM_HOME: boxteamHome,
-      BOXTEAM_RUNTIME_MANIFEST: path.join(incoming, 'runtime-manifest.json') }, encoding: 'utf8',
+      BOXTEAM_RUNTIME_MANIFEST: stagedOrRetained('runtime-manifest.json') }, encoding: 'utf8',
       windowsHide: true, timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
   const report = JSON.parse(preview);
   if (report.read_only !== true || typeof report.upgrade_required !== 'boolean') {
@@ -216,16 +218,17 @@ async function closeInstalledDesktop(root, boxteamHome) {
 /** @typedef {{
  * readLauncherLock(home: string): {value: {manifest_path: string; pid: number; token: string}} | null;
  * processIsAlive(pid: number): boolean;
- * stopLauncher(options: {boxteamHome: string; expectedToken: string; allowForce: boolean}): Promise<unknown>;
+ * stopLauncher(options: {boxteamHome: string; expectedToken: string; allowForce: boolean; requireIdle?: boolean}): Promise<{status: string}>;
  * }} InstalledLauncherOwner */
 
 /**
  * 实例身份和停止沿用 Launcher owner。
- * @param {{ installationRoot: string; environment?: NodeJS.ProcessEnv; boxteamHome?: string;
+ * @param {{ installationRoot: string; environment?: NodeJS.ProcessEnv; boxteamHome?: string; requireIdle?: boolean;
  *   loadOwner?: (root: string) => Promise<InstalledLauncherOwner> }} options
  */
 export async function stopInstalledWindowsLauncher({ installationRoot, environment = process.env,
   boxteamHome = path.resolve(environment.BOXTEAM_HOME?.trim() || path.join(homedir(), '.boxteams')),
+  requireIdle = false,
   loadOwner = async root => ({
     ...await import(pathToFileURL(path.join(root, 'launcher/src/instance-lock.mjs')).href),
     ...await import(pathToFileURL(path.join(root, 'launcher/src/stop.mjs')).href),
@@ -240,25 +243,27 @@ export async function stopInstalledWindowsLauncher({ installationRoot, environme
   }
   const owner = await loadOwner(root);
   const lock = owner.readLauncherLock(boxteamHome);
-  if (lock === null) return;
+  if (lock === null) return true;
   const manifest = path.join(root, 'runtime/runtime-manifest.json');
   if (path.relative(manifest, path.resolve(lock.value.manifest_path)) !== '') {
     if (owner.processIsAlive(lock.value.pid)) {
       throw new Error(`同一 Home 的后台属于其它安装，未停止：${lock.value.manifest_path}。请先关闭该实例再安装。`);
     }
-    return;
+    return true;
   }
   await access(manifest);
-  await owner.stopLauncher({ boxteamHome, expectedToken: lock.value.token, allowForce: false });
+  const outcome = await owner.stopLauncher({ boxteamHome, expectedToken: lock.value.token, allowForce: false,
+    ...(requireIdle && { requireIdle }) });
+  return outcome.status !== 'blocked';
 }
 
 // 在线更新也会把该模块打进 worker，只有独立维护脚本才执行下面的入口。
 if (!process.versions.electron && process.argv[1] && path.basename(process.argv[1]) === 'windows-lifecycle.mjs' &&
     import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const [, , installationRoot, mode, installLog] = process.argv;
-  if (!installationRoot || (mode !== undefined && !['--close-desktop', '--preview-upgrade'].includes(mode)) ||
-      (mode === '--preview-upgrade' ? !installLog : installLog !== undefined) || process.argv.length > 5) {
-    throw new Error('用法：windows-lifecycle.mjs <已安装程序目录> [--close-desktop|--preview-upgrade <安装日志>]');
+  if (!installationRoot || !['--close-desktop', '--preview-upgrade', '--stop', '--stop-when-idle'].includes(mode) ||
+      (mode === '--close-desktop' ? installLog !== undefined : !installLog) || process.argv.length > 5) {
+    throw new Error('用法：windows-lifecycle.mjs <已安装程序目录> --close-desktop | (--preview-upgrade|--stop|--stop-when-idle) <安装日志>');
   }
   // 默认 Home 跟随实际用户目录。Windows 的目录短名或联接不能成为另一个 Electron 实例身份。
   const boxteamHome = path.resolve(process.env.BOXTEAM_HOME?.trim() || path.join(await realpath(homedir()), '.boxteams'));
@@ -267,15 +272,19 @@ if (!process.versions.electron && process.argv[1] && path.basename(process.argv[
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = error instanceof DesktopQuitError ? error.exitCode : 1;
     });
-  } else if (mode === '--preview-upgrade') {
+  } else {
     try {
-      previewWindowsStartupUpgrade(path.resolve(installationRoot), boxteamHome);
+      if (mode === '--preview-upgrade') {
+        previewWindowsStartupUpgrade(path.resolve(installationRoot), boxteamHome);
+      } else {
+        const stopped = await stopInstalledWindowsLauncher({ installationRoot, boxteamHome, requireIdle: mode === '--stop-when-idle' });
+        if (!stopped) process.exitCode = 25;
+      }
     } catch (error) {
       // nsExec 的返回文本受代码页和 NSIS 字符串长度限制；直接写入同一份 UTF-16 安装日志。
-      appendFileSync(installLog, (error.stderr?.trim() || error.message) + '\r\n', 'utf16le');
+      const stderr = /** @type {{ stderr?: string }} */ (error)?.stderr;
+      appendFileSync(installLog, (stderr?.trim() || (error instanceof Error ? error.message : String(error))) + '\r\n', 'utf16le');
       process.exitCode = 1;
     }
-  } else {
-    await stopInstalledWindowsLauncher({ installationRoot, boxteamHome });
   }
 }

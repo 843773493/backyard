@@ -102,8 +102,8 @@ export async function threadReferenceContract(mode) {
         }
         const item = picker.items.find(candidate => candidate.id === input.resource.toString());
         if (!item) throw new Error(`最近打开没有发布 Thread 候选: ${JSON.stringify(picker.items.map(candidate => candidate.id))}`);
-        const copyButton = item.buttons?.find(button => button.tooltip === '复制资源 URI');
-        if (!copyButton) throw new Error('最近打开 Thread 候选缺少既有“复制资源 URI”按钮');
+        const copyButton = item.buttons?.find(button => button.tooltip === '复制资源链接');
+        if (!copyButton) throw new Error('最近打开 Thread 候选缺少既有“复制资源链接”按钮');
         buttons.fire({ item, button: copyButton });
         await Promise.all(commandPromises);
         return { requests, clipboard, errors, commandIds, buttonLabels: item.buttons.map(button => button.tooltip),

@@ -89,7 +89,7 @@ export function useSessionCreationActions(context: SessionLifecycleContext) {
             Object.assign(next, resetAgentStateFields(next));
           }
           appendFrontendEvent(
-            next.eventQueuesBySession,
+            next.eventQueuesByThreadScope,
             session.session_id,
             "session_created",
             t('navigation.sessions.create'),

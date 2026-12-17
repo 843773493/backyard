@@ -16,7 +16,7 @@ def upgrade_control_v23(connection: sqlite3.Connection) -> None:
         ):
             if connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
                 raise ValueError(f"dev 控制库含未登记的旧任务来源: {table}")
-        connection.execute(load_sql("app.core.session_control_store", "migrations/collaboration_team_memberships.sql"))
+        connection.execute(load_sql("app.core.session_control_store", "migrations/v23_sqlite_to_v24_sqlite.sql"))
         connection.execute("PRAGMA user_version=24")
         if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok" or connection.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("控制库候选完整性校验失败")

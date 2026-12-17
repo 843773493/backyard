@@ -134,7 +134,7 @@ async def relay_communication(
             if not isinstance(source, dict):
                 raise TypeError("通信 relay 缺少 source")
             service.session_main.require_local_source(service.gateway_id, source)
-            target = GrantTarget(payload.target.gateway_id, payload.target.workspace_id, payload.target.session_id)
+            target = GrantTarget(**asdict(payload.target))
         if (payload.operation == "wait") != (wait_deadline_at is not None):
             raise ValueError("只有 wait relay 必须提供来源 Workspace 的传输期限")
         with ExitStack() as stack:

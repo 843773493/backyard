@@ -1,6 +1,7 @@
 import { useId, useRef, type FormEvent, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { settingCompletion } from './settingCompletion.js';
+import { SearchDropdownField } from '../overlays/SearchDropdownField.js';
 
 interface OptionSchema {
   type?: string | string[];
@@ -179,14 +180,12 @@ export function ModelRequestParameterFields({ schema, protocol, local, inherited
   };
   return <>
     {efforts.length ? <label className="configuration-entity-field">{t('configuration.options.reasoningEffort')}
-      <select aria-label={t('configuration.options.reasoningEffort')} value={effort === null ? omitValue : typeof effort === 'string' ? effort : ''}
-        disabled={disabled} onChange={event => edit(reasoning,
-          event.target.value === omitValue ? null : event.target.value || undefined)}>
-        <option value="">{t('configuration.entities.inherit')}</option>
-        {efforts.includes(null) ? <option value={omitValue}>{t('configuration.options.omit')}</option> : null}
-        {efforts.filter((value): value is string => typeof value === 'string').map(value =>
-          <option key={value} value={value}>{t(`configuration.reasoningEffort.${value}`)}</option>)}
-      </select>
+      <SearchDropdownField label={t('configuration.options.reasoningEffort')} disabled={disabled}
+        selected={effort === null ? omitValue : typeof effort === 'string' ? effort : ''}
+        fixed={[{ id: '', label: t('configuration.entities.inherit') },
+          ...(efforts.includes(null) ? [{ id: omitValue, label: t('configuration.options.omit') }] : [])]}
+        items={efforts.flatMap(id => typeof id === 'string' ? [{ id, label: t(`configuration.reasoningEffort.${id}`) }] : [])}
+        onSelect={({ id }) => edit(reasoning, id === omitValue ? null : id || undefined)} />
       <small>{effort === undefined && typeof lowerEffort === 'string'
         ? t('configuration.options.reasoningEffortInherited', t(`configuration.reasoningEffort.${lowerEffort}`))
         : effort === null || effort === undefined && lowerEffort === null
@@ -198,17 +197,18 @@ export function ModelRequestParameterFields({ schema, protocol, local, inherited
       {[...keys].flatMap(name => {
         const local = own.get(name), parent = lower.get(name)?.[0];
         const conflict = (local?.length ?? 0) > 1;
-        const rows = (local ?? [[name, undefined] as const]).map(([key, value]) => {
+        return (local ?? [[name, undefined] as const]).map(([key, value], index) => {
           const label = conflict ? key : name;
           return <section key={key} className="configuration-request-parameter" data-parameter={label}>
-            <strong>{label}</strong><small>{t(value === undefined ? 'configuration.entities.inherit' : value === null ? 'configuration.options.omitted' : 'configuration.options.explicit')}</small>
+            <strong>{label}</strong>{conflict && index === 0
+              ? <small className="failure-summary" role="alert">{t('configuration.options.parameterAliasConflict')}</small>
+              : <small>{t(value === undefined ? 'configuration.entities.inherit' : value === null ? 'configuration.options.omitted' : 'configuration.options.explicit')}</small>}
             <JsonOption label={t('configuration.options.parameterValue', label)} value={value} inherited={parent?.[1]}
               inheritedSource={parent && sourceOf(parent[0])} disabled={disabled}
               onEdit={next => onEdit(key, next)}
               actions={<button type="button" disabled={disabled} onClick={() => onEdit(key, null)}>{t('configuration.options.omit')}</button>} />
           </section>;
         });
-        return conflict ? [<small role="alert" key={`alias-conflict-${name}`}>{t('configuration.options.parameterAliasConflict')}</small>, ...rows] : rows;
       })}
       <form className="configuration-parameter-add" onSubmit={addParameter}>
         <label className="configuration-entity-field">{t('configuration.options.parameterName')}
@@ -284,8 +284,9 @@ export function ModelOptionFields({ schema, parameterSchema, read, inherited, di
     <div className="configuration-model-options">
       {advanced}
       <details className="configuration-option-section"><summary>{t('configuration.options.capabilities')}</summary>
-      <p>{t('configuration.catalog.autoCapabilities')}</p>
-      {capabilityFeedback}
+      <div className="panel-feedback-host" style={{ paddingInlineEnd: 24 }}><p>{t('configuration.catalog.autoCapabilities')}</p>
+        <span className="feedback-corner">{capabilityFeedback}</span>
+      </div>
       <div className="configuration-form-grid">
       {Object.entries(apiMode?.model_info.properties ?? {}).map(([key, field]) => {
         const path = ['api_mode', 'model_info', key], value = read(path);

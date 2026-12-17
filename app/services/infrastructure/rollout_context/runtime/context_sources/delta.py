@@ -51,7 +51,8 @@ class SourceDeltaMixin:
             kind: Literal["activation", "delta", "rebuild"] = state.pending_kind or (
                 "activation" if previous_content is None else "delta"
             )
-            if kind not in {"activation", "rebuild"} and previous_content is not None:
+            if (kind not in {"activation", "rebuild"} and previous_content is not None
+                    and (state.descriptor is None or not state.descriptor.full_updates)):
                 content = _source_update_content(
                     state.name, state.latest_visible_committed_revision, state.latest_revision,
                     previous_content, content,

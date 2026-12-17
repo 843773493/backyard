@@ -58,7 +58,7 @@ class ContextPlanRegistryStorageMixin:
         with self._storage.write_connection(plan.session_id, plan.thread_id, checkpoint_ns) as connection:
             connection.execute("BEGIN IMMEDIATE")
             registered = revise_registration(
-                connection, plan, expected_revision=expected_revision
+                connection, plan, expected_revision=expected_revision,
             )
             self._storage._commit_connection(connection)
             return registered
@@ -73,18 +73,16 @@ class ContextPlanRegistryStorageMixin:
     ) -> ContextPlanRegistration:
         with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
             self._storage._require_current_rollout_format(connection)
-            current = connection.execute(
+            matches = connection.execute(
+                "SELECT session_id,thread_id FROM ("
                 "SELECT session_id,thread_id FROM context_plans WHERE plan_id=? "
-                "AND session_id=? AND thread_id=?", (plan_id, session_id, thread_id),
-            ).fetchone()
-            if current is None:
-                matches = connection.execute(
-                    "SELECT session_id,thread_id FROM context_plans WHERE plan_id=? LIMIT 2",
-                    (plan_id,),
-                ).fetchall()
-                if not matches:
-                    raise KeyError(f"context plan 不存在: {plan_id}")
-                if len(matches) != 1:
-                    raise ValueError("source-mismatch: 历史 plan 必须携带唯一精确 scope")
-                current = matches[0]
+                "UNION ALL SELECT session_id,thread_id FROM context_assemblies WHERE plan_id=? "
+                "AND retired_plan_creation_key IS NOT NULL) "
+                "ORDER BY (session_id,thread_id)=(?,?) DESC LIMIT 2", (plan_id, plan_id, session_id, thread_id),
+            ).fetchall()
+            if not matches:
+                raise KeyError(f"context plan 不存在: {plan_id}")
+            current = matches[0]
+            if len(matches) != 1 and current != (session_id, thread_id):
+                raise ValueError("source-mismatch: 历史 plan 必须携带唯一精确 scope")
             return read_registration(connection, *current, plan_id)

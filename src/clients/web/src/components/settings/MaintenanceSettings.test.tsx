@@ -37,8 +37,11 @@ test('展示 Gateway 与工作区单元，并按状态给出类名', async () =>
     'maintenance-state maintenance-state-pending',
   ]);
   expect(rows[1].findAllByType('td')[2].props.children).toBe('演示工作区');
-  expect(view.root.findByProps({ role: 'status' }).props.children.join('')).toContain('离线工作区');
-  expect(view.root.findByProps({ role: 'status' }).props.children.join('')).toContain('管理路由已失效');
+  const trigger = view.root.findAllByType('button').find(item => item.props['aria-haspopup'] === 'dialog')!;
+  expect(trigger.props['aria-label']).toContain('1 个工作区不可用');
+  act(() => trigger.props.onClick());
+  expect(view.root.findByProps({ className: 'panel-feedback-message' }).children.join('')).toContain('离线工作区');
+  expect(view.root.findByProps({ className: 'panel-feedback-message' }).children.join('')).toContain('管理路由已失效');
 });
 
 test('加载失败显示错误，点击刷新重新读取', async () => {

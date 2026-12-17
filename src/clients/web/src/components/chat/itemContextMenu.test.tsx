@@ -108,6 +108,38 @@ describe("Item 原生菜单接线", () => {
     expect(actions.find(action => action.id === "forkItem")!.enabled).toBe(false);
   });
 
+  test("整组工具结果使用最近发布的视图，结果截点由来源解析", async () => {
+    const value = conversation("done");
+    Object.assign(value, { turnId: "turn-tools", threadId: "thread-tools", sourceViewId: "history", sourceViewRevision: 18 });
+    const replies = value.responseItems!;
+    const tools = (["a", "b"] as const).map(id => ({
+      id: `call-${id}`, kind: "tool_call" as const, projection: "detail" as const,
+      status: "completed" as const, tool_call_id: id, tool_name: "inspect", arguments: "{}",
+      source: { message_sequence: 1, item_id: `call-${id}`, model_call_id: "model-call" },
+    }));
+    const results = ["b", "a"].map((id, index) => ({
+      id: `result-${id}`, kind: "tool_result" as const, projection: "streaming" as const,
+      status: "completed" as const, tool_call_id: id, result: id,
+      source: { message_sequence: 0, item_id: `result-${id}`, model_call_id: "model-call",
+        fork_point: { view_id: `committed-${id}`, view_revision: 15 + index } },
+    }));
+    value.responseItems = [...tools, ...results, ...replies];
+    const fork = mock(() => {});
+    let menu: ChatItemMenuRequest | undefined;
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(<ChatItemMenuContext.Provider value={request => { menu = request; }}>
+      <ChatTurn {...chatTurnProps(value)} onForkConversation={fork} />
+    </ChatItemMenuContext.Provider>); });
+    try {
+      await act(async () => { renderer.root.findByProps({ className: "chat-thinking-toggle" }).props.onClick(); });
+      renderer.root.findByProps({ className: "chat-activity-group" }).findByType("button").props.onKeyDown(menuEvent());
+      await menu!.actions.find(action => action.id === "tool_result:forkItemChildThread")!.run();
+      expect(fork).toHaveBeenCalledWith({ workspaceId: "gw_test", sessionId: value.sessionId,
+        threadId: "thread-tools", sourceViewId: "committed-a", sourceViewRevision: 16,
+        groupItemIds: ["result-a", "result-b"], quickDestination: "child_thread" });
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("右键只打开菜单，原始消息按显式操作加载；忙碌时编辑操作禁用", async () => {
     const value = conversation("done");
     value.userMessage = { ...value.userMessage!, content: "", metadata: { internal: true } };

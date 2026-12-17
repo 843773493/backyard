@@ -9,7 +9,7 @@ import { parse } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-import { localModelOptions } from '../../../support/workbench/settings.mjs';
+import { chooseConfigurationScope, localModelOptions } from '../../../support/workbench/settings.mjs';
 
 const fixture = JSON.parse(process.env.BOXTEAM_ENTITIES_FIXTURE);
 const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
@@ -149,14 +149,12 @@ try {
   const toc = settings.locator('.settings-toc-container');
   const selectedCategory = toc.locator('.monaco-list-row.selected .settings-toc-entry');
   const row = label => toc.locator('.monaco-list-row').filter({ has: page.getByText(label, { exact: true }) });
-  const selectors = settings.locator('.settings-category-context select');
-  const scope = selectors.nth(1); // 原生 SelectBox 的自定义下拉部分不暴露为 combobox。
-  const scopeText = () => scope.evaluate(element => element.selectedOptions[0]?.textContent);
-  const chooseScope = async label => {
-    await scope.click();
-    await page.locator('.select-box-dropdown-list-container:visible').getByText(label, { exact: true }).click();
-  };
-  const contextBefore = await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent));
+  const target = settings.locator('.settings-category-context .management-target-control button');
+  const scope = settings.getByRole('button', { name: '配置范围', exact: true });
+  const scopeText = () => scope.textContent();
+  const chooseScope = label => chooseConfigurationScope(page, scope, label);
+  const selectedContext = async () => [await target.textContent(), await scopeText()];
+  const contextBefore = await selectedContext();
   const previousScope = await scopeText();
   const agentRow = row('Agent 管理');
   await agentRow.locator('.monaco-tl-twistie').click();
@@ -172,7 +170,7 @@ try {
   await expect(appearance.getByRole('heading', { name: '背景', exact: true })).toBeVisible();
   await expect(settings.locator('.settings-target-container')).toBeHidden();
   await expect(settings.locator('.settings-management-actions:visible').getByRole('button')).toHaveCount(0);
-  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  assert.deepEqual(await selectedContext(), contextBefore);
   await page.screenshot({ path: path.join(artifacts, 'appearance-integrated.png') });
   const editorRow = toc.getByText('编辑器与文件', { exact: true });
   const clientToggle = row('界面与编辑器').locator('.monaco-tl-twistie');
@@ -209,7 +207,7 @@ try {
   await page.keyboard.press('Backspace');
   await toc.getByText('模型与 Provider', { exact: true }).click();
   await expect(form('providers')).toBeVisible();
-  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  assert.deepEqual(await selectedContext(), contextBefore);
 
   const directoryState = () => toc.locator('.monaco-list-row').evaluateAll(items => items.map(item =>
     [item.textContent, item.getAttribute('aria-expanded'), item.getAttribute('aria-selected')]));
@@ -231,13 +229,13 @@ try {
   await expect(form('providers')).toBeVisible();
   await expect(searchInput).toContainText('@id:boxteam.appearance');
   await expect(form('providers').locator('.settings-group-title-label')).toHaveText('模型与 Provider');
-  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  assert.deepEqual(await selectedContext(), contextBefore);
   const providers = form('providers');
   await providers.getByRole('searchbox', { name: '搜索已配置的服务' }).fill('backup_3');
   await providers.locator('.configuration-definition-selector nav').getByRole('button').click();
   await expect(providers.locator('article[data-definition-id]')).toHaveAttribute('data-definition-id', 'backup_3');
   await expect(selectedCategory).toHaveText('模型与 Provider');
-  assert.deepEqual(await selectors.evaluateAll(items => items.map(item => item.selectedOptions[0]?.textContent)), contextBefore);
+  assert.deepEqual(await selectedContext(), contextBefore);
   await page.screenshot({ path: path.join(artifacts, 'settings-hierarchy.png') });
   await page.setViewportSize({ width: 560, height: 840 });
   await expect(settings.locator('.settings-compact-navigation select')).toBeVisible();
@@ -796,6 +794,7 @@ try {
     }
   }
   result.phase = 'workspace-session-defaults';
+  const settingsOptions = page.locator('.boxteam-search-dropdown').getByRole('listbox');
   await command('boxteam.settings.agents', location, 'coder');
   await expect(form('agents')).toBeVisible();
   const beforeDefaults = (await api(sourceUrl, fixture)).data;
@@ -806,8 +805,8 @@ try {
   assert(coder && !coder.workspace_default, 'fixture必须提供与原默认值不同的 coder');
   const planId = coder.default_model_plan_id;
   // 来源 default_agent 保留为未保存草稿；会话默认值仍使用当前 active 定义和独立 owner。
-  await agent.getByRole('button', { name: '配置来源默认 Agent', exact: true }).click();
-  await options.getByText(coder.name, { exact: true }).click();
+  await agent.getByRole('button', { name: '配置中的默认 Agent', exact: true }).click();
+  await settingsOptions.getByText(coder.name, { exact: true }).click();
   await expect(page.locator('.tabs-container .tab.active')).toHaveClass(/\bdirty\b/);
   const sourceWritesBeforeDefaults = result.writes.length;
   const defaultsWrites = [];
@@ -820,16 +819,16 @@ try {
       } });
     }
   });
-  const openDefaults = () => agent.getByRole('button', { name: '工作区当前默认 Agent', exact: true }).click();
+  const openDefaults = () => agent.getByRole('button', { name: '此工作区实际使用的默认 Agent', exact: true }).click();
   await openDefaults();
-  await expect(options).toBeVisible();
+  await expect(settingsOptions).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(options).toBeHidden();
+  await expect(settingsOptions).toBeHidden();
   assert.equal(defaultsWrites.length, 0, '取消默认值选择必须零 PUT');
   await openDefaults();
   const agentDefaultResponse = page.waitForResponse(response => response.request().method() === 'PUT'
     && new URL(response.url()).pathname === '/api/v1/agents/workspace-default');
-  await options.getByText(coder.name, { exact: true }).click();
+  await settingsOptions.getByText(coder.name, { exact: true }).click();
   const changedAgent = await agentDefaultResponse, changedAgentEnvelope = await changedAgent.json();
   assert.equal(changedAgent.status(), 200);
   assert.equal(changedAgentEnvelope.request_id, changedAgent.headers()['x-request-id']);
@@ -841,7 +840,7 @@ try {
   const plan = plans.find(item => item.model_plan_id === planId);
   assert(plan);
   await agent.getByRole('button', { name: '工作区有效默认方案', exact: true }).click();
-  await options.getByText(plan.name, { exact: true }).click();
+  await settingsOptions.getByText(plan.name, { exact: true }).click();
   const changedPlan = await planDefaultResponse, changedPlanEnvelope = await changedPlan.json();
   assert.equal(changedPlan.status(), 200);
   assert.equal(changedPlanEnvelope.request_id, changedPlan.headers()['x-request-id']);

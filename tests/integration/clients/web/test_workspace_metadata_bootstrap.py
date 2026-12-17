@@ -116,7 +116,7 @@ async def test_workspace_metadata_without_root_initializes_real_web(
     shortcut = await client.post(f"/api/v1/sessions/{session_id}/file-tree-shortcuts",
                                  json={"path": str(external), "label": "未注册目录"})
     assert shortcut.status_code == 200, shortcut.text
-    root_uri = shortcut.json()["data"]["effective_shortcuts"][0]["path"]
+    root_uri = shortcut.json()["data"]["session_shortcuts"][0]["path"]
     assert root_uri.startswith("boxteam://gateway/")
     assert str(external) not in shortcut.text
     responses = {}

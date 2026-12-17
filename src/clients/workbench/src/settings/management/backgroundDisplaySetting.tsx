@@ -1,3 +1,5 @@
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
+import { BusyLabel } from '../../../../web/src/components/feedback/ActionButton.js';
 import { useState, type CSSProperties } from 'react';
 import { formatNumber, t } from '../../../../shared/core/i18n/index.js';
 import TooltipButton, { TooltipText } from '../../../../web/src/components/overlays/TooltipButton.js';
@@ -103,11 +105,11 @@ export function BackgroundDisplaySetting({ resolved, override, busy, previewVisi
   return <form className="appearance-display" onSubmit={event => { event.preventDefault(); void save(); }}>
     <div className="appearance-display-preview-heading">
       <span>{t(scene ? 'appearance.displayScenePreview' : 'appearance.displayPreview')}</span>
+      {previewError ? <PanelFeedback message={errorSummary(previewError)} /> : null}
       <small aria-live="polite">{t(dirty ? 'appearance.displayDraft' : 'appearance.displaySaved')}</small>
     </div>
     <p className="appearance-preview-accessible">{t('appearance.displayHighContrast')}</p>
-    {style && <div className="appearance-background-preview" style={style} aria-hidden="true" />}
-    {previewError ? <p className="bt-error-notice" role="alert">{errorSummary(previewError)}</p> : null}
+    {previewVisible && <div className="appearance-background-preview" style={style} aria-hidden="true" />}
     <div className="appearance-display-fields">
       {!scene && <>
         <div className="appearance-field appearance-position" role="group" aria-label={t('gateway.theme.position')}>
@@ -168,13 +170,13 @@ export function BackgroundDisplaySetting({ resolved, override, busy, previewVisi
       </div>
     </div>
     <div className="appearance-actions">
-      <button type="submit" className="button-with-icon appearance-display-apply" disabled={!dirty || lock || Boolean(previewError)}>{t('appearance.applyDisplay')}</button>
+      <button type="submit" className="button-with-icon appearance-display-apply" disabled={!dirty || lock || Boolean(previewError)}><BusyLabel busy={saving} label={t('appearance.applyDisplay')} progress={t('dialogs.processing')} /></button>
+      {error ? <PanelFeedback message={errorSummary(error)} /> : null}
       {dirty && <button type="button" className="button-with-icon" disabled={lock}
         onClick={() => { setDraft({}); setError(undefined); }}>{t('appearance.displayDiscard')}</button>}
       <button type="button" className="appearance-follow-field" onClick={openJson}>
         {t(customPosition || customSize || colorMode === CUSTOM ? 'appearance.displayCustomJson' : 'appearance.displayAdvanced')}
       </button>
     </div>
-    {error ? <p className="bt-error-notice" role="alert">{errorSummary(error)}</p> : null}
   </form>;
 }

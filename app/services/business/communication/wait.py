@@ -1,4 +1,4 @@
-"""跨 Session wait_for_session 的 typed 合同。
+"""跨 Session wait_for_thread 的 typed 合同。
 
 覆盖 selector（至多一个）、timeout 边界（1-300 秒，默认 60）、
 可恢复 DurableDeadline（UTC/monotonic origin 分离）与状态聚合/
@@ -178,7 +178,7 @@ class WaitObservation:
 
 @dataclass(frozen=True, slots=True)
 class WaitForSessionResult:
-    """wait_for_session 的返回合同；observed 保留真实状态，不猜测未返回对象。"""
+    """wait_for_thread 的返回合同；observed 保留真实状态，不猜测未返回对象。"""
 
     status: WaitTopStatus
     target: GlobalThreadAddress

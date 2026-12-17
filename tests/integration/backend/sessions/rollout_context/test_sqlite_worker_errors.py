@@ -44,6 +44,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
     fork_gateway_request_context,
     production_fork_container,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ['fork_execution_message', 'fork_execution_source', 'fork_gateway_request_context', 'production_fork_container']
 
@@ -65,7 +66,7 @@ async def test_public_fork_worker_failure_preserves_history_and_retry(
         checkpoint = context.saver.get_tuple(build_checkpoint_config(source.thread_id))
         assert checkpoint is not None
         source_messages = await acheckpoint_messages(context.saver, checkpoint)
-    assemblies = context.saver._storage.assemblies.list_context_assemblies(source.session_id, source.thread_id)
+    assemblies = read_retained_request_snapshots(context.saver._storage, source.session_id, source.thread_id)
     assert assemblies
     visible = {item.session_id for item in (await container.session_service.list()).items}
     spawn, capture = worker.spawn_owned_process, OwnedProcess.capture

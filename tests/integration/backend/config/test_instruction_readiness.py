@@ -25,6 +25,7 @@ from tests.support.resource_owners.workspace_lifespan import (
 from tests.support.resource_owners.workspace_lifespan import (
     mounted_case as mounted_case,  # noqa: PLC0414 - 工作区和产物归本文件。
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.fixture
@@ -104,7 +105,7 @@ async def test_failed_file_blocks_new_execution_without_persisting_native_diagno
             saver = selected.checkpointer
             sealed = {
                 item.assembly_id: canonical_json_bytes(item.to_dict())
-                for item in saver.list_context_assemblies(session_id, thread_id)
+                for item in read_retained_request_snapshots(saver._storage, session_id, thread_id)
             }
             assert sealed and controller.transport.call_count == 1
             inputs = config._instruction_inputs
@@ -153,7 +154,7 @@ async def test_failed_file_blocks_new_execution_without_persisting_native_diagno
                 assert controller.transport.call_count == 2
                 current = {
                     item.assembly_id: canonical_json_bytes(item.to_dict())
-                    for item in saver.list_context_assemblies(session_id, thread_id)
+                    for item in read_retained_request_snapshots(saver._storage, session_id, thread_id)
                 }
                 assert {key: current[key] for key in sealed} == sealed
             finally:

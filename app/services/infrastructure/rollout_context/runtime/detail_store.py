@@ -230,12 +230,14 @@ class ContextPlanDetailStore:
         thread_id: str,
         expired_before: datetime,
         allowed_refs: Iterable[DetailRef],
+        retired_refs: frozenset[DetailRef] = frozenset(),
     ) -> tuple[DetailRef, ...]:
         return self._removal.gc(
             session_id=session_id,
             thread_id=thread_id,
             expired_before=expired_before,
             allowed_refs=allowed_refs,
+            retired_refs=retired_refs,
         )
 
 

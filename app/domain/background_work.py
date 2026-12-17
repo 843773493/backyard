@@ -19,7 +19,6 @@ class BackgroundMessageDTO(BaseModel):
     message_id: str
     session_id: str
     thread_id: str
-    agent_id: str
     source_id: str
     kind: BackgroundMessageKind
     content: str
@@ -36,7 +35,6 @@ class BackgroundToolResultIdentity(BaseModel):
 class BackgroundMessageBatchMetadata(BaseModel):
     session_id: str
     thread_id: str
-    agent_id: str
     consumption_id: str
     source_id: str | None = None
     interrupted: bool = False
@@ -77,6 +75,8 @@ class PersistentTaskEvaluationOwner(BaseModel):
 
     task_id: str = Field(min_length=1)
     run_id: str = Field(min_length=1)
+    batch_key: str | None = Field(default=None, min_length=1, max_length=128, exclude_if=lambda value: value is None)
+    recovery_attempt: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 @dataclass(slots=True)

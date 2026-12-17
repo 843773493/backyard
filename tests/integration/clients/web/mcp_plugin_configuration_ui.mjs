@@ -406,7 +406,7 @@ try {
   await selectPluginSource(page, 'gateway_mutable_override');
   await expect(settings).toBeVisible();
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.gatewayId);
-  await expect(settings.locator('.settings-category-context select[aria-label="配置范围"] option:checked')).toHaveText('Gateway 设置');
+  await expect(settings.locator('.settings-category-context .settings-scope-button')).toHaveText('Gateway 设置');
   await expect(settings.locator('.search-container .view-lines')).toHaveText('plugins.sources.entries');
   await expect(settings.locator('[data-key="plugins.sources.entries"]')).toBeVisible();
   const api = (url, options = {}) => page.evaluate(async ({ url, options, gatewayId }) => {

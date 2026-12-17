@@ -13,7 +13,6 @@ from app.services.infrastructure.resource_platform.virtual_resources.resolver im
     ResourceUriResolveError,
 )
 from app.services.infrastructure.resource_platform.virtual_resources.values import (
-    CONTEXT_ASSEMBLY_IDENTITY_NAMESPACE,
     SESSION_RESOURCE_IDENTITY_NAMESPACE,
     ResourceIdentity,
     derive_resource_identity,
@@ -144,17 +143,6 @@ def gateway_session_inventory_identity(gateway_id: str) -> ResourceIdentity:
         SESSION_RESOURCE_IDENTITY_NAMESPACE,
         "gateway-inventory",
         gateway_id,
-    )
-
-
-def context_assembly_identity(
-    resource_identity: ResourceIdentity,
-    assembly_id: str,
-) -> ResourceIdentity:
-    return derive_resource_identity(
-        CONTEXT_ASSEMBLY_IDENTITY_NAMESPACE,
-        str(resource_identity),
-        assembly_id,
     )
 
 

@@ -1,14 +1,14 @@
 import { app, BrowserWindow, dialog, Menu, session, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
-import { access, readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, resolve, join, relative } from 'node:path';
 import { once } from 'node:events';
 import { createWorkbenchServer } from '../../workbench/scripts/server.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { installedUpdateMenu } from './installed-updates.mjs';
-import { readWindowsTrial } from '../../../../packages/launcher/src/configuration/windows-trial.mjs';
+import { installedUpdates } from './installed-updates.mjs';
+import { clearCommittedWindowsDownload, readWindowsInstalledHome, readWindowsTrial } from '../../../../packages/launcher/src/configuration/windows-trial.mjs';
 import { verifyInstalledWorkspace } from '../../../../packages/launcher/src/gateway/product-readiness.mjs';
 import { reportWindowsDesktopQuit, stopInstalledWindowsLauncher } from '../../../../packaging/installers/windows-lifecycle.mjs';
 
@@ -19,11 +19,44 @@ const trayMode = process.platform === 'win32' && app.isPackaged && app.commandLi
 const quitToken = trayMode ? app.commandLine.getSwitchValue('update-quit') : '';
 const update = trayMode ? readWindowsTrial(installRoot, quitToken || trialToken) : null;
 const trial = quitToken ? null : update;
-const boxteamHome = resolve(update?.boxteamHome || process.env.BOXTEAM_HOME?.trim() || join(homedir(), '.boxteams'));
+const installedHome = trayMode ? readWindowsInstalledHome(installRoot) : null;
+const boxteamHome = resolve(update?.boxteamHome || installedHome || process.env.BOXTEAM_HOME?.trim() || join(homedir(), '.boxteams'));
 const profile = join(boxteamHome, 'clients/electron');
 const gatewayValue = app.commandLine.getSwitchValue('gateway');
 const trayOnly = trayMode && !gatewayValue;
 const showOnLaunch = !trayOnly || app.commandLine.hasSwitch('show-client') || trial !== null;
+/** @type {Promise<void> | undefined} */
+let trialResult;
+
+/** @param {{ workspaceId: string; requestId: string } | { error: string }} outcome */
+function publishTrialResult(outcome) {
+  if (!trial) throw new Error('缺少 Windows 更新试启动事务');
+  const { receipt, id } = trial;
+  return trialResult ??= (async () => {
+    const staged = receipt + '.tmp';
+    await writeFile(staged, JSON.stringify({ id, version: app.getVersion(), pid: process.pid, boxteamHome,
+      ...outcome }), { flag: 'wx', mode: 0o600 });
+    await rename(staged, receipt);
+  })();
+}
+
+/** @param {unknown} cause */
+async function failStartup(cause) {
+  console.error('Electron 工作台启动失败', cause);
+  try {
+    if (trial) {
+      // 安装事务消费试启动结果。进程退出后，安装器才能回滚程序文件。
+      await publishTrialResult({ error: cause instanceof Error ? cause.message : String(cause) });
+    } else if (process.platform === 'win32') {
+      await dialog.showMessageBox({ type: 'error', title: 'BoxTeam 启动失败', message: 'BoxTeam 启动失败', detail: String(cause) });
+    }
+  } catch (error) {
+    console.error('交付 Electron 启动故障失败', error);
+  } finally {
+    app.exit(1);
+  }
+}
+
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
@@ -39,14 +72,7 @@ if (primaryInstance && quitToken && update?.desktopQuitReceipt) {
   app.exit(0);
 } else {
   // 入口求值必须先结束，Electron 才能派发 ready；不能顶层等待 whenReady。
-  void start().catch(async cause => {
-    console.error('Electron 工作台启动失败', cause);
-    if (process.platform === 'win32') {
-      // 启动错误可能长时间无人确认，退出请求仍需由主进程处理。
-      await dialog.showMessageBox({ type: 'error', title: 'BoxTeam 启动失败', message: 'BoxTeam 启动失败', detail: String(cause) });
-    }
-    app.exit(1);
-  });
+  void start().catch(failStartup);
 }
 
 function connectInstalledGateway() {
@@ -136,7 +162,7 @@ async function start() {
   if (!address || typeof address === 'string') throw new Error('Electron 页面服务未绑定回环端口');
   const origin = `http://127.0.0.1:${address.port}`;
   if (!state) await writeFile(stateFile, JSON.stringify({ version: 1, port: address.port }), { flag: 'wx', mode: 0o600 });
-  server.on('error', cause => { console.error('Electron 页面服务失败', cause); app.exit(1); });
+  server.on('error', cause => { void failStartup(cause); });
 
   const partition = session.fromPartition('persist:boxteam');
   partition.setPermissionRequestHandler((_contents, permission, callback, details) => {
@@ -148,13 +174,15 @@ async function start() {
   /** @type {BrowserWindow | null} */
   let mainWindow = null;
   const tray = trayMode ? new Tray(join(rendererRoot, 'out/branding/icon.ico')) : null;
+  const updates = tray && trayOnly ? installedUpdates({ installRoot, boxteamHome, tray, dialog }) : undefined;
+  const stopUpdateChecks = !trial ? updates?.startAutomaticChecks() : undefined;
   tray?.setToolTip('BoxTeam');
   if (tray) tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开 Web 端', click: () => {
       void shell.openExternal(gateway.href).catch(cause => dialog.showErrorBox('无法打开 BoxTeam Web 端', String(cause)));
     } },
     { label: '打开客户端', click: () => showClient() },
-    installedUpdateMenu({ installRoot, boxteamHome, tray }),
+    ...(updates ? [updates.menu] : []),
     { type: 'separator' },
     { label: '退出', click: () => {
       stopOnQuit = trayOnly;
@@ -169,7 +197,10 @@ async function start() {
       if (stopping) return;
       stopping = true;
       // 所有窗口同意关闭后才停后台，保存过程中仍可访问 Gateway。
-      void stopInstalledWindowsLauncher({ installationRoot: installRoot, boxteamHome }).then(() => {
+      void (async () => {
+        if (installedHome && await updates?.installOnQuit()) return;
+        await stopInstalledWindowsLauncher({ installationRoot: installRoot, boxteamHome });
+      })().then(() => {
         stopOnQuit = false;
         app.quit();
       }, cause => {
@@ -180,6 +211,7 @@ async function start() {
       }).finally(() => { stopping = false; });
       return;
     }
+    stopUpdateChecks?.();
     tray?.destroy();
     server.close();
     server.closeAllConnections();
@@ -195,12 +227,33 @@ async function start() {
   const workbenchChrome = process.platform === 'win32' ? {
     // 共享工作台通过 Window Controls Overlay 自行预留按钮空间。
     titleBarStyle: 'hidden', titleBarOverlay: { height: 35 },
-    webPreferences: { ...webPreferences, preload: join(app.getAppPath(), 'window-controls.cjs') },
+    webPreferences: { ...webPreferences, preload: join(app.getAppPath(), 'window-controls.cjs'),
+      additionalArguments: updates ? ['--boxteam-managed-updates'] : [] },
   } : {};
 
   /** @param {BrowserWindow} window @param {string} navigationOrigin @param {boolean} workbench */
   function attachWindow(window, navigationOrigin, workbench) {
     const contents = window.webContents;
+    if (workbench && updates) {
+      const trusted = (/** @type {Electron.WebFrameMain | null} */ frame) => frame && frame === contents.mainFrame
+        && frame.origin === origin && new URL(frame.url).pathname === '/';
+      contents.ipc.handle('boxteam:installed-update', async (event, action) => {
+        if (!trusted(event.senderFrame)) throw new Error('当前页面无权管理本机安装更新');
+        switch (action) {
+          case 'state': return updates.state;
+          case 'check': return updates.check();
+          case 'download': return updates.download();
+          case 'install': await updates.install(); return;
+          case 'cancel': return updates.cancel();
+          default: throw new Error('不支持的安装更新操作');
+        }
+      });
+      const unobserve = updates.observe(state => {
+        const frame = contents.mainFrame;
+        if (trusted(frame)) frame.send('boxteam:installed-update-state', state);
+      });
+      contents.once('destroyed', unobserve);
+    }
     if (workbench && workbenchChrome.titleBarOverlay) {
       let activeColor = '';
       let inactiveColor = '';
@@ -305,7 +358,7 @@ async function start() {
     window.on('closed', () => { mainWindow = null; });
     attachWindow(window, origin, true);
     void window.loadURL(`${origin}/`).then(async () => {
-      if (!trial) return;
+      if (!trial || trialResult) return;
       if (app.getVersion() !== trial.to) throw new Error('试启动桌面版本与安装事务不一致');
       const ready = await verifyInstalledWorkspace(gateway.href);
       const deadline = performance.now() + 75_000;
@@ -316,13 +369,15 @@ async function start() {
       if (performance.now() >= deadline) throw new Error('试启动工作台未完成加载');
       const workspaceId = await window.webContents.executeJavaScript('globalThis.boxteamWorkbenchLifecycle.waitUntilReady()');
       if (workspaceId !== ready.workspaceId) throw new Error('试启动桌面与 Gateway 的当前工作区不一致');
-      const receipt = { id: trial.id, version: app.getVersion(), pid: process.pid, boxteamHome,
-        workspaceId: ready.workspaceId, requestId: ready.requestId };
-      const { rename } = await import('node:fs/promises');
-      const staged = trial.receipt + '.tmp';
-      await writeFile(staged, JSON.stringify(receipt), { flag: 'wx', mode: 0o600 });
-      await rename(staged, trial.receipt);
-    }).catch(cause => { console.error('加载 Electron 工作台失败', cause); app.exit(1); });
+      await publishTrialResult({ workspaceId: ready.workspaceId, requestId: ready.requestId });
+      void clearCommittedWindowsDownload(installRoot, trial).catch(cause => {
+        console.error('Windows 已结算更新的下载缓存清理失败', cause);
+      });
+    }).catch(cause => {
+      if (trial) return failStartup(cause);
+      console.error('加载 Electron 工作台失败', cause);
+      app.exit(1);
+    });
   };
   if (showOnReady) showClient();
 }

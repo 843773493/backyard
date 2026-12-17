@@ -101,17 +101,17 @@ async function waitUntil(label, predicate, timeout = 30000) {
   }
   throw new Error(`等待超时：${label}`);
 }
-async function ownedResourceReply(reply) {
+async function ownedResourceReply(reply, expectedWorkspaceId = workspaceId) {
   assert.equal(reply.status(), 200, await reply.text());
   const headers = await reply.request().allHeaders();
-  assert.equal(headers["x-boxteam-workspace-id"], workspaceId);
+  assert.equal(headers["x-boxteam-workspace-id"], expectedWorkspaceId);
   assert.equal(headers["x-boxteam-target-gateway-id"], gatewayId);
   const body = await reply.json();
   assert.ok(body.request_id);
   assert.equal(body.request_id, reply.headers()["x-request-id"]);
-  assert.equal(body.data.workspace_id, workspaceId);
+  assert.equal(body.data.workspace_id, expectedWorkspaceId);
   result.checks.push({ method: reply.request().method(), path: new URL(reply.url()).pathname,
-    query: new URL(reply.url()).search, gateway_id: gatewayId, workspace_id: workspaceId,
+    query: new URL(reply.url()).search, gateway_id: gatewayId, workspace_id: expectedWorkspaceId,
     request_id: body.request_id, resource_ids: body.data.items?.map(item => item.resource_id) });
   return body.data;
 }
@@ -134,7 +134,8 @@ async function createSession(title) {
 }
 async function terminalPanel() {
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.terminal.focus"));
-  const panel = page.locator(`.native-workspace-panel[data-panel-kind="terminal"][data-workspace-id="${workspaceId}"]`).getByTestId("terminal-panel");
+  const panel = page.locator(`.native-workspace-panel[data-panel-kind="terminal"][data-workspace-id="${workspaceId}"] .native-workspace-panel-content:not([hidden])`)
+    .getByTestId("terminal-panel");
   await panel.waitFor({ state: "visible" });
   return panel;
 }
@@ -1076,12 +1077,40 @@ try {
         && new URL(reply.url()).searchParams.get("kind") === "terminal");
       const terminals = await terminalPanel();
       assert.deepEqual((await ownedResourceReply(await listReply)).items, []);
-      const [createdReply] = await Promise.all([
-        page.waitForResponse(reply => reply.request().method() === "POST"
-          && new URL(reply.url()).pathname === "/api/v1/resources/terminals"),
+      const panelWorkspaceId = required("BOXTEAM_BROWSER_PANEL_WORKSPACE_ID");
+      const panelRoot = page.locator('.native-workspace-panel[data-panel-kind="terminal"]');
+      await panelToolbar.locator('[data-scope-command="boxteam.panel.selectWorkspace"]').click();
+      await page.getByRole("option", { name: "终端面板工作区", exact: true }).click();
+      await expect(panelRoot).toHaveAttribute("data-workspace-id", panelWorkspaceId);
+      const terminalCreated = reply => reply.request().method() === "POST"
+        && new URL(reply.url()).pathname === "/api/v1/resources/terminals";
+      const [panelReply] = await Promise.all([
+        page.waitForResponse(terminalCreated),
         toolbarAction("新建交互终端").click(),
       ]);
+      const panelTerminal = await ownedResourceReply(panelReply, panelWorkspaceId);
+      assert.equal(panelTerminal.source_thread ?? null, null);
+      await expect(panelRoot).toHaveAttribute("data-workspace-id", panelWorkspaceId);
+
+      step = "top-terminal-menu-active-workspace";
+      const menu = page.locator(".part.titlebar").getByRole("menubar").getByRole("menuitem", { name: "终端", exact: true });
+      const newTerminal = page.getByRole("menuitem", { name: "新建终端", exact: true });
+      for (const theme of ["Light Modern", "Dark Modern"]) {
+        await chooseColorTheme(theme);
+        await menu.click({ delay: 150 });
+        await expect(newTerminal).toBeVisible();
+        if (contrastPort) {
+          const contrast = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
+            "--cdp", `http://127.0.0.1:${contrastPort}`, "--selector", ".menubar-menu-items-holder"], { timeout: 35000 });
+          await writeFile(`${artifacts}/terminal-menu-contrast-${theme.startsWith("Light") ? "light" : "dark"}.log`, contrast.stdout + contrast.stderr);
+        }
+        if (theme.startsWith("Light")) await page.keyboard.press("Escape");
+      }
+      const [createdReply] = await Promise.all([
+        page.waitForResponse(terminalCreated), newTerminal.click({ delay: 150 }),
+      ]);
       const terminal = await ownedResourceReply(createdReply);
+      await expect(panelRoot).toHaveAttribute("data-workspace-id", workspaceId);
       assert.deepEqual(terminal.source_thread, other);
       assert.deepEqual(terminal.thread_associations, [other]);
       assert.equal(terminal.retention_scope, "workspace");
@@ -1234,7 +1263,7 @@ try {
         status: document.querySelector("#status-line")?.getAttribute("aria-label")
           || document.querySelector("#status-line")?.textContent,
       }))),
-      notices: await frame.locator(".resource-notice, #status-line").allTextContents(),
+      notices: await frame.locator(".resource-panel .feedback-announcement, #status-line").allTextContents(),
     })));
     await opened.screenshot({ path: `${artifacts}/${phase}-failure-${index}.png`, fullPage: true });
     return { path: new URL(opened.url()).pathname, frames };

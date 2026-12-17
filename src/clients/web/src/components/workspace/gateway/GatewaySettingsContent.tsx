@@ -1,3 +1,4 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { t } from '../../../../../shared/core/i18n/index.js';
 import type { GatewayRequestTarget } from '../../../api/workspaceIdentity';
@@ -8,7 +9,7 @@ import type { ChannelBindingTarget } from '../../../types/protocol_generated/box
 import type { ConnectionMenuAction } from './GatewayConnectionsPanel';
 const Connections = lazy(() => import('./GatewayConnectionsPanel'));
 const Devices = lazy(() => import('./GatewayInboundAccessPanel'));
-const ConnectionDialog = lazy(() => import('./GatewayConnectionDialog'));
+const DeviceAuthorizationDialog = lazy(() => import('./GatewayDeviceAuthorizationDialog'));
 const Channels = lazy(() => import('./channels/GatewayChannelsPanel'));
 
 export type GatewaySettingsPage = 'connections' | 'credentials' | 'channels';
@@ -49,9 +50,9 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
         <div className="gateway-settings-local" aria-label={t('gateway.control.localGatewayConnection')}>
           <span className="codicon codicon-device-desktop" aria-hidden="true" />
           <strong>{t('workbench.managementTarget.local')}</strong>
-          <span>{health?.error ? t('gateway.control.errorStatus') : health?.data ? t('gateway.control.available') : t('gateway.control.loadingPage')}</span>
+          <span>{health?.error ? t('gateway.control.errorStatus') : health?.data ? t('gateway.control.available') : t('gateway.checkingHealth')}</span>
+          {health?.error ? <PanelFeedback message={errorSummary(health.error)} /> : null}
         </div>
-        {health?.error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(health.error)}</p> : null}
         <Connections apiPort={0} gatewayId={props.entryGatewayId} workspaces={props.workspaces} revision={props.revision} reveal={props.revealConnection}
           adding={props.dialog === 'ssh'} onCloseAdd={props.onCloseDialog} onShowActions={props.onShowConnectionActions}
           mutateWorkspaceDirectory={props.mutateWorkspaceDirectory} refreshWorkspaceDirectory={props.refreshWorkspaceDirectory} onRemoteGatewayReconnected={props.onRemoteGatewayReconnected}
@@ -60,7 +61,7 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
         : <Channels key={JSON.stringify([props.target.gateway_id, props.target.gateway_connection_id])}
           target={{ gateway_id: props.target.gateway_id, gateway_connection_id: props.target.gateway_connection_id }} revision={props.revision}
           workspaces={props.workspaces} onShowActions={props.onShowConnectionActions} onOpenThread={props.onOpenChannelThread} />}
-      {props.dialog === 'external-device' ? <ConnectionDialog open apiPort={0} onClose={props.onCloseDialog}
+      {props.dialog === 'external-device' ? <DeviceAuthorizationDialog open apiPort={0} onClose={props.onCloseDialog}
         onDeviceConnectionsChanged={props.onChanged} /> : null}
     </Suspense>
   </div>;

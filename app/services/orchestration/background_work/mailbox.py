@@ -38,7 +38,7 @@ class BackgroundMailbox:
     def __init__(self, *, store: BackgroundWorkStore) -> None:
         self._store = store
         self._consumers = OperationHolderGate(store.sessions_dir, namespace="background_consumers")
-        self._waiters: dict[tuple[str, str, str], set[asyncio.Event]] = {}
+        self._waiters: dict[tuple[str, str], set[asyncio.Event]] = {}
 
     def close_session(self, session_id: str, *, thread_id: str | None = None) -> None:
         active = [key for key, events in self._waiters.items() if key[0] == session_id
@@ -48,15 +48,15 @@ class BackgroundMailbox:
         # durable 邮箱随整个 Session 物理节点删除；关闭连接不丢弃冷历史。
 
     async def emit(
-        self, session_id: str, thread_id: str, agent_id: str, content: str, *,
+        self, session_id: str, thread_id: str, content: str, *,
         message_id: str, kind: BackgroundMessageKind | str = BackgroundMessageKind.normal,
         source_id: str | None = None, payload: dict[str, JsonValue] | None = None,
     ) -> BackgroundMessageDTO:
-        if not message_id or not content or not agent_id:
-            raise ValueError("message_id、content 和 agent selector 必须显式提供")
+        if not message_id or not content:
+            raise ValueError("message_id 和 content 必须显式提供")
         message = BackgroundMessageDTO(
             message_id=message_id, session_id=session_id, thread_id=thread_id,
-            agent_id=agent_id, source_id=source_id or message_id,
+            source_id=source_id or message_id,
             kind=BackgroundMessageKind(kind), content=content, payload=payload or {},
             timestamp=datetime.now(UTC),
         )
@@ -66,24 +66,24 @@ class BackgroundMailbox:
                 return control.emit_background_message(message)
         async with self._store.admission(session_id):
             message = await run_sync_shielded(emit)
-        for waiter in self._waiters.get((session_id, thread_id, agent_id), ()):
+        for waiter in self._waiters.get((session_id, thread_id), ()):
             waiter.set()
         return message
 
     async def list_messages(
-        self, session_id: str, thread_id: str, agent_id: str, *,
+        self, session_id: str, thread_id: str, *,
         source_id: str | None = None, after_message_id: str | None = None, limit: int = 100,
     ) -> list[BackgroundMessageDTO]:
         def read() -> list[BackgroundMessageDTO]:
             self._store.resolve_thread(session_id, thread_id)
             with self._store.control(session_id, read_only=True) as control:
-                return control.list_background_messages(thread_id, agent_id, source_id=source_id,
+                return control.list_background_messages(thread_id, source_id=source_id,
                                                         after_message_id=after_message_id, limit=limit)
         async with self._store.admission(session_id):
             return await run_sync_shielded(read)
 
     async def collect(
-        self, session_id: str, thread_id: str, agent_id: str, *, consumption_id: str,
+        self, session_id: str, thread_id: str, *, consumption_id: str,
         source_id: str | None = None, after_message_id: str | None = None,
         timeout_seconds: int = 300, poll_interval_seconds: float = 1.0,
         stop_on_interrupt: bool = True,
@@ -91,7 +91,7 @@ class BackgroundMailbox:
     ) -> BackgroundMessageBatchDTO:
         async with self._consumers.lock_for(f"{session_id}:{consumption_id}"):
             return await self._collect(
-                session_id, thread_id, agent_id, consumption_id=consumption_id,
+                session_id, thread_id, consumption_id=consumption_id,
                 source_id=source_id, after_message_id=after_message_id,
                 timeout_seconds=timeout_seconds, poll_interval_seconds=poll_interval_seconds,
                 stop_on_interrupt=stop_on_interrupt,
@@ -99,15 +99,15 @@ class BackgroundMailbox:
             )
 
     async def _collect(
-        self, session_id: str, thread_id: str, agent_id: str, *, consumption_id: str,
+        self, session_id: str, thread_id: str, *, consumption_id: str,
         source_id: str | None, after_message_id: str | None, timeout_seconds: int,
         poll_interval_seconds: float, stop_on_interrupt: bool,
         tool_result_identity: BackgroundToolResultIdentity | None,
     ) -> BackgroundMessageBatchDTO:
-        if timeout_seconds <= 0 or poll_interval_seconds <= 0 or not consumption_id or not agent_id:
-            raise ValueError("消费 identity/agent selector 必须显式提供，超时和轮询间隔必须大于 0")
+        if timeout_seconds <= 0 or poll_interval_seconds <= 0 or not consumption_id:
+            raise ValueError("消费 identity 必须显式提供，超时和轮询间隔必须大于 0")
         preimage_hash = sha256_jcs({
-            "session_id": session_id, "thread_id": thread_id, "agent_id": agent_id,
+            "session_id": session_id, "thread_id": thread_id,
             "source_id": source_id, "after_message_id": after_message_id,
             "timeout_seconds": timeout_seconds, "poll_interval_seconds": poll_interval_seconds,
             "stop_on_interrupt": stop_on_interrupt,
@@ -118,7 +118,7 @@ class BackgroundMailbox:
             with self._store.control(session_id) as control:
                 return control.open_background_consumption(
                     BackgroundMessageBatchMetadata(
-                        session_id=session_id, thread_id=thread_id, agent_id=agent_id,
+                        session_id=session_id, thread_id=thread_id,
                         consumption_id=consumption_id, source_id=source_id,
                         last_message_id=after_message_id, collected_at=datetime.now(UTC),
                         tool_result_identity=tool_result_identity,
@@ -138,7 +138,7 @@ class BackgroundMailbox:
                     if current.interrupted or current.timed_out else None
                 )
                 return batch, caught_up
-        key = (session_id, thread_id, agent_id)
+        key = (session_id, thread_id)
         waiter = asyncio.Event()
         self._waiters.setdefault(key, set()).add(waiter)
         # 重启继续原 durable 消费窗口，不能每次重新延长超时。

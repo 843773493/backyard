@@ -53,8 +53,8 @@ function appState(): AppState {
     goalError: null,
     compactLoading: false,
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
   } as unknown as AppState;
 }
 
@@ -132,7 +132,7 @@ describe("Composer React 状态边界", () => {
     });
     const timelineDelta = {
       ...initial,
-      turnTimelinesBySession: new Map([
+      turnTimelinesByThreadScope: new Map([
         [SESSION_CACHE_KEY, {
           ...createSessionTurnTimeline(SESSION_CACHE_KEY),
           phase: "ready",

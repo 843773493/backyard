@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from tests.integration.backend.sessions.rollout_context.test_context_production_prefix import (
     production_context as production_context,  # noqa: PLC0414 - 复用真实 prepare fixture
 )
+from tests.support.rollout.context_registry import mutate_seal_projection
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
@@ -76,8 +77,8 @@ def test_prepare_rejects_predecessor_manifest_damage_at_its_fresh_boundary(
     jsonl = saver._storage.storage.jsonl_path(session).read_bytes()
 
     def damage():
-        cursor = connection.execute(
-            "UPDATE context_assembly_selections SET omission_reason='forged-after-guidance' "
+        cursor = mutate_seal_projection(connection,
+            "UPDATE context_assembly_selections SET content_hash='forged-after-guidance' "
             "WHERE assembly_id=? AND plan_ordinal=0",
             (first["assembly_id"],),
         )

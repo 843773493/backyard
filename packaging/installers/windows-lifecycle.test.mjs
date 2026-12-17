@@ -11,7 +11,7 @@ const runId = randomUUID();
 const helper = path.resolve('packaging/installers/windows-lifecycle.mjs');
 const lockOwner = pathToFileURL(path.resolve('packages/launcher/src/instance-lock.mjs')).href;
 
-for (const scenario of ['idle', 'owned', 'foreign', 'foreign-stale', 'corrupt', 'stop-failed']) {
+for (const scenario of ['idle', 'owned', 'busy', 'foreign', 'foreign-stale', 'corrupt', 'stop-failed']) {
   test(`真实安装维护入口/${scenario}按原 Launcher 身份处理`, () => {
     const workspace = path.join(output, 'workspace', runId, scenario);
     const artifacts = path.join(output, 'artifacts', runId, scenario);
@@ -22,7 +22,10 @@ for (const scenario of ['idle', 'owned', 'foreign', 'foreign-stale', 'corrupt', 
     writeFileSync(path.join(root, 'runtime/runtime-manifest.json'), '{}');
     writeFileSync(path.join(root, 'launcher/src/instance-lock.mjs'), `export { readLauncherLock, processIsAlive } from ${JSON.stringify(lockOwner)};`);
     writeFileSync(path.join(root, 'launcher/src/stop.mjs'), `import { writeFileSync } from 'node:fs';
-export async function stopLauncher(input) { ${scenario === 'stop-failed' ? 'throw new Error("控制通道拒绝停止");' : `writeFileSync(${JSON.stringify(record)}, JSON.stringify(input));`} }`);
+export async function stopLauncher(input) {
+  ${scenario === 'stop-failed' ? 'throw new Error("控制通道拒绝停止");' : `writeFileSync(${JSON.stringify(record)}, JSON.stringify(input));`}
+  return { status: input.requireIdle ? 'blocked' : 'stopped' };
+}`);
     if (scenario !== 'idle') {
       const lock = { schema_version: 1, pid: scenario === 'foreign-stale' ? 2147483647 : process.pid,
         token: 'original-token', version: '1.2.3', distribution: 'standalone',
@@ -30,7 +33,8 @@ export async function stopLauncher(input) { ${scenario === 'stop-failed' ? 'thro
       writeFileSync(path.join(home, 'state/launcher.lock'), scenario === 'corrupt' ? '{broken' : JSON.stringify(lock));
     }
     writeFileSync(path.join(home, 'keep.txt'), '用户数据');
-    const command = [process.execPath, helper, root];
+    const installLog = path.join(artifacts, 'installer.log');
+    const command = [process.execPath, helper, root, scenario === 'busy' ? '--stop-when-idle' : '--stop', installLog];
     const result = spawnSync(command[0], command.slice(1), { env: { ...process.env, BOXTEAM_HOME: home }, encoding: 'utf8', timeout: 10_000 });
     writeFileSync(path.join(artifacts, 'stdout.raw'), result.stdout ?? '');
     writeFileSync(path.join(artifacts, 'stderr.raw'), result.stderr ?? '');
@@ -40,10 +44,11 @@ export async function stopLauncher(input) { ${scenario === 'stop-failed' ? 'thro
     const failures = { foreign: '属于其它安装', corrupt: '读取 Launcher 锁失败', 'stop-failed': '控制通道拒绝停止' };
     if (failures[scenario]) {
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain(failures[scenario]);
-    } else expect(result.status).toBe(0);
-    expect(existsSync(record)).toBe(scenario === 'owned');
-    if (scenario === 'owned') expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ boxteamHome: home, expectedToken: 'original-token', allowForce: false });
+      expect(readFileSync(installLog, 'utf16le')).toContain(failures[scenario]);
+    } else expect(result.status).toBe(scenario === 'busy' ? 25 : 0);
+    expect(existsSync(record)).toBe(scenario === 'owned' || scenario === 'busy');
+    if (existsSync(record)) expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ boxteamHome: home,
+      expectedToken: 'original-token', allowForce: false, ...(scenario === 'busy' && { requireIdle: true }) });
     expect(readFileSync(path.join(home, 'keep.txt'), 'utf8')).toBe('用户数据');
   });
 }

@@ -725,6 +725,3 @@ class FileTreeShortcutDTO(BaseModel):
 class SessionFileTreeSettingsDTO(BaseModel):
     session_id: str
     session_shortcuts: list[FileTreeShortcutDTO] = Field(default_factory=list)
-    workspace_shortcuts: list[FileTreeShortcutDTO] = Field(default_factory=list)
-    default_shortcuts: list[FileTreeShortcutDTO] = Field(default_factory=list)
-    effective_shortcuts: list[FileTreeShortcutDTO] = Field(default_factory=list)

@@ -75,8 +75,8 @@ async def test_failed_admission_preserves_native_diagnostics_in_task_errors(
         elif stage == "model-check-admission":
             fault.setattr(runtime._derived, "submit", fail_admission)
         else:
-            method = "publish_runtime_context" if stage == "context-admission" else "submit_runtime_event"
-            fault.setattr(runtime._orchestrator, method, fail_admission)
+            method = "publish_context" if stage == "context-admission" else "submit"
+            fault.setattr(runtime._dispatcher, method, fail_admission)
         run = await _check(case, task)
         failed = await _run(case, task, run, "failed")
 

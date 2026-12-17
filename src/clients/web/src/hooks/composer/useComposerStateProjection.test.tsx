@@ -20,7 +20,7 @@ const SCOPE_KEY = sessionScopeKey(WORKSPACE_ID, SESSION_ID);
 
 type ComposerActionsInput = Omit<
   ComposerStateProjectionInput,
-  "state" | "currentSessionCacheKey" | "latestStateRef"
+  "state" | "currentThreadScopeKey" | "latestStateRef"
 >;
 
 const noopActions = {
@@ -55,8 +55,8 @@ function appState({
     currentSessionWorkspaceId: WORKSPACE_ID,
     contentView,
     pendingConversations: new Map(),
-    activeJobIdsBySession: new Map(),
-    turnTimelinesBySession: new Map(),
+    activeJobIdsByThreadScope: new Map(),
+    turnTimelinesByThreadScope: new Map(),
   } as unknown as AppState;
 }
 
@@ -74,16 +74,16 @@ function timelineWith(turns: Array<[string, TurnRecord]>) {
 /** 只负责把 hook 结果抛给测试，不参与断言。 */
 function Harness({
   latestStateRef,
-  currentSessionCacheKey,
+  currentThreadScopeKey,
   onRender,
 }: {
   latestStateRef: { current: AppState };
-  currentSessionCacheKey: string | null;
+  currentThreadScopeKey: string | null;
   onRender: (projection: ComposerStateProjection) => void;
 }) {
   onRender(useComposerStateProjection({
     state: latestStateRef.current,
-    currentSessionCacheKey,
+    currentThreadScopeKey,
     latestStateRef,
     ...noopActions,
   }));
@@ -92,7 +92,7 @@ function Harness({
 
 function mountHarness(
   latestState: AppState,
-  currentSessionCacheKey: string | null = SCOPE_KEY,
+  currentThreadScopeKey: string | null = SCOPE_KEY,
 ): { latestStateRef: { current: AppState }; projection: () => ComposerStateProjection } {
   const latestStateRef = { current: latestState };
   let captured: ComposerStateProjection | null = null;
@@ -100,7 +100,7 @@ function mountHarness(
     create(
       <Harness
         latestStateRef={latestStateRef}
-        currentSessionCacheKey={currentSessionCacheKey}
+        currentThreadScopeKey={currentThreadScopeKey}
         onRender={(projection) => { captured = projection; }}
       />,
     );
@@ -119,7 +119,7 @@ function mountHarness(
 describe("Composer 最新助手正文提取", () => {
   test("最新 turn 的 final_response 非空时返回它", () => {
     const state = appState();
-    state.turnTimelinesBySession.set(SCOPE_KEY, timelineWith([
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, timelineWith([
       ["turn_1", turn("turn_1", { final_response: "更早的正文" })],
       ["turn_2", turn("turn_2", { final_response: "最新正文" })],
     ]));
@@ -130,7 +130,7 @@ describe("Composer 最新助手正文提取", () => {
 
   test("最新 turn 正文为空或纯空白时倒序回退到更早的非空正文", () => {
     const state = appState();
-    state.turnTimelinesBySession.set(SCOPE_KEY, timelineWith([
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, timelineWith([
       ["turn_1", turn("turn_1", { final_response: "更早的正文" })],
       ["turn_2", turn("turn_2", { final_response: "   \n  " })],
       ["turn_3", turn("turn_3", {})],
@@ -142,7 +142,7 @@ describe("Composer 最新助手正文提取", () => {
 
   test("摘要 turn 无 final_response 字段时回退到 response_preview", () => {
     const state = appState();
-    state.turnTimelinesBySession.set(SCOPE_KEY, timelineWith([
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, timelineWith([
       ["turn_1", turn("turn_1", { response_preview: "更早的摘要" })],
       ["turn_2", turn("turn_2", { response_preview: "最新摘要" })],
     ]));
@@ -153,7 +153,7 @@ describe("Composer 最新助手正文提取", () => {
 
   test("同一 turn 同时含 final_response 与 response_preview 时取 final_response", () => {
     const state = appState();
-    state.turnTimelinesBySession.set(SCOPE_KEY, timelineWith([
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, timelineWith([
       // response_preview 先声明：一旦二者优先级反转，返回的就会是预览而非正文。
       ["turn_1", turn("turn_1", {
         response_preview: "不应被选中的预览",
@@ -173,7 +173,7 @@ describe("Composer 最新助手正文提取", () => {
     ]);
     // turn_2 只出现在顺序里，没有对应记录，模拟详情淘汰后残留的悬空 id。
     timeline.orderedTurnIds = ["turn_1", "turn_2", "turn_3"];
-    state.turnTimelinesBySession.set(SCOPE_KEY, timeline);
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, timeline);
 
     expect(mountHarness(state).projection().getLatestAssistantContent())
       .toBe("更早的有效正文");
@@ -181,7 +181,7 @@ describe("Composer 最新助手正文提取", () => {
 
   test("全部为空或缺失时返回 null", () => {
     const state = appState();
-    state.turnTimelinesBySession.set(SCOPE_KEY, timelineWith([
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, timelineWith([
       ["turn_1", turn("turn_1", { response_preview: "" })],
       ["turn_2", turn("turn_2", { final_response: "   " })],
     ]));
@@ -192,7 +192,7 @@ describe("Composer 最新助手正文提取", () => {
 
   test("无 currentSession 或作用域键不命中时返回 null", () => {
     const noSession = appState({ sessionId: null });
-    noSession.turnTimelinesBySession.set(SCOPE_KEY, timelineWith([
+    noSession.turnTimelinesByThreadScope.set(SCOPE_KEY, timelineWith([
       ["turn_1", turn("turn_1", { final_response: "不该被读到" })],
     ]));
 
@@ -200,7 +200,7 @@ describe("Composer 最新助手正文提取", () => {
 
     // 存在 currentSession，但 timeline 挂在其它工作区作用域键下：scopeKey 不命中。
     const otherScope = appState();
-    otherScope.turnTimelinesBySession.set(
+    otherScope.turnTimelinesByThreadScope.set(
       sessionScopeKey("other-workspace", SESSION_ID),
       timelineWith([
         ["turn_1", turn("turn_1", { final_response: "不该被读到" })],
@@ -211,7 +211,7 @@ describe("Composer 最新助手正文提取", () => {
 
   test("读取 latestStateRef 最新快照而非渲染期闭包", () => {
     const state = appState();
-    state.turnTimelinesBySession.set(SCOPE_KEY, timelineWith([
+    state.turnTimelinesByThreadScope.set(SCOPE_KEY, timelineWith([
       ["turn_1", turn("turn_1", { final_response: "渲染期正文" })],
     ]));
     const { latestStateRef, projection } = mountHarness(state);
@@ -219,7 +219,7 @@ describe("Composer 最新助手正文提取", () => {
 
     // 不触发重渲染，直接替换 ref 指向的新快照。
     const next = appState();
-    next.turnTimelinesBySession.set(SCOPE_KEY, timelineWith([
+    next.turnTimelinesByThreadScope.set(SCOPE_KEY, timelineWith([
       ["turn_2", turn("turn_2", { final_response: "ref 更新后正文" })],
     ]));
     latestStateRef.current = next;
@@ -249,7 +249,7 @@ describe("Composer 快照身份的渲染期复用时机", () => {
       latestStateRef.current = state;
       const projection = useComposerStateProjection({
         state,
-        currentSessionCacheKey: SCOPE_KEY,
+        currentThreadScopeKey: SCOPE_KEY,
         latestStateRef,
         ...noopActions,
       });

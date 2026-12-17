@@ -266,6 +266,20 @@ export function applyMessageStreamEvent(
       }
       break;
     }
+    case "tool.items_committed": {
+      const items = payload.items;
+      if (!Array.isArray(items)) break;
+      const toolCalls = { ...state.toolCalls };
+      for (const item of items) {
+        if (!isRecord(item) || typeof item.tool_call_id !== "string" || !toolCalls[item.tool_call_id]) continue;
+        const field = item.is_result ? "result_anchor" : "arguments_anchor";
+        toolCalls[item.tool_call_id] = { ...toolCalls[item.tool_call_id], [field]: {
+          item_id: item.item_id, view_id: payload.view_id, view_revision: payload.view_revision,
+        } };
+      }
+      state.toolCalls = toolCalls;
+      break;
+    }
     case "tool_call.completed": {
       const toolCallId = stringValue(payload.tool_call_id) ?? event.tool_call_id;
       if (toolCallId) {

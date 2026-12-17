@@ -78,7 +78,7 @@ Function ${PREFIX}CloseInstalledDesktop
 FunctionEnd
 
 Function ${PREFIX}RequestLauncherStop
-  nsExec::ExecToStack /TIMEOUT=180000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR"'
+  nsExec::ExecToStack /TIMEOUT=180000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --stop "$TEMP\BoxTeam-install.log"'
   Pop $0
   Pop $1
   Push "$1"

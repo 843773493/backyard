@@ -10,7 +10,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import time
 from collections.abc import Generator
 from contextlib import ExitStack, closing
 from pathlib import Path
@@ -20,7 +19,11 @@ import psutil
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.gateway.runtime.process_lifecycle import ManagedProcess
+from app.services.infrastructure.rollout_context.checkpoint.saver import (
+    RolloutCheckpointSaver,
+)
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -42,7 +45,7 @@ def prefix_runtime(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-) -> Generator[tuple[str, Path, ModelStreamReplay, int], None, None]:
+) -> Generator[tuple[str, Path, ModelStreamReplay, int, Path], None, None]:
     """独立受管服务组；Backend 的停启必须由真实 Gateway 生命周期执行。"""
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.run_root / "artifacts"
@@ -69,6 +72,7 @@ def prefix_runtime(
     provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     runtime = context.runtime_root_for_node(request.node.nodeid)
+    boxteam_home = workspace.parent / "boxteam-home"
     with ExitStack() as lifetime:
         replay = lifetime.enter_context(model_stream_replay(
             context.run_root / "artifacts", runtime_root=runtime, business_assertion="fork-prefix-backend-restart",
@@ -78,6 +82,7 @@ def prefix_runtime(
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(20),
             artifacts_dir=artifacts / "gateway",
+            boxteam_home=boxteam_home,
             asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=replay.environment | {
                 "BOXTEAM_WEB_ASSETS": str(web_assets),
@@ -86,7 +91,8 @@ def prefix_runtime(
             },
         )
         lifetime.callback(close_gateway_process, gateway)
-        yield f"http://127.0.0.1:{gateway.port}", workspace, replay, gateway.process.pid
+        token_file = boxteam_home / "state" / "gateway" / "credentials" / "local-token"
+        yield f"http://127.0.0.1:{gateway.port}", workspace, replay, gateway.process.pid, token_file
 
 
 def _cassettes(model_url: str) -> list[dict[str, object]]:
@@ -109,24 +115,28 @@ def _cassettes(model_url: str) -> list[dict[str, object]]:
     ).raw for index, (deltas, finish) in enumerate(responses)]
 
 
-@pytest.mark.asyncio
-async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backend_restart(
+async def _run_browser(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
-) -> None:
-    base_url, workspace, replay, gateway_pid = prefix_runtime
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
+    *,
+    scenario: str,
+    timeout: int,
+) -> dict[str, object]:
+    base_url, _, replay, gateway_pid, token_file = prefix_runtime
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir
     ports = integration_ports_for_file(Path(request.node.path))
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "前缀分支 Web 回归需要真实 Chromium"
-    command = ["node", "tests/integration/clients/web/itemized_context/fork_prefix_recovery.mjs"]
+    command = ["node", "tests/integration/clients/web/itemized_context/fork_prefix_recovery.mjs", scenario]
     environment = {
         **os.environ, **replay.environment,
         "BOXTEAM_BROWSER_BASE_URL": base_url,
         "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts),
         "BOXTEAM_BROWSER_TEST_OWNER": str(request.node.path),
         "BOXTEAM_PREFIX_PYTHON": sys.executable,
+        "BOXTEAM_PREFIX_TEST_TOKEN_FILE": str(token_file),
+        "BOXTEAM_PREFIX_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
         "BOXTEAM_PREFIX_GATEWAY": json.dumps({
             "pid": gateway_pid, "created_at": psutil.Process(gateway_pid).create_time(),
         }),
@@ -147,7 +157,7 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
         )
         managed = ManagedProcess(process=process, log_file=output)
         register_test_process(managed, managed.close)
-        returncode = await asyncio.to_thread(process.wait, timeout=240)
+        returncode = await asyncio.to_thread(process.wait, timeout=timeout)
     (artifacts / "browser-process.json").write_text(json.dumps({
         "command": command, "exit_code": returncode,
     }, indent=2) + "\n", encoding="utf-8")
@@ -155,6 +165,25 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
     facts = json.loads((artifacts / "fork-prefix-result.json").read_text())
     assert facts["phase"] == "complete"
     assert facts["pageErrors"] == []
+    return facts
+
+
+@pytest.mark.asyncio
+async def test_shared_fork_tree_deletion_and_pinned_retention(
+    request: pytest.FixtureRequest,
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
+) -> None:
+    await _run_browser(request, prefix_runtime, scenario="deletion", timeout=120)
+
+
+@pytest.mark.asyncio
+async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backend_restart(
+    request: pytest.FixtureRequest,
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
+) -> None:
+    _, workspace, replay, gateway_pid, _ = prefix_runtime
+    facts = await _run_browser(request, prefix_runtime, scenario="prefix", timeout=390)
+    artifacts = TestRunContext.from_test_file(Path(request.node.path)).prepare().artifacts_dir
     assert facts["refreshedHistory"] == facts["importedHistory"]
     assert facts["restartedHistory"] == facts["importedHistory"]
     assert facts["hardRestartedHistory"] == facts["importedHistory"]
@@ -201,11 +230,47 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
     for included in (facts["prompts"][0], facts["prompts"][2]):
         assert any(message["role"] == "user" and message["content"] == included for message in successor)
 
+    argument_call, group_call, blank_call, result_call = facts["runningToolForkCalls"]
+    requests = [json.loads((replay.artifacts / f"{call}.json").read_text())["request"]["messages"]
+                for call in (argument_call, group_call, blank_call, result_call)]
+    tool_results = [[(message["tool_call_id"], message["content"]) for message in messages
+                     if message["role"] == "tool"] for messages in requests]
+    assert tool_results[0] == [("running-b", "分支截点尚无结果")]
+    assert tool_results[1] == [("running-b", "分支截点尚无结果"), ("running-c", "分支截点尚无结果")]
+    assert tool_results[2] == tool_results[0]
+    assert [call for call, _ in tool_results[3]] == ["running-b", "running-c"]
+    assert "# 统一测试工作区" in tool_results[3][0][1]
+    assert tool_results[3][1][1] == "分支截点尚无结果"
+
     resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    session_node = resolver.resolve_session_node(source["sessionId"])
+    samples = facts["forkTiming"]["warmCreates"]
+    assert len(samples) == 20
+    detached_id = facts["detachedThreadId"]
+    storage_sizes = {}
+    with closing(sqlite3.connect((session_node / CONTROL_DATABASE_NAME).as_uri() + "?mode=ro", uri=True)) as control:
+        for sample in [*samples, {"threadId": detached_id}]:
+            thread_id = sample["threadId"]
+            rollout = resolver.resolve_thread_node(source["sessionId"], thread_id) / "rollout"
+            receipt, = control.execute(
+                "SELECT length(CAST(fork_completion_json AS BLOB)) FROM thread_creation_records "
+                "WHERE child_thread_id=? AND state='published'", (thread_id,),
+            ).fetchone()
+            storage_sizes[thread_id] = {
+                "receipt_bytes": receipt,
+                "rollout_bytes": sum(file.stat().st_size for file in rollout.rglob("*") if file.is_file()),
+            }
+    assert all(storage_sizes[sample["threadId"]]["rollout_bytes"] == 0 for sample in samples)
+    assert storage_sizes[detached_id]["rollout_bytes"] > sum(entry["receipt_bytes"] for entry in (
+        storage_sizes[sample["threadId"]] for sample in samples
+    ))
+    (artifacts / "fork-storage-bytes.json").write_text(json.dumps(storage_sizes, indent=2) + "\n", encoding="utf-8")
     indexes = {owner["threadId"]: resolver.resolve_thread_node(owner["sessionId"], owner["threadId"]) / "rollout/index.sqlite"
                for owner in (source, child)}
+    storage = RolloutCheckpointSaver(workspace / ".boxteam/sessions")._storage.storage
     reports = {thread: audit_sealed_requests(
         index, (resolver.resolve_session_node(source["sessionId"]) / "logs/llm_requests").glob("*.json"), captures,
+        read_inherited_items=storage.read_shared_fork_items,
     ) for thread, index in indexes.items()}
     audited_count = 0
     for report in reports.values():
@@ -225,41 +290,14 @@ async def test_earlier_answer_fork_excludes_later_tools_after_refresh_and_backen
             if thread == child["threadId"]:
                 assert connection.execute("SELECT count(*) FROM item_catalog WHERE turn_id=?", (facts["sourceTurnIds"][1],)).fetchone() == (0,)
     assert rows[source["threadId"]]
-    assert rows[source["threadId"]] == rows[child["threadId"]]
-    assert all(row[-2:] == (source["sessionId"], source["threadId"]) for row in rows[child["threadId"]])
+    assert rows[child["threadId"]] == []
+    prefix = storage.read_shared_fork_items(
+        child["sessionId"], child["threadId"], tuple(row[0] for row in rows[source["threadId"]]),
+    )
+    assert all(
+        (item.item_sequence, item.turn_id, item.content_hash, owner) == (row[1], row[3], row[4], tuple(row[-2:]))
+        for row in rows[source["threadId"]] for item, owner in (prefix[row[0]],)
+    )
     (artifacts / "sealed-request-audit.json").write_text(
         json.dumps({"threads": reports, "historical_rows": rows}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
-
-
-def _terminate_test_backend(backend_pid: int, gateway_pid: int, gateway_created_at: float) -> None:
-    """仅终止本次隔离 Gateway 的测试 Backend；核实原生进程已退出后交回页面。"""
-    gateway = psutil.Process(gateway_pid)
-    assert gateway.create_time() == gateway_created_at, "Gateway 原生身份已改变，拒绝终止"
-    backend = psutil.Process(backend_pid)
-    assert gateway_pid in [parent.pid for parent in backend.parents()], "目标不属于本次 Gateway"
-    command = backend.cmdline()
-    assert "tests.support.e2e_control.backend_app:app" in command, "目标不是隔离测试 Backend"
-    created_at = backend.create_time()
-    backend.kill()
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            alive = backend.is_running() and backend.status() != psutil.STATUS_ZOMBIE
-        except psutil.NoSuchProcess:
-            # 进程可在身份检查与状态读取之间退出；这就是原生终止证明。
-            alive = False
-        if not alive:
-            break
-        assert time.monotonic() < deadline, "Backend 强制终止后仍在运行"
-        time.sleep(0.01)
-    print(json.dumps({
-        "pid": backend_pid, "gateway_pid": gateway_pid, "created_at": created_at,
-        "command": command, "alive": False,
-        "mechanism": "SIGKILL" if os.name == "posix" else "TerminateProcess",
-    }))
-
-
-if __name__ == "__main__":
-    backend_arg, gateway_arg, created_arg = sys.argv[1:]
-    _terminate_test_backend(int(backend_arg), int(gateway_arg), float(created_arg))

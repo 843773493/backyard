@@ -2,32 +2,42 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from copy import deepcopy
-from typing import Literal, Protocol
+from dataclasses import asdict
+from typing import Literal
 from uuid import uuid4
+
+from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from boxteam_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.job_service import JobServiceProtocol, ThreadNotIdleError
 from app.core.checkpoint_config import build_checkpoint_config
-from app.core.session_control_store.contracts import ThreadSelection
+from app.core.execution_identity import get_current_gateway_id
+from app.core.phase_observer import observe_phase
 from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
+from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.attachment import AttachmentRef
 from app.schemas.internal_v2.common import MessageRole
 from app.schemas.internal_v2.message import (
     MessageCreateRequest,
-    MessageDTO,
     MessageReplayAccepted,
     MessageReplayRequest,
-    MessageRunAccepted,
 )
 from app.services.business.message_service import MessageService
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     message_snapshot,
     message_snapshot_metadata,
+)
+from app.services.infrastructure.rollout_context.checkpoint.owner.context_replay import (
+    TurnReplacement,
+    replacement_checkpoint_id,
 )
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
@@ -42,19 +52,9 @@ from app.services.mapping.message_content import (
 
 CONTEXT_ONLY_NOTICE = "已移除目标消息及其后的会话上下文；工作区文件修改不会被撤销。"
 
-class PreparedMessageDispatcher(Protocol):
-    async def dispatch_prepared_message(
-        self,
-        session_id: str,
-        message: MessageDTO,
-        *,
-        selection: ThreadSelection,
-        prepare_context: Callable[[], Awaitable[None]],
-    ) -> MessageRunAccepted: ...
-
 
 class SessionTurnReplayService:
-    """定位主线程的 Message/Turn，回退上下文后创建替换消息并重新派发。"""
+    """在精确 Thread 中回退上下文，并原子接收替换输入。"""
 
     def __init__(
         self,
@@ -63,15 +63,17 @@ class SessionTurnReplayService:
         message_service: MessageService,
         session_service: SessionService,
         job_service: JobServiceProtocol,
-        dispatcher: PreparedMessageDispatcher,
         attachment_holder: OperationHolderGate,
+        publish_history_changed: Callable[[str, str], None],
+        history_rewrite: Callable[[str, str], AbstractAsyncContextManager[None]],
     ) -> None:
         self._checkpointer = checkpointer
         self._message_service = message_service
         self._session_service = session_service
         self._job_service = job_service
-        self._dispatcher = dispatcher
         self._attachment_holder = attachment_holder
+        self._publish_history_changed = publish_history_changed
+        self._history_rewrite = history_rewrite
 
     async def replay_message(
         self,
@@ -86,8 +88,9 @@ class SessionTurnReplayService:
         session_id: str,
         turn_id: str,
         request: MessageReplayRequest,
+        *, thread_id: str | None = None,
     ) -> MessageReplayAccepted:
-        return await self._replay(session_id, turn_id, request, target_kind="turn")
+        return await self._replay(session_id, turn_id, request, target_kind="turn", thread_id=thread_id)
 
     async def _replay(
         self,
@@ -96,29 +99,77 @@ class SessionTurnReplayService:
         request: MessageReplayRequest,
         *,
         target_kind: Literal["message", "turn"],
+        thread_id: str | None = None,
     ) -> MessageReplayAccepted:
         if not request.acknowledge_context_only:
             raise ValueError(
                 "必须确认：操作会移除目标消息及其后的会话上下文，但不会撤销工作区文件修改"
             )
 
-        async with self._attachment_holder.lock_for(session_id, exclusive=False):
-            owner = MutationIntentOwner(
-                session_id=session_id,
-                thread_id=await self._session_service.resolve_main_thread(session_id),
+        if thread_id is None:
+            thread_id = await self._session_service.resolve_main_thread(session_id)
+        owner = MutationIntentOwner(session_id=session_id, thread_id=thread_id)
+        operation_id = request.operation_id or str(uuid4())
+        submission_hash = sha256_jcs({
+            "action": "rewind_and_replace_turn", "target_id": target_id, "target_kind": target_kind,
+            "request": request.model_dump(mode="json"),
+        })
+
+        async def read_receipt() -> ComposerQueueReceipt | None:
+            return await run_sync_shielded(
+                self._message_service.composer_receipt, session_id, thread_id, operation_id,
+                submission_hash=submission_hash,
             )
+
+        async def settle() -> None:
+            receipt = await run_sync_shielded(
+                self._message_service.composer_receipt, session_id, thread_id, operation_id,
+            )
+            if receipt is not None and receipt.submission_hash == submission_hash and receipt.disposition == "queued":
+                await self._job_service.dispatch_composer_input(session_id, thread_id)
+
+        async with self._attachment_holder.lock_for(session_id, exclusive=False):
             try:
-                return await self._job_service.run_thread_idle_operation(
-                    session_id, owner.thread_id, lambda: self._replay_when_idle(owner, target_id, request, target_kind),
-                )
+                async with self._session_service.session_read_admission(session_id):
+                    await self._session_service.resolve_thread(session_id, thread_id)
+                    receipt = await read_receipt()
+                if receipt is None:
+                    receipt = await self._job_service.run_thread_idle_operation(
+                        session_id, thread_id, lambda: self._replay_when_idle(
+                            owner, target_id, request, target_kind, operation_id, submission_hash,
+                        ),
+                    )
             except ThreadNotIdleError as error:
-                raise ValueError(f"会话主线程仍有运行中任务，不能回退上下文: {error}") from error
+                # 并发重试可能在同一个准入锁内先提交了本次操作。
+                receipt = await read_receipt()
+                if receipt is None:
+                    raise ValueError(f"Thread 仍有未结任务，不能回退上下文: {error}") from error
+            except BaseException:
+                await run_cleanup_shielded(settle)
+                raise
+            if receipt.disposition == "queued":
+                await self._job_service.dispatch_composer_input(session_id, thread_id)
+                receipt = await read_receipt() or receipt
+            async with self._session_service.session_read_admission(session_id):
+                replaced_id = await run_sync_shielded(
+                    self._checkpointer.read_replaced_message_id, session_id, thread_id, operation_id,
+                )
+        return MessageReplayAccepted(
+            **asdict(receipt), session_id=session_id, thread_id=thread_id, action=request.action,
+            replaced_message_id=replaced_id, notice=CONTEXT_ONLY_NOTICE,
+        )
 
     async def _replay_when_idle(
         self, owner: MutationIntentOwner, target_id: str, request: MessageReplayRequest,
-        target_kind: Literal["message", "turn"],
-    ) -> MessageReplayAccepted:
+        target_kind: Literal["message", "turn"], operation_id: str, submission_hash: str,
+    ) -> ComposerQueueReceipt:
         session_id = owner.session_id
+        existing = await run_sync_shielded(
+            self._message_service.composer_receipt, session_id, owner.thread_id, operation_id,
+            submission_hash=submission_hash,
+        )
+        if existing is not None:
+            return existing
         selection = await self._session_service.resolve_thread_input_selection(
             session_id, owner.thread_id, expected_revision=request.selection_revision,
         )
@@ -158,7 +209,7 @@ class SessionTurnReplayService:
             attachments=attachments,
         )
         content = target.content if request.content is None else request.content.strip()
-        replacement = await self._message_service.create(
+        replacement = await self._message_service.prepare_user_input(
             session_id,
             MessageCreateRequest(
                 role=MessageRole.user,
@@ -170,30 +221,32 @@ class SessionTurnReplayService:
                     "replaced_message_id": target_message_id,
                 },
             ),
-            retained_skill_content=message.content,
+            thread_id=owner.thread_id, retained_skill_content=message.content,
         )
-        async def rewind() -> None:
+        async with self._session_service.session_write_admission(session_id, thread_id=owner.thread_id):
             with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
-                await self._rewind_and_write_checkpoint(
-                    owner=owner,
-                    anchor=replay.anchor,
-                    message_version=replay.message_version,
-                    target_message_id=target_message_id,
-                    action=request.action,
+                rewind = await self._prepare_replacement(
+                    owner=owner, anchor=replay.anchor, message_version=replay.message_version,
+                    target_message_id=target_message_id, action=request.action, operation_id=operation_id,
                 )
-        accepted = await self._dispatcher.dispatch_prepared_message(
-            session_id,
-            replacement,
-            selection=selection, prepare_context=rewind,
-        )
-        return MessageReplayAccepted(
-            **accepted.model_dump(),
-            session_id=session_id,
-            action=request.action,
-            replaced_message_id=target_message_id,
-            workspace_changes_reverted=False,
-            notice=CONTEXT_ONLY_NOTICE,
-        )
+            receipt: ComposerQueueReceipt | None = None
+
+            async def commit() -> None:
+                nonlocal receipt
+                async with self._history_rewrite(owner.session_id, owner.thread_id):
+                    receipt = await run_sync_shielded(
+                        self._message_service.enqueue_composer_input, replacement,
+                        operation_id=operation_id, submission_hash=submission_hash, delivery="after_execution",
+                        agent_id=selection.agent_id, model_plan_id=selection.model_plan_id,
+                        reasoning_effort=selection.reasoning_effort, gateway_id=get_current_gateway_id(),
+                        request_id=get_current_request_id(), replacement=rewind,
+                    )
+                    self._publish_history_changed(owner.session_id, owner.thread_id)
+                    await observe_phase(target_message_id, "session.turn_replay.rewind_committed")
+
+            await run_cleanup_shielded(commit, propagate_cancel=True)
+            assert receipt is not None
+            return receipt
 
     @staticmethod
     def _validate_action(
@@ -215,7 +268,7 @@ class SessionTurnReplayService:
                 raise ValueError("目标轮次没有可重新生成的 Assistant 回复")
             return
 
-    async def _rewind_and_write_checkpoint(
+    async def _prepare_replacement(
         self,
         *,
         owner: MutationIntentOwner,
@@ -223,7 +276,8 @@ class SessionTurnReplayService:
         message_version: str,
         target_message_id: str,
         action: str,
-    ) -> None:
+        operation_id: str,
+    ) -> TurnReplacement:
         # 先解析所有 replay 必需的下一版本。这个校验必须发生在 rewind
         # 之前，否则损坏的 channel version 会留下只有回退、没有新 checkpoint
         # 的半完成状态。
@@ -234,7 +288,6 @@ class SessionTurnReplayService:
 
         # 消息入口与 Turn 入口共用 canonical anchor；固定 checkpoint 的
         # messages channel 可以为空，不能据此推断历史 selection 的截断点。
-        config = build_checkpoint_config(owner.thread_id)
         base_messages = await run_sync_shielded(
             self._checkpointer.read_replay_prefix, owner.session_id, owner.thread_id, anchor,
         )
@@ -247,13 +300,6 @@ class SessionTurnReplayService:
         )
         if base is None:
             raise RuntimeError("Turn replay 无法读取截断前的冻结状态 header")
-        active_config = await self._checkpointer.arewind_to_turn(
-            config,
-            turn_id=anchor.turn_id,
-            anchor_mode="before",
-            frozen_anchor=anchor,
-        )
-
         checkpoint = deepcopy(base.checkpoint)
         channel_values = checkpoint.get("channel_values")
         channel_versions = checkpoint.get("channel_versions")
@@ -268,11 +314,11 @@ class SessionTurnReplayService:
         new_versions["messages"] = next_messages_version
         checkpoint["channel_values"] = channel_values
         checkpoint["channel_versions"] = channel_versions
-        checkpoint["id"] = str(uuid4())
+        checkpoint["id"] = replacement_checkpoint_id(operation_id)
         checkpoint["pending_sends"] = []
         checkpoint["updated_channels"] = list(new_versions)
-        await self._checkpointer.aput(
-            config=active_config,
+        return TurnReplacement(
+            anchor=anchor,
             checkpoint=checkpoint,
             metadata={
                 **message_snapshot_metadata(base.metadata),

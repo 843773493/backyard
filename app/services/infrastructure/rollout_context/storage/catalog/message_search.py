@@ -23,7 +23,13 @@ _FINAL_MESSAGE_SQL = """
 EXISTS (
     SELECT 1 FROM turn_records AS record
     LEFT JOIN item_catalog AS final ON final.item_id=record.final_item_id
-    WHERE record.turn_id=item.turn_id AND (
+    WHERE record.turn_id=item.turn_id
+    AND (:context_cutoff IS NULL OR EXISTS (
+        SELECT 1 FROM context_view_items AS member WHERE member.view_id=cvt.view_id
+        AND member.item_id=record.final_item_id AND member.visible=1
+        AND member.context_selected=1 AND member.context_ordinal<=:context_cutoff
+        AND final.commit_id<=:commit_cutoff
+    )) AND (
         item.item_id IS record.final_item_id OR (
             cvt.final_message_sequence IS NOT NULL AND final.message_group_id IS NOT NULL
             AND json_extract(final.projection_manifest_json,'$.projection_group') IS NOT NULL
@@ -57,6 +63,7 @@ def message_search_candidates(
     limit: int, deadline: float, item_id: str | None = None,
     category: Literal["message", "tool_result"] = "message",
     upper_ordinal: int | None = None, reverse: bool = False, scopes: Sequence[str] = (),
+    context_cutoff: int | None = None, commit_cutoff: int | None = None,
 ) -> list[tuple[int, str, str, int]]:
     expired = False
 
@@ -97,8 +104,8 @@ def message_search_candidates(
             + ("AND item.item_id=:item_id " if item_id is not None else "")
             # 成员块按逻辑序号有序发布；沿块内索引取页，避免先检查全部候选再全量排序。
             + f"ORDER BY membership.block_ordinal {order},membership.logical_item_ordinal {order} LIMIT :limit",
-            {"view_id": view_id, "lower_ordinal": lower_ordinal, "upper_ordinal": upper_ordinal,
-             "item_id": item_id, "limit": limit},
+            {"view_id": view_id, "context_cutoff": context_cutoff, "lower_ordinal": lower_ordinal, "upper_ordinal": upper_ordinal,
+             "item_id": item_id, "limit": limit, "commit_cutoff": commit_cutoff},
         ).fetchall()
     except sqlite3.OperationalError as error:
         if expired:
@@ -112,30 +119,36 @@ def message_search_candidates(
 
 def message_search_anchor_ordinal(
     connection: sqlite3.Connection, view_id: str, *, item_id: str | None, turn_id: str | None,
+    context_cutoff: int | None = None, commit_cutoff: int | None = None,
 ) -> int | None:
     if item_id is not None:
         row = connection.execute(
-            "SELECT logical_item_ordinal FROM context_view_items "
-            "WHERE view_id=? AND item_id=? AND visible=1 AND source_kind='canonical' LIMIT 1",
-            (view_id, item_id),
+            "SELECT logical_item_ordinal FROM context_view_items member "
+            "JOIN item_catalog item USING(item_id) "
+            "WHERE member.view_id=? AND member.item_id=? AND member.visible=1 AND member.source_kind='canonical' "
+            "AND (? IS NULL OR member.context_selected=1 AND member.context_ordinal<=? AND item.commit_id<=?) LIMIT 1",
+            (view_id, item_id, context_cutoff, context_cutoff, commit_cutoff),
         ).fetchone()
     else:
         row = connection.execute(
             "SELECT member.logical_item_ordinal FROM context_view_turns turn "
             "JOIN context_view_items member ON member.view_id=turn.view_id AND member.item_id=turn.root_input_item_id "
-            "WHERE turn.view_id=? AND turn.turn_id=? AND member.visible=1 AND member.source_kind='canonical' LIMIT 1",
-            (view_id, turn_id),
+            "JOIN item_catalog item ON item.item_id=member.item_id "
+            "WHERE turn.view_id=? AND turn.turn_id=? AND member.visible=1 AND member.source_kind='canonical' "
+            "AND (? IS NULL OR member.context_selected=1 AND member.context_ordinal<=? AND item.commit_id<=?) LIMIT 1",
+            (view_id, turn_id, context_cutoff, context_cutoff, commit_cutoff),
         ).fetchone()
     return row[0] if row else None
 
 
 def tool_result_metadata(
     connection: sqlite3.Connection, view_id: str, *, after: int, limit: int,
-    deadline: float, item_id: str | None = None,
+    deadline: float, item_id: str | None = None, context_cutoff: int | None = None, commit_cutoff: int | None = None,
 ) -> list[tuple[int, str, str, str, str | None, str, str]]:
     """共用正文搜索的可见载体选择；第二条查询只读原调用索引和版本元数据。"""
     candidates = message_search_candidates(connection, view_id, lower_ordinal=after + 1,
-        limit=limit, deadline=deadline, item_id=item_id, category="tool_result")
+        limit=limit, deadline=deadline, item_id=item_id, category="tool_result",
+        context_cutoff=context_cutoff, commit_cutoff=commit_cutoff)
     if not candidates:
         return []
     placeholders = ",".join("?" for _ in candidates)

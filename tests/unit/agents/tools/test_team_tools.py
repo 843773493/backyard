@@ -7,12 +7,9 @@ from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agents.builtin_tool_registry import TEAM_TOOL_FACTORIES
 from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
-from app.agents.policy import (
-    DIRECT_AGENT_COLLABORATION_TOOL_NAMES,
-    resolve_agent_custom_tool_specs,
-)
+from app.agents.policy import DIRECT_AGENT_COLLABORATION_TOOL_NAMES
+from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.agents.tools.collaboration import build_agent_collaboration_tools
 
@@ -23,13 +20,12 @@ def team_tools(communication_probe):
         agent_id="default", sender_agent_id="default", workspace_root=MagicMock(),
         background_task_registry=MagicMock(), background_message_bus=MagicMock(),
         job_event_bus=MagicMock(), job_service=None, session_context_query_service=MagicMock(),
-        workspace_session_context_client=MagicMock(), session_orchestrator=MagicMock(),
+        workspace_session_context_client=MagicMock(),
         config_service=MagicMock(), browser_resource_owner=MagicMock(),
         terminal_resource_owner=MagicMock(), team_service=MagicMock(),
         session_communication_service=communication_probe, invocation_context=ToolInvocationContext(),
     )
-    specs = [spec for spec in resolve_agent_custom_tool_specs([]) if spec.name in TEAM_TOOL_FACTORIES]
-    return build_custom_tools(specs, context=context)
+    return build_custom_tools(TEAM_TOOL_SPECS, context=context)
 
 
 def test_agent_collaboration_group_collects_cross_session_tools(communication_probe, ):
@@ -57,7 +53,6 @@ def test_default_team_tool_group_exposes_board_and_session_reuse_operations(team
         "assign_team_task",
         "update_team_task",
         "control_team_task",
-        "send_message_to_team",
     ]
     schemas = {tool.name: tool.args for tool in tools}
     assert "startup_prompt" in schemas["create_team_member"]
@@ -66,7 +61,6 @@ def test_default_team_tool_group_exposes_board_and_session_reuse_operations(team
     assert schemas["assign_team_task"]["cycle"]["minimum"] == 1
     create_member = next(tool for tool in tools if tool.name == "create_team_member")
     assert "runtime" not in create_member.get_input_schema().model_fields
-    assert "禁止阻塞轮询等待" in create_member.description
     assign_task = next(tool for tool in tools if tool.name == "assign_team_task")
     assert "不要阻塞轮询" in assign_task.description
     assert schemas["update_team_task"]["team_id"]["pattern"] == r"^team_[0-9a-f]{32}$"

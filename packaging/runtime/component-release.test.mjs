@@ -1,14 +1,135 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { extractComponent } from "../../packages/launcher/src/configuration/component-files.mjs";
-import { componentObject, readSignedObject, sha256, windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { extractComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
+import { componentChannelObject, componentObject, readComponentChannel, readSignedObject, sha256, windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { cleanRuntimeInstallations, discoverNpmUpdate, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
+import { scheduleComponentUpdate } from "../../packages/launcher/src/configuration/component-update-schedule.mjs";
 import { checkWindowsUpdate, stageWindowsUpdate } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
+import { installedUpdates } from "../../src/clients/electron/main/installed-updates.mjs";
+import { stageComponentNpmPackage } from "./component-npm.mjs";
 import { buildComponentRelease, publishComponentRelease } from "./component-release.mjs";
 
-test("Windows 增量打包保留未变化组件的原归档字节、重压变化组件并拒绝损坏归档", async () => {
+test("后台更新首次等五分钟，结算后每小时检查，取消在途时不再调度", async () => {
+  const timers = new Map();
+  const errors = [];
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  let count = 0;
+  const stop = scheduleComponentUpdate(() => (++count === 1 ? first : second).promise, {
+    onError: error => errors.push(error),
+    setTimer: (callback, delay) => {
+      const id = {};
+      timers.set(id, { callback, delay });
+      return id;
+    },
+    clearTimer: id => timers.delete(id),
+  });
+  function fire(delay) {
+    expect(timers.size).toBe(1);
+    const [[id, timer]] = timers;
+    expect(timer.delay).toBe(delay);
+    timers.delete(id);
+    return timer.callback();
+  }
+  const firstRun = fire(5 * 60_000);
+  expect(timers.size).toBe(0);
+  const failure = new Error("下载失败");
+  first.reject(failure);
+  await firstRun;
+  expect(errors).toEqual([failure]);
+  const secondRun = fire(60 * 60_000);
+  stop();
+  second.resolve();
+  await secondRun;
+  expect(count).toBe(2);
+  expect(timers.size).toBe(0);
+});
+
+test("Linux npm 平台包携带独立的签名渠道和固定清单", async () => {
+  const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
+  const root = path.join(workspace, "staging");
+  const source = path.join(workspace, "unsigned");
+  const destination = path.join(workspace, "signed");
+  const target = "linux-x64";
+  const channel = { name: "test", sequence: 1, expiresAt: new Date(Date.now() + 60_000).toISOString(), sources: ["a".repeat(40)] };
+  const { privateKey } = generateKeyPairSync("ed25519");
+  for (const item of ["python/bin/python3.12", "python/lib/python3.12/site-packages/package.py",
+    "chromium/chromium-1273/chrome", "node/bin/node", "web/index.html"]) {
+    const file = path.join(root, item);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, item);
+  }
+  await writeFile(path.join(root, "runtime-manifest.json"), JSON.stringify({ chromium_executable: "chromium/chromium-1273/chrome" }));
+  await writeFile(path.join(root, "THIRD_PARTY_LICENSES.json"), JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
+  const originalSource = path.join(workspace, "original");
+  const key = privateKey.export({ format: "pem", type: "pkcs8" });
+  await buildComponentRelease({ root, output: originalSource, target, version: "0.0.57", commit: channel.sources[0] });
+  const original = await publishComponentRelease({ source: originalSource, destination, privateKey: key });
+  await writeFile(path.join(root, "web/index.html"), "新版工作台");
+  await buildComponentRelease({ root, output: source, target, version: "0.0.58", commit: "b".repeat(40) });
+  const published = await publishComponentRelease({ source, destination, channel, privateKey: key });
+  const directory = path.join(workspace, "npm-stage");
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    requests.push(request.url);
+    try {
+      response.end(await readFile(path.join(destination, request.url.slice(1))));
+    } catch (error) {
+      response.writeHead(error.code === "ENOENT" ? 404 : 500).end();
+    }
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+    const packageRoot = await stageComponentNpmPackage({ projectRoot: process.cwd(), directory, signed: original,
+      baseUrl, channel: channel.name });
+    const descriptor = JSON.parse(await readFile(path.join(packageRoot, "component-release.json"), "utf8"));
+    expect(descriptor).toEqual({ target, channel: channel.name, base_url: baseUrl, version: "0.0.57",
+      manifest_sha256: original.digest, public_key: published.publicKey });
+    const indexPath = componentChannelObject(target, descriptor.channel);
+    const indexBytes = await readFile(path.join(destination, indexPath));
+    const options = { target, channel: descriptor.channel, publicKey: descriptor.public_key };
+    const index = readComponentChannel(indexBytes, options);
+    expect(index).toMatchObject({ manifest: published.object, sequence: 1, sources: channel.sources });
+    expect(await readFile(path.join(destination, componentChannelObject(target, channel.name, 1)))).toEqual(indexBytes);
+    expect(() => readComponentChannel(indexBytes, { ...options, target: "windows-x64" })).toThrow("渠道不适用");
+    expect(() => readComponentChannel(indexBytes, { ...options, accepted: { sequence: 2 } })).toThrow("渠道序号已被替代");
+    await expect(access(path.join(destination, componentChannelObject("windows-x64", channel.name)))).rejects.toHaveProperty("code", "ENOENT");
+
+    const boxteamHome = path.join(workspace, "home");
+    const entry = path.join(packageRoot, "package.json");
+    const older = await prepareRuntimeGeneration({ boxteamHome, release: descriptor });
+    expect(requests).not.toContain("/" + indexPath);
+    const update = await discoverNpmUpdate({ boxteamHome, entry, release: descriptor, current: descriptor });
+    expect(update.release.version).toBe("0.0.58");
+    const reused = [];
+    const newer = await prepareRuntimeGeneration({ boxteamHome, release: update.release, onComponent: event => reused.push(event) });
+    expect(reused.filter(event => !event.reused).map(event => event.id)).toEqual(["workbench"]);
+    expect(await enabledNpmRelease(boxteamHome, entry, descriptor)).toBeNull();
+    await update.assertCurrent();
+    await enableNpmRelease(boxteamHome, entry, descriptor, update.release);
+    await cleanRuntimeInstallations(boxteamHome);
+    const enabled = await enabledNpmRelease(boxteamHome, entry, descriptor);
+    expect(enabled.manifest_sha256).toBe(published.digest);
+    expect(await readFile(path.join(newer, "web/index.html"), "utf8")).toBe("新版工作台");
+    await expect(access(older)).rejects.toHaveProperty("code", "ENOENT");
+    await expect(discoverNpmUpdate({ boxteamHome, entry, release: descriptor, current: enabled })).resolves.toBeNull();
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test.each([
+  ["node", "runtime/node/node.exe", "Node"],
+  ["chromium", "runtime/chromium/chromium-1273/chrome-win64/chrome.exe", "Chromium"],
+])("Windows 增量渠道只传输变更的 %s 组件及执行器", async (updatedRuntime, runtimeEntry, previousContents) => {
   const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
   const root = path.join(workspace, "staging");
   const previous = path.join(workspace, "previous");
@@ -60,14 +181,18 @@ test("Windows 增量打包保留未变化组件的原归档字节、重压变化
   }
 
   // 来源版本相同、实际文件发生变化时必须重新归档；冻结元数据仍来自本次组装。
-  await writeFile(path.join(root, "runtime/node/node.exe"), "rebuild of same Node");
+  const rebuiltContents = `${previousContents}，同版本重新构建`;
+  await writeFile(path.join(root, runtimeEntry), rebuiltContents);
   const rebuildOutput = path.join(workspace, "rebuild");
   const rebuilt = await buildComponentRelease({
     root, output: rebuildOutput, target, version: "0.0.59", commit: "c".repeat(40), reuseFrom: output,
   });
   expect(rebuilt.runtime_assets).toEqual({ node: { version: "22.17.0", abi: "127" }, chromium: { revision: "1273" } });
-  expect(rebuilt.components.find(({ id }) => id === "node").archive).not.toBe(newer.components.find(({ id }) => id === "node").archive);
-  expect(rebuilt.components.find(({ id }) => id === "chromium")).toEqual(newer.components.find(({ id }) => id === "chromium"));
+  for (const component of rebuilt.components) {
+    const before = newer.components.find(({ id }) => id === component.id);
+    if (component.id === updatedRuntime) expect(component.archive).not.toBe(before.archive);
+    else expect(component).toEqual(before);
+  }
   const { privateKey } = generateKeyPairSync("ed25519");
   // 只验签及下载准备，执行器在这个隔离测试中不运行。
   const executor = Buffer.from("installer fixture");
@@ -87,8 +212,9 @@ test("Windows 增量打包保留未变化组件的原归档字节、重压变化
   const signed = await readFile(path.join(source, published.object));
   expect(readSignedObject(signed, published.publicKey, published.digest).document.runtime_assets).toEqual(rebuilt.runtime_assets);
 
-  await writeFile(path.join(root, "runtime/node/node.exe"), "Node");
-  await verifyLocalChannel({ source, published, root, newer, rebuilt, workspace });
+  await writeFile(path.join(root, runtimeEntry), previousContents);
+  await verifyLocalChannel({ source, published, root, newer, rebuilt, workspace,
+    updatedRuntime, runtimeEntry, previousContents, rebuiltContents });
   const node = older.components.find(({ id }) => id === "node");
   const badArchive = path.join(previous, node.archive);
   const corrupt = await readFile(badArchive);
@@ -102,7 +228,8 @@ test("Windows 增量打包保留未变化组件的原归档字节、重压变化
   await expect(access(path.join(failed, "manifest.unsigned.json"))).rejects.toHaveProperty("code", "ENOENT");
 });
 
-async function verifyLocalChannel({ source, published, root, newer, rebuilt, workspace }) {
+async function verifyLocalChannel({ source, published, root, newer, rebuilt, workspace,
+  updatedRuntime, runtimeEntry, previousContents, rebuiltContents }) {
   const paths = new Set(["channels/test.json", published.object, ...rebuilt.components.map(item => item.archive), rebuilt.executor.archive]);
   const requests = [];
   const server = Bun.serve({
@@ -110,7 +237,9 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     fetch(request) {
       const key = new URL(request.url).pathname.slice(1);
       requests.push(key);
-      return paths.has(key) ? new Response(Bun.file(path.join(source, key))) : new Response(null, { status: 404 });
+      return paths.has(key)
+        ? new Response(Bun.file(path.join(source, key)), { headers: { Connection: "close" } })
+        : new Response(null, { status: 404 });
     },
   });
   try {
@@ -132,7 +261,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     expect(requests).toEqual(["channels/test.json"]);
     await trust(published.publicKey);
     const plan = await checkWindowsUpdate(root);
-    expect(plan.required.map(({ id }) => id)).toEqual(["node"]);
+    expect(plan.required.map(({ id }) => id)).toEqual([updatedRuntime]);
     const changed = plan.required[0];
     const archive = path.join(source, changed.archive);
     const original = await readFile(archive);
@@ -145,10 +274,83 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     } finally {
       await writeFile(archive, original);
     }
-    const staged = await stageWindowsUpdate(plan, cache);
-    expect(staged.received).toBe(plan.bytes);
-    expect(await readFile(path.join(root, "runtime/node/node.exe"), "utf8")).toBe("Node");
+    const executorFile = path.join(source, plan.manifest.executor.archive);
+    const executor = await readFile(executorFile);
+    await writeFile(executorFile, Buffer.alloc(executor.length));
+    try {
+      await expect(stageWindowsUpdate(plan, cache)).rejects.toThrow("SHA-256");
+    } finally {
+      await writeFile(executorFile, executor);
+    }
+    const oldPlan = path.join(cache, (plan.index.digest === "a".repeat(64) ? "b" : "a").repeat(64));
+    await mkdir(oldPlan);
+    const localInstaller = path.join(cache, "saved-installer.exe");
+    await writeFile(localInstaller, "offline installer");
+    const progress = [];
+    const staged = await stageWindowsUpdate(plan, cache, { onProgress: sample => progress.push(sample) });
+    const transfer = { received: 0, planned: plan.manifest.executor.archive_bytes, reused: changed.archive_bytes };
+    expect(progress[0]).toEqual(transfer);
+    expect(progress.at(-1)).toEqual({ ...transfer, received: transfer.planned });
+    expect(staged.received).toBe(transfer.planned);
+    expect(await readdir(cache)).not.toContain(path.basename(oldPlan));
+    expect(await readFile(localInstaller, "utf8")).toBe("offline installer");
+    const extracted = path.join(workspace, "extracted-update");
+    const protectedCopy = path.join(workspace, "installer-archive.tar.gz");
+    const cached = path.join(cache, plan.index.digest, `${changed.archive_sha256}.tar.gz`);
+    await writeFile(cached, broken);
+    await expect(writeVerifiedComponentArchive(createReadStream(cached), protectedCopy, changed)).rejects.toThrow("SHA-256");
+    await rm(protectedCopy);
+    await writeFile(cached, original);
+    await writeVerifiedComponentArchive(createReadStream(cached), protectedCopy, changed);
+    await extractComponent(protectedCopy, extracted, changed, plan.manifest.target);
+    expect(await readFile(path.join(extracted, runtimeEntry), "utf8")).toBe(rebuiltContents);
+    expect(await readFile(path.join(root, runtimeEntry), "utf8")).toBe(previousContents);
     expect(requests.filter(file => file.startsWith("components/"))).toEqual([changed.archive, changed.archive]);
+
+    const tooltips = [];
+    const updates = installedUpdates({
+      installRoot: root, boxteamHome: path.join(workspace, "desktop-home"),
+      tray: { isDestroyed: () => false, setToolTip: message => tooltips.push(message) },
+      dialog: { showMessageBox: async () => ({ response: 1 }) },
+    });
+    const mainStates = [];
+    const auxiliaryStates = [];
+    const disposeMain = updates.observe(state => mainStates.push(state));
+    const disposeAuxiliary = updates.observe(state => auxiliaryStates.push(state));
+    await trust(wrong);
+    await updates.check();
+    expect(updates.state.error).toContain("发行签名无效");
+    await trust(published.publicKey);
+    await updates.check();
+    expect(updates.state).toMatchObject({ phase: "available", release: { bytes: plan.bytes } });
+    const interrupted = updates.download();
+    updates.cancel();
+    await interrupted;
+    expect(updates.state.phase).toBe("available");
+    await updates.download();
+    expect(updates.state.phase).toBe("ready");
+    const progressStates = mainStates.filter(state => state.phase === "downloading" && state.progress);
+    const bytes = changed.archive_bytes + plan.manifest.executor.archive_bytes;
+    expect(progressStates.at(-1)?.progress).toEqual({ received: bytes, planned: bytes, reused: 0 });
+    expect(tooltips).toContain(`BoxTeam ${rebuilt.version} 下载中（100%）`);
+    const beforeRefresh = requests.length;
+    await updates.check(true);
+    expect(updates.state.phase).toBe("ready");
+    expect(requests.slice(beforeRefresh)).toEqual(["channels/test.json", published.object]);
+    await trust(wrong);
+    await updates.check(true);
+    expect(updates.state).toMatchObject({ phase: "ready", error: expect.stringContaining("发行签名无效") });
+    await trust(published.publicKey);
+    const registration = await readFile(record, "utf8");
+    await writeFile(record, registration.replace(/generation=.+/, `generation={${randomUUID()}}`));
+    await updates.check(true);
+    expect(updates.state.phase).toBe("available");
+    await updates.download();
+    await updates.install();
+    expect(updates.state.phase).toBe("ready");
+    expect(auxiliaryStates).toEqual(mainStates);
+    disposeAuxiliary();
+    disposeMain();
     await rm(trustFile);
     await rm(record);
   } finally {

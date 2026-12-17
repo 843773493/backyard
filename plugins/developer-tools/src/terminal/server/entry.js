@@ -244,8 +244,9 @@ async function main() {
         }
 
         if (request.method === "POST" && action === "background") {
+          const payload = await readJson(request);
           sendJson(response, 200, {
-            data: await manager.markModelBackgrounded(terminalId),
+            data: await manager.markModelBackgrounded(terminalId, payload.source_execution_id),
           });
           return;
         }
@@ -313,7 +314,8 @@ async function main() {
         error: message,
         ...(error.creationReceipt ? { creation_receipt: error.creationReceipt } : {}),
         ...(error.code === "terminal_workspace_execution_limit_exceeded" ? { code: error.code, limit: error.limit } : {}),
-        ...(error.code === "terminal_input_not_accepted" ? { code: error.code } : {}),
+        ...(error.code === "terminal_input_not_accepted" || error.code === "terminal_completion_generation_conflict"
+          ? { code: error.code } : {}),
         ...(error.code?.startsWith("terminal_independent_") ? { code: error.code } : {}),
       });
     }

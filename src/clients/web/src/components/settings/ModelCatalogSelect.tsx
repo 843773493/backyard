@@ -1,3 +1,4 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
 import { useEffect, useId, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { listLlmCatalog, listLlmProviders } from '../../api/configSources.js';
@@ -92,6 +93,7 @@ export function ModelCatalogSelect({ kind, provider, value, target, signal, disa
         onClick={() => { anchor.current?.querySelector('input')?.focus(); setQuery(open ? null : ''); setActive(-1); }}>
         <span className="codicon codicon-chevron-down" aria-hidden="true" />
       </button>
+      {error ? <PanelFeedback message={errorSummary(error)} /> : null}
     </div>
     <AnchoredOverlay open={open} anchorRef={anchor} manageFocus initialFocus={-1} offset={2} onClose={() => setQuery(null)}>
       <div className="configuration-catalog-popup" onMouseDown={event => event.preventDefault()}>
@@ -112,7 +114,6 @@ export function ModelCatalogSelect({ kind, provider, value, target, signal, disa
         {selectedChoice ? <small className="configuration-tab-completion-hint">{t('configuration.options.selectSuggestion')}</small> : null}
       </div>
     </AnchoredOverlay>
-    {error ? <small className="failure-summary" role="alert">{errorSummary(error)}</small> : null}
     {current && kind === 'provider' && !current.endpoint && needsConnection ? <small>{t('configuration.catalog.manualConnection')}</small> : null}
   </span>;
 }

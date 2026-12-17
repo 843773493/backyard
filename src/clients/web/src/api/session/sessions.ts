@@ -1,6 +1,7 @@
+import type { TranscriptHistoryVersion } from "../stream/sessionMessageStream";
 import { consumeRealtimeSubscription } from "../stream/realtime";
 import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
-import { validateThreadCompactionStatusDTO, validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import { validateThreadCompactionStatusDTO, validateTranscriptPositionDTO, validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
 import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type {
   APIResponse,
@@ -208,7 +209,7 @@ export async function getSessionForkSourcePoint(
   port: number,
   sessionId: string,
   selection: {
-    threadId?: string; turnId?: string; itemId?: string;
+    threadId?: string; turnId?: string; itemId?: string; upperBoundItemId?: string; groupItemIds?: readonly string[];
     sourceViewId?: string; sourceViewRevision?: number;
     mode?: SessionForkRequest["mode"]; anchorMode?: SessionForkRequest["anchor_mode"];
     quick?: true;
@@ -219,6 +220,8 @@ export async function getSessionForkSourcePoint(
   if (selection.threadId) query.set("thread_id", selection.threadId);
   if (selection.turnId) query.set("turn_id", selection.turnId);
   if (selection.itemId) query.set("item_id", selection.itemId);
+  if (selection.upperBoundItemId) query.set("upper_bound_item_id", selection.upperBoundItemId);
+  for (const itemId of selection.groupItemIds ?? []) query.append("group_item_id", itemId);
   if (selection.sourceViewId) query.set("source_view_id", selection.sourceViewId);
   if (selection.sourceViewRevision !== undefined) query.set("source_view_revision", String(selection.sourceViewRevision));
   if (selection.mode) query.set("mode", selection.mode);
@@ -367,12 +370,12 @@ export async function observeSessionControl(port: number, workspaceId: string | 
 }
 
 export async function observeThreadHistory(port: number, workspaceId: string | null, sessionId: string, threadId: string,
-  signal: AbortSignal, changed: () => void): Promise<void> {
+  signal: AbortSignal, changed: (position: TranscriptHistoryVersion) => void): Promise<void> {
   await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/history/events`,
     headers: workspaceHeader(workspaceId) }), { signal, events: {
-      history_changed: defineRealtimeEvent((data, frame) => {
-        const value = data;
-        if (!validateWorkspaceResourceChangesDTO(value)) throw new RealtimeProtocolError('历史通知格式无效');
+      "transcript.history_version": defineRealtimeEvent((data): TranscriptHistoryVersion => {
+        if (!validateTranscriptPositionDTO(data)) throw new RealtimeProtocolError('历史版本格式无效');
+        return data as TranscriptHistoryVersion;
       }, changed),
     } });
 }

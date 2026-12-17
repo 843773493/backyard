@@ -1,3 +1,5 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import { ActionButton } from '../feedback/ActionButton.js';
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t, formatNumber } from '../../../../shared/core/i18n/index.js';
 import { useEffect, useState } from "react";
@@ -52,10 +54,8 @@ export default function BootstrapState({ onRetry }: BootstrapStateProps): React.
       ) : null}
       {elapsedSeconds >= 10 ? (
         <div className="bootstrap-actions">
-          <button type="button" onClick={() => void handleRetry()} disabled={retrying}>
-            {retrying ? t('shell.bootstrap.retrying') : t('shell.bootstrap.retry')}
-          </button>
-          {retryError ? <div className="bootstrap-retry-error failure-summary bt-error-notice" role="alert">{failureSummary(retryError)}</div> : null}
+          <ActionButton busy={retrying} onClick={() => void handleRetry()} progress={t('shell.bootstrap.retrying')} label={t('shell.bootstrap.retry')} />
+          {retryError && <PanelFeedback message={retryError} summary={failureSummary(retryError)} />}
         </div>
       ) : null}
     </div>

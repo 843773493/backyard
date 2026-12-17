@@ -15,6 +15,7 @@ from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.services.infrastructure.rollout_context.checkpoint.seal import preparation
 from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
     definition_source_values,
 )
@@ -314,25 +315,25 @@ def test_prepare_rejects_canonical_advance_between_source_read_and_composition(
 ):
     saver, session, connection, _accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
-    register = saver.register_context_contribution
-    advanced = False
+    collect = preparation.source_contributions
+    advances = 0
 
-    def register_and_accept(*args, **kwargs):
-        nonlocal advanced
-        result = register(*args, **kwargs)
-        if not advanced:
-            advanced = True
-            saver.accept_turn(
-                session, thread_id=thread, accepted_ingress_id="recovery-racing-ingress",
-                acceptance_idempotency_key="recovery-racing-acceptance", job_id="recovery-racing-job",
-                admission_idempotency_key="recovery-racing-admission", payload="来源登记期间的新输入", payload_kind="text",
-            )
+    def collect_and_accept(*args, **kwargs):
+        nonlocal advances
+        result = collect(*args, **kwargs)
+        # 冻结允许重试一次，两次快照都推进时才应向调用方报告冲突。
+        advances += 1
+        saver.accept_turn(
+            session, thread_id=thread, accepted_ingress_id=f"recovery-racing-ingress-{advances}",
+            acceptance_idempotency_key=f"recovery-racing-acceptance-{advances}", job_id=f"recovery-racing-job-{advances}",
+            admission_idempotency_key=f"recovery-racing-admission-{advances}", payload="来源登记期间的新输入", payload_kind="text",
+        )
         return result
 
-    monkeypatch.setattr(saver, "register_context_contribution", register_and_accept)
+    monkeypatch.setattr(preparation, "source_contributions", collect_and_accept)
     before = connection.execute("SELECT count(*) FROM context_assemblies").fetchone()
-    with pytest.raises(RuntimeError, match="context-prepare-state-conflict"):
+    with pytest.raises(preparation.ProviderPreparationConflict, match="context-prepare-state-conflict"):
         prepare_tool_context("recovery-racing-request")
-    assert advanced
+    assert advances == 2
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == before
-    assert connection.execute("SELECT count(*) FROM turn_records").fetchone() == (2,)
+    assert connection.execute("SELECT count(*) FROM turn_records").fetchone() == (3,)

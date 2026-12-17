@@ -1,3 +1,7 @@
+import { workspaceLabels } from '../../../../web/src/components/workspace/workspaceOptions.js';
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
+import ListFeedback from '../../../../web/src/components/feedback/ListFeedback.js';
+import type { ShowForkWorkspaceMenu } from '../../../../web/src/components/overlays/SessionForkDestination.js';
 import { setDefaultGatewayWorkspace } from '../../../../web/src/gatewayApi.js';
 import { listArchivedSessions, streamSessionCatalogSnapshots } from '../../../../web/src/api/session/sessionCatalogOperations.js';
 import { useArchiveFilter, useArchivePage } from './useArchivePage.js';
@@ -11,7 +15,7 @@ import SessionNameDialog from '../../../../web/src/components/overlays/SessionNa
 import ModalDialog from '../../../../web/src/components/overlays/ModalDialog.js';
 import SessionContextForkDialog from '../../../../web/src/components/overlays/SessionContextForkDialog.js';
 import ChannelBindingDialog from '../../../../web/src/components/workspace/gateway/channels/ChannelBindingDialog.js';
-import WorkspaceMigrationDialog from '../../../../web/src/components/workspace/WorkspaceMigrationDialog.js';
+import SessionCopyDialog from '../../../../web/src/components/workspace/SessionCopyDialog.js';
 import type { WorkspaceDetailsTarget } from '../../../../web/src/components/workspace/WorkspaceDetailsDialog.js';
 import { useSessionCatalogActions } from '../../../../web/src/hooks/shell/useSessionCatalogActions.js';
 import { useSessionInformationClipboard } from '../../../../web/src/hooks/session/useSessionInformationClipboard.js';
@@ -29,32 +33,36 @@ import type { IEditorGroupsService } from '../../../upstream/src/vs/workbench/se
 import type { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { IStorageService, WillSaveStateReason } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import type { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
+import type { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { DeferredPromise } from '../../../upstream/src/vs/base/common/async.js';
 import { threadOpenOptions, ThreadInput } from '../threadInput.js';
 import { threadAttention } from '../threadAttention.js';
 import { ThreadPane, type ThreadEditorOptions } from '../threadPane.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { ReactSurface } from '../../react/surface.js';
+import { SearchDropdown } from '../../controls/searchDropdown.js';
 import { productStyles } from '../../react/productStyles.js';
 import { useNavigationRuntime } from './useNavigationRuntime.js';
 import { sessionScopeKey } from '../../../../web/src/state/session/sessionScope.js';
 import style from './navigationView.css?text';
 import type { CatalogRevealRequest } from '../../../../web/src/hooks/sessionResourceExplorer/useCatalogReveal.js';
 import { workspaceActionCommands, type WorkspaceActionHandlers } from '../../search/workspaceActions.js';
-import { sessionActionCommands, type SessionAction, type SessionActionHandlers } from '../../search/sessionActions.js';
-import type { SessionForkSourceSelection } from '../../../../web/src/hooks/shell/useSessionForkDialog.js';
+import { sessionActionCommands, type SessionAction, type SessionActionHandlers, type SessionActionInvocation } from '../../search/sessionActions.js';
 import { formatDateTime } from '../../../../web/src/utils/format.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
 
-function NavigationView({ editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindNavigationActions, catalogReveal, archiveMount, revealFolder }: {
+function NavigationView({ onStale, editors, groups, notifications, storage, commands, bindWorkspaceActions, bindSessionActions, bindNavigationActions, catalogReveal, archiveMount, archiveMenu, showForkWorkspaceMenu, revealFolder }: {
   editors: IEditorService; groups: IEditorGroupsService; notifications: INotificationService;
   storage: IStorageService;
   commands: ICommandService;
   bindWorkspaceActions: (actions?: WorkspaceActionHandlers) => void;
   bindSessionActions: (actions?: SessionActionHandlers) => void;
+  onStale?: (stale: boolean) => void;
   bindNavigationActions: (actions?: SessionNavigationActions) => void;
   catalogReveal?: CatalogRevealRequest;
   archiveMount?: HTMLElement;
+  archiveMenu: SearchDropdown;
+  showForkWorkspaceMenu: ShowForkWorkspaceMenu;
   revealFolder: (target: GatewayWorkspace, nodeId: string, revision: number) => Promise<void>;
 }) {
   const confirm = useWarmConfirm();
@@ -114,6 +122,8 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   const runtime = useNavigationRuntime(created, notifyError, refreshEditors);
   const selectionIntent = runtime.selectionIntentRef;
   const { state, setStatus, reportError, setActiveSession, clearActiveSession, currentSessionConnectionId } = runtime;
+  const stale = state.gatewayWorkspacesStale && state.gatewayWorkspaces.length > 0;
+  useEffect(() => onStale?.(stale), [onStale, stale]);
   const migrationSource = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === migrationSourceKey);
   const setDefaultWorkspace = async (workspaceKey: string) => {
     const target = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, workspaceKey);
@@ -129,13 +139,15 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
     setStatus(t('navigation.workspace.defaultChanged', target.name));
   };
   const archivedTarget = useMemo(() => archiveRequestKey ? workspaceRequestTargetFromKey(archiveRequestKey) : undefined, [archiveRequestKey]);
+  const labelWorkspace = workspaceLabels(state.gatewayWorkspaces);
   const archiveOptions = state.gatewayWorkspaces.flatMap(workspace => [
-    { key: gatewayWorkspaceKey(workspace), label: workspace.name },
+    { id: gatewayWorkspaceKey(workspace), label: labelWorkspace(workspace), description: undefined },
     ...workspace.remote_gateways.map(connection => ({
-      key: workspaceRequestKey({ ...workspace, gateway_connection_id: connection.gateway_connection_id }),
-      label: `${workspace.name} · ${connection.name}`,
+      id: workspaceRequestKey({ ...workspace, gateway_connection_id: connection.gateway_connection_id }),
+      label: labelWorkspace(workspace), description: connection.name,
     })),
   ]);
+  const archiveSelection = archiveOptions.find(option => option.id === archiveRequestKey);
   useEffect(() => {
     if (!archiveMount || archiveRequestKey) return;
     const initial = state.activeGatewayWorkspaceId
@@ -254,7 +266,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
       const source = workspaceRequestTargetFromKey(sourceKey);
       const gatewayConnectionId = source.gateway_id === target.gateway_id
         ? source.gateway_connection_id : undefined;
-      const editorOptions: ThreadEditorOptions = { pinned: true };
+      const editorOptions: ThreadEditorOptions = { pinned: true, boxteamSession: result.session };
       await editors.openEditor(new ThreadInput({ gatewayId: result.target_gateway_id, workspaceKey: gatewayWorkspaceKey(target), workspaceId: result.session.workspace_id,
         sessionId: result.session.session_id, threadId: result.thread_id, gatewayConnectionId,
         title: result.creation_kind === 'new_child_thread' ? result.title : result.session.title }), threadOpenOptions(gatewayConnectionId, editorOptions));
@@ -265,7 +277,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
   useEffect(() => {
     bindSessionActions({ rename: (id, title, key, assertAccess) => actions.openRenameDialog(id, title, key, assertAccess), delete: actions.removeSession,
       suggestName: (id, title, key, assertAccess) => actions.openRenameDialog(id, title, key, assertAccess, true),
-      fork: (id, _title, key, assertAccess, source) => actions.forkSession(key, id, source, { assertAccess }) });
+      fork: (id, key, assertAccess, source) => actions.forkSession(key, id, source, { assertAccess }) });
     return () => bindSessionActions();
   }, [bindSessionActions, actions.openRenameDialog, actions.removeSession, actions.forkSession]);
   const runSessionAction = (action: SessionAction, sessionId: string, _title: string, workspaceKey: string) => {
@@ -293,7 +305,7 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
           session_id: sessionId, entryGatewayId: state.browserViewScope, sessionTitle: state.sessions.find(item => item.session_id === sessionId && item.workspace_id === route.workspace_id)?.title, workspaceName: route.name });
       }}
       onStatusChange={setStatus} onError={reportError} onOpenDiagnostic={(title, detail) => setDiagnostic({ title, detail })}
-      isOpen workspaceName={state.workspaceName ?? ''} gatewayWorkspaces={state.gatewayWorkspaces} gatewayWorkspacesStale={state.gatewayWorkspacesStale}
+      isOpen workspaceName={state.workspaceName ?? ''} gatewayWorkspaces={state.gatewayWorkspaces}
       activeGatewayWorkspaceId={state.activeGatewayWorkspaceId} removingGatewayWorkspaceIds={state.removingGatewayWorkspaceIds}
       workspaceSwitching={state.workspaceSwitching} onActivateWorkspace={activateWorkspace} onSetWorkspaceParent={runtime.setWorkspaceParent}
       onRefreshWorkspaceSessions={runtime.refreshGatewayWorkspaceSessions} onRemoveWorkspace={actions.removeWorkspace}
@@ -319,12 +331,27 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
         void runtime.updateUiSettings(current => ({ session_sidebar: updater(current.session_sidebar) })).catch(cause => reportError(String(cause)));
       }} />
     {archiveMount ? createPortal(<section className="archive-session-list" aria-label={t('thread.archive.sessions')}>
-      {archiveOptions.length > 1 ? <select aria-label={t('thread.archive.workspace')} value={archiveRequestKey ?? ''}
-        onChange={event => setArchiveRequestKey(event.currentTarget.value)}>
-        {!archiveOptions.some(option => option.key === archiveRequestKey)
-          && <option value={archiveRequestKey ?? ''} disabled>{t('thread.archive.workspace')}</option>}
-        {archiveOptions.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}
-      </select> : null}
+      {archiveOptions.length > 1 ? <button type="button" className="archive-workspace-select"
+        aria-label={t('thread.archive.workspace')} aria-description={archiveSelection?.label}
+        aria-haspopup="listbox" aria-expanded={false}
+        onClick={event => archiveMenu.toggle(event.currentTarget, {
+          label: t('thread.archive.workspace'), searchLabel: t('workbench.workspace.search'),
+          items: archiveOptions, selected: archiveRequestKey ?? undefined,
+          onSelect: ({ id }) => {
+            const snapshot = workspaceContext.getSnapshot();
+            const choice = workspaceRequestTargetFromKey(id);
+            const workspace = snapshot.workspaces.find(item => gatewayWorkspaceKey(item) === gatewayWorkspaceKey(choice));
+            if (snapshot.gatewayId !== state.browserViewScope || !workspace || choice.gateway_connection_id
+              && !workspace.remote_gateways.some(connection => connection.gateway_connection_id === choice.gateway_connection_id)) {
+              reportError(t('workbench.managementTarget.accessChanged'));
+              return;
+            }
+            setArchiveRequestKey(id);
+          },
+        })}>
+        <span>{archiveSelection ? [archiveSelection.label, archiveSelection.description].filter(Boolean).join(' · ') : t('thread.archive.workspace')}</span>
+        <span className="codicon codicon-chevron-down" aria-hidden="true" />
+      </button> : null}
       {archiveRequestKey && archivedTarget ? <ArchivedSessionList key={archiveRequestKey} target={archivedTarget}
         onOpen={sessionId => void openSession(archiveRequestKey, sessionId, { pinned: true, sideBySide: false }).catch(cause => reportError(String(cause)))}
         onRestore={(sessionId, observed) => void runtime.setSessionArchived(archiveRequestKey, sessionId, false, observed)
@@ -335,13 +362,13 @@ function NavigationView({ editors, groups, notifications, storage, commands, bin
         }}
       /> : <p>{t(state.isBootstrapping ? 'thread.archive.loadingSessions' : 'thread.archive.noWorkspace')}</p>}
     </section>, archiveMount) : null}
-    {migrationSource ? <WorkspaceMigrationDialog key={migrationSourceKey} apiPort={0} source={migrationSource}
+    {migrationSource ? <SessionCopyDialog key={migrationSourceKey} apiPort={0} source={migrationSource}
       workspaces={state.gatewayWorkspaces} onClose={() => setMigrationSource(null)}
       onReveal={(target, nodeId, revision) => { void revealFolder(target, nodeId, revision).catch(cause => reportError(String(cause))); }} /> : null}
     <SessionNameDialog key={actions.nameDialog ? JSON.stringify([actions.nameDialog.workspaceId, actions.nameDialog.sessionId]) : undefined} open={actions.nameDialog !== null} title={t('navigation.sessions.rename')} label={t('navigation.sessions.name')} initialValue={actions.nameDialog?.initialTitle ?? ''}
       confirmText={t('navigation.save')} submitting={actions.nameDialogSubmitting} error={actions.nameDialogError}
       suggest={actions.nameDialog?.suggest} onCancel={actions.closeNameDialog} onSubmit={actions.submitNameDialog} />
-    <SessionContextForkDialog state={actions.forkDialog} workspaces={state.gatewayWorkspaces} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
+    <SessionContextForkDialog state={actions.forkDialog} workspaces={state.gatewayWorkspaces} showWorkspaceMenu={showForkWorkspaceMenu} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
     {channelTarget ? <ChannelBindingDialog key={JSON.stringify(channelTarget)} target={channelTarget} onClose={() => setChannelTarget(null)} /> : null}
     {diagnostic ? <ModalDialog className="workspace-dialog" aria-label={diagnostic.title}
       initialFocus="button" onClose={() => setDiagnostic(null)}>
@@ -404,20 +431,23 @@ function ArchivedSessionList({ target, onOpen, onRestore, onDelete }: {
     return () => controller.abort();
   }, [target, observationAttempt]);
   const failure = archive.error ?? observationError;
+  const retry = () => {
+    if (observationError) {
+      setObservationError(undefined);
+      setObservationAttempt(current => current + 1);
+    }
+    void archive.read();
+  };
   return <>
-    <input type="search" className="archive-filter" aria-label={t('thread.archive.searchSessions')}
-      placeholder={t('thread.archive.searchSessions')} value={archiveFilter} maxLength={512}
-      onChange={event => setArchiveFilter(event.currentTarget.value)} />
-    {archive.loading && archive.items.length === 0 ? <p role="status">{t('thread.archive.loadingSessions')}</p> : null}
-    {failure ? <p className="bt-error-notice" role="alert">{failure} <button type="button" className="button-with-icon bt-error-action"
-      onClick={() => {
-        if (observationError) {
-          setObservationError(undefined);
-          setObservationAttempt(current => current + 1);
-        }
-        void archive.read();
-      }}>{t('thread.archive.retry')}</button></p> : null}
-    {!archive.loading && !failure && archive.items.length === 0 ? <p>{t(archiveQuery ? 'thread.archive.noSessionMatches' : 'thread.archive.noSessions')}</p> : null}
+    <div className="archive-search">
+      <input type="search" className="archive-filter" aria-label={t('thread.archive.searchSessions')}
+        placeholder={t('thread.archive.searchSessions')} value={archiveFilter} maxLength={512}
+        onChange={event => setArchiveFilter(event.currentTarget.value)} />
+      {failure && archive.items.length > 0 && <PanelFeedback message={failure} retry={retry} retrying={archive.loading} />}
+    </div>
+    {!archive.items.length && (failure ? <ListFeedback kind="error" message={failure} retry={retry} retrying={archive.loading} />
+      : archive.loading ? <ListFeedback kind="loading" message={t('thread.archive.loadingSessions')} />
+      : <ListFeedback kind="empty" icon="archive" message={t(archiveQuery ? 'thread.archive.noSessionMatches' : 'thread.archive.noSessions')} />)}
     {archive.items.map(item => <div className="archive-session-row row-with-actions" key={item.node_id}>
       <button type="button" className="button-with-icon" title={[
         item.archive_parent_path ? `${item.archive_parent_path} / ${item.name}` : item.name,
@@ -441,10 +471,12 @@ function ArchivedSessionList({ target, onOpen, onRestore, onDelete }: {
 }
 
 export class NavigationSurface {
+  private onStale?: (stale: boolean) => void;
   private navigationActions?: SessionNavigationActions;
   private catalogReveal?: CatalogRevealRequest;
   private archiveMount?: HTMLElement;
   private readonly surface: ReactSurface;
+  private readonly archiveMenu: SearchDropdown;
   private readonly render: (request?: CatalogRevealRequest) => void;
   private reveal?: AbortController;
   private workspaceActions?: WorkspaceActionHandlers;
@@ -452,8 +484,11 @@ export class NavigationSurface {
   private sessionActions?: SessionActionHandlers;
   private sessionActionsReady?: DeferredPromise<SessionActionHandlers>;
   constructor(container: HTMLElement, editors: IEditorService, groups: IEditorGroupsService, notifications: INotificationService, storage: IStorageService, commands: ICommandService,
-    onDiagnostic?: (message: string) => void) {
-    this.surface = new ReactSurface(container, [...productStyles, style], onDiagnostic);
+    layout: ILayoutService, onDiagnostic?: (message: string) => void) {
+    this.archiveMenu = new SearchDropdown(layout);
+    this.surface = new ReactSurface(container, [...productStyles, style], onDiagnostic, layout);
+    const showForkWorkspaceMenu: ShowForkWorkspaceMenu = (anchor, options) =>
+      this.surface.openSearchDropdown<(typeof options.items)[number]>(anchor, { ...options, searchLabel: t('workbench.workspace.search') });
     const bindWorkspaceActions = (actions?: WorkspaceActionHandlers) => {
       this.workspaceActions = actions;
       if (actions && this.actionsReady) { void this.actionsReady.complete(actions); this.actionsReady = undefined; }
@@ -463,17 +498,27 @@ export class NavigationSurface {
       if (actions && this.sessionActionsReady) { void this.sessionActionsReady.complete(actions); this.sessionActionsReady = undefined; }
     };
     const bindNavigationActions = (actions?: SessionNavigationActions) => { this.navigationActions = actions; };
-    this.render = (catalogReveal = this.catalogReveal) => { this.catalogReveal = catalogReveal; this.surface.render(<WarmConfirmProvider><NavigationView editors={editors} groups={groups}
+    this.render = (catalogReveal = this.catalogReveal) => { this.catalogReveal = catalogReveal; this.surface.render(<WarmConfirmProvider><NavigationView onStale={this.onStale} editors={editors} groups={groups}
       notifications={notifications} storage={storage} commands={commands} bindWorkspaceActions={bindWorkspaceActions} bindSessionActions={bindSessionActions}
       bindNavigationActions={bindNavigationActions} catalogReveal={catalogReveal}
-      archiveMount={this.archiveMount}
+      archiveMount={this.archiveMount} archiveMenu={this.archiveMenu} showForkWorkspaceMenu={showForkWorkspaceMenu}
       revealFolder={(target, nodeId, revision) => this.revealFolder(target, nodeId, true, revision)} /></WarmConfirmProvider>); };
     this.render();
   }
   focus(): void { this.surface.focus('.session-resource-main-action, button'); }
-  attach(container: HTMLElement): void { this.surface.attach(container); }
+  attach(container: HTMLElement, onStale: (stale: boolean) => void) {
+    this.onStale = onStale;
+    this.surface.attach(container);
+    this.render();
+    return () => {
+      if (this.onStale !== onStale) return;
+      this.onStale = undefined;
+      this.render();
+    };
+  }
   mountArchive(container: HTMLElement): HTMLElement { return this.surface.portalMount(container); }
   showArchive(mount?: HTMLElement): void {
+    if (!mount) this.archiveMenu.close();
     this.archiveMount = mount;
     this.render();
   }
@@ -487,11 +532,13 @@ export class NavigationSurface {
     if (!this.workspaceActions) throw new Error(t('navigation.workspace.navigationClosedAction'));
     await this.workspaceActions[action](workspaceKey);
   }
-  async runSessionAction(action: SessionAction, sessionId: string, title: string, workspaceKey: string, assertAccess: () => void, source?: SessionForkSourceSelection): Promise<void> {
+  async runSessionAction(request: SessionActionInvocation): Promise<void> {
     if (!this.sessionActions) await (this.sessionActionsReady ??= new DeferredPromise<SessionActionHandlers>()).p;
+    const { action, sessionId, workspaceKey, assertAccess } = request;
     assertAccess();
     if (!this.sessionActions) throw new Error(t('navigation.sessions.navigationClosedAction'));
-    await this.sessionActions[action](sessionId, title, workspaceKey, assertAccess, source);
+    if (action === 'fork') await this.sessionActions.fork(sessionId, workspaceKey, assertAccess, request.source);
+    else await this.sessionActions[action](sessionId, request.title, workspaceKey, assertAccess);
   }
   revealFolder(target: GatewayWorkspaceRequestTarget, nodeId: string, focus: boolean, minimumCatalogRevision?: number): Promise<void> {
     this.reveal?.abort(new Error(t('navigation.catalog.revealSuperseded')));
@@ -511,6 +558,7 @@ export class NavigationSurface {
     if (this.sessionActionsReady) void this.sessionActionsReady.error(new Error(t('navigation.sessions.navigationClosedAction')));
     this.sessionActions = undefined;
     this.workspaceActions = undefined;
+    this.archiveMenu.dispose();
     this.surface.dispose();
   }
 }

@@ -60,7 +60,7 @@ const DEFAULT_PANEL_PROPS: ResourcePanelProps = {
   loadedAt: null,
   sessionId: "ses_resource_tree",
   workspaceKey: "workspace_test",
-  mainThread: MAIN_THREAD,
+  currentThread: MAIN_THREAD,
   activePreviewPath: null,
   onRefresh: () => {},
   onControl: async () => {},
@@ -117,8 +117,8 @@ function rowForPage(renderer: ReactTestRenderer, page: number) {
 }
 
 function noticeText(renderer: ReactTestRenderer): string {
-  const notice = renderer.root.findAllByProps({ className: "resource-notice" })[0];
-  return notice ? nodeText(notice.props.children) : "";
+  return renderer.root.findAllByProps({ className: "feedback-announcement" })
+    .map(node => nodeText(node.props.children)).join(" ");
 }
 
 /** 递归收集子节点文本，避开 React 元素树的循环引用。 */
@@ -203,7 +203,7 @@ describe("后台连接目录", () => {
           loadedAt={null}
           sessionId="ses_resource_tree"
           workspaceKey="workspace_test"
-          mainThread={MAIN_THREAD}
+          currentThread={MAIN_THREAD}
           activePreviewPath={null}
           onRefresh={() => {}}
           onControl={async () => {}}
@@ -286,7 +286,7 @@ describe("后台连接目录", () => {
           loadedAt="2026-07-26T03:00:00Z"
           sessionId="ses_resource_tree"
           workspaceKey="workspace_test"
-          mainThread={MAIN_THREAD}
+          currentThread={MAIN_THREAD}
           activePreviewPath="browser://resource_01_full_identifier"
           onRefresh={() => {}}
           onControl={async () => {}}
@@ -349,7 +349,7 @@ describe("后台连接目录", () => {
             loadedAt={null}
             sessionId="ses_resource_tree"
             workspaceKey="workspace_test"
-            mainThread={MAIN_THREAD}
+            currentThread={MAIN_THREAD}
             activePreviewPath={null}
             onRefresh={() => {}}
             onControl={async () => {}}
@@ -372,11 +372,7 @@ describe("后台连接目录", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    const notice = renderer.root.findAll(
-      (node) => typeof node.props.className === "string"
-        && node.props.className.split(" ").includes("resource-notice"),
-    );
-    const text = notice.map((node) => nodeText(node.props.children)).join(" ");
+    const text = noticeText(renderer);
     expect(text).toContain("复制失败");
     expect(text).not.toContain("已复制 UUID");
     renderer.unmount();
@@ -393,7 +389,7 @@ describe("后台连接目录", () => {
           loadedAt={null}
           sessionId="ses_resource_tree"
           workspaceKey="workspace_test"
-          mainThread={null}
+          currentThread={null}
           activePreviewPath={null}
           onRefresh={() => {}}
           onControl={async () => {}}
@@ -415,7 +411,7 @@ describe("后台连接目录", () => {
           loadedAt={null}
           sessionId="ses_resource_tree"
           workspaceKey="workspace_test"
-          mainThread={{ session_id: "ses_other", thread_id: "thr_other" }}
+          currentThread={{ session_id: "ses_other", thread_id: "thr_other" }}
           activePreviewPath={null}
           onRefresh={() => {}}
           onControl={async () => {}}
@@ -442,7 +438,7 @@ describe("后台连接目录", () => {
             loadedAt={null}
             sessionId="ses_resource_tree"
             workspaceKey="workspace_test"
-            mainThread={MAIN_THREAD}
+            currentThread={MAIN_THREAD}
             activePreviewPath={null}
             onRefresh={() => {}}
             onControl={async () => {}}
@@ -481,7 +477,7 @@ describe("后台连接目录", () => {
             loadedAt={null}
             sessionId="ses_resource_tree"
             workspaceKey="workspace_test"
-            mainThread={MAIN_THREAD}
+            currentThread={MAIN_THREAD}
             activePreviewPath={null}
             onRefresh={() => {}}
             onControl={async () => {}}
@@ -503,7 +499,7 @@ describe("后台连接目录", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    const notice = nodeText(renderer.root.findByProps({ className: "resource-notice" }).props.children);
+    const notice = noticeText(renderer);
     expect(notice).toBe(staleError.message);
     expect(notice).toContain("当前会话已切换");
     expect(notice).not.toContain("资源列表刷新失败");

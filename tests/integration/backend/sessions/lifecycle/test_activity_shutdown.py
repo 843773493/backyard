@@ -289,7 +289,7 @@ async def test_failed_periodic_prune_is_reported_and_recovers_independently(
 
             abandoned = await upload(b"abandoned draft")
             accepted = await upload(b"accepted attachment")
-            message = await selected.message_service.create(
+            message = await selected.message_service.prepare_user_input(
                 session.session_id,
                 MessageCreateRequest(content="保留已接受附件", attachments=[accepted]),
             )

@@ -2,7 +2,6 @@
 
 import asyncio
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
 from threading import Event
 from typing import Annotated
 
@@ -24,9 +23,10 @@ _target: str | None = None
 
 def _observe_registration(tasks, *, identity, **kwargs):
     task, = (task for task in tasks if task.id == "workspace-message-stream-retire")
-    assert task.interval_ms == 3_600_000 and not task.run_immediately
+    assert task.interval_ms == 60_000 and not task.run_immediately
     _registered[identity] = task
-    return _start_maintenance(tasks, identity=identity, **kwargs)
+    # 由浏览器在离线后触发这项原回调，使后台时钟不与删除屏障竞争。
+    return _start_maintenance((item for item in tasks if item is not task), identity=identity, **kwargs)
 
 
 def _pause_one_deletion(store, session_id, stream_id):
@@ -54,11 +54,10 @@ async def run_retirement(
     _deletion_entered.clear()
     _allow_deletion.clear()
     try:
-        # 只推进回收时钟。若正常周期跳过了占用项，触发后续周期复检。
-        now = datetime.now(UTC) + timedelta(days=8)
+        # 若原维护回调跳过了占用项，触发下一批复检。
         batches = []
         for _ in range(5):
-            batch = asdict(await _registered[workspace_id].run(now=now))
+            batch = asdict(await _registered[workspace_id].run())
             batches.append(batch)
             if _deletion_entered.is_set():
                 return {**batch, "batches": batches}

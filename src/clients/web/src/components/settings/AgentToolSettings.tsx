@@ -1,3 +1,4 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
 import { listModelPlans } from "../../api/workspace";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t } from "../../../../shared/core/i18n/index.js";
@@ -72,6 +73,7 @@ export default function AgentToolSettings({
   const [savingToolIds, setSavingToolIds] = useState<Set<string>>(new Set());
   const [testingTools, setTestingTools] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<{ toolId?: string; message: string }>();
   const [testDialog, setTestDialog] = useState<ToolCatalogItem | null>(null);
   const [availableModels, setAvailableModels] = useState<ConfiguredModel[]>();
   const summaryElement = useRef<HTMLElement>(null);
@@ -103,6 +105,7 @@ export default function AgentToolSettings({
     const generation = ++loadGenerationRef.current;
     setLoading(true);
     setError(null);
+    setSaveError(undefined);
     setStatus("");
     try {
       const [catalog, history] = await Promise.all([
@@ -151,6 +154,7 @@ export default function AgentToolSettings({
     setTestDialog(null);
     setSavingToolIds((current) => current.size === 0 ? current : new Set());
     setError(null);
+    setSaveError(undefined);
     if (!observationActive) setLoading(false);
   }, [observationScopeKey]);
 
@@ -228,6 +232,7 @@ export default function AgentToolSettings({
     setSavingToolIds((current) => new Set([...current, ...changedIds]));
     setTools((current) => applyToolSelectionChanges(current, changes));
     setError(null);
+    setSaveError(undefined);
     setStatus("");
     try {
       const updatedTools = await updateToolSelection(
@@ -245,7 +250,8 @@ export default function AgentToolSettings({
     } catch (saveError) {
       if (!isCurrentOwner()) return;
       const message = errorMessage(saveError);
-      setError(t("composer.tools.saveFailedDetail", message));
+      const toolId = changes.length === 1 ? changes[0].tool_id : undefined;
+      setSaveError({ toolId, message: t("composer.tools.saveFailedDetail", message) });
       try {
         const refreshedTools = await getToolCatalog(apiPort, agentId, target);
         if (isCurrentOwner()) setTools(restoreToolSelectionAfterSaveFailure(previousTools, refreshedTools));
@@ -253,7 +259,7 @@ export default function AgentToolSettings({
         if (isCurrentOwner()) {
           setTools(restoreToolSelectionAfterSaveFailure(previousTools, null));
           const refreshMessage = errorMessage(refreshError);
-          setError(t("composer.tools.saveAndRefreshFailed", message, refreshMessage));
+          setSaveError({ toolId, message: t("composer.tools.saveAndRefreshFailed", message, refreshMessage) });
         }
       }
     } finally {
@@ -378,6 +384,9 @@ export default function AgentToolSettings({
       });
   };
 
+  const failedGroup = saveError?.toolId && groups.find(group => group.items.some(item => item.tool_id === saveError.toolId));
+  const rowError = failedGroup && !collapsedGroups.has(failedGroup.id) ? saveError : undefined;
+  const menuError = error || (!rowError && saveError?.message);
   const executionCount = tools.filter((tool) => tool.execution_enabled).length;
   const modelVisibleCount = tools.filter((tool) => tool.model_visible).length;
 
@@ -394,18 +403,19 @@ export default function AgentToolSettings({
       {observationActive && <section className="composer-tool-menu" aria-label={t("composer.tools.menu")}>
           <div className="composer-tool-menu-header">
             <small>{t("composer.tools.workspaceAgentImpact")}</small>
+            {!testDialog && menuError && <PanelFeedback message={failureSummary(menuError)} />}
             <button type="button" className="composer-tool-refresh"
               title={t("composer.tools.refresh")} aria-label={t("composer.tools.refresh")} disabled={loading}
               onClick={() => void load()}>
               <span className="codicon codicon-refresh" aria-hidden="true" />
             </button>
           </div>
-          {status && <small role="status">{status}</small>}
-          {!testDialog && error ? <div className="composer-tool-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div> : null}
+          {status && <span className="feedback-announcement" role="status">{status}</span>}
           <AgentToolTree
             groups={groups}
             loading={loading}
             savingToolIds={savingToolIds}
+            saveError={rowError}
             runs={runs}
             testingTools={testingTools}
             collapsedGroups={collapsedGroups}

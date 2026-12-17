@@ -26,6 +26,7 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.api_helpers import create_session
 from tests.support.communication.federation import open_communication_triad
 from tests.support.communication.workspace import prepare_communication_workspace
 from tests.support.http_server import running_http_server
@@ -39,6 +40,42 @@ def connection_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     prepared = os.getenv("BOXTEAM_GATEWAY_MANAGEMENT_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+
+
+@pytest.mark.asyncio
+async def test_reverse_ssh_access_requires_workbench_confirmation(request: pytest.FixtureRequest) -> None:
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    ports = integration_ports_for_file(Path(request.node.path))
+    chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
+    assert chromium, "反向访问审批验收需要真实 Chromium"
+    cdp_port = ports.port(63)
+    async with open_communication_triad(
+        context, prepare_communication_workspace, ports=ports, grant_reverse_access=False,
+        gateway_environment={"BOXTEAM_WEB_ASSETS": os.environ["BOXTEAM_WEB_ASSETS"]},
+    ) as nodes:
+        entry, remote, third = (nodes[key] for key in ("a", "b", "c"))
+        source_id = await create_session(remote.client, "反向访问来源")
+        entry_session = await create_session(entry.client, "本机可发现会话")
+        third_session = await create_session(third.client, "不可经未获授权中继发现的会话")
+        source_thread = (await remote.client.get(f"/api/v1/sessions/{source_id}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+        command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120",
+                   "--", "bun", "tests/integration/clients/web/gateway_reverse_access.mjs"]
+        with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
+            completed = await asyncio.to_thread(
+                subprocess.run, command, cwd=context.project_root, capture_output=True, text=True, timeout=135, check=False,
+                env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+                     "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+                     "BOXTEAM_REVERSE_ACCESS_FIXTURE": json.dumps({
+                         "baseUrl": str(entry.client.base_url), "remoteUrl": str(remote.client.base_url),
+                         "remoteToken": remote.client.headers["X-Local-Token"], "cdpPort": cdp_port,
+                         "source": {"gateway_id": remote.gateway_id, "workspace_id": remote.workspace_id,
+                                    "session_id": source_id, "thread_id": source_thread},
+                         "localTarget": {"gateway_id": entry.gateway_id, "session_id": entry_session},
+                         "transitTarget": {"gateway_id": third.gateway_id, "session_id": third_session},
+                     })},
+            )
+        (context.artifacts_dir / "reverse-access-browser.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")
+        assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 def test_connections_keep_original_source_and_remote_data(

@@ -26,7 +26,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.core.resource_uri import parse_resource_uri
+from app.core.resource_uri import parse_resource_uri, thread_resource_uri
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.communication_observation import RemoteObservationError
@@ -187,10 +187,13 @@ class _Case:
         await self.workspace.resolver.delete_subtree(idempotency_key="observation-target-delete", root_node_id=self.target)
 
     async def send(self, operation_id: str, *, target: str | None = None):
+        target_session = target or self.target
+        target_thread = self.workspace.resolver.main_thread_id(target_session)
         return await self.service.send(
             session_id=self.source, thread_id=self.source_thread,
-            send_operation_id=operation_id, target_session_id=target or self.target,
-            target_workspace_id=None, payload=CommunicationPayload(content="原通信冻结输入"),
+            send_operation_id=operation_id,
+            target_thread_uri=thread_resource_uri(self.workspace.workspace_id, target_session, target_thread),
+            payload=CommunicationPayload(content="原通信冻结输入"),
         )
 
 
@@ -289,6 +292,11 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
 ) -> None:
     case, probe = admission_case
     entered, release = probe.arm("communication." + phase)
+    if phase == "target.accepted":
+        # 回执与领取并行。测试接受后、建立执行前删除时，先固定 worker 的领取边界。
+        _claimed, binding_release = probe.arm("communication.inbox.claimed")
+    else:
+        binding_release = release
     operation_id = "cop_delete_" + phase
     communication_id = "comm_" + hashlib.sha256(("communication\0" + operation_id).encode()).hexdigest()[:32]
     send = asyncio.create_task(case.send(operation_id))
@@ -306,6 +314,7 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
         async with case.sessions.session_write_admission(case.target):
             pytest.fail("deleting 不得准入新业务")
     release.set()
+    binding_release.set()
     receipt = await asyncio.wait_for(send, 5)
     await asyncio.wait_for(deleting, 5)
     isolated = case.workspace.resolver.resolve_operation_replay_node(case.target, now=case.clock.now)
@@ -351,7 +360,9 @@ async def test_source_receipt_and_target_delete_do_not_block_each_other(
     await asyncio.wait_for(inbox_entered.wait(), 5)
     await asyncio.wait_for(receipt_entered.wait(), 5)
     deletions = [asyncio.create_task(case.workspace.resolver.delete_subtree(
-        idempotency_key="simultaneous-" + session_id, root_node_id=session_id,
+        # 固定两个不同分片的操作身份，避免把删除锁的分片串行误判为通信互锁。
+        idempotency_key="simultaneous-source" if session_id == case.source else "simultaneous-target",
+        root_node_id=session_id,
     )) for session_id in sorted({case.source, target})]
     case.tasks.extend(deletions)
     for session_id in {case.source, target}:
@@ -516,7 +527,7 @@ async def test_real_delete_preserves_original_page_rejects_new_call_and_collects
 async def test_real_pending_wait_delete_terminalizes_before_isolation(lifecycle_case: _Case) -> None:
     case = lifecycle_case
     case.projection.executions = [{"job_id": "job_wait", "execution_id": "execution_wait", "turn_id": "turn_wait", "state": "running", "revision": "running"}]
-    task = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="wait_original", source_call_created_at=case.clock.now, target_session_id=case.target, selector=WaitSelector("job", "job_wait"), until="terminal", timeout_seconds=30))
+    task = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="wait_original", source_call_created_at=case.clock.now, target_thread_uri=thread_resource_uri(case.workspace.workspace_id, case.target, case.target_thread), selector=WaitSelector("job", "job_wait"), until="terminal", timeout_seconds=30))
     case.tasks.append(task)
     async with asyncio.timeout(5):
         while True:
@@ -741,7 +752,7 @@ async def test_isolated_gc_respects_communication_window_and_original_binding(
             source_session_id=case.source, source_thread_id=case.source_thread,
             target_gateway_id=GATEWAY, target_workspace_id=case.workspace.workspace_id,
             target_thread_id=case.target_thread, kind="question", reply_to_communication_id=None,
-            payload_hash="a" * 64, content="原通信", queue_dispatch_policy="next_turn", request_id="req_gc_binding",
+            payload_hash="a" * 64, content="原通信", queue_dispatch_policy="after_execution", request_id="req_gc_binding",
         )
         store.claim_communication_inbox_admission(communication_id, claim_owner="gc-worker", claim_generation=1)
         store.mark_communication_inbox_execution_bound(communication_id, job_id="job_original", execution_id="execution_original", turn_id="turn_original", claim_owner="gc-worker", claim_generation=1)
@@ -784,7 +795,7 @@ async def test_real_gc_waits_for_live_expired_owner_without_busy_loop(
     case = lifecycle_case
     original_owner = case.service.observations
     case.projection.executions = [{"job_id": "job_live", "execution_id": "execution_live", "turn_id": "turn_live", "state": "running", "revision": "running"}]
-    task = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="live_expiry", source_call_created_at=case.clock.now, target_session_id=case.target, selector=WaitSelector("job", "job_live"), until="terminal", timeout_seconds=30))
+    task = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="live_expiry", source_call_created_at=case.clock.now, target_thread_uri=thread_resource_uri(case.workspace.workspace_id, case.target, case.target_thread), selector=WaitSelector("job", "job_live"), until="terminal", timeout_seconds=30))
     case.tasks.append(task)
     try:
         async with asyncio.timeout(3):
@@ -859,7 +870,7 @@ async def test_real_startup_recovers_expired_wait_with_original_deadline(
 ) -> None:
     case = lifecycle_case
     case.projection.executions = [{"job_id": "job_cold", "execution_id": "execution_cold", "turn_id": "turn_cold", "state": "running", "revision": "running"}]
-    pending = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="cold_expiry", source_call_created_at=case.clock.now, target_session_id=case.target, selector=WaitSelector("job", "job_cold"), until="terminal", timeout_seconds=30))
+    pending = asyncio.create_task(case.service.wait(session_id=case.source, thread_id=case.source_thread, source_call_id="cold_expiry", source_call_created_at=case.clock.now, target_thread_uri=thread_resource_uri(case.workspace.workspace_id, case.target, case.target_thread), selector=WaitSelector("job", "job_cold"), until="terminal", timeout_seconds=30))
     case.tasks.append(pending)
     async with asyncio.timeout(3):
         while True:

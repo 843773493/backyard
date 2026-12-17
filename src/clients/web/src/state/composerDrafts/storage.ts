@@ -1,3 +1,4 @@
+import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../session/sessionScope";
 import { readBrowserView, updateBrowserView } from "../browserViewStore";
 
@@ -12,7 +13,7 @@ export function composerDraftScopeKey(
 ): string | null {
   if (!workspaceId) return null;
   const prefix = browserScope ? `${browserScope}::` : "";
-  const sessionKey = `${prefix}${sessionScopeKey(workspaceId, sessionId ?? NEW_SESSION_DRAFT_ID)}`;
+  const sessionKey = `${prefix}${sessionScopeKey(gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId)), sessionId ?? NEW_SESSION_DRAFT_ID)}`;
   return threadId === undefined ? sessionKey : `${sessionKey}::thread:${encodeURIComponent(threadId)}`;
 }
 

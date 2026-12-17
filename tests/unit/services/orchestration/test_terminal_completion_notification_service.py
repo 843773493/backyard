@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 
+from app.abstractions.terminal.resources import TerminalCompletionSuperseded
 from app.abstractions.workspace_resources import ResourceAssociationMissing
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.services.orchestration import (
@@ -131,7 +132,7 @@ class _FlakyTerminalClient(_FakeTerminalClient):
         return []
 
 
-class _FakeSessionMessageOrchestrator:
+class _FakeResultDispatcher:
     def __init__(
         self,
         *,
@@ -142,18 +143,17 @@ class _FakeSessionMessageOrchestrator:
         self.error = error
         self.terminal_client = terminal_client
 
-    async def submit_runtime_event(
+    async def submit_background_result(
         self,
         session_id: str,
+        thread_id: str,
         message: object,
         *,
         source_id: str,
         idempotency_key: str,
-        queue_dispatch_policy: str = "after_execution",
-        thread_id: str,
-        task_trigger: str,
+        batch: str,
+        source_execution_id: str | None,
     ) -> None:
-        assert task_trigger == "follow_up"
         if self.terminal_client is not None:
             assert not self.terminal_client.operation_active
         if self.error is not None:
@@ -162,7 +162,8 @@ class _FakeSessionMessageOrchestrator:
             {
                 "session_id": session_id,
                 "message": message,
-                "queue_dispatch_policy": queue_dispatch_policy,
+                "batch": batch,
+                "source_execution_id": source_execution_id,
                 "thread_id": thread_id,
                 "source_id": source_id,
                 "idempotency_key": idempotency_key,
@@ -206,20 +207,20 @@ def terminal_client(
 
 
 @pytest.fixture
-def session_orchestrator(
+def result_dispatcher(
     terminal_client: _FakeTerminalClient,
-) -> _FakeSessionMessageOrchestrator:
-    return _FakeSessionMessageOrchestrator(terminal_client=terminal_client)
+) -> _FakeResultDispatcher:
+    return _FakeResultDispatcher(terminal_client=terminal_client)
 
 
 @pytest.fixture
 def terminal_completion_notification_service(
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
 ) -> TerminalCompletionNotificationService:
     return TerminalCompletionNotificationService(
         terminal_client=terminal_client,
-        session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
+        result_dispatcher=result_dispatcher,  # type: ignore[arg-type]
         saver=Mock(),
     )
 
@@ -228,7 +229,7 @@ def terminal_completion_notification_service(
 @pytest.mark.parametrize("availability", ["disabled", "starting", "unavailable"])
 async def test_unavailable_plugin_keeps_monitor_alive_and_resumes_after_enable(
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     availability: str,
 ) -> None:
     from app.abstractions.terminal.resources import (
@@ -251,20 +252,20 @@ async def test_unavailable_plugin_keeps_monitor_alive_and_resumes_after_enable(
     )
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
-        session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
+        result_dispatcher=result_dispatcher,  # type: ignore[arg-type]
         saver=Mock(),
         reconcile_interval_seconds=0.001, reconnect_delay_seconds=0.001,
     )
     await service.start()
     try:
         await asyncio.wait_for(observed.wait(), 1)
-        assert not session_orchestrator.calls
+        assert not result_dispatcher.calls
         assert service._task is not None and not service._task.done()
         terminal_client.sweep_error = None
         async with asyncio.timeout(1):
-            while not session_orchestrator.calls:
+            while not result_dispatcher.calls:
                 await asyncio.sleep(0.001)
-        assert len(session_orchestrator.calls) == 1
+        assert len(result_dispatcher.calls) == 1
     finally:
         await service.shutdown()
 
@@ -288,16 +289,17 @@ async def test_monitor_reports_non_transition_http_failures(
 @pytest.mark.asyncio
 async def test_scan_dispatches_one_terminal_completion_message(
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     await terminal_completion_notification_service.scan_once()
     await terminal_completion_notification_service.scan_once()
 
-    assert len(session_orchestrator.calls) == 1
-    assert session_orchestrator.calls[0]["session_id"] == "session_owner"
-    assert session_orchestrator.calls[0]["queue_dispatch_policy"] == "after_execution"
-    message = session_orchestrator.calls[0]["message"]
+    assert len(result_dispatcher.calls) == 1
+    assert result_dispatcher.calls[0]["session_id"] == "session_owner"
+    assert result_dispatcher.calls[0]["batch"] == f'terminal:{result_dispatcher.calls[0]["idempotency_key"]}'
+    assert result_dispatcher.calls[0]["source_execution_id"] is None
+    message = result_dispatcher.calls[0]["message"]
     assert message.metadata["structured_prompt_kind"] == (
         "terminal_execution_completed"
     )
@@ -308,7 +310,7 @@ async def test_scan_dispatches_one_terminal_completion_message(
 async def test_partial_change_only_dispatches_selected_completion_without_orphan_sweep(
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     terminal_client.terminals.append({**terminal_with_unobserved_command_completion,
@@ -316,7 +318,7 @@ async def test_partial_change_only_dispatches_selected_completion_without_orphan
     terminal_client.sweep_error = AssertionError("局部变化不应扫描孤儿")
     await terminal_completion_notification_service.scan_once(frozenset({"term_completed"}))
     assert terminal_client.finished == [("term_completed", True)]
-    assert len(session_orchestrator.calls) == 1
+    assert len(result_dispatcher.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -356,7 +358,7 @@ async def test_continuous_partial_events_do_not_postpone_periodic_full_reconcili
 @pytest.mark.parametrize("released_at", ["claim", "finish"])
 async def test_released_thread_association_does_not_kill_completion_monitor(
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
     monkeypatch: pytest.MonkeyPatch,
     released_at: str,
@@ -377,15 +379,44 @@ async def test_released_thread_association_does_not_kill_completion_monitor(
     monkeypatch.setattr(terminal_client, "operation", released_operation)
     await terminal_completion_notification_service.scan_once()
     await terminal_completion_notification_service.scan_once()
-    assert len(session_orchestrator.calls) == (0 if released_at == "claim" else 1)
+    assert len(result_dispatcher.calls) == (0 if released_at == "claim" else 1)
     assert not terminal_client.finished
+
+
+@pytest.mark.asyncio
+async def test_stale_completion_does_not_skip_other_terminals_in_scan(
+    terminal_with_unobserved_command_completion: dict[str, object],
+    terminal_client: _FakeTerminalClient,
+    result_dispatcher: _FakeResultDispatcher,
+    terminal_completion_notification_service: TerminalCompletionNotificationService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal_client.terminals.append({
+        **terminal_with_unobserved_command_completion, "terminal_id": "term_other",
+    })
+    claim = terminal_client.claim_terminal_completion_notification
+
+    async def claim_with_stale_snapshot(
+        terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
+    ) -> dict[str, object]:
+        if terminal_id == "term_completed":
+            raise TerminalCompletionSuperseded("原终端完成事件已被新的命令代替。")
+        return await claim(
+            terminal_id, completion_event_id=completion_event_id,
+            command_start_sequence=command_start_sequence,
+        )
+
+    monkeypatch.setattr(terminal_client, "claim_terminal_completion_notification", claim_with_stale_snapshot)
+    await terminal_completion_notification_service.scan_once()
+    assert [call["message"].metadata["terminal_id"] for call in result_dispatcher.calls] == ["term_other"]
+    assert terminal_client.finished == [("term_other", True)]
 
 
 @pytest.mark.asyncio
 async def test_pending_claim_retries_original_event_after_finish_failure(
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     terminal_client.finish_failures = 1
@@ -395,14 +426,14 @@ async def test_pending_claim_retries_original_event_after_finish_failure(
     assert terminal_with_unobserved_command_completion["completion_notification_dispatching"] is True
     await terminal_completion_notification_service.scan_once()
 
-    assert len(session_orchestrator.calls) == 2
+    assert len(result_dispatcher.calls) == 2
     assert (
-        session_orchestrator.calls[0]["idempotency_key"]
-        == session_orchestrator.calls[1]["idempotency_key"]
+        result_dispatcher.calls[0]["idempotency_key"]
+        == result_dispatcher.calls[1]["idempotency_key"]
     )
     assert (
-        session_orchestrator.calls[0]["message"].metadata
-        == session_orchestrator.calls[1]["message"].metadata
+        result_dispatcher.calls[0]["message"].metadata
+        == result_dispatcher.calls[1]["message"].metadata
     )
     assert terminal_with_unobserved_command_completion["completion_notification_dispatched"] is True
     assert terminal_client.finished == [("term_completed", True)]
@@ -411,10 +442,10 @@ async def test_pending_claim_retries_original_event_after_finish_failure(
 @pytest.mark.asyncio
 async def test_scan_releases_claim_when_dispatch_fails(
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
-    session_orchestrator.error = RuntimeError("dispatch failed")
+    result_dispatcher.error = RuntimeError("dispatch failed")
 
     with pytest.raises(RuntimeError, match="dispatch failed"):
         await terminal_completion_notification_service.scan_once()
@@ -426,14 +457,14 @@ async def test_scan_releases_claim_when_dispatch_fails(
 async def test_scan_ignores_completion_already_observed_by_model(
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     terminal_with_unobserved_command_completion["completion_observed_by_model"] = True
 
     await terminal_completion_notification_service.scan_once()
 
-    assert session_orchestrator.calls == []
+    assert result_dispatcher.calls == []
     assert terminal_client.finished == []
 
 
@@ -444,7 +475,7 @@ async def test_monitor_retries_when_terminal_manager_is_temporarily_unavailable(
     terminal_client = _FlakyTerminalClient(failures=2)
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
-        session_orchestrator=_FakeSessionMessageOrchestrator(),  # type: ignore[arg-type]
+        result_dispatcher=_FakeResultDispatcher(),  # type: ignore[arg-type]
         saver=Mock(),
         reconcile_interval_seconds=0.001, reconnect_delay_seconds=0.001,
     )
@@ -459,7 +490,7 @@ async def test_monitor_retries_when_terminal_manager_is_temporarily_unavailable(
 @pytest.mark.asyncio
 async def test_orphan_failure_is_reported_after_other_completion_is_dispatched(
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     terminal_client.sweep_error = ExceptionGroup(
@@ -467,7 +498,7 @@ async def test_orphan_failure_is_reported_after_other_completion_is_dispatched(
     )
     with pytest.raises(ExceptionGroup, match="未收敛"):
         await terminal_completion_notification_service.scan_once()
-    assert len(session_orchestrator.calls) == 1
+    assert len(result_dispatcher.calls) == 1
     assert terminal_client.finished == [("term_completed", True)]
 
 
@@ -475,7 +506,7 @@ async def test_orphan_failure_is_reported_after_other_completion_is_dispatched(
 async def test_source_session_delete_race_does_not_block_other_completion(
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
 ) -> None:
     other = {
@@ -486,7 +517,7 @@ async def test_source_session_delete_race_does_not_block_other_completion(
     terminal_client.terminals.append(other)
     terminal_client.closed_session = "session_owner"
     await terminal_completion_notification_service.scan_once()
-    assert [call["session_id"] for call in session_orchestrator.calls] == [
+    assert [call["session_id"] for call in result_dispatcher.calls] == [
         "other-session"
     ]
     assert terminal_client.finished == [("term_other", True)]
@@ -495,7 +526,7 @@ async def test_source_session_delete_race_does_not_block_other_completion(
 @pytest.fixture
 def protected_scan_monitor(
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[TerminalCompletionNotificationService, asyncio.Event, asyncio.Event, list[str]]:
     entered, release = asyncio.Event(), asyncio.Event()
@@ -515,7 +546,7 @@ def protected_scan_monitor(
     monkeypatch.setattr(terminal_client, "sweep_orphans", scan)
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
-        session_orchestrator=session_orchestrator,  # type: ignore[arg-type]
+        result_dispatcher=result_dispatcher,  # type: ignore[arg-type]
         saver=Mock(),
         reconcile_interval_seconds=3600,
     )
@@ -699,7 +730,7 @@ async def test_shutdown_timeout_retains_original_monitor_and_late_result(
 @pytest.mark.asyncio
 async def test_idle_monitor_waits_for_change_without_repeated_resource_queries(
     terminal_client: _FakeTerminalClient,
-    session_orchestrator: _FakeSessionMessageOrchestrator,
+    result_dispatcher: _FakeResultDispatcher,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     scanned = asyncio.Queue()
@@ -714,7 +745,7 @@ async def test_idle_monitor_waits_for_change_without_repeated_resource_queries(
 
     monkeypatch.setattr(terminal_client, "list_resources", read)
     service = TerminalCompletionNotificationService(terminal_client=terminal_client,
-        session_orchestrator=session_orchestrator, saver=Mock(), reconcile_interval_seconds=60)
+        result_dispatcher=result_dispatcher, saver=Mock(), reconcile_interval_seconds=60)
     await service.start()
     try:
         await asyncio.wait_for(scanned.get(), 0.5)
@@ -724,6 +755,6 @@ async def test_idle_monitor_waits_for_change_without_repeated_resource_queries(
         terminal_client.changed.set()
         await asyncio.wait_for(scanned.get(), 0.5)
         assert len(calls) == 2
-        assert len(session_orchestrator.calls) == 1
+        assert len(result_dispatcher.calls) == 1
     finally:
         await service.shutdown()

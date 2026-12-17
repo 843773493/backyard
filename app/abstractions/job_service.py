@@ -27,6 +27,7 @@ from app.schemas.internal_v2.message import AttachmentRef, ExecutionSteerReceipt
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
+    PendingRequestWithdrawalDTO,
     QueueDispatchBoundary,
     QueueDispatchPolicy,
 )
@@ -185,9 +186,9 @@ class JobServiceProtocol(Protocol):
         message_id: str,
     ) -> PendingRequestListDTO: ...
 
-    async def clear_pending(
-        self, session_id: str, *, thread_id: str | None = None,
-    ) -> PendingRequestListDTO: ...
+    async def withdraw_pending(
+        self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
+    ) -> PendingRequestWithdrawalDTO: ...
 
     async def start_job(
         self,

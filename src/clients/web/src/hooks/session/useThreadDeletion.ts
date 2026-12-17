@@ -38,7 +38,7 @@ class ThreadDeletion {
     return () => { this.listeners.delete(listener); };
   };
 
-  private publish(current: Deletion) {
+  private publish(current: Deletion | undefined) {
     this.current = current;
     for (const listener of this.listeners) listener();
   }
@@ -162,6 +162,13 @@ class ThreadDeletion {
       if (this.observer) void this.reconcile(current, this.observer.signal);
     }
   };
+
+  dismissPreview = (operationId: string) => {
+    const current = this.current;
+    if (current?.receipt?.state === "confirmation_required" && current.request.operation_id === operationId) {
+      this.publish(undefined);
+    }
+  };
 }
 
 const sessionDeletions = new Map<string, ThreadDeletion>();
@@ -175,5 +182,8 @@ export function useThreadDeletion(workspace: string, session: string) {
     sessionDeletions.set(key, deletion);
     return deletion;
   }, [workspace, session]);
-  return { deletion: useSyncExternalStore(owner.subscribe, owner.getSnapshot), submit: owner.submit, retry: owner.retry };
+  return {
+    deletion: useSyncExternalStore(owner.subscribe, owner.getSnapshot),
+    submit: owner.submit, retry: owner.retry, dismissPreview: owner.dismissPreview,
+  };
 }

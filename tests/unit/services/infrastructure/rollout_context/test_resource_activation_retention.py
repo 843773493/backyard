@@ -64,6 +64,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
+from app.services.orchestration.resource_activation.coordinator import _snapshot_id
 from tests.support.model_stream.compaction_model import (
     compaction_summary_model as compaction_summary_model,  # noqa: PLC0414 - 本地固定 Provider cassette
 )
@@ -106,7 +107,10 @@ def _activation_snapshot(
     execution_id: str,
 ) -> ResourceActivationSnapshotRef:
     """写入逐资源正文 detail 并返回引用它的 turn snapshot。"""
-    snapshot_id = f"execution:{binding.session_id}:{binding.thread_id}:{execution_id}"
+    snapshot_id = _snapshot_id(
+        snapshot_kind="execution", owner_session_id=binding.session_id, owner_thread_id=binding.thread_id,
+        execution_id=execution_id, model_call_id=None,
+    )
     body_ref = ResourceActivationBodyStore(saver._storage, saver._detail_store).write_resource_bodies(
         owner_session_id=binding.session_id,
         owner_thread_id=binding.thread_id,
@@ -364,6 +368,7 @@ async def test_retention_protects_sealed_activation_lineage(
             "SELECT lineage_detail_ref FROM resource_activation_snapshots WHERE activation_snapshot_id=?",
             (snapshot.parent.activation_snapshot_id,),
         ).fetchone()[0]
+        assert parent_lineage_key == lineage_key
         body_key = connection.execute(
             "SELECT detail_ref FROM resource_activation_bindings WHERE activation_snapshot_id=?",
             (snapshot.activation_snapshot_id,),
@@ -385,8 +390,8 @@ async def test_retention_protects_sealed_activation_lineage(
         # lineage detail 的 assembly 段是 activation snapshot id，无法被
         # context_assemblies 连接命中；retention 必须独立保护它。
         connection.execute(
-            "UPDATE context_plan_details SET expires_at = ? WHERE detail_ref IN (?, ?, ?)",
-            (past, lineage_key, body_key, parent_lineage_key),
+            "UPDATE context_plan_details SET expires_at = ? WHERE detail_ref IN (?, ?)",
+            (past, lineage_key, body_key),
         )
         connection.commit()
 
@@ -395,9 +400,8 @@ async def test_retention_protects_sealed_activation_lineage(
     referenced_details = (
         DetailRef.from_dict(json.loads(lineage_key)),
         DetailRef.from_dict(json.loads(body_key)),
-        DetailRef.from_dict(json.loads(parent_lineage_key)),
     )
-    expired_details = assemblies.list_expired_context_plan_details(
+    expired_details = assemblies.context_detail_gc_candidates(
         SESSION_ID,
         thread_id,
         expired_before=datetime.now(UTC),
@@ -449,7 +453,7 @@ async def test_retention_protects_sealed_activation_lineage(
     assert assemblies.context_assembly_references_detail(
         SESSION_ID,
         thread_id,
-        assembly_id=snapshot.activation_snapshot_id,
+        assembly_id=snapshot.parent.activation_snapshot_id,
         detail_ref=referenced_details[0],
     )
     with pytest.raises(RuntimeError, match="detail-retention-protected"):
@@ -464,8 +468,8 @@ async def test_retention_protects_sealed_activation_lineage(
         statuses = {
             row[0]
             for row in connection.execute(
-                "SELECT status FROM context_plan_details WHERE detail_ref IN (?, ?, ?)",
-                (lineage_key, body_key, parent_lineage_key),
+                "SELECT status FROM context_plan_details WHERE detail_ref IN (?, ?)",
+                (lineage_key, body_key),
             )
         }
     assert statuses == {"available"}
@@ -671,10 +675,10 @@ async def test_checkpoint_boundary_keeps_activation_ref_after_cold_restore(
             "activation_provenance_hash": derived_snapshot.activation_provenance_hash,
         })
         expected_snapshots[dispatch_ref.assembly_id] = derived_snapshot
-    refs = payload["resource_activation_refs"]
-    expected_refs.sort(key=lambda ref: (ref["turn_id"] or "", ref["assembly_id"]))
-    assert refs == expected_refs
-    for ref in refs:
+    assert "resource_activation_refs" not in payload
+    if compaction_result is not None:
+        assert payload["candidate_id"] == candidate.candidate_id
+    for ref in expected_refs:
         restored_ref = cold.load_sealed_resource_activation(
             SESSION_ID, thread_id=thread_id, assembly_id=ref["assembly_id"],
             plan_hash=ref["plan_hash"], request_hash=ref["request_hash"],
@@ -712,7 +716,7 @@ async def test_checkpoint_boundary_rejects_activation_owner_mismatch_without_wri
             saver, snapshot.execution_id, compaction_summary_model,
         )
     with closing(sqlite3.connect(index)) as connection:
-        connection.execute("UPDATE resource_activation_assembly_bindings SET thread_id='invalid-owner'")
+        connection.execute("UPDATE context_assemblies SET activation_snapshot_id='invalid-owner' WHERE activation_snapshot_id IS NOT NULL")
         connection.commit()
         before = tuple(connection.iterdump())
     original_bytes = jsonl.read_bytes()
@@ -733,7 +737,7 @@ async def test_checkpoint_boundary_rejects_activation_owner_mismatch_without_wri
 async def test_boundary_payload_uses_only_actual_activation_references(
     tmp_path: Path, session_bundle_factory, boundary: str, compaction_summary_model,
 ) -> None:
-    """source 无 activation 时不造主引用；真实 compaction 请求仍记录自己的冻结引用。"""
+    """真实 compaction 的 activation 由摘要调用的 assembly binding 冷读。"""
     sessions_dir = tmp_path / "sessions"
     session_bundle_factory(sessions_dir, SESSION_ID)
     saver = _saver(sessions_dir)
@@ -794,15 +798,8 @@ async def test_boundary_payload_uses_only_actual_activation_references(
     derived_snapshot = derived_binding["snapshot"]
     assert isinstance(derived_snapshot, ResourceActivationSnapshotRef)
     assert derived_snapshot.bindings == ()
-    assert payload["resource_activation_refs"] == [{
-        "assembly_id": dispatch_ref.assembly_id,
-        "turn_id": dispatch_ref.turn_id,
-        "activation_snapshot_id": derived_snapshot.activation_snapshot_id,
-        "plan_hash": dispatch_ref.plan_hash,
-        "request_hash": dispatch_ref.request_hash,
-        "bindings_hash": derived_snapshot.bindings_hash,
-        "activation_provenance_hash": derived_snapshot.activation_provenance_hash,
-    }]
+    assert "resource_activation_refs" not in payload
+    assert payload["candidate_id"] == candidate.candidate_id
     assert saver.load_sealed_resource_activation(
         binding.session_id, thread_id=binding.thread_id,
         assembly_id=dispatch_ref.assembly_id,

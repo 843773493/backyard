@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -13,6 +13,7 @@ from langchain.agents.middleware import InterruptOnConfig
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain.agents.structured_output import ResponseFormat
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import ToolCall
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
@@ -24,7 +25,7 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
-from app.abstractions.session_messages import SessionMessageOrchestratorProtocol
+from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
@@ -36,6 +37,7 @@ from app.agents.checkpoint_recovery import (
 )
 from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
 from app.agents.default_tools import build_default_tools
+from app.agents.extension_dispatch_batch import current_extension_dispatch_batch
 from app.agents.instruction_producers import (
     InstructionProducerSpec,
     InstructionUpdateBinding,
@@ -48,7 +50,6 @@ from app.agents.middleware_assembly import (
 )
 from app.agents.middleware_prompts import (
     PERSISTENT_TASK_SYSTEM_PROMPT,
-    TEAM_COORDINATION_SYSTEM_PROMPT,
 )
 from app.agents.model_call_execution import ModelCallExecution
 from app.agents.model_call_graph import create_model_call_agent
@@ -65,7 +66,6 @@ from app.agents.policy.tool_capability import (
     metadata_for_custom_tool,
     metadata_for_tool,
 )
-from app.agents.policy.tool_groups import TEAM_TOOL_GROUP
 from app.agents.skill_catalog import (
     PublishedSkillCatalog,
     build_workspace_skill_catalog,
@@ -101,8 +101,11 @@ from app.core.failures import (
 from app.core.phase_observer import observe_phase_sync
 from app.core.resource_uri import parse_session_artifact_uri
 from app.core.turn_execution_scope import get_current_turn_execution_scope
+from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.prompting import PromptSection, internal_message_factory
 from app.runtime.agent_runtime import (
@@ -124,15 +127,12 @@ from app.services.infrastructure.mcp.catalog_publication import (
 )
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.mcp.extension_catalog import (
-    MCP_TOOL_CATALOG_RESOURCE_ID,
     ExtensionCatalogUnavailableError,
     ExtensionTargetBinding,
     ExtensionTargetResolutionError,
+    member_readiness,
 )
-from app.services.infrastructure.mcp.frozen_catalog import (
-    FrozenToolCatalog,
-    restore_frozen_extension_dispatch,
-)
+from app.services.infrastructure.mcp.frozen_catalog import FrozenToolCatalog
 from app.services.infrastructure.mcp.invocation import (
     ExtensionExecutionTarget,
     McpResourceUse,
@@ -179,10 +179,12 @@ from app.services.orchestration.resource_activation import ResourceActivationCoo
 
 if TYPE_CHECKING:
     from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
+    from app.services.business.agent_memory_service import AgentMemoryService
     from app.services.business.communication.user_questions import UserQuestionService
     from app.services.business.message_service import MessageService
     from app.services.business.persistent_task_service import PersistentTaskService
     from app.services.business.session_service import SessionService
+    from app.services.business.session_turn_history import SessionTurnHistoryService
     from app.services.orchestration.event_stream.contracts import AgentEventSource
 
 
@@ -221,9 +223,11 @@ def assemble_deep_agent(
     user_question_service: UserQuestionService | None = None,
     message_service: MessageService | None = None,
     session_service: SessionService | None = None,
-    session_orchestrator: SessionMessageOrchestratorProtocol | None = None,
+    runtime_source_dispatcher: RuntimeSourceDispatcher | None = None,
     session_subagent_service: SessionSubagentProtocol | None = None,
     team_service: TeamCoordinationProtocol | None = None,
+    agent_memory_service: AgentMemoryService | None = None,
+    session_turn_history_service: SessionTurnHistoryService | None = None,
     config_service: ConfigService | None = None,
     terminal_resource_owner: TerminalResourceOwner | None = None,
     browser_resource_owner: BrowserResourceOwner | None = None,
@@ -276,8 +280,8 @@ def assemble_deep_agent(
         raise RuntimeError("assemble_deep_agent 需要显式传入 JobEventBus")
     if message_service is None:
         raise RuntimeError("assemble_deep_agent 需要显式传入 MessageService")
-    if session_orchestrator is None:
-        raise RuntimeError("assemble_deep_agent 需要显式传入 SessionMessageOrchestrator")
+    if node_debug_service is not None and runtime_source_dispatcher is None:
+        raise RuntimeError("调试上下文需要显式传入 RuntimeSourceDispatcher")
     if session_subagent_service is None:
         raise RuntimeError("assemble_deep_agent 需要显式传入 SessionSubagentService")
     if job_service is None:
@@ -288,7 +292,7 @@ def assemble_deep_agent(
         raise RuntimeError("assemble_deep_agent 需要显式传入 WorkspaceSessionContextClient")
 
     async def prepare_debug_context(admission: ExecutionAdmission) -> None:
-        assert node_debug_service is not None and session_orchestrator is not None
+        assert node_debug_service is not None and runtime_source_dispatcher is not None
         session_id, thread_id = admission.session_id, admission.thread_id
         async with session_service.session_read_admission(session_id):
             entry = await node_debug_service.latest_human_run_action(session_id, thread_id)
@@ -302,8 +306,8 @@ def assemble_deep_agent(
                 "source": "node_debug_human_control", "action": action, "outcome": outcome,
             }),),
         )
-        await session_orchestrator.publish_runtime_context(
-            session_id, message, thread_id=thread_id, source_id="debug:human-control",
+        await runtime_source_dispatcher.publish_context(
+            session_id, thread_id, message, source_id="debug:human-control",
             idempotency_key=f"debug-human:{action_id}",
         )
 
@@ -328,7 +332,8 @@ def assemble_deep_agent(
                 workspace_session_context_client=workspace_session_context_client,
                 session_communication_service=session_communication_service,
                 team_service=team_service,
-                session_orchestrator=session_orchestrator,
+                agent_memory_service=agent_memory_service,
+                session_turn_history_service=session_turn_history_service,
                 config_service=config_service,
                 terminal_resource_owner=terminal_resource_owner,
                 browser_resource_owner=browser_resource_owner,
@@ -622,33 +627,49 @@ def assemble_deep_agent(
             )
 
         def resolve_catalog():
-            return checkpointer.resolve_extension_dispatch_for_tool_call(
-                session_id, thread_id=thread_id,
+            batch = current_extension_dispatch_batch.get()
+            if batch is None:
+                raise ExtensionTargetResolutionError("扩展工具缺少原执行批次")
+            return batch.require(
+                owner=(session_id, thread_id), model_call_id=tool_invocation_context.require_model_call_id(),
                 tool_call_id=tool_invocation_context.require_tool_call_id(),
-                model_call_id=tool_invocation_context.require_model_call_id(),
-            ).binding_ref
+            ).dispatch.binding_ref
 
-        def reserve_extension_call(snapshot: ResourceActivationSnapshotRef, model_call_id: str, checkpoint_ns: str):
-            parents = tuple(binding for binding in snapshot.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
-            if len(parents) != 1:
-                raise ExtensionTargetResolutionError("MCP 封存资格缺少唯一冻结目录")
-            dispatch = restore_frozen_extension_dispatch(
-                snapshot=snapshot, binding=parents[0], model_call_id=model_call_id,
-                payload=checkpointer.read_resource_activation_payload(
-                    snapshot, parents[0], storage_owner=(session_id, thread_id), checkpoint_ns=checkpoint_ns,
-                ),
+        def reserve_extension_call(snapshot: ResourceActivationSnapshotRef, reference: SealedContextDispatchRef):
+            model_call_id = reference.callback_model_call_id
+            frozen = checkpointer.extension_dispatch(
+                snapshot, model_call_id, checkpoint_ns=reference.checkpoint_ns,
             )
             execution_scope = None
-            if parents[0].effective_boundary == "turn" and any(target.origin == "mcp" for target in dispatch.binding_ref.targets.values()):
+            if frozen.parent.effective_boundary == "turn" and any(
+                member.member_kind == "mcp" and member_readiness(member) == "ready"
+                for member in frozen.dispatch.binding_ref.members
+            ):
                 turn_scope = get_current_turn_execution_scope()
                 if turn_scope is None:
                     raise ExtensionTargetResolutionError("MCP Turn 冻结目录缺少原 execution scope")
                 execution_scope = turn_scope.lifetime_scope
-            return mcp_catalog_owner.execution_handles.reserve_model_call(
-                dispatch.binding_ref, session_id=session_id, thread_id=thread_id, model_call_id=model_call_id,
+            qualification = mcp_catalog_owner.execution_handles.reserve_model_call(
+                frozen.dispatch.binding_ref, session_id=session_id, thread_id=thread_id, model_call_id=model_call_id,
                 execution_id=snapshot.execution_id if execution_scope is not None else None,
                 execution_scope=execution_scope,
             )
+
+            @contextmanager
+            def execution_boundary():
+                with qualification as retain_qualification:
+                    def retain(calls: Sequence[ToolCall]) -> None:
+                        retain_qualification(calls)
+                        if batch := current_extension_dispatch_batch.get():
+                            identity = ItemProjectionIdentity(model_call_id=model_call_id)
+                            batch.retain(frozen, {
+                                provider_tool_call_id(identity, call_id)
+                                for call in calls if (call_id := call.get("id"))
+                            })
+
+                    yield retain
+
+            return execution_boundary()
 
         extension_call_scope = reserve_extension_call
 
@@ -801,16 +822,6 @@ def assemble_deep_agent(
             name="当前分支说明", root_placement="tail_only", content=content, revision=revision,
             update_binding=InstructionUpdateBinding("fork_creation", revision, "thread_creation"),
         ))
-    team_policy_revision = sha256_jcs({"content": TEAM_COORDINATION_SYSTEM_PROMPT})
-    register_instruction_producer(context_source_manager, InstructionProducerSpec(
-        producer_id="R03", source_id="instruction:team-coordination-policy",
-        source_kind="team_coordination_policy", name="团队协作规则",
-        root_placement="root_eligible", content=TEAM_COORDINATION_SYSTEM_PROMPT,
-        revision=team_policy_revision,
-        policy_key="team_coordination",
-        update_binding=InstructionUpdateBinding("software_release", team_policy_revision, "epoch"),
-    ))
-
     tool_output_middleware = ToolOutputMiddleware(
         session_id=session_id,
         store=tool_output_store,
@@ -874,7 +885,6 @@ def assemble_deep_agent(
     tool_set_producer = RegisteredToolSetProducer(
         agent_id=agent_id, selection_reader=tool_selection_reader,
         policy_resolver=capability_resolver, tools=registered_tools, task_policy_revision=task_policy_revision,
-        team_tool_metadata=tuple(entry for entry in custom_metadata.values() if entry.group_id == TEAM_TOOL_GROUP.group_id),
         metadata={
             tool_definition_name(tool): metadata_for_tool(tool, origin="builtin")
             for tool in registered_tools

@@ -33,6 +33,7 @@ import { auxiliaryWindowSourcePaths, transformAuxiliaryWindows } from './shell/a
 import { productSurfaceSourcePaths, transformProductSurfaces } from './shell/productSurfaceTransform.mjs';
 
 export const pinnedUpstreamCommit = 'fc8954c90fe6dea1f4c411dd73fdfe5f1913b5ca';
+const terminalMenusPath = 'src/vs/workbench/contrib/terminal/browser/terminalMenus.ts';
 export const transformedSourcePaths = [...new Set([
   'src/vs/platform/actionWidget/browser/actionList.ts',
   'src/vs/workbench/services/notification/common/notificationService.ts',
@@ -46,6 +47,7 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/contrib/themes/browser/themes.contribution.ts',
   'src/vs/workbench/browser/web.main.ts',
   'src/vs/workbench/browser/layout.ts',
+  terminalMenusPath,
   ...quickAccessSourcePaths,
   ...productSurfaceSourcePaths,
   ...localHistorySourcePaths,
@@ -57,6 +59,7 @@ export const transformedSourcePaths = [...new Set([
   'src/vs/workbench/contrib/chat/browser/chatSlashCommands.ts',
   'src/vs/workbench/contrib/chat/browser/actions/chatPluginActions.ts',
   'src/vs/workbench/browser/parts/views/viewPaneContainer.ts',
+  'src/vs/workbench/browser/parts/views/viewPane.ts',
   'src/vs/workbench/browser/parts/compositePart.ts',
   ...outputSourcePaths,
   ...fileEditorsSourcePaths,
@@ -159,6 +162,10 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
     }
     contents = transformAuxiliaryWindows(root, path, contents, replaceOnce);
     contents = transformProductSurfaces(upstream, path, contents, replaceOnce);
+    if (path === join(upstream, terminalMenusPath)) {
+      contents = replaceOnce(contents, "id: TerminalCommandId.New,\n\t\t\t\t\t\ttitle: localize({ key: 'miNewTerminal'",
+        "id: 'boxteam.terminal.newInActiveWorkspace',\n\t\t\t\t\t\ttitle: localize({ key: 'miNewTerminal'");
+    }
     if (path === join(upstream, 'src/vs/workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.ts')) {
       // React DOM 从容器所属文档创建节点。沿用主窗口的构造域，插入时由浏览器将节点收归目标文档。
       contents = replaceOnce(contents, `auxiliaryWindow.document.createElement = function () {
@@ -720,6 +727,19 @@ if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`)
 const focused = this.toolBar?.getElement().querySelector<HTMLElement>(':focus');
 this.toolBar?.setActions(prepareActions(primaryActions), prepareActions(secondaryActions), menuIds);
 if (focused?.isConnected) focused.focus();`);
+    }
+    if (path === join(upstream, 'src/vs/workbench/browser/parts/views/viewPane.ts')) {
+      // 合并到容器标题的视图动作也应使用该视图菜单注册的原生控件。
+      const fallback = 'return createActionViewItem(this.instantiationService, action, { ...options, ...{ menuAsChild: action instanceof SubmenuItemAction } });';
+      contents = replaceOnce(contents, fallback, `const provider = this.instantiationService.invokeFunction(accessor =>
+  accessor.get(IActionViewItemService).lookUp(this.menuActions.menuId,
+    action instanceof SubmenuItemAction ? action.item.submenu.id : action.id));
+const item = provider?.(action, options ?? {}, this.instantiationService, getWindowId(this.element.ownerDocument.defaultView!));
+if (item) return item;
+${fallback}`);
+      contents = `import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
+import { getWindowId } from '../../../../base/browser/dom.js';
+` + contents;
     }
     if (path === join(upstream, 'src/vs/workbench/browser/parts/views/viewPaneContainer.ts')) {
       contents = replaceOnce(contents, 'return this.instantiationService.createInstance(viewDescriptor.ctorDescriptor.ctor, ...(viewDescriptor.ctorDescriptor.staticArguments || []), options);',

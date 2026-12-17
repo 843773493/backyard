@@ -1,5 +1,8 @@
-import { appendFile, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { appendFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../../support/e2e_control/browser_client.mjs';
@@ -9,11 +12,14 @@ if (!artifacts) throw new Error('必须设置浏览器产物目录');
 const result = { phase: 'bootstrap', pageErrors: [], receipts: [], reads: [], opened: [], copied: [],
   timings: [], historyReads: [], streamFrames: [],
   boundary: '真实 Workbench/Gateway/Backend；模型使用既有 model_stream 精确回放和上游响应屏障' };
-const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-  headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
-const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
+const profile = await mkdtemp(join(tmpdir(), 'context-markers-'));
+const context = await chromium.launchPersistentContext(profile, {
+  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--remote-debugging-port=0'],
+  viewport: { width: 1440, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'],
+});
 await context.tracing.start({ screenshots: true, snapshots: false, sources: false });
-const page = await context.newPage();
+const [page] = context.pages();
 page.on('pageerror', error => result.pageErrors.push(String(error)));
 page.on('request', request => {
   const path = new URL(request.url()).pathname;
@@ -440,8 +446,19 @@ try {
   expect(result.reads).toHaveLength(readsBeforeTheme);
   await page.screenshot({ path: join(artifacts, '05-narrow-themed.png') });
   result.narrowThemeMenu = { width: 720, dark: await dark(), extraContentReads: 0 };
+  const [cdpPort] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+  const checkSourceContrast = async () => {
+    await expect(narrowSources).toBeVisible();
+    const { stdout, stderr } = await promisify(execFile)('bun', [
+      'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
+      '--selector', '.boxteam-react-surface >> .chat-context-source',
+    ], { timeout: 25_000 });
+    await writeFile(join(artifacts, `context-sources-contrast-${await dark() ? 'dark' : 'light'}.log`), stdout + stderr);
+  };
+  await checkSourceContrast();
   await command('workbench.action.toggleLightDarkThemes');
   await expect.poll(dark).toBe(originalDark);
+  await checkSourceContrast();
   await page.setViewportSize({ width: 1440, height: 1000 });
   result.phase = 'task-root';
   const taskText = '只有明确查看才读取的工作台任务正文';
@@ -528,6 +545,33 @@ try {
   result.apiPerformance = { samples, p50Ms: percentile(0.5), p95Ms: percentile(0.95), maxMs: sorted.at(-1) };
   expect(result.apiPerformance.p95Ms).toBeLessThanOrEqual(500);
   expect(result.apiPerformance.maxMs).toBeLessThanOrEqual(1500);
+  result.phase = 'warm-composer-open';
+  const composer = surface().getByTestId('composer-input');
+  const openSamples = [];
+  for (let index = 0; index < 20; index++) {
+    await command('workbench.action.closeAllEditors');
+    await expect(surface()).toHaveCount(0);
+    const requestIds = [];
+    const observe = response => {
+      if (new URL(response.url()).pathname.startsWith(threadBase + '/')) {
+        const requestId = response.headers()['x-request-id'];
+        if (requestId) requestIds.push(requestId);
+      }
+    };
+    page.on('response', observe);
+    const started = performance.now();
+    try {
+      await command('_workbench.open', uri);
+      await expect(composer).toBeEditable({ timeout: 2000 });
+      openSamples.push({ elapsedMs: performance.now() - started, requestIds });
+    } finally {
+      page.off('response', observe);
+      result.composerOpenSamples = openSamples;
+    }
+  }
+  const openTimes = openSamples.map(sample => sample.elapsedMs).sort((a, b) => a - b);
+  result.composerOpenPerformance = { count: openTimes.length, p95Ms: openTimes[18], maxMs: openTimes.at(-1) };
+  expect(result.composerOpenPerformance.maxMs).toBeLessThanOrEqual(2000);
   result.markers = frozen;
   result.phase = 'complete';
 } catch (error) {
@@ -538,5 +582,5 @@ try {
   for (const gate of gates.values()) await testControl({ action: 'release', ...gate });
   await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
   await context.tracing.stop({ path: join(artifacts, 'browser-trace.zip') });
-  await browser.close();
+  await context.close();
 }

@@ -23,6 +23,7 @@ from app.core.model_delta_context import (
     get_current_model_delta_sink,
     model_tool_invocation_scope,
 )
+from app.core.phase_observer import observe_phase
 from app.core.turn_execution_scope import (
     ScopeCancelledError,
     get_current_turn_execution_scope,
@@ -232,10 +233,10 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             try:
                 if delta_sink is None:
                     return await handler(request)
-                with model_tool_invocation_scope(
-                    self._context.require_model_call_id(),
-                    self._context.require_tool_call_id(),
-                ):
+                model_call_id = self._context.require_model_call_id()
+                tool_call_id = self._context.require_tool_call_id()
+                with model_tool_invocation_scope(model_call_id, tool_call_id):
+                    await observe_phase(f"{model_call_id}:tool-call:{tool_call_id}", "agent.tool.before_invoke")
                     return await handler(request)
             except asyncio.CancelledError as error:
                 mcp_receipt = mcp_cancelled_receipt(error)

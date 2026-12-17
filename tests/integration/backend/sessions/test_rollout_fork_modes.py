@@ -24,6 +24,7 @@ from uuid import uuid4
 from xml.etree.ElementTree import fromstring
 
 import httpx
+import portalocker
 import pytest
 from boxteam_plugin_sdk.request_context import (
     get_current_request_id,
@@ -113,6 +114,7 @@ from app.domain.itemized.serialization import normalize_wire_request
 from app.domain.session_catalog import ForkSourceCaptureRecord
 from app.prompting.factory import PromptSection, internal_message_factory
 from app.schemas.gateway.federation_targets import ForkGrantTarget
+from app.schemas.internal_v2.history_evidence import HistoryEvidenceRequest
 from app.schemas.internal_v2.message import AttachmentRef, MessageCreateRequest
 from app.schemas.internal_v2.session import (
     SessionCreateRequest,
@@ -161,10 +163,15 @@ from app.services.infrastructure.rollout_context.activation.common import (
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     load_snapshot,
+    pack_snapshot_manifest,
+    read_snapshot_manifest,
 )
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
     detail_ref_key,
+)
+from app.services.infrastructure.rollout_context.assembly.reader import (
+    read_committed_assembly_manifest,
 )
 from app.services.infrastructure.rollout_context.checkpoint import (
     fork_owner,
@@ -248,6 +255,7 @@ from tests.support.rollout.compaction_application import (
     generate_and_adopt_compaction_candidate,
 )
 from tests.support.rollout.fixture_output import commit_fixture_output
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.rollout.view_mutations import mutate_view_members
 from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
@@ -1111,6 +1119,7 @@ async def remote_fork_target(
         cleanup.callback(target.workspace_service.close)
         cleanup.push_async_callback(production_fork_container.workspace_session_context_transport.aclose)
         cleanup.push_async_callback(target.workspace_session_context_transport.aclose)
+        cleanup.push_async_callback(target.summarization_compactor.close)
         transport = SourceForkOwnerTransport(production_fork_container.session_context_fork_service, [])
         monkeypatch.setattr(target.session_context_fork_service, "_transport", transport)
         yield target, transport
@@ -1504,7 +1513,7 @@ async def test_child_message_ingest_keeps_exact_attachment_owner_through_source_
         file_id="inline:child.txt", name="child.txt", content_type="text/plain",
         data_url="data:text/plain;base64," + base64.b64encode(body).decode("ascii"),
     )])
-    message = await container.message_service.create(source.session_id, request, thread_id=child.thread_id)
+    message = await container.message_service.prepare_user_input(source.session_id, request, thread_id=child.thread_id)
     ref = message.attachments[0]
     store = container.attachment_blob_store
     attachment_id = parse_resource_uri(ref.file_id).attachment_id
@@ -1515,10 +1524,10 @@ async def test_child_message_ingest_keeps_exact_attachment_owner_through_source_
     )] == [(source.session_id, child.thread_id)]
     assert store.read(source.session_id, ref.file_id, owner_thread_id=child.thread_id).data == body
     assert store.read(source.session_id, ref.file_id, owner_thread_id=source.thread_id).data == body
-    repeated = await container.message_service.create(source.session_id, request, thread_id=child.thread_id)
+    repeated = await container.message_service.prepare_user_input(source.session_id, request, thread_id=child.thread_id)
     assert repeated.message_id != message.message_id
     assert repeated.attachments[0].file_id != ref.file_id
-    main_message = await container.message_service.create(source.session_id, request, thread_id=source.thread_id)
+    main_message = await container.message_service.prepare_user_input(source.session_id, request, thread_id=source.thread_id)
     assert len({main_message.attachments[0].file_id, repeated.attachments[0].file_id, ref.file_id}) == 3
     assert store.read(source.session_id, main_message.attachments[0].file_id).data == body
     assert [tuple(row) for row in store._catalog.connection.execute(
@@ -1748,7 +1757,7 @@ async def test_fork_settlement_retries_retained_upload_pin_without_restart(
         file_id="inline:pin", name="pin.txt", content_type="text/plain",
         data_url="data:text/plain;base64," + base64.b64encode(body).decode(),
     )])
-    message = await container.message_service.create(source.session_id, request, thread_id=source_thread)
+    message = await container.message_service.prepare_user_input(source.session_id, request, thread_id=source_thread)
     identity = container.job_service.reserve_user_execution_identity()
     container.message_service.accept_user_message(message, execution_identity=identity, queue_input=ExecutionQueueInput(
         execution_binding=identity, message_id=message.message_id, agent_id="default",
@@ -1767,7 +1776,7 @@ async def test_fork_settlement_retries_retained_upload_pin_without_restart(
         "pin-source", attempt=1, outcome="completed_empty")
     context.saver.converge_execution(source.session_id, thread_id=source_thread, turn_id=admission.turn_id,
         execution_id=admission.execution_id, outcome="completed_empty", turn_status="completed_empty")
-    abandoned = await container.message_service.create(target.session_id, request, thread_id=target_thread)
+    abandoned = await container.message_service.prepare_user_input(target.session_id, request, thread_id=target_thread)
     with closing(store._open_control_store(target.session_id)) as control:
         (pin,) = control.list_non_terminal_leases()
     fork_request = await _fork_request(context, source.session_id, creation_kind="new_child_thread",
@@ -2349,7 +2358,7 @@ async def test_fork_uses_typed_source_observation_not_extension_controls(
                 "SELECT snapshot_json FROM context_assemblies WHERE assembly_id = ?",
                 (source_snapshot.assembly_id,),
             ).fetchone()
-            tampered_snapshot = json.loads(snapshot_json)
+            tampered_snapshot = read_snapshot_manifest(snapshot_json)
             (tampered_selection,) = [
                 entry
                 for entry in tampered_snapshot["selection"]
@@ -2361,7 +2370,7 @@ async def test_fork_uses_typed_source_observation_not_extension_controls(
             cursor = connection.execute(
                 "UPDATE context_assemblies SET snapshot_json = ? WHERE assembly_id = ?",
                 (
-                    canonical_json_bytes(tampered_snapshot).decode("utf-8"),
+                    pack_snapshot_manifest(tampered_snapshot),
                     source_snapshot.assembly_id,
                 ),
             )
@@ -2454,7 +2463,16 @@ async def test_fork_first_provider_recompiles_typed_root_without_rewriting_impor
             (source.session_id, source_thread),
         ).fetchall()
     assert imported_bytes
-    assert all(row in source_bytes for row in imported_bytes)
+    for assembly_id, raw in imported_bytes:
+        original = dict(source_bytes)[assembly_id]
+        if mode == "full_rollout_copy" or assembly_id == second["assembly_id"]:
+            assert raw == original
+        else:
+            header = read_snapshot_manifest(original)
+            header.pop("_replay")
+            assert "assembly_id" not in read_snapshot_manifest(raw)
+            with sqlite3.connect(target_database) as connection:
+                assert read_committed_assembly_manifest(connection, target.session_id, target_thread, assembly_id=assembly_id) == header
     cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
     # prefix 只承诺生产所选回答的请求正文；其它精确前任保留原 header 供冷校验。
     readable_bytes = imported_bytes if mode == "full_rollout_copy" else [
@@ -2954,9 +2972,15 @@ async def test_successor_fork_keeps_original_a_and_b_history_after_both_sources_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_outcome", ["failure", "unknown"])
-async def test_full_fork_new_input_restores_original_terminal_tool_group_outside_frozen_checkpoint(
-    fork_context: ForkIntegrationContext, fork_provider_prepare, tool_outcome: str,
+@pytest.mark.parametrize(("tool_outcome", "mode", "include_checkpoint_result"), [
+    ("failure", "full_rollout_copy", False),
+    ("unknown", "full_rollout_copy", False),
+    ("success", "view_prefix_fork", False),
+    ("success", "view_prefix_fork", True),
+])
+async def test_fork_new_input_restores_original_terminal_tool_group_outside_frozen_checkpoint(
+    fork_context: ForkIntegrationContext, fork_provider_prepare, tool_outcome: str, mode: SessionForkMode,
+    include_checkpoint_result: bool,
 ) -> None:
     source = await _seed_source(fork_context, fork_provider_prepare)
     saver = fork_context.saver
@@ -3008,6 +3032,33 @@ async def test_full_fork_new_input_restores_original_terminal_tool_group_outside
             message_group_id="message-terminal-live-result", wire_role="tool",
         )
         saver.append_items(source.session_id, (result,), thread_id=source_owner.thread_id)
+        if mode == "view_prefix_fork":
+            point = await fork_context.forks.source_point(
+                session_id=source.session_id, thread_id=source_owner.thread_id, item_id=result.item_id, quick=True,
+            )
+            (checkpoint_result_id,) = saver.ensure_request_items(
+                source.session_id, source_owner.thread_id, turn_id=source_admission.turn_id,
+                execution_id=source_admission.execution_id, messages=[ToolMessage(
+                    id="terminal-checkpoint-result", tool_call_id="terminal-provider-tool", name="read_file",
+                    content=result.payload["content"], response_metadata={"model_call_id": model_call_id},
+                )],
+            )
+            if include_checkpoint_result:
+                point = await fork_context.forks.source_point(
+                    session_id=source.session_id, thread_id=source_owner.thread_id,
+                    item_id=checkpoint_result_id, quick=True,
+                )
+                default_evidence = saver.read_history_evidence(
+                    source.session_id, source_owner.thread_id, HistoryEvidenceRequest(mode="recent"),
+                )
+                assert all(item.role != "tool" for item in default_evidence.items)
+                tool_evidence = saver.read_history_evidence(
+                    source.session_id, source_owner.thread_id,
+                    HistoryEvidenceRequest(mode="recent", include_tool_results=True),
+                )
+                assert [(item.item_id, item.text) for item in tool_evidence.items if item.role == "tool"] == [
+                    (result.item_id, "冻结 checkpoint 后的真实结果"),
+                ]
     saver.converge_execution(
         source.session_id, thread_id=source_owner.thread_id, turn_id=source_admission.turn_id,
         execution_id=source_admission.execution_id, outcome="failed", turn_status="failed",
@@ -3015,12 +3066,36 @@ async def test_full_fork_new_input_restores_original_terminal_tool_group_outside
     frozen = await _get_tuple(fork_context, source.session_id, checkpoint_id="cp3")
     assert frozen is not None
     assert not any(isinstance(message, ToolMessage) for message in frozen.checkpoint["channel_values"]["messages"])
-    copied = await fork_context.forks.fork(await _fork_request(
-        fork_context, source.session_id, creation_kind="new_session_main", mode="full_rollout_copy",
-    ))
+    if mode == "view_prefix_fork":
+        request = SessionForkRequest(
+            idempotency_key="fork-terminal-stream-result", source_uri=point.source_uri,
+            source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
+            anchor_item_id=point.anchor_item_id, anchor_mode=point.resource_anchor_mode,
+            target_container_uri=point.main_container_uri, creation_kind="new_session_main",
+        )
+    else:
+        request = await _fork_request(fork_context, source.session_id, creation_kind="new_session_main", mode=mode)
+    copied = await fork_context.forks.fork(request)
     target = copied.session
     target_owner = MutationIntentOwner(target.session_id, copied.thread_id)
     cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
+    if mode == "view_prefix_fork":
+        selected_result = (
+            "SELECT result.message_id FROM tool_calls call "
+            "JOIN messages result ON result.message_sequence=call.result_message_sequence "
+            "WHERE call.tool_call_id=?"
+        )
+        with (
+            sqlite3.connect(_main_thread_node(fork_context, source.session_id) / "rollout" / "index.sqlite") as origin,
+            sqlite3.connect(_main_thread_node(fork_context, target.session_id) / "rollout" / "index.sqlite") as frozen_index,
+        ):
+            assert origin.execute(selected_result, (scoped_tool_id,)).fetchone() == ("terminal-checkpoint-result",)
+            expected_result_id = "terminal-checkpoint-result" if include_checkpoint_result else "terminal-live-result"
+            assert frozen_index.execute(selected_result, (scoped_tool_id,)).fetchone() == (expected_result_id,)
+            checkpoint_selected = frozen_index.execute(
+                "SELECT 1 FROM messages WHERE message_id='terminal-checkpoint-result'",
+            ).fetchone()
+            assert (checkpoint_selected is not None) is include_checkpoint_result
     accepted = cold.accept_turn(
         target.session_id, thread_id=copied.thread_id, accepted_ingress_id="terminal-target-ingress",
         acceptance_idempotency_key="terminal-target-accept", job_id="terminal-target-job",
@@ -3056,8 +3131,8 @@ async def test_full_fork_new_input_restores_original_terminal_tool_group_outside
         ContextSourceManager(owner=ContextSourceOwnerKey(target.session_id, copied.thread_id), control_state_port=cold),
         "terminal-target-model", attempt=1, selected_tools=tools,
     )
-    assert any(isinstance(message, ToolMessage) and message.content == restored_result.content
-               for message in prepared["messages"])
+    (prepared_result,) = [message for message in prepared["messages"] if isinstance(message, ToolMessage)]
+    assert prepared_result.content == restored_result.content
 
 
 @pytest.mark.asyncio
@@ -3606,7 +3681,7 @@ async def test_inherited_projections_validate_current_frozen_binding(
 ) -> None:
     source = await _seed_source(fork_context, fork_provider_prepare)
     source_thread = _main_thread_id(fork_context, source.session_id)
-    historical = fork_context.saver.list_context_assemblies(source.session_id, source_thread)[0]
+    historical = read_retained_request_snapshots(fork_context.saver._storage, source.session_id, source_thread)[0]
     plan = historical.as_sealed_plan()
     ports = (
         ("project_context_plan_to_native", plan, {}),
@@ -3661,10 +3736,10 @@ async def test_cold_clicked_prefix_history_excludes_backing_final(
     ))
     cold = RolloutCheckpointSaver(fork_context.sessions.path_resolver.sessions_root)
     with sqlite3.connect(cold._storage.storage.index_path(result.session.session_id, thread_id=result.thread_id)) as connection:
-        # 非 UTF-8 的 backing 摘要会在 SQLite 正文出列时失败，不能先读入再在 Python 丢弃。
+        # backing 正文投影损坏时，历史分页仍不能把它当成当前 Fork 的成员读取。
         updated = connection.execute(
-            "UPDATE message_projections SET visible_text=CAST(X'FF' AS TEXT) WHERE message_sequence="
-            "(SELECT final_message_sequence FROM turns WHERE turn_id='turn-retry')",
+            "UPDATE item_projections SET content=X'FF' WHERE item_sequence=(SELECT item_sequence FROM item_catalog WHERE item_id=?)",
+            (final_item_id,),
         )
         assert updated.rowcount == 1
     reader = RolloutHistoryReader(RolloutContextReader(cold._storage))
@@ -4221,6 +4296,19 @@ async def test_compaction_fork_keeps_only_required_body_backing(
     assert latest is not None and latest.turn_id == accepted["turn_id"]
     assert latest.response_preview == "新回答结束"
     assert len(latest.user_messages) == (0 if compaction_order == "after_provider" else 1)
+    evidence = reader.read_evidence(
+        target.session_id, target_thread, HistoryEvidenceRequest(mode="recent"),
+    )
+    evidence_ids = {item.item_id for item in evidence.items}
+    assert [item.text for item in evidence.items if item.text in {"新回答", "结束"}] == ["新回答", "结束"]
+    assert source_summary.item_id not in evidence_ids
+    if compaction_order == "after_provider":
+        assert old_root_item.item_id in evidence_ids
+        assert not evidence.incomplete_summary_ids
+    else:
+        assert not old_item_ids & evidence_ids
+        assert evidence.incomplete_summary_ids == (source_summary.item_id,)
+        assert not evidence.complete
     source_history = reader.load(source.session_id, source_thread, TurnHistoryLoadRequest(
         direction="tail", include=history_include,
     ))
@@ -4280,7 +4368,7 @@ async def test_compaction_fork_keeps_only_required_body_backing(
 
     with cold._storage.storage.read_connection(target.session_id, target_thread) as connection:
         original_ranges = connection.execute(
-            "SELECT item_id,source_revision,ref_json,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
+            "SELECT item_id,source_revision,source_session_id,source_thread_id,content_hash,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
         ).fetchall()
         assert original_ranges
         assert connection.execute("SELECT candidate_id FROM context_compaction_candidates").fetchall() == []
@@ -4293,9 +4381,8 @@ async def test_compaction_fork_keeps_only_required_body_backing(
         main_thread_resolver=fork_context.sessions.path_resolver.main_thread_id, checkpointer=cold,
     )
     target_config = restored.config
-    predecessor = None
-    previous_result = None
     local_summary_ids: set[str] = set()
+    preceding_summary_id = source_summary.item_id
     expected_count = None
     for ordinal in (1, 2):
         target_admission = cold.execution_admission(
@@ -4322,29 +4409,24 @@ async def test_compaction_fork_keeps_only_required_body_backing(
             cold, session_id=target.session_id, thread_id=target_thread,
             checkpoint_config=target_config, admission=target_admission, model=summary_model[0],
             candidate_id=f"compaction-target-candidate-{ordinal}", task_id=f"compaction-target-task-{ordinal}",
-            predecessor_candidate_id=None if predecessor is None else predecessor.candidate_id,
         )
         assert target_result.coverage == frozen.refs
-        assert source_summary.item_id in {ref.ref_id for ref in frozen.refs}
-        if predecessor is None:
-            assert frozen.predecessor is None
-        else:
-            assert frozen.predecessor.candidate_id == predecessor.candidate_id
-            assert frozen.refs[:len(predecessor.refs)] == predecessor.refs
-            assert cold._storage.compactions.predecessor_result(frozen) == previous_result
+        assert frozen.predecessor is None
+        assert frozen.refs[0].ref_id == preceding_summary_id
         local_summary_id = f"item-summary-{frozen.candidate_id}"
         local_summary_ids.add(local_summary_id)
         target_summary = cold.read_canonical_items(
             target.session_id, target_thread, item_ids=(local_summary_id,),
         )[0]
-        assert set(source_summary.provenance_relations) <= set(target_summary.provenance_relations)
-        assert not {source_summary.item_id, *local_summary_ids} & {
+        targets = {
             relation.target_id for relation in target_summary.provenance_relations
             if relation.relation == "derived_from" and relation.target_kind == "canonical_item"
         }
+        assert targets == {ref.ref_id for ref in (*frozen.refs, *target_result.output_refs)}
+        assert targets & {source_summary.item_id, *local_summary_ids} == {preceding_summary_id}
         with cold._storage.storage.read_connection(target.session_id, target_thread) as connection:
             ranges = connection.execute(
-                "SELECT item_id,source_revision,ref_json,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
+                "SELECT item_id,source_revision,source_session_id,source_thread_id,content_hash,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
             ).fetchall()
             assert ranges[:len(original_ranges)] == original_ranges
             indexed = {row[0] for row in ranges}
@@ -4372,7 +4454,7 @@ async def test_compaction_fork_keeps_only_required_body_backing(
                 cold.execute_pruning(target_thread, plan)
             with cold._storage.storage.read_connection(target.session_id, target_thread) as connection:
                 assert connection.execute(
-                    "SELECT item_id,source_revision,ref_json,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
+                    "SELECT item_id,source_revision,source_session_id,source_thread_id,content_hash,line_start,line_count FROM compaction_history_ranges ORDER BY line_start",
                 ).fetchall() == ranges
             next_input = cold.accept_turn(
                 target.session_id, thread_id=target_thread, accepted_ingress_id="compaction-target-successor-user",
@@ -4386,7 +4468,18 @@ async def test_compaction_fork_keeps_only_required_body_backing(
             )
         target_messages = list(adopted.checkpoint["channel_values"]["messages"])
         target_config = adopted.config
-        predecessor, previous_result = frozen, target_result
+        preceding_summary_id = local_summary_id
+
+    compactions = cold._storage.compactions
+    line_start, line_count = original_ranges[-1][-2:]
+    first_added_line = line_start + line_count
+    history_before_retirement = compactions.read_history(target.session_id, target_thread, line_offset=first_added_line)
+    assert compactions.retire_settled(target.session_id, target_thread, active_task_ids=("compaction-target-task-1",)) == 0
+    assert compactions.retire_settled(target.session_id, target_thread, active_task_ids=()) == 1
+    assert compactions.current_status(target.session_id, target_thread)["candidate_id"] == "compaction-target-candidate-2"
+    assert compactions.read_history(
+        target.session_id, target_thread, line_offset=first_added_line,
+    ) == history_before_retirement
 
     # 前缀核对 probe 没有输出，进入真实 lifespan 前通过执行 owner 明确结清。
     saver.converge_execution(
@@ -4484,8 +4577,10 @@ async def test_fork_rejects_orphan_tool_result_before_publication(
               pytest.raises(ToolProtocolBoundaryConflict, match="tool-protocol-boundary-conflict")):
             saver._storage.compactions.freeze(
                 source.session_id, thread, candidate_id="queue-tool-boundary-candidate",
-                task_id="queue-tool-boundary-task", item_ids=[item.item_id for item in original_items
-                                                               if item.item_id not in {"queue-tool-result", "queue-tool-final"}],
+                task_id="queue-tool-boundary-task", item_ids=[
+                    item.item_id for item in original_items
+                    if item.item_id not in {result_item.item_id, final_item.item_id}
+                ],
                 model_config_hash=sha256_jcs({"test": "tool-boundary"}),
             )
         after_compaction = _fork_intent_state(fork_context)
@@ -4529,7 +4624,22 @@ async def test_fork_rejects_orphan_tool_result_before_publication(
     assert _fork_intent_state(fork_context) == before
     with pytest.raises(ToolProtocolBoundaryConflict, match="tool-protocol-boundary-conflict"):
         await fork_context.forks.fork(request)
-    assert _fork_intent_state(fork_context) == before
+    after = _fork_intent_state(fork_context)
+    if mode == "view_prefix_fork":
+        # 正式捕获前已冻结创建记录，失败须收尾并保留原操作的中止回执。
+        catalog = fork_context.sessions.path_resolver.catalog_store
+        key = fork_context.forks._creation_key(request.idempotency_key)
+        aborted = catalog.get_creation_record(key)
+        assert aborted.state == "aborted"
+        capture = catalog.get_fork_source_capture(copy_operation_id=key)
+        assert capture is not None and capture.state == "aborted"
+        assert json.loads(capture.request_json)["anchor_item_id"] == request.anchor_item_id
+        assert after[0][1:3] == before[0][1:3]  # 无有效保留，也未新增目录节点。
+        with pytest.raises(RuntimeError, match="已中止"):
+            await fork_context.forks.fork(request)
+        assert _fork_intent_state(fork_context) == after
+    else:
+        assert after == before
     assert tuple(item.to_dict() for item in saver._storage.storage.read_items(source.session_id, thread)) == source_items
 
 
@@ -5505,6 +5615,7 @@ async def test_child_aborted_capture_resumes_original_cleanup_without_rebuilding
     final, staging = session_node / frozen.final_relative_locator, session_node / frozen.staging_locator
     assert final.exists() == (cleanup_phase == "capture_aborted") and not staging.exists()
     source_jsonl = (_main_thread_node(context, source.session_id) / "rollout/rollout.jsonl").read_bytes()
+    await production_fork_container.summarization_compactor.close()
     production_fork_container.workspace_activity_service.store.close()
     production_fork_container.session_catalog.close()
     restarted = _build_owned_container(context.workspace, monkeypatch)
@@ -6044,6 +6155,7 @@ async def test_remote_fork_task_cancel_recovers_same_durable_owner(
             pytest.fail("恢复不得再次复制 live 来源")
 
         monkeypatch.setattr(production_fork_container.checkpointer.forks.source, "_capture_fork_source_snapshot", forbid_recapture)
+        await target.summarization_compactor.close()
         target.workspace_activity_service.store.close()
         target.session_catalog.close()
         await target.workspace_session_context_transport.aclose()
@@ -7122,6 +7234,7 @@ async def test_local_partial_capture_abort_does_not_block_complete_marker_recove
     assert captures == 2
     assert (_main_thread_node(context, source.session_id) / "rollout/rollout.jsonl").read_bytes() == source_jsonl
 
+    await production_fork_container.summarization_compactor.close()
     production_fork_container.workspace_activity_service.store.close()
     production_fork_container.session_catalog.close()
     restarted = _build_owned_container(context.workspace, monkeypatch)
@@ -7683,13 +7796,14 @@ async def test_fork_preserves_stream_member_time_across_checkpoint_carriers(
     if reverse_membership:
         stream.accept({"block_id": f"{model_call}:block:stream-second-reasoning", "block_index": 1,
                        "carrier_type": "reasoning_content", "text": "逻辑排序后的另一份推理。"})
-    stream.accept({"block_id": f"{model_call}:block:stream-text", "block_index": 2 if reverse_membership else 1,
+    stream_text_index = 2 if reverse_membership else 1
+    stream.accept({"block_id": f"{model_call}:block:stream-text", "block_index": stream_text_index,
                    "carrier_type": "text", "text": "复制完成。"})
     final = AIMessage(
         content=[{"type": "reasoning_content", "text": "保留原推理。"}, {"type": "text", "text": "复制完成。"}],
         id="stream-final", response_metadata={"model_call_id": model_call, "phase": "final_answer",
             "content_part_refs": [{"id": "stream-reasoning", "index": 0, "type": "reasoning_content"},
-                                  {"id": "stream-text", "index": 1, "type": "text"}]},
+                                  {"id": "stream-text", "index": stream_text_index, "type": "text"}]},
     )
     with (session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id),
           execution_admission_scope(admission, langgraph_thread_id=owner.thread_id)):
@@ -7702,6 +7816,9 @@ async def test_fork_preserves_stream_member_time_across_checkpoint_carriers(
                 for item in stream_items
             )
         context.saver.append_items(source.session_id, stream_items, thread_id=owner.thread_id)
+        # checkpoint 引用已持久化的原输出组，沿生产终态入口复用成员身份。
+        codec = LangChainMessageCodec()
+        final = codec.from_dict(codec.project_message(stream_items))
         completed_messages = [user, final]
         commit_fixture_output(context.saver, messages=completed_messages)
         await context.saver.aput(
@@ -7724,6 +7841,11 @@ async def test_fork_preserves_stream_member_time_across_checkpoint_carriers(
             connection.execute("UPDATE database_meta SET history_view_revision=history_view_revision+1 WHERE singleton_id=1")
     request = TurnHistoryLoadRequest(include=["user", "reasoning_detail", "final_response"])
     original = context.saver.load_history(source.session_id, owner.thread_id, request).items[0]
+    original_text, = [item for item in stream_items if item.semantic_kind == "assistant_output"]
+    evidence = context.saver.read_history_evidence(
+        source.session_id, owner.thread_id, HistoryEvidenceRequest(mode="recent"),
+    )
+    assert [item.item_id for item in evidence.items if item.text == "复制完成。"] == [original_text.item_id]
     assert original.activity_stats.item_count == (2 if reverse_membership else 1)
     assert original.response_items[0].source.item_id.endswith(
         "block:stream-second-reasoning" if reverse_membership else "block:stream-reasoning"
@@ -7880,17 +8002,22 @@ async def test_quick_fork_before_tool_group_uses_same_folder_and_excludes_tail(
     assert moved.state == "committed"
 
     thread = _main_thread_id(context, source.session_id)
-    call = next(item for item in context.saver._storage.storage.read_items(source.session_id, thread)
-                if item.semantic_kind == SemanticKind.TOOL_CALL)
+    source_items = context.saver._storage.storage.read_items(source.session_id, thread)
+    call = next(item for item in source_items if item.semantic_kind == SemanticKind.TOOL_CALL)
+    assistant_text, = (
+        item for item in source_items
+        if item.message_group_id == call.message_group_id and item.semantic_kind == SemanticKind.ASSISTANT_OUTPUT
+    )
     original = context.saver.load_history(source.session_id, thread, TurnHistoryLoadRequest(direction="tail"))
     selection = {
-        "session_id": source.session_id, "thread_id": thread, "item_id": call.item_id,
+        "session_id": source.session_id, "thread_id": thread,
         "source_view_id": original.source_view_id, "source_view_revision": original.source_view_revision,
     }
-    with pytest.raises(ToolProtocolBoundaryConflict):
-        await context.forks.source_point(**selection)
-    point = await context.forks.source_point(**selection, quick=True)
-    assert point.resource_anchor_mode == "before"
+    exact = await context.forks.source_point(**selection, item_id=call.item_id)
+    blank_at_call = await context.forks.source_point(**selection, upper_bound_item_id=call.item_id, quick=True)
+    assert exact.anchor_item_id == blank_at_call.anchor_item_id == call.item_id
+    point = await context.forks.source_point(**selection, upper_bound_item_id=assistant_text.item_id, quick=True)
+    assert (point.anchor_item_id, point.resource_anchor_mode) == (assistant_text.item_id, "inclusive")
     result = await context.forks.fork(SessionForkRequest(
         idempotency_key="quick-fork-before-tool", source_uri=point.source_uri,
         source_view_id=point.source_view_id, source_view_revision=point.source_view_revision,
@@ -7901,8 +8028,26 @@ async def test_quick_fork_before_tool_group_uses_same_folder_and_excludes_tail(
     assert store.get_node(result.session.session_id).parent_node_id == folder.result_node_id
     view = context.saver.load_history(result.session.session_id, result.thread_id, TurnHistoryLoadRequest(direction="tail"))
     assert len(view.items) == 1
+    assert any(item.source.item_id == assistant_text.item_id for item in view.items[0].response_items)
     assert all(item.kind not in {"tool_call", "tool_result", "final_text"} for item in view.items[0].response_items)
     assert context.saver.load_history(source.session_id, thread, TurnHistoryLoadRequest(direction="tail")) == original
+    cold = RolloutCheckpointSaver(context.sessions.path_resolver.sessions_root)
+    target_id = result.session.session_id
+    new_input = cold.accept_turn(
+        target_id, thread_id=result.thread_id, accepted_ingress_id="blank-fork-ingress",
+        acceptance_idempotency_key="blank-fork-accept", job_id="blank-fork-job",
+        admission_idempotency_key="blank-fork-admission", payload="继续前面的正文",
+    )
+    prepared = fork_provider_prepare(
+        replace(context, saver=cold), target_id, str(new_input["initial_execution_id"]),
+        ContextSourceManager(owner=ContextSourceOwnerKey(target_id, result.thread_id), control_state_port=cold),
+        "blank-fork-first", attempt=1,
+    )
+    assert [message.content for message in prepared["messages"] if isinstance(message, AIMessage)] == ["检查文件"]
+    assert not any(
+        isinstance(message, ToolMessage) or (isinstance(message, AIMessage) and message.tool_calls)
+        for message in prepared["messages"]
+    )
 
 
 @pytest.mark.asyncio
@@ -8671,8 +8816,25 @@ async def test_http_live_fork_retries_task_copy_after_publication_and_attachment
         assert live["operation_state"] == "committed" and live["availability"] == "available"
         session_id, thread_id = result["session"]["session_id"], result["thread_id"]
         assert {"session_id": session_id, "thread_id": thread_id} in live["owner_resource"]["thread_associations"]
-        origin = await client.get(f"/api/v1/sessions/{session_id}/threads/{thread_id}/fork-origin")
+        fork_source = context.saver.forks.source
+        describe_anchor = fork_source.describe_anchor
+        gate_path = SessionLifecycleGate(container.session_service.path_resolver.sessions_root).shared(session_id).path
+        request_thread = threading.get_ident()
+        anchor_reads = []
+
+        def describe_guarded(owner, item_id):
+            # 独立句柄尝试取得删除需要的排他锁，确认准入覆盖正文读取。
+            with gate_path.open("r+b") as handle, pytest.raises(portalocker.AlreadyLocked):
+                portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+            assert threading.get_ident() != request_thread
+            anchor_reads.append((owner.thread_id, item_id))
+            return describe_anchor(owner, item_id)
+
+        with monkeypatch.context() as observe:
+            observe.setattr(fork_source, "describe_anchor", describe_guarded)
+            origin = await client.get(f"/api/v1/sessions/{session_id}/threads/{thread_id}/fork-origin")
         assert origin.status_code == 200, origin.text
+        assert anchor_reads == [(thread_id, result["anchor_item_id"])]
         assert origin.json()["data"]["pending_persistent_tasks"] == ["分支任务"]
 
         revisions = list(external.revisions)
@@ -9264,7 +9426,7 @@ async def test_http_published_fork_without_attachment_claim_rejects_deleting_tar
             accepted = await fork_execution_message(
                 production_fork_container, target_session_id, content="继续压缩后的副本", start_fanout=False,
             )
-            (successor,) = context.saver.list_context_assemblies(target_session_id, target_thread, turn_id=accepted.turn_id)
+            (successor,) = read_retained_request_snapshots(context.saver._storage, target_session_id, target_thread, turn_id=accepted.turn_id)
             assert "item-retry-user" not in {
                 entry.ref.ref_id for entry in successor.selection
                 if entry.included and entry.ref.ref_type == "canonical_item"
@@ -9521,7 +9683,7 @@ async def test_production_lifespan_recovers_detached_fork_after_source_deletion(
             restarted, record.session_id, content="恢复后的目标新问题", start_fanout=False,
             gateway_id="gateway_bc453186347b952303da1c0634d46150",
         )
-        (assembly,) = recovered.saver.list_context_assemblies(record.session_id, target_thread, turn_id=accepted.turn_id)
+        (assembly,) = read_retained_request_snapshots(recovered.saver._storage, record.session_id, target_thread, turn_id=accepted.turn_id)
         snapshot = recovered.saver.get_context_assembly(record.session_id, target_thread, assembly_id=assembly.assembly_id)
         assert (snapshot.session_id, snapshot.thread_id) == (record.session_id, target_thread)
         replay, _controller = inprocess_model_replay
@@ -9626,17 +9788,17 @@ async def test_fork_empty_activation_rejects_corruption_before_publication(
                 (record.source_revision, record.length, record.content_hash, detail_ref_key(ref)),
             )
             connection.execute(
-                "UPDATE resource_activation_snapshots SET lineage_manifest_digest=? WHERE activation_snapshot_id=?",
+                "UPDATE resource_activation_snapshot_facts SET lineage_manifest_digest=? WHERE facts_id=(SELECT facts_id FROM resource_activation_snapshots WHERE activation_snapshot_id=?)",
                 (sha256_jcs(manifest), activation.activation_snapshot_id),
             )
         elif fault == "lineage_digest":
             connection.execute(
-                "UPDATE resource_activation_snapshots SET lineage_manifest_digest=? WHERE activation_snapshot_id=?",
+                "UPDATE resource_activation_snapshot_facts SET lineage_manifest_digest=? WHERE facts_id=(SELECT facts_id FROM resource_activation_snapshots WHERE activation_snapshot_id=?)",
                 (sha256_jcs({"wrong": "lineage"}), activation.activation_snapshot_id),
             )
         else:
             connection.execute(
-                "UPDATE resource_activation_snapshots SET bindings_hash=? WHERE activation_snapshot_id=?",
+                "UPDATE resource_activation_snapshot_facts SET bindings_hash=? WHERE facts_id=(SELECT facts_id FROM resource_activation_snapshots WHERE activation_snapshot_id=?)",
                 (sha256_jcs({"wrong": "bindings"}), activation.activation_snapshot_id),
             )
     with pytest.raises(ResourceActivationStoreError) as error:
@@ -9777,7 +9939,7 @@ async def test_fork_preserves_failed_call_retry_reusing_one_assembly(
         pointer, snapshot_json = connection.execute(
             "SELECT model_call_id,snapshot_json FROM context_assemblies WHERE assembly_id=?", (prepared["assembly_id"],),
         ).fetchone()
-        assert pointer == retry_call and json.loads(snapshot_json)["model_call_id"] == first_call
+        assert pointer == retry_call and read_snapshot_manifest(snapshot_json)["model_call_id"] == first_call
     restored = await _get_tuple(fork_context, target.session.session_id)
     assert restored is not None
     assert [message.content for message in restored.checkpoint["channel_values"]["messages"]] == [user.content, "重试成功"]

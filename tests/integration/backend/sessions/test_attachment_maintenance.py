@@ -126,7 +126,7 @@ async def test_upload_refuses_maintenance_before_creating_pin_or_ingest(
             AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True),
             pytest.raises(AttachmentMaintenanceBusyError),
         ):
-            await container.message_service.create(session.session_id, MessageCreateRequest(
+            await container.message_service.prepare_user_input(session.session_id, MessageCreateRequest(
                 content="上传原件", attachments=[AttachmentRef(
                     file_id="inline:maintenance.txt", name="maintenance.txt", content_type="text/plain",
                     data_url="data:text/plain;base64,bWFpbnRlbmFuY2U=",

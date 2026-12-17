@@ -12,6 +12,7 @@ export type RenderGroup = { kind: "work"; id: string; items: WorkItem[] }
 export type TurnBoundaryStatus = { kind: string; icon: string; title: string; detail?: string; role?: "alert" };
 
 export function turnBoundaryStatus(conversation: ConversationView): TurnBoundaryStatus | null {
+  if (conversation.turnStatus === "truncated") return { kind: "truncated", icon: "codicon-git-branch", title: t("chat.status.forkTruncated") };
   const historical = conversation.displayMode === "history";
   const stream = conversation.messageStream;
   const interrupted = historical

@@ -55,7 +55,7 @@ function session(sessionId: string): Session {
 
 function state(): AppState {
   return {
-    sessionTraceHistoryBySession: new Map(),
+    sessionTraceHistoryByThreadScope: new Map(),
     status: "",
   } as AppState;
 }
@@ -113,7 +113,7 @@ describe("useSessionTraceHistory", () => {
         workspaceId: "workspace-a",
         scopeKey: "workspace-a::session-a",
         active: false,
-        history: current.sessionTraceHistoryBySession.get("workspace-a::session-a") ?? null,
+        history: current.sessionTraceHistoryByThreadScope.get("workspace-a::session-a") ?? null,
         setState: setCurrent,
       });
       return null;
@@ -152,7 +152,7 @@ describe("useSessionTraceHistory", () => {
         workspaceId: WORKSPACE_KEY,
         scopeKey,
         active: true,
-        history: current.sessionTraceHistoryBySession.get(scopeKey) ?? null,
+        history: current.sessionTraceHistoryByThreadScope.get(scopeKey) ?? null,
         setState: setCurrent,
       });
       return null;
@@ -175,11 +175,11 @@ describe("useSessionTraceHistory", () => {
     });
 
     expect(
-      latestState.sessionTraceHistoryBySession
+      latestState.sessionTraceHistoryByThreadScope
         .get(sessionScopeKey(WORKSPACE_KEY, "session-b"))?.items.map((event) => event.event_id),
     ).toEqual(["event-b"]);
     expect(
-      latestState.sessionTraceHistoryBySession
+      latestState.sessionTraceHistoryByThreadScope
         .get(sessionScopeKey(WORKSPACE_KEY, "session-a"))?.items,
     ).toEqual([]);
     renderer!.unmount();
@@ -204,7 +204,7 @@ describe("useSessionTraceHistory", () => {
         workspaceId: WORKSPACE_KEY,
         scopeKey,
         active,
-        history: current.sessionTraceHistoryBySession.get(scopeKey) ?? null,
+        history: current.sessionTraceHistoryByThreadScope.get(scopeKey) ?? null,
         setState: setCurrent,
       });
       return null;
@@ -272,7 +272,7 @@ describe("useSessionTraceHistory", () => {
         workspaceId: WORKSPACE_KEY,
         scopeKey,
         active: true,
-        history: current.sessionTraceHistoryBySession.get(scopeKey) ?? null,
+        history: current.sessionTraceHistoryByThreadScope.get(scopeKey) ?? null,
         setState: setCurrent,
       });
       loader = controller.loadOlder;
@@ -293,10 +293,10 @@ describe("useSessionTraceHistory", () => {
 
     expect(added).toBe(1);
     expect(
-      latestState.sessionTraceHistoryBySession
+      latestState.sessionTraceHistoryByThreadScope
         .get(sessionScopeKey(WORKSPACE_KEY, "session-page"))?.items.map((event) => event.event_id),
     ).toEqual(["event-old", "event-new"]);
-    expect(latestState.eventQueuesBySession).toBeUndefined();
+    expect(latestState.eventQueuesByThreadScope).toBeUndefined();
     renderer!.unmount();
   });
   test("同一会话的 Thread 切换丢弃旧响应，尾页与旧页均发送精确 Thread", async () => {
@@ -327,7 +327,7 @@ describe("useSessionTraceHistory", () => {
       const scopeKey = `${sessionScopeKey(WORKSPACE_KEY, "session-shared")}::${threadId}`;
       const controller = useSessionTraceHistory({ apiPort: port, currentSession: session("session-shared"),
         workspaceId: WORKSPACE_KEY, threadId, scopeKey, active: true,
-        history: current.sessionTraceHistoryBySession.get(scopeKey) ?? null, setState: setCurrent });
+        history: current.sessionTraceHistoryByThreadScope.get(scopeKey) ?? null, setState: setCurrent });
       loadOlder = controller.loadOlder;
       return null;
     }
@@ -337,8 +337,8 @@ describe("useSessionTraceHistory", () => {
     await act(async () => { resolveA(tracePage("session-shared", "event-a-late")); });
     await act(async () => { expect(await loadOlder()).toBe(1); });
     expect(requests).toEqual([{ thread: threadA, cursor: null }, { thread: threadB, cursor: null }, { thread: threadB, cursor: "older-b" }]);
-    expect(latestState.sessionTraceHistoryBySession.get(`${sessionScopeKey(WORKSPACE_KEY, "session-shared")}::${threadA}`)?.items).toEqual([]);
-    expect(latestState.sessionTraceHistoryBySession.get(`${sessionScopeKey(WORKSPACE_KEY, "session-shared")}::${threadB}`)?.items.map(item => item.event_id))
+    expect(latestState.sessionTraceHistoryByThreadScope.get(`${sessionScopeKey(WORKSPACE_KEY, "session-shared")}::${threadA}`)?.items).toEqual([]);
+    expect(latestState.sessionTraceHistoryByThreadScope.get(`${sessionScopeKey(WORKSPACE_KEY, "session-shared")}::${threadB}`)?.items.map(item => item.event_id))
       .toEqual(["event-b-old", "event-b-new"]);
     renderer.unmount();
   });

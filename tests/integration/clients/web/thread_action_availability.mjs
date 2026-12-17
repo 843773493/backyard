@@ -60,14 +60,14 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   const lock = pane.locator('[data-status-section="availability"]:has(.codicon-lock)');
   const availabilityDetails = pane.locator('[data-status-panel="availability"]');
   const archive = pane.locator(`article[data-thread-id="${child}"] .child-thread-main`);
-  const archiveMenu = page.getByRole("menuitem", { name: "归档 Thread", exact: true });
+  const archiveMenu = page.getByRole("menuitem", { name: "归档线程", exact: true });
   const draft = "停机后保留并可编辑的独立草稿";
   await composer.fill("停机前的独立草稿");
   await expect(attach).toBeEnabled();
   const originalInput = await composer.elementHandle();
   const resources = pane.getByRole("button", { name: "切换会话资源", exact: true });
   if (await resources.getAttribute("aria-expanded") !== "true") await resources.click();
-  await pane.getByRole("tab", { name: "Thread", exact: true }).click();
+  await pane.getByRole("tab", { name: "线程", exact: true }).click();
   await archive.click({ button: "right" });
   await expect(archiveMenu).toBeVisible();
 
@@ -144,10 +144,10 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
     await expect(composer).toBeHidden();
     await expect.poll(wire.count).toBeGreaterThan(0);
   } finally { wire.release(); }
-  await expect(availabilityDetails.locator("p")).toContainText("Thread 已归档");
+  await expect(availabilityDetails.locator("p")).toContainText("线程已归档");
   await expect(composer).toBeHidden();
   if (await lock.getAttribute("aria-expanded") === "false") await lock.click();
-  await availabilityDetails.getByRole("button", { name: "恢复 Thread", exact: true }).click();
+  await availabilityDetails.getByRole("button", { name: "恢复线程", exact: true }).click();
   await expect(composer).toHaveValue(draft);
   await expect(send).toBeEnabled();
 

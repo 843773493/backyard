@@ -3,11 +3,20 @@
 2026-11-05 发布边界：本轮只发布已验收的通用上下文／存储、精确 Thread、来源激活、fork 和恢复合同。团队／成员／委派及跨 Session 协作的新设计和专项场景仅作延期参考，不构成本轮已实现能力；已有协作行为不在本次同步中删除或改变。
 
 ## Purpose
-为每个 SessionThread 提供只追加的 v2 canonical item rollout JSONL 与 SQLite 权威控制数据库，明确 checkpoint、assembly、冻结输入、目标归属和有界投影的提交与恢复合同，避免重复保存完整 messages 数组。
+为每个 SessionThread 提供只追加的格式4 canonical Item rollout JSONL 与 SQLite 权威控制数据库，明确 checkpoint、assembly、冻结输入、目标归属和有界投影的提交与恢复合同，避免重复保存完整 messages 数组。
 ## Requirements
+
+### Requirement: 相同的检查点 CSM 控制集合共享存储
+
+检查点 SHALL 以所属 Thread、检查点身份和候选请求定位恢复边界。内容相同的 CSM 控制集合 SHALL 共享一份不可变记录，每个检查点只保存引用。恢复和 Fork MUST 保持原集合的字段、来源与归属，按目标检查点加载，不能读取当前控制态代替冻结值。完整请求的保留受 Thread 请求窗口约束。
+
+#### Scenario: 相邻检查点使用同一控制集合
+- **WHEN** 两个检查点的来源控制字段完全相同，随后进程重启或从其中一个检查点 Fork
+- **THEN** SQLite 只存一份控制集合，按所选检查点读回对应的原来源和全部字段
+
 ### Requirement: Rollout JSONL 只保存不可变消息
 
-系统 MUST 按本 requirement 的 Item、payload 和 compatibility matrix 合同读写当前格式3的 rollout JSONL 与 SQLite catalog；不满足的组合在提交前明确拒绝。未发布格式1／2的离线转换已退出支持，删除候选推断、synthetic identity、report／quarantine、staging 和旧 reader，不把旧原件解释成当前数据。
+系统 MUST 按本 requirement 的 Item、payload 和 compatibility matrix 合同读写当前格式4的 rollout JSONL 与 SQLite catalog；不满足的组合在提交前明确拒绝。未发布格式1／2的离线转换已退出支持，删除候选推断、synthetic identity、report／quarantine、staging 和旧 reader，不把旧原件解释成当前数据。
 
 `CanonicalItemRecord.status` 完整枚举固定为 `completed | partial | incomplete | cancelled | failed | unknown`，全部是可写入 JSONL 的终态；`completed` 表示声明 payload 已完整收敛，`partial` 表示截至中断/停止边界已持久化但尚未达到正常 semantic boundary 的完整快照，二者都不可在 JSONL 中互相改写。`draft`、`open`、`active`、`running` 和 `completed_empty` 只能存在于内存 draft 或 SQLite assembly/Turn/control state。ItemDraft 只能从 `draft` 转移到一个终态，JSONL 行提交后不得改变 status/payload/hash，修正、retry、resume 必须追加新 item 并建立 relation；无稳定 payload 的 draft 不得补造 `status=unknown` item，provider 空输出使用 metadata-only terminal convergence。item status 只描述单个 item payload 的事实，不等价于 execution/control outcome；后者统一使用 `ControlOutcome=completed|completed_empty|failed|interrupted|cancelled|execution_lost|unknown`，仅用于 ExecutionRecord、ModelCallRecord、assembly、storage commit 或控制记录。不得引入带 outcome 前缀的 unknown 状态别名；`tool_outcome=success|failure|cancelled|unknown` 只允许作为 tool_result typed payload marker。
 
@@ -18,6 +27,7 @@
 | `semantic_kind` | 允许的 `payload_kind` | 允许的 item `status` | 额外 marker/约束 |
 |---|---|---|---|
 | `user_input` | `text`, `structured_content` | `completed` | `turn_root` 必须是唯一 user root；不得有 `tool_outcome` |
+| `task_input` | `structured_content` | `completed` | 非用户任务的唯一 Turn 根，携带冻结来源和安全展示内容 |
 | `assistant_output` | `text`, `structured_content` | `completed`, `partial`, `incomplete`, `cancelled`, `failed`, `unknown` | 只有 `completed` 可参与 finalization；不得有 `tool_outcome` |
 | `reasoning` | `text`, `summary`, `opaque`, `extension` | `completed`, `partial`, `incomplete`, `cancelled`, `failed`, `unknown` | `opaque`/`extension` 必须有 protection/encoding metadata；不得作为 final item |
 | `tool_call` | `tool_call`, `structured_content` | `completed`, `partial`, `incomplete`, `cancelled`, `failed`, `unknown` | 必须有 tool invocation/call identity；不得用 `tool_outcome` 表示 call status |
@@ -29,17 +39,17 @@
 
 表外组合、其它 semantic kind、未知 payload kind、缺失 extension schema/version 或非 namespaced marker 均不得进入 JSONL；非法组合不写 catalog、不推进 offset，并返回 `item-schema-incompatible` 或 format/schema recovery error。execution、model call、assembly、storage commit 和控制记录的结果字段固定为 `outcome`，只能使用 `ControlOutcome=completed|completed_empty|failed|interrupted|cancelled|execution_lost|unknown`；`tool_outcome=success|failure|cancelled|unknown` 只允许在 `tool_result` payload 内按表使用，不能与 item `status` 混用。
 
-系统 SHALL 为每个生产 rollout 保存 UTF-8 当前格式3的 `rollout.jsonl`。当前格式3 item-line rollout 的每行是不可变 `CanonicalItemRecord`，是正常生产运行时唯一 canonical 事实源；格式1／2的原件保留，storage、history、Provider、checkpoint、fork 和 Turn runtime 在写入前明确拒绝；当前程序不提供旧转换命令。SQLite manifest/database metadata 的 `rollout_format_version` 与每个 envelope 的 `format_version` 必须一致。当前格式3顶层 envelope 的必填核心字段必须存在且非 null：`format_version=3`、`record_type=item`、`item_sequence`、`item_id`、`semantic_kind`、`payload_kind`、`status`、`producer_ref`、`payload`、`content_hash`、`created_at` 和 `extensions`；`turn_id`、`turn_scope`、`message_group_id`、`projection_group`、`projection_identity`、`tool_result_evidence`、`source_manifest` 和 `wire_role` 是按语义可空/可省略的 typed 关联字段，旧 v2 顶层 `metadata` 不合法。`turn_scope=turn_root` 必须有 `turn_id` 并且只能指向该 Turn 唯一的 `user_input` root；普通 Turn item 必须是 `turn_member` 且有 `turn_id`；反向地，任何非空 `turn_id` 都必须配合 `turn_root` 或 `turn_member`，不得出现 `turn_id != NULL` 且 `turn_scope=NULL`；`ambient`/`pending_next_turn` 必须无 `turn_id` 且不属于普通 Turn member/root；持久化 pending runtime notice 必须使用 `semantic_kind=runtime_notice` 和 `turn_scope=pending_next_turn`，request-only notice 不生成 item。若 Turn 关联字段为空，reader 不得从物理顺序、wire role 或 message group 猜测 Turn。缺少版本字段不得默认推断为格式1，也不得即时转换。`assistant_text` 与 `final_response` 不得作为 canonical item kind。JSONL 不保存 checkpoint、branch、rewind、fork、compaction 等控制记录本身，但允许追加 `semantic_kind=compaction_summary` 的 canonical item；SQLite 与 JSONL 必须使用同一当前格式，不得混写或静默接受未知版本。
+系统 SHALL 为每个生产 rollout 保存 UTF-8 当前格式4的 `rollout.jsonl`。当前格式4 item-line rollout 的每行是不可变 `CanonicalItemRecord`，是正常生产运行时唯一 canonical 事实源；格式1／2的原件保留，storage、history、Provider、checkpoint、fork 和 Turn runtime 在写入前明确拒绝；已授权的固定格式3来源仅经 `--task-turns` 离线转换。SQLite manifest/database metadata 的 `rollout_format_version` 与每个 envelope 的 `format_version` 必须一致。当前格式4顶层 envelope 的必填核心字段必须存在且非 null：`format_version=4`、`record_type=item`、`item_sequence`、`item_id`、`semantic_kind`、`payload_kind`、`status`、`producer_ref`、`payload`、`content_hash`、`created_at` 和 `extensions`；`turn_id`、`turn_scope`、`message_group_id`、`projection_group`、`projection_identity`、`tool_result_evidence`、`source_manifest` 和 `wire_role` 是按语义可空/可省略的 typed 关联字段，旧 v2 顶层 `metadata` 不合法。`turn_scope=turn_root` 必须有 `turn_id` 并且只能指向该 Turn 唯一的用户输入或任务输入根；普通 Turn item 必须是 `turn_member` 且有 `turn_id`；反向地，任何非空 `turn_id` 都必须配合 `turn_root` 或 `turn_member`，不得出现 `turn_id != NULL` 且 `turn_scope=NULL`；`ambient`/`pending_next_turn` 必须无 `turn_id` 且不属于普通 Turn member/root；持久化 pending runtime notice 必须使用 `semantic_kind=runtime_notice` 和 `turn_scope=pending_next_turn`，request-only notice 不生成 item。若 Turn 关联字段为空，reader 不得从物理顺序、wire role 或 message group 猜测 Turn。缺少版本字段不得默认推断为格式1，也不得即时转换。`assistant_text` 与 `final_response` 不得作为 canonical item kind。JSONL 不保存 checkpoint、branch、rewind、fork、compaction 等控制记录本身，但允许追加 `semantic_kind=compaction_summary` 的 canonical item；SQLite 与 JSONL 必须使用同一当前格式，不得混写或静默接受未知版本。
 
 #### Scenario: 旧格式拒绝且保留原件
 
 - **WHEN** 读取或初始化入口遇到旧版、未知版或缺失版本的 rollout
 - **THEN** 明确报告格式错误，不调用旧 importer，不改写 canonical、catalog 或版本号，不清理原件
 
-#### Scenario: 当前格式3 item-line 追加
+#### Scenario: 当前格式4 item-line 追加
 
-- **WHEN** Agent 写入 user input、assistant output、reasoning、tool call、tool result 或 runtime notice
-- **THEN** 当前格式3 rollout 按 Item 顺序追加对应的 `CanonicalItemRecord`，不重复写入完整 LangChain messages 数组；历史 `assistant_text` 由 assistant_output Item projection 生成
+- **WHEN** Agent 写入 user input、task input、assistant output、reasoning、tool call、tool result 或 runtime notice
+- **THEN** 当前格式4 rollout 按 Item 顺序追加对应的 `CanonicalItemRecord`，不重复写入完整 LangChain messages 数组；历史 `assistant_text` 由 assistant_output Item projection 生成
 
 #### Scenario: 不同格式不得混写
 
@@ -49,32 +59,16 @@
 #### Scenario: 控制语义不进入 JSONL
 
 - **WHEN** 系统执行 checkpoint、rewind、compaction、replay 或 fork
-- **THEN** 控制状态仅由 SQLite 相应 owner 保存，不在 JSONL 追加控制记录；compaction 生成的摘要仅以符合当前格式3 schema 的不可变 `compaction_summary` item 追加，不把控制事件伪装为消息
-
-#### Scenario: v1 window 中的非 user role 迁移
-- **WHEN** 请求将旧 v1 window 的非 user role 数据导入当前格式
-- **THEN** 旧转换已退出支持，明确拒绝且保留原件，不凭 role 猜 root/Turn 或自动迁移。
-
-#### Scenario: v1/v2 不得混写
-- **WHEN** 在当前 rollout 追加旧格式1／2 envelope
-- **THEN** 版本边界拒绝混写，原已提交内容和索引保持不变。
-
-#### Scenario: v2 item-line 追加
-- **WHEN** 调用方尝试追加旧格式2 item-line
-- **THEN** 当前 writer 只接受格式3语义 Item，明确拒绝旧输入而不双写或兼容解码。
-
-#### Scenario: 一次性 migration 读取 v1 message-line
-- **WHEN** 调用方尝试使用已退出支持的 v1→v2 导入入口
-- **THEN** 该入口及 staging/report 已删除，正常 reader 不提供替代转换；保留旧原件并报告不支持。
+- **THEN** 控制状态仅由 SQLite 相应 owner 保存，不在 JSONL 追加控制记录；compaction 生成的摘要仅以符合当前格式4 schema 的不可变 `compaction_summary` item 追加，不把控制事件伪装为消息
 
 ### Requirement: 消息追加不得通过流式重复造成 O(n²)
 
-系统 SHALL 在稳定的 v2 item 完成后追加一次对应 canonical record。流式 assistant output、reasoning content part 和逐步组装的工具参数在完成前不得每个 chunk 追加一份完整 item；未提交的流式内容可以在崩溃时丢失，但已提交 item 不得被覆盖。v1 message 只能在一次性 migration staging 中读取和转换，不得由生产 writer 追加或参与 dual writer。
+系统 SHALL 在稳定的 canonical Item 完成后追加一次对应 canonical record。流式 assistant output、reasoning content part 和逐步组装的工具参数在完成前不得每个 chunk 追加一份完整 item；未提交的流式内容可以在崩溃时丢失，但已提交 item 不得被覆盖。应用唯一的格式4 writer。
 
 #### Scenario: 流式 assistant output 完成
 
 - **WHEN** 一个大型 assistant output 经历多个流式 delta 后完成
-- **THEN** v2 rollout 只追加一个终态 `assistant_output` item 及其有序 content part，不为每个 delta 追加完整正文
+- **THEN** rollout 只追加一个终态 `assistant_output` item 及其有序 content part，不为每个 delta 追加完整正文
 
 #### Scenario: 流式过程中崩溃
 
@@ -94,15 +88,15 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 | `completed` | 无 | terminal；`final_item_id` 非空 |
 | `completed_empty` | 无 | terminal；`final_item_id=NULL` |
 | `cancelled` | 无 | terminal；对原 Turn 的 `resume_turn` 或绑定原 `turn_id` 的 `dispatch_replay` 返回 `turn_not_resumable`；新执行只能调用独立的 `replay_as_new_turn` |
-| `failed` | 无 | terminal；只能由新的真实用户输入创建新 Turn |
+| `failed` | 无 | terminal；后续独立任务经新 acceptance 创建新 Turn |
 
 `completed_empty` 是唯一无 canonical output 的正常终态名称。`cancelled` 是吸收态；普通 `cancelled` 与被快照归属策略标记不可恢复的 fork imported history 永久不可恢复，`resume_turn` 或绑定原 `turn_id` 的 `dispatch_replay` 不创建 execution/model-call、不改变 status，并返回 `turn_not_resumable`。`history_replay` 只能在相应 owner namespace 的 history view 中生成 projection；若调用方需要重新执行，必须明确调用独立的 `replay_as_new_turn`，由该新 Turn 创建操作在 active view 分配 target-local Turn、新的 root/acceptance/initial execution 和新的 `logical_turn_ordinal`，source history 可以作为上下文前缀，source Turn/root 不能成为新 Turn 的 root，并用 `replay_of_turn_id` 保存 lineage；它不是原 cancelled Turn 的 dispatch replay，不能在同一 API 语义中既返回错误又创建新 Turn。状态、execution/control outcome 和 final item 指针的变化必须由同一 SQLite terminal convergence 事务提交。
 
-`accepted_ingress_id` 与 `acceptance_idempotency_key` 必须分别建立 `(session_id, thread_id, accepted_ingress_id)` 和 `(session_id, thread_id, acceptance_idempotency_key)` 唯一约束，并各自一对一指向 owner thread 中的 accepted Turn。相同 key、ingress、payload hash 和 source branch 的重试返回原 Turn/root/initial execution；key 与 ingress/payload/branch 任一冲突，或 ingress 被不同 key 重用，必须返回明确 acceptance idempotency conflict，不创建或修改 Turn。跨 session fork 或跨 thread materialization 生成的 copied 值也必须占用 target SessionThread 的本地唯一空间并标记其 identity origin，不能使用 source 裸值绕过约束。
+有值的真实用户 `accepted_ingress_id` 与 `acceptance_idempotency_key` 必须分别建立 `(session_id, thread_id, accepted_ingress_id)` 和 `(session_id, thread_id, acceptance_idempotency_key)` 唯一约束，并各自一对一指向 owner thread 中的 accepted Turn。相同 key、触发来源、稳定业务身份、可用 ingress、payload hash 和 source branch 的重试返回原 Turn/root/initial execution；key 与 ingress/payload/branch 任一冲突，或 ingress 被不同 key 重用，必须返回明确 acceptance idempotency conflict，不创建或修改 Turn。跨 session fork 或跨 thread materialization 生成的 copied 值也必须占用 target SessionThread 的本地唯一空间并标记其 identity origin，不能使用 source 裸值绕过约束。
 
-系统 SHALL 使用单个 `index.sqlite` 保存冻结的当前格式3 `rollout_format_version` 和 SQLite schema version、canonical item catalog、权威 Turn/Execution/ModelCall lineage、工具投影、reasoning 投影、checkpoint、branch、context view、assembly outcome、fork 来源、retention、`storage_commits` 和提交状态；未发布 v1/v2 canonical 离线转换及专用 staging/report 已退出支持，旧 source coordinate/offset 不作为当前运行时输入。`TurnRecord` 至少保存 `turn_id`、owner-thread-global `turn_ordinal`、`accepted_ingress_id`、`acceptance_idempotency_key`、`root_input_item_id`、`initial_execution_id`、`last_execution_id?`、`final_item_id?`、status 和 origin `source_branch_id`。SQLite 不得被定义为可以仅从 JSONL 重建完整控制状态的缓存。
+系统 SHALL 使用单个 `index.sqlite` 保存冻结的当前格式4 `rollout_format_version` 和 SQLite schema version、canonical item catalog、权威 Turn/Execution/ModelCall lineage、工具投影、reasoning 投影、checkpoint、branch、context view、assembly outcome、fork 来源、retention、`storage_commits` 和提交状态；未发布 v1/v2 canonical 离线转换及专用 staging/report 已退出支持，旧 source coordinate/offset 不作为当前运行时输入。`TurnRecord` 至少保存 `turn_id`、owner-thread-global `turn_ordinal`、`accepted_ingress_id`、`acceptance_idempotency_key`、`root_input_item_id`、`initial_execution_id`、`last_execution_id?`、`final_item_id?`、status 和 origin `source_branch_id`。SQLite 不得被定义为可以仅从 JSONL 重建完整控制状态的缓存。
 
-本轮字段重构须把用于查找、排序、唯一性、恢复和安全判定的核心控制信息放入带 CHECK/FK/UNIQUE 约束的明确 SQLite 列或 typed projection/manifest，字段 owner 与 JSONL typed core/registry binding 对齐：例如 `projection_group` 的 ordinal/size/form、已确认工具结果身份、source revision、`ContextContribution.selection_role`/`replacement_policy`/typed source binding，以及只由 registry 分配的 `(session_id, thread_id, source_ordinal)`。普通 `extensions_json` 仅保存 namespaced/versioned opaque annotation，不建隐藏决策索引，不从它恢复核心缺失列；`payload_kind=extension` 的正文仍以 canonical JSONL payload 为事实源。SQLite 的 item catalog 与投影只复制/索引已提交 JSONL item 的必要核心字段，不能成为可与 JSONL 分歧的第二 payload 事实源；registry/assembly/control 的自身权威列继续留在 SQLite。schema writer、reader、fork快照、checkpoint codec、history/provider projector必须共用同一领域类型/序列化合同，拒绝旧实验 v2 `metadata_json` 决策路径。现有实验 v2 字段形态不要求兼容迁移或双写；正常打开不匹配新 schema 的数据要报告明确 schema-incompatible，保留原件供显式重建，不得以空扩展或默认值修补。当前 rollout SQLite schema 为31，canonical 格式为3；版本分别由原 owner 登记。普通启动不自动迁移、清理或吸收未验收开发数据，测试数据只能按任务授权重建。
+本轮字段重构须把用于查找、排序、唯一性、恢复和安全判定的核心控制信息放入带 CHECK/FK/UNIQUE 约束的明确 SQLite 列或 typed projection/manifest，字段 owner 与 JSONL typed core/registry binding 对齐：例如 `projection_group` 的 ordinal/size/form、已确认工具结果身份、source revision、`ContextContribution.selection_role`/`replacement_policy`/typed source binding，以及只由 registry 分配的 `(session_id, thread_id, source_ordinal)`。普通 `extensions_json` 仅保存 namespaced/versioned opaque annotation，不建隐藏决策索引，不从它恢复核心缺失列；`payload_kind=extension` 的正文仍以 canonical JSONL payload 为事实源。SQLite 的 item catalog 与投影只复制/索引已提交 JSONL item 的必要核心字段，不能成为可与 JSONL 分歧的第二 payload 事实源；registry/assembly/control 的自身权威列继续留在 SQLite。schema writer、reader、fork快照、checkpoint codec、history/provider projector必须共用同一领域类型/序列化合同，拒绝旧实验 v2 `metadata_json` 决策路径。现有实验 v2 字段形态不要求兼容迁移或双写；正常打开不匹配新 schema 的数据要报告明确 schema-incompatible，保留原件供显式重建，不得以空扩展或默认值修补。SQLite 结构版本与 canonical 格式版本独立，由原 storage owner 分别登记。普通启动不自动迁移、清理或吸收未验收开发数据，测试数据只能按任务授权重建。
 
 本轮不提供旧实验 v2 schema1/2/3 的兼容升级入口或旧 `metadata_json` artifact reader；这些开发数据与其升级专属接口、fixture 和测试不属于支持合同。现行 bootstrap/schema journal、事务执行与完整性校验仍归原 storage owner。未发布的 v1/v2 canonical 离线转换已退出支持，不冻结旧 writer／reader。其它已登记有序 SQLite 结构迁移仍由原 owner 显式执行，不因本次退出而删除，不授权改写真实 Home。
 
@@ -134,7 +128,7 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 ### Requirement: JSONL 与 SQLite 提交边界一致
 
 `storage_commits` 的字段和组合固定为：`commit_kind`=`acceptance|execution_admission|assembly_sealed|item_convergence|terminal_convergence`，`commit_mode`=`item_bearing|metadata_only`。一个逻辑 SQLite 事务只写一条 storage commit；一个 item-bearing commit 可以包含多个 JSONL item，所有对应 item catalog 行引用同一 `commit_id`。`acceptance` 必须是 item-bearing，`assembly_sealed` 必须是 metadata-only，`item_convergence` 必须是 item-bearing，`terminal_convergence` 可以是 item-bearing 或 metadata-only；同一 terminal outcome 不得拆成两条不同 mode 的 terminal commit。真实用户首次 acceptance commit metadata MUST 在 root append 前随同一 `acceptance` item-bearing commit 冻结有序已处理 head-internal notice IDs、execution/admission/source cut 和 selection hash；相同 key 重放返回该原 metadata，不能从当前 catalog 重选。notice 元数据不属于 user payload/admission payload hash。`execution_admission` 只用于 internal execution 的首次准入：notice 形态使用 item-bearing 并原子保存真实 execution 关联与首个 runtime notice；初始 task-seed/reference 形态使用 metadata-only，原子保存冻结的 request identity/preimage 和 admission，零 item、JSONL offset 不变。两形态均不得创建用户 Turn、accepted ingress 或伪造 terminal outcome，`outcome` MUST 为 NULL；真实用户 initial execution 仍属于原 acceptance 事务，不额外写第二条 execution_admission commit。`(session_id, thread_id, commit_kind, subject_id, idempotency_key)` 是唯一幂等范围，重放时 payload、outcome、mode、record count 或 offset span 不一致必须失败。
-系统 SHALL 将提交分为 sealed-before-dispatch 与 terminal convergence 两个阶段，并在 `storage_commits` 中记录 `commit_id`、`commit_kind`、subject identity、idempotency key、`jsonl_offset_before`、`jsonl_offset_after`、`jsonl_record_count` 和 outcome。`database_meta.committed_jsonl_offset` 是每个 SessionThread rollout 的单一权威 committed boundary；`storage_commits.jsonl_offset_after` 只是同一边界的不可脱离副本。每条已提交 commit 必须满足 `jsonl_offset_before` 等于事务开始时的 database meta offset、`jsonl_offset_after >= jsonl_offset_before`，并在同一 SQLite 事务成功后满足 `database_meta.committed_jsonl_offset == jsonl_offset_after`；下一条 commit 的 before 必须等于上一条 commit 的 after，metadata-only 的 before/after 相等。插入 storage commit、更新 database meta offset、item index/view/checkpoint/control outcome 必须在同一个 SQLite 事务内完成，item-bearing commit 之前必须完成 JSONL durability barrier；reader 只能使用 database meta 这一个权威 boundary，并用 storage commit 副本作一致性校验。sealed 阶段必须先持久化不可变 `ContextAssemblySnapshot`、required detail references、plan/request hash 和 `dispatch_state=ready`，失败时不得发起 Provider request；terminal 阶段才将 canonical item、assembly terminal outcome、Turn/execution/model-call outcome、`final_item_id`、control、view、checkpoint、全部 `checkpoint_channels` 行和 database meta 收敛到 SQLite。item-bearing terminal commit 必须先将 canonical item 写入并 fsync 到该thread的`rollout.jsonl`；provider 空输出、失败或 execution lost 没有 JSONL item 时，必须使用 metadata-only/control commit，before/after offset 相等且 record count 为零。`put_writes` 可以针对已提交 checkpoint 使用独立 SQLite 事务追加 pending writes，但不得绕过上述 boundary。SQLite 提交的 JSONL offset 必须已经可靠写入文件；启动时若 database meta、storage commit chain、文件长度或 item index 不一致，必须停止并报告 commit-boundary conflict，不能自行选择另一 offset。
+系统 SHALL 将提交分为 sealed-before-dispatch 与 terminal convergence 两个阶段，并在 `storage_commits` 中记录 `commit_id`、`commit_kind`、subject identity、idempotency key、`jsonl_start_offset`、`jsonl_end_offset`、`jsonl_record_count` 和 outcome。`database_meta.committed_jsonl_offset` 是每个 SessionThread rollout 的单一权威 committed boundary；`storage_commits.jsonl_end_offset` 只是同一边界的不可脱离副本。每条已提交 commit 必须满足 `jsonl_start_offset` 等于事务开始时的 database meta offset、`jsonl_end_offset >= jsonl_start_offset`，并在同一 SQLite 事务成功后满足 `database_meta.committed_jsonl_offset == jsonl_end_offset`；下一条 commit 的 before 必须等于上一条 commit 的 after，metadata-only 的 before/after 相等。插入 storage commit、更新 database meta offset、item index/view/checkpoint/control outcome 必须在同一个 SQLite 事务内完成。消息投影通过 `messages.commit_id` 关联这次提交，提交以本库的 `commit_id` 定位。item-bearing commit 之前必须完成 JSONL durability barrier；reader 只能使用 database meta 这一个权威 boundary，并用 storage commit 副本作一致性校验。sealed 阶段必须先持久化不可变 `ContextAssemblySnapshot`、required detail references、plan/request hash 和 `dispatch_state=ready`，失败时不得发起 Provider request；terminal 阶段才将 canonical item、assembly terminal outcome、Turn/execution/model-call outcome、`final_item_id`、control、view、checkpoint、全部 `checkpoint_channels` 行和 database meta 收敛到 SQLite。item-bearing terminal commit 必须先将 canonical item 写入并 fsync 到该thread的`rollout.jsonl`；provider 空输出、失败或 execution lost 没有 JSONL item 时，必须使用 metadata-only/control commit，before/after offset 相等且 record count 为零。`put_writes` 可以针对已提交 checkpoint 使用独立 SQLite 事务追加 pending writes，但不得绕过上述 boundary。SQLite 提交的 JSONL offset 必须已经可靠写入文件；启动时若 database meta、storage commit chain、文件长度或 item index 不一致，必须停止并报告 commit-boundary conflict，不能自行选择另一 offset。
 
 #### Scenario: 未提交 JSONL 尾部
 
@@ -148,13 +142,18 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 
 #### Scenario: 初始 seed/reference 内部准入不伪造 item
 
-- **WHEN** 唯一 internal admission owner 接受没有 runtime notice 的初始 task-seed/reference execution
-- **THEN** 同一 SQLite 事务以 `execution_admission`/`metadata_only` 保存真实 admission、execution 与冻结 request preimage，零 JSONL item且 offset 不变，不创建用户 Turn、accepted ingress 或 terminal outcome；同 subject/key 相同 preimage 返回原结果，不同 preimage 明确冲突，重启读取同一事实
+- **WHEN** 唯一 internal admission owner 接受没有 canonical 输入的独立派生执行
+- **THEN** 同一 SQLite 事务以 `execution_admission`/`metadata_only` 保存真实 admission、execution 与冻结 request preimage，零 JSONL item且 offset 不变，不创建对话 Turn、accepted ingress 或 terminal outcome；同 subject/key 相同 preimage 返回原结果，不同 preimage 明确冲突，重启读取同一事实
 
 #### Scenario: 内部 notice 与准入同事务
 
 - **WHEN** 唯一 internal admission owner 接受携带首个 runtime notice 的 internal execution
-- **THEN** 系统在单一 `execution_admission`/`item_bearing` commit 中保存真实 admission/execution 与首个 notice，遵守 JSONL durability barrier，不创建用户 Turn 或 terminal outcome；原 acceptance、assembly_sealed、item_convergence、terminal_convergence 的组合约束保持不变
+- **THEN** 系统在单一 `execution_admission`/`item_bearing` commit 中保存真实 admission/execution 与首个 notice，遵守 JSONL durability barrier，不创建对话 Turn 或 terminal outcome；原 acceptance、assembly_sealed、item_convergence、terminal_convergence 的组合约束保持不变
+
+#### Scenario: 恢复同一任务不重写任务根
+
+- **WHEN** 可恢复 Turn 准入新的 execution
+- **THEN** 原 owner 以一次 `execution_admission`/`metadata_only` 提交新执行、原 Turn 关联及队列位置，复用原任务根与冻结事实
 
 #### Scenario: sealed 提交与终态提交分离
 
@@ -166,9 +165,13 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 - **WHEN** SQLite 事务已经提交但进程随后崩溃
 - **THEN** 系统根据已 fsync 的 JSONL 和 SQLite 提交记录恢复该批 canonical item，不得回退已提交的 Turn `final_item_id` 或 assembly outcome
 
+#### Scenario: 任务接受事务中断
+- **WHEN** 非用户任务根已追加而 acceptance 尚未提交，或已提交但生产者未收到回执
+- **THEN** 前者只按原 committed offset 恢复；后者沿原幂等 key 取得同一个根、Turn、队列及初始执行，历史不出现半条任务
+
 ### Requirement: SQLite 能按 offset 快速定位消息
 
-系统 SHALL 在当前格式3的 `item_catalog` 保存物理 sequence、稳定 identity、可选 `turn_id`、`semantic_kind`/`payload_kind`、status、JSONL offset/length、logical `payload_length`、`source_revision`、content hash 和 commit_id，并为 `(turn_id, item_sequence)`、Turn root、view logical ordinal、`wire_role`/`semantic_kind` 和 checkpoint view 建立索引。原 Item catalog／projection 与 view membership MUST 提供每个 `expandable_activity` 逻辑 Item 的 item_id、物理 sequence/offset reference、producer/tool relation、created time 和相邻计数成员 elapsed；不另建 turn_item_projection、Part 轮廓或第二索引；首项elapsed基于Turn acceptance/root，Turn duration基于terminal时间。`item_count`必须由同revision投影成员计数，不能由`last_item_sequence - first_item_sequence`、JSONL首尾区间、物理邻接或DOM容器数量推导；聚合tool summary与重复carrier不能建立额外成员，显式Turn-member compaction summary必须建立一个成员，时间缺失/倒退或revision不一致必须显式失败。busy thread的queued root可与旧execution后续item物理交错，因此Turn成员不要求形成连续sequence。旧 message-line 坐标不进入正常 history/Provider/checkpoint/runtime，不保留 staging/report 或兼容 fallback。当前 `messages` 的 checkpoint 消息组 locator 继续由原 writer 维护，不与旧 message-line artifact 混同。`payload_length` 是按 payload schema 编码的正文 bytes，不是 JSONL line length；`canonical_history` 的 `ContextRef.content_length` 只能来自该字段并经 payload/hash 复核，request-only/overlay 必须来自同一 assembly 的 sealed detail/contribution source manifest，`tool_set` 必须来自同一 plan/assembly 的 ToolSetSnapshot manifest；三者都不能使用 JSONL offset/length 或 wire message 长度替代。读取单个 Turn 或窗口时不得从 JSONL 文件头线性扫描到目标。
+系统 SHALL 在当前格式4的 `item_catalog` 保存物理 sequence、稳定 identity、可选 `turn_id`、`semantic_kind`/`payload_kind`、status、JSONL offset/length、logical `payload_length`、`source_revision`、content hash 和 commit_id，并为 `(turn_id, item_sequence)`、Turn root、view logical ordinal、`wire_role`/`semantic_kind` 和 checkpoint view 建立索引。原 Item catalog／projection 与 view membership MUST 提供每个 `expandable_activity` 逻辑 Item 的 item_id、物理 sequence/offset reference、producer/tool relation、created time 和相邻计数成员 elapsed；不另建 turn_item_projection、Part 轮廓或第二索引；首项elapsed基于Turn acceptance/root，Turn duration基于terminal时间。`item_count`必须由同revision投影成员计数，不能由`last_item_sequence - first_item_sequence`、JSONL首尾区间、物理邻接或DOM容器数量推导；聚合tool summary与重复carrier不能建立额外成员，显式Turn-member compaction summary必须建立一个成员，时间缺失/倒退或revision不一致必须显式失败。busy thread的queued root可与旧execution后续item物理交错，因此Turn成员不要求形成连续sequence。旧 message-line 坐标不进入正常 history/Provider/checkpoint/runtime，不保留 staging/report 或兼容 fallback。当前 `messages` 的 checkpoint 消息组 locator 继续由原 writer 维护，不与旧 message-line artifact 混同。`payload_length` 是按 payload schema 编码的正文 bytes，不是 JSONL line length；`canonical_history` 的 `ContextRef.content_length` 只能来自该字段并经 payload/hash 复核，request-only/overlay 必须来自同一 assembly 的 sealed detail/contribution source manifest，`tool_set` 必须来自同一 plan/assembly 的 ToolSetSnapshot manifest；三者都不能使用 JSONL offset/length 或 wire message 长度替代。读取单个 Turn 或窗口时不得从 JSONL 文件头线性扫描到目标。
 
 #### Scenario: 读取中间 Turn
 
@@ -187,7 +190,9 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 
 ### Requirement: Context view 通过 SQLite 范围表达
 
-系统 SHALL 使用不可变 `context_views` 和持久逻辑membership segment/reference表达有效 canonical history context，不得复制完整messages/items正文数组。每个segment必须按`logical_item_ordinal`解析为显式item refs或对父view已验证segment的切片；只有底层物理sequence连续、区间内每个已提交item都属于该segment且无queued Turn/ambient/其它execution排除项时，才可压缩为JSONL range，并必须保存成员数、端点identity和membership hash。resolver必须验证hash和成员，不得把首尾sequence/offset之间的所有行视为当然可见。`context_view_turns`必须保存view-local唯一的`logical_turn_ordinal`、`turn_id`、`root_input_item_id`和fork lineage；它不改变`TurnRecord.turn_ordinal`、`source_branch_id`或root identity。request-only reference和source overlay reference不属于普通canonical history view membership；assembly在解析view后必须独立执行context reconciliation。同prefix epoch只允许精确复用overlay并尾部追加；rewind重建由新epoch从冻结的Registry activation snapshot恢复tracked published完整revision，不从被隐藏lineage重新注入cutoff后delta，也不读取当前源。pending runtime notice 不成为普通 Turn root 或普通 Turn 分页成员。internal admission 的 notice（若有）及自身 response items 的 display_only membership 和私有执行恢复，统一消费 checkpoint-history-loading requirement「内部 execution history 由持久 admission 独立加载」；初始 seed/reference 没有 notice，也必须保持自身输出的明确成员关系与 checkpoint 协议闭合。公开 internal canonical lane 的资格与分页则只消费该 capability 的「同一历史游标有界推进 Turn 与内部 execution」，没有唯一安全 display notice 的 seed/reference 不产生公开展示项。Provider canonical history 不吸收这些展示成员，当前 execution 私有输入与自身输出由 admission 执行请求恢复路径保持协议闭合。`context_view_jumps` SHALL支持长view链的快速跳转和cycle检查。
+系统 SHALL 使用不可变 `context_views` 和持久逻辑membership segment/reference表达有效 canonical history context，不得复制完整messages/items正文数组。每个segment必须按`logical_item_ordinal`解析为显式item refs或对父view已验证segment的切片；只有底层物理sequence连续、区间内每个已提交item都属于该segment且无queued Turn/ambient/其它execution排除项时，才可压缩为JSONL range，并必须保存成员数、端点identity和membership hash。resolver必须验证hash和成员，不得把首尾sequence/offset之间的所有行视为当然可见。Turn membership MUST 支持按 view-local 唯一的 `logical_turn_ordinal` 分页，以及按 `turn_id` 定点读取原 `root_input_item_id`。本库内的关联可以使用不可变整数坐标。Fork 来源继续由原分支、view 和冻结操作记录提供；复制 Turn membership 不改变 `TurnRecord.turn_ordinal`、`source_branch_id` 或 root identity。request-only reference和source overlay reference不属于普通canonical history view membership；assembly在解析view后必须独立执行context reconciliation。同prefix epoch只允许精确复用overlay并尾部追加；rewind重建由新epoch从冻结的Registry activation snapshot恢复tracked published完整revision，不从被隐藏lineage重新注入cutoff后delta，也不读取当前源。pending runtime notice 不成为普通 Turn root 或普通 Turn 分页成员。internal admission 的 notice（若有）及自身 response items 的 display_only membership 和私有执行恢复，统一消费 checkpoint-history-loading requirement「内部 execution history 由持久 admission 独立加载」；初始 seed/reference 没有 notice，也必须保持自身输出的明确成员关系与 checkpoint 协议闭合。公开 internal canonical lane 的资格与分页则只消费该 capability 的「同一历史游标有界推进 Turn 与内部 execution」，没有唯一安全 display notice 的 seed/reference 不产生公开展示项。Provider canonical history 不吸收这些展示成员，当前 execution 私有输入与自身输出由 admission 执行请求恢复路径保持协议闭合。普通祖先定位 SHALL 使用每个 view 的单个跳点按深度跳转；原 parent 边保持权威，显式完整校验沿该链核对环和跳点。
+
+普通分页与历史定位 SHALL 按 view 标识和现有有序成员、Turn 定位索引读请求窗口，读取成本为索引定位加返回窗口，禁止为分页展开祖先链或读取完整历史。消息频道选集使用同一组冻结成员。重复提交同一 checkpoint 的有序消息范围只以一条紧凑字段保留。 Fork 的前缀索引 SHALL 直接使用 view 的块引用及块内最早的 context 序位。用来定位可见回复的消息索引 SHALL 仅保存文本存在、截断和工具调用标志，展示正文继续从原 canonical Item 及其有界投影读取。
 
 #### Scenario: queued Turn 与旧 execution 物理交错
 
@@ -216,19 +221,21 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 
 ### Requirement: SQLite 保存完整 LangGraph checkpoint envelope 和逐 channel 状态
 
-系统 SHALL 在精确 SessionThread 的 `checkpoints` 保存 checkpoint_id、namespace、parent checkpoint、branch、view、commit、checkpoint version、timestamp、metadata、`versions_seen` 和 `pending_sends`。系统 SHALL 在 `checkpoint_channels` 为 `channel_values`、`channel_versions` 和 `updated_channels` 的并集保存每个 channel 一行。
+创建运行态 checkpoint 时，系统 SHALL 在精确 SessionThread 的 `checkpoints` 保存 checkpoint_id、namespace、parent checkpoint、branch、view、commit、checkpoint version、timestamp、metadata、`versions_seen` 和 `pending_sends`。系统 SHALL 在 `checkpoint_channels` 为 `channel_values`、`channel_versions` 和 `updated_channels` 的并集保存每个 channel 一行。
 
-`messages` channel 的行 SHALL 使用该 checkpoint 冻结的 v2 canonical selection/view 指针，不保存完整 messages 数组；LangChain messages 仅由该 selection 投影生成，正常恢复不读取 v1 carrier；其它 channel SHALL 通过明确历史 owner、namespace、channel 与 version 的不可变正文引用保存序列化值、值状态、serializer、长度和 hash，checkpoint 保存完整逻辑快照所需的引用与 updated 顺序；仅新版本保存正文，未变化的大对象不重复序列化。checkpoint metadata、channel BLOB、`versions_seen` 和 `pending_sends` 都不得重复保存完整 messages 数组。
+`messages` channel 的行 SHALL 使用该 checkpoint 冻结的 canonical selection/view 指针，不保存完整 messages 数组；LangChain messages 仅由该 selection 投影生成，正常恢复不读取 v1 carrier；其它 channel SHALL 通过明确历史 owner、namespace、channel 与 version 的不可变正文引用保存序列化值、值状态、serializer、长度和 hash，checkpoint 保存完整逻辑快照所需的引用与 updated 顺序；仅新版本保存正文，未变化的大对象不重复序列化。checkpoint metadata、channel BLOB、`versions_seen` 和 `pending_sends` 都不得重复保存完整 messages 数组。
+
+检查点使用各自的提交控制序号排序。只更新运行图且继承当前历史和消息选集时，检查点共享原冻结 view 和 messages 指针。结清且无活动引用的旧 checkpoint 可以由 checkpoint owner 退役运行态，继续保留历史坐标、固定消息选集和后续 Delta 恢复仍需的依赖。压缩前已退役的中间图节点与其父节点具有相同提交、历史选集、消息选集和上下文来源时，owner 可以在同一事务收拢父链。回退、Fork 和独立控制边界引用的节点以及其它 Delta 通道依赖继续保留。当前分支 head 与仍需恢复的运行态继续遵守完整 checkpoint 合同。
 
 #### Scenario: 恢复最新 checkpoint 的全部 channel
 
 - **WHEN** LangGraph 请求一个 thread 的最新 checkpoint，且 checkpoint 同时包含 messages、计数器、任务状态和 provider 状态 channel
-- **THEN** saver 从 SQLite 恢复 checkpoint envelope、逐 channel version、`updated_channels`、所有非 messages channel 和 pending writes，并通过 messages channel 的 v2 selection/view 指针投影可执行的 LangChain BaseMessage 列表
+- **THEN** saver 从 SQLite 恢复 checkpoint envelope、逐 channel version、`updated_channels`、所有非 messages channel 和 pending writes，并通过 messages channel 的 selection/view 指针投影可执行的 LangChain BaseMessage 列表
 
 #### Scenario: messages channel 使用 checkpoint view
 
 - **WHEN** `checkpoint_channels` 中存在 `channel_name=messages` 的 channel 行
-- **THEN** 该行或其增量基准引用必须定位该 checkpoint 冻结的 messages selection view 与 canonical 正文，恢复时只从该 checkpoint 对应的历史选择/增量链读取，不读取当前 active view，不把 canonical 审计 view 混作有效消息选择，也不从 checkpoint BLOB 读取完整 messages 数组
+- **THEN** 该行必须定位该 checkpoint 冻结的完整 messages selection view 与 canonical 正文，恢复时使用该选集作为本地基准，不读取当前 active view，不把 canonical 审计 view 混作有效消息选择，也不从 checkpoint BLOB 读取完整 messages 数组
 
 #### Scenario: 区分缺失 channel 和 None channel
 
@@ -243,7 +250,7 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 #### Scenario: 恢复历史 checkpoint
 
 - **WHEN** 调用方请求已经被后续消息覆盖的历史 checkpoint
-- **THEN** 系统使用该 checkpoint 固定的 view 和对应 channel rows，而不是当前 active view 或最新 channel value
+- **THEN** 留存的 checkpoint 使用其固定 view 和 channel rows。已退役的运行态提供历史坐标和留存内容。已收拢的中间图节点按 ID 查询时明确报告不存在，用户可见的历史切点仍可用于回退和 Fork
 
 #### Scenario: checkpoint namespace 隔离
 
@@ -261,19 +268,24 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 - **WHEN** 同一历史 owner/namespace/channel/version 被提供不同内容，或引用的正文缺失、serializer/长度/hash不匹配
 - **THEN** 明确报错且不发布当前checkpoint，不覆盖既有值，不静默继承parent或最新值
 
-#### Scenario: 官方增量消息 channel
+#### Scenario: 官方增量 channel
 
-- **WHEN** channel协议表示当前步没有新snapshot，而状态需要通过基准与祖先writes恢复
-- **THEN** 保留版本、官方snapshot计数及重放顺序，区分增量缺snapshot、absent、None与空消息；同步和异步恢复一致，已知依赖缺失必须失败
+- **WHEN** LangGraph 提交 messages 增量，或同一 checkpoint 中另有需要祖先重放的 Delta channel
+- **THEN** Saver 将已应用的 messages 冻结为完整选集，同步和异步直接读取该基准；其它 Delta channel 仍按官方版本、基准和父链顺序恢复，所需依赖缺失时报告错误
 
 ### Requirement: pending writes 可恢复
 
-系统 SHALL 在精确 SessionThread 的 SQLite 保存 LangGraph pending writes 的 checkpoint、task_id、task_path、channel、写入顺序、serializer、值 BLOB、长度和 hash，并保持同步/异步 saver 的 parent checkpoint 契约。
+运行态未退役时，系统 SHALL 在精确 SessionThread 的 SQLite 保存 LangGraph pending writes 的 checkpoint、task_id、task_path、channel、写入顺序、serializer、值 BLOB、长度和 hash，并保持同步/异步 saver 的 parent checkpoint 契约。
 
 #### Scenario: 恢复 pending writes
 
 - **WHEN** checkpoint 存在尚未合并的 pending writes
 - **THEN** `get_tuple` 和对应异步接口按 task path、task_id、channel 和 write_index 返回与 LangGraph 契约一致且顺序稳定的 pending writes
+
+#### Scenario: 回收已应用的历史消息写入
+
+- **WHEN** Thread 已结算且没有暂停或待采用的上下文切换，一条已发布的消息写入已有同 namespace 的已提交子 checkpoint，所属 checkpoint 已离开所有分支 head 且没有有效保留引用
+- **THEN** 后台维护可删除该条历史增量，保留原 checkpoint 身份、冻结选集、当前运行恢复和历史分页所用的视图
 
 ### Requirement: Saver 内部读取入口区分 projection/detail/full
 
@@ -296,7 +308,7 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 
 ### Requirement: final response、tool summary 和 reasoning 由 SQLite 投影定位
 
-系统 SHALL 在 SQLite 的 Turn、v2 item projections、tool relations 和 reasoning projections 中保存 final response pointer、工具摘要、reasoning 摘要和 encrypted reasoning 元数据。v2 的最终响应必须由 `TurnRecord.final_item_id` 指向 canonical `assistant_output` item；`assistant_text` 与 `final_response` 是 projection。provider phase 标记不能替代 v2 final item；v1 的 heuristic 只允许在一次性 migration staging 中生成迁移报告提示，不能作为正常 history/provider/checkpoint fallback。
+系统 SHALL 在 SQLite 的 Turn、Item projections、tool relations 和 reasoning projections 中保存 final response pointer、工具摘要、reasoning 摘要和 encrypted reasoning 元数据。最终响应必须由 `TurnRecord.final_item_id` 指向 canonical `assistant_output` item；`assistant_text` 与 `final_response` 是 projection。以终态提交写入的 final item 为准，不从 provider phase 或正文内容推断。
 `Turn.status=completed` 时 `final_item_id` 必须非空；`completed_empty`、`interrupted`、`cancelled`、`failed`、`unknown` 以及未成功 finalization 时必须为空。`cancelled` 只表示明确停止的不可运行历史状态，不得投影为成功 final response。
 
 #### Scenario: 中间 assistant output 与最终响应并存
@@ -316,14 +328,14 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 
 ### Requirement: canonical carrier 与工具调用顺序必须可无损恢复
 
-v2 `content_part` 的 canonical 正文固定存于父 item JSONL envelope 的 payload（多 part 使用 payload schema 的 `parts` 字段或同等明确字段），不存于 SQLite 或 `ContextPlanDetailStore`。part 的 `content_part_id`、semantic kind、ordinal 和 value 属于 payload，因此受父 item `content_hash` 覆盖。可选的 SQLite `item_parts` 只能是派生稀疏索引，保存 item/part identity、ordinal、JSON Pointer 或 part ordinal locator、可选的父 JSONL line offset/length、父 line hash 和 part hash/prefix hash；offset 是 immutable UTF-8 JSONL 行内的加速坐标，读取必须校验父 line/content hash，冲突返回 integrity error，缺少索引可解析命中的 item。大正文仍按 item offset/length 从 JSONL 有界读取。
+格式4以独立的语义 Item 保存 canonical 正文；保留 provider carrier 所需的类型、关联和顺序。不可变 payload 由 Item 的 `content_hash` 覆盖。SQLite 通过 Item locator 记录对应 JSONL 字节范围，按正文详情需求有界读取并校验记录，不另建通用 `item_parts` 索引。
 
-一次性 migration staging SHALL 原样保存 v1 assistant `AIMessage.content` carrier 及其数组顺序；v2 SHALL 将对应的 normalized content part 和 provider item identity 归一化到 canonical `assistant_output`/`reasoning` item，并由 LangChain projector 在需要时恢复有序 `AIMessage`。正常 v2 provider/checkpoint 路径不得读取 v1 carrier。`AIMessage.tool_calls` 的执行语义在 v2 由独立 `tool_call` item 表达；`ToolMessage` 由 `tool_result` item 和 `tool_call_id` 投影生成。v2 的 `tool_invocation_id`、`tool_call_id`、`tool_attempt_id` 在所属 SessionThread owner namespace 内唯一；一个 logical invocation 可以有多个 retry/resume call attempt，一个 call attempt 至多一个 tool attempt，一个 tool attempt 至多一个已提交 result，旧 attempt 通过 `retry_of`/`resumes` 保持不可变。只有 active lineage 中成功 completed 且未 superseded 的 result 可以作为 replay input。SQLite SHALL 使用稳定 item/content-part identity 定位内容；v1 source coordinate 只能存在于 migration mapping/audit，不创建覆盖 canonical 顺序的第二套全局 part 序号。
+格式4 SHALL 将标准化正文和 provider item identity 归一到 canonical `assistant_output`／`reasoning` Item，LangChain projector 按原顺序恢复相应 `AIMessage`。`AIMessage.tool_calls` 的执行语义由独立 `tool_call` Item 表达；`ToolMessage` 由 `tool_result` Item 和 `tool_call_id` 投影生成。 `tool_invocation_id`、`tool_call_id`、`tool_attempt_id` 在所属 SessionThread owner namespace 内唯一；一个 logical invocation 可以有多个 retry/resume call attempt，一个 call attempt 至多一个 tool attempt，一个 tool attempt 至多一个已提交 result，旧 attempt 通过 `retry_of`/`resumes` 保持不可变。只有 active lineage 中成功 completed 且未 superseded 的 result 可以作为 replay input。SQLite SHALL 通过稳定 Item identity 定位内容，沿 view 的逻辑序号恢复顺序。
 
 #### Scenario: 一个 assistant 同时包含多种 content carrier 和工具调用
 
 - **WHEN** provider 返回 reasoning、summary、thinking、redacted thinking、text 和两个 tool call
-- **THEN** v2 canonical history 保留对应 item/content-part 的来源顺序和 tool identity；LangChain full projection 可以生成合法的一个或多个 `AIMessage` 与关联 `ToolMessage`，但不把 `assistant_text` 当作 canonical item
+- **THEN** canonical history 保留对应 Item 的来源顺序和 tool identity；LangChain full projection 可以生成合法的一个或多个 `AIMessage` 与关联 `ToolMessage`，但不把 `assistant_text` 当作 canonical item
 
 #### Scenario: 工具卡片合并不改变 canonical 顺序
 
@@ -333,12 +345,12 @@ v2 `content_part` 的 canonical 正文固定存于父 item JSONL envelope 的 pa
 #### Scenario: 一个 human 同时包含文本、附件和预览
 
 - **WHEN** 用户输入依次包含文本、规范附件 URI 和模型实际使用的图片预览
-- **THEN** v2 `user_input` 保存声明的有序 canonical content parts 及稳定附件关联，checkpoint/assembly 按原 immutable asset/version owner 保存的冻结输入恢复当时实际使用的版本与预览并核验 hash，不读当前附件文件补洞
+- **THEN** 用户输入在当前格式4保存有序 canonical 内容及稳定附件关联，checkpoint/assembly 按原 immutable asset/version owner 保存的冻结输入恢复当时实际使用的版本与预览并核验 hash，不读当前附件文件补洞
 - **AND** 文本、附件和预览的投影顺序保持；SQLite 只保存身份、版本、hash/length 和有界定位信息，不另建预览正文副本，也不要求正常 reader 读取旧 HumanMessage carrier
 
 ### Requirement: 历史和 live 必须共享语义响应模型
 
-系统 SHALL 让历史 summary、历史 detail 和 live 流式事件适配到同一个有序 `TurnResponsePart` 语义模型。历史 summary 可以省略中间事件，历史 detail 必须通过 v2 item/content-part identity、逻辑顺序及 tool relation 恢复这些事件；前端不得为历史和 live 维护两套独立排序或渲染模型。
+系统 SHALL 让历史 summary、历史 detail 和 live 流式事件适配到同一个有序 `TurnResponsePart` 语义模型。历史 summary 可以省略中间事件，历史 detail 必须通过 canonical Item identity、逻辑顺序及 tool relation 恢复这些事件；前端不得为历史和 live 维护两套独立排序或渲染模型。
 
 #### Scenario: 历史 summary 与 live 使用同一渲染器
 
@@ -464,14 +476,14 @@ fork SHALL 复用原 journal/claim/publication 与 copy operation holder：同�
 
 #### Scenario: 工作副本释放后重开与历史请求均保持原身份
 
-- **WHEN** 无修改且无有效占用的附件工作副本已释放，用户按原 URI 重开，保留的 assembly/checkpoint 仍引用过去输入
+- **WHEN** 无修改且无有效占用的附件工作副本已释放，用户按原 URI 重开，且仍留存的精确请求引用过去输入
 - **THEN** 原附件 owner 从可靠原件版本重建相同目录身份和原字节；历史请求独立从当时冻结正文重建且 request_hash 不变。原件真实缺失或损坏明确失败，不读当前文件补洞，不将工作副本释放当成身份删除
 
 ### Requirement: Sealed ContextAssemblySnapshot 与 canonical commit 具有明确边界
 
 系统 SHALL 在 Provider dispatch 前通过 `RolloutCheckpointSaver` 持久化 sealed `ContextAssemblySnapshot`；其 plan、canonical/request-only refs、source/hash、tool-set snapshot、`hash_algorithm`、`plan_hash` 和 `request_hash` 不可变。采用缓存保持型 source overlay 时，snapshot 还必须保存 `history_view_revision`、`source_overlay_epoch`、base source revision/reference、按序 delta references、target/materialized revision、materialization reason 和 overlay hash；这些引用必须能在重启后恢复 base→delta 链，而不能依赖重新读取当前文件。`plan_hash` 使用固定 `context-plan-hash:v2` 的 provider-neutral JCS preimage，`request_hash` 使用具体 projector/provider profile 的规范化 request serialization；provider request ID、时间、认证、transport headers 和 retry identity 不得进入 hash。assembly 的 completed、completed_empty、failed、interrupted、unknown outcome 与 canonical item/Turn finalization 必须遵守 JSONL fsync 后 SQLite terminal convergence 的提交边界；detail store 缺失不得让 reader 伪造成功或阻塞已提交 canonical history 的恢复。业务层和 projector 只能消费 Saver 提供的已提交 plan/snapshot，不得直接扫描 RolloutStorage、AppendWriter 或内部 context reader。
 
-本存储合同采用一个显式的 selection source union：`ContextRef.ref_type` 仍只允许 `canonical_item | request_only`，`ContextSelectionEntry.ref` 在非工具选择时恰为一个 `ContextRef`；`selection_kind=tool_set` 时恰为一个独立 `ToolSetRef`，不能把 `tool_set` 加入 `ContextRef` 的枚举。`ToolSetRef` 必须序列化为 `ref_type=tool_set`、`ref_id=tool_set_snapshot_id`、`plan_id`、seal 后非空的 `assembly_id`、非空 `source_revision`、`tool_set_schema`、`tool_set_schema_version`、`tool_policy_version`、逻辑 `content_length`、恰一个 `content_hash`、`protection=public|redacted|protected` 和 `availability=available|unavailable|forbidden|expired`；其 hash/length 覆盖 `{ "tool_set_schema":"tool-set-ref", "tool_set_schema_version":"v1", "tools":<按稳定 tool_id 排序的 schema/config entries>, "tool_policy":<规范 policy>, "tool_policy_version":"v1" }` 的 `sha256:jcs:v1` RFC 8785 JCS UTF-8 bytes，protected registry 保留内部 hash。manifest 的 `tool_policy` 和各版本字段必须与 ToolSetRef 逐字段绑定，不能由 projector 临时补入。unsealed plan 的 tool-set registry 允许 `assembly_id=NULL`，但不得生成 selection/`plan_ordinal`；seal 后 `ToolSetRef` 必须解析到同一 `(session_id, thread_id, plan_id)` 的 `tool_set_snapshot_id`，并以 `assembly_id` 绑定到 `assembly_item_refs`。工具选择与其它 source 共用 assembly 内唯一 `plan_ordinal`，但不占 item catalog、Turn item sequence 或 `contribution_ordinal`。
+本存储合同采用一个显式的 selection source union：`ContextRef.ref_type` 仍只允许 `canonical_item | request_only`，`ContextSelectionEntry.ref` 在非工具选择时恰为一个 `ContextRef`；`selection_kind=tool_set` 时恰为一个独立 `ToolSetRef`，不能把 `tool_set` 加入 `ContextRef` 的枚举。`ToolSetRef` 必须序列化为 `ref_type=tool_set`、`ref_id=tool_set_snapshot_id`、`plan_id`、seal 后非空的 `assembly_id`、非空 `source_revision`、`tool_set_schema`、`tool_set_schema_version`、`tool_policy_version`、逻辑 `content_length`、恰一个 `content_hash`、`protection=public|redacted|protected` 和 `availability=available|unavailable|forbidden|expired`；其 hash/length 覆盖 `{ "tool_set_schema":"tool-set-ref", "tool_set_schema_version":"v1", "tools":<按稳定 tool_id 排序的 schema/config entries>, "tool_policy":<规范 policy>, "tool_policy_version":"v1" }` 的 `sha256:jcs:v1` RFC 8785 JCS UTF-8 bytes，protected registry 保留内部 hash。manifest 的 `tool_policy` 和各版本字段必须与 ToolSetRef 逐字段绑定，不能由 projector 临时补入。unsealed plan 的 tool-set registry 允许 `assembly_id=NULL`，但不得生成 selection/`plan_ordinal`；seal 后 `ToolSetRef` 必须解析到同一 `(session_id, thread_id, plan_id)` 的 `tool_set_snapshot_id`，并以 `assembly_id` 绑定到冻结 selection。工具选择与其它 source 共用 assembly 内唯一 `plan_ordinal`，但不占 item catalog、Turn item sequence 或 `contribution_ordinal`。
 
 optional omission 的 selection `ref` 仍使用 `ref_type=tool_set`/`ref_id=tool_set_snapshot_id` 的 tagged identity stub，不要求在不可用时把完整 ToolSetRef manifest 字段补入 entry；它只保留 `plan_ordinal`、`omission_reason`、`loss`、`availability` 和可得 identity。只有 `included=true` 的 ToolSetRef 才必须完成 manifest 全字段校验并进入 hash preimage；omitted tool-set 不进入 Provider tools，也不以当前 registry 或空 tools 替代。
 
@@ -530,7 +542,7 @@ ExtensionCatalogBindingRef使用独立的`extension_dispatch_binding_hash`（版
 
 #### Scenario: snapshot 恢复校验正文和顺序
 
-- **WHEN** 重启后从 `assembly_item_refs` 恢复 canonical/request-only refs 与 source overlay
+- **WHEN** 重启后从冻结清单恢复 canonical/request-only refs 与 source overlay
 - **THEN** Saver 对 `included=true` 的 ref/contribution 重新校验 `source_revision`、逻辑 `content_length` 和恰一个 `content_hash`，request-only 再校验同 assembly 的 `detail_ref`，contribution-backed entry 再校验 `contribution_ordinal`，并按持久的 `selection.plan_ordinal` 恢复顺序；`included=false` 的 optional omission 只校验 tagged ref、`plan_ordinal`、`omission_reason`、`loss`、`availability` 和已保存的 source identity（若有则必须与 manifest 一致），不分配/读取 detail、正文 hash/length 或 contribution ordinal。覆盖、缺失或错误 source 返回 `source-mismatch`/`detail-unavailable`，不得静默 loss 或发送错误正文
 
 ### Requirement: resource activation snapshot 与虚拟来源必须随 assembly 持久化
@@ -579,13 +591,13 @@ selection source 的逻辑唯一性必须由持久化约束表达：draft Contex
 
 `ContextRequestPlan` 与 `ContextAssemblySnapshot` 的 identity/lifecycle 必须一并持久化：创建 plan 时生成 thread-local `plan_id`，初始为 `plan_state=unsealed`、`assembly_id=NULL`、`selection=[]`；未 seal 的 plan 可以保存 registry，但不产生 assembly ref、`ContextSelectionEntry` 或 `plan_ordinal`。Saver 仅在 seal preflight 通过后于同一提交边界分配 thread-local `assembly_id`，生成 selection/ordinal 并持久化 snapshot；成功 seal 后 snapshot 的 `plan_id` 与 `assembly_id` 一对一且不可变，失败则不留下可 dispatch 的 assembly。plan 创建幂等使用 `(session_id, thread_id, plan_creation_idempotency_key)`，seal 幂等使用 `(session_id, thread_id, plan_id, seal_idempotency_key)`，两者冲突分别报告 `plan-idempotency-conflict`/`assembly-idempotency-conflict`。`ContextSelectionEntry` 只能存在于已分配的 assembly scope；无 source 的空 selection 可以 seal，但必须带该 assembly identity。
 
-`ContextAssemblySnapshot` MUST 持久化 Saver 冻结的 `selection` 列表。每个 selection entry 都有唯一的 `plan_ordinal`、`selection_kind`、序列化的 tagged-union `ref`、visibility、protection、availability、`included`，以及 omission 时的 `omission_reason`/`loss[]`；只有 `included=true` 的 entry 才强制 source revision、逻辑 `content_length` 和恰一个 `content_hash`。`canonical_history|request_only|overlay_base|overlay_delta` 必须绑定一个 ContextRef，`tool_set` 必须绑定一个 ToolSetRef。ContextRef 的 `session_id`/`thread_id`/`ref_id` 在 draft 只按 `(session_id,thread_id,item_id)` 或 `(session_id,thread_id,plan_id,ref_id)` registry 解析，不携带 assembly binding；只有 sealed entry/`ref_manifest` 绑定 `assembly_id`，只有 included request-only entry 才能拥有解析为同一 `(session_id,thread_id,assembly_id)` 的最终 `detail_ref`。每个 included 且被 selection 绑定的 `ContextContribution` 都有 `source_revision`、`content_length`、同一 hash-token 规则及 assembly binding 内独立、单调、不可重写的 `contribution_ordinal`，unsealed registry contribution 和 omitted entry 不预分配该 ordinal，overlay 还必须保存 base/delta role 与 source overlay epoch；ToolSetRef 不绑定 contribution ordinal。SQLite `assembly_item_refs` 至少保存 `plan_id`、`assembly_id`、`plan_ordinal`、ref identity、上述 integrity manifest 和 contribution/tool-set binding，并对 `UNIQUE(session_id, thread_id, assembly_id, plan_ordinal)`、`UNIQUE(session_id, thread_id, assembly_id, contribution_id)` 和 `UNIQUE(session_id, thread_id, assembly_id, contribution_ordinal)` 建立唯一约束。每条 included selection 的 source revision/length/hash token、visibility/protection/availability、base/delta role 和 overlay epoch 必须逐字段等于对应 ContextRef/ToolSetRef/contribution/detail manifest；omitted entry 的已知 identity metadata 若存在也必须一致，但 null/未分配的 detail、正文 hash/length 和 contribution ordinal 不得被补造。缺项、重复 ref/contribution/tool-set snapshot、union 类型与 selection_kind 不匹配或顺序/绑定不一致报告 `plan-order-integrity`，canonical/tool-set source mismatch 报告 `source-mismatch`，request-only detail mismatch/unavailable 报告 `detail-unavailable`。`selection_kind=tool_set` 的正文只能来自同一 plan/assembly 的 ToolSetSnapshot schema/config manifest 及其 hash，不从 item catalog、canonical ContextRef 或普通 contribution 借用。restore、LangChain、native Provider 和 Web history 只能消费这份 selection；Provider 将 included ToolSetRef 投影到 tools/tool-config，history 只保留策略允许的 metadata，不得按 `created_at`、`contribution_id`、物理邻接或 dict insertion order 排序，也不得把 request-only refs 或 tool definitions 无条件 prepend 到 canonical messages；optional omitted canonical/request-only/tool_set entry 只保留 omission/loss metadata，分别跳过正文、detail 和工具定义，不从当前 source/registry 回退。selection/ordinal 冲突必须报告 plan-order-integrity error。
+`ContextAssemblySnapshot` MUST 持久化 Saver 冻结的 `selection` 列表。每个 selection entry 都有唯一的 `plan_ordinal`、`selection_kind`、序列化的 tagged-union `ref`、visibility、protection、availability、`included`，以及 omission 时的 `omission_reason`/`loss[]`；只有 `included=true` 的 entry 才强制 source revision、逻辑 `content_length` 和恰一个 `content_hash`。`canonical_history|request_only|overlay_base|overlay_delta` 必须绑定一个 ContextRef，`tool_set` 必须绑定一个 ToolSetRef。ContextRef 的 `session_id`/`thread_id`/`ref_id` 在 draft 只按 `(session_id,thread_id,item_id)` 或 `(session_id,thread_id,plan_id,ref_id)` registry 解析，不携带 assembly binding；只有 sealed entry/`ref_manifest` 绑定 `assembly_id`，只有 included request-only entry 才能拥有解析为同一 `(session_id,thread_id,assembly_id)` 的最终 `detail_ref`。每个 included 且被 selection 绑定的 `ContextContribution` 都有 `source_revision`、`content_length`、同一 hash-token 规则及 assembly binding 内独立、单调、不可重写的 `contribution_ordinal`，unsealed registry contribution 和 omitted entry 不预分配该 ordinal，overlay 还必须保存 base/delta role 与 source overlay epoch；ToolSetRef 不绑定 contribution ordinal。完整引用、遗漏原因、overlay 修订和贡献序号保存在冻结清单。SQLite selection 索引保存历史、来源和资源读取所需的坐标；按 assembly 保持 plan ordinal、typed ref 和 contribution 绑定唯一，贡献 ordinal 由同一 assembly 的贡献关系保持唯一。每条 included selection 的 source revision/length/hash token、visibility/protection/availability、base/delta role 和 overlay epoch 必须逐字段等于对应 ContextRef/ToolSetRef/contribution/detail manifest；omitted entry 的已知 identity metadata 若存在也必须一致，但 null/未分配的 detail、正文 hash/length 和 contribution ordinal 不得被补造。缺项、重复 ref/contribution/tool-set snapshot、union 类型与 selection_kind 不匹配或顺序/绑定不一致报告 `plan-order-integrity`，canonical/tool-set source mismatch 报告 `source-mismatch`，request-only detail mismatch/unavailable 报告 `detail-unavailable`。`selection_kind=tool_set` 的正文只能来自同一 plan/assembly 的 ToolSetSnapshot schema/config manifest 及其 hash，不从 item catalog、canonical ContextRef 或普通 contribution 借用。restore、LangChain、native Provider 和 Web history 只能消费这份 selection；Provider 将 included ToolSetRef 投影到 tools/tool-config，history 只保留策略允许的 metadata，不得按 `created_at`、`contribution_id`、物理邻接或 dict insertion order 排序，也不得把 request-only refs 或 tool definitions 无条件 prepend 到 canonical messages；optional omitted canonical/request-only/tool_set entry 只保留 omission/loss metadata，分别跳过正文、detail 和工具定义，不从当前 source/registry 回退。selection/ordinal 冲突必须报告 plan-order-integrity error。
 
 矩阵明细见 `itemized-rollout-context` 的 requirement「selection_kind 与 ref_type 必须使用唯一兼容矩阵」；本节不再复述。存储仍 SHALL 在 source lookup 之前按该权威矩阵校验，矩阵外组合返回 `plan-order-integrity`；omitted entry 不解析 source 时正文字段和 contribution/detail binding 可 NULL/未分配，但已知 role/identity 必须与已提交 manifest 一致，restore/history 对 omitted canonical/request-only/tool_set 分别跳过正文、detail、工具定义，overlay omission 不应用 base/delta，required omission 拒绝 seal/dispatch。
 
-`assembly_item_refs.contribution_id` 是 selection 到 contribution manifest 的唯一映射列：included 且 contribution-backed 的 request-only/overlay entry 必须保存非空 `contribution_id`，它必须在同一 `(session_id, thread_id, plan_id)` registry 唯一解析一个 `ContextContribution`；字段归属见权威矩阵，本节不复述。`ContextRef.ref_id` 是 canonical `item_id` 或 request-only 的稳定逻辑 alias（普通 request-only 通常等于其 `contribution_id`，亦可为 producer 声明 source alias；overlay 为 overlay alias），但该列仍是唯一显式映射：restore、history 和两类 request projector 必须通过该列读取 manifest/body，禁止通过 detail_ref、hash 或 ordinal 反推 contribution，也不得把 overlay alias 当成 contribution_id。该列与 `UNIQUE(session_id, thread_id, assembly_id, contribution_id)`（NULL 不参与重复约束）共同防止多条 selection 隐式指向同一 contribution。
+`selection.contribution_id` 是 selection 到 contribution manifest 的唯一映射列：included 且 contribution-backed 的 request-only/overlay entry 必须保存非空 `contribution_id`，它必须在同一 `(session_id, thread_id, plan_id)` registry 唯一解析一个 `ContextContribution`；字段归属见权威矩阵，本节不复述。`ContextRef.ref_id` 是 canonical `item_id` 或 request-only 的稳定逻辑 alias（普通 request-only 通常等于其 `contribution_id`，亦可为 producer 声明 source alias；overlay 为 overlay alias），但该列仍是唯一显式映射：restore、history 和两类 request projector 必须通过该列读取 manifest/body，禁止通过 detail_ref、hash 或 ordinal 反推 contribution，也不得把 overlay alias 当成 contribution_id。该列与 `UNIQUE(session_id, thread_id, assembly_id, contribution_id)`（NULL 不参与重复约束）共同防止多条 selection 隐式指向同一 contribution。
 
-普通 `ContextContribution` 的持久化 `request_only` 字段必须存在且恒为 `true`，它是 contribution 本体语义，不是 `ContextRef`/selection 的 discriminator；后者只能使用 `ref_type=request_only`。其 `contribution_kind` 的闭合集合只有 `prompt | overlay_base | overlay_delta | notice`，其 `content_hash` 必须校验 `sha256:jcs:v1(JCS({"contribution_kind": <kind>, "body": <typed body> }))`；`tool_set` 不是 contribution kind，Provider tool definitions 只能由 ToolSetSnapshot/ToolSetRef manifest 提供。输入 `contribution_kind=tool_set` 必须返回 `contribution-kind-unsupported`，不得将其写入 contribution registry、转换为 ToolSetRef 或用于 Provider tools；不保留旧 migration reader／report／quarantine 例外。所有 included 正文统一保存并校验内部 content_hash；敏感正文及内部 hash 从默认外部投影隐藏，不使用 thread HMAC、redacted_stable_digest 或密钥。`content_length` 必须对应该 typed body 的 canonical encoded bytes，不能由 ref 字符串、JSONL line length 或 wire message 长度替代。`contribution_ordinal` 是 assembly binding：同一 contribution 进入另一 assembly 时重新绑定新的 ordinal，重启只能从已提交 `assembly_item_refs` 恢复，不能从 `created_at`/ID 重新排序。
+普通 `ContextContribution` 的持久化 `request_only` 字段必须存在且恒为 `true`，它是 contribution 本体语义，不是 `ContextRef`/selection 的 discriminator；后者只能使用 `ref_type=request_only`。其 `contribution_kind` 的闭合集合只有 `prompt | overlay_base | overlay_delta | notice`，其 `content_hash` 必须校验 `sha256:jcs:v1(JCS({"contribution_kind": <kind>, "body": <typed body> }))`；`tool_set` 不是 contribution kind，Provider tool definitions 只能由 ToolSetSnapshot/ToolSetRef manifest 提供。输入 `contribution_kind=tool_set` 必须返回 `contribution-kind-unsupported`，不得将其写入 contribution registry、转换为 ToolSetRef 或用于 Provider tools；不保留旧 migration reader／report／quarantine 例外。所有 included 正文统一保存并校验内部 content_hash；敏感正文及内部 hash 从默认外部投影隐藏，不使用 thread HMAC、redacted_stable_digest 或密钥。`content_length` 必须对应该 typed body 的 canonical encoded bytes，不能由 ref 字符串、JSONL line length 或 wire message 长度替代。`contribution_ordinal` 是 assembly binding：同一 contribution 进入另一 assembly 时重新绑定新的 ordinal，重启只能从已提交 冻结 selection 恢复，不能从 `created_at`/ID 重新排序。
 
 #### Scenario: sealed selection 与 contribution ordinal 可恢复
 
@@ -596,7 +608,7 @@ selection source 的逻辑唯一性必须由持久化约束表达：draft Contex
 
 本 requirement MUST NOT 登记第二份 `selection_kind` 与 tagged-union `ref` 兼容矩阵；唯一权威登记是 `itemized-rollout-context` 主规范的 requirement「selection_kind 与 ref_type 必须使用唯一兼容矩阵」。存储 SHALL 在 source lookup、detail 解析和 restore/projector 之前按该权威矩阵校验 `ContextSelectionEntry.selection_kind` 与 tagged-union `ref`；included 与 omitted entry 都必须满足同一 tag/type 关系。矩阵外组合必须返回 `plan-order-integrity`，不能由存储根据 payload、wire role、`ref_id` 或 registry 猜测生命周期。
 
-`ContextRef.ref_id` 仍是 canonical `item_id` 或 request-only 的稳定逻辑 alias（普通 request-only 通常等于其 `contribution_id`，亦可为 producer 声明 source alias；overlay 为 overlay alias）；普通 included request-only 若非 contribution-backed，只通过同 assembly 的 `detail_ref`/source manifest 读取正文并校验 source revision、length/hash；included 且 contribution-backed 的 request-only/overlay 才必须用非空 `assembly_item_refs.contribution_id` + `contribution_ordinal` 唯一读取同一 `(session_id, thread_id, plan_id)` 的 contribution manifest/body，再校验 detail、source revision、length/hash 与 ordinal，overlay 本身必须 contribution-backed。canonical/tool_set entry（包括 omitted）的 contribution_id/ordinal/detail_ref 必须 NULL；只有 omitted request-only/overlay entry 可保留已有且与同一 manifest 一致的 contribution_id，不得新分配 contribution_id/ordinal 或读取正文/detail，没有既有映射则为 NULL。omitted entry 仍必须保留矩阵规定的 tag/type，正文和 contribution/detail binding 可 NULL/未分配，已知 metadata 必须与 manifest 一致；required omission/detail failure 拒绝 seal/dispatch。restore、history 与 Provider/LangChain projector 对 omitted entry 只保留 omission/loss，并分别跳过正文、detail、overlay 应用或 tools。
+`ContextRef.ref_id` 仍是 canonical `item_id` 或 request-only 的稳定逻辑 alias（普通 request-only 通常等于其 `contribution_id`，亦可为 producer 声明 source alias；overlay 为 overlay alias）；普通 included request-only 若非 contribution-backed，只通过同 assembly 的 `detail_ref`/source manifest 读取正文并校验 source revision、length/hash；included 且 contribution-backed 的 request-only/overlay 才必须用非空 `selection.contribution_id` + `contribution_ordinal` 唯一读取同一 `(session_id, thread_id, plan_id)` 的 contribution manifest/body，再校验 detail、source revision、length/hash 与 ordinal，overlay 本身必须 contribution-backed。canonical/tool_set entry（包括 omitted）的 contribution_id/ordinal/detail_ref 必须 NULL；只有 omitted request-only/overlay entry 可保留已有且与同一 manifest 一致的 contribution_id，不得新分配 contribution_id/ordinal 或读取正文/detail，没有既有映射则为 NULL。omitted entry 仍必须保留矩阵规定的 tag/type，正文和 contribution/detail binding 可 NULL/未分配，已知 metadata 必须与 manifest 一致；required omission/detail failure 拒绝 seal/dispatch。restore、history 与 Provider/LangChain projector 对 omitted entry 只保留 omission/loss，并分别跳过正文、detail、overlay 应用或 tools。
 
 #### Scenario: 重启保持 base 到 delta 顺序
 
@@ -610,13 +622,13 @@ selection source 的逻辑唯一性必须由持久化约束表达：draft Contex
 
 ### Requirement: 缓存保持型 overlay 的引用和物化必须可恢复
 
-存储 SHALL将缓存保持型source overlay的base、delta、supersedes/materializes relation、`source_overlay_epoch`和物化结果作为可校验的assembly/overlay引用保存，并与`history_view_revision`、`prefix_epoch`/reason及唯一`PendingPrefixEpochTransition`/applied owner分开。同一prefix epoch内的replay、fork source read、checkpoint restore或普通source edit必须复用旧wire bytes并只追加；首次组装、实际compaction、rewind重建和ToolSet hard rebase是source/root重建边界，`runtime_notice_consumed` 则只在必须从 wire refs 移除已处理 internal notice 时复用同一 transition owner 并在首个 assembly 成功 seal 时应用。后者不触发 overlay materialization、source restore 或 fork lineage；相关 restore/fork/copy consumers 必须显式按 reason 过滤。acceptance freeze、notice 求差与 assembly seal 通过同一 owner 和现有 storage commit 协调，不新增第二 transition/applied ledger。rewind不得把cutoff后的delta从lineage直接复活：tracked registration从冻结Registry activation snapshot取得的published完整revision、首个新epochassembly和source transition消费必须同事务提交，snapshot/untracked不恢复且请求路径不读源。notice consumption 与 rewind/compaction 同时待应用时同一 transition owner须保留两类原因事实并原子推进；seal 前失败不消费 notice，冷恢复复用 acceptance 冻结集合。已物化的新完整source revision只能在合法source/root重建边界的context view/assembly中成为active；旧base/delta的JSONL item或request-only detail reference保持不可变并可按retention policy查询，不得物理覆盖。source diff如果需要跨checkpoint继续生效，必须有对应的canonical ambient`runtime_notice` item catalog/关系；request-only base/delta只能由sealed assembly/detail reference恢复。
+存储 SHALL将缓存保持型source overlay的base、delta、supersedes/materializes relation、`source_overlay_epoch`和物化结果作为可校验的assembly/overlay引用保存，并与`history_view_revision`、`prefix_epoch`/reason及唯一`PendingPrefixEpochTransition`/applied owner分开。同一 prefix epoch 内已有合格父 assembly 时，续聊按 `context-injection-lifecycle` 复用冻结前缀并只追加。精确重试，以及 checkpoint restore 或 Fork 中需要精确读取原请求的操作，依赖仍留存的封存正文。从完整请求已退役的旧切点继续执行时，按 `itemized-rollout-context` 的保留规则使用仍可验证的历史重建新请求。 首次组装、实际compaction、rewind重建和ToolSet hard rebase是source/root重建边界，`runtime_notice_consumed` 则只在必须从 wire refs 移除已处理 internal notice 时复用同一 transition owner 并在首个 assembly 成功 seal 时应用。后者不触发 overlay materialization、source restore 或 fork lineage；相关 restore/fork/copy consumers 必须显式按 reason 过滤。acceptance freeze、notice 求差与 assembly seal 通过同一 owner 和现有 storage commit 协调，不新增第二 transition/applied ledger。rewind不得把cutoff后的delta从lineage直接复活：tracked registration从冻结Registry activation snapshot取得的published完整revision、首个新epochassembly和source transition消费必须同事务提交，snapshot/untracked不恢复且请求路径不读源。notice consumption 与 rewind/compaction 同时待应用时同一 transition owner须保留两类原因事实并原子推进；seal 前失败不消费 notice，冷恢复复用 acceptance 冻结集合。已物化的新完整source revision只能在合法source/root重建边界的context view/assembly中成为active；旧base/delta的JSONL item或request-only detail reference保持不可变并可按retention policy查询，不得物理覆盖。source diff如果需要跨checkpoint继续生效，必须有对应的canonical ambient`runtime_notice` item catalog/关系；request-only base/delta只能由sealed assembly/detail reference恢复。
 
-overlay 的 `base_ref` 和每个 `delta_ref` 若 `included=true`，必须在 `assembly_item_refs` 中保存完整 manifest：`source_revision`、`content_length`、`content_hash`、`source_overlay_epoch`、`base_delta_role`、`contribution_id`、`contribution_ordinal`、`plan_ordinal`；`contribution_id` 必须唯一解析同一 plan 的 `ContextContribution`，不得从 base/delta ref 或 ordinal 猜测；delta 还保存 `from_revision`、`to_revision`、diff algorithm/version 和 `diff_hash`。若 optional overlay entry 为 `included=false`，`assembly_item_refs` 只保存 tagged ref、`plan_ordinal`、omission/loss 和可得 identity，不写 detail、正文 length/hash 或 `contribution_ordinal`，该 delta 不得被恢复为可应用正文。`content_length` 不得复用 JSONL line length，`diff_hash` 不得替代 included delta source body hash。恢复只允许使用该 manifest 与已提交 detail/canonical source；included entry 的任何字段缺失、chain 不相接或正文校验失败都必须返回 `source-mismatch`/`detail-unavailable`，omitted entry 只恢复 omission/loss metadata，不能仅凭 ref 字符串重建。
+overlay 的 `base_ref` 和每个 `delta_ref` 若 `included=true`，必须在 冻结 selection 中保存完整 manifest：`source_revision`、`content_length`、`content_hash`、`source_overlay_epoch`、`base_delta_role`、`contribution_id`、`contribution_ordinal`、`plan_ordinal`；`contribution_id` 必须唯一解析同一 plan 的 `ContextContribution`，不得从 base/delta ref 或 ordinal 猜测；delta 还保存 `from_revision`、`to_revision`、diff algorithm/version 和 `diff_hash`。若 optional overlay entry 为 `included=false`，冻结 selection 只保存 tagged ref、`plan_ordinal`、omission/loss 和可得 identity，不写 detail、正文 length/hash 或 `contribution_ordinal`，该 delta 不得被恢复为可应用正文。`content_length` 不得复用 JSONL line length，`diff_hash` 不得替代 included delta source body hash。恢复只允许使用该 manifest 与已提交 detail/canonical source；included entry 的任何字段缺失、chain 不相接或正文校验失败都必须返回 `source-mismatch`/`detail-unavailable`，omitted entry 只恢复 omission/loss metadata，不能仅凭 ref 字符串重建。
 
 #### Scenario: 重启恢复 base 与增量
 
-- **WHEN** 进程在 source A 已 sealed、A→B delta 已追加但尚未 compaction 时退出
+- **WHEN** 进程退出时，source A 已封存、A→B delta 已追加，续聊所需封存仍留存
 - **THEN** Saver 通过已提交 snapshot、item catalog 和 relation 恢复 A base 与 A→B delta 的顺序，不读取当前 source 猜测 B，也不把 delta 当作普通 Turn member
 
 #### Scenario: overlay 物化后 active view 不重复应用旧 overlay
@@ -636,15 +648,15 @@ overlay 的 `base_ref` 和每个 `delta_ref` 若 `included=true`，必须在 `as
 
 ### Requirement: Fork 存储归属与历史执行事实必须分离
 
-存储 SHALL 保留复制历史的 local ID、原正文、时间、owner scope 与 plan/request/content hash，以目标 catalog/资源根和冻结的 namespace binding 确定当前读取归属。完整 rollout 按一致磁盘快照保留原字节和 committed offset；view 前缀按所选成员及必需正文依赖读取，布局变化只重建必要目标 offset 索引，不重写记录。新请求属于目标当前身份，历史请求仍属于当时执行事实。该合同不得通过跳过 typed owner、revision、hash、length 校验实现。
+存储 SHALL 保留复制历史的 local ID、时间、owner scope、plan/request/content hash 和仍留存且属于复制范围的原正文，以目标 catalog/资源根和冻结的 namespace binding 确定当前读取归属。完整 rollout 按一致磁盘快照保留原字节和 committed offset；view 前缀按所选成员及必需正文依赖读取，布局变化只重建必要目标 offset 索引，不重写记录。新请求属于目标当前身份，历史请求仍属于当时执行事实。该合同不得通过跳过 typed owner、revision、hash、length 校验实现。
 
 fork 的范围、历史 local ID 保留、当前存储归属与历史执行 scope 分离、目标 URI、资源处理及不可恢复历史策略 MUST 具名消费 `checkpoint-context-branching/spec.md` 的 fork requirements；本 capability 不另设逐实体 remap、全量 hash 重算或仅 main-thread 的复制合同。
 
-正常 fork 只接受 v2；v1 source 明确返回 `v1_migration_required`，先经显式一次性 importer 完成转换，不把 legacy reader 挂到目标。新目标 main/child 的当前执行状态为空，导入历史不可 resume；后续新输入或 replay_as_new_turn 新建目标 Turn/root/acceptance/execution。历史 local acceptance key 只用于历史核验，不接受其作为新目标请求准入。
+正常 Fork 只接受格式4及当前 SQLite 结构。受支持旧 SQLite 的已冻结来源仅在未发布候选中由原 storage owner 升级，沿同一 Fork 恢复链发布。新目标 main/child 的当前执行状态为空，导入历史不可 resume；后续新输入或 replay_as_new_turn 新建目标 Turn/root/acceptance/execution。历史 local acceptance key 只用于历史核验，不接受其作为新目标请求准入。
 
 #### Scenario: 磁盘快照不改写正文和业务 hash
 
-- **WHEN** 完整复制 source thread 的 JSONL、SQLite 和已封存 detail/request snapshot
+- **WHEN** 完整复制 source thread 的 JSONL、SQLite 和仍留存的 detail/request snapshot
 - **THEN** 历史原字节、local ID 和业务 hash 保持；读取按目标本地归属 binding 校验，不逐项分配新 ID、改写 sealed scope 或重新计算全部请求
 
 #### Scenario: view 前缀的索引落在目标文件
@@ -656,6 +668,11 @@ fork 的范围、历史 local ID 保留、当前存储归属与历史执行 scop
 
 - **WHEN** target 读取带原 active/interrupted 状态的 imported history，随后请求 resume 或提交新输入
 - **THEN** 历史状态如实保留，resume 返回 turn_not_resumable；新输入正常创建新目标执行，不恢复来源 pending tool、Job 或准入
+
+#### Scenario: 捕获到待应用补充输入后启动目标
+
+- **WHEN** fork 捕获的只读历史含 pending steer S，目标发布后启动或重启
+- **THEN** 历史保留 S 的捕获时状态，目标不应用、重新结算或调度 S，不将其放入活动 pending 快照；读取及幂等核验沿原历史 namespace 与目标当前准入边界，不复用源操作驱动目标执行
 
 ### Requirement: 集成验收复用统一模型协议且保留真实传输证明
 
@@ -680,13 +697,13 @@ fork 的范围、历史 local ID 保留、当前存储归属与历史执行 scop
 
 ### Requirement: Runtime notice 的生成结果 payload 闭合且完整参与内容哈希
 
-持久化的 `generated_session_result` MUST 作为 `semantic_kind=runtime_notice`、`payload_kind=structured_content` 的 canonical item 写入既有 v2 envelope。其闭合 `RuntimeNoticePayload` 只包含既有私有模型输入 `prompt` 与 `display_part={kind: generated_session_result, text, provenance}`；`prompt` 可以包含完成 report-back 所需的 branch result，`display_part` 只包含 `kind`、安全固定文案 `text` 和 typed `provenance`，后者只允许可得的 `source_session_id`、`source_thread_id`、`delegation_id`、`source_execution_id`、`source_item_id`。branch 正文 MUST NOT 出现在 `display_part.text`、`provenance`、metadata、extensions 或 history/Web 展示字段。payload 不得扩展任意 key，不得把 display 内容复制到顶层、`metadata` 或 `extensions`，也不得保存 run/generator/control ID。
+持久化的 `generated_session_result` MUST 作为 `semantic_kind=runtime_notice`、`payload_kind=structured_content` 的 canonical item 写入既有格式4 envelope。其闭合 `RuntimeNoticePayload` 只包含既有私有模型输入 `prompt` 与 `display_part={kind: generated_session_result, text, provenance}`；`prompt` 可以包含完成 report-back 所需的 branch result，`display_part` 只包含 `kind`、安全固定文案 `text` 和 typed `provenance`，后者只允许可得的 `source_session_id`、`source_thread_id`、`delegation_id`、`source_execution_id`、`source_item_id`。branch 正文 MUST NOT 出现在 `display_part.text`、`provenance`、metadata、extensions 或 history/Web 展示字段。payload 不得扩展任意 key，不得把 display 内容复制到顶层、`metadata` 或 `extensions`，也不得保存 run/generator/control ID。
 
 canonical item 的 `content_hash` MUST 继续按既有 `{payload_kind, payload}` JCS/SHA-256 preimage 计算，并完整覆盖私有 prompt（包括其中的 branch result）、display part 与 typed provenance。`ExecutionAdmission` 的 admission `payload_hash` 独立覆盖 `admit_internal_execution` request/preimage；`InitialExecutionIntent.binding_preimage_hash` 则覆盖该 intent 冻结的 admission key、owner Session、thread、creation key、initial state、execution binding ID 与 job ID；三者作用域不同、不得互相替代。JSONL canonical payload 保持完整且不可变；Provider request 与 checkpoint message codec 只能从它投影既有 `prompt`，不能把 display part 作为模型输入。schema 不闭合、provenance 字段越界或 hash 不匹配时，写入/读取必须显式失败，不能丢弃 display part 或退化成普通文本。
 
 #### Scenario: display 文案和 prompt 共同受 canonical hash 保护
 
-- **WHEN** `generated_session_result` 被追加到 v2 rollout，或恢复时重新校验其 canonical item
+- **WHEN** `generated_session_result` 被追加到格式4 rollout，或恢复时重新校验其 canonical item
 - **THEN** hash preimage 同时包含 `payload_kind=structured_content`、原有 `prompt`、安全 `display_part` 和 typed provenance；任何一部分变化都导致 hash 校验失败
 - **AND** JSONL envelope 不新增顶层 display、metadata 或兼容副本字段
 
@@ -694,3 +711,66 @@ canonical item 的 `content_hash` MUST 继续按既有 `{payload_kind, payload}`
 
 - **WHEN** Provider request 或 checkpoint message codec 从该 canonical runtime notice 构造模型消息
 - **THEN** 只投影 `RuntimeNoticePayload.prompt`，不把 `display_part.text`、provenance ID 或控制字段加入模型消息
+
+### Requirement: Rollout JSONL 只保存当前格式的不可变语义 Item
+
+系统 MUST 按本 requirement 的 Item、payload 和 compatibility matrix 合同读写当前格式4的 rollout JSONL 与 SQLite catalog；不满足的组合在提交前明确拒绝。未发布格式1／2的离线转换已退出支持，删除候选推断、synthetic identity、report／quarantine、staging 和旧 reader，不把旧原件解释成当前数据。
+
+`CanonicalItemRecord.status` 完整枚举固定为 `completed | partial | incomplete | cancelled | failed | unknown`，全部是可写入 JSONL 的终态；`completed` 表示声明 payload 已完整收敛，`partial` 表示截至中断/停止边界已持久化但尚未达到正常 semantic boundary 的完整快照，二者都不可在 JSONL 中互相改写。`draft`、`open`、`active`、`running` 和 `completed_empty` 只能存在于内存 draft 或 SQLite assembly/Turn/control state。ItemDraft 只能从 `draft` 转移到一个终态，JSONL 行提交后不得改变 status/payload/hash，修正、retry、resume 必须追加新 item 并建立 relation；无稳定 payload 的 draft 不得补造 `status=unknown` item，provider 空输出使用 metadata-only terminal convergence。item status 只描述单个 item payload 的事实，不等价于 execution/control outcome；后者统一使用 `ControlOutcome=completed|completed_empty|failed|interrupted|cancelled|execution_lost|unknown`，仅用于 ExecutionRecord、ModelCallRecord、assembly、storage commit 或控制记录。不得引入带 outcome 前缀的 unknown 状态别名；`tool_outcome=success|failure|cancelled|unknown` 只允许作为 tool_result typed payload marker。
+
+`payload_kind` 完整枚举固定为 `text | structured_content | tool_call | tool_result | summary | attachment_ref | opaque | extension`。`opaque` 必须有非空 encoding/value、provider 或 wire type、schema version；`extension` 必须有非空字符串 `extension_schema` 与 `extension_version`，其中 schema 是稳定 namespaced identifier、version 是该 schema 的显式版本值，另有 value 和 protection/encoding metadata。未知 kind、未知 shape 或缺失 extension schema/version 必须进入 schema recovery error，不得静默按普通文本/空 payload/opaque 读取；不支持的已知 extension 只能保留为 immutable unsupported record，不能进入普通 context。
+
+下表是 storage reader/writer 与 design/itemized spec 共用的唯一 semantic/payload/status compatibility matrix；未列出的组合在 JSONL durability barrier 前以 `item-schema-incompatible` 拒绝：
+
+| `semantic_kind` | 允许的 `payload_kind` | 允许的 item `status` | 额外 marker/约束 |
+|---|---|---|---|
+| `user_input` | `text`, `structured_content` | `completed` | `turn_root` 必须是唯一 user root；不得有 `tool_outcome` |
+| `task_input` | `structured_content` | `completed` | 仅作为非用户独立任务的唯一 `turn_root`；带冻结来源和安全展示部分 |
+| `assistant_output` | `text`, `structured_content` | `completed`, `partial`, `incomplete`, `cancelled`, `failed`, `unknown` | 只有 `completed` 可参与 finalization；不得有 `tool_outcome` |
+| `reasoning` | `text`, `summary`, `opaque`, `extension` | `completed`, `partial`, `incomplete`, `cancelled`, `failed`, `unknown` | `opaque`/`extension` 必须有 protection/encoding metadata；不得作为 final item |
+| `tool_call` | `tool_call`, `structured_content` | `completed`, `partial`, `incomplete`, `cancelled`, `failed`, `unknown` | 必须有 tool invocation/call identity；不得用 `tool_outcome` 表示 call status |
+| `tool_result` | `text`, `structured_content`, `tool_result`, `opaque`, `extension` | `completed`, `partial`, `incomplete`, `cancelled`, `failed`, `unknown` | text 的 call/result identity 与确认状态必须在 typed `tool_result_evidence`，其它 payload 按自身 typed schema 保存；未确认结果必须改用可承载 `tool_outcome=unknown` 的 typed payload，不能选 text；其它 status 只能省略 marker 或使用 `unknown`；只有 `status=completed` 且 `tool_outcome=success` 才可 replay |
+| `runtime_notice` | `text`, `structured_content`, `opaque`, `extension` | `completed` | pending notice 必须使用 `pending_next_turn` 或 `ambient` scope；append 失败由 control outcome 记录，不补造 item；不得有 `tool_outcome` |
+| `compaction_summary` | `summary`, `structured_content` | `completed` | 必须绑定 compaction/view revision；失败由 control outcome 记录，不补造 item；不得有 `tool_outcome` |
+| `attachment` | `attachment_ref` | `completed` | payload 必须含稳定 ref、长度和 hash/availability；不得有 `tool_outcome` |
+| `extension` | `extension`, `opaque` | `completed`, `partial`, `incomplete`, `cancelled`, `failed`, `unknown` | 必须有非空 `extension_schema`/`extension_version` 和 protection metadata；自定义 outcome 只能是 namespaced 字段，核心不得解释 |
+
+表外组合、其它 semantic kind、未知 payload kind、缺失 extension schema/version 或非 namespaced marker 均不得进入 JSONL；非法组合不写 catalog、不推进 offset，并返回 `item-schema-incompatible` 或 format/schema recovery error。execution、model call、assembly、storage commit 和控制记录的结果字段固定为 `outcome`，只能使用 `ControlOutcome=completed|completed_empty|failed|interrupted|cancelled|execution_lost|unknown`；`tool_outcome=success|failure|cancelled|unknown` 只允许在 `tool_result` payload 内按表使用，不能与 item `status` 混用。
+
+系统 SHALL 为每个生产 rollout 保存 UTF-8 当前格式4的 `rollout.jsonl`。当前格式4 item-line rollout 的每行是不可变 `CanonicalItemRecord`，是正常生产运行时唯一 canonical 事实源；格式1／2的原件保留，storage、history、Provider、checkpoint、fork 和 Turn runtime 在写入前明确拒绝；已支持的来源只在原维护入口转换。SQLite manifest/database metadata 的 `rollout_format_version` 与每个 envelope 的 `format_version` 必须一致。当前格式4顶层 envelope 的必填核心字段必须存在且非 null：`format_version=4`、`record_type=item`、`item_sequence`、`item_id`、`semantic_kind`、`payload_kind`、`status`、`producer_ref`、`payload`、`content_hash`、`created_at` 和 `extensions`；`turn_id`、`turn_scope`、`message_group_id`、`projection_group`、`projection_identity`、`tool_result_evidence`、`source_manifest` 和 `wire_role` 是按语义可空/可省略的 typed 关联字段，旧 v2 顶层 `metadata` 不合法。`turn_scope=turn_root` 必须有 `turn_id` 并且只能指向该 Turn 唯一的 `user_input` 或 `task_input` 根；非根 Turn item 必须是 `turn_member` 且有 `turn_id`；反向地，任何非空 `turn_id` 都必须配合 `turn_root` 或 `turn_member`，不得出现 `turn_id != NULL` 且 `turn_scope=NULL`；`ambient`/`pending_next_turn` 必须无 `turn_id` 且不属于普通 Turn member/root；持久化 pending runtime notice 必须使用 `semantic_kind=runtime_notice` 和 `turn_scope=pending_next_turn`，request-only notice 不生成 item。若 Turn 关联字段为空，reader 不得从物理顺序、wire role 或 message group 猜测 Turn。缺少版本字段不得默认推断为格式1，也不得即时转换。`assistant_text` 与 `final_response` 不得作为 canonical item kind。JSONL 不保存 checkpoint、branch、rewind、fork、compaction 等控制记录本身，但允许追加 `semantic_kind=compaction_summary` 的 canonical item；SQLite 与 JSONL 必须使用同一当前格式，不得混写或静默接受未知版本。
+
+#### Scenario: 旧格式拒绝且保留原件
+
+- **WHEN** 读取或初始化入口遇到旧版、未知版或缺失版本的 rollout
+- **THEN** 明确报告格式错误，不调用旧 importer，不改写 canonical、catalog 或版本号，不清理原件
+
+#### Scenario: 当前格式4 item-line 追加
+
+- **WHEN** Agent 写入 user input、task input、assistant output、reasoning、tool call、tool result 或 runtime notice
+- **THEN** 当前格式4 rollout 按 Item 顺序追加对应的 `CanonicalItemRecord`，不重复写入完整 LangChain messages 数组；历史 `assistant_text` 由 assistant_output Item projection 生成
+
+#### Scenario: 不同格式不得混写
+
+- **WHEN** manifest/envelope version 不一致，或同一个 JSONL 混入其它版本的 message／item
+- **THEN** reader 返回明确 format mismatch/recovery 错误，不混合建立 context view
+
+#### Scenario: 控制语义不进入 JSONL
+
+- **WHEN** 系统执行 checkpoint、rewind、compaction、replay 或 fork
+- **THEN** 控制状态仅由 SQLite 相应 owner 保存，不在 JSONL 追加控制记录；compaction 生成的摘要仅以符合当前格式4 schema 的不可变 `compaction_summary` item 追加，不把控制事件伪装为消息
+
+#### Scenario: v1 window 中的非 user role 迁移
+- **WHEN** 请求将旧 v1 window 的非 user role 数据导入当前格式
+- **THEN** 旧转换已退出支持，明确拒绝且保留原件，不凭 role 猜 root/Turn 或自动迁移。
+
+#### Scenario: v1/v2 不得混写
+- **WHEN** 在当前 rollout 追加旧格式1／2 envelope
+- **THEN** 版本边界拒绝混写，原已提交内容和索引保持不变。
+
+#### Scenario: v2 item-line 追加
+- **WHEN** 调用方尝试追加旧格式2 item-line
+- **THEN** 当前 writer 只接受格式4语义 Item，明确拒绝旧输入而不双写或兼容解码。
+
+#### Scenario: 一次性 migration 读取 v1 message-line
+- **WHEN** 调用方尝试使用已退出支持的 v1→v2 导入入口
+- **THEN** 该入口及 staging/report 已删除，正常 reader 不提供替代转换；保留旧原件并报告不支持。

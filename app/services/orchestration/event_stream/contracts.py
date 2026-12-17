@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, Durability, StateSnapshot
 
 from app.schemas.event import ModelTokenUsagePayload
+
+if TYPE_CHECKING:
+    from app.schemas.internal_v2.communication import ThreadMessageToolReceipt
 
 
 class AgentEventSource(Protocol):
@@ -49,6 +52,7 @@ class CanonicalItemObserverError(RuntimeError):
 class SuccessfulToolCall:
     tool_name: str
     tool_args: dict[str, Any]
+    communication_receipt: ThreadMessageToolReceipt | None = None
 
 
 @dataclass(frozen=True, slots=True)

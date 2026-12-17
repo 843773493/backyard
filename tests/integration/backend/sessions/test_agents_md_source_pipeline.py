@@ -52,6 +52,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 )
 from tests.support.api_helpers import create_session
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["cold_fork_deadlines", "restart_source_case", "source_case"]
 
@@ -230,7 +231,7 @@ async def test_live_agents_publication_appends_delta_without_changing_sealed_roo
     saver = case.container.checkpointer
     thread_id = first["thread_id"]
     assert isinstance(thread_id, str)
-    first_assembly, = saver.list_context_assemblies(session_id, thread_id)
+    first_assembly, = read_retained_request_snapshots(saver._storage, session_id, thread_id)
     _assert_sealed_agents_facets(saver, first_assembly, first_body)
     first_bytes = canonical_json_bytes(first_assembly.to_dict())
     assert first_assembly.seal_binding is not None
@@ -254,7 +255,7 @@ async def test_live_agents_publication_appends_delta_without_changing_sealed_roo
     assert isinstance(second["job_id"], str)
     await _job(case, second["job_id"])
     assert second["thread_id"] == thread_id
-    assemblies = saver.list_context_assemblies(session_id, thread_id)
+    assemblies = read_retained_request_snapshots(saver._storage, session_id, thread_id)
     second_assembly, = [assembly for assembly in assemblies if assembly.assembly_id != first_assembly.assembly_id]
     _assert_sealed_agents_facets(saver, second_assembly, second_body)
     assert second_assembly.seal_binding is not None
@@ -319,7 +320,7 @@ async def test_replay_before_first_input_preserves_automatic_agents_tracking(
     saver = case.container.checkpointer
     owner = ContextSourceOwnerKey(session, first["thread_id"])
     historical = {assembly.assembly_id: canonical_json_bytes(assembly.to_dict())
-                  for assembly in saver.list_context_assemblies(session, owner.thread_id)}
+                  for assembly in read_retained_request_snapshots(saver._storage, session, owner.thread_id)}
     restored = []
     original_rewind = saver.arewind_to_turn
 
@@ -346,7 +347,7 @@ async def test_replay_before_first_input_preserves_automatic_agents_tracking(
     assert restored[-1].tracking_status == "tracked"
     assert restored[-1].latest_revision is None
     assert restored[-1].latest_visible_committed_revision is None
-    final, = [assembly for assembly in saver.list_context_assemblies(session, owner.thread_id)
+    final, = [assembly for assembly in read_retained_request_snapshots(saver._storage, session, owner.thread_id)
               if _has_prompt(assembly, "agents-replay-root-input")]
     _assert_sealed_agents_facets(saver, final, body)
     wire = case.requests()[-1]
@@ -386,7 +387,7 @@ async def test_agents_full_copy_target_restores_sealed_chain_before_real_provide
     await _job(case, first["job_id"])
     source_thread = first["thread_id"]
     saver = case.container.checkpointer
-    original, = saver.list_context_assemblies(source_session, source_thread)
+    original, = read_retained_request_snapshots(saver._storage, source_session, source_thread)
     _assert_sealed_agents_facets(saver, original, body)
     original_bytes = canonical_json_bytes(original.to_dict())
     source_owner = ContextSourceOwnerKey(source_session, source_thread)
@@ -429,7 +430,7 @@ async def test_agents_full_copy_target_restores_sealed_chain_before_real_provide
     sent = await _send(case, target_session, "cil-fork-target-private")
     assert isinstance(sent["job_id"], str) and sent["thread_id"] == target_thread
     await _job(case, sent["job_id"])
-    current, = [assembly for assembly in saver.list_context_assemblies(target_session, target_thread)
+    current, = [assembly for assembly in read_retained_request_snapshots(saver._storage, target_session, target_thread)
                 if (assembly.session_id, assembly.thread_id) == (target_session, target_thread)]
     _assert_sealed_agents_facets(saver, current, body)
     wire = case.requests()[-1]
@@ -488,7 +489,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
         owner = cold.forks.source.resolve_main_thread_owner(session_id)
         owner_key = ContextSourceOwnerKey(owner.session_id, owner.thread_id)
         assert owner.thread_id != session_id
-        assemblies = cold.list_context_assemblies(session_id, owner.thread_id)
+        assemblies = read_retained_request_snapshots(cold._storage, session_id, owner.thread_id)
         first_candidates = [snapshot for snapshot in assemblies if _has_prompt(snapshot, first_prompt)]
         assert len(first_candidates) == 1
         first_assembly = first_candidates[0]
@@ -541,7 +542,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
     assert len(second_requests) == 1
     with RolloutCheckpointSaver(sessions) as cold:
         assert cold.forks.source.resolve_main_thread_owner(session_id) == owner
-        second_candidates = [snapshot for snapshot in cold.list_context_assemblies(session_id, owner.thread_id)
+        second_candidates = [snapshot for snapshot in read_retained_request_snapshots(cold._storage, session_id, owner.thread_id)
                              if _has_prompt(snapshot, second_prompt)]
         assert len(second_candidates) == 1
         second_assembly = second_candidates[0]

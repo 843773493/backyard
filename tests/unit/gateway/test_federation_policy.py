@@ -204,7 +204,7 @@ def wait_request(grant_request: dict[str, object]) -> dict[str, object]:
     return {
         **{key: value for key, value in grant_request.items() if key != "session_id"},
         "operation": "wait",
-        "target": {key: value for key, value in target.items() if key != "thread_id"},
+        "target": target,
         "body": {
             "observation_id": "obs_policy",
             "source_call_id": "cop_policy",

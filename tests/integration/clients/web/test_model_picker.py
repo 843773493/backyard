@@ -105,6 +105,12 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
                     **({} if scenario == "member-parameters" else {"fallbacks": inherited_fallbacks[:1]})},
         "backup": {"name": "备用方案", "primary": {"provider_id": "primary", "model_id": "backup"}},
     }
+    if scenario == "picker":
+        workspace_settings["llm"]["model_plans"].update({
+            f"model-{index}": {"name": f"picker-model-{index}",
+                               "primary": {"provider_id": "primary", "model_id": f"model-{index % 7}"}}
+            for index in range(8)
+        })
     if scenario == "member-parameters":
         primary = workspace_settings["llm"]["model_plans"]["default"]["primary"]
         primary["request_options"] = {"parameters": {"max_completion_tokens": 37}}
@@ -138,8 +144,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
             assert executable, "模型选择验收需要 Chromium"
             command = ["timeout", "180", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
                        "bun", "tests/integration/clients/web/model_picker.mjs"]
-            cdp_port = (integration_ports_for_file(Path(request.node.path)).port("model-plan-contrast")
-                        if scenario == "member-parameters" else None)
+            cdp_port = integration_ports_for_file(Path(request.node.path)).port("model-plan-contrast")
             with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
                 result = await asyncio.to_thread(subprocess.run, command, cwd=Path.cwd(), capture_output=True,
                     text=True, check=False, timeout=190, env=os.environ | temporary | {

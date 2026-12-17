@@ -6,6 +6,7 @@ import * as sessionContext from "../../api/session/sessionContext";
 import type { SessionContextReadResultDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import { JSON_DISPLAY_TEXT_LIMIT } from "../../utils/jsonDisplay";
 import type { ContextItem } from "../../state/contextInspection/pagination";
+import { SearchDropdownField } from "../overlays/SearchDropdownField";
 import AssemblyContextInspector from "./AssemblyContextInspector";
 import type { InspectionOwner } from "../../hooks/contextInspection/useContextInspection";
 
@@ -149,9 +150,10 @@ test("冻结上下文 JSON 折叠时不格式化，展开后使用有界展示",
     pending[0]!.resolve(makePage(owner.session, "assemblies", [assemblyItem(owner.session)]));
   });
 
-  const assemblySelect = renderer!.root.findByType("select");
-  const onChange = assemblySelect.props.onChange as (event: { target: { value: string } }) => void;
-  act(() => onChange({ target: { value: "api-assembly-ref" } }));
+  const assemblySelect = renderer!.root.findByType(SearchDropdownField);
+  const item = assemblySelect.props.items.find((item: { id: string }) => item.id === "api-assembly-ref");
+  expect(item).toBeDefined();
+  act(() => assemblySelect.props.onSelect(item));
   expect(pending).toHaveLength(2);
 
   await act(async () => {
@@ -197,9 +199,10 @@ test("冻结上下文长正文默认只渲染预览，全文可收起并重新�
     pending[0]!.resolve(makePage(owner.session, "assemblies", [assemblyItem(owner.session)]));
   });
 
-  const assemblySelect = renderer!.root.findByType("select");
-  const onChange = assemblySelect.props.onChange as (event: { target: { value: string } }) => void;
-  act(() => onChange({ target: { value: "api-assembly-ref" } }));
+  const assemblySelect = renderer!.root.findByType(SearchDropdownField);
+  const item = assemblySelect.props.items.find((item: { id: string }) => item.id === "api-assembly-ref");
+  expect(item).toBeDefined();
+  act(() => assemblySelect.props.onSelect(item));
   await act(async () => {
     pending[1]!.resolve(makePage(owner.session, "assembly", [message], "api-assembly-ref"));
   });
@@ -244,9 +247,10 @@ test("关闭 reasoning 后移除全文，重新打开时恢复预览", async () 
   await act(async () => {
     pending[0]!.resolve(makePage(owner.session, "assemblies", [assemblyItem(owner.session)]));
   });
-  const assemblySelect = renderer!.root.findByType("select");
-  const onChange = assemblySelect.props.onChange as (event: { target: { value: string } }) => void;
-  act(() => onChange({ target: { value: "api-assembly-ref" } }));
+  const assemblySelect = renderer!.root.findByType(SearchDropdownField);
+  const item = assemblySelect.props.items.find((item: { id: string }) => item.id === "api-assembly-ref");
+  expect(item).toBeDefined();
+  act(() => assemblySelect.props.onSelect(item));
   await act(async () => {
     pending[1]!.resolve(makePage(owner.session, "assembly", [message], "api-assembly-ref"));
   });

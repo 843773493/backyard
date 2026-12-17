@@ -39,7 +39,7 @@ def install_frozen_agents_md_chain(
     manager: ContextSourceManager,
     activation: ResourceActivationSnapshotRef,
     read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
-    read_committed_activation: Callable[[], ResourceActivationSnapshotRef],
+    read_committed_source: Callable[[Callable[[ResourceActivationSnapshotRef], str]], str | None],
 ) -> None:
     """只读已封存 detail；来源 observation/applied 继续归原 CSM/Saver 事务。"""
     binding = _chain_binding(activation)
@@ -54,12 +54,16 @@ def install_frozen_agents_md_chain(
         root_placement="root_eligible",
     ), tracking_status="tracked")
 
-    def read_committed_content(revision: str) -> str:
-        frozen = read_committed_activation()
+    def read_prior(frozen: ResourceActivationSnapshotRef, revision: str) -> str:
         committed = _chain_binding(frozen)
         if committed is None or committed.revision != revision:
             raise RuntimeError("resource-activation-snapshot-conflict: 已 applied AGENTS chain 与前驱不一致")
         return agents_content(read_payload(frozen, committed))
 
-    manager.restore_committed_baseline(WORKSPACE_AGENTS_SOURCE_ID, read_committed_content)
+    manager.restore_committed_baseline(
+        WORKSPACE_AGENTS_SOURCE_ID,
+        lambda revision: content if binding.revision == revision else read_committed_source(
+            lambda frozen: read_prior(frozen, revision),
+        ),
+    )
     manager.observe(WORKSPACE_AGENTS_SOURCE_ID, content, revision=binding.revision).require_tracked()

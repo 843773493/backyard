@@ -1,3 +1,5 @@
+import PathLabel from '../../../web/src/components/feedback/PathLabel.js';
+import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import { createContext, createElement, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
@@ -80,11 +82,8 @@ function TransferPath({ as = 'span', path, prefix = '', hint = prefix + path, cl
   hint?: string;
   className?: string;
 }) {
-  const tailStart = path.slice(0, path.endsWith('/') ? -1 : undefined).lastIndexOf('/') + 1;
-  return <TransferHint as={as} className={className ? `transfer-path ${className}` : 'transfer-path'} hint={hint}>
-    {(prefix || tailStart > 0) && <span>{prefix}{path.slice(0, tailStart)}</span>}
-    <span>{path.slice(tailStart)}</span>
-  </TransferHint>;
+  const Tag = as;
+  return <Tag className={className}><PathLabel path={path} prefix={prefix} hint={hint} /></Tag>;
 }
 
 function TransferSourceButton({ paths, disabled, retry, onSelect }: {
@@ -113,11 +112,10 @@ function TransferSourceButton({ paths, disabled, retry, onSelect }: {
   </>;
 }
 
-function TransferDetails({ transfer, directory, sourceName, error, progress, busy, chooseSource, resume, canReselect }: {
+function TransferDetails({ transfer, directory, sourceName, progress, busy, chooseSource, resume, canReselect }: {
   transfer: ObservedTransfer;
   directory: string;
   sourceName: string | null | undefined;
-  error?: string | null;
   progress: string | null;
   busy: boolean;
   chooseSource: (paths: readonly string[], retryPath?: string) => ReactNode;
@@ -138,7 +136,6 @@ function TransferDetails({ transfer, directory, sourceName, error, progress, bus
   const end = start + detailPageSize;
   const prefix = `${transfer.workspaceName} · `;
   return <div className="transfer-detail">
-    {error && <p className="transfer-problem" role="alert">{error}</p>}
     <dl><dt>{t(transfer.directory ? 'fileTree.transfer.target' : 'fileTree.transfer.attachment')}</dt>
       {transfer.directory ? <TransferPath as="dd" path={directory} prefix={prefix} hint={transfer.directory} />
         : <TransferHint as="dd" hint={directory}>{prefix}{directory}</TransferHint>}
@@ -306,13 +303,18 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
     return <TransferSourceButton paths={paths} disabled={changing.has(key)} retry={Boolean(retryPath)} onSelect={files => void resume(files)} />;
   }
 
+  const issues = [environment.error, ...unavailable.map(owner => owner.label + ' · ' + problems[owner.value])].filter(Boolean);
   const selectedScope = choices.find(choice => choice.value === scope)?.label
     ?? t(scope === 'all' ? 'fileTree.transfer.allWorkspaces' : 'fileTree.transfer.thisClient');
   return <TransferHover.Provider value={hover}><div className="boxteam-file-transfers">
     <style>{css}</style>
     {renderToolbar([{ id: 'transferScope', kind: 'select', value: scope, label: selectedScope, primary: true, onChange: setScope,
-      options: [{ value: 'client', label: t('fileTree.transfer.thisClient') }, { value: 'all', label: t('fileTree.transfer.allWorkspaces') }, ...choices] }])}
+      search: { label: t('workbench.workspace.search'), fixed: [
+        { value: 'client', label: t('fileTree.transfer.thisClient') }, { value: 'all', label: t('fileTree.transfer.allWorkspaces') },
+      ] }, options: choices }])}
     <div className="transfer-filters" role="group" aria-label={t('fileTree.transfer.filterLabel')}>
+      {issues.length > 0 && <PanelFeedback message={issues.join('\n\n')} count={issues.length}
+        summary={environment.error || t('panelFeedback.unavailableWorkspaces', unavailable.length)} />}
       {(['all', ...groups] as const).map(group => {
         const count = group === 'all' ? items.length + downloads.length : byGroup[group].length + (group === 'history' ? downloads.length : 0);
         return <button key={group} type="button" aria-pressed={filter === group} onClick={() => setFilter(group)}>
@@ -321,8 +323,6 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
       })}
     </div>
     <div className="transfer-list" aria-busy={loading}>
-      {environment.error && <p className="transfer-problem" role="alert">{environment.error}</p>}
-      {unavailable.map(owner => <p className="transfer-problem" key={owner.value} role="alert">{owner.label} · {problems[owner.value]}</p>)}
       {!hasRows && !environment.error && !unavailable.length && <div className="transfer-empty">
         <span className={`codicon codicon-${loading ? 'loading codicon-modifier-spin' : 'cloud-upload'}`} aria-hidden="true" />
         <strong>{t(loading ? 'fileTree.transfer.loading' : filter === 'all' ? 'fileTree.transfer.empty' : 'fileTree.transfer.emptyFilter')}</strong>
@@ -380,7 +380,7 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
                   : <TransferHint as="span" className="transfer-destination" hint={destination}>{destination}</TransferHint>}
                 <div className="transfer-state">
                   <TransferHint as="span" className="transfer-status" data-tone={tone} hint={status}>{status}</TransferHint>
-                  {error && <TransferHint as="span" className="codicon codicon-warning transfer-problem" role="img" aria-label={error} hint={error} />}
+                  {error && <PanelFeedback message={error} />}
                 </div>
                 <div className="transfer-progress">
                   {progressText ? <TransferHint as="div" className="transfer-meter" hint={progressText}>
@@ -409,9 +409,8 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
                   </TransferHint>}
                 </div>
               </div>
-              {problems[key] && !open && <span className="visually-hidden" role="alert">{problems[key]}</span>}
               {open && details.summary && <p className="transfer-detail" role={error ? 'alert' : 'status'}>{error || t('fileTree.transfer.loading')}</p>}
-              {open && !details.summary && <TransferDetails transfer={details} directory={directory} sourceName={sourceName} error={error} progress={progressText} busy={busy}
+              {open && !details.summary && <TransferDetails transfer={details} directory={directory} sourceName={sourceName} progress={progressText} busy={busy}
                 chooseSource={(paths, retryPath) => chooseSource(key, details, paths, retryPath)} resume={resume}
                 canReselect={state === 'receiving' && !transfer.pause_requested && !transfer.server_source} />}
             </li>;

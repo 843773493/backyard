@@ -10,7 +10,6 @@ import type {
   Message,
   MessageReplayAccepted,
   MessageReplayRequest,
-  MessageRunAccepted,
   MessageRunRequest,
 } from "../../types/backend";
 import type { ExecutionSteerReceiptDTO, LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
@@ -286,28 +285,6 @@ export async function getLLMRequestLog(
   ));
 }
 
-function validateAcceptedMessage(accepted: MessageRunAccepted, action: string): void {
-  if (typeof accepted.message_id !== "string" || !accepted.message_id) {
-    throw new Error(`${action}响应缺少 message_id`);
-  }
-  if (typeof accepted.job_id !== "string" || !accepted.job_id) {
-    throw new Error(`${action}响应缺少 job_id`);
-  }
-  if (typeof accepted.turn_id !== "string" || !accepted.turn_id || accepted.turn_id === accepted.job_id) {
-    throw new Error(`${action}响应缺少独立的 turn_id`);
-  }
-  if (typeof accepted.thread_id !== "string" || !accepted.thread_id) {
-    throw new Error(`${action}响应缺少 thread_id`);
-  }
-  const dispatch = accepted.dispatch;
-  if (!dispatch || dispatch.thread_id !== accepted.thread_id || dispatch.job_id !== accepted.job_id
-    || dispatch.job_status !== accepted.status || !dispatch.session_id
-    || typeof dispatch.queue_snapshot_version !== "number" || !Number.isSafeInteger(dispatch.queue_snapshot_version)
-    || dispatch.queue_snapshot_version < 0) {
-    throw new Error(`${action}响应缺少对应 Job／Thread 的权威队列水位`);
-  }
-}
-
 export async function sendMessage(
   port: number,
   sessionId: string,
@@ -526,24 +503,39 @@ async function prepareSessionAttachments(port: number, sessionId: string, thread
   return frozenAttachments;
 }
 
-export async function replayMessageTurn(
+export async function rewindAndReplaceTurn(
   port: number,
-  sessionId: string,
-  messageId: string,
-  payload: MessageReplayRequest,
-  workspaceId?: string | null,
-): Promise<MessageReplayAccepted> {
-  const accepted = unwrapApiData(
-    await requestJson<APIResponse<MessageReplayAccepted>>(
-      port,
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/replay`,
-      {
-        method: "POST",
-        headers: workspaceHeader(workspaceId),
-        body: JSON.stringify(payload),
-      },
-    ),
-  );
-  validateAcceptedMessage(accepted, "重放消息");
-  return accepted;
+  owner: MessageSubmissionOwner,
+  turnId: string,
+  payload: MessageReplayRequest & { operation_id: string },
+): Promise<ComposerInputAccepted> {
+  const { sessionId, threadId, workspaceKey } = owner;
+  try {
+    const accepted = unwrapApiData(
+      await requestJson<APIResponse<MessageReplayAccepted>>(
+        port,
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/turns/${encodeURIComponent(turnId)}/replay`,
+        { method: "POST", headers: workspaceHeader(workspaceKey), body: JSON.stringify(payload) },
+      ),
+    );
+    return validateComposerReceipt(accepted, sessionId, threadId, payload.operation_id);
+  } catch (error) {
+    if (error instanceof HttpRequestError && [400, 404, 422].includes(error.status)) throw error;
+    const conflict = error instanceof HttpRequestError && error.status === 409 ? error : null;
+    if (conflict?.detail && typeof conflict.detail === "object" && "code" in conflict.detail) {
+      if (conflict.detail.code === "thread_selection_changed") {
+        throw new ThreadSelectionChangedError(conflict.message, { cause: conflict });
+      }
+      if (conflict.detail.code === "message_submission_conflict") throw conflict;
+    }
+    let result: MessageSubmissionResult;
+    try {
+      result = await queryMessageSubmission(port, owner, payload.operation_id);
+    } catch (queryError) {
+      throw new MessageSubmissionUnknownError(payload.operation_id, queryError);
+    }
+    if (result.accepted) return result.accepted;
+    if (conflict) throw conflict;
+    throw new MessageSubmissionUnknownError(payload.operation_id, error);
+  }
 }

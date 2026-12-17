@@ -1,4 +1,5 @@
-import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import ListFeedback from '../../feedback/ListFeedback.js';
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import { useMemo, useState } from "react";
 import { formatDateTime } from "../../../utils/format";
@@ -40,6 +41,7 @@ export default function AgentStatePanel({
   return (
     <section className="agent-state-panel panel-feedback-host" aria-busy={loading}>
       <div className="context-inspection-mode" aria-label={t("inspection.state.mode")}>
+        {!frozen && error && displayJsonl && <PanelFeedback message={t("inspection.state.failed") + " · " + error} />}
         <button type="button" aria-pressed={!frozen} onClick={() => setFrozen(false)}>{t("inspection.state.current")}</button>
         <button type="button" aria-pressed={frozen} onClick={() => setFrozen(true)}>{t("inspection.context.request")}</button>
       </div>
@@ -82,12 +84,7 @@ export default function AgentStatePanel({
           </details>
         </div>
       ) : null}
-      {error ? (
-        <div className="panel-feedback" role="alert">
-          <div className="error-title">{t("inspection.state.failed")}</div>
-          <div className="error-message failure-summary">{failureSummary(error)}</div>
-        </div>
-      ) : null}
+      {error && !displayJsonl && <ListFeedback kind="error" message={t("inspection.state.failed") + " · " + error} />}
       {displayJsonl ? (
         <details className="agent-state-raw">
           <summary>{t("inspection.state.raw")}</summary>

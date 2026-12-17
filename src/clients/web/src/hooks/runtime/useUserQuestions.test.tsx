@@ -21,6 +21,8 @@ test("折叠只订阅摘要，展开分页与逐条删除，切换 Thread 废弃
   let rev = 1, count = 2;
   let createdAfterClear = false;
   const clearReceipt = Promise.withResolvers<Response>();
+  const lostReceipt = Promise.withResolvers<Response>();
+  let clearRequests = 0;
   const summary = () => ({ session_id: owner.sessionId, thread_id: owner.threadId, revision: rev, count });
   const json = (data: unknown) => Response.json({ code: 0, message: "ok", request_id: "question-test", data });
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -34,7 +36,7 @@ test("折叠只订阅摘要，展开分页与逐条删除，切换 Thread 废弃
       } }), { headers: { "Content-Type": "application/x-ndjson" } });
     }
     if (init?.method === "DELETE") {
-      if (url.pathname.endsWith("/questions")) return clearReceipt.promise;
+      if (url.pathname.endsWith("/questions")) return (++clearRequests === 1 ? clearReceipt : lostReceipt).promise;
       count = 1; rev++; return json({ ...summary(), deleted_id: "older" });
     }
     const older = url.searchParams.has("before");
@@ -75,8 +77,22 @@ test("折叠只订阅摘要，展开分页与逐条删除，切换 Thread 废弃
   await act(async () => { clearReceipt.resolve(json(cleared)); await clearing; });
   expect(value.items.map(item => item.question_id)).toEqual(["new-after-clear"]);
   expect(value.count).toBe(1);
+
+  // 只读到新摘要；它能确认当前集合为空，不能确认是哪次操作清空的。
+  let lost!: Promise<unknown>;
+  await act(async () => { lost = value.remove().catch(error => error); });
+  await act(async () => { rev++; count = 0; firstStream(summary()); });
+  await act(async () => {
+    lostReceipt.resolve(Response.json({ detail: "清空回执丢失" }, { status: 503 }));
+    expect(await lost).toBeInstanceOf(Error);
+  });
+  expect(value.count).toBe(0);
+  expect(value.items).toEqual([]);
+  expect(value.hasMore).toBe(false);
+  expect(value.removeFailed).toBe(true);
+  expect(clearRequests).toBe(2);
   await act(async () => { target = { ...owner, threadId: "thr_other" }; renderer.update(<Harness />); });
   expect(value.count).toBe(0);
   expect(value.items).toEqual([]);
-  expect(errors).toEqual([]);
+  expect(errors).toEqual(["清空回执丢失"]);
 });

@@ -232,7 +232,7 @@ try {
   await expect(control.locator('.settings-management-view')).toBeHidden();
   const header = page.locator('.settings-context-label:visible');
   await expect(header).toContainText(fixture.gatewayId);
-  await expect(page.locator('.settings-category-context:visible select[aria-label="配置范围"] option:checked')).toHaveText('Gateway 设置');
+  await expect(page.locator('.settings-category-context:visible .settings-scope-button')).toHaveText('Gateway 设置');
   const sources = (await api('/api/gateway/config/sources')).data;
   // 保留设置按 Gateway 范围进入优先级最高的正式来源，不绑定本测试刚写过的那一层。
   const selectedSource = sources.sources.filter(item => item.source_key && ['source', 'user', 'user_local'].includes(item.layer))

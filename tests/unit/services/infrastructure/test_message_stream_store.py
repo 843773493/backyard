@@ -2264,7 +2264,10 @@ async def test_activity_notice_pages_remain_bound_to_the_original_stream(
     first = await restarted.failed_activity_notices(session_id, thread_id, "turn-paged")
     assert [notice.message for notice in first.items] == [f"失败 {index}" for index in range(65, 1, -1)]
     assert first.next_after == first.items[-1].notice_id
-    older = await restarted.older_activity_notices(session_id, thread_id, first.next_after)
+    older = await restarted.adjacent_activity_notices(session_id, thread_id, first.next_after, newer=False)
+    assert older.previous_before == older.items[0].notice_id
+    newer = await restarted.adjacent_activity_notices(session_id, thread_id, older.previous_before, newer=True)
+    assert newer == first
     assert [notice.message for notice in older.items] == ["失败 1", "失败 0"]
     assert older.next_after is None
     wanted = {first.items[3].notice_id, older.items[1].notice_id, f"activity:{stream.turn_stream_id}:missing"}
@@ -2272,7 +2275,7 @@ async def test_activity_notice_pages_remain_bound_to_the_original_stream(
         f"activity:{stream.turn_stream_id}:missing",
     }
     with pytest.raises(MessageStreamNotFoundError):
-        await restarted.older_activity_notices(session_id, sibling_thread, first.next_after)
+        await restarted.adjacent_activity_notices(session_id, sibling_thread, first.next_after, newer=False)
 
 
 async def test_message_stream_index_recovers_append_before_index_publication(
@@ -3106,20 +3109,24 @@ async def test_settled_process_expires_after_read_release_then_retries_cleanup_a
     await runtime.failed(activity_id="subsequent-failure", kind="resource.operation", summary="另一次独立失败")
     owner.mark_execution_lost(session_id, thread_id=thread_id, turn_id=turn_id, execution_id=admission.execution_id,
                               failure={"code": "execution_lost", "message": "验收前序执行"})
+    admit_session = lambda _: nullcontext()
+    before = await store.retire_settled_streams(owner, admit_session)
+    assert before.candidates == 0
     terminal = await writer.close_from_execution(owner, admission)
     await asyncio.gather(*store._snapshot_tasks.values())
     index = store._stream_index(session_id)
     record = index.stream(writer.turn_stream_id)
     assert record.terminal_commit_id == terminal["payload"]["terminal_commit_id"]
-    boundary = datetime.fromtimestamp(record.retire_after / 1_000_000, UTC)
+    assert record.retire_after <= int(datetime.now(UTC).timestamp() * 1_000_000)
+    legacy_deadline = int((datetime.now(UTC) + timedelta(days=7)).timestamp() * 1_000_000)
+    with index._connection(write=True) as connection:
+        connection.execute("UPDATE activity_streams SET retire_after=? WHERE stream_id=?",
+                           (legacy_deadline, writer.turn_stream_id))
     paths = store._process_paths(session_id, writer.turn_stream_id)
     expected_bytes = sum(path.stat().st_size for path in paths if path.exists())
-    admit_session = lambda _: nullcontext()
-    before = await store.retire_settled_streams(owner, admit_session, now=boundary - timedelta(microseconds=1))
-    assert before.candidates == 0
     with ExitStack() as scope:
         await store.open_existing(**selector, read_scope=scope)
-        held = await store.retire_settled_streams(owner, admit_session, now=boundary)
+        held = await store.retire_settled_streams(owner, admit_session)
         assert (held.candidates, held.expired) == (1, 0)
         assert paths[0].is_file()
     unlink = Path.unlink
@@ -3132,7 +3139,7 @@ async def test_settled_process_expires_after_read_release_then_retries_cleanup_a
     with monkeypatch.context() as fault:
         fault.setattr(Path, "unlink", fail_snapshot)
         with pytest.raises(ExceptionGroup, match="消息流回收存在失败"):
-            await store.retire_settled_streams(owner, admit_session, now=boundary)
+            await store.retire_settled_streams(owner, admit_session)
     assert not paths[0].exists() and paths[1].exists()
     assert index.stream(writer.turn_stream_id).retirement_state == 1
     with pytest.raises(MessageStreamExpiredError):
@@ -3158,7 +3165,7 @@ async def test_settled_process_expires_after_read_release_then_retries_cleanup_a
         return remove(session_id, stream_id)
 
     monkeypatch.setattr(cold, "_remove_process_files", pause_cleanup)
-    sweep = asyncio.create_task(cold.retire_settled_streams(owner, gate.shared, now=boundary))
+    sweep = asyncio.create_task(cold.retire_settled_streams(owner, gate.shared))
     try:
         await asyncio.wait_for(cleanup_entered.wait(), 3)
         with pytest.raises(TimeoutError):
@@ -3179,7 +3186,7 @@ async def test_settled_process_expires_after_read_release_then_retries_cleanup_a
     assert index.stream(writer.turn_stream_id).retirement_state == 2
     notices = await cold.failed_activity_notices(session_id, thread_id, turn_id, execution_id=admission.execution_id)
     cursor, original = notices.items
-    older = await cold.older_activity_notices(session_id, thread_id, cursor.notice_id)
+    older = await cold.adjacent_activity_notices(session_id, thread_id, cursor.notice_id, newer=False)
     assert older.items == [original]
     notice_id = original.notice_id
     assert await cold.verify_activity_notices(session_id, thread_id, writer.turn_stream_id, {notice_id}) == {notice_id}
@@ -3236,7 +3243,7 @@ async def test_known_v1_index_backup_and_handoff_survive_restarts(
     assert await cold.reconcile_unfinished_streams(terminal_status_writer=owner) == 0
     assert cold.preview_stream_index_upgrade() is None
     registered = index.stream(writer.turn_stream_id)
-    assert registered.retire_after >= int((datetime.now(UTC) + timedelta(days=7, seconds=-1)).timestamp() * 1_000_000)
+    assert registered.retire_after <= int(datetime.now(UTC).timestamp() * 1_000_000)
     assert registered.execution_id == admission.execution_id
     assert (registered.terminal_commit_id, registered.terminal_outcome) == (commit_id, outcome)
     backups = list(index.path.parent.glob("activity-index.sqlite.v1-*.bak"))
@@ -3252,7 +3259,7 @@ async def test_known_v1_index_backup_and_handoff_survive_restarts(
     monkeypatch.setattr(resolver, "list_nodes", lambda **_: pytest.fail("维护不应投影全部会话"))
     paths[0].unlink()
     with pytest.raises(ExceptionGroup) as failure:
-        await cold.retire_settled_streams(owner, lambda _: nullcontext(), now=datetime.now(UTC) + timedelta(days=8))
+        await cold.retire_settled_streams(owner, lambda _: nullcontext())
     assert any(isinstance(error, MessageStreamMissingProcessError) for error in failure.value.exceptions)
     assert index.stream(writer.turn_stream_id).retirement_state == 0
 
@@ -3275,7 +3282,6 @@ async def test_retirement_batch_advances_past_busy_stream_and_drains_cancelled_c
         streams.append(writer)
     await asyncio.gather(*store._snapshot_tasks.values())
     monkeypatch.setattr(message_stream_store_module, "MESSAGE_STREAM_MAINTENANCE_STREAMS", 1)
-    now = datetime.now(UTC) + timedelta(days=8)
     gate = SessionLifecycleGate(resolver.sessions_root)
     index = store._stream_index(session_id)
     remove = store._remove_process_files
@@ -3290,11 +3296,11 @@ async def test_retirement_batch_advances_past_busy_stream_and_drains_cancelled_c
 
     with ExitStack() as scope:
         await store.open_existing(session_id=session_id, thread_id=thread_id, turn_id="batch-one", read_scope=scope)
-        blocked = await store.retire_settled_streams(owner, gate.shared, now=now)
+        blocked = await store.retire_settled_streams(owner, gate.shared)
         assert (blocked.candidates, blocked.expired) == (1, 0)
         with monkeypatch.context() as probe:
             probe.setattr(store, "_remove_process_files", pause_cleanup)
-            sweep = asyncio.create_task(store.retire_settled_streams(owner, gate.shared, now=now))
+            sweep = asyncio.create_task(store.retire_settled_streams(owner, gate.shared))
             try:
                 await asyncio.wait_for(entered.wait(), 3)
                 sweep.cancel()
@@ -3308,9 +3314,9 @@ async def test_retirement_batch_advances_past_busy_stream_and_drains_cancelled_c
                     await sweep
         assert index.stream(streams[0].turn_stream_id).retirement_state == 0
         assert index.stream(streams[1].turn_stream_id).retirement_state == 1
-        retried = await store.retire_settled_streams(owner, gate.shared, now=now)
+        retried = await store.retire_settled_streams(owner, gate.shared)
         assert (retried.candidates, retried.expired, retried.cleaned) == (1, 0, 1)
 
-    await store.retire_settled_streams(owner, gate.shared, now=now)
-    wrapped = await store.retire_settled_streams(owner, gate.shared, now=now)
+    await store.retire_settled_streams(owner, gate.shared)
+    wrapped = await store.retire_settled_streams(owner, gate.shared)
     assert (wrapped.candidates, wrapped.expired, wrapped.cleaned) == (1, 1, 1)

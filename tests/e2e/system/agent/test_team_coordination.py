@@ -10,7 +10,7 @@ import commentjson
 import httpx
 import pytest
 
-from app.agents.builtin_tool_registry import TEAM_TOOL_FACTORIES
+from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.core.path_utils import get_session_path_resolver
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
@@ -166,7 +166,7 @@ async def _run_required_tool_turn(
     prompt: str,
     required_tool: str,
 ) -> str:
-    if required_tool in TEAM_TOOL_FACTORIES:
+    if any(spec.name == required_tool for spec in TEAM_TOOL_SPECS):
         prompt = ("下述团队工具请先用 search_tools 查询定义，再用 invoke_extension_tool 调用。"
                   "后续步骤如需使用其它团队工具也按这个入口执行。\n" + prompt)
     job_id = await _run_turn(client, session_id=session_id, prompt=prompt)

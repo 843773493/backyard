@@ -76,7 +76,7 @@
         "headers": { "content-type": "text/event-stream" },
         "frames": [
           { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-3", "object": "chat.completion.chunk", "created": 3, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "role": "assistant", "reasoning_content": "task 工具已返回子会话标识，委派已被接受。" }, "finish_reason": null }] } },
-          { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-3", "object": "chat.completion.chunk", "created": 3, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "reasoning_content": "子会话独立执行，父子通过 send_message_to_session 继续通信。" }, "finish_reason": null }] } },
+          { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-3", "object": "chat.completion.chunk", "created": 3, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "reasoning_content": "子会话独立执行，父子通过 send_message_to_thread 继续通信。" }, "finish_reason": null }] } },
           { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-3", "object": "chat.completion.chunk", "created": 3, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "reasoning_content": "现在向用户给出委派结论。" }, "finish_reason": null }] } },
           { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-3", "object": "chat.completion.chunk", "created": 3, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "content": "子代理" }, "finish_reason": null }] } },
           { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-3", "object": "chat.completion.chunk", "created": 3, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "content": "任务已完成。" }, "finish_reason": null }] } },
@@ -101,7 +101,7 @@
         "headers": { "content-type": "text/event-stream" },
         "frames": [
           { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-4", "object": "chat.completion.chunk", "created": 4, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "role": "assistant", "reasoning_content": "task 工具已返回子会话标识，委派已被接受。" }, "finish_reason": null }] } },
-          { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-4", "object": "chat.completion.chunk", "created": 4, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "reasoning_content": "子会话独立执行，父子通过 send_message_to_session 继续通信。" }, "finish_reason": null }] } },
+          { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-4", "object": "chat.completion.chunk", "created": 4, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "reasoning_content": "子会话独立执行，父子通过 send_message_to_thread 继续通信。" }, "finish_reason": null }] } },
           { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-4", "object": "chat.completion.chunk", "created": 4, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "reasoning_content": "现在向用户给出委派结论。" }, "finish_reason": null }] } },
           { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-4", "object": "chat.completion.chunk", "created": 4, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "content": "子代理" }, "finish_reason": null }] } },
           { "kind": "data", "encoding": "json", "payload": { "id": "child-thread-delegate-4", "object": "chat.completion.chunk", "created": 4, "model": "big-pickle", "choices": [{ "index": 0, "delta": { "content": "任务已完成。" }, "finish_reason": null }] } },

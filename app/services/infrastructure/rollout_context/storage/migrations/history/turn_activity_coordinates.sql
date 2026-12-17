@@ -1,4 +1,14 @@
-WITH members AS MATERIALIZED (
+WITH finals AS MATERIALIZED (
+    SELECT record.turn_id, record.final_item_id
+    FROM json_each(:turn_ids) requested
+    JOIN turn_records record ON record.turn_id=requested.value
+    WHERE :context_cutoff IS NULL OR EXISTS (
+        SELECT 1 FROM context_view_items member JOIN item_catalog final ON final.item_id=member.item_id
+        WHERE member.view_id=:view_id AND member.item_id=record.final_item_id
+            AND member.visible=1 AND member.context_selected=1 AND member.context_ordinal<=:context_cutoff
+            AND final.commit_id<=:commit_cutoff
+    )
+), members AS MATERIALIZED (
     SELECT item.*, membership.logical_item_ordinal,
         json_extract(item.projection_manifest_json,'$.projection_identity') AS identity,
         record.final_item_id,
@@ -8,15 +18,36 @@ WITH members AS MATERIALIZED (
     FROM item_catalog item
     CROSS JOIN context_view_items membership ON membership.item_id=item.item_id
         AND membership.view_id=:view_id AND membership.visible=1 AND membership.source_kind='canonical'
-    JOIN turn_records record ON record.turn_id=item.turn_id
+        AND (:context_cutoff IS NULL OR membership.context_selected=1 AND membership.context_ordinal<=:context_cutoff)
+    LEFT JOIN finals record ON record.turn_id=item.turn_id
     JOIN context_view_turns selected ON selected.turn_id=item.turn_id AND selected.view_id=:view_id
     LEFT JOIN item_catalog final ON final.item_id=record.final_item_id
     WHERE item.turn_id IN (SELECT value FROM json_each(:turn_ids))
+        AND (:commit_cutoff IS NULL OR item.commit_id<=:commit_cutoff)
         AND item.semantic_kind IN ('reasoning','tool_call','tool_result','compaction_summary','assistant_output')
 ), carriers AS MATERIALIZED (
     SELECT *,json_extract(identity,'$.model_call_id') AS part_scope FROM members
 )
 {replacements}
+, final_reasoning_mirrors AS MATERIALIZED (
+    -- Final 的 checkpoint 带有实际推理的副本。仅在明确引用的原件也
+    -- 属于当前 view 时，保留原件的因果位置和时间。
+    SELECT DISTINCT mirror.item_id AS mirror_id, stream.item_id AS stream_id
+    FROM carriers AS anchor
+    CROSS JOIN json_each(anchor.identity, '$.content_part_refs') AS part
+    JOIN carriers AS mirror ON mirror.turn_id=anchor.turn_id
+        AND mirror.part_scope=anchor.part_scope AND mirror.execution_id IS anchor.execution_id
+        AND (mirror.item_id=anchor.item_id OR mirror.message_group_id=anchor.message_group_id)
+        AND mirror.semantic_kind='reasoning' AND json_extract(mirror.identity,'$.block_id') IS NULL
+        AND part.key=COALESCE(json_extract(mirror.projection_manifest_json,'$.projection_group.ordinal'),0)
+    JOIN carriers AS stream ON stream.turn_id=mirror.turn_id
+        AND stream.part_scope=mirror.part_scope AND stream.execution_id IS mirror.execution_id
+        AND stream.semantic_kind='reasoning' AND stream.item_sequence<mirror.item_sequence
+        AND json_extract(stream.identity,'$.block_id')=stream.part_scope||':block:'||json_extract(part.value,'$.id')
+        AND json_extract(stream.identity,'$.block_index')=json_extract(part.value,'$.index')
+    WHERE anchor.item_id=anchor.final_item_id
+        OR anchor.message_group_id=anchor.final_message_group_id
+)
 , surviving_items AS MATERIALIZED (
     SELECT item.*,
         CASE WHEN item.semantic_kind='assistant_output' THEN 'text'
@@ -29,7 +60,8 @@ WITH members AS MATERIALIZED (
         )) AS is_final
     FROM carriers item
     LEFT JOIN reasoning_blocks reasoning ON reasoning.item_id=item.item_id
-    WHERE {survivor}
+    WHERE ({survivor} OR item.item_id IN (SELECT stream_id FROM final_reasoning_mirrors))
+        AND item.item_id NOT IN (SELECT mirror_id FROM final_reasoning_mirrors)
 ), ranked AS (
     SELECT *,ROW_NUMBER() OVER (
         PARTITION BY turn_id,semantic_kind,part_scope,

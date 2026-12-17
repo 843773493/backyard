@@ -51,7 +51,6 @@ PreparedMessage = tuple[
 class MessageBatch:
     next_item_sequence: int
     last_message_sequence: int
-    first_message_sequence: int | None = None
     prepared: list[PreparedMessage] = field(default_factory=list)
     visible_sequences: list[int] = field(default_factory=list)
     item_ids: list[str] = field(default_factory=list)
@@ -278,7 +277,5 @@ def prepare_messages(
                 )
             )
             batch.last_message_sequence = sequence
-            if batch.first_message_sequence is None:
-                batch.first_message_sequence = sequence
             batch.visible_sequences.append(sequence)
     return batch

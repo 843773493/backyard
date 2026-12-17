@@ -58,7 +58,7 @@ test("并发展开普通 Turn 的同一旧快照只发一次补读，保留主�
       data: {thread_id: THREAD_ID, ...binding, projection_epoch: 1,
         items: [{...turnDetail(revision), ...binding, revision}], before_cursor: "main-older", has_before: true}});
   }, {preconnect: originalFetch.preconnect});
-  const timeline = () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null;
+  const timeline = () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null;
   function Harness() {
     const [state, updateState] = React.useState(appState);
     current = state;
@@ -127,7 +127,7 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
         response_items: retainedIds(execution, ids) }],
       before_cursor: ids ? null : "frozen-older", has_before: !ids } });
   }, { preconnect: originalFetch.preconnect });
-  const getTimeline = () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null;
+  const getTimeline = () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null;
   function Harness() {
     const [state, updateState] = React.useState(appState);
     current = state;
@@ -140,11 +140,11 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
   try {
     await act(async () => { renderer = create(<Harness />); await wait(60); });
     await act(async () => { await history.retainTurnBodies([], []); });
-    expect(current.turnTimelinesBySession.get(SCOPE_KEY)!.internalExecutions[0].response_items.every(part => part.bodyEvicted)).toBe(true);
+    expect(current.turnTimelinesByThreadScope.get(SCOPE_KEY)!.internalExecutions[0].response_items.every(part => part.bodyEvicted)).toBe(true);
     await act(async () => { await history.retainTurnBodies([], execution.response_items.map(part => ({
       executionId: execution.execution_id, itemId: part.source.item_id }))); });
     expect(batches.map(ids => ids.length)).toEqual([4, 2]);
-    const timeline = current.turnTimelinesBySession.get(SCOPE_KEY)!;
+    const timeline = current.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
     expect(timeline.beforeCursor).toBe("frozen-older");
     expect(timeline.internalExecutions[0].response_items.map(part => part.text)).toEqual(execution.response_items.map(part => part.text));
     await act(async () => { await history.retainTurnBodies([], []); });
@@ -187,25 +187,25 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     function Harness(): React.ReactNode {
       history = useSessionTurnHistory({ apiPort: 0, sessionId: SESSION_ID, threadId: THREAD_ID,
         workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, reloadNonce: 0,
-        getCurrentTimeline: () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         setState: update => { current = typeof update === "function" ? update(current) : update; } });
       return null;
     }
     let renderer!: ReactTestRenderer;
     try {
       await act(async () => { renderer = create(<Harness />); await wait(60); });
-      expect(current.turnTimelinesBySession.get(SCOPE_KEY)?.phase).toBe("ready");
+      expect(current.turnTimelinesByThreadScope.get(SCOPE_KEY)?.phase).toBe("ready");
       failDetails = true;
       await act(async () => {
         await expect(history.loadTurnDetails(["job_latest"])).rejects.toThrow("请求超时");
       });
-      const failed = current.turnTimelinesBySession.get(SCOPE_KEY)!;
+      const failed = current.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
       expect(failed.phase).toBe("ready");
       expect(failed.eventCursor).toBe("event-1");
       expect(failed.error).toContain("请求超时");
       failDetails = false;
       await act(async () => { await history.loadTurnDetails(["job_latest"]); });
-      expect(current.turnTimelinesBySession.get(SCOPE_KEY)?.error).toBeNull();
+      expect(current.turnTimelinesByThreadScope.get(SCOPE_KEY)?.error).toBeNull();
     } finally { act(() => renderer.unmount()); }
   });
   test("同一 Session 的显式 Thread 在同源端口分别初始化、分页与水合", async () => {
@@ -231,7 +231,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     function Harness({ index }: { index: number }): React.ReactNode {
       const key = `${SCOPE_KEY}::${threads[index]}`;
       readers[index] = useSessionTurnHistory({ apiPort: 0, sessionId: SESSION_ID, threadId: threads[index], workspaceId: WORKSPACE_KEY,
-        sessionCacheKey: key, getCurrentTimeline: () => states[index].turnTimelinesBySession.get(key) ?? null,
+        sessionCacheKey: key, getCurrentTimeline: () => states[index].turnTimelinesByThreadScope.get(key) ?? null,
         reloadNonce: 0, setState: (update) => { states[index] = typeof update === "function" ? update(states[index]) : update; } });
       return null;
     }
@@ -239,7 +239,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     await act(async () => { renderer = create(<><Harness index={0} /><Harness index={1} /></>); await wait(60); });
     for (let index = 0; index < threads.length; index++) {
       const key = `${SCOPE_KEY}::${threads[index]}`;
-      expect(states[index].turnTimelinesBySession.get(key)?.threadId).toBe(threads[index]);
+      expect(states[index].turnTimelinesByThreadScope.get(key)?.threadId).toBe(threads[index]);
       await act(async () => { await readers[index].loadOlderTurns(); await readers[index].loadTurnDetails(["job_latest"], "explicit-thread-detail", true); });
       expect(requests.filter((request) => request.thread === threads[index]).map((request) => request.direction ?? (request.path.endsWith("/pending-requests") ? "pending" : "bootstrap"))).toEqual(["bootstrap", "pending", "tail", "before", "around"]);
     }
@@ -265,13 +265,13 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     }, { preconnect: originalFetch.preconnect });
     function Harness(): React.ReactNode {
       useSessionTurnHistory({ apiPort, sessionId: SESSION_ID, workspaceId: WORKSPACE_KEY,
-        sessionCacheKey: SCOPE_KEY, getCurrentTimeline: () => current.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        sessionCacheKey: SCOPE_KEY, getCurrentTimeline: () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0, setState: (update) => { current = typeof update === "function" ? update(current) : update; } });
       return null;
     }
     let renderer!: ReactTestRenderer;
     await act(async () => { renderer = create(<Harness />); await wait(60); });
-    const timeline = current.turnTimelinesBySession.get(SCOPE_KEY)!;
+    const timeline = current.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
     expect(paths).toContain(`/api/v1/sessions/${SESSION_ID}/bootstrap`);
     expect(paths).toContain(`/api/v1/sessions/${SESSION_ID}/history`);
     expect(timeline.threadId).toBe(THREAD_ID);
@@ -289,7 +289,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     const apiPort = 9114;
     installWindow(apiPort);
     let currentState = appState();
-    currentState.turnTimelinesBySession.set(
+    currentState.turnTimelinesByThreadScope.set(
       SCOPE_KEY,
       upsertTurns(
         createSessionTurnTimeline(SCOPE_KEY),
@@ -351,7 +351,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -366,7 +366,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       await wait(30);
     });
 
-    const timeline = currentState.turnTimelinesBySession.get(SCOPE_KEY);
+    const timeline = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY);
     expect(timeline?.orderedTurnIds).toEqual([]);
     expect(timeline?.turnsById.job_latest).toBeUndefined();
     expect(timeline?.internalExecutions.map(({ execution_id }) => execution_id)).toEqual([
@@ -375,7 +375,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
 
     // 显式刷新也必须从空 context window 开始，不能把已经失效的旧 Turn
     // 带回下一次详情水合。
-    currentState.turnTimelinesBySession.set(
+    currentState.turnTimelinesByThreadScope.set(
       SCOPE_KEY,
       upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [turnDetail(1)]),
     );
@@ -383,7 +383,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       renderer!.update(<Harness reloadNonce={1} />);
       await wait(30);
     });
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.orderedTurnIds)
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.orderedTurnIds)
       .toEqual([]);
     act(() => renderer!.unmount());
   });
@@ -396,7 +396,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     let currentScopeKey = SCOPE_KEY;
     let currentState = appState();
     let bootstrapCalls = 0;
-    currentState.turnTimelinesBySession.set(
+    currentState.turnTimelinesByThreadScope.set(
       cachedScopeKey,
       {
         ...upsertTurns(
@@ -448,7 +448,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
         sessionId: SESSION_ID,
         workspaceId,
         sessionCacheKey: scopeKey,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(currentScopeKey) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(currentScopeKey) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -473,7 +473,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     });
 
     expect(bootstrapCalls).toBe(1);
-    expect(currentState.turnTimelinesBySession.get(cachedScopeKey)?.phase).toBe("ready");
+    expect(currentState.turnTimelinesByThreadScope.get(cachedScopeKey)?.phase).toBe("ready");
     expect(currentState.status).toBe("已从本地缓存恢复会话");
     act(() => renderer!.unmount());
   });
@@ -485,7 +485,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     installWindow(apiPort);
     let currentScopeKey = SCOPE_KEY;
     let currentState = appState();
-    currentState.turnTimelinesBySession.set(otherScopeKey, {
+    currentState.turnTimelinesByThreadScope.set(otherScopeKey, {
       ...createSessionTurnTimeline(otherScopeKey), threadId: "thread-other-cached",
       phase: "ready", projectionEpoch: 1,
     });
@@ -538,7 +538,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       }
       throw new Error(`回访缓存测试收到未预期请求: ${path}`);
     }, { preconnect: originalFetch.preconnect });
-    const readTimeline = () => currentState.turnTimelinesBySession.get(currentScopeKey) ?? null;
+    const readTimeline = () => currentState.turnTimelinesByThreadScope.get(currentScopeKey) ?? null;
     const updateState: SetAppState = update => {
       currentState = typeof update === "function" ? update(currentState) : update;
     };
@@ -551,7 +551,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     let renderer!: ReactTestRenderer;
     await act(async () => { renderer = create(<Harness scopeKey={SCOPE_KEY} workspaceId={WORKSPACE_KEY} />); await wait(60); });
     await act(async () => { await history.loadAroundTurn("job_latest"); });
-    const before = currentState.turnTimelinesBySession.get(SCOPE_KEY)!;
+    const before = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
     expect(before.phase).toBe("ready");
     expect(before.orderedTurnIds).toEqual(["job_latest"]);
     let aroundOutcome!: Promise<unknown>;
@@ -559,21 +559,21 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       aroundOutcome = history.loadAroundTurn("turn-old-target").then(() => null, (error: unknown) => error);
       await aroundReached;
     });
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.loadingBefore).toBe(true);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.loadingAfter).toBe(true);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingBefore).toBe(true);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingAfter).toBe(true);
     currentScopeKey = otherScopeKey;
     currentState.currentSessionWorkspaceId = otherWorkspaceKey;
     await act(async () => { renderer.update(<Harness scopeKey={otherScopeKey} workspaceId={otherWorkspaceKey} />); await wait(0); });
     expect(aroundSignal?.aborted).toBe(true);
-    expect(currentState.turnTimelinesBySession.get(otherScopeKey)?.generation).toBe(2);
+    expect(currentState.turnTimelinesByThreadScope.get(otherScopeKey)?.generation).toBe(2);
     if (settlesOnAbort) {
-      expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.loadingBefore).toBe(false);
-      expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.loadingAfter).toBe(false);
+      expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingBefore).toBe(false);
+      expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingAfter).toBe(false);
     }
     currentScopeKey = SCOPE_KEY;
     currentState.currentSessionWorkspaceId = WORKSPACE_KEY;
     await act(async () => { renderer.update(<Harness scopeKey={SCOPE_KEY} workspaceId={WORKSPACE_KEY} />); await wait(0); });
-    const returned = currentState.turnTimelinesBySession.get(SCOPE_KEY)!;
+    const returned = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
     expect(bootstrapCalls).toBe(1);
     expect(returned.generation).toBe(3);
     expect(returned.phase).toBe("ready");
@@ -584,19 +584,19 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     expect(returned.detailAccessOrder).toBe(before.detailAccessOrder);
     let afterOutcome!: Promise<void>;
     await act(async () => { afterOutcome = history.loadNewerTurns(); await afterReached; });
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.loadingAfter).toBe(true);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingAfter).toBe(true);
     await act(async () => { resolveAround(pageResponse()); await aroundOutcome; });
     expect(await aroundOutcome).toBeInstanceOf(Error);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.generation).toBe(3);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.loadingAfter).toBe(true);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.generation).toBe(3);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingAfter).toBe(true);
     await act(async () => { resolveAfter(pageResponse()); await afterOutcome; await history.loadOlderTurns(); });
     expect(directionalRequests).toEqual([
       { direction: "after", cursor: "after-return", turns: 3 },
       { direction: "before", cursor: "before-return", turns: 3 },
     ]);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.loadingBefore).toBe(false);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.loadingAfter).toBe(false);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.orderedTurnIds).toEqual(before.orderedTurnIds);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingBefore).toBe(false);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.loadingAfter).toBe(false);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.orderedTurnIds).toEqual(before.orderedTurnIds);
     act(() => renderer.unmount());
   });
 
@@ -666,7 +666,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -681,7 +681,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
       await wait(360);
     });
 
-    const timeline = currentState.turnTimelinesBySession.get(SCOPE_KEY);
+    const timeline = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY);
     expect(bootstrapCalls).toBe(2);
     expect(maxBootstrapInFlight).toBe(1);
     expect(detailCalls).toBe(2);
@@ -739,7 +739,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -857,7 +857,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -892,7 +892,7 @@ describe("useSessionTurnHistory partial bootstrap", () => {
     expect(detailAbortObserved).toBe(true);
     expect(pageAbortObserved).toBe(true);
     expect(bootstrapCalls).toBe(2);
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.error).toBeNull();
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.error).toBeNull();
     act(() => renderer!.unmount());
   });
 

@@ -138,6 +138,24 @@ message BlockCompleted {
   optional bool partial = 6;
 }
 
+message ToolItemAnchor {
+  string item_id = 1;
+  string view_id = 2;
+  int64 view_revision = 3;
+}
+
+message CommittedToolItems {
+  message Item {
+    string tool_call_id = 1;
+    string item_id = 2;
+    optional bool is_result = 3;
+  }
+
+  string view_id = 1;
+  int64 view_revision = 2;
+  repeated Item items = 3;
+}
+
 message ToolCall {
   string tool_call_id = 1;
   string tool_name = 2;
@@ -156,6 +174,8 @@ message ToolCall {
   // 仅为 Provider 调用数组的来源顺序，不是 Item 身份或消息组 ordinal。
   optional int32 provider_call_index = 15;
   optional string model_call_id = 16;
+  ToolItemAnchor arguments_anchor = 17;
+  ToolItemAnchor result_anchor = 18;
 }
 
 message ToolCallDelta {
@@ -433,5 +453,6 @@ message MessageStreamEvent {
     StreamSnapshot stream_snapshot = 36;
     Activity activity = 39;
     ModelUsage model_usage = 40;
+    CommittedToolItems tool_items_committed = 41;
   }
 }

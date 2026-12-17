@@ -48,6 +48,21 @@ WINDOWS_SOURCE_PAIR_COMMAND = (
 
 
 @dataclass(frozen=True, slots=True)
+class ReverseGatewayAccess:
+    fingerprint: str
+    revision: str
+    status: Literal["unconfirmed", "pending", "allowed", "blocked"]
+
+    @classmethod
+    def from_registry_record(cls, value: object) -> ReverseGatewayAccess:
+        if isinstance(value, dict):
+            fingerprint, revision, status = (value.get(key) for key in ("fingerprint", "revision", "status"))
+            if isinstance(fingerprint, str) and isinstance(revision, str) and status in ("unconfirmed", "pending", "allowed", "blocked"):
+                return cls(fingerprint, revision, status)
+        raise ValueError("Gateway registry 反向访问授权记录无效")
+
+
+@dataclass(frozen=True, slots=True)
 class RemoteGatewayConnection:
     connection_id: str
     name: str
@@ -67,6 +82,7 @@ class RemoteGatewayConnection:
     remote_restart_required: bool = False
     remote_candidate_ref: str | None = None
     enabled: bool = True
+    reverse_access: ReverseGatewayAccess | None = None
 
     @classmethod
     def from_registry_record(cls, item: dict[str, object]) -> RemoteGatewayConnection:
@@ -136,6 +152,8 @@ class RemoteGatewayConnection:
             remote_restart_required=remote_restart_required,
             remote_candidate_ref=cast(str | None, item.get("remote_candidate_ref")),
             enabled=enabled,
+            reverse_access=(ReverseGatewayAccess.from_registry_record(item["reverse_access"])
+                            if item.get("reverse_access") is not None else None),
         )
 
 

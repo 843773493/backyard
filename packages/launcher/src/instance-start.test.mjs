@@ -18,23 +18,30 @@ mkdirSync(artifacts, { recursive: true });
 // CLI、实例锁、控制Socket和日志真实运行；只替换Python初始化与Gateway子进程。
 async function observeCli(cliUrl, home, manifestPath, events, gate, args) {
   const fs = await import("node:fs");
-  const { default: childProcess } = await import("node:child_process");
+  const { default: net } = await import("node:net");
   const { EventEmitter } = await import("node:events");
-  const { syncBuiltinESMExports } = await import("node:module");
   const { setTimeout: sleep } = await import("node:timers/promises");
   process.env.BOXTEAM_HOME = home;
   process.env.BOXTEAM_RUNTIME_MANIFEST = manifestPath;
   let gateway;
-  const originalSpawnSync = childProcess.spawnSync;
-  childProcess.spawnSync = (command, args, options) => {
-    if (args[0] !== "-m" || args[1] !== "configs.boxteam") return originalSpawnSync(command, args, options);
-    fs.appendFileSync(events, args.includes("--gateway-startup") ? "initialize-for-gateway\n" : "initialize\n");
-    return { status: 0, stdout: "fixture initialized", stderr: "" };
+  // 控制 Socket 仍通过真实路径连接，测试的公开监听器使用系统分配的端口。
+  const listen = net.Server.prototype.listen;
+  net.Server.prototype.listen = function (target, ...args) {
+    return listen.call(this, target?.port === 8014 ? { ...target, port: 0 } : target, ...args);
   };
-  childProcess.spawn = () => {
+  globalThis.fixtureRuntimeProcess = (command) => {
+    if (command[2] === "configs.boxteam") {
+      fs.appendFileSync(events, command.includes("--gateway-startup") ? "initialize-for-gateway\n" : "initialize\n");
+      return { async capture() { return { stdout: "fixture initialized" }; } };
+    }
+    if (command[2] !== "app.runtime.http_server") throw new Error(`意外的测试进程：${command[2]}`);
     fs.appendFileSync(events, "gateway\n");
     gateway = new EventEmitter();
-    Object.assign(gateway, { exitCode: null, signalCode: null, kill() { finish(); } });
+    Object.assign(gateway, {
+      exitCode: null, signalCode: null, kill() { finish(); },
+      exited: new Promise(resolve => gateway.once("exit", (code, signal) => resolve({ code, signal }))),
+      closed: new Promise(resolve => gateway.once("close", (code, signal) => resolve({ code, signal }))),
+    });
     gateway.stdout = new EventEmitter();
     gateway.stderr = new EventEmitter();
     gateway.stdin = { writableEnded: false, end() { this.writableEnded = true; finish(); } };
@@ -56,7 +63,6 @@ async function observeCli(cliUrl, home, manifestPath, events, gate, args) {
     }
     return new Response(null, { status: 200 });
   };
-  syncBuiltinESMExports();
   try {
     const { main } = await import(cliUrl);
     await main(args);
@@ -76,6 +82,12 @@ function fixture(name) {
   mkdirSync(path.join(application, "node_modules/@boxteam"), { recursive: true });
   symlinkSync(path.join(project, "sdk/node"), path.join(application, "node_modules/@boxteam/plugin-sdk"), process.platform === "win32" ? "junction" : "dir");
   writeFileSync(path.join(application, "package.json"), '{"type":"module"}');
+  const binding = path.join(application, "packages/process-runtime/bindings/node");
+  mkdirSync(binding, { recursive: true });
+  writeFileSync(path.join(binding, "process-runtime.mjs"), `
+export const processSupervisorPath = () => null;
+export const spawnOwnedProcess = (_, command) => globalThis.fixtureRuntimeProcess(command);
+`);
   const config = path.join(root, "config.jsonc");
   writeFileSync(config, "{}");
   const manifest = { schema_version: 1, distribution: "npm", version: "1.2.3", python_executable: process.execPath,

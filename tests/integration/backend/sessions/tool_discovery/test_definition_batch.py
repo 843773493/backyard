@@ -191,11 +191,13 @@ async def test_prepare_rejects_definition_registered_with_a_second_owner(
     ), tracking_status="tracked")
     manager.observe(source_id, "第二 owner 的正文", revision="conflicting:1")
     before = connection.execute("SELECT * FROM context_assemblies ORDER BY assembly_id").fetchall()
-    pending = manager.prepare_pending()
+    pending = manager.pending_observation_count()
+    observation = manager.source_observation_state(source_id)
     with pytest.raises(ExtensionCatalogUnavailableError, match="活动定义不得登记第二个 CSM owner"):
         prepare_tool_context("definition-owner-rejected", context_source_manager=manager)
     assert connection.execute("SELECT * FROM context_assemblies ORDER BY assembly_id").fetchall() == before
-    assert manager.prepare_pending() == pending
+    assert manager.pending_observation_count() == pending
+    assert manager.source_observation_state(source_id) == observation
 
 
 @pytest.mark.parametrize("call_count", [1, 2])

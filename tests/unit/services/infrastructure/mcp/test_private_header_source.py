@@ -15,6 +15,7 @@ from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.mcp.private_inputs import McpPrivateInputStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from configs.installer import install_user_configuration
 
 GATEWAY = "gateway_" + "a" * 32
 SOURCE = "workspace_root_mutable_override"
@@ -37,10 +38,10 @@ def private_source(empty_workspace_scope: tuple[str, Path], tmp_path: Path, monk
     directory.mkdir()
     inline = directory / "workspace_inline.jsonc"
     inline.write_bytes(Path("configs/workspace_inline.jsonc").read_bytes())
-    (directory / "workspace_schema.jsonc").write_bytes(Path("configs/workspace_schema.jsonc").read_bytes())
+    install_user_configuration(config_root=directory, profile="default", workspace_root=root)
     monkeypatch.setattr(source_layers, "get_user_workspace_schema_path", lambda: directory / "absent.jsonc")
     path = root / ".boxteam/workspace.jsonc"
-    path.write_text("{}\n")
+    initial = path.read_text(encoding="utf-8")
     kwargs = SourceConfigPaths(config_dir=directory, inline_config_path=inline, config_path=directory / "workspace.jsonc", workspace_root=root)
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(**kwargs, workspace_state_store=store)
@@ -49,18 +50,20 @@ def private_source(empty_workspace_scope: tuple[str, Path], tmp_path: Path, monk
         reference = McpPrivateInputStore(workspace_root=root).write(
             server_id="secure", header_name="Authorization", endpoint="https://service.test/mcp", value=SecretStr(SECRET),
         )
-        yield workspace_id, service, store, reference, path, kwargs
+        yield workspace_id, service, store, reference, path, kwargs, initial
 
 
 async def test_reference_survives_source_candidate_cas_save_and_cold_snapshot(private_source):
-    workspace_id, service, store, reference, path, kwargs = private_source
+    workspace_id, service, store, reference, path, kwargs, initial = private_source
     assert (reference.workspace_id, reference.server_id, reference.header_name, reference.endpoint) == (
         workspace_id, "secure", "Authorization", "https://service.test/mcp",
     )
     original = service.get_source_document(source_key=SOURCE, gateway_id=GATEWAY)
     payload = {"mcp": {"servers": {"secure": {"transport": "streamable_http", "url": reference.endpoint,
                "headers": {"Authorization": reference.model_dump(mode="json")}}}}}
-    text = "// 用户保留的格式\n" + json.dumps(payload, indent=2) + "\n"
+    document = json.loads(initial)
+    document["settings"]["workspace"] = payload
+    text = "// 用户保留的格式\n" + json.dumps(document, indent=2) + "\n"
     request = ConfigSourceEditRequest(
         gateway_id=GATEWAY, workspace_id=workspace_id, source_key=SOURCE, jsonc=text,
         base_file_digest=original.file_digest, base_layer_revision=original.layer_revision,
@@ -69,11 +72,11 @@ async def test_reference_survives_source_candidate_cas_save_and_cold_snapshot(pr
     )
     preview = await service.preflight_source_edit(source_key=SOURCE, gateway_id=GATEWAY, request=request)
     assert preview.candidate["mcp"]["servers"]["secure"]["headers"]["Authorization"] == reference.model_dump(mode="json")
-    assert path.read_text() == "{}\n" and SECRET not in preview.model_dump_json()
+    assert path.read_text(encoding="utf-8") == initial and SECRET not in preview.model_dump_json()
     stale = request.model_copy(update={"expected_active_digest": "stale"})
     with pytest.raises(ConfigConflictError):
         await service.save_source_edit(source_key=SOURCE, gateway_id=GATEWAY, request=stale)
-    assert path.read_text() == "{}\n"
+    assert path.read_text(encoding="utf-8") == initial
     saved = await service.save_source_edit(source_key=SOURCE, gateway_id=GATEWAY, request=request)
     assert saved.jsonc == text and saved.edit is not None and saved.edit.source_saved and saved.edit.layer_imported
     assert saved.edit.state == "active" and path.read_text() == text

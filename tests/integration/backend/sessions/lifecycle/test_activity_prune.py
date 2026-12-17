@@ -59,7 +59,7 @@ def maintenance_ticks(monkeypatch: pytest.MonkeyPatch) -> dict[str, asyncio.Even
             "workspace-activity-prune",
             "workspace-config-events-prune",
             "workspace-html-snapshot-prune",
-            "workspace-context-plan-detail-prune",
+            "workspace-rollout-history-storage-prune",
         )
     }
     original_sleep = asyncio.sleep
@@ -67,7 +67,7 @@ def maintenance_ticks(monkeypatch: pytest.MonkeyPatch) -> dict[str, asyncio.Even
     async def sleep(seconds: float) -> None:
         task = asyncio.current_task()
         task_id = task.get_name().rsplit(":maintenance:", 1)[-1] if task is not None else None
-        wake = ticks.get(task_id) if seconds == 3600 else None
+        wake = ticks.get(task_id) if seconds in (300, 3600) else None
         if wake is not None:
             await wake.wait()
             wake.clear()
@@ -323,7 +323,7 @@ async def test_periodic_retention_in_mounted_workspace(
             "workspace-activity-prune",
             "workspace-config-events-prune",
             "workspace-html-snapshot-prune",
-            "workspace-context-plan-detail-prune",
+            "workspace-rollout-history-storage-prune",
         ):
             maintenance_ticks[task_id].set()
         async with asyncio.timeout(5):

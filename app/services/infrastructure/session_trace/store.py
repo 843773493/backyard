@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import sqlite3
 import zlib
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
 from pathlib import Path
 
@@ -79,21 +79,21 @@ class TraceEventStore:
             overflow_policy="fail_closed", history_size=0,
         )
 
-    @staticmethod
-    def _observation_spec(session_id: str, thread_id: str) -> EventChannelSpec:
-        return EventChannelSpec(name=channel_name("resource.observe", f"trace:{session_id}:{thread_id}"),
-                                overflow_policy="gap", max_queue_size=1, history_size=0)
+    def notify_evidence_changed(self, session_id: str) -> None:
+        observation = self._event_service.find_channel(channel_name("resource.observe", "history-evidence"))
+        if observation is not None:
+            observation.publish(session_id)
 
-    async def changes(self, session_id: str, thread_id: str):
-        spec = self._observation_spec(session_id, thread_id)
+    async def evidence_changes(self) -> AsyncIterator[str | None]:
+        spec = EventChannelSpec(name=channel_name("resource.observe", "history-evidence"),
+                                overflow_policy="gap", max_queue_size=32, history_size=0)
         channel = self._event_service.ensure_channel(spec)
-        subscription = channel.subscribe(label="thread-history")
+        subscription = channel.subscribe(label="history-evidence")
         try:
             yield None
             while True:
-                await subscription.next()
-                subscription.pending()
-                yield None
+                change = await subscription.next()
+                yield None if change.gap else change.event
         finally:
             channel.unsubscribe(subscription)
             self._event_service.remove_channel_if_unused(spec.name)
@@ -157,11 +157,6 @@ class TraceEventStore:
                 if channel is not None:
                     channel.publish(record)
                     self._event_service.remove_channel_if_unused(channel.spec.name)
-            if record.thread_id is not None:
-                observation = self._event_service.find_channel(self._observation_spec(session_id, record.thread_id).name)
-                if observation is not None:
-                    observation.publish(True)
-
 
     def read_events(
         self,

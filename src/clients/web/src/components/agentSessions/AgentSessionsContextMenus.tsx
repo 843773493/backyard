@@ -379,7 +379,7 @@ export default function AgentSessionsContextMenus({
               onMigrateWorkspace(workspaceMenu.workspaceId);
             }}>
               <span className="codicon codicon-folder-opened agent-sessions-menu-item-icon" aria-hidden="true" />
-              <span className="agent-sessions-menu-item-label">{t('navigation.migration.menu')}</span>
+              <span className="agent-sessions-menu-item-label">{t('navigation.sessionCopy.menu')}</span>
             </button>
           ) : null}
           {workspaceMenu.canManageBackend ? (

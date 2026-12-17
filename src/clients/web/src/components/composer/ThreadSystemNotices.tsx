@@ -1,16 +1,12 @@
-import { createContext, useState } from "react";
+import CopyButton from '../feedback/CopyButton.js';
+import { useState } from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { failureDetails, failureSummary } from "../../../../shared/core/failurePresentation";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
-import { copyTextToClipboard } from "../../utils/clipboard";
-import { errorMessage } from "../../utils/errorMessage";
 import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
 import TooltipButton from "../overlays/TooltipButton";
 import WarmActionDialog from "../overlays/WarmActionDialog";
-
-/** 当前编辑器把历史失败交给同一会话状态栏呈现。 */
-export const ThreadSystemNoticeContext = createContext<((notice: ThreadSystemNotice) => void) | null>(null);
 
 const failureTitles = {
   submission: "thread.status.sendBlocked",
@@ -20,7 +16,6 @@ const failureTitles = {
   navigation: "thread.status.navigationFailed",
   activity: "thread.status.activityFailed",
   compaction: "thread.status.compactionFailed",
-  "history-sync": "thread.status.historySyncFailed",
   "execution-sync": "thread.status.executionSyncFailed",
 } as const;
 
@@ -37,27 +32,17 @@ export function noticeTitle(notice: ThreadSystemNotice) {
 }
 
 function NoticeErrorDetails({ text, copyText }: { text: string; copyText: string }) {
-  const [copyStatus, setCopyStatus] = useState("");
-  const copy = async () => {
-    try {
-      await copyTextToClipboard(copyText);
-      setCopyStatus(t("chat.actions.copied"));
-    } catch (error) {
-      setCopyStatus(t("child.copyFailed", errorMessage(error)));
-    }
-  };
   return <details className="thread-notice-error-details">
     <summary>{t("thread.status.errorDetails")}</summary>
     <div className="thread-system-notice-actions">
-      <button className="thread-status-link" type="button" onClick={copy}>{t("thread.status.copyErrorDetails")}</button>
-      <span role="status">{copyStatus}</span>
+      <CopyButton className="thread-status-link" label={t("thread.status.copyErrorDetails")} text={copyText} />
     </div>
     <pre>{text}</pre>
   </details>;
 }
 
 function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
-  const canCopy = notice.kind === "navigation" || notice.kind === "history-sync" || notice.kind === "execution-sync"
+  const canCopy = notice.kind === "navigation" || notice.kind === "execution-sync"
     || notice.kind === "composer-operation";
   const menu = useChatItemMenu(() => [copyItemAction(notice.diagnostic ?? notice.message)], canCopy);
   if (notice.kind === "compaction" && notice.message) return <p>{notice.message}</p>;
@@ -72,10 +57,11 @@ function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
   </>;
 }
 
-export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate, onPickModel, onInspectContext, onRefreshExecution, retryExecution }: {
+export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate, onPickModel, onInspectContext, onRefreshExecution, retryExecution, sharedReadOnly }: {
   notices: readonly ThreadSystemNotice[];
   onDismiss: (id: string) => void;
   historicalId?: string;
+  sharedReadOnly?: boolean;
   onLocate?: (location: TranscriptNodeKey) => void;
   onPickModel?: (anchor: HTMLButtonElement) => void;
   onInspectContext?: () => void;
@@ -95,14 +81,16 @@ export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate
       const location = notice.location;
       const refresh = notice.onRetry ?? (notice.kind === "execution-control" ? onRefreshExecution : undefined);
       const canRetry = retryExecution?.noticeId === notice.id;
-      return <li key={notice.id} className={`thread-system-notice${notice.kind === "feedback" ? "" : " needs-attention"}`}>
+      return <li key={notice.sharedId ?? notice.id} className={`thread-system-notice${notice.kind === "feedback" ? "" : " needs-attention"}`}>
         <div className="thread-system-notice-heading">
           <strong>{noticeTitle(notice)}</strong>
-          {historicalId !== notice.id && <TooltipButton type="button" className="composer-status-icon" aria-label={dismissLabel} tooltip={dismissLabel}
+          {historicalId !== notice.id && !(notice.sharedId && sharedReadOnly) && <TooltipButton type="button" className="composer-status-icon" aria-label={dismissLabel} tooltip={dismissLabel}
             onClick={() => onDismiss(notice.id)}><span className="codicon codicon-close" aria-hidden="true" /></TooltipButton>}
         </div>
         {notice.kind === "feedback" ? null : hasBudget
-          ? <p>{t("thread.status.modelRequestBlocked")}</p> : <NoticeMessage notice={notice} />}
+          ? <p>{t(budget?.blocking_limit === "compaction" ? "thread.status.compactionThresholdReached"
+            : budget?.scope === "retained" ? "thread.status.retainedInputOverBudget" : "thread.status.requestInputOverBudget")}
+            {" "}{t("thread.status.tryLargerInputBudget")}</p> : <NoticeMessage notice={notice} />}
         {notice.hint ? <p>{notice.hint}</p> : null}
         {notice.recovery ? <p>{t("chat.status.stoppedLoop")}</p> : null}
         {(hasBudget && (onPickModel || onInspectContext) || location && onLocate || refresh || canRetry) ? <div className="thread-system-notice-actions">

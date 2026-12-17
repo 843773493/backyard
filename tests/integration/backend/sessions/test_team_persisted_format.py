@@ -55,7 +55,7 @@ async def team_runtime(
             background_message_bus=container.background_mailbox, job_event_bus=container.job_event_bus,
             job_service=container.job_service, session_context_query_service=container.session_context_query_service,
             workspace_session_context_client=container.workspace_session_context_transport,
-            session_orchestrator=container.session_orchestrator, config_service=container.config_service,
+            config_service=container.config_service,
             terminal_resource_owner=container.terminal_resource_owner,
             browser_resource_owner=container.browser_resource_owner,
             team_service=container.team_service, invocation_context=invocation,
@@ -83,7 +83,7 @@ async def test_tools_reject_retired_session_fields_without_rewriting_ledger(
     assert current["tasks"][0]["assignee_thread_id"] == created["coordinator_thread_id"]
     store = container.team_service._boards._store
     with store.control(session_id) as control:
-        raw_board = control.collaboration_boards(team_id)[0]
+        ((_, raw_board),) = control.collaboration_boards(team_id)
         current_revision = control.get_collaboration_ledger_revision()
         thread_rows = control.connection.execute("SELECT * FROM thread_catalog").fetchall()
         cases = [
@@ -110,7 +110,7 @@ async def test_tools_reject_retired_session_fields_without_rewriting_ledger(
                         await tools[tool].ainvoke(arguments)
                     errors = caught.value.errors()
                     assert any(error["type"] == "extra_forbidden" and error["loc"] == (*location, retired) for error in errors)
-                    assert control.collaboration_boards(team_id) == (encoded,)
+                    assert control.collaboration_boards(team_id) == ((team_id, encoded),)
                     assert control.get_collaboration_ledger_revision() == current_revision
                     assert control.connection.execute("SELECT * FROM thread_catalog").fetchall() == thread_rows
                     receipts.append({"tool": tool, "field": [*location, retired], "error_type": "extra_forbidden"})

@@ -32,6 +32,9 @@ from app.domain.itemized.plans.contributions import ContextContribution
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.serde.registry import parse_context_ref
+from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
+    MEMORY_CONTEXT_SOURCE,
+)
 from app.services.mapping.itemized.canonical_langchain import (
     project_summary_source,
     summary_source_groups,
@@ -88,18 +91,20 @@ def inherited_source_selection(
                 continue
             inherited_ids.update(ids)
         else:
+            included = tuple(ref for ref in frame.item_refs
+                             if ref.source_identity != MEMORY_CONTEXT_SOURCE.source_id
+                             and (source_positions is None or ref.ref_id in source_positions))
+            if not included:
+                continue
+            if included != frame.item_refs:
+                identities = {(ref.source_identity, ref.source_revision) for ref in included}
+                version = frame.source_protocol or CURRENT_SOURCE_PROTOCOL_VERSION
+                blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)
+                frame = replace(frame, item_refs=included, source_protocol=version, content=render_source_blocks(
+                    tuple(block for block in blocks if (block.source_identity, block.revision) in identities),
+                    version=version,
+                ))
             if source_positions is not None:
-                included = tuple(ref for ref in frame.item_refs if ref.ref_id in source_positions)
-                if not included:
-                    continue
-                if included != frame.item_refs:
-                    identities = {(ref.source_identity, ref.source_revision) for ref in included}
-                    version = frame.source_protocol or CURRENT_SOURCE_PROTOCOL_VERSION
-                    blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)
-                    frame = replace(frame, item_refs=included, source_protocol=version, content=render_source_blocks(
-                        tuple(block for block in blocks if (block.source_identity, block.revision) in identities),
-                        version=version,
-                    ))
                 position = max(source_positions[ref.ref_id] for ref in included)
                 if position > len(inherited_ids):
                     source_ids.update(ref.ref_id for ref in included)

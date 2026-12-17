@@ -1,3 +1,5 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import { BusyLabel } from '../feedback/ActionButton.js';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import type { GatewayMaintenancePauseResult, GatewayMaintenanceStatus, GatewayMaintenanceUnit } from '../../types/maintenance.js';
@@ -59,10 +61,14 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
   const units = status?.units ?? [];
   const pauseAction = status?.pause_action;
   const disabled = loading || actionBusy;
+  const failures = status?.source_failures ?? [];
+  const problems = [error, ...failures.map(item => t('settings.maintenance.sourceReadFailed', item.workspace_name) + ' · ' + item.error)].filter(Boolean);
   return <section className="maintenance-settings" aria-busy={disabled}>
     <header>
       <h2>{t('settings.maintenance.title')}</h2>
       <div className="maintenance-actions">
+        {status && problems.length > 0 && <PanelFeedback message={problems.join('\n\n')} count={problems.length}
+          summary={error || t('panelFeedback.unavailableWorkspaces', failures.length)} />}
         {pause && pauseAction ? <button type="button" disabled={disabled}
           onClick={() => void runAction(async () => {
             const result = await pause(pauseAction === 'pause');
@@ -71,14 +77,11 @@ export function MaintenanceSettings({ load, pause, retry }: MaintenanceActions) 
           {t(`settings.maintenance.${pauseAction}`)}
         </button> : null}
         <button type="button" disabled={disabled} onClick={() => setRevision(value => value + 1)}>
-          {loading ? t('settings.maintenance.loading') : t('settings.maintenance.refresh')}
+          <BusyLabel busy={loading} label={t('settings.maintenance.refresh')} progress={t('settings.maintenance.loading')} />
         </button>
       </div>
     </header>
-    {error ? <p className="bt-error-notice" role="alert">{error}</p> : null}
-    {status?.source_failures.map(failure => <p key={failure.workspace_id} className="bt-error-notice" role="status">
-      {t('settings.maintenance.sourceReadFailed', failure.workspace_name)} · {failure.error}
-    </p>)}
+    {!status && error ? <p className="bt-error-notice" role="alert">{error}</p> : null}
     {!error && status && units.length === 0 && status.source_failures.length === 0
       ? <p>{t('settings.maintenance.empty')}</p> : null}
     {units.length > 0 ? <table>

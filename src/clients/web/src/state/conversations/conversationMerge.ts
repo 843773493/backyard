@@ -1,13 +1,14 @@
 import type { ConversationView } from "../../types/frontend";
 import { dedupeTraceEvents } from "../traceEvents";
 
-/** Turn 已确认的终态集合；落入终态后，迟到的旧 SSE 不得再把它改回运行态。 */
+/** 已结算或截断的历史不能被迟到的事件改回运行态。 */
 export const TERMINAL_TURN_STATUSES = new Set([
   "completed",
   "succeeded",
   "failed",
   "cancelled",
   "timed_out",
+  "truncated",
 ]);
 
 function conversationStartTimeMs(conversation: ConversationView): number {
@@ -177,6 +178,8 @@ export function mergeConversation(
       turnRevision: persisted.turnRevision,
       turnOrdinal: persisted.turnOrdinal,
       turnItemsView: persisted.turnItemsView,
+      sourceViewId: persisted.sourceViewId,
+      sourceViewRevision: persisted.sourceViewRevision,
       supplementalInputs: persisted.supplementalInputs,
       rootLogicalItemOrdinal: persisted.rootLogicalItemOrdinal,
       responseItems: priorItems.length

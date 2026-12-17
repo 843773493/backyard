@@ -5,15 +5,21 @@ from __future__ import annotations
 from collections import defaultdict
 from threading import Lock
 from time import perf_counter_ns
+from typing import Annotated
 
+from fastapi import Depends
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from app.api.deps import get_workspace_container
+from app.container import AppContainer
 from app.services.infrastructure import rollout_checkpoint_runtime as runtime
 from app.services.infrastructure.rollout_context.fork import snapshot_copy
 from app.services.infrastructure.rollout_context.storage.catalog.unreferenced_content import (
     collect_unreferenced_content,
 )
+from app.services.orchestration.execution_step import runner
 from tests.support.e2e_control.backend_app import app
+from tests.support.e2e_control.tool_observations import ObservedCanonicalItemSink
 
 _metrics: dict[str, dict[str, int]] = defaultdict(lambda: {"calls": 0, "bytes": 0, "ns": 0})
 _lock = Lock()
@@ -62,6 +68,7 @@ class MeasuredSaver(runtime.RolloutCheckpointSaver):
 runtime.JsonPlusSerializer = MeasuredSerializer
 runtime.RolloutAppendWriter = MeasuredWriter
 runtime.RolloutCheckpointSaver = MeasuredSaver
+runner.CanonicalItemSink = ObservedCanonicalItemSink
 
 
 def measured_collect(connection):
@@ -83,3 +90,11 @@ snapshot_copy.collect_unreferenced_content = measured_collect
 async def history_storage_metrics() -> dict[str, dict[str, int]]:
     with _lock:
         return {key: dict(value) for key, value in _metrics.items()}
+
+
+@app.post("/__test__/history-storage-maintenance")
+async def history_storage_maintenance(container: Annotated[AppContainer, Depends(get_workspace_container)]) -> dict[str, int]:
+    removed = await container.rollout_checkpoint_runtime.prune_rollout_history_storage(
+        background_tasks=container.background_task_registry,
+    )
+    return {"removed": removed}

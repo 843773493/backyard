@@ -54,6 +54,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_manifest import 
     DetailRecord,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.fixture
@@ -454,7 +455,7 @@ def test_responses_rejects_non_text_overlay_before_assembly_commit(frozen_provid
             context_source_manager=dispatch_manager, tool_set_supplier=lambda: EMPTY_TOOL_SET,
             **frozen_provider_activation(saver, plan_creation_idempotency_key='unsupported:create'),
         )
-    assert saver.list_context_assemblies(session, thread_id=thread) == ()
+    assert read_retained_request_snapshots(saver._storage, session, thread_id=thread) == ()
     assert dispatch_manager.prepare_pending() == pending
 
 

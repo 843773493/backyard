@@ -309,7 +309,7 @@ class BackgroundTaskRegistry:
                 raise ValueError("派生任务完成必须引用已提交的完整结果")
 
     async def _settle_derived(
-        self, handle: BackgroundTaskHandle, status: Literal["failed", "cancelled"], note: str,
+        self, handle: BackgroundTaskHandle, status: Literal["failed", "cancelled"], note: str, *, holder_lost: bool = False,
     ) -> BackgroundTaskHandle:
         try:
             async with self._store.admission(handle.session_id):
@@ -328,7 +328,7 @@ class BackgroundTaskRegistry:
                     await cast(DerivedBackgroundTaskHandler, self._handler(current.descriptor)).abandon(
                         current, outcome=status,
                     )
-                    return self._finish(current, status, note)
+                    return self._finish(current, status, note, holder_lost=holder_lost)
                 self._validate_step(current, step)
                 if not step.completed:
                     raise ValueError("派生恢复只能确认已提交的完整结果")
@@ -376,7 +376,9 @@ class BackgroundTaskRegistry:
                             control.takeover_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
                             handle = control.claim_background_task(current.task_id, expected_token=current.fencing_token,
                                 runtime_generation=self._residency.snapshot(session_id, thread_id).generation)
-                    recovered.append(await self._settle_derived(handle, "failed", "派生请求已失去 holder 且无已提交结果；禁止自动重放"))
+                    recovered.append(await self._settle_derived(
+                        handle, "failed", "派生请求已失去 holder 且无已提交结果；禁止重放原派生请求", holder_lost=True,
+                    ))
         if not self._derived_admission.locked():
             self._start_next_derived()
         return tuple(recovered)
@@ -502,9 +504,12 @@ class BackgroundTaskRegistry:
             control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token,
                                  outcome=handle.status if handle.status in {"completed", "cancelled"} else "failed")
 
-    def _finish(self, handle: BackgroundTaskHandle, status: BackgroundTaskStatus, note: str) -> BackgroundTaskHandle:
+    def _finish(self, handle: BackgroundTaskHandle, status: BackgroundTaskStatus, note: str,
+                *, holder_lost: bool = False) -> BackgroundTaskHandle:
         with self._store.control(handle.session_id) as control:
-            handle = control.finish_background_task(handle.task_id, token=handle.fencing_token, status=status, note=note)
+            handle = control.finish_background_task(
+                handle.task_id, token=handle.fencing_token, status=status, note=note, holder_lost=holder_lost,
+            )
         self._settle_lease(handle)
         return handle
 

@@ -66,12 +66,12 @@ export function writeTurnLoadFailure(
   message: string,
 ): void {
   setState((previous) => {
-    const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+    const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
     if (timeline.generation !== targetGeneration) return previous;
     return {
       ...previous,
-      turnTimelinesBySession: writeTurnTimelineCache(
-        previous.turnTimelinesBySession,
+      turnTimelinesByThreadScope: writeTurnTimelineCache(
+        previous.turnTimelinesByThreadScope,
         sessionCacheKey,
         failTurnTimeline(timeline, targetGeneration, message),
       ),
@@ -106,12 +106,12 @@ export function writeTransientNetworkPreserved(
   targetGeneration: number,
 ): void {
   setState((previous) => {
-    const timeline = timelineForScope(previous.turnTimelinesBySession, sessionCacheKey);
+    const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
     if (timeline.generation !== targetGeneration) return previous;
     return {
       ...previous,
-      turnTimelinesBySession: writeTurnTimelineCache(
-        previous.turnTimelinesBySession,
+      turnTimelinesByThreadScope: writeTurnTimelineCache(
+        previous.turnTimelinesByThreadScope,
         sessionCacheKey,
         preserveTimelineAfterTransientNetworkFailure(timeline, targetGeneration),
       ),

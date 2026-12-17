@@ -47,6 +47,25 @@
   min-width: 0;
   text-overflow: ellipsis;
 }
+.settings-category-context .settings-scope-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--vscode-settings-dropdownBorder, var(--vscode-contrastBorder, transparent));
+  border-radius: 2px;
+  color: var(--vscode-settings-dropdownForeground);
+  background: var(--vscode-settings-dropdownBackground);
+}
+.settings-scope-button > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-scope-button > .codicon { flex: none; }
+.settings-scope-button:enabled { cursor: pointer; }
+.settings-scope-button:is(:focus-visible, [aria-expanded="true"]) { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 
 /* 只有显式打开项目后，编辑器设置才有多个原生作用域。 */
 .settings-editor .settings-target-container[hidden],
@@ -122,9 +141,7 @@
 .settings-editor.boxteam-settings .settings-config-selection .monaco-select-box {
   flex: 1; height: 26px; border-radius: 3px;
 }
-.settings-editor.boxteam-settings .management-target-control .monaco-select-box {
-  background-color: var(--vscode-dropdown-background) !important;
-}
+.settings-editor.boxteam-settings .management-target-control .boxteam-search-trigger { flex: 1; }
 .settings-editor.boxteam-settings :is(.settings-section-jump, .settings-workspace-prompt button) {
   padding: 4px 9px; min-height: 26px; color: var(--bt-button-secondary-foreground);
   background: var(--bt-button-secondary-background); border: 1px solid var(--bt-button-secondary-border);

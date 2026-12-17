@@ -674,11 +674,6 @@ class ExecutionIntentMixin:
                     "mark bound CAS 失败（intent 已被并发推进，fail "
                     f"closed）: admission_key={admission_idempotency_key!r}"
                 )
-            creation = self.get_thread_creation_record(str(row["creation_idempotency_key"]))
-            if creation.delegation_id is not None:
-                self._freeze_collaboration_member_change_transaction(
-                    connection, creation.delegation_id, "member.ready",
-                )
             updated = _fetch_execution_intent_row(connection, admission_idempotency_key)
             if updated is None:
                 # 防御性兜底：同事务内已确认存在。
@@ -760,7 +755,7 @@ class ExecutionIntentMixin:
             return self._thread_execution_intent_from_row(updated)
 
     def validate_initial_execution_readiness(self, intent: ThreadExecutionIntent) -> None:
-        """claim、binder、bound 共用同库精确 creation/member/preimage 闸门。"""
+        """claim、binder、bound 共用同库精确 creation/preimage 闸门。"""
         self._ensure_open()
         current = self.get_initial_execution_intent(intent.admission_idempotency_key)
         frozen_fields = (
@@ -770,10 +765,6 @@ class ExecutionIntentMixin:
         if any(getattr(current, name) != getattr(intent, name) for name in frozen_fields):
             raise RuntimeError("initial execution readiness intent 冻结快照已漂移")
         creation = self.get_thread_creation_record(intent.creation_idempotency_key)
-        if (creation.delegation_id is None) != (
-            creation.collaboration_precondition_revision is None and creation.membership_preimage_hash is None
-        ):
-            raise RuntimeError("initial execution readiness creation membership identity 不一致")
         expected_hash = compute_initial_execution_binding_preimage_hash(
             admission_idempotency_key=intent.admission_idempotency_key,
             session_id=intent.session_id, thread_id=intent.thread_id,
@@ -795,8 +786,3 @@ class ExecutionIntentMixin:
             "SELECT 1 FROM thread_catalog WHERE thread_id=? AND kind='child'", (intent.thread_id,),
         ).fetchone() is None:
             raise RuntimeError("initial execution readiness child catalog 缺失")
-        if creation.delegation_id is not None:
-            member = self.get_collaboration_member(creation.delegation_id)
-            if (member.state != "published" or member.child_thread_id != intent.thread_id
-                or member.coordinator_session_id != intent.session_id):
-                raise RuntimeError("initial execution readiness collaboration owner integrity error")

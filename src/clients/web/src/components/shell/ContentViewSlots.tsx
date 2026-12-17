@@ -2,7 +2,7 @@ import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t } from '../../../../shared/core/i18n/index.js';
 import type { RequestLogNavigation } from "../../hooks/runtime/useRequestLogNavigation";
 import type { TraceNavigation } from "../../hooks/runtime/useTraceNavigation";
-import type { SessionViewState } from "../../state/sessionViewState";
+import type { DisclosureOverrides } from "../../state/timeline/transcriptNodes";
 import {
   lazy,
   Suspense,
@@ -91,7 +91,7 @@ interface ContentViewSlotsProps extends Pick<
   onRetryRequestLogs: () => void;
   conversations: ConversationView[];
   activeTurnTimeline: SessionTurnTimeline | null;
-  sessionViewStates: Map<string, SessionViewState>;
+  initialDisclosures?: DisclosureOverrides;
 }
 
 function ContentViewSlot({
@@ -168,7 +168,7 @@ export default function ContentViewSlots({
   onRetryRequestLogs,
   conversations,
   activeTurnTimeline,
-  sessionViewStates,
+  initialDisclosures,
   onLoadOlderMessages,
   onLoadNewerMessages,
   onLoadLatestMessages,
@@ -290,11 +290,7 @@ export default function ContentViewSlots({
           onReplayTurn={onReplayTurn}
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
-          viewState={
-            activeSessionCacheKey
-              ? sessionViewStates.get(activeSessionCacheKey) ?? null
-              : null
-          }
+          initialDisclosures={initialDisclosures}
           onViewStateChange={onViewStateChange}
           onViewStateRestoreStatus={onViewStateRestoreStatus}
           onNavigationNoticeChange={onNavigationNoticeChange}

@@ -19,6 +19,18 @@ on:
         description: "Windows 渠道有效期（UTC ISO 时间）"
         type: string
         required: false
+      linux-online-source:
+        description: "允许在线升级的已验收 Linux 来源提交 SHA，可用空格分隔。首个固定版本留空。"
+        type: string
+        required: false
+      linux-sequence:
+        description: "Linux 渠道发布序号"
+        type: string
+        required: false
+      linux-expires-at:
+        description: "Linux 渠道有效期（UTC ISO 时间）"
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -72,7 +84,7 @@ jobs:
       - run: bun run worktree setup release --scopes=root
       - run: git fetch origin 'refs/boxteam/releases/*:refs/boxteam/releases/*'
 
-      - name: 发布固定组件、Windows 渠道和 npm 入口
+      - name: 发布固定组件、平台渠道和 npm 入口
         env:
           GH_TOKEN: ${{ github.token }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -84,25 +96,38 @@ jobs:
           ONLINE_SOURCES: ${{ inputs.online-source }}
           CHANNEL_SEQUENCE: ${{ inputs.sequence }}
           CHANNEL_EXPIRES_AT: ${{ inputs.expires-at }}
+          LINUX_ONLINE_SOURCES: ${{ inputs.linux-online-source }}
+          LINUX_CHANNEL_SEQUENCE: ${{ inputs.linux-sequence }}
+          LINUX_CHANNEL_EXPIRES_AT: ${{ inputs.linux-expires-at }}
         run: |
           set -euo pipefail
           : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}" "${COMPONENT_URL:?}" "${COMPONENT_STORAGE:?}"
           [[ "$COMPONENT_URL" == https://*/ && "$COMPONENT_STORAGE" == /* && -d "$COMPONENT_STORAGE" ]]
           [[ "$RELEASE_TAG" == "v$(jq -r .version package.json)" ]]
-          read -r -a commits <<< "$ONLINE_SOURCES"
-          arguments=()
-          if [[ "${#commits[@]}" -gt 0 ]]; then
-            [[ "$CHANNEL_SEQUENCE" =~ ^[1-9][0-9]*$ && -n "$CHANNEL_EXPIRES_AT" ]]
-            node --input-type=module -e 'const [sequence, expiry] = process.argv.slice(1); if (!Number.isSafeInteger(Number(sequence)) || !(Date.parse(expiry) > Date.now())) process.exit(1)' "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
+          channel_arguments() {
+            local -n arguments="$1"
+            local sources="$2" sequence="$3" expiry="$4"
+            local -a commits
+            local commit
+            read -r -a commits <<< "$sources"
+            if [[ "${#commits[@]}" -eq 0 ]]; then
+              [[ -z "$sequence" && -z "$expiry" ]]
+              return
+            fi
+            [[ "$sequence" =~ ^[1-9][0-9]*$ && -n "$expiry" ]]
+            node --input-type=module -e 'const [sequence, expiry] = process.argv.slice(1); if (!Number.isSafeInteger(Number(sequence)) || !(Date.parse(expiry) > Date.now())) process.exit(1)' "$sequence" "$expiry"
+            arguments=(--channel stable --sequence "$sequence" --expires-at "$expiry")
             for commit in "${commits[@]}"; do
               [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
               bun run --silent release:policy compare "$commit" "$RELEASE_TAG" |
                 jq -e '.source_in_release_window and all(.contracts[]; .status == "unchanged")' >/dev/null
               arguments+=(--from "$commit")
             done
-          else
-            [[ -z "$CHANNEL_SEQUENCE" && -z "$CHANNEL_EXPIRES_AT" ]]
-          fi
+          }
+          windows_channel=()
+          linux_channel=()
+          channel_arguments windows_channel "$ONLINE_SOURCES" "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
+          channel_arguments linux_channel "$LINUX_ONLINE_SOURCES" "$LINUX_CHANNEL_SEQUENCE" "$LINUX_CHANNEL_EXPIRES_AT"
           key="$(mktemp "${RUNNER_TEMP}/boxteam-component-key.XXXXXX")"
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$SIGNING_KEY" > "$key"
@@ -116,7 +141,7 @@ jobs:
 
           windows=artifacts/boxteam-windows-x64-unsigned
           linux=artifacts/boxteam-linux-x64-unsigned
-          publish_component "$linux/component-release" --npm-component-url "$COMPONENT_URL" > "$linux/component-release/publication.json"
+          publish_component "$linux/component-release" --npm-component-url "$COMPONENT_URL" --npm-channel stable > "$linux/component-release/publication.json"
           publish_component "$windows/component-release" > "$windows/component-release/publication.json"
           for publication in "$linux/component-release/publication.json" "$windows/component-release/publication.json"; do
             object="$(jq -r .manifest "$publication")"
@@ -171,7 +196,9 @@ jobs:
           npm_pack "$linux/component-release/npm-tarballs/boxteam-runtime-linux-x64-$version.tgz"
           npm_pack "$linux/tarballs/boxteam-$version.tgz"
 
-          if [[ "${#arguments[@]}" -gt 0 ]]; then
-            publish_component "$windows/component-release" --channel stable \
-              --sequence "$CHANNEL_SEQUENCE" --expires-at "$CHANNEL_EXPIRES_AT" "${arguments[@]}"
+          if [[ "${#windows_channel[@]}" -gt 0 ]]; then
+            publish_component "$windows/component-release" "${windows_channel[@]}"
+          fi
+          if [[ "${#linux_channel[@]}" -gt 0 ]]; then
+            publish_component "$linux/component-release" "${linux_channel[@]}"
           fi

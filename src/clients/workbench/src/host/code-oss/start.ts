@@ -1,5 +1,6 @@
 import { create, URI, commands } from '../../../upstream/src/vs/workbench/workbench.web.main.internal.js';
 import { gitWindowParameter } from '../../workspace/gitWindow.js';
+import { registerInstalledUpdateService } from './installedUpdates.js';
 import { isWindowFilePayloadKey } from './windowFile.js';
 import { rejectNativeProject } from './workspace.js';
 
@@ -16,6 +17,7 @@ export function startCodeOss(container: HTMLElement): void {
     history.replaceState(history.state, '', initialUrl.href);
   }
   const profile = initialUrl.searchParams.get('profile');
+  registerInstalledUpdateService();
   create(container, {
     configurationDefaults: {
       'window.menuBarVisibility': 'visible',

@@ -110,7 +110,7 @@ async def search_workspace(
         raise HTTPException(status_code=409, detail={**error.detail(), "requery": True}) from error
     except WorkspaceMessageSearchCursorError as error:
         raise HTTPException(status_code=400 if error.code == "invalid_turn_cursor" else 409,
-                            detail={**error.detail(), "requery": True}) from error
+                            detail=error.detail()) from error
     except LLMRequestLogError as error:
         raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
                             detail={**error.detail(), "requery": error.cursor_rejected}) from error

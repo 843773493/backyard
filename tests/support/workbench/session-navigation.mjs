@@ -16,7 +16,7 @@ async function openSessionPanel(page, { workspaceId, sessionId }, name, selector
 }
 
 export function openSessionThreads(page, owner) {
-  return openSessionPanel(page, owner, 'Thread', '.child-thread-panel');
+  return openSessionPanel(page, owner, '线程', '.child-thread-panel');
 }
 
 export function openSessionTeams(page, owner) {

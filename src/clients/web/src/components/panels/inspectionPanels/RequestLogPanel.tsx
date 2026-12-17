@@ -1,3 +1,5 @@
+import ListFeedback from '../../feedback/ListFeedback.js';
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import React, { useMemo, useState, useLayoutEffect, useRef } from "react";
@@ -136,6 +138,7 @@ export default function RequestLogPanel({
       <div className="panel-header">
         <div className="panel-title">{t("inspection.request.title")}</div>
         <div className="panel-header-meta">
+          {error && logs.length > 0 && <PanelFeedback message={t("inspection.request.loadFailed") + " · " + error} retry={onRetryRequestLogs} retrying={loading} />}
           <span>{t("inspection.request.logs", formatNumber(logs.length))}</span>
           <span>{t("inspection.request.shown", formatNumber(renderedLogs.length))}</span>
           <span>{t("inspection.request.order")}</span>
@@ -145,21 +148,7 @@ export default function RequestLogPanel({
       </div>
 
 
-      {error ? (
-        <div className="panel-feedback" role="alert">
-          <div className="error-title">{t("inspection.request.loadFailed")}</div>
-          <div className="error-message failure-summary">{failureSummary(error)}</div>
-          <button
-            type="button"
-            className="button-with-icon bt-error-action"
-            onClick={onRetryRequestLogs}
-          >
-
-            {t("inspection.request.retry")}
-          </button>
-        </div>
-      ) : null}
-
+      {error && !logs.length ? <ListFeedback kind="error" message={t("inspection.request.loadFailed") + " · " + error} retry={onRetryRequestLogs} retrying={loading} /> : null}
       {logs.length > 0 ? (
         <div
           className="panel-list"

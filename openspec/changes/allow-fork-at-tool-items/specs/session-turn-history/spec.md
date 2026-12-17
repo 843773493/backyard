@@ -20,6 +20,8 @@ Turn acceptance identity、`turn_ordinal`、root item、history view 和 `final_
 
 历史 owner SHALL 用同一冻结选集投影导入的 Turn、工具声明、真实结果与活动证据。截点内的 Turn 保留原根、身份和已选成员，原历史元数据保留用于审计。仅当终态事实属于该冻结边界且最终正文入选时才投影正常最终回复。真实运行状态、耗时结算、最终指针及未选结果不得从来源 Turn 后续状态推断或补读。仍未结算的导入 Turn 在目标中按只读截断历史呈现，没有目标运行 Job 或恢复入口。请求专用回执不进入 Turn 历史正文、工具结果目录、活动计数或成功状态。
 
+截断历史的公开 Turn 状态 SHALL 为 `truncated`，完成时间及整轮耗时为空。Workbench 在所属 Turn 的过程标题显示该状态。已选实际工具结果及已提交的 `completed_empty` 任务根保留各自的原有语义。
+
 #### Scenario: 来源工具后来完成但分支保留截点
 
 - **WHEN** 源 Turn 尚在等待 B 时用户从 B 参数 Fork，源 Turn 后来完成并返回结果与最终回复，用户刷新或重新打开目标

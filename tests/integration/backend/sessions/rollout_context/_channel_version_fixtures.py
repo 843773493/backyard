@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.services.infrastructure.rollout_context.assembly.content_store import (
-    load_snapshot,
-)
 from app.services.infrastructure.rollout_context.storage import schema
+from app.services.infrastructure.rollout_context.storage.migrations.assembly.content_dag_through_v56 import (
+    expand_snapshot_content,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     EXECUTION_QUEUE_SCHEMA_SQL,
 )
+from tests.support.rollout.context_registry import restore_rollout_v44
 
 
 def create_legacy_team_observations(connection: sqlite3.Connection) -> None:
@@ -22,6 +24,7 @@ def create_legacy_team_observations(connection: sqlite3.Connection) -> None:
 
 def restore_schema26(connection: sqlite3.Connection) -> None:
     """移除27版的调度与留言结构，保留原队列及历史。"""
+    restore_rollout_v44(connection)
     # 这些历史 fixture 没有团队投递；不能将新 hash 内容伪装成旧正文。
     create_legacy_team_observations(connection)
     assert connection.execute("SELECT 1 FROM execution_queue WHERE composer_operation_id IS NOT NULL LIMIT 1").fetchone() is None
@@ -112,7 +115,11 @@ def restore_schema22(connection: sqlite3.Connection) -> None:
 def restore_schema21(connection: sqlite3.Connection) -> None:
     restore_schema22(connection)
     for key, raw in connection.execute("SELECT assembly_id,snapshot_json FROM context_assemblies").fetchall():
-        connection.execute("UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?", (canonical_json_bytes(load_snapshot(connection, raw)).decode(), key))
+        manifest = json.loads(raw)
+        assert manifest.pop("_storage_format") == "assembly_content_v1"
+        original = expand_snapshot_content(connection, manifest)
+        connection.execute("UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=?",
+                           (canonical_json_bytes(original).decode(), key))
     connection.execute("DROP TABLE assembly_content_nodes")
     connection.execute("UPDATE database_meta SET schema_version=21")
     connection.execute("UPDATE schema_migrations SET to_version=21,migration_name='rollout_sqlite_v21',migration_checksum=? WHERE from_version=0", (hashlib.sha256(b"rollout_sqlite_v21").hexdigest(),))
@@ -124,7 +131,7 @@ def restore_schema20(connection: sqlite3.Connection) -> None:
     connection.executescript("""
         ALTER TABLE messages RENAME TO messages_v21;
         DROP INDEX messages_turn_index;
-        DROP INDEX messages_role_index;
+        DROP INDEX IF EXISTS messages_role_index;
         DROP INDEX messages_offset_index;
         DROP INDEX messages_execution_index;
         DROP INDEX messages_logical_identity;

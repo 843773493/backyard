@@ -20,6 +20,7 @@ from app.api.deps import get_job_service, get_message_stream_store, get_session_
 from app.api.message_stream import _public_event_json, _public_snapshot
 from app.api.message_stream import router as message_stream_router
 from app.core.path_utils import get_session_path_resolver
+from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.trace_middleware import TraceMiddleware
 from app.services.infrastructure import message_stream_store as store_module
 from app.services.infrastructure.message_stream_store import MessageStreamStore
@@ -53,6 +54,7 @@ def message_stream_api() -> tuple[FastAPI, MessageStreamStore, str, str]:
     seed_catalog_session_bundle(sessions_root, session_id)
 
     store = MessageStreamStore(path_resolver=resolver)
+    gate = SessionLifecycleGate(sessions_root)
     api = FastAPI()
     api.add_middleware(TraceMiddleware)
     api.include_router(message_stream_router, prefix="/api/v1")
@@ -62,6 +64,7 @@ def message_stream_api() -> tuple[FastAPI, MessageStreamStore, str, str]:
     )
     api.dependency_overrides[get_session_service] = lambda: SimpleNamespace(
         resolve_main_thread=AsyncMock(side_effect=resolver.main_thread_id),
+        session_read_admission=gate.shared,
     )
     try:
         yield api, store, session_id, turn_id

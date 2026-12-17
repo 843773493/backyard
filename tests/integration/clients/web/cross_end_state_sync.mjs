@@ -32,7 +32,7 @@ const closeObservers = [];
 const transcriptFrames = [[], []];
 const transcriptSubscriptions = [[], []];
 const selectionFrames = [[], []];
-const noticeWire = { frames: [[], []], ended: [[], []] };
+const noticeWire = { frames: [[], []], ended: [[], []], active: [] };
 const transcriptRequests = { initialize: [], activity: [], recovery: [] };
 let transcriptPhase = "initialize";
 
@@ -175,9 +175,12 @@ try {
           if (isNotice(request) && frame.event === "notice_state") noticeWire.frames[index].push(frame.data);
         },
         end(request, frame) {
-          if (isNotice(request) && frame) noticeWire.ended[index].push(frame);
+          if (isNotice(request)) noticeWire.ended[index].push({
+            request, type: frame?.type ?? "unsubscribe", status: frame?.status,
+          });
         },
       });
+      noticeWire.active[index] = monitor.active;
       context.addCleanup(`提示观察 ${index}`, monitor.dispose);
     }
     if (scope === "transcript") {
@@ -314,9 +317,9 @@ try {
     const secondGoal = await showTasks(second);
     await expect(firstGoal).toContainText("待编辑的暂停目标", { timeout: 35_000 });
     await slash(first, "/goal edit");
-    const editor = pages[0].getByRole("dialog", { name: "编辑 Goal", exact: true });
+    const editor = pages[0].getByRole("dialog", { name: "编辑会话目标", exact: true });
     await editor.getByRole("textbox").fill("跨 Gateway 同步目标");
-    await editor.getByRole("button", { name: "保存 Goal", exact: true }).click();
+    await editor.getByRole("button", { name: "保存会话目标", exact: true }).click();
     await expect(editor).toHaveCount(0);
     for (const row of [firstGoal, secondGoal]) await expect(row).toContainText("跨 Gateway 同步目标", { timeout: 35_000 });
     await expect(secondGoal).toContainText("暂停", { timeout: 35_000 });
@@ -729,7 +732,16 @@ try {
         { label, calls: [{ id: label, name: "task", arguments: { description: "验证跨 Gateway 失败提示", agent_id: "missing-test-agent" } }] },
         { label: `${label}-completed`, text: reply },
       ], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
+      const accepted = pages[0].waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === root + "/messages");
       await slash(first, label);
+      const response = await accepted;
+      assert.equal(response.status(), 200, await response.text());
+      const { job_id: job } = (await response.json()).data;
+      assert(job, "提示场景必须启动自己的 Job");
+      // 回复字节在终态之前就可见；归档前先核对执行已完成，避免中断最后一轮。
+      await expect.poll(async () => (await api(pages[0], "/api/v1/jobs/" + job)).body.data.status,
+        { timeout: 35_000 }).toBe("completed");
       await expect(first.getByText(reply, { exact: true })).toBeVisible({ timeout: 35_000 });
       for (const pane of [first, second]) await expect(summary(pane)).toHaveText("提示 1", { timeout: 25_000 });
     };
@@ -745,46 +757,87 @@ try {
     for (const pane of [first, second]) await expect(summary(pane)).toHaveCount(0);
     await expect.poll(() => noticeWire.frames[1].at(-1)?.acknowledged_ids).toEqual(receipt.acknowledged_ids);
     const body = JSON.stringify({ notice_ids: receipt.acknowledged_ids });
+    await produceNotice("notice-readable-while-archived");
+    await summary(first).click();
+    await expect(failure(first)).toBeVisible();
     await navigation(pages[1], "archive_session", { target_node_id: owner.sessionId });
     await expect(first.getByTestId("composer-input")).toBeHidden();
+    await expect(first.getByText("notice-readable-while-archived 已完成", { exact: true })).toBeVisible();
+    await expect(summary(first)).toHaveText("提示 1");
+    if (await summary(first).getAttribute("aria-expanded") === "false") await summary(first).click();
+    await expect(failure(first)).toBeVisible();
+    await expect(first.locator('[data-status-panel="system"]').getByRole("button", { name: "关闭提示" })).toHaveCount(0);
     const archived = await api(pages[1], root + "/status-notices/state", { method: "POST", body });
     assert.deepEqual(archived.body.data.acknowledged_ids, receipt.acknowledged_ids);
     await navigation(pages[1], "restore_session", { target_node_id: owner.sessionId });
     for (const pane of [first, second]) {
       await expect(pane.getByTestId("composer-input")).toBeEditable();
-      await expect(summary(pane)).toHaveCount(0);
+      await expect(summary(pane)).toHaveText("提示 1");
     }
 
     result.phase = "composer-notices-revoke";
     await produceNotice("notice-authorization-revoked");
-    await summary(first).click();
+    if (await summary(first).getAttribute("aria-expanded") !== "true") await summary(first).click();
     await expect(failure(first)).toBeVisible();
     const path = "/api/gateway/config/sources/gateway_mutable_override";
     const native = required("BOXTEAM_SYNC_NATIVE_URL");
     const credential = await fetch(native + "/api/gateway/auth/local-credential");
     assert(credential.ok);
     const nativeHeaders = { "X-Local-Token": (await credential.json()).data.token };
-    const config = await fetch(native + path, { headers: nativeHeaders });
-    assert(config.ok);
-    const source = (await config.json()).data;
+    const readSource = async () => {
+      const config = await fetch(native + path, { headers: nativeHeaders });
+      assert(config.ok);
+      return (await config.json()).data;
+    };
+    const writeSource = async (source, jsonc, idempotency_key) => {
+      const changed = await fetch(native + path, { method: "PUT", headers: { ...nativeHeaders, "Content-Type": "application/json" }, body: JSON.stringify({
+        gateway_id: owner.gatewayId, source_key: source.source_key, jsonc,
+        base_file_digest: source.file_digest, base_layer_revision: source.layer_revision, base_layer_digest: source.layer_digest,
+        expected_active_revision: source.active_revision, expected_active_digest: source.active_digest,
+        idempotency_key,
+      }) });
+      assert(changed.ok, changed.ok ? undefined : await changed.text());
+      assert.equal((await changed.json()).data.edit.state, "active");
+    };
+    const source = await readSource();
     const jsonc = applyEdits(source.jsonc, modify(source.jsonc, ["settings", "gateway", "permissions", "federation"], {
       default_effect: "allow", rules: [{ capability: "read", effect: "deny", principal_ref: required("BOXTEAM_SYNC_ENTRY_PRINCIPAL") }],
     }, { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
-    const changed = await fetch(native + path, { method: "PUT", headers: { ...nativeHeaders, "Content-Type": "application/json" }, body: JSON.stringify({
-      gateway_id: owner.gatewayId, source_key: source.source_key, jsonc,
-      base_file_digest: source.file_digest, base_layer_revision: source.layer_revision, base_layer_digest: source.layer_digest,
-      expected_active_revision: source.active_revision, expected_active_digest: source.active_digest,
-      idempotency_key: "composer-notices-revoke-entry-read",
-    }) });
-    assert(changed.ok, changed.ok ? undefined : await changed.text());
-    assert.equal((await changed.json()).data.edit.state, "active");
+    const activeNoticeRequests = [...noticeWire.active[0].keys()].filter(request => request.path === root + "/status-notices/events");
+    assert(activeNoticeRequests.length, "撤权前必须已建立真实提醒订阅");
+    await writeSource(source, jsonc, "composer-notices-revoke-entry-read");
     const read = await api(pages[0], root + "/status-notices/state", { method: "POST", body }, 403);
     const write = await api(pages[0], root + "/status-notices/acknowledged", { method: "PUT", body }, 403);
-    await expect.poll(() => noticeWire.ended[0].some(frame => frame.status === 403), { timeout: 20_000 }).toBe(true);
+    // 选择观察和提示观察可任一先收到撤权。前者先到时客户端会主动释放同一逻辑订阅。
+    await expect.poll(() => activeNoticeRequests.every(request => noticeWire.ended[0].some(event =>
+      event.request === request && (event.status === 403 || event.type === "unsubscribe"))), { timeout: 20_000 }).toBe(true);
     await expect(failure(first)).toHaveCount(0);
+    await expect(first.getByText("notice-authorization-revoked 已完成", { exact: true })).toHaveCount(0);
+    await expect(second.getByText("notice-authorization-revoked 已完成", { exact: true })).toBeVisible();
     await expect(summary(second)).toHaveText("提示 1");
+
+    result.phase = "composer-notices-restore-authorization";
+    await writeSource(await readSource(), source.jsonc, "composer-notices-restore-entry-read");
+    const availability = first.locator('[data-status-section="availability"]');
+    const retry = first.locator('[data-status-panel="availability"]').getByRole("button", { name: "重试同步" });
+    if (await availability.isVisible() && await availability.getAttribute("aria-expanded") === "false") await availability.click();
+    if (await retry.isVisible()) await retry.click();
+    await expect(first.getByText("notice-authorization-revoked 已完成", { exact: true })).toBeVisible({ timeout: 25_000 });
+    await expect(summary(first)).toHaveAttribute("aria-expanded", "false");
+    await expect(failure(first)).toBeHidden();
+    const restoredSummary = await summary(first).innerText();
+    if (restoredSummary !== "提示 1") {
+      await summary(first).click();
+      const panel = first.locator('[data-status-panel="system"]');
+      result.restoredNoticeDetails = { text: await panel.innerText(), accessibility: await panel.ariaSnapshot() };
+      await summary(first).click();
+    }
+    await expect(summary(first)).toHaveText("提示 1");
     result.composerNotices = { confirmedRequestId: response.headers()["x-request-id"], archivedAndRestored: true,
-      revokedRead: read.status, revokedWrite: write.status, revokedObservation: true, survivingObservation: true };
+      revokedRead: read.status, revokedWrite: write.status, revokedObservation: true, survivingObservation: true,
+      observationSettlement: noticeWire.ended[0].filter(event => activeNoticeRequests.includes(event.request))
+        .map(({ type, status }) => ({ type, status })),
+      recoveredWithoutReopeningDetail: true };
   }
   if (scope === "archive") {
     const pageSize = 24;
@@ -881,7 +934,7 @@ try {
     assert(saved);
     result.phase = "archive-thread-picker";
     await pages[0].setViewportSize({ width: 760, height: 850 });
-    const menu = pages[0].locator(".action-widget:visible");
+    const menu = pages[0].locator(".boxteam-search-dropdown");
     const filter = menu.getByRole("combobox");
     const firstMenu = await timed(async () => {
       await first.locator(".native-thread-picker").click();
@@ -927,7 +980,7 @@ try {
     const oldHit = quick.locator(`[data-quick-input-id^="${threadUri}#"]`).filter({ hasText: childMessage });
     await expect(oldHit).toHaveCount(1);
     await remote.getByRole("button", { name: "切换会话资源", exact: true }).click();
-    await remote.getByRole("tab", { name: "Thread", exact: true }).click();
+    await remote.getByRole("tab", { name: "线程", exact: true }).click();
     const archivalRoute = `**${root}/threads/${child}/archival`;
     let droppedArchiveResponse = false;
     await pages[1].route(archivalRoute, async route => {
@@ -937,8 +990,8 @@ try {
       await route.abort("failed");
     }, { times: 1 });
     await remote.locator(`article[data-thread-id="${child}"] .child-thread-main`).click({ button: "right" });
-    await pages[1].getByRole("menuitem", { name: "归档 Thread", exact: true }).click({ delay: 150 });
-    await expect(remote).toContainText("Thread 已归档", { timeout: 15_000 });
+    await pages[1].getByRole("menuitem", { name: "归档线程", exact: true }).click({ delay: 150 });
+    await expect(remote).toContainText("线程已归档", { timeout: 15_000 });
     assert(droppedArchiveResponse);
     await remote.getByRole("button", { name: "切换会话资源", exact: true }).click();
     await oldHit.click();
@@ -949,7 +1002,7 @@ try {
     });
     assert.deepEqual(freshSearch.body.data.items, []);
     for (const pane of [picked.value, remote]) {
-      await expect(pane).toContainText("Thread 已归档");
+      await expect(pane).toContainText("线程已归档");
       await expect(pane.getByTestId("composer-input")).toBeHidden();
       await expect(pane.locator(".native-thread-picker .codicon-archive")).toBeVisible();
     }
@@ -960,10 +1013,10 @@ try {
     const summaries = (await api(pages[0], root + "/child-threads")).body.data.items;
     assert.deepEqual(summaries.map(item => item.thread_id), [sibling]);
     // 在丢失响应的同一标签上反向操作，必须一次恢复而非重发归档。
-    await remote.getByRole("button", { name: "恢复 Thread", exact: true }).click();
+    await remote.getByRole("button", { name: "恢复线程", exact: true }).click();
     await expect(remote.getByTestId("composer-input")).toHaveValue("另一个浏览器的独立草稿");
     await setArchive(child, true);
-    await expect(remote).toContainText("Thread 已归档");
+    await expect(remote).toContainText("线程已归档");
     result.phase = "archive-scale-setup";
     const archivedThreads = [], archivedSessions = [forkedSession];
     for (let index = 0; index <= pageSize; index++) {
@@ -984,10 +1037,10 @@ try {
     assert.deepEqual((await api(pages[0], root + "/child-threads")).body.data.items.map(item => item.thread_id), [sibling]);
     result.phase = "archive-thread-pagination";
     await picked.value.getByRole("button", { name: "切换会话资源", exact: true }).click();
-    await picked.value.getByRole("tab", { name: "Thread", exact: true }).click();
+    await picked.value.getByRole("tab", { name: "线程", exact: true }).click();
     const threads = picked.value.locator(".child-thread-panel");
     const threadPage = await timed(async () => {
-      await threads.getByRole("button", { name: "已归档 Thread", exact: true }).click();
+      await threads.getByRole("button", { name: "已归档线程", exact: true }).click();
       await expect(threads.locator("article[data-thread-id]")).toHaveCount(pageSize);
     });
     const nextThreads = await timed(async () => {
@@ -1003,7 +1056,7 @@ try {
     await expect.poll(() => pages[1].evaluate(async () => {
       try { await fetch("/api/gateway/health"); return false; } catch { return true; }
     })).toBe(true);
-    await picked.value.getByRole("button", { name: "恢复 Thread", exact: true }).click();
+    await picked.value.getByRole("button", { name: "恢复线程", exact: true }).click();
     await expect(picked.value.getByTestId("composer-input")).toHaveValue("归档期间保留的草稿");
     await pages[1].context().setOffline(false);
     await expect(remote.getByTestId("composer-input")).toHaveValue("另一个浏览器的独立草稿", { timeout: 35_000 });

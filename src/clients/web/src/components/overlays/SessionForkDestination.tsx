@@ -1,21 +1,34 @@
-import { useEffect, useState } from "react";
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import ListFeedback from '../feedback/ListFeedback.js';
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { listSessionCatalogChildren } from "../../api/session/sessionCatalog";
-import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
+import { workspaceRequestKey, type GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import type { GatewayWorkspace, SessionCatalogNode, SessionForkCreationKind } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
 
 type Folder = Pick<SessionCatalogNode, "kind" | "node_id" | "name" | "session_id">;
 
-export function SessionForkDestination({ workspaces, workspace, creationKind, disabled, onWorkspace, onChange }: {
-  workspaces: readonly (GatewayWorkspace & GatewayWorkspaceRequestTarget)[];
-  workspace: GatewayWorkspace;
+type DestinationWorkspace = GatewayWorkspace & GatewayWorkspaceRequestTarget;
+export type ShowForkWorkspaceMenu = (anchor: HTMLButtonElement, options: {
+  label: string;
+  selected: string;
+  items: readonly { id: string; label: string; description?: string; disabled: boolean; workspace: DestinationWorkspace }[];
+  onSelect: (option: { workspace: DestinationWorkspace }) => void;
+}) => () => void;
+
+export function SessionForkDestination({ workspaces, workspace, creationKind, disabled, showWorkspaceMenu, onWorkspace, onChange }: {
+  workspaces: readonly DestinationWorkspace[];
+  workspace: DestinationWorkspace;
   creationKind: SessionForkCreationKind;
   disabled: boolean;
-  onWorkspace: (workspace: GatewayWorkspace, uri: string) => void;
+  showWorkspaceMenu: ShowForkWorkspaceMenu;
+  onWorkspace: (workspace: DestinationWorkspace, uri: string) => void;
   onChange: (uri: string, label: string) => void;
 }) {
-  const key = gatewayWorkspaceKey(workspace);
+  const closeMenu = useRef<() => void>(undefined);
+  useLayoutEffect(() => () => closeMenu.current?.(), [workspaces, disabled, creationKind]);
+  const label = t('navigation.fork.destinationWorkspace');
   const [folders, setFolders] = useState<Folder[]>([]);
   const [page, setPage] = useState<{ items: SessionCatalogNode[]; cursor?: string | null }>();
   const [more, setMore] = useState<string>();
@@ -26,7 +39,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
 
   useEffect(() => {
     const abort = new AbortController();
-    void listSessionCatalogChildren(0, workspace, parent?.node_id, more, { signal: abort.signal })
+    void listSessionCatalogChildren(0, workspace, parent?.node_id, more, { signal: abort.signal, requireCurrent: true })
       .then(result => {
         if (!abort.signal.aborted) setPage(prior => ({
           items: more ? [...(prior?.items ?? []), ...result.items] : result.items,
@@ -42,17 +55,31 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
     setMore(undefined);
     setError(undefined);
   };
+  const retry = () => {
+    setError(undefined);
+    setAttempt(value => value + 1);
+  };
   return <div className="fork-option-content">
-    <label className="session-name-field"><span>{t("navigation.fork.destinationWorkspace")}</span>
-      <select value={key} disabled={disabled} onChange={event => {
-        const target = workspaces.find(item => gatewayWorkspaceKey(item) === event.target.value);
-        if (target) onWorkspace(target, creationKind === "new_session_main" ? `${root(target)}/session` : "");
-      }}>
-        {workspaces.map(item => <option key={gatewayWorkspaceKey(item)} value={gatewayWorkspaceKey(item)}
-          disabled={!item.gateway_connection_id && item.status !== "ready"}>{item.name}</option>)}
-      </select>
-    </label>
+    <div className="session-name-field"><span>{label}</span>
+      <button type="button" className="boxteam-search-trigger" aria-label={`${label} · ${workspace.name}`}
+        aria-haspopup="listbox" aria-expanded="false" disabled={disabled} onClick={event => {
+          closeMenu.current = showWorkspaceMenu(event.currentTarget, {
+            label, selected: workspaceRequestKey(workspace),
+            items: workspaces.map(item => ({
+              id: workspaceRequestKey(item), label: item.name, workspace: item,
+              description: item.remote_gateways.find(route => route.gateway_connection_id === item.gateway_connection_id)?.name
+                ?? (workspaces.some(other => other !== item && other.name === item.name) ? item.workspace_id : undefined),
+              disabled: !item.gateway_connection_id && item.status !== 'ready',
+            })),
+            onSelect: ({ workspace: target }) => onWorkspace(target,
+              creationKind === 'new_session_main' ? `${root(target)}/session` : ''),
+          });
+        }}>
+        <span>{workspace.name}</span><span className="codicon codicon-chevron-down" aria-hidden="true" />
+      </button>
+    </div>
     <div className="fork-destination-path">
+      {page && error && <PanelFeedback message={error} retry={retry} retrying={disabled} />}
       {parent && <button type="button" disabled={disabled} onClick={() => navigate(folders.slice(0, -1))}>
         <span className="codicon codicon-arrow-up" aria-hidden="true" /> {t("navigation.fork.parentFolder")}
       </button>}
@@ -63,10 +90,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
         parent ? `${workspace.name} / ${folders.map(folder => folder.name).join(" / ")}` : workspace.name,
       )}>{t("navigation.fork.useFolder")}</button>}
     </div>
-    {error ? <p className="bt-error-notice" role="alert">{error} <button type="button" className="bt-error-action" disabled={disabled} onClick={() => {
-      setError(undefined);
-      setAttempt(value => value + 1);
-    }}>{t("navigation.fork.retryTasksRead")}</button></p> : !page ? <p role="status">{t("navigation.fork.loadingDestinations")}</p> : <>
+    {error && !page ? <ListFeedback kind="error" message={error} retry={retry} retrying={disabled} /> : !page ? <ListFeedback kind="loading" message={t("navigation.fork.loadingDestinations")} /> : <>
       <div className="fork-destination-list">
         {page.items.filter(item => item.state === "active").map(item => <div key={item.node_id}>
           <button type="button" disabled={disabled} title={item.name} onClick={() => {

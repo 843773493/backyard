@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import httpx
+import psutil
 import pytest
 from pydantic import JsonValue
 
@@ -468,22 +469,23 @@ async def test_adoption_checks_process_identity_before_loading_saved_package(
     path = owner._record(owner.key(binding))
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_private(path, record.model_dump_json().encode("utf-8"))
-    process = Mock()
-    process.is_alive.return_value = process_state != "exited"
-    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.AdoptedManagedProcess", Mock(return_value=process))
+    adopt_process = Mock()
+    adopt_process.return_value.is_alive.return_value = True
+    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.AdoptedManagedProcess", adopt_process)
     identity = Mock()
     identity.create_time.return_value = 2.0 if process_state == "reused-pid" else record.created_at
     inspect_identity = Mock(return_value=identity)
-    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.psutil.Process", inspect_identity)
     if process_state == "exited":
+        inspect_identity.side_effect = psutil.NoSuchProcess(record.process_id)
+    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.psutil.Process", inspect_identity)
+    if process_state != "alive-missing-package":
         await owner.adopt()
-        assert not path.exists(), "已退出实例的旧发现记录不要求包仍存在"
-        inspect_identity.assert_not_called()
+        assert not path.exists(), "原实例已退出，接管记录可以退役"
+        adopt_process.assert_not_called()
     else:
-        error = RuntimeError if process_state == "reused-pid" else FileNotFoundError
-        with pytest.raises(error, match="PID 已复用" if process_state == "reused-pid" else "missing.probe"):
+        with pytest.raises(FileNotFoundError, match="missing.probe"):
             await owner.adopt()
-        assert path.exists(), "不能清理仍存活或身份不符的原发现记录"
+        assert path.exists(), "不能清理仍存活的原实例发现记录"
     assert owner.key(binding) not in owner.slots
     assert owner.slots[owner.key(original)].state == "ready"
     assert len(processes) == 1 and processes[0].close.call_count == 0

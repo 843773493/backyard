@@ -8,14 +8,15 @@
 
 # 不可修改内容
 
-- 不得读取 v1 runtime、逐项重分配历史 ID、重算历史业务 hash 或回源读取正文。
+- 不得读取 v1 runtime、逐项重分配历史 ID、重算历史业务 hash 或读取来源当前 view 以填补冻结历史。
 - 不得恢复源 Job、锁、连接、准入或 pending 工具执行。
 
 # 规范
 
 - 当前存储归属由目标 database_meta 决定；历史执行 scope 通过目标本地冻结 binding 授权。
-- 保留历史 ID、时间、事实状态与封存 bytes；新输入只创建当前 owner 的新执行。
+- 保留历史 ID、时间、事实状态及可用性。按选集复制仍留存的精确正文；仅作证明的请求携带历史清单。新输入创建当前 owner 的新执行。
 - 可见前缀与正文依赖闭包分开；A→B→C 不在线回读 A/B。
+- 当前前缀由 `prefix_artifact.py` 直接生成选集制品。`snapshot_copy.py` 仅在恢复携带整库的旧冻结前缀时补做裁剪。受支持的旧 SQLite 从 storage 的同一升级登记选路，只转换待发布的私有候选。
 - 静态结构与迁移SQL唯一定义在 `migrations/`；Python显式加载并保留事务、条件、版本与参数协调。
 
 - `path_scope.py` 持有每个 storage 实例的私有 ContextVar，并唯一解析受其约束的 Thread 身份和 Session/Thread 节点；普通节点交 catalog resolver，冻结来源只读，目标 capability 仅授予冻结 creation record 的节点。

@@ -17,6 +17,7 @@ export type MessageStreamEventType =
   | "tool_call.completed"
   | "tool.started"
   | "tool.completed"
+  | "tool.items_committed"
   | "activity.started"
   | "activity.updated"
   | "activity.completed"

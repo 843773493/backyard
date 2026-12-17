@@ -2,7 +2,7 @@ import type { WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { WorkspacePreviewTab } from "./WorkspaceFilePreviewArea";
-import type { WorkspaceAuxiliaryTab } from "./WorkspaceAuxiliaryPanel";
+import type { SessionResourceTab } from "./SessionResourcePanel";
 import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
 import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
 import { BrowserActivityDialog } from "./BrowserActivity";
@@ -20,8 +20,8 @@ interface WorkspaceRuntimePreviewAreaProps {
   browserWorkspaceTarget?: WorkspaceRequestSelection;
   browserView?: {
     maximized: boolean;
-    resourceTabs: ReadonlyArray<{ tab: WorkspaceAuxiliaryTab; label: string; icon: string }>;
-    onSelectResourceTab: (tab: WorkspaceAuxiliaryTab) => void;
+    resourceTabs: ReadonlyArray<{ tab: SessionResourceTab; label: string; icon: string }>;
+    onSelectResourceTab: (tab: SessionResourceTab) => void;
     onToggleMaximized: () => void;
   };
   onOpenBrowserEditor?: () => void;

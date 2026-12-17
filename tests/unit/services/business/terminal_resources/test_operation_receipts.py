@@ -85,12 +85,14 @@ async def test_unverified_receipt_cannot_succeed_or_release_the_original_operati
         seen.append(active)
         return {"terminal": runtime, "output": "retained"} if entry in {"read", "claim", "finish"} else runtime
 
-    monkeypatch.setattr(terminal_owner.transport, reply_method, returned, raising=False)
-    async with terminal_owner.owner.operation(
-        session_id=SESSION_A, thread_id=THREAD_A, holder_id="receipt-holder", operation_id="receipt-call",
-    ) as operation:
-        with pytest.raises((ValueError, RuntimeError)):
-            await invoke(operation, rid)
+    # 只损坏原 operation 的回执；重启后的独立详情读取应收到健康快照。
+    with monkeypatch.context() as patch:
+        patch.setattr(terminal_owner.transport, reply_method, returned, raising=False)
+        async with terminal_owner.owner.operation(
+            session_id=SESSION_A, thread_id=THREAD_A, holder_id="receipt-holder", operation_id="receipt-call",
+        ) as operation:
+            with pytest.raises((ValueError, RuntimeError)):
+                await invoke(operation, rid)
     original, = seen
     pending, = terminal_owner.leases.leases_for_resource(rid)
     assert pending.lease_id == original.lease_id
@@ -104,7 +106,6 @@ async def test_unverified_receipt_cannot_succeed_or_release_the_original_operati
     current = await terminal_owner.owner.get_resource(rid)
     assert current["reconciliation_status"] == "unknown"
     assert terminal_owner.leases.get_lease(original.lease_id).status == "reconcile_required"
-    assert len(seen) == 1
 
 
 async def test_verified_current_receipt_preserves_envelope_and_normal_operation_release(

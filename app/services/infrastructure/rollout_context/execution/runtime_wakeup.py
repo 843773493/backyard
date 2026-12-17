@@ -130,12 +130,13 @@ class RuntimeWakeupStorageMixin:
     def pending_runtime_wakeups(
         self, session_id: str, thread_id: str,
     ) -> tuple[RuntimeExecutionWakeup, ...]:
+        """恢复未写派发回执的原准入，以及还需恢复的活动执行。"""
         try:
             with self._storage.read_connection(session_id, thread_id, "") as connection:
                 rows = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
-                    "WHERE session_id=? AND thread_id=? AND execution_id IN "
-                    "(SELECT execution_id FROM executions WHERE outcome = 'unknown')",
+                    "WHERE session_id=? AND thread_id=? AND (state='pending' OR execution_id IN "
+                    "(SELECT execution_id FROM executions WHERE outcome='unknown'))",
                     (session_id, thread_id),
                 ).fetchall()
                 ordered = []

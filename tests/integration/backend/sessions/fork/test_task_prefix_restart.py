@@ -13,6 +13,7 @@ import pytest
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
+from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     read_captured_snapshot,
 )
@@ -184,18 +185,20 @@ async def test_task_prefix_hard_restart_reuses_frozen_owner_and_initial_job(
             assert bound["child"]["acceptance_commits"] == before_binding["child"]["acceptance_commits"]
         with closing(SessionControlStore(session_dir / CONTROL_DATABASE_NAME)) as control:
             assert control.connection.execute("SELECT COUNT(*) FROM thread_creation_records").fetchone()[0] == 1
-            assert control.connection.execute("SELECT COUNT(*) FROM collaboration_members").fetchone()[0] == 1
-            member = control.get_collaboration_member(key)
-            assert (member.coordinator_thread_id, member.child_thread_id, member.state) == (thread, child, "published")
+            assert not control.list_team_memberships()
+            record = control.get_thread_creation_record(key)
+            assert (record.delegating_thread_id, record.child_thread_id, record.state) == (thread, child, "published")
         child_call, = await case.plan(session, [{"content": "task-restart-child-result"}], thread_id=child)
     finally:
         _release_match(case, "task-child")
     await _job(case, intent["job_id"])
     await _job(case, (await wait_for_opened_message(case.client, queued))["job_id"])
+    digest = runtime_source_operation_digest(session, thread, f"subagent-result:{key}")
     await _wait_until(lambda: _sql(case, session, thread,
-        "SELECT execution.outcome FROM runtime_execution_wakeups wakeup JOIN executions execution USING(execution_id) "
-        "WHERE wakeup.source_id=? AND wakeup.state='dispatched' AND wakeup.dispatch_receipt_json IS NOT NULL",
-        (f"subagent:{key}:result",)) == [("completed",)])
+        "SELECT e.outcome FROM execution_queue q JOIN executions e "
+        "ON e.execution_id=COALESCE(q.execution_id,q.composer_target_execution_id) "
+        "WHERE q.composer_operation_id=? AND q.composer_result IN ('opened','applied')",
+        (f"result:{digest}",)) == [("completed",)])
     wire = _wire_text(case.request(child_call)["messages"])
     for required in ("task-restart-frozen-question", "task-restart-frozen-answer", "task-restart-private-seed", session, thread, key):
         assert required in wire, required

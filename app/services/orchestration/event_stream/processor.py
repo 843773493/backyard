@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ from app.core.turn_execution_scope import (
     set_current_turn_execution_scope,
 )
 from app.schemas.event import ModelTokenUsagePayload
+from app.schemas.internal_v2.communication import ThreadMessageToolReceipt
 from app.services.infrastructure.tool_output_store import (
     ToolOutputStore,
     extract_tool_output_reference,
@@ -72,6 +73,7 @@ from app.services.orchestration.event_stream.tool_events import (
     tool_message_from_output,
 )
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
+from app.services.orchestration.message_stream.tool_calls import ToolCallbackBinding
 
 
 def _field_value(value: object, field_name: str) -> object | None:
@@ -110,7 +112,7 @@ async def process_agent_event_stream(
     job_id: str,
     turn_id: str | None,
     agent_id: str,
-    extension_skill_names_resolver: Callable[[str, str], Sequence[str]] | None,
+    extension_skill_names_resolver: Callable[[ToolCallbackBinding, str], Awaitable[tuple[str, ...]]] | None,
     publish: Callable[[str, dict[str, Any]], Awaitable[None]],
     workspace_root: Path,
     message_stream_runtime: MessageStreamRuntime | None = None,
@@ -477,8 +479,10 @@ async def process_agent_event_stream(
             if event_type == "on_chat_model_end" and is_chat_model_run_name(name):
                 model_run_id = event_run_id(event)
                 boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                accepted_items = None
                 if boundary is not None and boundary.model_call_id == model_run_id:
-                    if not await asyncio.shield(boundary.decision):
+                    accepted_items = await asyncio.shield(boundary.decision)
+                    if accepted_items is None:
                         continue
                 else:
                     boundary = None
@@ -562,7 +566,7 @@ async def process_agent_event_stream(
                         )
                     record_model_content_parts([part])
                 if message_stream_runtime is not None:
-                    await message_stream_runtime.finish_model()
+                    await message_stream_runtime.finish_model(accepted_items=accepted_items)
                 await close_model_scope(model_run_id)
                 if boundary is not None:
                     boundary.settled.set_result(None)
@@ -612,6 +616,7 @@ async def process_agent_event_stream(
                 tool_contexts_by_run_id[run_id] = display_context
                 tool_attempt_id = run_id
                 message_stream_tool_call_id: str | None = None
+                callback_binding = None
                 if message_stream_runtime is not None:
                     callback_binding = await message_stream_runtime.tool_binding_for_callback(run_id)
                     message_stream_tool_call_id = callback_binding.tool_call_id
@@ -623,10 +628,8 @@ async def process_agent_event_stream(
                 skill_names: tuple[str, ...] = ()
                 if (display_context.invocation_tool_name == EXTENSION_TOOL_INVOKER_NAME
                         and extension_skill_names_resolver is not None
-                        and message_stream_tool_call_id is not None):
-                    skill_names = tuple(await asyncio.to_thread(
-                        extension_skill_names_resolver, message_stream_tool_call_id, display_context.tool_name,
-                    ))
+                        and callback_binding is not None):
+                    skill_names = await extension_skill_names_resolver(callback_binding, display_context.tool_name)
                 skill_names_by_run_id[run_id] = skill_names
                 interrupt_state = SessionInterruptState.start_tool(
                     session_id, thread_id=thread_id,
@@ -780,6 +783,11 @@ async def process_agent_event_stream(
                         SuccessfulToolCall(
                             tool_name=display_context.tool_name,
                             tool_args=dict(display_context.tool_args),
+                            communication_receipt=(
+                                ThreadMessageToolReceipt.model_validate_json(raw_result_text)
+                                if display_context.tool_name == "send_message_to_thread"
+                                and display_context.invocation_tool_name is None else None
+                            ),
                         )
                     )
                 if display_context.invocation_tool_name == EXTENSION_TOOL_INVOKER_NAME:
@@ -806,10 +814,6 @@ async def process_agent_event_stream(
                     file_paths = published_file_paths(display_context.tool_name, raw_result_text)
                     if file_paths:
                         payload["file_edits"] = [{"file_path": path} for path in file_paths]
-                await publish(
-                    EventType.TOOL_CALL_END,
-                    payload,
-                )
                 if message_stream_runtime is not None:
                     message_stream_tool_call_id = (
                         message_stream_tool_call_ids_by_run_id.pop(
@@ -833,6 +837,8 @@ async def process_agent_event_stream(
                         artifact=output.artifact,
                         error=result_text if effective_tool_status == "error" else None,
                     )
+                # 等待工具结果的消费者收到完成事件后必须能读取已提交的原回执。
+                await publish(EventType.TOOL_CALL_END, payload)
                 await close_tool_callback(run_id, display_context, result_text, failed=effective_tool_status == "error")
 
     finally:

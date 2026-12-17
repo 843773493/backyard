@@ -14,6 +14,10 @@ from app.services.infrastructure.rollout_context.execution.terminal_helpers impo
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.projections import (
+    CANONICAL_PROJECTION_BODY,
+    unpack_projection_text,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.tool_result_identity import (
     read_tool_result_summaries,
 )
@@ -22,6 +26,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.turn_projection
 )
 from app.services.infrastructure.rollout_context.storage.catalog.turn_projections import (
     VISIBLE_NORMAL_TURN_PREDICATE,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    page_in_set_sql,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.store import (
     read_last_visible_ordinal,
@@ -39,15 +46,18 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_text,
 )
 
+_HISTORY_SET_SQL = "(SELECT block_set_sequence FROM context_views WHERE view_id=:view_id)"
+_HISTORY_PAGE_CHECK = page_in_set_sql("refs", _HISTORY_SET_SQL)
+
 _CANDIDATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/candidates.sql",
-)
+).replace("{page_check}", _HISTORY_PAGE_CHECK)
 _POINT_CANDIDATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/point_candidates.sql",
-)
+).replace("{page_check}", _HISTORY_PAGE_CHECK)
 _CARRIERS_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/carriers.sql",
-) + load_sql("app.services.infrastructure.rollout_context.storage", "migrations/history/content_carrier_replacements.sql")
+).replace("{page_check}", _HISTORY_PAGE_CHECK) + load_sql("app.services.infrastructure.rollout_context.storage", "migrations/history/content_carrier_replacements.sql")
 _INVALID_SCOPE_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/invalid_scope.sql",
 )
@@ -55,7 +65,7 @@ _SURVIVOR_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/survivor.sql",
 ) + " AND " + load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/internal_tool_survivor.sql",
-)
+).replace("{page_check}", _HISTORY_PAGE_CHECK)
 
 _COORDINATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_coordinates.sql",
@@ -65,14 +75,15 @@ _COORDINATES_SQL = load_sql(
 def _response_coordinates(connection: sqlite3.Connection, view_id: str, execution_id: str,
     snapshot_upper: int, item_ids: tuple[str, ...]) -> dict[str, dict[str, object]]:
     """只在 SQLite 派生真实段首与组首，不加载正文、不以当前页首作为身份。"""
-    candidates = """WITH page_candidates AS MATERIALIZED (
-        SELECT refs.view_id,membership.logical_item_ordinal,item.item_id,item.projection_manifest_json
+    candidates = f"""WITH page_candidates AS MATERIALIZED (
+        SELECT :view_id AS view_id,membership.logical_item_ordinal,item.item_id,item.projection_manifest_json
         FROM item_catalog item
-        CROSS JOIN context_membership_items membership INDEXED BY membership_items_identity ON membership.item_id=item.item_id
-        CROSS JOIN context_view_item_blocks refs ON refs.block_id=membership.block_id AND refs.view_id=:view_id
+        CROSS JOIN context_membership_items membership INDEXED BY membership_items_identity ON membership.item_sequence=item.item_sequence
+        CROSS JOIN context_block_page_entries refs ON refs.block_id=membership.block_id
         WHERE item.execution_id=:execution_id AND item.turn_id IS NULL
             AND membership.visible=1
             AND membership.source_kind='display_only' AND membership.logical_item_ordinal<=:snapshot_upper
+            AND {_HISTORY_PAGE_CHECK}
     )"""
     rows = connection.execute(candidates + _CARRIERS_SQL + _COORDINATES_SQL, {
         "view_id":view_id,"execution_id":execution_id,"snapshot_upper":snapshot_upper,
@@ -90,10 +101,17 @@ def _response_coordinates(connection: sqlite3.Connection, view_id: str, executio
 class InternalExecutionHistoryMixin:
     """只从同一 snapshot 的 view membership 与 execution admission 读取历史。"""
 
-    def read_item_position(self, snapshot: RolloutReadSnapshot, view_id: str, item_id: str) -> tuple[int, str | None]:
+    def read_item_position(self, snapshot: RolloutReadSnapshot, view_id: str, item_id: str, *,
+                           context_cutoff: int | None = None, commit_cutoff: int | None = None) -> tuple[int, str | None]:
         """按单个 Item locator 核可见成员，再找同 view 的最近 Turn root。"""
         connection = self._snapshot_connection(snapshot)
-        row = connection.execute("SELECT membership.logical_item_ordinal,item.turn_id FROM context_view_items membership JOIN item_catalog item ON item.item_id=membership.item_id WHERE membership.view_id=? AND membership.item_id=? AND membership.visible=1", (view_id, item_id)).fetchone()
+        row = connection.execute(
+            "SELECT membership.logical_item_ordinal,item.turn_id FROM context_view_items membership "
+            "JOIN item_catalog item ON item.item_id=membership.item_id "
+            "WHERE membership.view_id=? AND membership.item_id=? AND membership.visible=1 "
+            "AND (? IS NULL OR membership.context_selected=1 AND membership.context_ordinal<=? AND item.commit_id<=?)",
+            (view_id, item_id, context_cutoff, context_cutoff, commit_cutoff),
+        ).fetchone()
         if row is None:
             raise KeyError(f"当前 view 中没有 Item: {item_id}")
         if row[1] is not None:
@@ -101,9 +119,11 @@ class InternalExecutionHistoryMixin:
         turn = connection.execute(
             "SELECT cvt.turn_id FROM context_view_turns cvt "
             "JOIN context_view_items root ON root.view_id=cvt.view_id AND root.item_id=cvt.root_input_item_id "
+            "JOIN item_catalog input ON input.item_id=root.item_id "
             "WHERE cvt.view_id=? AND root.logical_item_ordinal<=? "
+            "AND (? IS NULL OR root.visible=1 AND root.context_selected=1 AND root.context_ordinal<=? AND input.commit_id<=?) "
             f"AND {VISIBLE_NORMAL_TURN_PREDICATE} ORDER BY root.logical_item_ordinal DESC LIMIT 1",
-            (view_id, row[0]),
+            (view_id, row[0], context_cutoff, context_cutoff, commit_cutoff),
         ).fetchone()
         return row[0], turn[0] if turn else None
 
@@ -111,6 +131,9 @@ class InternalExecutionHistoryMixin:
         self,
         snapshot: RolloutReadSnapshot,
         view_id: str,
+        *,
+        context_cutoff: int | None = None,
+        commit_cutoff: int | None = None,
     ) -> HistorySnapshotBounds:
         """读取同一 view/snapshot 的两条分页 lane 共用 logical item 坐标上界。"""
         view_id = strict_text(view_id, field="context_views.view_id")
@@ -123,20 +146,26 @@ class InternalExecutionHistoryMixin:
             is None
         ):
             raise KeyError(f"context view 不存在: {view_id}")
+        selected = "" if context_cutoff is None else (
+            " AND EXISTS (SELECT 1 FROM context_view_items root "
+            "JOIN item_catalog input ON input.item_id=root.item_id "
+            "WHERE root.view_id=cvt.view_id AND root.item_id=cvt.root_input_item_id "
+            "AND root.visible=1 AND root.context_selected=1 AND root.context_ordinal<=? AND input.commit_id<=?)"
+        )
         turn_row = connection.execute(
-            "SELECT MAX(cvt.logical_turn_ordinal) "
-            "FROM context_view_turns AS cvt "
-            f"WHERE cvt.view_id = ? AND {VISIBLE_NORMAL_TURN_PREDICATE}",
-            (view_id,),
+            "SELECT cvt.logical_turn_ordinal FROM context_view_turns AS cvt "
+            f"WHERE cvt.view_id = ? AND {VISIBLE_NORMAL_TURN_PREDICATE}{selected} "
+            "ORDER BY cvt.page_ordinal DESC,cvt.logical_turn_ordinal DESC LIMIT 1",
+            (view_id,) if context_cutoff is None else (view_id, context_cutoff, commit_cutoff),
         ).fetchone()
-        item_ordinal = read_last_visible_ordinal(connection, view_id)
-        if turn_row is None:
-            raise RuntimeError("history snapshot bounds aggregate 查询没有结果")
+        item_ordinal = read_last_visible_ordinal(
+            connection, view_id, context_cutoff=context_cutoff, commit_cutoff=commit_cutoff,
+        )
         upper_turn_ordinal = (
             strict_non_negative_int(
                 turn_row[0], field="context_view_turns.upper_logical_turn_ordinal"
             )
-            if turn_row[0] is not None
+            if turn_row is not None
             else None
         )
         upper_logical_item_ordinal = (
@@ -428,7 +457,7 @@ class InternalExecutionHistoryMixin:
                 "SELECT item.item_sequence,item.item_id,execution.execution_id,execution.job_id,"
                 "execution.outcome,execution.created_at,execution.updated_at,membership.logical_item_ordinal,"
                 "execution.created_at,execution.session_id,execution.thread_id,"
-                + _SURVIVOR_SQL + ", (" + _INVALID_SCOPE_SQL.rstrip().rstrip(";") + "), membership.block_ordinal "
+                + _SURVIVOR_SQL + ", (" + _INVALID_SCOPE_SQL.rstrip().rstrip(";") + ") "
                 "FROM page_candidates AS membership "
                 "JOIN item_catalog AS item ON item.item_id=membership.item_id "
                 "JOIN executions AS execution ON execution.execution_id=item.execution_id "
@@ -437,7 +466,7 @@ class InternalExecutionHistoryMixin:
             ).fetchall()
             if any(row[12] is not None for row in candidates):
                 raise ValueError("最终 content part carrier 缺少唯一 typed model-call scope")
-            rows.extend((*row[:11], row[13]) for row in candidates if row[11])
+            rows.extend(row[:11] for row in candidates if row[11])
             if len(candidates) < limit + 1 or item_ids is not None:
                 break
             anchor = candidates[-1][7]
@@ -475,7 +504,7 @@ class InternalExecutionHistoryMixin:
                 row[0]: row[1:] for row in connection.execute(
                     "SELECT item.item_id,item.semantic_kind,item.payload_kind,item.status,item.created_at,item.projection_manifest_json,"
                     "item.tool_call_id,CASE WHEN item.semantic_kind IN ('assistant_output','tool_call') THEN ip.content ELSE '' END, "
-                    "item.message_group_id,reasoning.kind FROM item_catalog item JOIN item_projections ip ON ip.item_id=item.item_id "
+                    "item.message_group_id,reasoning.kind FROM item_catalog item JOIN item_projections ip USING(item_sequence) "
                     "LEFT JOIN reasoning_blocks reasoning ON reasoning.item_id=item.item_id "
                     f"WHERE item.item_id IN ({','.join('?' for _ in item_ids)})", item_ids,
                 )
@@ -495,17 +524,24 @@ class InternalExecutionHistoryMixin:
         previous_times = {}
         for row in selected:
             previous = connection.execute(
-                "SELECT item.created_at FROM context_view_item_blocks AS refs "
-                "CROSS JOIN context_membership_items AS member ON member.block_id=refs.block_id "
-                "CROSS JOIN item_catalog AS item ON item.item_id=member.item_id "
-                "WHERE refs.view_id=? AND member.visible=1 AND member.source_kind='display_only' "
-                "AND item.execution_id=? AND item.turn_id IS NULL AND refs.block_ordinal<=? AND member.logical_item_ordinal<? "
-                "ORDER BY refs.block_ordinal DESC,member.logical_item_ordinal DESC LIMIT 1",
-                (view_id, row[2], row[11], row[7]),
+                "SELECT item.created_at FROM context_membership_items AS member INDEXED BY visible_internal_history_position "
+                "CROSS JOIN context_view_blocks AS refs ON refs.block_id=member.block_id "
+                "CROSS JOIN item_catalog AS item ON item.item_sequence=member.item_sequence "
+                "WHERE refs.set_sequence=(SELECT block_set_sequence FROM context_views WHERE view_id=?) "
+                "AND member.visible=1 AND member.source_kind='display_only' "
+                "AND item.execution_id=? AND item.turn_id IS NULL AND member.logical_item_ordinal<? "
+                "ORDER BY member.logical_item_ordinal DESC LIMIT 1",
+                (view_id, row[2], row[7]),
             ).fetchone()
             previous_times[row[1]] = previous[0] if previous is not None else row[8]
         activities: dict[str, dict[str, object]] = {}
         if outline:
+            canonical_texts = self.read_projection_texts(
+                snapshot.session_id, snapshot.thread_id,
+                ((item_id, metadata[6]) for item_id, metadata in metadata_by_id.items()
+                 if metadata[6] == CANONICAL_PROJECTION_BODY),
+                checkpoint_ns=snapshot.checkpoint_ns, snapshot=snapshot,
+            )
             for row in selected:
                 metadata = metadata_by_id[row[1]]
                 if metadata[0] == "runtime_notice":
@@ -515,6 +551,7 @@ class InternalExecutionHistoryMixin:
                 kind = ("content" if manifest.output_block_type is not None else "text") if metadata[0] == "assistant_output" else metadata[0]
                 if metadata[0] == "reasoning":
                     kind = strict_text(metadata[8], field=f"reasoning_blocks.kind:{row[1]}")
+                content = canonical_texts[row[1]] if row[1] in canonical_texts else unpack_projection_text(metadata[6])
                 common = {"item_id": row[1], "item_sequence": row[0], "logical_item_ordinal": row[7],
                     "created_at": metadata[3], "status": metadata[2], "model_call_id": identity.model_call_id if identity else None,
                     "message_group": {"message_group_id": metadata[7],
@@ -524,12 +561,17 @@ class InternalExecutionHistoryMixin:
                     "carrier_type": manifest.output_block_type,
 
                     "content_block_index": identity.block_index if identity else None,
-                    "tool_call_id": metadata[5], "tool_name": metadata[6] if kind == "tool_call" else None,
-                    "text": metadata[6] if kind == "text" else "", "truncated": False}]}
+                    "tool_call_id": metadata[5], "tool_name": content if kind == "tool_call" else None,
+                    "text": content if kind == "text" else "", "truncated": False}]}
         coordinates = {}
-        for coordinate_execution in dict.fromkeys(row[2] for row in selected):
-            coordinates.update(_response_coordinates(connection, view_id, coordinate_execution, snapshot_upper,
-                tuple(row[1] for row in selected if row[2] == coordinate_execution)))
+        coordinate_items: dict[str, list[str]] = {}
+        for row in selected:
+            item_id = row[1]
+            if item_id in items_by_id and items_by_id[item_id].semantic_kind == "runtime_notice":
+                continue
+            coordinate_items.setdefault(row[2], []).append(item_id)
+        for coordinate_execution, ids in coordinate_items.items():
+            coordinates.update(_response_coordinates(connection, view_id, coordinate_execution, snapshot_upper, tuple(ids)))
         terminal_results = {
             execution_id: read_terminal_result(connection, execution_id=execution_id, turn_id=None)
             for execution_id in dict.fromkeys(row[2] for row in selected)

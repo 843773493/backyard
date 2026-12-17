@@ -15,7 +15,6 @@ session/
 ├── sessionMessageStream.ts      消息流 hook Harness 工厂
 ├── sessionResourceExplorer.ts   资源探索器状态、props 和 harness
 ├── sessionGoalController.ts     Goal 控制器 harness
-└── sessionViewState.ts          会话视图状态 harness
 ```
 
 # 可修改内容

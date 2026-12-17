@@ -11,9 +11,9 @@ const scope = TestRunContext.fromTestFile('tests/integration/clients/web/test_mo
 const result = { phase: 'initialization', pageErrors: [], sessions: [], probes: [], initialization: [] };
 let page, token, failure;
 const quick = () => page.locator('.quick-input-widget');
-const menu = () => page.locator('.action-widget:not(.action-list-submenu-panel)');
-const row = plan => menu().locator('.monaco-list-row').filter({
-  has: page.locator('.title', { hasText: new RegExp(`^same-${plan}$`) }),
+const menu = () => page.locator('.boxteam-search-dropdown');
+const row = plan => menu().getByRole('option').filter({
+  has: page.locator('.search-dropdown-label', { hasText: new RegExp(`^same-${plan}$`) }),
 });
 async function api(url, gatewayId, init = {}) {
   return page.evaluate(async ({ url, gatewayId, token, workspaceId, init }) => {
@@ -38,17 +38,17 @@ async function picker(index) {
   const thread = await open(index);
   await thread.locator('.composer-model-pill').click();
   await expect(menu()).toBeVisible();
+  await expect(menu().getByRole('combobox')).toHaveCount(0);
   await expect(row('backup')).toBeVisible();
   return thread;
 }
 async function preferences(plan) {
   await row(plan).hover();
-  await row(plan).getByRole('button', { name: '方案偏好', exact: true }).click();
-  return quick();
+  return menu().locator('.monaco-hover');
 }
 async function action(plan, name) {
-  await (await preferences(plan)).getByRole('option', { name, exact: true }).click();
-  await expect(quick()).toBeHidden();
+  await (await preferences(plan)).getByText(name, { exact: true }).click();
+  await expect(menu()).toBeHidden();
 }
 async function closePicker() {
   if (await quick().isVisible()) await page.keyboard.press('Escape');
@@ -58,11 +58,11 @@ async function closePicker() {
 async function verifyPreferences() {
   await picker(0);
   await expect(row('main')).toHaveCount(0);
-  await expect((await preferences('backup')).getByRole('option', { name: '取消收藏', exact: true })).toBeVisible();
+  await expect((await preferences('backup')).getByText('取消收藏', { exact: true })).toBeVisible();
   await closePicker();
   await picker(1);
   await expect(row('main')).toBeVisible();
-  await expect((await preferences('backup')).getByRole('option', { name: '收藏方案', exact: true })).toBeVisible();
+  await expect((await preferences('backup')).getByText('收藏方案', { exact: true })).toBeVisible();
   await closePicker();
 }
 
@@ -88,6 +88,31 @@ try {
     const main = await api(`/api/v1/sessions/${created.data.session_id}/main-thread`, gatewayId);
     result.sessions.push({ session_id: created.data.session_id, thread_id: main.data.thread_id });
   }
+  result.phase = 'thread-directory-search';
+  const thread = await open(0);
+  const threadPicker = thread.locator('.native-thread-picker');
+  await threadPicker.click();
+  const filter = menu().getByRole('combobox');
+  const mainChoice = menu().getByText('主线程', { exact: true });
+  await expect(mainChoice).toBeVisible();
+  const query = 'thread-with-no-match';
+  const [response] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith(`/${result.sessions[0].session_id}/thread-directory`)
+        && url.searchParams.get('query') === query;
+    }),
+    filter.fill(query),
+  ]);
+  assert.equal(response.status(), 200);
+  await expect(menu().getByRole('status')).toHaveText('没有匹配的线程');
+  await filter.fill('');
+  await expect(mainChoice).toBeVisible();
+  await filter.press('ArrowDown');
+  await filter.press('Enter');
+  await expect(menu()).toBeHidden();
+  await expect(thread.getByTestId('composer-input')).toBeEditable();
+  result.threadSearch = 'passed';
   result.phase = 'local-preferences';
   const local = await picker(0);
   await row('backup').click();

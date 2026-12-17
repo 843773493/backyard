@@ -10,7 +10,6 @@ from langchain.agents import create_agent
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-from app.agents.builtin_tool_registry import TEAM_TOOL_FACTORIES
 from app.agents.default_tools import build_default_tools
 from app.agents.middleware_assembly import (
     build_deep_agent_middleware,
@@ -22,6 +21,7 @@ from app.agents.policy import (
     resolve_tool_policy,
     validate_tool_dependencies,
 )
+from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.policy.tool_capability import ToolMetadata, ToolPolicyResolver
 from app.agents.tool_invocation_context import (
     ToolInvocationContext,
@@ -76,7 +76,7 @@ def test_all_deny_with_single_allow_enables_only_restored_tool() -> None:
 
 
 def test_extensions_deny_with_single_extension_allow_restores_one_child() -> None:
-    extensions = {"web_search", "fetch_webpage", *TEAM_TOOL_FACTORIES}
+    extensions = {"web_search", "fetch_webpage", *(spec.name for spec in TEAM_TOOL_SPECS)}
     universe = build_agent_tool_universe(extension_names=extensions)
 
     policy = resolve_tool_policy(
@@ -91,13 +91,13 @@ def test_extensions_deny_with_single_extension_allow_restores_one_child() -> Non
     assert "read_file" in policy.enabled_names
 
 
-def test_delegation_tools_require_session_communication() -> None:
+def test_task_requires_session_communication() -> None:
     with pytest.raises(
         ValueError,
-        match="create_team_member, task 依赖 send_message_to_session",
+        match="task 依赖 send_message_to_thread",
     ):
         validate_tool_dependencies(
-            build_agent_tool_universe(extension_names=TEAM_TOOL_FACTORIES) - {"send_message_to_session"},
+            build_agent_tool_universe() - {"send_message_to_thread"},
             context="测试策略",
         )
 

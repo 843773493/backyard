@@ -47,6 +47,7 @@ from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.session_subtree_delete import SubtreeDeleteWaitTimeout
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
+    DISPATCH_REJECTED,
     ExecutionAdmission,
     ExecutionBinding,
     InternalExecutionIntent,
@@ -75,6 +76,7 @@ from app.schemas.internal_v2.pending_request import (
     PendingRequestDTO,
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
+    PendingRequestWithdrawalDTO,
     QueueDispatchBoundary,
     QueueDispatchPolicy,
 )
@@ -196,7 +198,7 @@ class JobService:
         terminal_status_writer: TurnTerminalStatusWriter | None = None,
         publish_interrupt_terminal: Callable[[TurnTerminalStatusWriter, ExecutionAdmission], Awaitable[None]] | None = None,
         input_owner: JobInputOwnerProtocol | None = None,
-        dispatch_guard: Callable[[PendingJob], str | None] | None = None,
+        dispatch_guard: Callable[[PendingJob, ExecutionQueueRecord], Awaitable[str | None]] | None = None,
         model_retry_delay: Callable[[ExecutionQueueInput | ComposerQueueInput], Awaitable[float | None]] | None = None,
     ):
         if (
@@ -1006,19 +1008,20 @@ class JobService:
 
         return await self.run_session_preparation(session_id, remove_prepared)
 
-    async def clear_pending(
-        self, session_id: str, *, thread_id: str | None = None,
-    ) -> PendingRequestListDTO:
-        async def clear_prepared() -> PendingRequestListDTO:
-            await self._refresh_pending(session_id)
+    async def withdraw_pending(
+        self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
+    ) -> PendingRequestWithdrawalDTO:
+        async def withdraw_prepared() -> PendingRequestWithdrawalDTO:
+            loaded = await self._refresh_pending(session_id)
             async with self._queue_write_admission(session_id, thread_id=thread_id):
-                await self._pending_requests.clear(session_id, thread_id=thread_id)
+                outcomes = await self._pending_requests.withdraw(session_id, thread_id, message_ids)
                 self._cancel_queue_retries(session_id, thread_id, empty_only=True)
+            await self._dispatch_loaded_pending(session_id, loaded, thread_id=thread_id)
             snapshot = await self._pending_requests.list(session_id, thread_id=thread_id)
-            await self._publish_pending(snapshot, "pending_requests_cleared")
-            return snapshot
+            await self._publish_pending(snapshot, "pending_requests_withdrawn")
+            return PendingRequestWithdrawalDTO(snapshot=snapshot, outcomes=outcomes)
 
-        return await self.run_session_preparation(session_id, clear_prepared, thread_id=thread_id)
+        return await self.run_session_preparation(session_id, withdraw_prepared, thread_id=thread_id)
 
     async def reorder_pending(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
                               expected_thread_revision: int) -> PendingRequestListDTO:
@@ -1401,7 +1404,7 @@ class JobService:
                 if candidate.turn_id is not None:
                     admission = candidate
                     interrupt_request_id = runtime.user_interrupt.request_id
-            elif runtime.preserve_pause_on_exit:
+            elif runtime.preserve_pause_on_exit and (failure is None or failure.get("code") != DISPATCH_REJECTED):
                 status = "execution_lost"
         persisted = False
 
@@ -1523,7 +1526,9 @@ class JobService:
                 started += 1
         return started
 
-    async def _finalize_cancelled_job(self, job: JobState) -> None:
+    async def _finalize_cancelled_job(
+        self, job: JobState, *, failure: Mapping[str, object] | None = None,
+    ) -> None:
         """执行结束或未启动时，从同一入口提交取消并释放活动槽。"""
         async def finalize() -> None:
             try:
@@ -1533,7 +1538,7 @@ class JobService:
                             f"取消收尾不能覆盖其它 Job 状态: job_id={job.job_id} status={job.status.value}"
                         )
                     if job.status == JobStatus.cancelling:
-                        await self._persist_terminal_execution_status(job, "cancelled")
+                        await self._persist_terminal_execution_status(job, "cancelled", failure=failure)
                         transition_job_status(
                             job, JobStatus.cancelled,
                             error_message=job.cancellation_reason or "任务被用户取消",
@@ -1625,14 +1630,17 @@ class JobService:
         heartbeat_task: asyncio.Task[None] | None = None
         startup_ready = asyncio.Event()
         cancelled = False
+        cancellation_failure = None
 
         try:
-            if (job.queue_record is not None and job.queue_record.input.background and self._dispatch_guard is not None
-                    and await self._pending_requests.execution_queue.before_dispatch(job.queue_record)):
-                reason = self._dispatch_guard(job)
-                if reason is not None:
+            if job.status == JobStatus.cancelling:
+                raise asyncio.CancelledError
+            if job.queue_record is not None and self._dispatch_guard is not None:
+                reason = await self._dispatch_guard(job, job.queue_record)
+                if reason is not None and await self._pending_requests.execution_queue.before_dispatch(job.queue_record):
                     # 复用取消终态与队列交还；不调用模型，也不另造“跳过”状态机。
                     job.cancellation_reason = reason
+                    cancellation_failure = {"code": DISPATCH_REJECTED, "message": reason}
                     raise asyncio.CancelledError
             if job.status == JobStatus.cancelling:
                 raise asyncio.CancelledError
@@ -1863,7 +1871,7 @@ class JobService:
                     heartbeat_task.cancel()
                     await asyncio.gather(heartbeat_task, return_exceptions=True)
                 if cancelled:
-                    await self._finalize_cancelled_job(job)
+                    await self._finalize_cancelled_job(job, failure=cancellation_failure)
                 else:
                     await self._dispatch_after_execution(job)
 
@@ -2278,6 +2286,10 @@ class JobService:
                             return False
                         claim = await queue.claim(composer_head, completed_execution_id=completed_execution_id)
                         if claim is None:
+                            # 失去资格的后台结果由原领取事务撤回，继续处理后续队首。
+                            refreshed = await queue.composer_head(session_id, thread_id)
+                            if refreshed is None or refreshed.operation_id != composer_head.operation_id:
+                                continue
                             return False
                         try:
                             claimed = claim.record

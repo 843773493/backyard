@@ -16,22 +16,17 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from functools import partial
+from datetime import UTC, datetime
 
-from app.abstractions.state_conflict import (
-    ClientStateConflictError,
-    SessionArchiveConflictError,
-)
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.session_control_store import (
     CommunicationInboxRecord,
     SessionControlStore,
 )
 from app.core.session_lifecycle_gate import SessionOperationLease
+from app.domain.background_work import BackgroundMessageDTO, BackgroundMessageKind
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.services.business.communication.addresses import (
-    GlobalThreadAddress,
-    TeamCommunicationScope,
-)
+from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.business.communication.admission import (
     CollaborationDelivery,
     CommunicationAdmissionDecision,
@@ -108,10 +103,10 @@ class CommunicationLedgerService:
                 source_gateway_id=request.source.gateway_id,
                 source_workspace_id=request.source.workspace_id,
                 source_thread_id=request.source.thread_id,
-                target_gateway_id=request.target_binding.target.gateway_id,
-                target_workspace_id=request.target_binding.target.workspace_id,
-                target_session_id=request.target_binding.target.session_id,
-                target_thread_id=request.target_binding.target.thread_id,
+                target_gateway_id=request.target.gateway_id,
+                target_workspace_id=request.target.workspace_id,
+                target_session_id=request.target.session_id,
+                target_thread_id=request.target.thread_id,
                 kind=request.payload.kind,
                 reply_to_communication_id=(
                     request.payload.reply_to_communication_id
@@ -145,15 +140,14 @@ class CommunicationLedgerService:
         payload: CommunicationPayload,
         request_id: str,
         delivery: CollaborationDelivery | None = None,
-        assert_target_execution: Callable[[], object] | None = None,
+        select_delivery: Callable[[], CollaborationDelivery | None] | None = None,
+        authorize: Callable[[sqlite3.Connection], None] | None = None,
     ) -> CommunicationInboxRecord:
         """target 侧 acceptance：gate 内建立 communication_target lease 并
         create-or-get inbox。
 
-        main binding 由 typed 地址校验与 store 同事务 fresh 校验双重把关
-        （target.session_id 必须等于本 facade 绑定的 Session，main 一致性
-        由 store 读取 thread_catalog 唯一 main row 裁决）；payload hash
-        与 source 侧 outbox 同口径（communication_preimage_hash）。
+        首次受理由原生命周期准入核对完整地址，随后与本 Session 的
+        Thread 目录在同一写事务提交。重试复用原受理身份和正文摘要。
         """
         if target.session_id != self._session_id:
             raise ValueError(
@@ -161,25 +155,23 @@ class CommunicationLedgerService:
                 f"绑定的 Session: {target.session_id!r} != {self._session_id!r}"
             )
         payload_hash = communication_preimage_hash(target=target, payload=payload, collaboration=delivery)
-        team = None if delivery is None else delivery.team
-
-        require_team = (None if team is None else partial(
-            self.require_team_binding, source, target, team, coordinator=delivery.directed is not None,
-        ))
         identity = f"communication-target|{communication_id}"
         prior_lease = self._store.find_lease_by_operation(identity)
         scope = self.settlement(prior_lease) if prior_lease is not None and prior_lease.state in {"settling", "completed"} else self._write_admission(self._session_id)
         async with scope:
             try:
-                self._store.get_communication_inbox(communication_id)
+                original = self._store.get_communication_inbox(communication_id)
             except KeyError:
                 if self._assert_new_work is not None:
                     self._assert_new_work(self._session_id, target.thread_id)
-                if assert_target_execution is not None:
-                    assert_target_execution()
-                if require_team is not None:
+                if authorize is not None:
                     with self._store.read_transaction() as connection:
-                        require_team(connection)
+                        authorize(connection)
+                selected = delivery if select_delivery is None else select_delivery()
+                collaboration_json = None if selected is None else canonical_json_bytes(selected.preimage()).decode()
+            else:
+                # 预像验证仍用请求方式，实际方式则沿用首次受理冻结的选择。
+                collaboration_json = original.collaboration_json
             lease = self._store.create_or_get_lease(
                 operation_kind="communication_target",
                 operation_identity=identity,
@@ -187,6 +179,17 @@ class CommunicationLedgerService:
             )
             if lease.state != "cancelled":
                 self._begin_settlement(lease)
+            mailbox = delivery is not None and delivery.mailbox
+            mailbox_message = BackgroundMessageDTO(
+                message_id=communication_id, session_id=self._session_id, thread_id=target.thread_id,
+                source_id=communication_id, kind=BackgroundMessageKind.normal,
+                content=payload.content, timestamp=datetime.now(UTC),
+                payload={"communication_id": communication_id, "kind": payload.kind,
+                         "source": {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id,
+                                    "session_id": source.session_id, "thread_id": source.thread_id},
+                         "reply_to_communication_id": payload.reply_to_communication_id},
+            ) if mailbox else None
+
             record, _created = self._store.create_or_get_communication_inbox(
                 session_id=self._session_id,
                 communication_id=communication_id,
@@ -200,38 +203,13 @@ class CommunicationLedgerService:
                 kind=payload.kind,
                 reply_to_communication_id=payload.reply_to_communication_id,
                 payload_hash=strip_sha256_prefix(payload_hash),
-                content=payload.content, queue_dispatch_policy=payload.queue_dispatch_policy, request_id=request_id,
-                collaboration_json=(None if delivery is None else canonical_json_bytes(delivery.preimage()).decode()),
-                require_team=require_team,
+                content=communication_id if mailbox else payload.content,
+                queue_dispatch_policy=payload.queue_dispatch_policy, request_id=request_id,
+                collaboration_json=collaboration_json,
+                authorize=authorize,
+                mailbox_delivery=None if mailbox_message is None else (mailbox_message, lease),
             )
         return record
-
-    def require_team_binding(
-        self, source: GlobalThreadAddress, target: GlobalThreadAddress, team: TeamCommunicationScope,
-        connection: sqlite3.Connection, *, coordinator: bool = False,
-    ) -> None:
-        """已持 Session gate；核对受理、首次执行准入、控制和撤回的团队资格。"""
-        if ((source.gateway_id, source.workspace_id, source.session_id) !=
-                (target.gateway_id, target.workspace_id, target.session_id)):
-            raise ValueError("团队通信必须属于当前 Session")
-        try:
-            revisions = (
-                self._store._team_member_revision(connection, team.team_id, source.thread_id),
-                self._store._team_member_revision(connection, team.team_id, target.thread_id),
-            )
-        except PermissionError as error:
-            raise ClientStateConflictError("团队成员已离开，不能使用旧资格操作通信") from error
-        if revisions != (team.source_revision, team.target_revision):
-            raise ClientStateConflictError("团队登记身份已改变，不能使用旧资格操作通信")
-        if coordinator and team.source_revision != 0:
-            raise ClientStateConflictError("只有团队协调者可以控制成员 Thread 的活动执行")
-        if team.task_id is not None:
-            task = self._store.collaboration_task_activity(team.team_id, team.task_id, connection=connection)
-            if (team.source_revision != 0 or task["thread_id"] != target.thread_id
-                    or task["turn_id"] is None or task["turn_id"] != team.assigned_turn_id
-                    or task["status"] not in {"queued", "in_progress", "blocked"}
-                    or team.target_revision > self._store.collaboration_assignment_revision(team.team_id, team.task_id, connection=connection)):
-                raise ClientStateConflictError("任务尚未绑定可控制的执行，或原执行／成员资格已变化")
 
     def list_unbound_inboxes(self) -> tuple[CommunicationInboxRecord, ...]:
         """startup 恢复用只读状态索引（不扫目录、不依赖内存 future）。"""

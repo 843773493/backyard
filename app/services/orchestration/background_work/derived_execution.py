@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from langchain_core.messages import AIMessage
 from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
@@ -17,6 +18,7 @@ from app.abstractions.internal_message import PreparedInternalMessage
 from app.abstractions.trace_event_sink import TraceEventSinkProtocol
 from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecution
 from app.agents.model_call_graph import run_derived_agent
+from app.agents.model_capability_routing import RejectedModelResponse
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import (
@@ -59,6 +61,13 @@ if TYPE_CHECKING:
     )
 
 
+def _accept_history_response(output: AIMessage) -> None:
+    metadata = output.response_metadata
+    if (metadata.get("finish_reason") in {"length", "max_tokens"} or metadata.get("status") == "incomplete"
+            or output.tool_calls):
+        raise RejectedModelResponse("完整历史批次未得到完整的无工具模型响应")
+
+
 class DerivedExecutionHandler:
     kind = "derived_execution"
     version = 2
@@ -70,7 +79,7 @@ class DerivedExecutionHandler:
                  workspace_root: Path, session_catalog: SessionCatalogComponents,
                  trace_sink: TraceEventSinkProtocol, tool_settings: Callable[[], AgentToolSettingsService],
                  tool_runtime: Callable[[FrozenDerivedInput], tuple[tuple[BaseTool, ...], tuple[AgentMiddleware, ...]]],
-                 authorize_evaluation: Callable[[PersistentTaskEvaluationOwner, str, str], None] | None = None,
+                 authorize_evaluation: Callable[[PersistentTaskEvaluationOwner, str, str], Awaitable[None]] | None = None,
                  adopt_title: Callable[[str, str, str, NamingAdoption, tuple[str, ...], bool], Awaitable[None]] | None = None) -> None:
         self._saver = saver
         self._config = config
@@ -174,7 +183,7 @@ class DerivedExecutionHandler:
             await observe_phase(evaluation.run_id, "task.check.before_derived_start", details={
                 "task_id": evaluation.task_id, "derived_task_id": handle.task_id,
             })
-            await run_sync_shielded(self._authorize_evaluation, evaluation, handle.session_id, handle.thread_id)
+            await self._authorize_evaluation(evaluation, handle.session_id, handle.thread_id)
             instruction = PreparedInternalMessage(
                 frozen.instruction, internal_message_factory.metadata_for(kind="persistent_task_check"),
             )
@@ -238,6 +247,7 @@ class DerivedExecutionHandler:
                     reference, admission, frozen.checkpoint_ns, model, plan, preparation, bodies,
                     activation, str(UUID(hex=create_uuid_hex(namespace=f"model_call/{frozen.session_id}/{frozen.thread_id}"))),
                 ), execution=owner, max_model_calls=frozen.max_model_calls, candidates=candidates,
+                    accept_output=_accept_history_response if frozen.bounded_text is not None and frozen.bounded_text.view_id is None else None,
                     tools=tools, middleware=middleware, allowed_tool_ids=frozen.allowed_tool_ids,
                     derived_tool_permit=permit, completion_deadline=frozen.deadline,
                     publication_gate=self._registry().derived_publication(handle), trace_sink=self._trace_sink)

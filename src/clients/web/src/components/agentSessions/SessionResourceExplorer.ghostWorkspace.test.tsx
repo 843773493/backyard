@@ -209,7 +209,9 @@ async function renderExplorer(options: {
 }
 
 function viewDiagnostic(tree: ReactTestRenderer, index = 0): void {
-  const buttons = tree.root.findAllByType("button").filter((button) => button.props.children === "查看日志");
+  const toggle = tree.root.findAllByProps({ className: "navigation-problems" })[0];
+  if (toggle) act(() => toggle.findByType("button").props.onClick());
+  const buttons = tree.root.findAllByType("button").filter(button => button.children.includes("查看日志"));
   act(() => buttons[index].props.onClick());
 }
 
@@ -464,7 +466,7 @@ describe("会话目录更新保持树行稳定", () => {
       catalogItems: [...pages.values()].flatMap((page) => page.items),
     });
     await act(async () => {
-      tree.root.findByProps({ "aria-label": `展开${kind === "session" ? "会话" : "文件夹"} parent` }).props.onClick();
+      tree.root.findByProps({ "aria-label": `展开${kind === "session" ? "会话" : "分组"} parent` }).props.onClick();
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
     });
 
@@ -654,7 +656,7 @@ test("工作区行只展开和折叠，目录错误按工作区显示", async ()
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
     });
     expect(tree.root.findAllByProps({ role: "alert" })).toHaveLength(2);
-    expect(JSON.stringify(tree.toJSON())).not.toContain("session-resource-error-card global session-resource-error");
+    expect(tree.root.findAllByProps({ className: "navigation-problems" })).toHaveLength(0);
     act(() => tree.root.findByProps({ "aria-label": "折叠工作区 甲" }).props.onClick());
     expect(tree.root.findByProps({ "aria-label": "展开工作区 甲" }).props["aria-expanded"]).toBe(false);
     expect(tree.root.findByProps({ "aria-label": "折叠工作区 乙" }).props["aria-expanded"]).toBe(true);

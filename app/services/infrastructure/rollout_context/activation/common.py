@@ -64,6 +64,11 @@ SNAPSHOT_COLUMNS: Final = (
     "created_at",
 )
 
+SNAPSHOT_FACT_COLUMNS: Final = (
+    "activation_policy_revision", "activation_policy_hash", "activation_policy_json", "registry_generation",
+    "bindings_hash", "activation_provenance_hash", "binding_count", "lineage_manifest_digest",
+)
+
 BINDING_COLUMNS: Final = (
     "session_id",
     "thread_id",
@@ -90,13 +95,6 @@ ASSEMBLY_BINDING_COLUMNS: Final = (
     "session_id",
     "thread_id",
     "activation_snapshot_id",
-    "plan_id",
-    "plan_hash",
-    "request_hash",
-    "selection_manifest_hash",
-    "bindings_hash",
-    "activation_provenance_hash",
-    "bound_at",
 )
 
 

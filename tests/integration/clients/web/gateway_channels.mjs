@@ -188,10 +188,10 @@ try {
   result.modelCallIds = await testControl({ action: 'plan_model', session_id: session.session_id,
     thread_id: mainThread.thread_id, interactions: input.modelInteractions });
   await page.locator(`button[data-session-id="${session.session_id}"]`).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '绑定通道…', exact: true }).click();
+  await page.getByRole('menuitem', { name: '绑定外部聊天…', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '将聊天绑定到此会话', exact: true });
   await expect(dialog).toContainText('群内符合触发条件');
-  await expect(dialog.getByRole('button', { name: '绑定通道…', exact: true })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: '确认绑定', exact: true })).toBeDisabled();
   await dialog.getByRole('radio').check();
   const otherSession = (await api(second, '/api/v1/sessions', { title: '并发改绑目标', agent_id: 'default' }, true)).data;
   const observed = (await api(second, '/api/gateway/channels/snapshot', { target: gatewayTarget })).data;
@@ -200,15 +200,23 @@ try {
     expected_revision: 0 });
   const conflicted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/gateway/channels/bindings'
     && response.request().method() === 'POST');
-  await dialog.getByRole('button', { name: '绑定通道…', exact: true }).click();
+  await dialog.getByRole('button', { name: '确认绑定', exact: true }).click();
   assert.equal((await conflicted).status(), 409, '选择后并发改绑必须冲突');
-  await expect(dialog.getByRole('alert')).toBeVisible();
+  const problem = dialog.locator('.panel-feedback-toggle');
+  await expect(problem).toBeVisible();
+  const confirmBinding = dialog.getByRole('button', { name: '确认绑定', exact: true });
+  const position = await confirmBinding.boundingBox();
+  await problem.press('Enter');
+  await expect(page.locator('.panel-feedback-message')).toBeVisible();
+  assert.deepEqual(await confirmBinding.boundingBox(), position);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('radio')).toBeChecked();
   // 再次选择代表用户已看到新目标，才取得新修订；冲突不静默自动重投。
   await dialog.getByText('当前绑定目标', { exact: true }).click();
   await expect(dialog).toContainText(otherSession.session_id);
   await dialog.getByRole('radio').click();
-  await dialog.getByRole('button', { name: '绑定通道…', exact: true }).click();
+  await dialog.getByRole('button', { name: '确认绑定', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(panel(second)).toContainText(session.session_id);
   const connections = await control('connections');
@@ -318,7 +326,10 @@ try {
   await expect(tokenDialog.getByRole('button', { name: '验证凭据', exact: true })).toBeDisabled();
   await field.fill(badToken);
   await tokenDialog.getByRole('button', { name: '验证凭据', exact: true }).click();
-  await expect(tokenDialog.getByRole('alert')).toContainText('401');
+  await tokenDialog.locator('.panel-feedback-toggle').click();
+  await expect(second.locator('.panel-feedback-message')).toContainText('401');
+  await expect(second.locator('.panel-feedback-message')).not.toContainText(badToken);
+  await second.keyboard.press('Escape');
   assert(!(await tokenDialog.innerText()).includes(badToken));
   await tokenDialog.getByRole('button', { name: '重新授权', exact: true }).click();
   await field.fill('12345:fixture-telegram-token');
@@ -346,7 +357,9 @@ try {
   await legacyDialog.getByLabel('App ID', { exact: true }).fill('legacy-receipt');
   await legacyDialog.getByLabel('App Secret', { exact: true }).fill('fixture-secret');
   await legacyDialog.getByRole('button', { name: '验证凭据', exact: true }).click();
-  await expect(legacyDialog.getByRole('alert')).toContainText('通道注册回执与本次操作或当前协议版本不匹配');
+  await legacyDialog.locator('.panel-feedback-toggle').click();
+  await expect(second.locator('.panel-feedback-message')).toContainText('通道注册回执与本次操作或当前协议版本不匹配');
+  await second.keyboard.press('Escape');
   await legacyDialog.getByRole('button', { name: '取消', exact: true }).click();
   assert.equal(legacyRequests, 1, '旧版回执不得触发原操作自动重发');
   await second.unroute(registrationRoute);

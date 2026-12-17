@@ -32,7 +32,7 @@ from app.domain.tool_ids import DEBUGGING_TOOL_NAMES
 from app.schemas.internal_v2.node_debug import NodeDebugStateDTO
 from app.services.infrastructure.config_service import ConfigService
 
-#: 16 个 DebugMCP 风格内层目标（不含 4 个方案管理目标）。
+#: 18 个调试执行与浏览目标。启动方案工具单列。
 DEBUG_TARGET_NAMES = frozenset(
     {
         "start_debugging",
@@ -48,6 +48,8 @@ DEBUG_TARGET_NAMES = frozenset(
         "remove_breakpoint",
         "clear_all_breakpoints",
         "list_breakpoints",
+        "list_debug_runs",
+        "select_debug_run",
         "list_variable_names",
         "get_variables_values",
         "evaluate_expression",
@@ -143,9 +145,9 @@ def _debugging_tools() -> list:
 
 
 def test_debugging_group_matches_production_catalog() -> None:
-    # 16 个内层目标与 4 个方案管理目标共同构成 debugging 分组。
+    # 执行、浏览与启动方案工具共同构成 debugging 分组。
     assert DEBUG_TARGET_NAMES | DEBUG_CONFIGURATION_TOOL_NAMES == DEBUGGING_TOOL_NAMES
-    assert len(DEBUG_TARGET_NAMES) == 16
+    assert len(DEBUG_TARGET_NAMES) == 18
     assert DEBUGGING_TOOL_GROUP.kind == "debugging"
     assert DEBUGGING_TOOL_GROUP.group_id == "debugging"
 
@@ -312,7 +314,6 @@ def custom_tool_factory_context(tmp_path: Path) -> CustomToolFactoryContext:
         job_service=MagicMock(),
         session_context_query_service=MagicMock(),
         workspace_session_context_client=MagicMock(),
-        session_orchestrator=MagicMock(),
         config_service=MagicMock(),
         terminal_resource_owner=MagicMock(),
         browser_resource_owner=MagicMock(),

@@ -175,6 +175,7 @@ _WORKSPACE_MIGRATIONS: Annotated[
     load_sql(__package__, "migrations/v27_sqlite_to_v28_sqlite.sql"),
     migrate_task_session_associations,
     load_sql(__package__, "migrations/028.sql"),
+    load_sql(__package__, "migrations/v30_sqlite_to_v31_sqlite.sql"),
 )
 
 WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)

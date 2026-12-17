@@ -38,8 +38,9 @@ class WorkspaceMessageSearchCursorError(ValueError):
         self.reason = reason
         self.code = "stale_message_search_cursor" if reason == "catalog_revision" else "invalid_turn_cursor"
 
-    def detail(self) -> dict[str, str]:
-        return {"owner": "workspace_message_search", "code": self.code, "reason": self.reason, "message": str(self)}
+    def detail(self) -> dict[str, str | bool]:
+        return {"owner": "workspace_message_search", "code": self.code, "reason": self.reason,
+                "message": str(self), "requery": True}
 
 
 class _WorkspaceMessageCursor(BaseModel):
@@ -98,7 +99,7 @@ async def search_workspace_messages(
         if scanned_threads >= MAX_SCANNED_THREADS:
             reason = "thread_limit"
             break
-        if monotonic() >= budget.monotonic_deadline:
+        if monotonic() >= budget.deadline:
             reason = "deadline"
             break
         node = snapshot.items[state.node_offset]

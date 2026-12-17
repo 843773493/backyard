@@ -112,6 +112,7 @@ export class TerminalSession {
     /** @type {number|null} 当前命令写入前最后已有的输出序号；null表示尚无命令基线。 */
     this.commandOutputBaselineSequence = record.command_start_sequence ?? null;
     this.modelBackgrounded = record.model_backgrounded || false;
+    this.backgroundSourceExecutionId = record.background_source_execution_id ?? null;
     this.completionObservedByModel = record.completion_observed_by_model || false;
     this.completionNotificationDispatching = record.completion_notification_dispatching || false;
     this.completionNotificationDispatched = record.completion_notification_dispatched || false;
@@ -388,6 +389,7 @@ export class TerminalSession {
       this.lastCommandStartMarker = markers.startMarker;
       this.lastCommandDoneMarker = markers.doneMarker;
       this.modelBackgrounded = false;
+      this.backgroundSourceExecutionId = null;
       this.completionObservedByModel = false;
       this.completionNotificationDispatching = false;
       this.completionNotificationDispatched = false;
@@ -568,7 +570,14 @@ export class TerminalSession {
     this.updatedAt = this.lastUsedAt;
   }
 
-  markModelBackgrounded() {
+  markModelBackgrounded(sourceExecutionId = null) {
+    if (sourceExecutionId !== null && (typeof sourceExecutionId !== "string" || !sourceExecutionId)) {
+      throw new TypeError("后台命令的来源执行 ID 必须是非空字符串");
+    }
+    if (this.backgroundSourceExecutionId !== null && this.backgroundSourceExecutionId !== sourceExecutionId) {
+      throw new Error("后台命令的来源执行与已提交的来源不一致");
+    }
+    this.backgroundSourceExecutionId = sourceExecutionId;
     this.modelBackgrounded = true;
     this.touchUsage();
   }
@@ -581,19 +590,25 @@ export class TerminalSession {
     }
     if (this.completionEventId !== completionEventId
         || this.commandOutputBaselineSequence !== commandStartSequence) {
-      throw new Error(`Terminal completion event/generation 不匹配: ${this.id}`);
+      throw Object.assign(new Error(`Terminal completion event/generation 不匹配: ${this.id}`), {
+        statusCode: 409,
+        code: "terminal_completion_generation_conflict",
+      });
     }
   }
 
   /** @param {TerminalCompletionComparison} identity */
   claimCompletionNotification(identity) {
     this.assertCompletionNotificationIdentity(identity);
+    if (this.reconciliationStatus !== "verified"
+        || (this.status !== "running" && this.status !== "completed")) {
+      return false;
+    }
     // 未结清的持久claim只恢复同一个完成事件与输出基线。
     if (this.completionNotificationDispatching) {
       return true;
     }
-    const claimable = new Set(["running", "completed"]).has(this.status)
-      && this.modelBackgrounded
+    const claimable = this.modelBackgrounded
       && this.lastCommandStatus === "completed"
       && !this.completionObservedByModel
       && !this.completionNotificationDispatched;
@@ -659,6 +674,8 @@ export class TerminalSession {
       model_output_sequence: this.modelReadThroughOutputSequence,
       command_start_sequence: this.commandOutputBaselineSequence,
       model_backgrounded: this.modelBackgrounded,
+      ...(this.backgroundSourceExecutionId !== null
+        ? { background_source_execution_id: this.backgroundSourceExecutionId } : {}),
       completion_observed_by_model: this.completionObservedByModel,
       completion_notification_dispatching: this.completionNotificationDispatching,
       completion_notification_dispatched: this.completionNotificationDispatched,
@@ -687,6 +704,7 @@ export class TerminalSession {
 
   summary() {
     const record = this.toRecord();
+    delete record.background_source_execution_id;
     delete record.buffer;
     delete record.buffer_dimensions;
     delete record.independent;

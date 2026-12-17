@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.team import (
@@ -9,23 +11,21 @@ from app.schemas.internal_v2.team import (
 )
 
 
-def trusted_team_context(
-    *,
-    team_id: str,
-    coordinator_thread_id: str,
-    role: str,
-    work_mode: TeamWorkMode,
-) -> dict[str, object]:
-    return {
-        "team_id": team_id,
-        "coordinator_thread_id": coordinator_thread_id,
-        "role": role,
-        "work_mode": work_mode,
-        "tools": {
-            "board": "get_team_board",
-            "task_update": "update_team_task",
+def member_startup_message(
+    *, board: TeamBoardDTO, role: str, work_mode: TeamWorkMode, prompt: str, instructions: str,
+) -> PreparedInternalMessage:
+    return _internal_team_message(
+        kind="team_membership",
+        control_payload={
+            "team_id": board.team_id, "coordinator_thread_id": board.coordinator_thread_id,
+            "role": role, "work_mode": work_mode,
         },
-    }
+        data_sections=(PromptSection("untrusted_instructions", json.dumps({
+            "startup_prompt": prompt, "instructions": instructions,
+        }, ensure_ascii=False)),),
+        instruction="确认团队角色及协作协议后结束本轮。实际工作从协调者分派开始。",
+        metadata={"source": "team_member_startup", "team_id": board.team_id},
+    )
 
 
 def task_assignment_message(
@@ -62,30 +62,22 @@ def task_update_message(
         control_payload={
             "team_id": board.team_id,
             "team_task_id": task.task_id,
-            "member_thread_id": task.assignee_thread_id,
-            "board_update_persisted": True,
         },
         data_sections=(
             PromptSection(
                 "team_task_update",
-                {
-                    "status": task.status,
-                    "summary": task.summary,
-                    "error": task.error,
-                },
+                {"minimum_board_version": board.version},
             ),
         ),
         instruction=(
-            "团队成员的这次更新已经持久化到任务面板。请调用 get_team_board 查看最新状态；"
-            "当返回的面板包含本次更新时，不得声称面板尚未同步、尚未刷新或状态过期。"
-            "代码修改仍由协调者线程负责，不要在普通回复中假装成员已执行修改。"
+            "原团队任务有新结论。根据本次请求采用的团队任务来源，"
+            "查找指定任务的状态、摘要和失败原因，再决定后续操作。"
         ),
         metadata={
             "source": "team_task_update",
             "team_id": board.team_id,
             "team_task_id": task.task_id,
             "member_thread_id": task.assignee_thread_id,
-            "status": task.status,
         },
     )
 

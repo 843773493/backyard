@@ -11,12 +11,12 @@ from app.abstractions.session_subagent import (
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.agents.tools.session_messaging import (
     create_inspect_thread_tool,
-    create_send_message_to_session_tool,
+    create_send_message_to_thread_tool,
     create_withdraw_communication_tool,
 )
 from app.agents.tools.session_subagent import create_session_subagent_tool
 from app.agents.tools.session_wait import (
-    create_wait_for_session_tool,
+    create_wait_for_thread_tool,
 )
 
 
@@ -33,7 +33,7 @@ def build_agent_collaboration_tools(
     if session_communication_service is None:
         raise RuntimeError("协作工具需要唯一 SessionCommunicationService")
     return [
-        create_wait_for_session_tool(
+        create_wait_for_thread_tool(
             session_id=session_id,
             communication_service=session_communication_service,
             invocation_context=invocation_context,
@@ -48,7 +48,7 @@ def build_agent_collaboration_tools(
             communication_service=session_communication_service,
             invocation_context=invocation_context,
         ),
-        create_send_message_to_session_tool(
+        create_send_message_to_thread_tool(
             sender_session_id=session_id,
             communication_service=session_communication_service,
             invocation_context=invocation_context,

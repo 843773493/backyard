@@ -63,6 +63,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         connection_drain_timeout_seconds: float = 2,
     ) -> None:
         self._registry = registry
+        self._installation_stopping = False
         self._project_root = project_root
         self._log_dir = log_dir
         self._on_registry_reconciled = on_registry_reconciled
@@ -77,6 +78,41 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         self._locks: tuple[asyncio.Lock, ...] = tuple(
             asyncio.Lock() for _ in range(_LOCK_SHARDS)
         )
+
+    async def stop_when_idle(
+        self, request_shutdown: Callable[[], Awaitable[None]], *, request_id: str,
+    ) -> bool:
+        async with self._registry.backend_topology_lock:
+            if self._installation_stopping:
+                return True
+            owner = self._registry.shared_backend_owner()
+            targets = [] if owner is None or owner.process is None else [
+                self._registry.resolve(member.workspace_id) for member in owner.contract.members
+            ]
+            draining: list[WorkspaceTarget] = []
+            try:
+                async with asyncio.timeout(self._drain_timeout_seconds):
+                    for target in targets:
+                        status = await self._runtime_status(target, request_id=request_id)
+                        if (
+                            status["lifecycle_state"] != "ready" or self._parse_blockers(status["blockers"], target)
+                            or self._route_reference_blockers(target.workspace_id)
+                        ):
+                            return False
+                    for target in targets:
+                        draining.append(target)
+                        status = await self._runtime_action(target, "/api/v1/runtime/drain", request_id=request_id)
+                        if self._parse_blockers(status["blockers"], target):
+                            return False
+                    if any(self._route_reference_blockers(target.workspace_id) for target in targets):
+                        return False
+                # 由同一进程交付退出意图，响应丢失时也不会暂停接单后继续运行。
+                await request_shutdown()
+                self._installation_stopping = True
+                return True
+            finally:
+                if not self._installation_stopping and draining:
+                    await self._cancel_group_drain(draining, request_id=request_id)
 
     async def start_managed_backend(
         self, workspace_id: WorkspaceSelector, *, request_id: str,

@@ -20,10 +20,10 @@ function panel(onOpenThread: React.ComponentProps<typeof SessionTeamPanel>["onOp
         { ...shared, team_id: "team_review", name: "审查组",
           members: [
             { thread_id: "thr_main", role: "coordinator", work_mode: "write" },
-            { thread_id: "thr_reviewer", role: "reviewer", work_mode: "read_only" },
+            { thread_id: "thr_reviewer", role: "reviewer", work_mode: "read_only", blocking_task_id: "task_review" },
           ],
           tasks: [{ task_id: "task_review", assigned_turn_id: turnId, title: "核对 README", phase: "review", cycle: 2,
-            assignee_thread_id: "thr_reviewer", status: "blocked", summary: "等待正文确认" }] },
+            assignee_thread_id: "thr_reviewer", status: "blocked", cancellable: true, summary: "等待正文确认" }] },
       ] }} /></WarmConfirmProvider>;
 }
 

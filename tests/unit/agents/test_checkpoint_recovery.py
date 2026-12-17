@@ -29,7 +29,7 @@ def recovery_case():
     codec = LangChainMessageCodec()
     raw = AIMessage(content="执行冻结通信。", id="carrier", response_metadata={"model_call_id": "model"}, tool_calls=[
         {"id": f"call-{index}", "name": name, "args": {}, "type": "tool_call"}
-        for index, name in enumerate(("send_message_to_session", "wait_for_session"), start=1)
+        for index, name in enumerate(("send_message_to_thread", "wait_for_thread"), start=1)
     ])
     items = tuple(codec.items_for_message(raw, item_sequence=1, message_id="carrier", turn_id="turn", execution_id="execution", timestamp="2026-10-09T00:00:00+00:00", model_call_id="model"))
     assistant = codec.from_dict(codec.project_message(items))

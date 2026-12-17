@@ -480,8 +480,7 @@ def test_internal_admission_creates_turnless_execution_and_reuses_exact_identity
         ).fetchone()
         notice_projection = db.execute(
             "SELECT message.message_id, message.turn_id, message.execution_id, "
-            "message.visibility, message.message_sequence, commit_record.first_message_sequence, "
-            "commit_record.last_message_sequence, meta.last_message_sequence "
+            "message.visibility, message.message_sequence, meta.last_message_sequence "
             "FROM item_catalog AS item JOIN messages AS message "
             "ON message.jsonl_offset = item.jsonl_offset AND message.jsonl_length = item.jsonl_length "
             "JOIN storage_commits AS commit_record "
@@ -496,7 +495,7 @@ def test_internal_admission_creates_turnless_execution_and_reuses_exact_identity
     projection = notice_projection[0]
     assert projection[:4] == (intent.message_id, None, expected.execution_id, "internal")
     assert projection[4] > 0
-    assert projection[4:] == (projection[4],) * 4
+    assert projection[4] == projection[5]
 
 
 def test_internal_admission_rejects_key_replay_with_changed_preimage(

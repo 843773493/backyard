@@ -15,7 +15,6 @@ from uuid import uuid4
 
 import jsonschema
 import portalocker
-import psutil
 
 from app.core.config_migration_guard import (
     config_migration_marker,
@@ -29,6 +28,7 @@ from app.core.config_sources import (
 from app.core.filesystem import fsync_directory
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
+from app.services.infrastructure.config.recovery import live_gateway_generations
 from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
 from app.services.infrastructure.config.state import (
     restore_environment_secret_references,
@@ -112,11 +112,9 @@ def _lock_databases(paths: list[Path], stack: ExitStack) -> dict[Path, sqlite3.C
         connection.execute("BEGIN IMMEDIATE")
         stack.callback(connection.rollback)
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name='gateway_runtime_generation'").fetchone():
-            for row in connection.execute(
-                "SELECT process_id FROM gateway_runtime_generation WHERE state NOT IN ('closed','failed') AND process_id IS NOT NULL"
-            ):
-                if psutil.pid_exists(int(row[0])):
-                    raise RuntimeError(f"Gateway 换代进程仍存活，必须先停止服务再迁移: pid={row[0]}")
+            live = live_gateway_generations(connection)
+            if live:
+                raise RuntimeError(f"Gateway 换代进程仍存活，必须先停止服务再迁移: {live}")
         connections[path] = connection
     return connections
 

@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from app.api import messages as messages_api
 from app.api import sessions as sessions_api
 from app.core.exceptions import NotFoundError
+from app.schemas.internal_v2.pending_request import PendingRequestWithdrawalRequest
 from app.schemas.internal_v2.session_resource import SessionResourceControlRequest
 
 MISSING = "ses_019c1ef767ab76f28d14b4197977b6c3"
@@ -29,7 +30,7 @@ class _FakeJobService:
     async def list_pending(self, session_id: str, *, thread_id=None):
         raise CATALOG_KEY_ERROR
 
-    async def clear_pending(self, session_id: str, *, thread_id=None):
+    async def withdraw_pending(self, session_id: str, thread_id: str, *, message_ids):
         raise CATALOG_KEY_ERROR
 
 
@@ -50,6 +51,9 @@ def read_session_service():
         @asynccontextmanager
         async def session_read_admission(self, session_id: str):
             yield
+
+        async def resolve_thread(self, session_id: str, thread_id: str):
+            raise CATALOG_KEY_ERROR
 
     return ReadSessionService()
 
@@ -103,10 +107,12 @@ async def test_list_pending_requests_maps_missing_session_to_404(read_session_se
 
 
 @pytest.mark.asyncio
-async def test_clear_pending_requests_maps_missing_session_to_404(read_session_service) -> None:
+async def test_withdraw_pending_requests_maps_missing_session_to_404(read_session_service) -> None:
     with pytest.raises(HTTPException) as captured:
-        await messages_api.clear_pending_requests(
+        await messages_api.withdraw_pending_requests(
             MISSING,
+            "thr_018f0000000070008000000000000002",
+            PendingRequestWithdrawalRequest(message_ids=["msg_one"]),
             _="local",
             request_id="req",
             job_service=_FakeJobService(),

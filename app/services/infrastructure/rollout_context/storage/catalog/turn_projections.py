@@ -6,6 +6,12 @@ import sqlite3
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    TURN_PAGE_SIZE,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    page_in_set_sql,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_non_negative_int,
@@ -19,26 +25,29 @@ if TYPE_CHECKING:
     )
 
 
-# 可见性先按 Turn 索引选 item，再查 membership；CROSS JOIN 固定此顺序，
-# 避免每个候选 Turn 都从头扫描整个 view，所有 canonical/可见性条件保持独立核验。
-VISIBLE_NORMAL_TURN_PREDICATE = (
-    "EXISTS (SELECT 1 FROM turn_records AS canonical_turn "
-    "JOIN item_catalog AS root ON root.item_id = canonical_turn.root_input_item_id "
-    "JOIN context_view_items AS membership ON membership.item_id = root.item_id "
-    "AND membership.view_id = cvt.view_id "
-    "WHERE canonical_turn.turn_id = cvt.turn_id "
-    "AND cvt.root_input_item_id = canonical_turn.root_input_item_id "
-    "AND root.turn_id = canonical_turn.turn_id "
-    "AND root.semantic_kind IN ('user_input', 'task_input') AND root.turn_scope = 'turn_root' "
-    "AND root.status = 'completed' AND membership.source_kind = 'canonical' "
-    "AND EXISTS (SELECT 1 FROM item_catalog AS visible_item "
-    "CROSS JOIN context_view_items AS visible_membership "
-    "WHERE visible_item.turn_id = canonical_turn.turn_id "
-    "AND visible_membership.item_id = visible_item.item_id "
-    "AND visible_membership.view_id = cvt.view_id "
-    "AND visible_membership.visible = 1 AND visible_membership.source_kind = 'canonical' "
-    "AND visible_item.turn_scope IN ('turn_root', 'turn_member')))"
+def _turn_member_sql(item_sequence: str) -> str:
+    return (
+        "FROM context_views member_view "
+        f"CROSS JOIN context_membership_items member ON member.item_sequence={item_sequence} "
+        "CROSS JOIN context_block_page_entries entry ON entry.block_id=member.block_id "
+        "WHERE member_view.view_id=cvt.view_id AND member.source_kind='canonical' "
+        f"AND {page_in_set_sql('entry', 'member_view.block_set_sequence')}"
+    )
+
+
+# 根自身可见时直接结算；隐藏根只有在同一 Turn 仍有可见成员时才参与分页。
+_ROOT_ORDINAL_SQL = (
+    f"(SELECT (SELECT member.logical_item_ordinal {_turn_member_sql('root.item_sequence')} "
+    "AND (member.visible=1 OR EXISTS (SELECT 1 FROM item_catalog AS visible_item "
+    "WHERE visible_item.turn_id=canonical_turn.turn_id AND visible_item.turn_scope IN ('turn_root','turn_member') "
+    f"AND EXISTS (SELECT 1 {_turn_member_sql('visible_item.item_sequence')} AND member.visible=1))) LIMIT 1) "
+    "FROM turn_records AS canonical_turn "
+    "CROSS JOIN item_catalog AS root ON root.item_id=canonical_turn.root_input_item_id "
+    "WHERE canonical_turn.turn_id=cvt.turn_id AND cvt.root_input_item_id=canonical_turn.root_input_item_id "
+    "AND root.turn_id=canonical_turn.turn_id AND root.semantic_kind IN ('user_input','task_input') "
+    "AND root.turn_scope='turn_root' AND root.status='completed')"
 )
+VISIBLE_NORMAL_TURN_PREDICATE = f"{_ROOT_ORDINAL_SQL} IS NOT NULL"
 
 
 def _turn_page_rows(rows: Iterable[tuple[object, ...]]) -> list[tuple[str, int, int, int, int]]:
@@ -84,6 +93,8 @@ class TurnProjectionQueryMixin:
         anchor_ordinal: int | None,
         upper_ordinal: int | None,
         limit: int,
+        context_cutoff: int | None = None,
+        commit_cutoff: int | None = None,
     ) -> tuple[list[tuple[str, int, int, int, int]], bool]:
         """按逻辑 Turn 序号执行 keyset 分页，并多读一行判断是否还有数据。"""
         view_id = strict_text(view_id, field="context_views.view_id")
@@ -112,33 +123,36 @@ class TurnProjectionQueryMixin:
         if upper_ordinal is None:
             return [], False
         query_limit = limit + 1
-        params: list[object] = [view_id]
-        where = "cvt.view_id = ? AND cvt.logical_turn_ordinal <= ?"
-        params.append(upper_ordinal)
+        params: list[object] = [view_id, (upper_ordinal - 1) // TURN_PAGE_SIZE, upper_ordinal]
+        where = "cvt.view_id = ? AND cvt.page_ordinal <= ? AND cvt.logical_turn_ordinal <= ?"
         order = "ASC"
         if direction == "tail":
             order = "DESC"
         elif direction == "before":
             if anchor_ordinal is None:
                 raise ValueError("before keyset 必须提供 anchor_ordinal")
-            where += " AND cvt.logical_turn_ordinal < ?"
-            params.append(anchor_ordinal)
+            where += " AND cvt.page_ordinal <= ? AND cvt.logical_turn_ordinal < ?"
+            params.extend(((anchor_ordinal - 2) // TURN_PAGE_SIZE, anchor_ordinal))
             order = "DESC"
         elif direction == "head":
             order = "ASC"
         elif direction == "after":
             if anchor_ordinal is None:
                 raise ValueError("after keyset 必须提供 anchor_ordinal")
-            where += " AND cvt.logical_turn_ordinal > ?"
-            params.append(anchor_ordinal)
+            where += " AND cvt.page_ordinal >= ? AND cvt.logical_turn_ordinal > ?"
+            params.extend((anchor_ordinal // TURN_PAGE_SIZE, anchor_ordinal))
             order = "ASC"
+        if context_cutoff is not None:
+            where += (" AND EXISTS (SELECT 1 FROM context_view_items member JOIN item_catalog item USING(item_id) "
+                      "WHERE member.view_id=cvt.view_id AND member.item_id=cvt.root_input_item_id "
+                      "AND member.context_selected=1 AND member.visible=1 AND member.context_ordinal<=? AND item.commit_id<=?)")
+            params.extend((context_cutoff, commit_cutoff))
         rows = connection.execute(
             f"SELECT cvt.turn_id, t.first_message_sequence, t.last_message_sequence, "
-            "cvt.logical_turn_ordinal, root_membership.logical_item_ordinal "
+            f"cvt.logical_turn_ordinal, {_ROOT_ORDINAL_SQL} "
             f"FROM context_view_turns cvt JOIN turns t ON t.turn_id = cvt.turn_id "
-            "JOIN context_view_items AS root_membership ON root_membership.view_id = cvt.view_id "
-            "AND root_membership.item_id = cvt.root_input_item_id "
-            f"WHERE {where} AND {VISIBLE_NORMAL_TURN_PREDICATE} ORDER BY cvt.logical_turn_ordinal {order} LIMIT ?",
+            f"WHERE {where} AND {VISIBLE_NORMAL_TURN_PREDICATE} "
+            f"ORDER BY cvt.page_ordinal {order},cvt.logical_turn_ordinal {order} LIMIT ?",
             (*params, query_limit),
         ).fetchall()
         has_more = len(rows) > limit
@@ -168,13 +182,13 @@ class TurnProjectionQueryMixin:
         connection = self._snapshot_connection(snapshot)
         rows = connection.execute(
             "SELECT cvt.turn_id, t.first_message_sequence, t.last_message_sequence, "
-            "cvt.logical_turn_ordinal, root_membership.logical_item_ordinal "
+            f"cvt.logical_turn_ordinal, {_ROOT_ORDINAL_SQL} "
             "FROM context_view_turns cvt JOIN turns t ON t.turn_id = cvt.turn_id "
-            "JOIN context_view_items AS root_membership ON root_membership.view_id = cvt.view_id "
-            "AND root_membership.item_id = cvt.root_input_item_id "
-            f"WHERE cvt.view_id = ? AND cvt.logical_turn_ordinal BETWEEN ? AND ? AND {VISIBLE_NORMAL_TURN_PREDICATE} "
-            "ORDER BY cvt.logical_turn_ordinal",
-            (view_id, max(1, anchor_ordinal - before), anchor_ordinal + after),
+            "WHERE cvt.view_id = ? AND cvt.page_ordinal BETWEEN ? AND ? "
+            f"AND cvt.logical_turn_ordinal BETWEEN ? AND ? AND {VISIBLE_NORMAL_TURN_PREDICATE} "
+            "ORDER BY cvt.page_ordinal,cvt.logical_turn_ordinal",
+            (view_id, max(0, (anchor_ordinal - before - 1) // TURN_PAGE_SIZE),
+             (anchor_ordinal + after - 1) // TURN_PAGE_SIZE, max(1, anchor_ordinal - before), anchor_ordinal + after),
         ).fetchall()
         return _turn_page_rows(rows)
 
@@ -183,6 +197,9 @@ class TurnProjectionQueryMixin:
         snapshot: RolloutReadSnapshot,
         view_id: str,
         turn_ids: Iterable[str],
+        *,
+        context_cutoff: int | None = None,
+        commit_cutoff: int | None = None,
     ) -> list[tuple[str, int, int, int, int]]:
         """按指定 Turn ID 读取当前 view 中存在的 Turn，并按逻辑序号排序。"""
         view_id = strict_text(view_id, field="context_views.view_id")
@@ -195,15 +212,25 @@ class TurnProjectionQueryMixin:
             return []
         connection = self._snapshot_connection(snapshot)
         placeholders = ",".join("?" for _ in ids)
+        cutoff_sql = (" AND EXISTS (SELECT 1 FROM context_view_items member WHERE member.view_id=view.view_id "
+                      "AND member.item_id=root.item_id AND member.context_selected=1 AND member.visible=1 "
+                      "AND member.context_ordinal<=? AND root.commit_id<=?)"
+                      if context_cutoff is not None else "")
         rows = connection.execute(
-            f"SELECT cvt.turn_id, t.first_message_sequence, t.last_message_sequence, "
-            "cvt.logical_turn_ordinal, root_membership.logical_item_ordinal "
-            f"FROM context_view_turns cvt JOIN turns t ON t.turn_id = cvt.turn_id "
-            "JOIN context_view_items AS root_membership ON root_membership.view_id = cvt.view_id "
-            "AND root_membership.item_id = cvt.root_input_item_id "
-            f"WHERE cvt.view_id = ? AND cvt.turn_id IN ({placeholders}) AND {VISIBLE_NORMAL_TURN_PREDICATE} "
-            "ORDER BY cvt.logical_turn_ordinal",
-            (view_id, *ids),
+            "WITH positioned AS MATERIALIZED (SELECT cvt.turn_id,cvt.first_message_sequence,cvt.last_message_sequence,"
+            f"cvt.logical_turn_ordinal,{_ROOT_ORDINAL_SQL} AS root_ordinal "
+            # 从请求的 Turn ID 进入反查索引，跳过选集内其他 Turn 的坐标页。
+            "FROM (SELECT view.view_id,turn.turn_id,turn.first_message_sequence,turn.last_message_sequence,"
+            "coordinate.logical_turn_ordinal,root.item_id AS root_input_item_id "
+            "FROM turns turn CROSS JOIN context_views view ON view.view_id=? "
+            "CROSS JOIN context_turn_page_coordinates coordinate INDEXED BY turn_page_coordinates_identity "
+            "ON coordinate.turn_ordinal=turn.turn_ordinal "
+            "CROSS JOIN context_turn_set_pages page INDEXED BY turn_set_pages_identity "
+            "ON page.page_id=coordinate.page_id AND page.set_sequence=view.turn_set_sequence "
+            "CROSS JOIN item_catalog root ON root.item_sequence=coordinate.root_item_sequence "
+            f"WHERE turn.turn_id IN ({placeholders}){cutoff_sql}) cvt) "
+            "SELECT * FROM positioned WHERE root_ordinal IS NOT NULL ORDER BY logical_turn_ordinal",
+            (view_id, *ids) if context_cutoff is None else (view_id, *ids, context_cutoff, commit_cutoff),
         ).fetchall()
         return _turn_page_rows(rows)
 

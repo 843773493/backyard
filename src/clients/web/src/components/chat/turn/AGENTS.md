@@ -8,6 +8,7 @@ turn/
 ├── ChatTurnErrorBoundary.tsx    # 单轮渲染错误隔离
 ├── ChatTurnUserActions.tsx      # 用户消息、附件和单轮动作
 ├── ProgressiveUserMessage.tsx   # 大段用户输入的渐进展示
+├── UserMessageContent.tsx      # 普通对话与内嵌报告共用的消息正文和附件
 ├── MessageAttachments.tsx       # 单轮附件展示
 ├── ChatTurnResponseBody.tsx     # Assistant response 组合
 ├── TurnActivitySummary.tsx      # 工具与执行活动摘要

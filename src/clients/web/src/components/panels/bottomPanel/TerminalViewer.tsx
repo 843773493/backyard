@@ -1,7 +1,7 @@
 import { forwardRef, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
 import type { WorkspaceResourceDTO } from "../../../api/workspaceResources";
-import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { buildGatewayAttachUrl } from "../../../utils/attachUrls";
 import { errorMessage } from "../../../utils/errorMessage";
@@ -129,19 +129,12 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
   }), [entry?.resource_id, frameStatus, frameUrl, connectionIntent, workspaceId]);
 
   return <article className="terminal-panel-viewer" aria-label={t("bottom.terminal.content")}>
-    <div className="terminal-panel-error-slot">
-      {resourceWarning ? (
-        <details key={entry!.resource_id} className="terminal-panel-resource-warning">
-          <summary>{t(stopped ? "bottom.terminal.recovery.history" : "bottom.terminal.recovery.unavailable")}</summary>
-          <div>{resourceWarning}</div>
-        </details>
-      ) : null}
-      {terminalErrorMessage ? (
-        <div className="failure-summary bt-error-notice" role="alert">
-          {failureSummary(terminalErrorMessage)}
-        </div>
-      ) : null}
-    </div>
+    {(resourceWarning || terminalErrorMessage) && <div className="panel-corner-feedback">
+      <PanelFeedback kind={terminalErrorMessage ? "error" : "warning"} message={[
+        resourceWarning && t(stopped ? "bottom.terminal.recovery.history" : "bottom.terminal.recovery.unavailable"),
+        resourceWarning, terminalErrorMessage,
+      ].filter(Boolean).join("\n")} />
+    </div>}
     {entry && stopped && workspaceId ? (
         <TerminalOutput
           key={`${workspaceId}:${entry.resource_id}:${entry.owner_revision}:${outputReloadToken}`}

@@ -101,11 +101,14 @@ try {
     const target = pluginTargetSelector(page);
     await expect(target).toHaveAccessibleName(locale === 'en' ? 'Runtime Target · Local' : '运行目标 · 本地');
     const scopeSelector = pluginScopeSelector(page);
-    await expect(scopeSelector).toHaveAccessibleName(locale === 'en' ? 'Configuration Scope' : '配置范围');
-    for (const name of locale === 'en' ? ['Gateway Configuration', 'New Workspace Defaults']
-      : ['Gateway 配置', '新建工作区默认配置']) {
-      await expect(scopeSelector.locator('option', { hasText: name })).toHaveCount(1);
+    await expect(scopeSelector).toHaveAccessibleName(locale === 'en' ? /^Configuration Scope · / : /^配置范围 · /);
+    await scopeSelector.click();
+    const fixedScopes = page.locator('.boxteam-search-dropdown .search-dropdown-fixed');
+    for (const name of locale === 'en' ? ['Gateway Configuration', 'New Workspace Template']
+      : ['Gateway 配置', '新工作区模板']) {
+      await expect(fixedScopes.getByRole('option', { name, exact: true })).toBeVisible();
     }
+    await page.keyboard.press('Escape');
     await scope.click();
     await expect(page.getByRole('menuitem', { name: locale === 'en' ? 'Install Plugin Package' : '安装插件包', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');

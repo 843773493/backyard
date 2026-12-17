@@ -99,7 +99,8 @@ def test_incomplete_explicit_group_still_rejects_checkpoint(stream_group_checkpo
     storage = saver._storage.storage
     member = expected[-1].response_metadata["canonical_item_manifests"][0]["item_id"]
     with storage.write_connection(owner.session_id, owner.thread_id) as connection:
-        connection.execute("DELETE FROM item_catalog WHERE item_id=?", (member,))
+        # 只破坏组成员关联，让缺失成员进入继承校验，保留其它表引用的 Item。
+        connection.execute("UPDATE item_catalog SET message_group_id=NULL WHERE item_id=?", (member,))
         connection.commit()
     jsonl = storage.jsonl_path(owner.session_id, thread_id=owner.thread_id)
     original_body = jsonl.read_bytes()

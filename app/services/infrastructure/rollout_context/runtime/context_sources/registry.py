@@ -32,6 +32,11 @@ class SourceRegistryMixin:
         def has_source(self, source_id: str) -> bool:
             return source_id in self._sources
 
+        def tracked_source_ids(self, source_kind: str) -> tuple[str, ...]:
+            """包含冷恢复后尚未装回 descriptor 的已跟踪来源。"""
+            return tuple(source_id for source_id, state in self._sources.items()
+                         if state.source_kind == source_kind and state.tracked)
+
         def refresh_control_states(self) -> None:
             """初始化及新 activation 边界从唯一 owner 对齐已提交控制状态。
 

@@ -1,7 +1,9 @@
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import { useEffect, useId, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { definitionValue } from '../../../../web/src/components/settings/ConfigurationEntities.js';
 import TooltipButton from '../../../../web/src/components/overlays/TooltipButton.js';
+import { SearchDropdownField } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
 import { wallpaperAssetUrl } from '../../theme/wallpaperLibrary.js';
 import { WallpaperLibrarySetting } from './wallpaperLibrarySetting.js';
@@ -59,7 +61,12 @@ function AuxiliaryWindowSettings({ source, windows, inherited, check, notificati
   const id = selected && Object.hasOwn(windows, selected) ? selected : Object.keys(windows)[0];
   const entry = id ? windows[id] : undefined;
   const writable = source.document.writable;
-  const dirty = source.model.isDirty();
+  const background = t('workbench.auxiliaryWindows.background');
+  const backgroundFixed = [
+    { id: '', label: t('workbench.auxiliaryWindows.inherit') },
+    { id: 'scene', label: t('workbench.auxiliaryWindows.dynamicWallpaper') },
+  ];
+  const backgroundItems = (assetCatalog?.items ?? []).map(asset => ({ id: asset.asset_id, label: asset.original_filename }));
   const hasEntry = Boolean(entry);
   const cannotAdd = !writable || Object.keys(windows).length >= 64;
   useEffect(() => {
@@ -132,27 +139,23 @@ function AuxiliaryWindowSettings({ source, windows, inherited, check, notificati
         </div>
         <div className="appearance-field">
           <div className="settings-auxiliary-window-background-heading">
-            <label htmlFor={backgroundId}>{t('workbench.auxiliaryWindows.background')}</label>
+            <label htmlFor={backgroundId}>{background}</label>
+            {assetCatalog?.error && <PanelFeedback message={assetCatalog.error} />}
             <button type="button" className="settings-auxiliary-window-image-library" onClick={openImageLibrary}>
               {t('workbench.auxiliaryWindows.manageImages')}
               <span className="codicon codicon-chevron-right" aria-hidden="true" />
             </button>
           </div>
-          <select id={backgroundId} disabled={!writable}
-            value={entry.background_scene || sceneChooser === id ? 'scene' : entry.background_asset_id ?? ''} onChange={event => {
-              const value = event.currentTarget.value;
+          <SearchDropdownField key={id} id={backgroundId} label={background} disabled={!writable}
+            fixed={backgroundFixed} items={backgroundItems} selected={entry.background_scene || sceneChooser === id ? 'scene' : entry.background_asset_id ?? ''}
+            caption={!entry.background_scene && sceneChooser !== id && entry.background_asset_id &&
+              !backgroundItems.some(asset => asset.id === entry.background_asset_id)
+              ? t(assetCatalog ? 'workbench.auxiliaryWindows.assetMissing' : 'workbench.auxiliaryWindows.loadingAssets') : undefined}
+            onSelect={({ id: value }) => {
               if (value === 'scene') { setSceneChooser(id); return; }
               setSceneChooser(undefined);
               changeWindow(id, current => ({ name: current.name, ...(value ? { background_asset_id: value } : {}) }));
-            }}>
-            <option value="">{t('workbench.auxiliaryWindows.inherit')}</option>
-            <option value="scene">{t('workbench.auxiliaryWindows.dynamicWallpaper')}</option>
-            <optgroup label={t('appearance.imageLibrary')}>
-              {entry.background_asset_id && !assetCatalog?.items.some(asset => asset.asset_id === entry.background_asset_id) &&
-                <option value={entry.background_asset_id}>{t(assetCatalog ? 'workbench.auxiliaryWindows.assetMissing' : 'workbench.auxiliaryWindows.loadingAssets')}</option>}
-              {assetCatalog?.items.map(asset => <option key={asset.asset_id} value={asset.asset_id}>{asset.original_filename}</option>)}
-            </optgroup>
-          </select>
+            }} />
         </div>
         {entry.background_scene && sceneChooser !== id &&
           <button type="button" className="settings-auxiliary-window-button" disabled={!writable} onClick={() => setSceneChooser(id)}>
@@ -174,9 +177,7 @@ function AuxiliaryWindowSettings({ source, windows, inherited, check, notificati
           : entry.background_asset_id && sceneChooser !== id && assetCatalog?.items.some(asset => asset.asset_id === entry.background_asset_id) &&
             <img className="settings-auxiliary-window-preview" alt="" loading="lazy"
               src={'/api/gateway/ui-assets/' + encodeURIComponent(entry.background_asset_id)} />}
-        {assetCatalog?.error && <p className="bt-error-notice" role="alert">{assetCatalog.error}</p>}
       </section>}
     </div>
-    {dirty && <p role="status" className="settings-auxiliary-window-draft">{t('workbench.auxiliaryWindows.draft')}</p>}
   </div>;
 }

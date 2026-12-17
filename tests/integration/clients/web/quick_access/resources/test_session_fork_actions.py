@@ -175,7 +175,7 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
     assert result["persistentTaskCopy"] is True
     assert result["childThreadF1UsesExactSource"] is True
     assert len(result["forkWrites"]) == 6
-    assert result["safeBoundaryFork"] is True
+    assert result["exactToolResultFork"] is True
     assert result["quickChildSessionId"] != result["betaSessionId"]
     assert result["forkWrites"][0]["body"] == result["forkWrites"][1]["body"]
     assert result["forkWrites"][0]["body"]["mode"] == "full_rollout_copy"
@@ -187,9 +187,7 @@ async def test_session_and_thread_fork_actions_keep_the_exact_source(
     assert len(result["messageWrites"]) == 1
     assert result["messageWrites"][0]["phase"] == "create-history"
     assert result["sourcePointReceipts"]
-    assert all(item["receipt"]["status"] == (
-        409 if (item["receipt"].get("detail") or {}).get("code") == "tool-protocol-boundary-conflict" else 200
-    )
+    assert all(item["receipt"]["status"] == 200
                and item["receipt"]["requestId"] == item["receipt"]["header"]
                for item in result["sourcePointReceipts"])
     with replay.control._condition:

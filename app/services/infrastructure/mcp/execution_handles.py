@@ -27,6 +27,7 @@ from app.services.infrastructure.mcp.extension_catalog import (
     ExtensionCatalogBindingRef,
     ExtensionTargetBinding,
     ExtensionTargetResolutionError,
+    member_readiness,
     payload_digest,
 )
 from app.services.infrastructure.mcp.invocation import (
@@ -197,7 +198,6 @@ class McpExecutionHandles:
                     return
                 identity = ItemProjectionIdentity(model_call_id=model_call_id)
                 operations: set[str] = set()
-                target_names: set[str] | None = None
                 for call in calls:
                     if call["name"] != "invoke_extension_tool":
                         continue
@@ -207,10 +207,8 @@ class McpExecutionHandles:
                     target_name = call["args"].get("tool_name")
                     if not isinstance(target_name, str):
                         continue
-                    # 同一响应只展开一次目录，普通输出无需展开。
-                    if target_names is None:
-                        target_names = set(binding.targets)
-                    if target_name.strip() not in target_names:
+                    member = binding.find_member(target_name.strip())
+                    if member is None or member_readiness(member) != "ready":
                         continue
                     operations.add(software_tool_operation_id(
                         "mcp_call", session_id, thread_id, model_call_id,

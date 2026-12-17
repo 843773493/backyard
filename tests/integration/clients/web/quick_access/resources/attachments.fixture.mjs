@@ -133,7 +133,7 @@ export async function attachmentContract(mode) {
       } else if (mode.startsWith('copy')) {
         const pick = picker.items.find(item => item.resourceId === attachment.file_id);
         editors.activeEditor = new ThreadInput({ ...owners[0], sessionId: 'ses_later', threadId: 'thr_later', workspaceKey: '', title: '后来打开' });
-        itemButtons.fire({ item: pick, button: pick.buttons.find(button => button.tooltip === '复制资源 URI') });
+        itemButtons.fire({ item: pick, button: pick.buttons.find(button => button.tooltip === '复制资源链接') });
         if (mode === 'copy-identity') { await until(() => releaseParse); invalidateGatewayToken(0); releaseParse(); }
         await until(() => copied.length || errors.length);
       } else if (mode === 'browse') {
@@ -151,7 +151,7 @@ export async function attachmentContract(mode) {
     return { requests, opened, errors, copied, drafts, recipientSelections, groupsAdded, aborted, owner: origin.owner, diagnostic,
       attachment, rows: picker.items.filter(item => item.label !== '当前 Git 差异')
         .map(item => ({ id: item.id, label: item.label, detail: item.detail, selectable: !!item.accept,
-        copyable: !!item.buttons?.some(button => button.tooltip === '复制资源 URI') })) };
+        copyable: !!item.buttons?.some(button => button.tooltip === '复制资源链接') })) };
   } finally {
     lifetime.dispose(); cancellation.dispose(true); provider.dispose(); changes.dispose(); accepts.dispose(); itemButtons.dispose();
     for (const pane of panes) pane.dispose();

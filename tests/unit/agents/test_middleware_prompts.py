@@ -20,7 +20,6 @@ from app.agents.middleware_prompts import (
     FILESYSTEM_SYSTEM_PROMPT,
     FILESYSTEM_TOOL_DESCRIPTIONS,
     SKILLS_SYSTEM_PROMPT,
-    TEAM_COORDINATION_SYSTEM_PROMPT,
     TODO_SYSTEM_PROMPT,
     TODO_TOOL_DESCRIPTION,
 )
@@ -250,12 +249,6 @@ def test_project_middleware_prompt_budget_stays_small(tmp_path):
 
     assert system_prompt_chars < 2_000
     assert tool_description_chars < 2_500
-
-
-def test_team_source_rules_forbid_polling():
-    assert "exec_command/sleep" in TEAM_COORDINATION_SYSTEM_PROMPT
-    assert "get_team_board once" in TEAM_COORDINATION_SYSTEM_PROMPT
-    assert "never claim that the team board is pending" in TEAM_COORDINATION_SYSTEM_PROMPT
 
 
 def test_runtime_identity_separates_model_from_project_and_uses_relative_workspace_scope():

@@ -227,14 +227,13 @@ async function verifyQueueDeletion(headers) {
 
     const panel = await openSessionThreads(page, { workspaceId: expectedWorkspaceId, sessionId: session });
     await panel.locator(`article[data-thread-id="${child}"] .child-thread-main`).press("Shift+F10");
-    const menuItem = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+    const menuItem = page.getByRole("menuitem", { name: "删除线程", exact: true });
     await expect(menuItem).toBeVisible();
     await page.keyboard.press("End");
     await expect(menuItem).toBeFocused();
-    await page.keyboard.press("Enter");
     const deleting = page.waitForResponse(response => response.request().method() === "PUT"
       && new URL(response.url()).pathname === `${path}/threads/${child}/deletion`);
-    await page.getByRole("dialog", { name: "删除 Thread", exact: true }).getByRole("button", { name: "删除", exact: true }).click();
+    await page.keyboard.press("Enter");
     const response = await deleting;
     assert.equal(response.status(), 200, await response.text());
     assert.equal((await response.json()).data.state, "deleting");
@@ -281,14 +280,10 @@ async function verifyParentHandoff(headers, failParent = false) {
   await selectSession(page, session, 1);
   const panel = await openSessionThreads(page, { gatewayId: expectedGatewayId, workspaceId: expectedWorkspaceId, sessionId: session });
   await panel.locator(`article[data-thread-id="${child}"] .child-thread-main`).press("Shift+F10");
-  const childDelete = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+  const childDelete = page.getByRole("menuitem", { name: "删除线程", exact: true });
   await expect(childDelete).toBeVisible();
   await page.keyboard.press("End");
   await expect(childDelete).toBeFocused();
-  await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "删除 Thread", exact: true });
-  await expect(dialog).toContainText(title);
-  const confirm = dialog.getByRole("button", { name: "删除", exact: true });
   const parent = `op_${crypto.randomUUID().replaceAll("-", "")}`;
   const barrier = { operation_id: parent, phase: `deletion.drain_waiting/${session}` };
   const childPath = `/api/v1/sessions/${session}/threads/${child}/deletion`;
@@ -313,7 +308,7 @@ async function verifyParentHandoff(headers, failParent = false) {
   }, { times: 1 });
   await testControl({ action: "arm", ...barrier });
   try {
-    await confirm.click();
+    await page.keyboard.press("Enter");
     const childReceipt = await heldChild.promise;
     assert.equal(childReceipt.state, "deleting");
     const unknownPath = `/api/v1/sessions/${session}/threads/thr_${Bun.randomUUIDv7().replaceAll("-", "")}/deletion`;
@@ -434,7 +429,7 @@ async function waitForChildThreadItem(panel) {
   return item;
 }
 
-async function checkThreadListContrast(menuRow) {
+async function checkThreadListContrast(menuRow, preview, conversation) {
   if (!contrastPort) return;
   const check = async (name, selector) => {
     const { stdout, stderr } = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
@@ -451,9 +446,13 @@ async function checkThreadListContrast(menuRow) {
     await expect(page.locator(".monaco-workbench").first()).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
     await check(`contrast-${scheme}`, ".boxteam-react-surface >> .child-thread-list");
     await page.screenshot({ path: join(dirname(resultPath), `child-thread-panel-${scheme}.png`) });
+    if (conversation) {
+      await expect(conversation).toBeVisible();
+      await check(`conversation-contrast-${scheme}`, ".boxteam-react-surface >> .child-thread-conversation");
+    }
     if (menuRow) {
       await menuRow.press("Shift+F10");
-      const deleteItem = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+      const deleteItem = page.getByRole("menuitem", { name: "删除线程", exact: true });
       await expect(deleteItem).toBeVisible();
       await page.keyboard.press("End");
       await expect(deleteItem).toBeFocused();
@@ -461,16 +460,40 @@ async function checkThreadListContrast(menuRow) {
       await page.screenshot({ path: join(dirname(resultPath), `child-thread-menu-${scheme}.png`) });
       await page.keyboard.press("Escape");
       await expect(deleteItem).toBeHidden();
+      if (preview) {
+        const path = `/api/v1/sessions/${result.sessionId}/threads/${preview[0].thread_id}/deletion`;
+        // 使用受控预览响应检查真实 Workbench 的确认界面，真实删除场景在下文独立运行。
+        const routePreview = async route => {
+          const { operation_id } = route.request().postDataJSON();
+          await route.fulfill({ json: {
+            request_id: "cascade-preview-display-fixture",
+            data: { session_id: result.sessionId, thread_id: preview[0].thread_id, operation_id,
+              state: "confirmation_required", receipt_revision: 1, impact_tree: preview },
+          } });
+        };
+        await page.route(url => url.pathname === path, routePreview, { times: 1 });
+        await menuRow.press("Shift+F10");
+        await page.keyboard.press("End");
+        await expect(deleteItem).toBeFocused();
+        await page.keyboard.press("Enter");
+        const dialog = page.getByRole("dialog", { name: "删除以下依赖此线程历史的分支？" });
+        await expect(dialog.locator("li")).toHaveCount(preview.length);
+        await expect(dialog.locator("li > ul > li")).toHaveText(preview[1].title);
+        await check(`delete-preview-${scheme}`, ".boxteam-react-surface >> .workspace-action-dialog[open]");
+        await dialog.getByRole("button", { name: "取消", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(menuRow).toBeVisible();
+      }
     }
   }
 }
 
-async function verifyThreadDeletion(childThreadId, title) {
+async function verifyThreadDeletion(childThreadId) {
   const panel = await openThreadNavigation();
   const activeRow = panel.locator(`article[data-thread-id="${childThreadId}"] .child-thread-main`);
   const mainRow = panel.locator(".child-thread-owner-item .child-thread-main");
   const mainDelete = page.getByRole("menuitem", { name: "永久删除会话", exact: true });
-  const childDelete = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+  const childDelete = page.getByRole("menuitem", { name: "删除线程", exact: true });
   const menuMs = [];
   for (let sample = 0; sample < 20; sample++) {
     const started = performance.now();
@@ -528,7 +551,7 @@ async function verifyThreadDeletion(childThreadId, title) {
   const path = `/api/v1/sessions/${result.sessionId}/threads/${childThreadId}`;
   await page.bringToFront();
   await activeRow.press("Shift+F10");
-  const archiveAction = page.getByRole("menuitem", { name: "归档 Thread", exact: true });
+  const archiveAction = page.getByRole("menuitem", { name: "归档线程", exact: true });
   await expect(archiveAction).toBeVisible();
   await page.keyboard.press("End");
   await page.keyboard.press("ArrowUp");
@@ -539,7 +562,7 @@ async function verifyThreadDeletion(childThreadId, title) {
   const archived = await archiving;
   assert.equal(archived.status(), 200, await archived.text());
   await expect(activeRow).toHaveCount(0);
-  await panel.getByRole("button", { name: "已归档 Thread", exact: true }).click();
+  await panel.getByRole("button", { name: "已归档线程", exact: true }).click();
   const archivedRow = panel.locator(`article[data-thread-id="${childThreadId}"] .child-thread-main`);
   await expect(archivedRow).toBeVisible();
   const status = peerPane.locator('[data-status-section="availability"]');
@@ -550,11 +573,7 @@ async function verifyThreadDeletion(childThreadId, title) {
   await expect(page.getByRole("menuitem", { name: "从此线程创建分支", exact: true })).toBeFocused();
   await page.keyboard.press("End");
   await expect(childDelete).toBeFocused();
-  await page.keyboard.press("Enter");
-  const threadConfirm = page.getByRole("dialog", { name: "删除 Thread", exact: true });
-  await expect(threadConfirm).toContainText(title);
-  await expect(threadConfirm).toContainText("只删除所选 Thread");
-  await threadConfirm.getByRole("button", { name: "取消", exact: true }).click();
+  await page.keyboard.press("Escape");
   assert.equal((await api(page, path + "/selection")).data.thread_delete_operation, null);
   await expect(archivedRow).toBeVisible();
 
@@ -562,11 +581,10 @@ async function verifyThreadDeletion(childThreadId, title) {
   const disconnected = connections;
   await peerSocket.close();
   await archivedRow.click({ button: "right" });
-  await childDelete.click({ delay: 120 });
   const response = page.waitForResponse(reply => reply.request().method() === "PUT"
     && new URL(reply.url()).pathname === path + "/deletion");
   const submitted = performance.now();
-  await threadConfirm.getByRole("button", { name: "删除", exact: true }).click();
+  await childDelete.click({ delay: 120 });
   const reply = await response;
   assert.equal(reply.status(), 200, await reply.text());
   const { data: receipt, request_id: requestId } = await reply.json();
@@ -575,11 +593,16 @@ async function verifyThreadDeletion(childThreadId, title) {
   assert.equal(receipt.state, "deleting");
   assert.equal(receipt.thread_id, childThreadId);
   assert.equal(receipt.session_id, result.sessionId);
+  await expect(page.getByRole("dialog", { name: "删除线程", exact: true })).toHaveCount(0);
   await expect(archivedRow).toHaveCount(0);
-  await expect(panel.getByRole("status").filter({ hasText: "Thread 已删除" })).toBeVisible();
+  await expect(panel.getByRole("status").filter({ hasText: "线程已删除" })).toBeVisible();
   assert.equal(replayed, false, "删除期间离线端仍未收到删除回执");
   await peerContext.setOffline(false);
-  await expect(status).toContainText("Thread 已删除");
+  await expect(peerPane.locator(".thread-status-announcement")).toContainText("线程已删除");
+  if (await status.getAttribute("aria-expanded") === "false") await status.click();
+  const availabilityDetails = peerPane.locator('[data-status-panel="availability"]');
+  await expect(availabilityDetails).toBeVisible();
+  await expect(availabilityDetails).toContainText("线程已删除");
   assert.ok(connections > disconnected, "离线端应通过新的 WebSocket 补读删除回执");
   assert.ok(replayed, "重连后应交付真实删除快照及迟到的较旧快照");
   await expect(peerPane).toBeVisible();
@@ -721,9 +744,13 @@ async function run() {
     const panel = await openThreadNavigation();
     await expect(panel.locator(`article[data-thread-id="${child}"]`)).toBeVisible();
     await expect(panel.locator(`article[data-thread-id="${sibling}"]`)).toBeVisible();
-    await checkThreadListContrast(panel.locator(`article[data-thread-id="${child}"] .child-thread-main`));
-    result.deletion = await verifyThreadDeletion(child, title);
-    await panel.getByRole("button", { name: "显示普通 Thread", exact: true }).click();
+    await checkThreadListContrast(panel.locator(`article[data-thread-id="${child}"] .child-thread-main`), [
+      { thread_id: child, parent_thread_id: null, title },
+      { thread_id: sibling, parent_thread_id: child, title },
+    ]);
+    if (contrastPort) result.cascadePreviewDisplay = "controlled-preview-http-response";
+    result.deletion = await verifyThreadDeletion(child);
+    await panel.getByRole("button", { name: "显示普通线程", exact: true }).click();
     const siblingRow = panel.locator(`article[data-thread-id="${sibling}"] .child-thread-main`);
     await expect(siblingRow).toBeVisible();
     await expect(panel.locator(`article[data-thread-id="${child}"]`)).toHaveCount(0);
@@ -750,19 +777,16 @@ async function run() {
       await route.abort("connectionreset");
     }, { times: 1 });
     await siblingRow.press("Shift+F10");
-    const childDelete = page.getByRole("menuitem", { name: "删除 Thread", exact: true });
+    const childDelete = page.getByRole("menuitem", { name: "删除线程", exact: true });
     await expect(childDelete).toBeVisible();
     await page.keyboard.press("End");
     await expect(childDelete).toBeFocused();
-    await page.keyboard.press("Enter");
-    const confirmRejected = page.getByRole("dialog", { name: "删除 Thread", exact: true });
-    await expect(confirmRejected).toBeVisible();
     const rejectedRead = page.waitForResponse(reply => {
       const url = new URL(reply.url());
       return rejectedReceipt && reply.request().method() === "GET" && url.pathname === `${siblingPath}/deletion`
         && url.searchParams.get("operation_id") === rejectedReceipt.operationId;
     });
-    await confirmRejected.getByRole("button", { name: "删除", exact: true }).click();
+    await page.keyboard.press("Enter");
     const recovered = await rejectedRead;
     assert.equal(recovered.status(), 200, await recovered.text());
     assert.equal((await recovered.json()).data.state, "rejected");
@@ -790,7 +814,6 @@ async function run() {
     await page.keyboard.press("End");
     await expect(childDelete).toBeFocused();
     await page.keyboard.press("Enter");
-    await page.getByRole("dialog", { name: "删除 Thread", exact: true }).getByRole("button", { name: "删除", exact: true }).click();
     await expect.poll(() => lostReceipt?.operationId).toBeTruthy();
     try {
       await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
@@ -801,7 +824,7 @@ async function run() {
     await responseLost.promise;
     await selectSession(page, result.sessionId, 1);
     const reopened = await openThreadNavigation();
-    await expect(reopened.getByRole("status").filter({ hasText: "Thread 已删除" })).toBeVisible();
+    await expect(reopened.getByRole("status").filter({ hasText: "线程已删除" })).toBeVisible();
     await expect(reopened.locator(`article[data-thread-id="${sibling}"]`)).toHaveCount(0);
     const afterLoss = (await api(page, `${siblingPath}/selection`)).data.thread_delete_operation;
     assert.equal(afterLoss.operation_id, lostReceipt.operationId);
@@ -845,20 +868,16 @@ async function run() {
     .filter({ hasText: delegatePrompt })
     .last()
     .locator("xpath=ancestor::article[contains(@class, 'chat-turn')]");
-  const thinkingToggle = delegateTurn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
-  await thinkingToggle.waitFor({ state: "visible", timeout: 30_000 });
-  if ((await thinkingToggle.getAttribute("aria-expanded")) !== "true") {
-    await thinkingToggle.click();
-  }
-  await waitUntil(
-    async () => (await thinkingToggle.getAttribute("aria-expanded")) === "true",
-    "委派 Turn 中间 Item 展开",
-    30_000,
+  const thinkingToggle = delegateTurn.locator(".chat-turn-activity[data-item-count] > .chat-process-header > .chat-thinking-toggle");
+  await expect(thinkingToggle).toHaveAttribute("aria-expanded", "false", { timeout: 30_000 });
+  await thinkingToggle.click();
+  await expect(thinkingToggle).toHaveAttribute("aria-expanded", "true");
+  // 实时片段和冻结历史会交接同一轮。等真实工具组取得持久 Item 身份后再展开。
+  const toolGroup = delegateTurn.locator(
+    '.chat-activity-group > button[data-transcript-node^=\'{"source_ref":{"kind":"item"\'][data-transcript-members*=\'"slot":"tool_input"\']',
   );
-  await expect(delegateTurn.locator(".chat-activity-group").first()).toBeVisible();
-  for (const group of await delegateTurn.locator('.chat-activity-group > button').all()) {
-    if (await group.getAttribute('aria-expanded') === 'false') await group.click();
-  }
+  await expect(toolGroup).toHaveCount(1);
+  if (await toolGroup.getAttribute('aria-expanded') === 'false') await toolGroup.click();
   const completedTaskToolRow = delegateTurn
     .locator(".chat-tool-row.is-complete")
     .filter({ hasText: "已运行 task" })
@@ -923,7 +942,6 @@ async function run() {
   await page.screenshot({ path: join(dirname(resultPath), "child-thread-panel.png") });
   if (contrastPort) {
     await sash.dblclick();
-    await checkThreadListContrast();
   }
   const childState = (await api(page, `/api/v1/sessions/${result.sessionId}/child-threads`, { headers: workspaceHeaders }))
     .data.items.find(child => child.thread_id === childThreadId);
@@ -1058,6 +1076,12 @@ async function run() {
   assert.equal(latestPage.request_id, latestResponse.headers()["x-request-id"]);
   assert.equal(latestPage.data.thread_id, childThreadId);
   await expect(history).toContainText(childFinalText);
+  const reopenedReport = page.waitForResponse(response => isChildHistory(response)
+    && response.request().postDataJSON().turn_ids?.join(",") === childState.report_turn_id);
+  await conversation.getByRole("button", { name: "查看报告", exact: true }).click();
+  assert.equal((await reopenedReport).status(), 200);
+  await expect(history).toContainText(childFinalText);
+  await checkThreadListContrast(undefined, undefined, conversation);
   const rolesOf = (item) => {
     const attempt = item?.upstream?.attempts?.[0];
     return (attempt?.request?.messages ?? []).map((message) => message.role);
@@ -1077,7 +1101,6 @@ async function run() {
       thread_id: thread.thread_id,
       title: thread.title,
       admission_state: thread.admission_state,
-      collaboration_state: thread.collaboration_state,
       subagent_type: thread.subagent_type,
     })),
   };

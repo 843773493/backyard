@@ -50,9 +50,11 @@ async def read_session_catalog(
             return None
         return JSONResponse(APIResponse(data=result, request_id=request_id).model_dump(mode="json"))
 
-    # 正版本下限用于权威确认。首次浏览传 0 时仍可读取原公开镜像。
+    cache_directives = {part.strip().lower() for part in request.headers.get("cache-control", "").split(",")}
+    # 正版本下限与明确要求刷新时走原权威读。
     use_mirror = (
         supports_mirror and isinstance(catalog, GatewaySessionCatalogSearchService)
+        and "no-cache" not in cache_directives
         and query.get_list("minimum_catalog_revision") in ([], ["0"])
     )
     path = f"session-catalog/{catalog_path}"

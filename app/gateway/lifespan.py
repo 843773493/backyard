@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Literal, cast
+from uuid import uuid4
 
 import httpx
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
@@ -207,7 +208,7 @@ async def _lifespan_owned(
     app.state.update_registry = build_gateway_update_registry(gateway_state=gateway_state)
     app.state.secret_vault = SecretVault(_gateway_root() / "credentials" / "secrets")
     startup_generation = (
-        os.environ.get("BOXTEAM_CONFIG_GENERATION") or f"gateway_runtime_{os.getpid()}"
+        os.environ.get("BOXTEAM_CONFIG_GENERATION") or f"gateway_runtime_{uuid4().hex}"
     )
     startup_fencing_token = os.environ.get("BOXTEAM_CONFIG_FENCING_TOKEN")
     try:
@@ -489,6 +490,7 @@ async def _lifespan_owned(
             credential_store=app.state.federation_credential_store,
             spoke_directory=FederationSpokeDirectory(provider=lambda: registered_spokes(registry)),
             gateway_skill_sources=GatewaySkillSourcePort(owner=skill_source_owner, registry=registry),
+            reverse_access=registry.authorize_reverse_access,
         )
         app.state.federation_channel_owner = FederationChannelOwner(
             registry=registry, credentials=app.state.federation_credential_store,

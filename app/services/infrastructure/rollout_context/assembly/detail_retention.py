@@ -26,6 +26,30 @@ from app.services.infrastructure.rollout_context.storage.transaction import stri
 
 _REFERENCE_QUERY_BATCH_SIZE = 100
 
+# 请求、激活快照或候选退役后，仍由原引用检查保护正文。
+_RETIRED_DETAIL = (
+    "("
+    "detail.detail_kind='request_source' AND detail.retention_class='request_replay' "
+    "AND EXISTS (SELECT 1 FROM context_assemblies assembly WHERE assembly.assembly_id=detail.assembly_id "
+    "AND assembly.session_id=detail.session_id AND assembly.thread_id=detail.thread_id "
+    "AND assembly.replay_retired_at IS NOT NULL) "
+    "AND NOT EXISTS (SELECT 1 FROM context_assembly_selections selection WHERE selection.assembly_id=detail.assembly_id "
+    "AND selection.detail_ref=detail.detail_ref AND selection.included=1)) OR ("
+    "detail.retention_class IN ('resource_activation_payload','resource_activation_provenance') "
+    "AND COALESCE((SELECT activation.payload_retired FROM resource_activation_snapshots activation "
+    "WHERE activation.session_id=detail.session_id AND activation.thread_id=detail.thread_id "
+    "AND activation.activation_snapshot_id=detail.assembly_id), "
+    # Fork 可带走共享清单与使用者，原始写入清单的激活不一定属于 fork 选集。
+    "CASE WHEN detail.retention_class='resource_activation_provenance' THEN EXISTS ("
+    "SELECT 1 FROM resource_activation_snapshots activation WHERE activation.session_id=detail.session_id "
+    "AND activation.thread_id=detail.thread_id AND activation.lineage_detail_ref=detail.detail_ref "
+    "AND activation.payload_retired=1) ELSE 0 END)) OR ("
+    "detail.retention_class='compaction_candidate' AND detail.detail_kind IN ('compaction_input','compaction_result') "
+    "AND NOT EXISTS (SELECT 1 FROM context_compaction_candidates candidate "
+    "WHERE candidate.candidate_id=substr(detail.assembly_id,length('compaction-')+1) "
+    "AND candidate.checkpoint_ns=detail.checkpoint_ns))"
+)
+
 # 原任务回执仍引用派生输入。released 只解除来源 view 占用，不解除输入引用。
 _DERIVED_DETAIL_REFERENCE = (
     "EXISTS (SELECT 1 FROM retention_refs WHERE reference_id={detail_ref} "
@@ -61,7 +85,7 @@ def _activation_referenced(
     require_resource_activation_schema(connection)
     if connection.execute(
         "SELECT 1 FROM resource_activation_snapshots WHERE session_id = ? "
-        "AND thread_id = ? AND lineage_detail_ref = ? LIMIT 1",
+        "AND thread_id = ? AND lineage_detail_ref = ? AND payload_retired=0 LIMIT 1",
         (session_id, thread_id, detail_ref),
     ).fetchone() is not None:
         return True
@@ -81,7 +105,6 @@ def _referenced(
     assembly_id: str | None = None,
 ) -> bool:
     # assembly 整体诊断 detail 与每个 included source detail 都受保护。
-    # 即使两个 selection 索引尚待完整性审计，只要任一仍引用正文就不能删。
     if connection.execute(
         "SELECT 1 FROM context_plan_details d JOIN context_assemblies a "
         "ON a.assembly_id = d.assembly_id AND a.session_id = d.session_id "
@@ -90,9 +113,7 @@ def _referenced(
         "AND (? IS NULL OR a.assembly_id = ?) AND a.status IN ('sealed','terminal') "
         "AND (a.detail_ref = d.detail_ref OR EXISTS ("
         "SELECT 1 FROM context_assembly_selections s WHERE s.assembly_id = a.assembly_id "
-        "AND s.included = 1 AND s.detail_ref = d.detail_ref) OR EXISTS ("
-        "SELECT 1 FROM assembly_item_refs r WHERE r.assembly_id = a.assembly_id "
-        "AND r.detail_ref = d.detail_ref)) LIMIT 1",
+        "AND s.included = 1 AND s.detail_ref = d.detail_ref)) LIMIT 1",
         (session_id, thread_id, checkpoint_ns, detail_ref, assembly_id, assembly_id),
     ).fetchone() is not None:
         return True
@@ -127,30 +148,26 @@ def _referenced(
 class DetailRetentionMixin:
     """GC 只允许处理无 sealed 引用的 detail，先持久标记再删除文件。"""
 
-    def expired_context_detail_namespaces(
+    def context_detail_gc_namespaces(
         self, session_id: str, thread_id: str, *, expired_before: datetime,
     ) -> tuple[str, ...]:
         """从既有线程库枚举过期详情的 namespace，不物化空线程或扫描正文。"""
         try:
             with self._storage.open_read_snapshot(session_id, thread_id, None) as snapshot:
                 rows = snapshot.connection.execute(
-                    "SELECT DISTINCT checkpoint_ns FROM context_plan_details "
-                    "WHERE status IN ('available','unavailable') "
-                    "AND expires_at IS NOT NULL AND expires_at < ? ORDER BY checkpoint_ns",
+                    "SELECT DISTINCT checkpoint_ns FROM context_plan_details detail "
+                    "WHERE status IN ('available','unavailable') AND (expires_at < ? OR ("
+                    + _RETIRED_DETAIL + ")) ORDER BY checkpoint_ns",
                     (expired_before.isoformat(),),
                 ).fetchall()
         except RolloutNotMaterializedError:
             return ()
         return tuple(strict_text(row[0], field="checkpoint_ns", allow_empty=True) for row in rows)
 
-    def list_expired_context_plan_details(
-        self,
-        session_id: str,
-        thread_id: str,
-        *,
-        expired_before: datetime,
-        checkpoint_ns: str = "",
-    ) -> tuple[DetailRef, ...]:
+    def context_detail_gc_candidates(
+        self, session_id: str, thread_id: str, *, expired_before: datetime, checkpoint_ns: str = "",
+    ) -> dict[DetailRef, bool]:
+        """返回到期或已退役正文；值指明是否随原所属事实退役。"""
         session_id = strict_text(session_id, field="list_expired_details.session_id")
         thread_id = strict_text(thread_id, field="list_expired_details.thread_id")
         checkpoint_ns = strict_text(checkpoint_ns, field="checkpoint_ns", allow_empty=True)
@@ -163,23 +180,37 @@ class DetailRetentionMixin:
                     raise ValueError("source-mismatch: detail GC owner 与 rollout catalog 不一致")
                 scopes = read_local_scopes(connection)
                 rows = connection.execute(
-                    "SELECT detail_ref, session_id, thread_id, assembly_id "
-                    "FROM context_plan_details WHERE checkpoint_ns = ? "
+                    "SELECT detail_ref,session_id,thread_id,assembly_id, (" + _RETIRED_DETAIL
+                    + ") AS retired FROM context_plan_details detail WHERE checkpoint_ns=? "
                     "AND status IN ('available','unavailable') "
-                    "AND expires_at IS NOT NULL AND expires_at < ? ORDER BY detail_ref",
+                    "AND (expires_at<? OR retired) ORDER BY detail_ref",
                     (checkpoint_ns, expired_before.isoformat()),
                 ).fetchall()
         except RolloutNotMaterializedError:
-            return ()
-        result: list[DetailRef] = []
-        for key, owner_session_id, owner_thread_id, assembly in rows:
+            return {}
+        result = {}
+        for key, owner_session_id, owner_thread_id, assembly, retired in rows:
             ref = detail_ref_from_key(key)
             assembly = strict_text(assembly, field="assembly_id")
             ref.require_owner(owner_session_id, owner_thread_id, assembly)
             if (owner_session_id, owner_thread_id) not in scopes:
                 raise ValueError("source-mismatch: detail manifest 不属于当前 rollout 的冻结本地 scope")
-            result.append(ref)
-        return tuple(result)
+            result[ref] = bool(retired)
+        return result
+
+    def forget_reclaimed_details(
+        self, session_id: str, thread_id: str, *, detail_refs: Iterable[DetailRef], checkpoint_ns: str,
+    ) -> None:
+        keys = tuple((detail_ref_key(ref), checkpoint_ns) for ref in detail_refs)
+        if not keys:
+            return
+        with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+            connection.executemany(
+                "DELETE FROM context_plan_details AS detail WHERE detail_ref=? AND checkpoint_ns=? "
+                "AND status='unavailable' AND (" + _RETIRED_DETAIL + ")",
+                keys,
+            )
+            connection.commit()
 
     def context_assembly_references_detail(
         self,
@@ -271,9 +302,7 @@ class DetailRetentionMixin:
                     "AND (a.detail_ref = d.detail_ref OR EXISTS ("
                     "SELECT 1 FROM context_assembly_selections AS s "
                     "WHERE s.assembly_id = a.assembly_id AND s.included = 1 "
-                    "AND s.detail_ref = d.detail_ref) OR EXISTS ("
-                    "SELECT 1 FROM assembly_item_refs AS r "
-                    "WHERE r.assembly_id = a.assembly_id AND r.detail_ref = d.detail_ref)))",
+                    "AND s.detail_ref = d.detail_ref)))",
                     (checkpoint_ns,),
                 )
                 context_keys.update(query_referenced_detail_keys(
@@ -308,7 +337,7 @@ class DetailRetentionMixin:
                         remaining,
                         "EXISTS (SELECT 1 FROM resource_activation_snapshots AS s "
                         "WHERE s.session_id = c.session_id AND s.thread_id = c.thread_id "
-                        "AND s.lineage_detail_ref = c.detail_ref) OR EXISTS ("
+                        "AND s.lineage_detail_ref = c.detail_ref AND s.payload_retired=0) OR EXISTS ("
                         "SELECT 1 FROM resource_activation_bindings AS b "
                         "WHERE b.session_id = c.session_id AND b.thread_id = c.thread_id "
                         "AND (b.snapshot_ref = c.detail_ref OR b.detail_ref = c.detail_ref))",

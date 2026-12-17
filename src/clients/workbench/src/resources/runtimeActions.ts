@@ -13,7 +13,7 @@ import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/co
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { controlWorkspaceResource, getWorkspaceResource, listWorkspaceResources, setTerminalAppearance, type ResourceAction, type ResourceThreadRef, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
+import { controlWorkspaceResource, createWorkspaceTerminal, getWorkspaceResource, listWorkspaceResources, setTerminalAppearance, type ResourceAction, type ResourceThreadRef, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
 import { terminalActions } from '../../../web/src/components/panels/bottomPanel/terminalActions.js';
 import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceActionLabels, resourceActionMessageKeys, settleWorkspaceResourceOperation, workspaceResourceName, type WorkspaceResourceActionSource } from '../../../web/src/hooks/workspace/resourceActions.js';
@@ -179,6 +179,28 @@ registerAction2(class extends Action2 {
       if (!view) throw new Error(t('workbench.resource.panelUnavailable'));
       view.revealResource(owner, resource.resource_id, resource.kind === 'terminal' && resource.retention_scope === 'thread');
     } finally { release(); releaseGateway(); }
+  }
+});
+
+registerAction2(class extends Action2 {
+  constructor() {
+    super({ id: 'boxteam.terminal.newInActiveWorkspace', title: { value: t('bottom.terminal.create'), original: 'New Interactive Terminal' } });
+  }
+
+  async run(accessor: ServicesAccessor): Promise<void> {
+    const editors = accessor.get(IEditorService);
+    const commands = accessor.get(ICommandService);
+    const origin = editors.activeEditor;
+    const snapshot = workspaceContext.getSnapshot();
+    if (snapshot.loading || !snapshot.gatewayId) await workspaceContext.ensureReady();
+    const owner = captureSearchOwner(editors, origin ?? null);
+    const thread = origin instanceof ThreadInput ? { session_id: origin.owner.sessionId, thread_id: origin.owner.threadId } : null;
+    const lifetime = createManagementTargetLifecycle(t('workbench.resource.accessChanged'));
+    try {
+      const resource = await createWorkspaceTerminal(0, workspaceRequestKey(owner), thread, 'workspace');
+      lifetime.check();
+      await commands.executeCommand(resourceFocusCommand, { owner, resource });
+    } finally { lifetime.dispose(); }
   }
 });
 

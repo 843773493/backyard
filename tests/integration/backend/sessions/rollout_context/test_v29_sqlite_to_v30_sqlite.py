@@ -18,13 +18,15 @@ from tests.integration.backend.sessions.rollout_context.test_message_revisions i
 from tests.integration.backend.sessions.rollout_context.test_message_revisions import (
     start_model_call as start_model_call,  # noqa: PLC0414
 )
+from tests.support.rollout.context_registry import restore_rollout_v46
 
 
 @pytest.fixture
 def schema29_case(revision_case):
     saver, admission, index, source, *_ = revision_case
     with closing(sqlite3.connect(index)) as connection, connection:
-        # 当前31已移除轮廓；这里显式恢复被测29的消息投影版本，不走生产自动降级。
+        # 显式恢复被测29的消息投影版本。
+        restore_rollout_v46(connection)
         connection.execute("UPDATE message_projections SET projection_version=2")
         projection_rows = connection.execute("SELECT * FROM message_projections ORDER BY message_sequence").fetchall()
         outline = {source.item_id: [{"kind": "text", "part_ordinal": 0,

@@ -130,6 +130,7 @@ class SourceDefaults extends DefaultSettings {
 }
 
 export class SourceSettings extends Disposable {
+  saveFailed = false;
   private schemaObservation?: { subscription: MutableDisposable<IDisposable>; observe: () => IDisposable };
   private readonly changed = this._register(new Emitter<boolean>());
   readonly onDidChange = this.changed.event;
@@ -143,11 +144,16 @@ export class SourceSettings extends Disposable {
     this.buildFields();
     this._register(configSourceFiles(files).onDidChangeSource(resource => { if (resource.toString() === this.resource.toString()) this.changed.fire(false); }));
     this._register(model.onDidChangeContent(() => this.changed.fire(false)));
-    const reload = () => { this.buildFields(); this.changed.fire(true); };
+    const reload = () => { this.saveFailed = false; this.buildFields(); this.changed.fire(true); };
     // 声明由安装事件更新；正式保存／还原只重建当前绑定的字段，不再补读库存。
     this._register(model.onDidSave(reload));
+    this._register(model.onDidSaveError(() => {
+      // 未确认的提交单独查询，不能在查到成功回执后仍沿用文本模型的写入错误。
+      this.saveFailed = !this.pendingSubmission;
+      this.changed.fire(false);
+    }));
     this._register(textFiles.onDidRevert(reverted => { if (reverted === model) reload(); }));
-    this._register(model.onDidChangeDirty(() => this.changed.fire(false)));
+    this._register(model.onDidChangeDirty(() => { this.saveFailed = false; this.changed.fire(false); }));
   }
   replaceSchemas(schemas: PluginConfigurationSchemasDTO | undefined): void {
     this.schemas = schemas;
@@ -169,6 +175,8 @@ export class SourceSettings extends Disposable {
     this.replaceSchemas(undefined);
   }
   get document(): SourceDocument { return configSourceFiles(this.files).currentDocument(this.resource); }
+  get saving(): boolean { return configSourceFiles(this.files).isSaving(this.resource); }
+  get unconfirmedSubmission(): string | undefined { return this.saving ? undefined : this.pendingSubmission; }
   get pendingSubmission(): string | undefined { return configSourceFiles(this.files).pendingSubmission(this.resource); }
   workspaceDraftKey(document: ConfigSourceDocumentDTO): string {
     const baseline = Object.keys(document.source_baseline).sort().map(key => [key, document.source_baseline[key]]);
@@ -222,12 +230,25 @@ export class SourceSettings extends Disposable {
     const start = text.getPositionAt(node.offset), end = text.getPositionAt(node.offset + node.length);
     return { startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: end.lineNumber, endColumn: end.column };
   }
-  async querySubmission(): Promise<void> {
-    const version = this.model.textEditorModel!.getVersionId();
-    await configSourceFiles(this.files).query(this.resource, { acknowledge: true });
-    if (this.pendingSubmission) throw new Error(t('settings.editor.originalSaveUnknown', this.pendingSubmission));
-    if (!this.model.isDirty() && this.model.textEditorModel!.getVersionId() === version) await this.model.revert();
-    this.changed.fire(false);
+  querying = false;
+  async saveOrQuery(): Promise<void> {
+    if (this.saving || this.querying) return;
+    if (!this.pendingSubmission) {
+      await this.model.save();
+      return;
+    }
+    this.querying = true;
+    try {
+      this.changed.fire(false);
+      const version = this.model.textEditorModel!.getVersionId();
+      const document = await configSourceFiles(this.files).query(this.resource, { acknowledge: true });
+      if (this.pendingSubmission) throw new Error(t('settings.editor.originalSaveUnknown', this.pendingSubmission));
+      this.saveFailed = !document.edit?.source_saved;
+      if (!this.model.isDirty() && this.model.textEditorModel!.getVersionId() === version) await this.model.revert();
+    } finally {
+      this.querying = false;
+      this.changed.fire(false);
+    }
   }
   unboundPluginParameters(): { packageId: string; pluginId: string; installation: 'declared' | 'unavailable' | 'unknown' }[] | undefined {
     const errors: ParseError[] = [];

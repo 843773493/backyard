@@ -80,6 +80,63 @@ try {
   // 首次模型调用冷启动后，状态栏才会收到真实的 approval.wait 事件。
   await expect(trigger).toHaveAttribute("aria-expanded", "false", { timeout: 60000 });
   await expect(trigger).toHaveText("工具操作审批");
+  const status = thread.getByTestId("thread-status");
+  const row = status.locator(".thread-status-row");
+  const authorization = row.locator('[data-status-section="mcp-authorization"]');
+  const live = status.getByRole("status").filter({ hasText: "等待审批" });
+  await expect(live).toHaveText("等待审批");
+  // 配置里的 OAuth 服务器只是可连接。由真实连接操作产生等待授权状态。
+  const connection = await page.evaluate(async (owner) => {
+    const credential = await fetch("/api/gateway/auth/local-credential");
+    if (!credential.ok) throw new Error("读取本机凭证失败");
+    const { token } = (await credential.json()).data;
+    const response = await fetch("/api/v1/mcp/connection-operations", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Local-Token": token,
+        "X-BoxTeam-Target-Gateway-Id": owner.gateway_id,
+        "X-BoxTeam-Workspace-Id": owner.workspace_id,
+      },
+      body: JSON.stringify({ operation_id: crypto.randomUUID(), server_id: "secure", action: "connect" }),
+    });
+    if (!response.ok) throw new Error(`发起测试 MCP 连接失败：${response.status}`);
+    return { requestId: response.headers.get("x-request-id"), body: await response.json() };
+  }, acceptedOwner);
+  assert(connection.requestId);
+  assert.equal(connection.requestId, connection.body.request_id);
+  await expect(authorization).toBeVisible({ timeout: 30_000 });
+  await expect(live).toContainText("当前工作区有 MCP 连接等待授权");
+  await expect(live).toHaveAttribute("aria-atomic", "false");
+  const announcement = await live.innerText();
+  // 直接收窄状态行，触发生产布局观察，与工作台其它分区的最小尺寸无关。
+  await row.evaluate(element => { element.style.maxWidth = "86px"; });
+  const overflow = row.locator('[data-status-menu=""]');
+  await expect(row.getByRole("button")).toHaveCount(1);
+  await expect(overflow).toHaveAccessibleName(/工具操作审批.*MCP 授权/);
+  await expect(live).toHaveText(announcement);
+  await overflow.press("Enter");
+  const approve = page.getByRole("menuitemcheckbox", { name: "工具操作审批", exact: true });
+  const authorize = page.getByRole("menuitemcheckbox", { name: "MCP 授权", exact: true });
+  await expect(approve).toBeVisible();
+  await expect(authorize).toBeVisible();
+  await expect(approve).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(authorize).toBeFocused();
+  await page.keyboard.press("Enter");
+  const authorizationPanel = status.locator('[data-status-panel="mcp-authorization"]');
+  const authorizationLink = authorizationPanel.getByRole("link", { name: "打开此工作区的 MCP 授权" });
+  await expect(authorizationLink).toBeVisible();
+  await expect(row.getByRole("button").first()).toBeFocused();
+  // 先从触发按钮进入详情，避免 Escape 优先关闭触发按钮的键盘提示。
+  await page.keyboard.press("Shift+Tab");
+  await expect(authorizationLink).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(authorizationPanel).toBeHidden();
+  await expect(overflow).toBeFocused();
+  await expect(live).toHaveText(announcement);
+  await row.evaluate(element => element.style.removeProperty("max-width"));
+  await expect(trigger).toBeVisible();
   await expect(thread.locator('.chat-stream-shell').getByRole("heading", { name: "确认工具操作" })).toHaveCount(0);
   await expect(panel).not.toBeVisible();
   await trigger.click();
@@ -115,7 +172,9 @@ try {
   await expect(panel).toHaveCount(0);
   assert.deepEqual(errors, []);
   await page.screenshot({ path: path.join(artifacts, "approval-complete.png"), fullPage: true });
-  await writeFile(path.join(artifacts, "approval-result.json"), JSON.stringify({ jobId, request, body, initialization, errors }, null, 2));
+  await writeFile(path.join(artifacts, "approval-result.json"), JSON.stringify({
+    jobId, request, body, initialization, errors, narrowStatus: { width: 86, announcement, focusRestored: true, connection },
+  }, null, 2));
 } catch (error) {
   if (page) {
     await page.screenshot({ path: path.join(artifacts, "approval-failure.png"), fullPage: true });

@@ -6,7 +6,6 @@ import hashlib
 import json
 import logging
 from dataclasses import replace
-from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -34,6 +33,7 @@ from app.services.infrastructure.mcp.tool_definitions import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from configs.installer import install_workspace_configuration
 from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 - 复用真实原生日志写入故障。
@@ -44,9 +44,8 @@ from tests.support.mcp.session_doubles import drain_pending_relists
 @pytest.fixture
 def management_catalog(catalog_workspace, catalog_runtime):
     owner, _factory, _registry, _scope = catalog_runtime
-    config_path = catalog_workspace / "workspace.jsonc"
-    config_path.write_text("{}", encoding="utf-8")
-    config = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path)
+    install_workspace_configuration(workspace_root=catalog_workspace)
+    config = ConfigService(workspace_root=catalog_workspace)
     config.get_snapshot()
     dependencies = MagicMock()
     dependencies.get_mcp_catalog_owner.return_value = owner

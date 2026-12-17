@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+import sqlite3
+from dataclasses import dataclass, replace
 from typing import Literal
+from uuid import NAMESPACE_URL, uuid5
 
 from langchain_core.messages import AIMessage, BaseMessage
+from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
 
+from app.core.checkpoint_config import build_checkpoint_config
+from app.core.session_thread_context import session_thread_owner_scope
+from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
     RolloutReplayTarget,
@@ -15,8 +21,27 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 from app.services.mapping.message_content import is_user_visible_message
 
 
+@dataclass(frozen=True, slots=True)
+class TurnReplacement:
+    anchor: RolloutTurnAnchor
+    checkpoint: Checkpoint
+    metadata: CheckpointMetadata
+    new_versions: ChannelVersions
+
+
+def replacement_checkpoint_id(operation_id: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"boxteam:turn-replacement:{operation_id}"))
+
+
 class ContextReplayMixin:
     """把显式 replay 暴露为 Saver port，不拥有 Turn 持久化事实。"""
+
+    def read_replaced_message_id(self, session_id: str, thread_id: str, operation_id: str) -> str:
+        with self._context_reader.open_snapshot(session_id, thread_id, "") as snapshot:
+            header = self._context_reader.latest_checkpoint(snapshot, replacement_checkpoint_id(operation_id))
+            if header is not None and isinstance(replaced := self._decode_metadata(header).get("replaced_message_id"), str):
+                return replaced
+        raise RuntimeError("回退接收回执缺少同事务的原消息身份")
 
     def read_replay_target(
         self, session_id: str, thread_id: str, target_id: str, *, target_kind: Literal["message", "turn"],
@@ -60,6 +85,23 @@ class ContextReplayMixin:
                     or self._storage.checkpoints.active_view_id(snapshot) != anchor.active_view_id):
                 raise ValueError("replay-source-conflict: 读取后 active view 或源范围已变化")
             return self._context_reader.read_turn_anchor_messages(snapshot, anchor)
+
+    def write_turn_replacement(
+        self, owner: MutationIntentOwner, replacement: TurnReplacement, connection: sqlite3.Connection,
+    ) -> None:
+        anchor = replacement.anchor
+        with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
+            self._storage.checkpoints.create_context_boundary(
+                thread_id=owner.thread_id, checkpoint_ns="", boundary="rewind",
+                source_checkpoint_id=None, source_anchor=None, source_turn_id=anchor.turn_id,
+                anchor_mode="before", frozen_anchor=anchor, writer_connection=connection,
+                consume_epoch_intent=self.consume_mutation_intent,
+            )
+            self._put_checkpoint(
+                build_checkpoint_config(owner.thread_id, checkpoint_id=anchor.checkpoint_id),
+                replacement.checkpoint, replacement.metadata, replacement.new_versions,
+                writer_connection=connection,
+            )
 
     def replay_as_new_turn(
         self,

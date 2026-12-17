@@ -238,6 +238,58 @@ async def test_context_only_task_is_saved_once_and_real_user_consumes_it(source_
 
 
 @pytest.mark.asyncio
+async def test_published_reminder_is_read_at_next_tool_boundary_of_same_execution(
+    source_case: RuntimeSourceCase,
+) -> None:
+    case = source_case
+    session_id, thread_id, target = await _target(case)
+    task = await _create(case, _configuration(target))
+    held = _tool_reply("read_file", {"path": "README.md"}, "hold-reminder-tool")
+    parallel = _tool_reply("read_file", {"path": "README.md"}, "parallel-reminder-tool")
+    parallel["tool_calls"][0]["index"] = 1
+    first, follow_up, final = await case.plan(session_id, [
+        {"tool_calls": [*held["tool_calls"], *parallel["tool_calls"]]},
+        _tool_reply("read_file", {"path": "README.md"}, "after-reminder-tool"),
+        {"content": "已读取服务就绪提醒。"},
+    ])
+    hold = first + ":tool-call:hold-reminder-tool"
+    phase = "canonical.tool_result.before_commit"
+    case.control.arm(hold, phase)
+    try:
+        accepted = await _send(case, session_id, "执行工具后继续。")
+        await asyncio.to_thread(case.control.acknowledged, hold, phase, 25)
+        run = await _check(case, task)
+        delivered = await _run(case, task, run)
+        assert delivered["delivery"]["state"] == "saved"
+        assert delivered["delivery"]["job_id"] is None
+        endpoint = f"{ROOT}/{task['task_id']}/runs/{run['run_id']}"
+        before = (await case.client.get(endpoint)).raise_for_status().json()["data"]
+        assert before["consumption"] is None
+        original = case.request(first)["messages"]
+        assert "task-original-private" not in _wire_text(original)
+    finally:
+        case.control.release(hold, phase)
+    await _job(case, accepted["job_id"])
+    messages = case.request(follow_up)["messages"]
+    assert _wire_text(messages).count("task-original-private") == 1
+    tools = {message["tool_call_id"]: i for i, message in enumerate(messages) if message["role"] == "tool"}
+    reminder_index = next(i for i, message in enumerate(messages) if "task-original-private" in _wire_text(message))
+    assert tools.keys() == {"hold-reminder-tool", "parallel-reminder-tool"}
+    assert reminder_index > max(tools.values())
+    final_messages = case.request(final)["messages"]
+    assert final_messages[:len(messages)] == messages
+    assert _wire_text(final_messages).count("task-original-private") == 1
+    assert case.request(first)["messages"] == original
+    proof = (await case.client.get(endpoint)).raise_for_status().json()["data"]["consumption"]
+    assert case.sql(session_id, thread_id, "SELECT execution_id,job_id FROM executions") == [
+        (proof["execution_id"], accepted["job_id"]),
+    ]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
+    assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(0,)]
+    case.write_actual("reminder-at-tool-boundary", {"before": before, "consumption": proof, "first": original, "following": messages})
+
+
+@pytest.mark.asyncio
 async def test_session_task_query_uses_current_goal_work_judge_and_trigger_references(source_case: RuntimeSourceCase) -> None:
     case = source_case
     work_id, _, work_uri = await _target(case)

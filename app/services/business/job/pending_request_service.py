@@ -9,6 +9,7 @@ from app.domain.itemized.execution_queue import (
     ComposerDelivery,
     ComposerPendingRecord,
     ExecutionQueueSnapshot,
+    QueueWithdrawalOutcome,
 )
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
@@ -95,12 +96,10 @@ class JobPendingRequestService:
     async def remove(self, session_id: str, message_id: str) -> str:
         return await self._controller.remove(session_id, message_id)
 
-    async def clear(self, session_id: str, *, thread_id: str | None = None) -> None:
-        try:
-            await self._controller.clear(session_id, thread_id=thread_id)
-        finally:
-            # 多个 thread 的终态各自提交；中途失败也保留已经撤回的队列结果。
-            await self.refresh_version(session_id)
+    async def withdraw(
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...],
+    ) -> dict[str, QueueWithdrawalOutcome]:
+        return await self._controller.withdraw(session_id, thread_id, message_ids)
 
     @property
     def execution_queue(self) -> ExecutionQueueProtocol:

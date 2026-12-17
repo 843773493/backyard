@@ -1,3 +1,5 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import { useDelayedBusy } from '../feedback/ActionButton.js';
 import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import type {
@@ -73,10 +75,16 @@ function ToolVisibilityButton({ name, state, show, disabled, changesPrefix, onCl
   );
 }
 
+function ToolSaveProgress({ name }: { name: string }) {
+  const visible = useDelayedBusy(true);
+  return visible ? <span className="codicon codicon-loading codicon-modifier-spin" role="status" aria-label={t("composer.tools.saving", name)} /> : null;
+}
+
 export default function AgentToolTree({
   groups,
   loading,
   savingToolIds,
+  saveError,
   runs,
   testingTools,
   collapsedGroups,
@@ -89,6 +97,7 @@ export default function AgentToolTree({
   groups: ToolGroup[];
   loading: boolean;
   savingToolIds: Set<string>;
+  saveError?: { toolId?: string; message: string };
   runs: Map<string, ToolTestRun>;
   testingTools: Set<string>;
   collapsedGroups: Set<string>;
@@ -198,17 +207,9 @@ export default function AgentToolTree({
                         <span className="composer-tool-item-copy">
                           <span className="composer-tool-item-name-row">
                             <strong>{tool.name}</strong>
-                            <span
-                              className="composer-tool-save-status"
-                              title={saving ? t("composer.tools.saving", tool.name) : undefined}
-                              aria-label={saving ? t("composer.tools.saving", tool.name) : undefined}
-                            >
-                              {saving ? (
-                                <span
-                                  className="codicon codicon-loading codicon-modifier-spin"
-                                  aria-hidden="true"
-                                />
-                              ) : null}
+                            <span className="composer-tool-save-status">
+                              {saving ? <ToolSaveProgress name={tool.name} />
+                                : saveError?.toolId === tool.tool_id ? <PanelFeedback message={saveError.message} /> : null}
                             </span>
                           </span>
                           <span>{tool.description || t("composer.tools.backendTool")}</span>

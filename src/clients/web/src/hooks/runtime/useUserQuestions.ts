@@ -32,7 +32,9 @@ export function useUserQuestions(owner: UserQuestionOwner | undefined, expanded:
       ? { ...operation, covered: true } : operation);
     const loaded = currentPage.current;
     if (!loaded || value.revision <= loaded.revision) return;
-    if (value.cleared_through != null) {
+    if (value.count === 0) {
+      storePage({ ...loaded, ...value, items: [], next_before: undefined });
+    } else if (value.cleared_through != null) {
       // 事务覆盖水位同时结清漏过的旧成员。已加载范围外只有水位之后的新留言才可能存活。
       storePage({ ...loaded, ...value, items: loaded.items.filter(item => item.sequence > value.cleared_through!),
         next_before: undefined });

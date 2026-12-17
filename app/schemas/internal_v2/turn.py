@@ -316,12 +316,12 @@ class TurnBaseDTO(BaseModel):
     source_view_id: str = Field(min_length=1, description="实际历史读取快照的 view；消息操作原样携带。")
     source_view_revision: int = Field(ge=0, description="实际历史读取快照的 history_view_revision。")
     revision: int = Field(ge=1)
-    status: JobStatus = Field(
-        description="Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed；这是 Turn 历史投影，不代表 Job 状态事实。",
+    status: JobStatus | Literal["truncated"] = Field(
+        description="Turn 历史展示状态映射：open→accepted、active→running、completed_empty→completed、interrupted→timed_out、unknown→failed。截断的继承历史为 truncated。",
     )
     created_at: datetime = Field(description="带时区 ISO8601 展示时刻：非空 Turn projection 的 created_at 会先校验为有效且带时区，即使消息自身有时间也不能省略。随后取本次实际加载的首个非 internal HumanMessage 的 response_metadata.created_at，否则取首个已加载消息；候选消息或其时间缺失时，回退已校验的 turns.created_at，两者均无可用时间则报错。非空但非法的消息日期字符串直接报错，不触发回退。消息时间保留显式时区偏移，无时区按 UTC 解释；展示值受 include 加载范围影响。")
     updated_at: datetime = Field(description="带时区 ISO8601 展示时刻：取本次所选 canonical Turn projection 的 turns.updated_at；缺少 projection、时刻非法或无时区时历史读取失败，不回退到消息时间；保留显式时区偏移。fork 历史沿用来源投影的原始时刻。")
-    completed_at: datetime | None = Field(default=None, description="直接映射 updated_at 的同一时刻，不是独立完成事件，非终态 Turn 也可能有值；fork 历史沿用来源投影的原始时刻。")
+    completed_at: datetime | None = Field(default=None, description="截断历史为空，其余直接映射 updated_at 的同一时刻。")
 
     @model_validator(mode="after")
     def validate_turn_identity(self) -> TurnBaseDTO:

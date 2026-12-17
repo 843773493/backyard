@@ -33,6 +33,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 — 原产品装具按当前文件隔离。
 )
 from tests.support.api_helpers import create_session
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.sealed_request_audit import audit_sealed_requests
 
 
@@ -162,7 +163,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
 
     saver = case.container.checkpointer
     originals = {row.model_call_id: canonical_json_bytes(row.to_dict())
-                 for row in saver.list_context_assemblies(session, thread)}
+                 for row in read_retained_request_snapshots(saver._storage, session, thread)}
     resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
     audit = audit_sealed_requests(saver._storage.storage.root(session, thread_id=thread) / "index.sqlite",
         (resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"), captures)
@@ -172,7 +173,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
     frozen = []
     receipt_by_call = {first: receipts[0], second: receipts[1], fourth: receipts[2]}
     with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as cold:
-        assemblies = {row.model_call_id: row for row in cold.list_context_assemblies(session, thread)}
+        assemblies = {row.model_call_id: row for row in read_retained_request_snapshots(cold._storage, session, thread)}
         assert set(assemblies) == set(calls)
         for index, call in enumerate(calls):
             assembly = assemblies[call]

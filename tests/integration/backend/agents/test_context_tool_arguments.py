@@ -22,6 +22,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 )
 from tests.support.api_helpers import create_session
 from tests.support.api_waiters import wait_for_job_done
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
@@ -102,7 +103,7 @@ async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
             assert item.payload["tool_call_id"] == call_id
             assert item.payload["content"] == message["content"]
             assert item.payload["tool_outcome"] == outcome
-        assemblies = cold.list_context_assemblies(session, thread)
+        assemblies = read_retained_request_snapshots(cold._storage, session, thread)
         assert len(assemblies) == len(requests) == len(operations) + 1
         for assembly, request in zip(assemblies, requests, strict=True):
             assert (assembly.session_id, assembly.thread_id) == (session, thread)

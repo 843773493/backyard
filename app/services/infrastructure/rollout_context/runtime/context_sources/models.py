@@ -65,6 +65,8 @@ class ContextSourceDescriptor:
     policy_key: SourcePolicyKey | None = None
     # owner 提供完整状态，新 epoch 仅保留当前有效版本。
     replaces_retained_history: bool = False
+    # 撤回校验需要识别每个封存块实际携带的条目。
+    full_updates: bool = False
 
     def __post_init__(self) -> None:
         for field_name in (

@@ -35,18 +35,7 @@ def _team_requester(context: CustomToolFactoryContext) -> ThreadRuntimeBinding:
     return binding
 
 
-TEAM_COORDINATION_NOTICE = (
-    "团队任务采用事件驱动协作：成员完成、阻塞或失败后会更新团队面板，并自动为协调者启动通知 Job。"
-    "不要对团队成员调用 wait_for_session 或 collect_background_messages 阻塞轮询；当前 Job 应在分派后结束，"
-    "收到团队更新通知时再调用 get_team_board 汇总最新状态。"
-)
 TEAM_ID_PATTERN = r"^team_[0-9a-f]{32}$"
-
-
-def _operation_payload(result: BaseModel) -> dict[str, object]:
-    payload = result.model_dump(mode="json")
-    payload["coordination_notice"] = TEAM_COORDINATION_NOTICE
-    return payload
 
 
 class TeamIdInput(BaseModel):
@@ -180,7 +169,7 @@ def create_team_member_tool(context: CustomToolFactoryContext) -> BaseTool:
             Field(description="团队职责模式；审查和测试通常用 read_only，但它不是文件沙箱"),
         ] = "read_only",
     ) -> dict[str, object]:
-        """创建持久化团队成员 child thread；后续由团队面板自动通知，禁止阻塞轮询等待。"""
+        """创建团队成员 Thread。首轮确认角色，实际工作通过 assign_team_task 分派。"""
         requester = _team_requester(context)
         parent_job_id = get_current_job_id()
         if not parent_job_id:
@@ -198,7 +187,7 @@ def create_team_member_tool(context: CustomToolFactoryContext) -> BaseTool:
             instructions=instructions,
             work_mode=work_mode,
         )
-        return _operation_payload(result)
+        return result.model_dump(mode="json")
     return create_team_member
 
 
@@ -232,7 +221,7 @@ def create_assign_team_task_tool(context: CustomToolFactoryContext) -> BaseTool:
             start_assignee=start_assignee,
             plan_reference=plan_reference,
         )
-        return _operation_payload(result)
+        return result.model_dump(mode="json")
     return assign_team_task
 
 
@@ -262,7 +251,7 @@ def create_update_team_task_tool(context: CustomToolFactoryContext) -> BaseTool:
         status: TeamTaskStatus,
         summary: str = "",
     ) -> dict[str, object]:
-        """更新当前线程负责的任务；重要状态会通过新 Job 通知团队协调者。"""
+        """更新当前线程负责的任务。完成、失败或阻塞会将任务结论交给团队协调者。"""
         requester = _team_requester(context)
         result = await team_service.update_task(
             requester_session_id=requester.session_id,

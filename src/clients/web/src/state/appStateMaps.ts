@@ -3,17 +3,16 @@ import type { AppState } from "../types/frontend";
 export function cloneMaps(state: AppState): AppState {
   return {
     ...state,
-    eventQueuesBySession: new Map(state.eventQueuesBySession),
-    sessionTraceHistoryBySession: new Map(state.sessionTraceHistoryBySession),
+    eventQueuesByThreadScope: new Map(state.eventQueuesByThreadScope),
+    sessionTraceHistoryByThreadScope: new Map(state.sessionTraceHistoryByThreadScope),
     pendingConversations: new Map(state.pendingConversations),
     pendingQueueVersions: new Map(state.pendingQueueVersions),
-    activeJobIdsBySession: new Map(state.activeJobIdsBySession),
-    sessionViewStates: new Map(state.sessionViewStates),
+    activeJobIdsByThreadScope: new Map(state.activeJobIdsByThreadScope),
     sessionAttachmentSummaries: new Map(state.sessionAttachmentSummaries),
     sessionsByWorkspace: new Map(state.sessionsByWorkspace),
     sessionGatewayWorkspaceById: new Map(state.sessionGatewayWorkspaceById),
     removingGatewayWorkspaceIds: new Set(state.removingGatewayWorkspaceIds),
-    turnTimelinesBySession: new Map(state.turnTimelinesBySession ?? []),
+    turnTimelinesByThreadScope: new Map(state.turnTimelinesByThreadScope ?? []),
     messageStreamsByTurnStream: new Map(state.messageStreamsByTurnStream ?? []),
   };
 }

@@ -9,11 +9,16 @@ import pytest
 
 from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
 from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
-from app.agents.providers.wire_finalize import chat_wire_profile, chat_wire_params, responses_wire_profile, responses_wire_params
-from app.runtime.network_proxy import ProxyRoutes
+from app.agents.providers.wire_finalize import (
+    chat_wire_params,
+    chat_wire_profile,
+    responses_wire_params,
+    responses_wire_profile,
+)
 from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
 from app.core.identifier import create_uuid_hex
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
+from app.runtime.network_proxy import ProxyRoutes
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -27,6 +32,7 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
     responses_reply_frames,
     seed_dispatch_history,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["inspection_resource_registry", "native_dispatch_workspace"]
 
@@ -80,7 +86,7 @@ async def test_mixed_activation_survives_lost_execution_and_cold_resume(
         saver, session, turn, endpoint, api_key,
         target_format=target_format, registry=registry, activation_policy=policy,
     )
-    (first,) = saver.list_context_assemblies(session, thread)
+    (first,) = read_retained_request_snapshots(saver._storage, session, thread)
     assert first.model_call_id == first_call
     first_request = json.loads((replay.artifacts / f"{first_call}.json").read_text(encoding="utf-8"))
     assert first_request["identity"] == {"session_id": session, "thread_id": thread, "model_call_id": first_call}
@@ -113,7 +119,7 @@ async def test_mixed_activation_survives_lost_execution_and_cold_resume(
             restarted, session, turn, endpoint, api_key,
             target_format=target_format, registry=registry, activation_policy=hot_policy,
         )
-        second = next(snapshot for snapshot in restarted.list_context_assemblies(session, thread)
+        second = next(snapshot for snapshot in read_retained_request_snapshots(restarted._storage, session, thread)
                       if snapshot.assembly_id != first.assembly_id)
         recovered = _load_activation(restarted, second)
         assert second.model_call_id == second_call
@@ -171,7 +177,7 @@ async def test_mixed_activation_survives_lost_execution_and_cold_resume(
             ):
                 bound = model.bind_tools(payload["tools"]) if payload["tools"] else model
                 await bound.ainvoke(payload["messages"])
-        assert len(cold.list_context_assemblies(session, thread)) == 2
+        assert len(read_retained_request_snapshots(cold._storage, session, thread)) == 2
     assert controller.transport.call_count == 3
     retried_request = json.loads((replay.artifacts / f"{second_call}.json").read_text(encoding="utf-8"))
     assert second_request == retried_request

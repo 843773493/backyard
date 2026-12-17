@@ -1395,7 +1395,7 @@ class GatewayUIAssetListDTO(_message.Message):
     def __init__(self, items: _Optional[_Iterable[_Union[GatewayUIAssetDTO, _Mapping]]] = ...) -> None: ...
 
 class GatewayManagementTargetDTO(_message.Message):
-    __slots__ = ("gateway_id", "name", "connection_kind", "gateway_connection_id", "connection_error", "source_owner", "remote_gateway_port", "host", "port", "username", "ssh_config_host", "private_key_path", "configuration_revision", "status", "enabled")
+    __slots__ = ("gateway_id", "name", "connection_kind", "gateway_connection_id", "connection_error", "source_owner", "remote_gateway_port", "host", "port", "username", "ssh_config_host", "private_key_path", "configuration_revision", "status", "enabled", "reverse_access_status", "reverse_access_revision")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     CONNECTION_KIND_FIELD_NUMBER: _ClassVar[int]
@@ -1411,6 +1411,8 @@ class GatewayManagementTargetDTO(_message.Message):
     CONFIGURATION_REVISION_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     ENABLED_FIELD_NUMBER: _ClassVar[int]
+    REVERSE_ACCESS_STATUS_FIELD_NUMBER: _ClassVar[int]
+    REVERSE_ACCESS_REVISION_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     name: str
     connection_kind: str
@@ -1426,7 +1428,9 @@ class GatewayManagementTargetDTO(_message.Message):
     configuration_revision: str
     status: str
     enabled: bool
-    def __init__(self, gateway_id: _Optional[str] = ..., name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., connection_error: _Optional[str] = ..., source_owner: _Optional[str] = ..., remote_gateway_port: _Optional[int] = ..., host: _Optional[str] = ..., port: _Optional[int] = ..., username: _Optional[str] = ..., ssh_config_host: _Optional[str] = ..., private_key_path: _Optional[str] = ..., configuration_revision: _Optional[str] = ..., status: _Optional[str] = ..., enabled: _Optional[bool] = ...) -> None: ...
+    reverse_access_status: str
+    reverse_access_revision: str
+    def __init__(self, gateway_id: _Optional[str] = ..., name: _Optional[str] = ..., connection_kind: _Optional[str] = ..., gateway_connection_id: _Optional[str] = ..., connection_error: _Optional[str] = ..., source_owner: _Optional[str] = ..., remote_gateway_port: _Optional[int] = ..., host: _Optional[str] = ..., port: _Optional[int] = ..., username: _Optional[str] = ..., ssh_config_host: _Optional[str] = ..., private_key_path: _Optional[str] = ..., configuration_revision: _Optional[str] = ..., status: _Optional[str] = ..., enabled: _Optional[bool] = ..., reverse_access_status: _Optional[str] = ..., reverse_access_revision: _Optional[str] = ...) -> None: ...
 
 class GatewayManagementDirectoryDTO(_message.Message):
     __slots__ = ("local_gateway_id", "items", "revision")
@@ -1599,6 +1603,14 @@ class UpdateRemoteGatewayRequest(_message.Message):
     connection: AddRemoteGatewayRequest
     enabled: bool
     def __init__(self, expected_revision: _Optional[str] = ..., name: _Optional[str] = ..., connection: _Optional[_Union[AddRemoteGatewayRequest, _Mapping]] = ..., enabled: _Optional[bool] = ...) -> None: ...
+
+class UpdateReverseGatewayAccessRequest(_message.Message):
+    __slots__ = ("expected_revision", "allowed")
+    EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
+    ALLOWED_FIELD_NUMBER: _ClassVar[int]
+    expected_revision: str
+    allowed: bool
+    def __init__(self, expected_revision: _Optional[str] = ..., allowed: _Optional[bool] = ...) -> None: ...
 
 class RemoteGatewayTestRequest(_message.Message):
     __slots__ = ("connection", "gateway_connection_id")

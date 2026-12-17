@@ -1,7 +1,7 @@
 """OpenSpec 4.6：初始 instruction producer 的 typed 注册合同。
 
-设计表 R01–R07 及 R10 的说明性上下文（Agent 基础说明、runtime identity、条件化
-团队规则、Todo、Skill metadata、Filesystem、compact tool 说明及 CSM 协议）
+设计表的说明性上下文（Agent 基础说明、runtime identity、Todo、
+Skill metadata、Filesystem、compact tool 说明及 CSM 协议）
 在这里取得统一的 producer identity、root 资格声明与 ToolSet policy 绑定；
 producer 通过 typed spec 登记 provenance 给唯一
 ``ContextSourceManager``，不再直接拼 HumanMessage/system 作为隐式来源。
@@ -36,7 +36,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 
-InstructionProducerId = Literal["R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11", "R12"]
+InstructionProducerId = Literal["R01", "R02", "R04", "R05", "R06", "R07", "R10", "R11", "R12"]
 """设计表 4.6 列出的初始 instruction producer 与 CSM 协议身份。"""
 
 
@@ -185,7 +185,6 @@ def build_toolset_policy_keys(
     enabled_tool_names: Sequence[str],
     *,
     persistent_tasks: bool = False,
-    team_tools_discoverable: bool = False,
 ) -> tuple[SourcePolicyKey, ...]:
     """从最终可见工具名解析条件化 policy key。
 
@@ -194,8 +193,6 @@ def build_toolset_policy_keys(
     """
     names = {name for name in enabled_tool_names if isinstance(name, str) and name}
     keys: list[SourcePolicyKey] = []
-    if team_tools_discoverable:
-        keys.append("team_coordination")
     if "write_todos" in names:
         keys.append("todo_list")
     if "compact_conversation" in names:
@@ -332,7 +329,7 @@ def freeze_initial_derived_sources(
 
 
 _KNOWN_PRODUCER_IDS: frozenset[str] = frozenset(
-    {"R01", "R02", "R03", "R04", "R05", "R06", "R07", "R10", "R11", "R12"}
+    {"R01", "R02", "R04", "R05", "R06", "R07", "R10", "R11", "R12"}
 )
 _FORBIDDEN_METADATA_KEYS: frozenset[str] = frozenset(
     {

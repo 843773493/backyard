@@ -15,6 +15,7 @@
 # 规范
 
 - 成员必须归属同一 Session 的精确 thread；不得跨 Session attach 或共享团队状态，也不得伪造 delegated 来源。
-- child catalog、creation record、成员 publication 与初始 scheduling intent 复用同一 Session SQLite owner 的发布事务；任务面板不得保存第二份 readiness 或 activation 权威。
+- Thread 创建 owner 先发布普通空闲 Thread。团队 owner 在看板事件事务中登记成员及原启动派发，重试沿同一事件和派发回执。普通委派的 seed、初始执行意图与最终回报由委派 owner 管理。
 - 只有协调者能增加成员和分派任务；普通成员只能更新分配给自己的任务。
+- 子 Thread 目录提交删除后，团队贡献异步读取原删除回执，在团队事务内撤回成员并结清未完成任务。团队停止或恢复期间，Thread 删除继续由目录 owner 独立推进。
 - 任务与成员通知通过精确 thread 的 source/wakeup 编排接口；只提交 pending 来源和调度事实，不创建真实用户 Turn。失败必须写入任务或成员状态并抛错。

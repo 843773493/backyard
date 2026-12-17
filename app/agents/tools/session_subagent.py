@@ -35,7 +35,7 @@ def create_session_subagent_tool(
             "默认空历史；context.mode=last_completed_turn_fork 继承当前 Thread 最近完成的安全上下文。"
             "context.mode=view_prefix_fork 只需 item_id，可选 view_id 和 anchor_mode=inclusive|before，"
             "继承截至该 item 的有效上下文；来源始终为当前调用 Thread。"
-            "本工具返回 child_thread_id 与真实委派 admission 状态，"
+            "本工具返回 child_thread_id、精确 child_thread_uri 与真实委派 admission 状态，"
             "结果稍后由后端自动回报父 Thread。当后端未装配真实 "
             "thread binder 时本工具直接报错（fail closed），不会创建无法执行 "
             "的 child thread；"
@@ -93,6 +93,7 @@ def create_session_subagent_tool(
             raise ToolException(str(error)) from error
         return {
             "child_thread_id": accepted.child_thread_id,
+            "child_thread_uri": accepted.child_thread_uri,
             "owner_session_id": accepted.owner_session_id,
             "delegation_id": accepted.delegation_id,
             "admission_state": accepted.admission_state,

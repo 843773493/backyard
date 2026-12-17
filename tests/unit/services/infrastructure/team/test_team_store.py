@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -26,8 +26,8 @@ def team_store_case(tmp_path):
     admissions = []
 
     @asynccontextmanager
-    async def write_admission(session_id):
-        assert session_id == SESSION_ID
+    async def write_admission(session_id, *, new_operation):
+        assert session_id == SESSION_ID and new_operation
         admissions.append(session_id)
         yield
 
@@ -42,7 +42,8 @@ def team_store_case(tmp_path):
     event = TeamEventDTO(event_id="tevt_0123456789abcdef0123456789abcdef", team_id=board.team_id,
                          session_id=SESSION_ID, actor_thread_id=THREAD_ID, type="team.created",
                          created_at=CREATED, payload={"name": board.name})
-    store = TeamStore(factory=SimpleNamespace(for_owner_session=owner), write_admission=write_admission)
+    store = TeamStore(factory=SimpleNamespace(for_owner_session=owner), write_admission=write_admission,
+                      read_session_archive=lambda _: 0)
     yield SimpleNamespace(store=store, control=control, board=board, event=event, admissions=admissions)
     control.close()
 
@@ -54,13 +55,40 @@ async def test_team_store_round_trip_and_recent_events(team_store_case):
     assert revision == 1
     assert await case.store.commit(case.board, case.event) == revision
     assert case.store.get(SESSION_ID, case.board.team_id) == case.board
-    assert case.store.list(SESSION_ID) == [case.board]
+    statements: list[str] = []
+    case.control.connection.set_trace_callback(statements.append)
+    try:
+        assert case.store.list(SESSION_ID) == [case.board]
+    finally:
+        case.control.connection.set_trace_callback(None)
+    assert sum("FROM collaboration_boards" in statement for statement in statements) == 1
     assert case.store.recent_events(SESSION_ID, case.board.team_id) == [case.event]
     record = case.control.get_collaboration_fanout(revision)
     assert [item.thread_id for item in record.recipients] == [THREAD_ID]
     assert case.control.get_lease(record.lease_id).operation_kind == "collaboration_fanout"
     assert case.admissions == [SESSION_ID, SESSION_ID]
     assert not (case.control.database_path.parent / "teams").exists()
+
+
+@pytest.mark.asyncio
+async def test_team_departure_projection_includes_pending_assignment_after_task_completion(team_store_case):
+    case = team_store_case
+    revision = await case.store.commit(case.board, case.event)
+    member = thread_id_at(CREATED + timedelta(seconds=1))
+    wakeup = {"target_thread_id": member, "metadata": {
+        "source": "team_task_assignment", "team_id": case.board.team_id, "team_task_id": "task-pending",
+    }}
+    case.control.connection.execute("UPDATE collaboration_fanouts SET wakeup_json=? WHERE ledger_revision=?",
+                                    (json.dumps(wakeup), revision))
+    task = {"task_id": "task-pending", "assignee_thread_id": member, "status": "completed"}
+    board = {"team_id": case.board.team_id, "tasks": [task]}
+    with case.control.read_transaction() as connection:
+        assert case.control.team_departure_blockers(connection, board) == {member: ("dispatch", ["task-pending"])}
+        with pytest.raises(ValueError, match="未结团队派发: task-pending"):
+            case.control._check_team_departure(connection, board, member)
+        board["tasks"] = [{**task, "status": "cancelled"}]
+        assert case.control.team_departure_blockers(connection, board) == {}
+        case.control._check_team_departure(connection, board, member)
 
 
 @pytest.mark.asyncio
@@ -98,6 +126,18 @@ async def test_team_store_exposes_corrupt_board(team_store_case):
     case.control.connection.execute("UPDATE collaboration_boards SET board_json='{not-json'")
     with pytest.raises(json.JSONDecodeError):
         case.store.get(SESSION_ID, case.board.team_id)
+    with pytest.raises(json.JSONDecodeError):
+        case.store.list(SESSION_ID)
+
+
+@pytest.mark.asyncio
+async def test_team_board_list_preserves_the_ledger_identity(team_store_case):
+    case = team_store_case
+    await case.store.commit(case.board, case.event)
+    wrong_id = case.board.model_copy(update={"team_id": "team_" + "f" * 32})
+    case.control.connection.execute("UPDATE collaboration_boards SET board_json=?", (wrong_id.model_dump_json(),))
+    with pytest.raises(RuntimeError, match="board owner/ID 与 ledger 不一致"):
+        case.store.list(SESSION_ID)
 
 
 @pytest.mark.asyncio

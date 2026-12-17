@@ -10,13 +10,29 @@ from contextlib import closing
 
 import pytest
 
+from app.agents.tools.testing import LARGE_TEST_OUTPUT, LARGE_TEST_TARGET_VALUE
+from app.domain.itemized.hashing import canonical_json_bytes
+from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
+from app.domain.itemized.serialization import normalize_wire_request
+from app.protocol.codecs.message_stream import (
+    message_stream_to_json,
+    message_stream_to_proto,
+)
+from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
+    ToolProtocolBoundaryConflict,
+)
+from app.services.infrastructure.rollout_context.fork.prefix_artifact import (
+    capture_prefix_artifact,
+)
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     capture_directory,
     read_captured_snapshot,
 )
+from app.services.mapping.itemized.carrier_dedup import normalized_tool_call_ids
 from tests.integration.backend.sessions.fork.test_task_context import (
     _completed_parent,
     _first_response_item,
+    _send_thread,
 )
 from tests.integration.backend.sessions.fork.test_task_context import (
     deadlines as deadlines,  # noqa: PLC0414 - 保留正式60秒fork监督器
@@ -26,21 +42,141 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     _job,
     _send,
     _tool_reply,
+    _wait_until,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 复用真实服务及model_stream
 )
 from tests.support.api_helpers import create_session
 from tests.support.fork_deadline import ForkDeadlineRegistry
+from tests.support.goal_control import goal_control_payload
+from tests.support.session_navigation.http_operations import submit_navigation_operation
 
-pytestmark = pytest.mark.parametrize("source_case", [{
-    "managed_gateway": True, "terminal": True, "browser": True,
-}], indirect=True)
+_GATEWAY_TOOLS = {"managed_gateway": True, "terminal": True, "browser": True}
+_HEAD_MEMBERS_SQL = (
+    "SELECT member.item_id,branch.head_view_id FROM checkpoint_namespace_state namespace JOIN branches branch "
+    "ON branch.branch_id=namespace.active_branch_id JOIN context_view_items member ON member.view_id=branch.head_view_id "
+    "WHERE namespace.checkpoint_ns='' AND member.visible=1 AND member.context_selected=1 "
+    "ORDER BY member.context_ordinal"
+)
 
 
-async def test_public_prefix_rejects_open_real_tool_group(
+def _wire_tool_exchange(
+    request: dict[str, object],
+) -> tuple[list[dict], list[str], list[tuple[int, str, str]]]:
+    if "input" in request:
+        entries = request["input"]
+        calls = [entry["call_id"] for entry in entries if entry.get("type") == "function_call"]
+        replies = [(position, entry["call_id"], entry["output"])
+                   for position, entry in enumerate(entries) if entry.get("type") == "function_call_output"]
+    else:
+        entries = request["messages"]
+        calls = [call["id"] for entry in entries for call in entry.get("tool_calls", ())]
+        replies = [(position, entry["tool_call_id"], entry["content"])
+                   for position, entry in enumerate(entries) if entry["role"] == "tool"]
+    return entries, calls, replies
+
+
+async def _fork_exact_tool(
+    case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, session: str, thread: str,
+    view_id: str, item_id: str, key: str, *, independent_copy: bool = False,
+) -> str:
+    quick = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
+        "thread_id": thread, "source_view_id": view_id, "item_id": item_id, "quick": True,
+    })
+    assert quick.status_code == 200, quick.text
+    point = quick.json()["data"]
+    assert point["anchor_item_id"] == item_id
+    deadline = deadlines.for_operation(target=point["child_container_uri"], operation_key=key)
+    created = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
+        "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
+        "target_container_uri": point["child_container_uri"], "source_view_id": view_id, "anchor_item_id": item_id,
+        **({"relationship": "detached"} if independent_copy else {}),
+    }), "提交精确工具 Item")
+    deadline.complete()
+    assert created.status_code == 200, created.text
+    return created.json()["data"]["thread_id"]
+
+
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_goal_turn_fork_keeps_task_root_without_resuming_goal(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
-    caplog: pytest.LogCaptureFixture,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "Goal 历史分支")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    await case.plan(session, [
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "goal-history-complete"),
+        {"content": "原 Goal 执行完成"},
+    ])
+    goal_path = f"/api/v1/sessions/{session}/goal"
+    response = await case.client.put(goal_path, json=await goal_control_payload(
+        case.client, session, {"objective": "完成 Goal 历史验收"},
+    ))
+    assert response.status_code == 200, response.text
+    execution_query = "SELECT job_id, turn_id FROM executions"
+
+    def executions() -> list[tuple]:
+        index = case.container.checkpointer._storage.storage.root(session, thread_id=thread) / "index.sqlite"
+        return case.sql(session, thread, execution_query) if index.is_file() else []
+
+    await _wait_until(lambda: bool(executions()))
+    (job_id, turn_id), = executions()
+    await _job(case, job_id)
+    (root_id,), = case.sql(session, thread, "SELECT root_input_item_id FROM turn_records WHERE turn_id=?", (turn_id,))
+    (root,) = case.container.checkpointer._storage.storage.read_items(session, thread, item_ids=(root_id,))
+    assert root.semantic_kind == "task_input" and root.turn_id == turn_id
+    settled_goal = (await case.client.get(goal_path)).json()["data"]
+    assert settled_goal["goal"]["status"] == "complete"
+    provider_requests = case.requests()
+
+    history = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/history", json={"turn_ids": [turn_id]})
+    assert history.status_code == 200, history.text
+    page = history.json()["data"]
+    (turn,) = page["items"]
+    assert turn["turn_id"] == turn_id and not turn["user_messages"]
+    point_response = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
+        "thread_id": thread, "turn_id": turn_id, "quick": True,
+        "source_view_id": page["source_view_id"], "source_view_revision": page["source_view_revision"],
+    })
+    assert point_response.status_code == 200, point_response.text
+    point = point_response.json()["data"]
+    assert point["anchor_item_id"] == root_id
+    key = "goal-history-root"
+    deadline = deadlines.for_operation(target=point["child_container_uri"], operation_key=key)
+    created = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
+        "idempotency_key": key, "source_uri": point["source_uri"], "target_container_uri": point["child_container_uri"],
+        "source_view_id": point["source_view_id"], "anchor_item_id": point["anchor_item_id"],
+    }), "从 Goal Turn 的任务根创建分支")
+    deadline.complete()
+    assert created.status_code == 200, created.text
+    child = created.json()["data"]["thread_id"]
+    assert child != thread
+    storage = case.container.checkpointer._storage.storage
+    inherited, _ = storage.read_shared_fork_items(session, child, (root_id,))[root_id]
+    assert inherited == root
+    assert not storage.root(session, thread_id=child).exists()
+
+    replay = await case.client.post(f"/api/v1/sessions/{session}/turns/{turn_id}/replay", json={
+        "action": "edit_and_continue", "content": "不可替换的任务根", "acknowledge_context_only": True,
+    })
+    assert replay.status_code == 409, replay.text
+    assert executions() == [(job_id, turn_id)]
+    assert (await case.client.get(goal_path)).json()["data"] == settled_goal
+    assert case.requests() == provider_requests
+    assert {job.job_id for job in await case.container.job_service.list(session_id=session)} == {job_id}
+    case.write_actual("goal-turn-history-fork", {
+        "source": point_response.json(), "creation": created.json(), "replay": replay.json(),
+    })
+
+
+@pytest.mark.parametrize("source_case", [
+    {**_GATEWAY_TOOLS, "fallback_protocol": "responses"},
+    {**_GATEWAY_TOOLS, "model_protocol": "responses", "fallback_protocol": "chat_completions"},
+],
+                         ids=["chat-completions", "responses"], indirect=True)
+async def test_public_prefix_continues_at_exact_tool_items(
+    source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
     session = await create_session(case.client, "真实工具组前缀")
@@ -48,96 +184,468 @@ async def test_public_prefix_rejects_open_real_tool_group(
     second_parallel = _tool_reply("exec_command", {"cmd": "printf parallel-b"}, "prefix-parallel-b")["tool_calls"][0]
     await case.plan(session, [
         _tool_reply("exec_command", {"cmd": "printf prefix-protocol-result", "yield_time_ms": 1000}, "prefix-protocol-call"),
-        {"tool_calls": [first_parallel, {**second_parallel, "index": 1}]},
+        {"content": "先并行检查两处。", "tool_calls": [first_parallel, {**second_parallel, "index": 1}]},
         {"content": "prefix-protocol-completed"},
     ])
     accepted = await _send(case, session, "执行工具后验证安全截止点")
     thread = (await _job(case, accepted["job_id"]))["thread_id"]
     items = case.container.checkpointer._storage.storage.read_items(session, thread)
-    head_members_sql = (
-        "SELECT member.item_id,branch.head_view_id FROM checkpoint_namespace_state namespace JOIN branches branch "
-        "ON branch.branch_id=namespace.active_branch_id JOIN context_view_items member ON member.view_id=branch.head_view_id "
-        "WHERE namespace.checkpoint_ns='' AND member.visible=1 AND member.context_selected=1 "
-        "ORDER BY member.context_ordinal")
-    rows = case.sql(session, thread, head_members_sql)
+    rows = case.sql(session, thread, _HEAD_MEMBERS_SQL)
     selected = [item_id for item_id, _ in rows]
     view_id = rows[0][1]
     items_by_id = {item.item_id: item for item in items}
     ordered = [items_by_id[item_id] for item_id in selected]
-    results = [item for item in ordered if item.semantic_kind == "tool_result"
-               and item.projection_identity.projection_message_id is not None]
-    result, first_result, last_result = results
-    assert result.payload["tool_call_id"] == "prefix-protocol-call"
+    # Checkpoint 结果的提交可能晚于同批另一个调用的 stream 结果。
+    # 只用每个调用在此 view 中的第一个真实结果来构造未闭合切点。
+    earliest_results = {}
+    for item in ordered:
+        if item.semantic_kind == "tool_result":
+            evidence = item.tool_result_evidence
+            raw_id = evidence.tool_call_id if evidence is not None else item.payload["tool_call_id"]
+            earliest_results.setdefault(provider_tool_call_id(item.projection_identity, raw_id), item)
+    assert next(iter(earliest_results)) == "prefix-protocol-call"
+    assert set(earliest_results) == {"prefix-protocol-call", "prefix-parallel-a", "prefix-parallel-b"}
+    result, first_result, last_result = earliest_results.values()
     assert "prefix-protocol-result" in result.payload["content"]
-    assert {item.payload["tool_call_id"] for item in (first_result, last_result)} == {
-        "prefix-parallel-a", "prefix-parallel-b",
-    }
     source_path = f"/api/v1/sessions/{session}/fork-source-point"
     source = {"thread_id": thread, "source_view_id": view_id}
+    (final_item_id,), = case.sql(session, thread, "SELECT final_item_id FROM turn_records WHERE turn_id=?",
+                                (accepted["turn_id"],))
+    source_turn_id = accepted["turn_id"]
     safe = await case.client.get(source_path, params={**source, "item_id": result.item_id})
-    assert safe.status_code == 200, safe.text
-    point = safe.json()["data"]
-    for anchor, mode in ((first_result.item_id, "inclusive"), (last_result.item_id, "before")):
-        conflict = await case.client.get(source_path, params={**source, "item_id": anchor, "anchor_mode": mode})
-        assert conflict.status_code == 409, conflict.text
-        detail = conflict.json()["detail"]
-        assert detail["code"] == "tool-protocol-boundary-conflict"
-        safe_anchor = detail["safe_anchor"]
-        assert safe_anchor["source_view_id"] == view_id and safe_anchor["anchor_mode"] == "before"
-        assert selected.index(result.item_id) < selected.index(safe_anchor["anchor_item_id"]) < selected.index(anchor)
-        resolved = await case.client.get(source_path, params={
-            **source, "item_id": safe_anchor["anchor_item_id"], "anchor_mode": safe_anchor["anchor_mode"],
+    if safe.status_code != 200:
+        case.write_actual("prefix-boundary-index", {
+            "response": safe.json(),
+            "carriers": case.sql(session, thread,
+                "SELECT member.context_ordinal, item.item_id, item.semantic_kind, item.tool_call_id, "
+                "message.message_sequence, item.projection_manifest_json "
+                "FROM context_view_items member JOIN item_catalog item USING(item_id) "
+                "LEFT JOIN messages message ON message.jsonl_offset=item.jsonl_offset "
+                "AND message.jsonl_length=item.jsonl_length WHERE member.view_id=? "
+                "AND member.visible=1 AND member.context_selected=1 ORDER BY member.context_ordinal", (view_id,)),
+            "pairs": case.sql(session, thread,
+                "SELECT tool_call_id,assistant_message_sequence,result_message_sequence FROM tool_calls"),
         })
-        assert resolved.status_code == 200, resolved.text
-        resolved_point = resolved.json()["data"]
-        assert resolved_point["anchor_item_id"] == safe_anchor["anchor_item_id"]
-        assert resolved_point["resource_anchor_mode"] == "before"
-        key = f"protocol-open-{mode}"
-        deadline = deadlines.for_operation(target=point["child_container_uri"], operation_key=key)
-        response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
-            "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
-            "target_container_uri": point["child_container_uri"], "source_view_id": view_id,
-            "anchor_item_id": anchor, "anchor_mode": mode,
-        }), "拒绝未闭合的真实工具组")
-        deadline.complete()
-        assert response.status_code == 500, response.text
-        assert response.json()["message"].startswith(
-            "请求处理失败: stage=http_request, error=ToolProtocolBoundaryConflict, reason=tool-protocol-boundary-conflict:"
+    assert safe.status_code == 200, safe.text
+    fork_source = case.container.checkpointer.forks.source
+    storage = case.container.checkpointer._storage.storage
+    snapshot_id = "fork-tool-result-cut"
+    with storage.open_read_snapshot(session, thread, "") as snapshot:
+        selector = {
+            "source_session_id": session, "source_thread_id": thread, "mode": "view_prefix_fork",
+            "source_view_id": view_id, "source_view_revision": None, "anchor_item_id": first_result.item_id,
+            "anchor_mode": "inclusive", "checkpoint_ns": "", "read_connection": snapshot.connection,
+        }
+        with pytest.raises(ToolProtocolBoundaryConflict, match="目标前缀未包含完整"):
+            fork_source._resolve_fork_source(**selector)
+        selection = fork_source._resolve_fork_source(**selector, allow_tool_item_fork=True)
+        exact = selection.point
+        omissions = selection.missing_tool_results
+        assert exact.anchor_item_id == first_result.item_id
+        missing = [items_by_id[omission.call_item_id] for omission in omissions]
+        assert missing and all(item.projection_identity.model_call_id for item in missing)
+        assert set().union(*(normalized_tool_call_ids(item) for item in missing)) == {next(reversed(earliest_results))}
+        artifact = capture_prefix_artifact(
+            storage, snapshot, captured_root=case.artifacts_dir / snapshot_id, snapshot_id=snapshot_id,
+            selection=selection,
         )
-        assert any(record.exc_info and record.exc_info[1] and type(record.exc_info[1]).__name__ == "ToolProtocolBoundaryConflict"
-                   and "tool-protocol-boundary-conflict" in str(record.exc_info[1]) for record in caplog.records)
-        assert response.headers["X-Request-ID"] == response.json()["request_id"]
-    children = await case.client.get(f"/api/v1/sessions/{session}/child-threads")
-    assert children.status_code == 200 and children.json()["data"]["items"] == [], children.text
-    with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
-        assert not owner.control_store.list_child_thread_rows()
-        assert not owner.control_store.list_initial_execution_intents()
-    quick = await case.client.get(source_path, params={**source, "item_id": first_result.item_id, "quick": True})
-    assert quick.status_code == 200, quick.text
-    assert quick.json()["data"]["anchor_item_id"] == resolved_point["anchor_item_id"]
-    key = "protocol-safe-before-parallel"
-    deadline = deadlines.for_operation(target=point["child_container_uri"], operation_key=key)
-    created = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
-        "idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
-        "target_container_uri": point["child_container_uri"], "source_view_id": view_id,
-        "anchor_item_id": resolved_point["anchor_item_id"], "anchor_mode": "before",
-    }), "创建显式选择的安全前缀")
-    deadline.complete()
-    assert created.status_code == 200, created.text
-    child = created.json()["data"]
-    copied = {item_id for item_id, _ in case.sql(session, child["thread_id"], head_members_sql)}
-    assert result.item_id in copied
-    assert not copied.intersection(selected[selected.index(resolved_point["anchor_item_id"]):])
-    case.write_actual("prefix-open-tool", {"point": point, "safe_anchor": safe_anchor, "child": child})
+    with closing(sqlite3.connect(artifact.captured_root / "rollout/index.sqlite")) as frozen:
+        # 两种载体可同时记录同一调用，冻结索引必须清除每份载体的后到结果。
+        assert set(frozen.execute(
+            "SELECT assistant_message_sequence,tool_call_id,fork_missing_result_item_id,"
+            "result_message_sequence,result_hash,completed_at FROM tool_calls "
+            "WHERE fork_missing_result_item_id IS NOT NULL",
+        )) == {
+            (omission.assistant_sequence, omission.stored_call_id, omission.call_item_id, None, None, None)
+            for omission in omissions
+        }
+        visible = {row[0] for row in frozen.execute(
+            "SELECT item_id FROM fork_selected_items WHERE visible_ordinal IS NOT NULL",
+        )}
+        assert {first_result.item_id, *(omission.call_item_id for omission in omissions)} <= visible
+        assert last_result.item_id not in visible
+        assert frozen.execute("SELECT item_id FROM item_catalog WHERE item_id=?", (final_item_id,)).fetchone() is None
+        assert frozen.execute(
+            "SELECT 1 FROM context_view_items member JOIN context_views view USING(view_id) "
+            "JOIN fork_selected_items selected USING(item_id) WHERE view.view_kind<>'checkpoint_messages' "
+            "AND selected.visible_ordinal IS NULL AND (member.visible=1 OR member.context_selected=1)",
+        ).fetchall() == []
+        assert frozen.execute(
+            "SELECT 1 FROM context_view_turns turn JOIN context_views view USING(view_id) "
+            "WHERE view.view_kind<>'checkpoint_messages' AND turn.final_message_sequence NOT IN "
+            "(SELECT message_sequence FROM fork_visible_messages)",
+        ).fetchall() == []
+        assert frozen.execute(
+            "SELECT call.tool_call_id FROM tool_calls call LEFT JOIN messages result "
+            "ON result.message_sequence=call.result_message_sequence "
+            "WHERE call.result_message_sequence IS NOT NULL AND result.message_sequence IS NULL",
+        ).fetchall() == []
+        assert frozen.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert case.sql(
+        session, thread, "SELECT 1 FROM tool_calls WHERE fork_missing_result_item_id IS NOT NULL",
+    ) == []
+    upper_bound = {"upper_bound_item_id": first_result.item_id, "quick": True}
+    nearest = await case.client.get(source_path, params={**source, **upper_bound})
+    assert nearest.status_code == 200, nearest.text
+    assert nearest.json()["data"]["anchor_item_id"] == first_result.item_id
+    assert (await case.client.get(source_path, params={"thread_id": thread, **upper_bound})).status_code == 400
+    assert (await case.client.get(source_path, params={"source_view_id": view_id, **upper_bound})).status_code == 400
+    assert (await case.client.get(source_path, params={
+        **source, **upper_bound, "item_id": result.item_id,
+    })).status_code == 400
+    assert (await case.client.get(source_path, params={
+        **source, **upper_bound, "upper_bound_item_id": "item-unavailable",
+    })).status_code == 400
+    first_finished_id, last_finished_id = list(earliest_results)[1:]
+    first_declared_id = first_parallel["id"]
+    second_declared_id = second_parallel["id"]
+    parameter = next(item for item in ordered if item.semantic_kind == "tool_call"
+                     and normalized_tool_call_ids(item) == {first_declared_id})
+    group_tail = next(item for item in ordered if item.semantic_kind == "tool_call"
+                      and item.message_group_id == parameter.message_group_id
+                      and normalized_tool_call_ids(item) == {second_declared_id})
+    group_preview = await case.client.get(source_path, params={
+        **source, "group_item_id": [group_tail.item_id, parameter.item_id], "quick": True,
+    })
+    assert group_preview.status_code == 200, group_preview.text
+    assert group_preview.json()["data"]["anchor_item_id"] == group_tail.item_id
+    for invalid in ([parameter.item_id, parameter.item_id], [parameter.item_id, first_result.item_id],
+                    [parameter.item_id, "item-unavailable"]):
+        assert (await case.client.get(source_path, params={**source, "group_item_id": invalid})).status_code == 400
+    for anchor, real, missing in (
+        (parameter, False, {first_declared_id}),
+        (group_tail, False, {first_declared_id, second_declared_id}),
+        (first_result, True, {last_finished_id}),
+    ):
+        key = "protocol-exact-tool-group" if anchor == group_tail else f"protocol-exact-{anchor.semantic_kind}"
+        child_thread = await _fork_exact_tool(case, deadlines, session, thread, view_id, anchor.item_id, key, independent_copy=True)
+        copied = dict(case.sql(session, child_thread, _HEAD_MEMBERS_SQL))
+        assert anchor.item_id in copied and last_result.item_id not in copied
+        assert (first_result.item_id in copied) == real
+        if real:
+            history = await case.client.post(f"/api/v1/sessions/{session}/threads/{child_thread}/history", json={
+                "turn_ids": [source_turn_id],
+            })
+            assert history.status_code == 200, history.text
+            inherited, = history.json()["data"]["items"]
+            assert inherited["status"] == "truncated"
+            assert inherited["completed_at"] is None
+            assert inherited["activity_stats"]["duration_ms"] is None
+            assert not inherited["final_response"]
+            # 后到回复未进入该前缀，显式指定来源 view 也不能在子 Thread 重新选择它。
+            for selector in ({}, {"source_view_id": view_id}):
+                outside = await case.client.get(source_path, params={
+                    "thread_id": child_thread, "item_id": final_item_id, "quick": True, **selector,
+                })
+                assert outside.status_code == 400, outside.text
+                assert "source-mismatch" in outside.json()["detail"], outside.text
+            grandchild = await _fork_exact_tool(
+                case, deadlines, session, child_thread, copied[anchor.item_id], anchor.item_id, "refork-tool-result",
+                independent_copy=True,
+            )
+            assert anchor.item_id in dict(case.sql(session, grandchild, _HEAD_MEMBERS_SQL))
+        result_items_sql = "SELECT item_id FROM item_catalog WHERE semantic_kind='tool_result' ORDER BY item_id"
+        original_result_items = case.sql(session, child_thread, result_items_sql)
+        for index in range(2):
+            previous_seals = case.sql(
+                session, child_thread, "SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid",
+            )
+            # 从已有真实结果与缺失回执的同一冻结前缀跨协议重投影。
+            fallback = 503 if real and index == 1 else None
+            planned = await case.plan(
+                session, [{"content": "fork-tool-continued"}], thread_id=child_thread, first_attempt_failure=fallback,
+            )
+            retained_requests = []
+            with monkeypatch.context() as guard:
+                if real and index == 0:
+                    freeze = case.container.checkpointer.freeze_context_for_provider
+
+                    def observe_retained_projection(*args, prepare=freeze, target=child_thread,
+                                                    requests=retained_requests, **kwargs):
+                        prepared = prepare(*args, **kwargs)
+                        if args[:2] == (session, target) and prepared.project_retained_input is not None:
+                            requests.append(prepared.project_retained_input().wire_request)
+                        return prepared
+
+                    guard.setattr(case.container.checkpointer, "freeze_context_for_provider", observe_retained_projection)
+                accepted = await _send_thread(case, session, child_thread, f"继续检查 {index}")
+                await _job(case, accepted["job_id"])
+            if real and index == 0:
+                retained, = retained_requests
+                _, remaining_calls, remaining_replies = _wire_tool_exchange(retained)
+                # 预算预览移除前一个闭合工具交换后，截点内的一真一缺仍完整配对。
+                assert set(remaining_calls) == {first_finished_id, last_finished_id}
+                assert {call: value for _, call, value in remaining_replies} == {
+                    call: value for _, call, value in _wire_tool_exchange(case.request(planned[0]))[2]
+                    if call != "prefix-protocol-call"
+                }
+                case.write_actual("tool-fork-retained-budget-projection", retained)
+            if fallback is not None:
+                assert len(planned) == 2
+                assert ("input" in case.request(planned[0])) != ("input" in case.request(planned[1]))
+                after = case.sql(
+                    session, child_thread, "SELECT assembly_id,request_hash FROM context_assemblies ORDER BY rowid",
+                )
+                assert after[:len(previous_seals)] == previous_seals
+                assert len({digest for _, digest in after[len(previous_seals):]}) == 2
+            for attempt, call in enumerate(planned):
+                request = case.request(call)
+                entries, calls, replies = _wire_tool_exchange(request)
+                user_position = max(position for position, entry in enumerate(entries) if entry.get("role") == "user")
+                assert all(position < user_position for position, _, _ in replies)
+                by_call = {call_id: content for _, call_id, content in replies}
+                assert len(replies) == len(by_call)
+                assert {call_id for call_id, value in by_call.items() if value == "分支截点尚无结果"} == missing
+                if real:
+                    assert "分支截点尚无结果" not in by_call[first_finished_id]
+                elif anchor == parameter:
+                    assert second_declared_id not in calls
+                assert set(by_call) == set(calls)
+                case.write_actual(f"{key}-{index}-{attempt}", request)
+        # 冻结制品可以带不可见的原审计载体。真实模型交付不得新增 canonical 结果。
+        assert case.sql(session, child_thread, result_items_sql) == original_result_items
+        assert last_result.item_id not in dict(case.sql(session, child_thread, _HEAD_MEMBERS_SQL))
+
+
+@pytest.mark.parametrize("source_case", [
+    {"managed_gateway": True},
+    {"managed_gateway": True, "model_protocol": "responses"},
+], ids=["chat-completions", "responses"], indirect=True)
+async def test_running_tool_forks_continue_before_source_settles(
+    source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "运行中工具分支")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    first = _tool_reply("read_file", {"path": "README.md"}, "running-b")["tool_calls"][0]
+    second = _tool_reply("read_file", {"path": "README.md"}, "running-c")["tool_calls"][0]
+    model, followup = await case.plan(session, [
+        {"content": "检查文件", "tool_calls": [first, {**second, "index": 1}]},
+        {"content": "原线程已完成"},
+    ])
+    first_op, second_op = (f"{model}:tool-call:{call['id']}" for call in (first, second))
+    before = "canonical.tool_result.before_commit"
+    second_before_invoke = "agent.tool.before_invoke"
+    committed = "test.tool_result.committed"
+    case.control.arm(first_op, before)
+    case.control.arm(second_op, second_before_invoke)
+    case.control.arm(first_op, committed)
+    copies = []
+    try:
+        accepted = await _send(case, session, "并发读两次")
+        # 第二个工具在实际执行入口等待，避免它先结束并堵住串行结果消费者。
+        await asyncio.to_thread(case.control.acknowledged, second_op, second_before_invoke, 35)
+        await asyncio.to_thread(case.control.acknowledged, first_op, before, 35)
+        storage = case.container.checkpointer._storage.storage
+        parameter = next(item for item in storage.read_items(session, thread) if item.semantic_kind == "tool_call"
+                         and normalized_tool_call_ids(item) == {first["id"]})
+        writer = await case.container.message_stream_store.open_existing(
+            session_id=session, thread_id=thread, turn_id=accepted["turn_id"], turn_stream_id=None,
+        )
+        snapshot = message_stream_to_json(message_stream_to_proto(await writer.snapshot()))["payload"]
+        first_call = next(call for call in snapshot["tool_calls"] if call["tool_call_id"] == first_op)
+        assert "result_anchor" not in first_call
+        argument = first_call["arguments_anchor"]
+        assert argument["item_id"] == parameter.item_id
+        parameter_branch = await _fork_exact_tool(
+            case, deadlines, session, thread, argument["view_id"], argument["item_id"], "running-tool-parameter",
+        )
+        call, = await case.plan(session, [{"content": "参数分支已回复"}], thread_id=parameter_branch)
+        branch_job = await _send_thread(case, session, parameter_branch, "继续")
+        await _job(case, branch_job["job_id"])
+        request = case.request(call)
+        _, calls, replies = _wire_tool_exchange(request)
+        assert calls == [first["id"]]
+        assert [(call_id, output) for _, call_id, output in replies] == [(first["id"], "分支截点尚无结果")]
+        case.write_actual("running-tool-parameter", request)
+
+        case.control.release(first_op, before)
+        await asyncio.to_thread(case.control.acknowledged, first_op, committed, 20)
+        case.control.release(first_op, committed)
+        members = dict(case.sql(session, thread, _HEAD_MEMBERS_SQL))
+        result = next(item for item in storage.read_items(session, thread)
+                      if item.semantic_kind == "tool_result" and item.item_id in members)
+        snapshot = message_stream_to_json(message_stream_to_proto(await writer.snapshot()))["payload"]
+        first_call, second_call = (next(call for call in snapshot["tool_calls"] if call["tool_call_id"] == key)
+                                   for key in (first_op, second_op))
+        assert "result_anchor" not in second_call
+        result_anchor = first_call["result_anchor"]
+        assert result_anchor["item_id"] == result.item_id
+        result_branch = await _fork_exact_tool(
+            case, deadlines, session, thread, result_anchor["view_id"], result_anchor["item_id"], "running-tool-result",
+        )
+        result_root = storage.root(session, thread_id=result_branch)
+        assert not result_root.exists()
+        preview = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
+            "thread_id": result_branch, "item_id": result.item_id, "quick": True,
+        })
+        assert preview.status_code == 200, preview.text
+        point = preview.json()["data"]
+        key = "copy-cold-inherited-tool-result"
+        deadline = deadlines.for_operation(target=point["main_container_uri"], operation_key=key)
+        response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
+            "idempotency_key": key, "source_uri": point["source_uri"],
+            "target_container_uri": point["main_container_uri"], "creation_kind": "new_session_main",
+            "mode": "view_prefix_fork", "relationship": "detached", "source_view_id": point["source_view_id"],
+            "source_view_revision": point["source_view_revision"], "anchor_item_id": point["anchor_item_id"],
+        }), "冷分支的继承工具结果独立复制")
+        deadline.complete()
+        assert response.status_code == 200, response.text
+        assert not result_root.exists()
+        copy = response.json()["data"]
+        copies.append(("view_prefix_fork", copy["session"]["session_id"], copy["thread_id"]))
+        call, = await case.plan(session, [{"content": "结果分支已回复"}], thread_id=result_branch)
+        branch_job = await _send_thread(case, session, result_branch, "继续")
+        await _job(case, branch_job["job_id"])
+        request = case.request(call)
+        entries, calls, replies = _wire_tool_exchange(request)
+        assert calls == [first["id"], second["id"]]
+        assert [call_id for _, call_id, _ in replies] == calls
+        assert replies[0][2] != "分支截点尚无结果"
+        assert replies[1][2] == "分支截点尚无结果"
+        user_position = max(position for position, entry in enumerate(entries) if entry.get("role") == "user")
+        assert all(position < user_position for position, _, _ in replies)
+        assert not any(event["operation_id"] == followup for event in case.control.events)
+        case.write_actual("running-tool-result", request)
+    finally:
+        case.control.release(first_op, before)
+        case.control.release(first_op, committed)
+        case.control.release(second_op, second_before_invoke)
+    await _job(case, accepted["job_id"])
+    source_members = dict(case.sql(session, thread, _HEAD_MEMBERS_SQL))
+    later_results = {item.item_id for item in storage.read_items(session, thread)
+                     if item.semantic_kind == "tool_result" and item.item_id in source_members} - {result.item_id}
+    assert later_results
+    for child in (parameter_branch, result_branch):
+        assert later_results.isdisjoint(dict(case.sql(session, child, _HEAD_MEMBERS_SQL)))
+
+    saver = case.container.checkpointer
+    assembly_id, = saver.list_context_assembly_ids(session, result_branch, turn_id=branch_job["turn_id"])
+    original_assembly = saver.get_context_assembly(session, result_branch, assembly_id=assembly_id)
+    original_assembly.validate_hashes()
+    original_wire = canonical_json_bytes(normalize_wire_request(request))
+    assert canonical_json_bytes(original_assembly.request_hash_preimage) == original_wire
+    for mode in ("full_rollout_copy", "last_completed_turn_fork"):
+        source_point = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
+            "thread_id": result_branch, "mode": mode,
+        })
+        assert source_point.status_code == 200, source_point.text
+        point = source_point.json()["data"]
+        key = f"copy-frozen-tool-{mode}"
+        deadline = deadlines.for_operation(target=point["main_container_uri"], operation_key=key)
+        response = await deadline.wait(case.client.post(f"/api/v1/sessions/{session}/fork-context", json={
+            "idempotency_key": key, "source_uri": point["source_uri"],
+            "target_container_uri": point["main_container_uri"], "creation_kind": "new_session_main",
+            "mode": mode, "relationship": "detached", "source_view_id": point["source_view_id"],
+            "source_view_revision": point["source_view_revision"], "anchor_item_id": point["anchor_item_id"],
+        }), "从工具分支创建独立副本")
+        deadline.complete()
+        assert response.status_code == 200, response.text
+        copy = response.json()["data"]
+        copies.append((mode, copy["session"]["session_id"], copy["thread_id"]))
+
+    source_node = case.container.session_service.path_resolver.resolve_session_node(session)
+    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:fork-test"
+    deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=session,
+                                                 wait_for_settlement=True)
+    assert deletion["state"] == "committed" and deletion["settlement"] == "settled", deletion
+    assert not source_node.exists()
+    for mode, target, target_thread in copies:
+        history = await case.client.get(f"/api/v1/sessions/{target}/messages")
+        assert history.status_code == 200, history.text
+        assert "原线程已完成" not in history.text
+        assert ("结果分支已回复" in history.text) == (mode != "view_prefix_fork")
+        if mode != "view_prefix_fork":
+            copied_assembly = saver.get_context_assembly(target, target_thread, assembly_id=assembly_id)
+            copied_assembly.validate_hashes()
+            assert copied_assembly.to_dict() == original_assembly.to_dict()
+            assert canonical_json_bytes(copied_assembly.request_hash_preimage) == original_wire
+        call, = await case.plan(target, [{"content": "独立副本继续回复"}], thread_id=target_thread)
+        accepted = await _send_thread(case, target, target_thread, "来源删除后继续")
+        await _job(case, accepted["job_id"])
+        wire = case.request(call)
+        _, calls, replies = _wire_tool_exchange(wire)
+        assert calls == [first["id"], second["id"]]
+        assert [call_id for _, call_id, _ in replies] == calls
+        assert replies[0][2] != "分支截点尚无结果"
+        assert replies[1][2] == "分支截点尚无结果"
+        case.write_actual(mode + "-after-source-delete", wire)
+
+
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_detached_copies_keep_full_tool_output_after_source_deletion(
+    source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "完整工具输出")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    await case.plan(session, [
+        _tool_reply("invoke_extension_tool", {"tool_name": "large_test_output", "arguments": {}}, "large-output"),
+        {"content": "原工具执行完成"},
+    ])
+    accepted = await _send(case, session, "运行大输出工具")
+    await _job(case, accepted["job_id"])
+    payload = {"query": LARGE_TEST_TARGET_VALUE, "category": "tool_result"}
+    source_path = f"/api/v1/sessions/{session}/threads/{thread}"
+    source = await case.client.post(f"{source_path}/history/search", json=payload)
+    assert source.status_code == 200, source.text
+    (original,) = source.json()["data"]["items"]
+
+    async def copy(source_session: str, source_thread: str, mode: str, key: str) -> tuple[str, str]:
+        response = await case.client.get(f"/api/v1/sessions/{source_session}/fork-source-point", params={
+            "thread_id": source_thread, "mode": mode,
+        })
+        assert response.status_code == 200, response.text
+        point = response.json()["data"]
+        deadline = deadlines.for_operation(target=point["main_container_uri"], operation_key=key)
+        response = await deadline.wait(case.client.post(f"/api/v1/sessions/{source_session}/fork-context", json={
+            "idempotency_key": key, "source_uri": point["source_uri"],
+            "target_container_uri": point["main_container_uri"], "creation_kind": "new_session_main",
+            "mode": mode, "relationship": "detached", "source_view_id": point["source_view_id"],
+            "source_view_revision": point["source_view_revision"], "anchor_item_id": point["anchor_item_id"],
+        }), "复制含完整工具输出的前缀")
+        deadline.complete()
+        assert response.status_code == 200, response.text
+        target = response.json()["data"]
+        return target["session"]["session_id"], target["thread_id"]
+
+    targets = [await copy(session, thread, mode, f"copy-large-tool-{mode}")
+               for mode in ("full_rollout_copy", "last_completed_turn_fork")]
+
+    source_node = case.container.session_service.path_resolver.resolve_session_node(session)
+    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:fork-test"
+    deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=session,
+                                                 wait_for_settlement=True)
+    assert deletion["state"] == "committed" and deletion["settlement"] == "settled", deletion
+    assert not source_node.exists()
+    parent, parent_thread = targets[0]
+    targets.append(await copy(parent, parent_thread, "last_completed_turn_fork", "recopy-large-tool"))
+    for target, target_thread in targets:
+        path = f"/api/v1/sessions/{target}/threads/{target_thread}"
+        result = await case.client.post(f"{path}/history/search", json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["data"]["items"] == [original]
+        located = await case.client.post(f"{path}/history", json={
+            "direction": "around", "anchor_turn_id": original["turn_id"],
+            "anchor_message": original["reference"], "before_turns": 0, "after_turns": 0,
+        })
+        assert located.status_code == 200, located.text
+        assert located.json()["data"]["located_message"]["content"] == LARGE_TEST_OUTPUT
+        detail = await case.client.post(f"{path}/items/inspect", json={
+            "operation": "raw_content", "item_id": original["reference"]["item_id"],
+        })
+        assert detail.status_code == 200, detail.text
+        assert any(content["content"] == LARGE_TEST_OUTPUT for content in detail.json()["data"]["contents"])
 
 
 @pytest.mark.parametrize("fault", ["revision", "manifest", "body_hash"])
+@pytest.mark.parametrize("source_case", [_GATEWAY_TOOLS], indirect=True)
 async def test_public_prefix_retry_rejects_corrupted_frozen_facts(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
     monkeypatch: pytest.MonkeyPatch, fault: str,
 ) -> None:
     case = source_case
-    session, thread = await _completed_parent(case)
+    session, thread, _ = await _completed_parent(case)
     item = _first_response_item(case, session, thread)
     point_response = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
         "thread_id": thread, "item_id": item,
@@ -147,7 +655,7 @@ async def test_public_prefix_retry_rejects_corrupted_frozen_facts(
     key = "frozen-prefix-corruption-" + fault
     creation_key = case.container.session_context_fork_service._creation_key(key)
     body = {"idempotency_key": key, "mode": "view_prefix_fork", "source_uri": point["source_uri"],
-            "target_container_uri": point["child_container_uri"], "anchor_item_id": item}
+            "target_container_uri": point["child_container_uri"], "anchor_item_id": item, "relationship": "detached"}
     phase = "copy.source.captured"
     case.control.arm(creation_key, phase)
     deadline = deadlines.for_operation(target=point["child_container_uri"], operation_key=key)

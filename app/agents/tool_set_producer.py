@@ -22,8 +22,6 @@ from app.agents.tool_identity import (
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import canonical_json_bytes
 
-_TEAM_COORDINATION_TOOLS = {"create_team", "create_team_member", "assign_team_task", "get_team_board"}
-
 
 class RegisteredToolSetProducer:
     """schema 在图注册边界冻结；每次新 assembly 只原子读取 selection。"""
@@ -37,13 +35,11 @@ class RegisteredToolSetProducer:
         tools: Sequence[ToolDefinitionLike],
         metadata: Mapping[str, ToolMetadata],
         task_policy_revision: str | None = None,
-        team_tool_metadata: Sequence[ToolMetadata] = (),
     ) -> None:
         self._agent_id = agent_id
         self._selection_reader = selection_reader
         self._policy_resolver = policy_resolver
         self._task_policy_revision = task_policy_revision
-        self._team_tool_metadata = tuple(team_tool_metadata)
         names = [tool_definition_name(tool) for tool in tools]
         if (
             not all(names)
@@ -141,18 +137,9 @@ class RegisteredToolSetProducer:
         # 普通工具维持既有 sealed wire 的稳定名称顺序，再由框架追加结构化工具。
         visible_tool_schemas.sort(key=lambda schema: schema["function"]["name"])
         visible_tool_names = [schema["function"]["name"] for schema in visible_tool_schemas]
-        team_workflow_available = {TOOL_DISCOVERY_NAME, EXTENSION_TOOL_INVOKER_NAME}.issubset(visible_tool_names)
         policy_keys = build_toolset_policy_keys(
             visible_tool_names,
             persistent_tasks=self._task_policy_revision is not None,
-            team_tools_discoverable=team_workflow_available and _TEAM_COORDINATION_TOOLS <= {
-                tool.tool_id for tool in self._team_tool_metadata
-                if tool.tool_id in _TEAM_COORDINATION_TOOLS and self._policy_resolver.resolve(
-                    tool,
-                    execution_override=execution_overrides.get(tool.tool_id),
-                    model_visibility_override=model_visibility_overrides.get(tool.tool_id),
-                ).model_discoverable
-            },
         )
         if include_structured_output:
             # 输出 schema 不属于可执行工具 policy，沿用图注册顺序与框架策略。

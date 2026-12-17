@@ -35,6 +35,7 @@ from app.services.infrastructure.external_resource_leases import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.integration.backend.sessions.rollout_context.test_execution_history_storage import (
     HistoryTarget,
@@ -298,6 +299,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         fork_evidence = audit_sealed_requests(
             fork_index, (resolver.resolve_session_node(fork_session) / "logs/llm_requests").glob("*.json"),
             {warm_call: warm_capture, removal: removed, continuation: continued},
+            read_inherited_items=RolloutContextStore(target.workspace / ".boxteam/sessions").storage.read_shared_fork_items,
         )
         await asyncio.to_thread(target.restart)
         assert not root.exists()

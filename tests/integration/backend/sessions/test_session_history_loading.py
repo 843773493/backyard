@@ -40,6 +40,9 @@ from app.services.infrastructure.rollout_context.checkpoint.reader import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutReadSnapshot,
+)
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 from tests.support.api_helpers import (
@@ -672,12 +675,13 @@ async def test_history_tool_selector_only_materializes_requested_tool(
         checkpoint_ns: str,
         rows: Iterable[tuple[int, str, int, int]],
         *,
-        connection: sqlite3.Connection | None = None,
+        connection: sqlite3.Connection,
+        snapshot: RolloutReadSnapshot,
     ) -> list[dict[str, object]]:
         indexed_rows = list(rows)
         read_sequences.append([int(row[0]) for row in indexed_rows])
         return original_read(
-            session_id, thread_id, checkpoint_ns, indexed_rows, connection=connection
+            session_id, thread_id, checkpoint_ns, indexed_rows, connection=connection, snapshot=snapshot
         )
 
     monkeypatch.setattr(storage.checkpoints, "_read_record_envelopes", capture_read)
@@ -897,7 +901,7 @@ async def test_history_deduplicates_final_checkpoint_reasoning_by_part_ref(
             ),
         )
         history_catalog_copy.execute(
-            "UPDATE item_projections SET payload_kind = 'text', content = ? "
+            "UPDATE item_projections SET content = ? "
             "WHERE item_sequence = ?",
             ("同一条持久 reasoning", reasoning_sequence),
         )
@@ -1036,8 +1040,8 @@ async def test_rollout_history_around_anchor_returns_bidirectional_cursors(
     assert around["has_after"] is True
     activity_stats = around["items"][3]["activity_stats"]
     assert isinstance(activity_stats, dict)
-    assert isinstance(activity_stats["duration_ms"], int)
-    assert activity_stats["duration_ms"] >= 0
+    # 静态历史装具经准入后直接提交终态，没有经过队列启动。
+    assert activity_stats["duration_ms"] is None
     # user/final 输出不计入活动；独立文本和两个不同来源的思考各自计数，
     # 再加一次工具声明、一次回执，共五个语义 Item。
     assert activity_stats["item_count"] == 5
@@ -1625,13 +1629,13 @@ async def test_history_final_summary_never_reads_final_jsonl_body(
     original_read = storage.checkpoints._read_record_envelopes
     read_sequences: list[int] = []
 
-    def bounded_read(session_id, thread_id, checkpoint_ns, rows, *, connection=None):
+    def bounded_read(session_id, thread_id, checkpoint_ns, rows, *, connection, snapshot):
         rows = list(rows)
         sequences = [row[0] for row in rows]
         assert all(sequence == 1 for sequence in sequences)
         read_sequences.extend(sequences)
         return original_read(
-            session_id, thread_id, checkpoint_ns, rows, connection=connection
+            session_id, thread_id, checkpoint_ns, rows, connection=connection, snapshot=snapshot
         )
 
     monkeypatch.setattr(storage.checkpoints, "_read_record_envelopes", bounded_read)
@@ -1647,8 +1651,10 @@ async def test_history_final_summary_never_reads_final_jsonl_body(
     assert final_text.startswith(detail.final_response)
     assert len(detail.final_response) < len(final_text)
     assert detail.detail_truncated is True
-    assert detail.response_items
-    assert all(part.kind == "final_text" for part in detail.response_items)
+    assert [(part.kind, part.final) for part in detail.response_items] == [
+        ("text", False),
+        ("final_text", True),
+    ]
     latest, _, _ = reader.bootstrap(session_id, owner.thread_id)
     assert latest is not None
     assert latest.ordinal == 1
@@ -1670,7 +1676,7 @@ def history_catalog_copy():
 @pytest.mark.parametrize("mutation,expected", [
     ("UPDATE messages SET role = 'assistant'", 1),
     ("UPDATE context_view_items SET visible = 0", 0),
-    ("UPDATE context_view_turns SET root_input_item_id = 'absent-root'", 0),
+    ("UPDATE context_turn_page_coordinates SET root_item_sequence = NULL", 0),
 ])
 async def test_history_turn_visibility_uses_canonical_root_membership(
     integration_client: httpx.AsyncClient,
@@ -1735,7 +1741,7 @@ async def test_history_bounded_final_rejects_mismatched_canonical_pointer(
             history_catalog_copy.execute(
                 "UPDATE turns SET final_message_sequence = 2, final_message_id = 'assistant-tool-0001'"
             )
-            error = "final projection 与 canonical Turn/item 指针不一致"
+            error = "所选 view final 指针与 canonical Turn 不一致"
         else:
             mutate_view_members(history_catalog_copy,
                 "DELETE FROM context_view_items WHERE view_id=? AND item_id IN (SELECT final_item_id FROM turn_records)",
@@ -1753,8 +1759,8 @@ async def test_history_bounded_final_rejects_mismatched_canonical_pointer(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mutation,error", [
     ("UPDATE turn_records SET last_execution_id='missing-execution'", "Turn 与 last execution owner/identity 不一致"),
-    ("UPDATE turn_records SET session_id='foreign-session'", "Turn 与 last execution owner/identity 不一致"),
-    ("UPDATE turn_records SET thread_id='foreign-thread'", "Turn 与 last execution owner/identity 不一致"),
+    ("UPDATE turn_records SET session_id='foreign-session'", "turns projection 缺少 canonical TurnRecord"),
+    ("UPDATE turn_records SET thread_id='foreign-thread'", "turns projection 缺少 canonical TurnRecord"),
     ("UPDATE executions SET session_id='foreign-session'", "Turn 与 last execution owner/identity 不一致"),
     ("UPDATE executions SET thread_id='foreign-thread'", "Turn 与 last execution owner/identity 不一致"),
     ("UPDATE executions SET turn_id='foreign-turn'", "Turn 与 last execution owner/identity 不一致"),

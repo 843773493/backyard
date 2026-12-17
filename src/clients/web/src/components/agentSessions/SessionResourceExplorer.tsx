@@ -1,3 +1,4 @@
+import PanelFeedback from '../feedback/PanelFeedback.js';
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { formatNumber, t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
@@ -991,30 +992,27 @@ export default function SessionResourceExplorer({
     );
   };
 
-  const actionErrorCard = actionError && !actionError.workspaceId ? (
-    <div className="session-resource-error-card global session-resource-error bt-error-notice" role="alert">
-      <strong className="failure-summary">{failureSummary(actionError.title)}</strong>
-      <div className="session-resource-error-actions">
-        <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(actionError.title, errorDiagnostic(actionError.error))}>{t('navigation.diagnostic.viewLogs')}</button>
-        <button type="button" className="button-with-icon bt-error-action" onClick={() => setActionError(null)}>{t('navigation.close')}</button>
-      </div>
-    </div>
-  ) : null;
+  const search = searchOpen && searchQuery.trim();
+  const problems = [
+    ...(actionError && !actionError.workspaceId ? [{ title: actionError.title, detail: errorDiagnostic(actionError.error) }] : []),
+    ...(search && explorer.searchError ? [{ title: t('navigation.search.failed'), detail: explorer.searchError }] : []),
+    ...(!search && explorer.navigationError ? [{ title: t('navigation.workspace.listFailed'), detail: errorDiagnostic(explorer.navigationError) }] : []),
+    ...(!search && explorer.revealError ? [{ title: t('navigation.sessions.revealCurrentFailed'), detail: t('navigation.sessions.revealCurrentExplanation') + '\n' + explorer.revealError, workspace: activeWorkspaceId ?? undefined }] : []),
+  ];
+  const feedback = problems.length > 0 && <div className="navigation-problems">
+    <PanelFeedback message={problems.map(item => item.title + "\n" + item.detail).join("\n\n")}
+      summary={problems.map(item => item.title).join(" · ")} count={problems.length > 1 ? problems.length : undefined}
+      retry={!search && explorer.navigationError ? () => void explorer.refreshNavigation().catch(() => undefined) : undefined}
+      actions={<>{problems.map((item, index) => <button key={index} type="button"
+        onClick={() => openDiagnostic(item.title, item.detail, "workspace" in item ? item.workspace : undefined)}>
+        {problems.length > 1 ? item.title + " · " : ""}{t('navigation.diagnostic.viewLogs')}</button>)}
+        {actionError && !actionError.workspaceId && <button type="button" onClick={() => setActionError(null)}>{t('child.dismiss')}</button>}</>} />
+  </div>;
 
-  if (searchOpen && searchQuery.trim()) {
+  if (search) {
     return (
       <section className="session-resource-search-results panel-feedback-host" aria-label={t('navigation.search.results')} aria-busy={explorer.searching}>
-        <div className="panel-feedback">
-        {actionErrorCard}
-        {explorer.searchError ? (
-          <div className="session-resource-error-card global bt-error-notice" role="alert">
-            <strong>{t('navigation.search.failed')}</strong>
-            <div className="session-resource-error-actions">
-              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.search.failed'), explorer.searchError!)}>{t('navigation.diagnostic.viewLogs')}</button>
-            </div>
-          </div>
-        ) : null}
-        </div>
+        {feedback}
         {!explorer.searching && !explorer.searchError && explorer.searchResults.items.length === 0
           && !explorer.searchResults.workspaces.some((workspace) => workspace.status === "unavailable" || workspace.limited)
           ? <div className="session-resource-state">{t('navigation.search.empty')}</div> : null}
@@ -1100,30 +1098,8 @@ export default function SessionResourceExplorer({
   return (
     <>
     <section className="session-resource-explorer panel-feedback-host" aria-label={t('navigation.explorer.title')} aria-busy={catalogLoading}>
-      <div className="panel-feedback">
-      {actionErrorCard}
-      {explorer.navigationError ? (
-        <div className="session-resource-error-card global bt-error-notice" role="alert">
-          <strong>{t('navigation.workspace.listFailed')}</strong>
-          <span>{t('navigation.workspace.navigationUnavailable')}</span>
-          <div className="session-resource-error-actions">
-            <button type="button" className="button-with-icon bt-error-action" onClick={() => void explorer.refreshNavigation().catch(() => undefined)}>
-              {t('navigation.workspace.reloadList')}
-            </button>
-            <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.workspace.listFailed'), errorDiagnostic(explorer.navigationError))}>{t('navigation.diagnostic.viewLogs')}</button>
-          </div>
-        </div>
-      ) : null}
-      {explorer.revealError ? (
-        <div className="session-resource-error-card bt-error-notice" role="alert">
-          <strong>{t('navigation.sessions.revealCurrentFailed')}</strong>
-          <span>{t('navigation.sessions.revealCurrentExplanation')}</span>
-          <div className="session-resource-error-actions">
-            <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.sessions.revealCurrentFailed'), explorer.revealError!, activeWorkspaceId ?? undefined)}>{t('navigation.diagnostic.viewLogs')}</button>
-          </div>
-        </div>
-      ) : null}
-      </div>
+      {feedback}
+      {explorer.navigationError && !navigationNodes.length && <div className="session-resource-state">{t("navigation.workspace.navigationUnavailable")}</div>}
       {navigationEmpty ? (
         <div className="session-resource-state">
           {t('navigation.workspace.empty')}

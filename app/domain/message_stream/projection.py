@@ -94,6 +94,13 @@ def apply_event(
         next_state = _copy_entity_state(state, "blocks", "block_id", payload.get("block_id"))
     elif event_type in {"tool_call", "tool_call.delta", "tool_call.completed"}:
         next_state = _copy_entity_state(state, "tool_calls", "tool_call_id", payload.get("tool_call_id"))
+    elif event_type == "tool.items_committed":
+        next_state = dict(state)
+        anchors_by_call = _tool_item_anchors(payload)
+        next_state["tool_calls"] = [
+            {**call, **anchors} if (anchors := anchors_by_call.get(call["tool_call_id"])) else call
+            for call in state.get("tool_calls", ())
+        ]
     else:
         next_state = _clone_json_tree(dict(source_state))
     if event_type == "stream.opened":
@@ -340,6 +347,15 @@ def apply_event(
                 next_state[key] = payload[key]
     _mark_event_lifecycle(next_state, event)
     return next_state
+
+
+def _tool_item_anchors(payload: Mapping[str, Any]) -> dict[str, dict[str, object]]:
+    view = {"view_id": payload["view_id"], "view_revision": payload["view_revision"]}
+    anchors: dict[str, dict[str, object]] = {}
+    for item in payload["items"]:
+        field = "result_anchor" if item["is_result"] else "arguments_anchor"
+        anchors.setdefault(item["tool_call_id"], {})[field] = {**view, "item_id": item["item_id"]}
+    return anchors
 
 
 def _upsert_tool_call(

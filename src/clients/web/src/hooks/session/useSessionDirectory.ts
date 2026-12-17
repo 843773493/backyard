@@ -19,10 +19,10 @@ export function useSessionControl(port: number, workspaceId: string, sessionId: 
   return source && event?.source === source ? event : null;
 }
 
-export type SessionControlEvent = ReturnType<typeof useSessionControl>;
+export type SessionDirectoryInvalidation = ReturnType<typeof useSessionControl>;
 export type SessionSource = { port: number; workspaceId: string; sessionId: string };
 
-export function useSessionDirectory<T, S>(event: SessionControlEvent, scope: S,
+export function useSessionDirectory<T, S>(event: SessionDirectoryInvalidation, scope: S,
   read: (source: SessionSource, scope: S, signal: AbortSignal) => Promise<T>) {
   const source = event?.source;
   const [snapshot, setSnapshot] = useState<{ source: SessionSource; scope: S; data?: T; error?: string }>();

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.core.identifier import validate_session_id, validate_thread_id
+from app.core.resource_uri import parse_session_thread_uri
 from app.services.business.communication.errors import CommunicationContractError
 
 
@@ -45,6 +46,20 @@ class GlobalThreadAddress:
             ) from error
 
 
+def exact_thread_address(
+    source: GlobalThreadAddress, *, target_thread_id: str | None, target_thread_uri: str | None,
+) -> GlobalThreadAddress:
+    """裸 ID 只引用当前 Session，URI 明确指定其余稳定坐标。"""
+    if target_thread_id is not None and target_thread_uri is None:
+        return GlobalThreadAddress(source.gateway_id, source.workspace_id, source.session_id, target_thread_id)
+    if target_thread_uri is None or target_thread_id is not None:
+        raise ValueError("必须二选一提供 target_thread_id 或 target_thread_uri")
+    resource, session_id, thread_id = parse_session_thread_uri(target_thread_uri, local_gateway_id=source.gateway_id)
+    if thread_id is None:
+        raise ValueError("target_thread_uri 必须精确指向一个 Thread")
+    return GlobalThreadAddress(resource.gateway_authority or source.gateway_id, resource.scope_id, session_id, thread_id)
+
+
 @dataclass(frozen=True, slots=True)
 class TeamCommunicationScope:
     team_id: str
@@ -57,7 +72,7 @@ class TeamCommunicationScope:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedMainTargetBinding:
-    """send/read/wait 目标的 canonical main binding。
+    """按 Session 查找上下文时的 canonical main binding。
 
     target_main_thread_id 来自目标 Session catalog 的权威 main pointer；
     目标地址必须逐字段等于该 pointer，防止把 child thread 或漂移后的
@@ -78,7 +93,7 @@ class ResolvedMainTargetBinding:
         if self.target.thread_id != self.target_main_thread_id:
             raise CommunicationContractError(
                 "communication-target-not-main",
-                "send/read/wait 目标只解析 main thread；目标地址 thread_id "
+                "Session 级查找只解析 main thread；目标地址 thread_id "
                 f"{self.target.thread_id!r} 与 main pointer "
                 f"{self.target_main_thread_id!r} 不一致",
             )

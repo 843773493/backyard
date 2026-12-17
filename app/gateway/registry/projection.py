@@ -15,6 +15,7 @@ from .core import (
     WorkspaceKey,
     WorkspaceTarget,
 )
+from .remote import preserve_reverse_access
 
 if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
@@ -155,7 +156,7 @@ class RegistryProjectionMixin:
             replacing_runtime=replacing_runtime,
         )
         staged_targets = {target.key: target for target in projections}
-        self._remote_gateway_connections[connection.connection_id] = connection
+        self._remote_gateway_connections[connection.connection_id] = preserve_reverse_access(existing_connection, connection)
         if activate and staged_targets:
             self._active_workspace = next(iter(staged_targets))
         elif self._active_workspace not in self._targets:
@@ -262,7 +263,8 @@ class RegistryProjectionMixin:
             )
         connection_by_id = {
             **manual_connections,
-            **configured_connection_by_id,
+            **{key: preserve_reverse_access(previous_connections.get(key), connection)
+               for key, connection in configured_connection_by_id.items()},
         }
         self._targets = self._stage_remote_projections(
             projections=projections,

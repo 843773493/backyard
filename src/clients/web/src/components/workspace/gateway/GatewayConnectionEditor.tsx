@@ -1,3 +1,5 @@
+import PanelFeedback from '../../feedback/PanelFeedback.js';
+import { BusyLabel } from '../../feedback/ActionButton.js';
 import { useEffect, useId, useRef, useState } from 'react';
 import { t } from '../../../../../shared/core/i18n/index.js';
 import { listGatewaySshConnections, resolveGatewaySshAlias, testRemoteGatewayConnection } from '../../../gatewayApi';
@@ -154,32 +156,31 @@ export function GatewayConnectionEditor({ apiPort, existing, signal, onSave, onC
         {hostOptions.map((item, index) => <button key={item.connection_id} type="button" tabIndex={-1} role="option"
           id={`${id}-host-${index}`} aria-selected={activeHost === index} onMouseDown={event => event.preventDefault()}
           onMouseMove={() => setActiveHost(index)} onClick={() => selectHost(item)}>{item.label}</button>)}
-        {loading ? <small role="status">{t('gateway.control.loadingPage')}</small>
+        {loading ? <small role="status">{t('gateway.connections.loadingAliases')}</small>
           : !hostOptions.length ? <small>{t('gateway.connections.sshHostPlaceholder')}</small> : null}
       </div>
     </AnchoredOverlay>
     <small>{t('gateway.connections.sshConfigOrigin', configPath || '~/.ssh/config')}</small>
-    {resolved ? <small>{resolved.username}@{resolved.host}:{resolved.port}</small> : null}
-    {listError ? <p role="alert" className="failure-summary">{errorSummary(listError)}</p> : null}
-    {aliasError ? <p role="alert" className="failure-summary">{errorSummary(aliasError)}</p> : null}
-    {loading ? <small role="status">{t('gateway.control.loadingPage')}</small> : null}
-    {!loading && !choices.length && !listError ? <small>{t('gateway.connections.noAliases')}</small> : null}
-    <button type="button" className="gateway-connection-text-action" disabled={signal.aborted || !!busy || loading} onClick={() => { resetTest(); setAliasesVersion(value => value + 1); }}>{t('gateway.connections.refreshAliases')}</button>
+    <div className="gateway-alias-actions">
+      <button type="button" className="gateway-connection-text-action" disabled={signal.aborted || !!busy || loading} onClick={() => { resetTest(); setAliasesVersion(value => value + 1); }}><BusyLabel busy={loading} label={t('gateway.connections.refreshAliases')} progress={t('gateway.connections.loadingAliases')} /></button>
+      {resolved && <small>{resolved.username}@{resolved.host}:{resolved.port}</small>}
+      {!loading && !choices.length && !listError && <small>{t('gateway.connections.noAliases')}</small>}
+    </div>
+    {Boolean(error || listError || aliasError) && <div className="gateway-connection-problem"><PanelFeedback
+      message={[error, listError, aliasError].filter(Boolean).map(value => errorSummary(value)).join('\n')} /></div>}
     {manual && form.host.trim() ? <>{field('username', t('gateway.connection.username'))}
       {field('privateKeyPath', t('gateway.connection.privateKeyPath'))}
       <details><summary>{t('gateway.connections.sshAdvanced')}</summary>{field('port', t('gateway.connection.sshPort'))}</details></> : null}
     {field('remoteGatewayPort', t('gateway.connection.remoteGatewayPort'))}
     <small>{t('gateway.connections.authenticationHint')}</small>
-    {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error)}</p> : null}
-    {busy ? <p role="status">{t(busy === 'save' ? 'gateway.connections.saving' : 'gateway.connections.testing')}</p> : null}
-    {result ? <div className="gateway-connection-test" role="status"><dl>{result.stages.map(stage => <div key={stage.stage}>
-      <dt>{t(`gateway.connections.stage.${stage.stage}`)}</dt><dd><span className={`codicon codicon-${stage.status === 'passed' ? 'pass' : stage.status === 'failed' ? 'error' : 'circle-slash'}`} aria-hidden="true" /> {stage.detail} <small>{stage.elapsed_ms} ms</small></dd>
-    </div>)}</dl><small>{t('gateway.connections.testSnapshot', result.elapsed_ms)}</small></div> : null}
     <div className="gateway-connection-form-actions">
-      <button type="submit" className="primary" disabled={signal.aborted || !!busy || changedElsewhere}>{t(baseline ? 'gateway.connections.save' : 'gateway.connections.addAndConnect')}</button>
-      <button type="button" disabled={signal.aborted || !!busy} onClick={() => void probe()}>{t('gateway.connections.test')}</button>
+      <button type="submit" className="primary" disabled={signal.aborted || !!busy || changedElsewhere}><BusyLabel busy={busy === 'save'} label={t(baseline ? 'gateway.connections.save' : 'gateway.connections.addAndConnect')} progress={t('gateway.connections.saving')} /></button>
+      <button type="button" disabled={signal.aborted || !!busy} onClick={() => void probe()}><BusyLabel busy={busy === 'test'} label={t('gateway.connections.test')} progress={t('gateway.connections.testing')} /></button>
       {busy === 'test' ? <button type="button" onClick={() => { test.current?.abort(); setBusy(undefined); }}>{t('gateway.connection.cancel')}</button>
         : <button type="button" disabled={signal.aborted || !!busy} onClick={onCancel}>{t('gateway.connection.cancel')}</button>}
     </div>
+    {result ? <div className="gateway-connection-test" role="status"><dl>{result.stages.map(stage => <div key={stage.stage}>
+      <dt>{t(`gateway.connections.stage.${stage.stage}`)}</dt><dd><span className={`codicon codicon-${stage.status === 'passed' ? 'pass' : stage.status === 'failed' ? 'error' : 'circle-slash'}`} aria-hidden="true" /> {stage.detail} <small>{stage.elapsed_ms} ms</small></dd>
+    </div>)}</dl><small>{t('gateway.connections.testSnapshot', result.elapsed_ms)}</small></div> : null}
   </form>;
 }

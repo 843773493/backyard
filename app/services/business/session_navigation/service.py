@@ -108,6 +108,7 @@ class SessionCatalogService(SessionCatalogReadService):
             delete_runner=self._run_shared_delete,
             archive_admission=self._session_service.archive_admission,
             stop_for_archive=self._session_service.stop_for_archive,
+            publish_archive=self._session_service.notify_session_archived,
         )
         return SessionCatalogOperationsService(
             store=store,

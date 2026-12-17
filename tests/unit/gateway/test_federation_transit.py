@@ -42,6 +42,7 @@ from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_GRANT_KIND_MISMATCH,
     FEDERATION_GRANT_LIFETIME_INSUFFICIENT,
+    FEDERATION_MALFORMED_FRAME,
     FEDERATION_TARGET_NOT_RESOLVABLE,
     FEDERATION_TARGET_OWNER_REJECTED,
     FEDERATION_UNKNOWN_PEER,
@@ -127,16 +128,6 @@ class _SessionMain:
             workspace: main for (gateway, workspace, session), main in self.mapping.items()
             if gateway == gateway_id and session == session_id and workspace_id in {None, workspace}
         }
-
-    async def resolve_main_thread(
-        self, *, gateway_id: str, workspace_id: str, session_id: str
-    ) -> str:
-        key = (gateway_id, workspace_id, session_id)
-        if key not in self.mapping:
-            raise FederationError(
-                FEDERATION_TARGET_NOT_RESOLVABLE, "没有该 target 的 main thread"
-            )
-        return self.mapping[key]
 
     async def execute(self, *, operation, target, body, origin, timeout):
         self.operations.append(
@@ -344,7 +335,7 @@ async def test_spoke_b_reaches_spoke_c_through_hub_and_gets_reply(
             target=GrantTarget(
                 gateway_id="gateway_c",
                 workspace_id="22222222-2222-4222-8222-222222222222",
-                session_id="ses_019b9dffc29a779e8564d196f78bb0a6",
+                session_id="ses_019b9dffc29a779e8564d196f78bb0a6", thread_id=MAIN_C,
             ),
             operation="read",
             body=relay_body,
@@ -364,7 +355,7 @@ async def test_spoke_b_reaches_spoke_c_through_hub_and_gets_reply(
 
 
 @pytest.mark.asyncio
-async def test_old_spoke_handshake_keeps_ordinary_relay_but_rejects_thread_activity(
+async def test_old_spoke_handshake_rejects_thread_relay_before_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relay_body: dict[str, object],
 ) -> None:
     build_hello = endpoint.build_hello_payload
@@ -377,7 +368,7 @@ async def test_old_spoke_handshake_keeps_ordinary_relay_but_rejects_thread_activ
 
     monkeypatch.setattr(endpoint, "build_hello_payload", welcome)
     target = GrantTarget(gateway_id="gateway_c", workspace_id="22222222-2222-4222-8222-222222222222",
-                         session_id="ses_019b9dffc29a779e8564d196f78bb0a6")
+                         session_id="ses_019b9dffc29a779e8564d196f78bb0a6", thread_id=MAIN_C)
     async with _federation(tmp_path, c_catalog={target.session_id: (target.workspace_id,)}) as (_, source, old_target):
         with pytest.raises(FederationError) as refused:
             await source.service.relay_operation(
@@ -386,12 +377,13 @@ async def test_old_spoke_handshake_keeps_ordinary_relay_but_rejects_thread_activ
         assert refused.value.code == FEDERATION_CAPABILITY_DENIED
         assert "delivery" not in refused.value.detail
         assert old_target.service.session_main.operations == []
-        await source.service.relay_operation(target=target, operation="send", body={
-            "source": relay_body["source"], "target": relay_body["target"],
-            "payload": {"kind": "result", "content": "旧联邦仍可转发普通消息"},
-            "observation_id": "stub-response-id",  # 测试 Workspace port 不执行真实后端。
-        })
-        assert [item["operation"] for item in old_target.service.session_main.operations] == ["send"]
+        with pytest.raises(FederationError) as refused:
+            await source.service.relay_operation(
+                target=target, operation="send", body={"source": relay_body["source"], "target": relay_body["target"]},
+            )
+        assert refused.value.code == FEDERATION_CAPABILITY_DENIED
+        assert "delivery" not in refused.value.detail
+        assert old_target.service.session_main.operations == []
 
 
 @pytest.mark.asyncio
@@ -559,6 +551,7 @@ async def test_target_spoke_rejects_grant_path_mismatch(tmp_path: Path) -> None:
                         "gateway_id": "gateway_c",
                         "workspace_id": "22222222-2222-4222-8222-222222222222",
                         "session_id": "ses_019b9dffc29a779e8564d196f78bb0a6",
+                        "thread_id": MAIN_C,
                     },
                     "visited": ["gateway_b", "gateway_extra"],
                     "max_transit_gateways": MAX_TRANSIT_GATEWAYS,
@@ -604,6 +597,7 @@ async def test_hub_rejects_relay_from_unregistered_spoke(tmp_path: Path) -> None
                         "gateway_id": "gateway_c",
                         "workspace_id": "22222222-2222-4222-8222-222222222222",
                         "session_id": "ses_019b9dffc29a779e8564d196f78bb0a6",
+                        "thread_id": MAIN_C,
                     },
                     "visited": ["gateway_b"],
                     "max_transit_gateways": MAX_TRANSIT_GATEWAYS,
@@ -659,7 +653,7 @@ async def test_relay_operation_propagates_absolute_deadline_across_every_hop(
             target=GrantTarget(
                 gateway_id="gateway_c",
                 workspace_id="22222222-2222-4222-8222-222222222222",
-                session_id="ses_019b9dffc29a779e8564d196f78bb0a6",
+                session_id="ses_019b9dffc29a779e8564d196f78bb0a6", thread_id=MAIN_C,
             ),
             operation="read",
             body=relay_body,
@@ -670,19 +664,11 @@ async def test_relay_operation_propagates_absolute_deadline_across_every_hop(
 
 
 class _PausedSessionMain(_SessionMain):
-    def __init__(self, *, phase: str, mapping: dict[tuple[str, str, str], str]) -> None:
+    def __init__(self, *, mapping: dict[tuple[str, str, str], str]) -> None:
         super().__init__(mapping)
-        self.phase = phase
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.reject = False
-
-    async def resolve_main_thread(self, **kwargs) -> str:
-        result = await super().resolve_main_thread(**kwargs)
-        if self.phase == "main":
-            self.entered.set()
-            await self.release.wait()
-        return result
 
     async def execute(self, **kwargs):
         # 本文件仅验证 RPC disclosure 合同；此 port 不创建真实 ledger 或 Job。
@@ -695,9 +681,8 @@ class _PausedSessionMain(_SessionMain):
 
 
 @pytest.fixture
-def paused_main(request: pytest.FixtureRequest) -> _PausedSessionMain:
+def paused_main() -> _PausedSessionMain:
     return _PausedSessionMain(
-        phase=request.param,
         mapping={("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6"): MAIN_C},
     )
 
@@ -728,7 +713,6 @@ def operation_body(relay_body: dict[str, object], operation: str) -> dict[str, o
     ("send", False), ("read", False), ("wait", False), ("reply", False), ("wait", True),
 ])
 @pytest.mark.parametrize("revoked_at", ["origin", "hub", "target"])
-@pytest.mark.parametrize("paused_main", ["execute"], indirect=True)
 async def test_in_flight_operation_rechecks_policy_before_disclosure(
     tmp_path: Path, paused_main: _PausedSessionMain, operation: str, operation_body: dict[str, object], revoked_at: str,
     owner_rejects: bool,
@@ -737,7 +721,7 @@ async def test_in_flight_operation_rechecks_policy_before_disclosure(
         gateway_c.service.session_main = paused_main
         paused_main.reject = owner_rejects
         task = asyncio.create_task(gateway_b.service.relay_operation(
-            target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6"),
+            target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6", MAIN_C),
             operation=operation, body=operation_body, deadline_at=time.time() + 10,
         ))
         try:
@@ -772,7 +756,7 @@ async def test_transit_wait_rejects_signed_grant_that_expires_before_wait_finish
     }) as (_hub, source, target):
         with pytest.raises(FederationError) as rejected:
             await source.service.relay_operation(
-                target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6"),
+                target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6", MAIN_C),
                 operation=operation, body=operation_body, deadline_at=time.time() + 15,
             )
         assert rejected.value.code == FEDERATION_GRANT_LIFETIME_INSUFFICIENT
@@ -780,34 +764,20 @@ async def test_transit_wait_rejects_signed_grant_that_expires_before_wait_finish
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("paused_main", ["main"], indirect=True)
 @pytest.mark.parametrize("operation", ["send", "reply"])
-async def test_policy_revoked_during_main_resolution_blocks_admission(
-    tmp_path: Path, paused_main: _PausedSessionMain, operation: str,
-    operation_body: dict[str, object],
+async def test_signed_thread_target_cannot_be_changed_by_operation_body(
+    tmp_path: Path, operation: str, operation_body: dict[str, object],
 ) -> None:
-    async with _federation(tmp_path, c_catalog={"ses_019b9dffc29a779e8564d196f78bb0a6": ("22222222-2222-4222-8222-222222222222",)}) as (_hub, gateway_b, gateway_c):
-        gateway_c.service.session_main = paused_main
-        task = asyncio.create_task(gateway_b.service.relay_operation(
-            target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6"),
-            operation=operation, body=operation_body, deadline_at=time.time() + 10,
-        ))
-        try:
-            await asyncio.wait_for(paused_main.entered.wait(), timeout=3)
-            gateway_c.service.policy_store.publish({"rules": [{"capability": operation, "effect": "deny"}]})
-            paused_main.release.set()
-            with pytest.raises(FederationError) as failure:
-                await task
-            assert failure.value.code == FEDERATION_AUTHORIZATION_REVOKED
-            assert paused_main.operations == []
-        finally:
-            paused_main.release.set()
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+    async with _federation(tmp_path, c_catalog={TARGET_SESSION: (WORKSPACE_ID,)}) as (_, source, target):
+        precise = GrantTarget("gateway_c", WORKSPACE_ID, TARGET_SESSION, MAIN_C)
+        operation_body["target"] = {**precise.to_payload(), "thread_id": SOURCE_THREAD}
+        with pytest.raises(FederationError) as rejected:
+            await source.service.relay_operation(target=precise, operation=operation, body=operation_body)
+        assert rejected.value.code == FEDERATION_MALFORMED_FRAME
+        assert target.service.session_main.operations == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("paused_main", ["execute"], indirect=True)
 async def test_new_channel_epoch_cancels_old_in_flight_disclosure(
     tmp_path: Path, paused_main: _PausedSessionMain, relay_body: dict[str, object],
 ) -> None:
@@ -815,7 +785,7 @@ async def test_new_channel_epoch_cancels_old_in_flight_disclosure(
         gateway_c.service.session_main = paused_main
         old = hub.service.channel_to("gateway_c")
         task = asyncio.create_task(gateway_b.service.relay_operation(
-            target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6"),
+            target=GrantTarget("gateway_c", "22222222-2222-4222-8222-222222222222", "ses_019b9dffc29a779e8564d196f78bb0a6", MAIN_C),
             operation="read", body=relay_body, deadline_at=time.time() + 10,
         ))
         try:

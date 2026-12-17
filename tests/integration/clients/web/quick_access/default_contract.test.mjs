@@ -149,7 +149,7 @@ for (const category of ['会话', 'Thread']) test(`${category}命中缺少规范
 
 test('英文Trace候选侧开仍原样消费规范URI及独立位置', async () => {
   const result = await exercise('canonicalSearchContract', { category: 'Trace', locale: 'en' });
-  expect(result.errors).toEqual([]); expect(result.buttonTooltips).toEqual(['Open to the side', 'Copy resource URI']);
+  expect(result.errors).toEqual([]); expect(result.buttonTooltips).toEqual(['Open to the side', 'Copy resource link']);
   expect(result.labels).toContain('Trace'); expect(result.labels.some(label => label.endsWith(' · Search complete'))).toBe(true);
   expect(result.placeholder).toContain('Search content · Trace');
   expect(result.parses.map(parse => parse.uri)).toEqual([result.expectedUri, result.expectedUri]);

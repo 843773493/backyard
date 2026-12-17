@@ -14,8 +14,13 @@ from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     require_failed_turn_execution,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinates import (
+    TURN_COORDINATE_LOCATION_SQL,
+)
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    page_in_set_sql,
+)
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
-    REWIND_ROOT_HEADERS_JOIN_SQL,
     require_checkpoint_messages_view,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
@@ -52,7 +57,6 @@ _VISIBLE_NORMAL_TURN_PREDICATE = (
 )
 _EMPTY_LIST_CONTENT_HASH = sha256_hex(b"[]")
 # 与 str.strip() 使用相同的空白字符，包括 Unicode 空白。
-_MESSAGE_WHITESPACE = "char(9,10,11,12,13,28,29,30,31,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)"
 
 
 class RolloutViewAnchorMixin:
@@ -72,7 +76,7 @@ class RolloutViewAnchorMixin:
             "message.turn_id IS item.turn_id AND message.execution_id=item.execution_id "
             "FROM messages message INDEXED BY messages_logical_identity "
             "CROSS JOIN item_catalog item ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
-            "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+            "CROSS JOIN context_membership_items member ON member.item_sequence=item.item_sequence "
             "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
             "WHERE message.message_id=? AND member.visible=1 AND member.source_kind='canonical' LIMIT 2",
             (view_id, message_id),
@@ -88,7 +92,7 @@ class RolloutViewAnchorMixin:
             item_id, ordinal, block = connection.execute(
                 "SELECT item.item_id,member.logical_item_ordinal,refs.block_ordinal "
                 "FROM item_catalog item INDEXED BY item_catalog_group_index "
-                "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+                "CROSS JOIN context_membership_items member ON member.item_sequence=item.item_sequence "
                 "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
                 "WHERE item.message_group_id=? AND member.visible=1 AND member.source_kind='canonical' "
                 "ORDER BY member.logical_item_ordinal LIMIT 1",
@@ -126,21 +130,25 @@ class RolloutViewAnchorMixin:
         else:
             target_index = "messages_turn_index"
             target_selector = "message.turn_id=? AND message.role='user' AND item.turn_scope='turn_root'"
+        # 编辑旧历史以展示选集为准。失败重试和重新生成仍只针对执行头。
+        execution_target = require_latest_user or require_assistant_reply or require_failed_execution
+        target_view_id = messages_view_id if execution_target else active_view_id
+        target_ordinal = "frozen.context_ordinal" if execution_target else "frozen.logical_item_ordinal"
         target = connection.execute(
-            "SELECT message.message_sequence, frozen.context_ordinal, message.turn_id, message.role, "
+            f"SELECT message.message_sequence, {target_ordinal}, message.turn_id, message.role, "
             "message.visibility, item.turn_scope "
             f"FROM messages message INDEXED BY {target_index} "
             "CROSS JOIN item_catalog item ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
-            "CROSS JOIN context_membership_items frozen ON frozen.item_id=item.item_id "
+            "CROSS JOIN context_membership_items frozen ON frozen.item_sequence=item.item_sequence "
             "CROSS JOIN context_view_item_blocks refs ON refs.block_id=frozen.block_id AND refs.view_id=? "
-            f"WHERE {target_selector} AND frozen.visible=1 AND frozen.context_selected=1 "
-            "AND EXISTS (SELECT 1 FROM context_view_items active "
-            "WHERE active.view_id=? AND active.item_id=item.item_id AND active.visible=1) "
+            f"WHERE {target_selector} AND frozen.visible=1 AND frozen.source_kind='canonical' "
+            "AND (?=0 OR frozen.context_selected=1 AND EXISTS (SELECT 1 FROM context_view_items active "
+            "WHERE active.view_id=? AND active.item_id=item.item_id AND active.visible=1)) "
             "AND (message.role='user' OR message.role='assistant' AND EXISTS ("
             "SELECT 1 FROM message_projections projection WHERE projection.message_sequence=message.message_sequence "
-            f"AND projection.has_tool_calls=0 AND TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'')) "
-            "ORDER BY frozen.context_ordinal LIMIT 1",
-            (messages_view_id, target_id, active_view_id),
+            "AND projection.has_tool_calls=0 AND projection.has_visible_text=1)) "
+            f"ORDER BY {target_ordinal} LIMIT 1",
+            (target_view_id, target_id, execution_target, active_view_id),
         ).fetchone()
         if target is None:
             return None
@@ -154,11 +162,11 @@ class RolloutViewAnchorMixin:
         later_user = False
         has_reply = False
         possible_replies = ()
-        if require_latest_user or require_assistant_reply or require_failed_execution:
+        if execution_target:
             members = (
                 "FROM context_view_item_blocks refs "
                 "CROSS JOIN context_membership_items member ON member.block_id=refs.block_id "
-                "CROSS JOIN item_catalog item ON item.item_id=member.item_id "
+                "CROSS JOIN item_catalog item ON item.item_sequence=member.item_sequence "
                 "CROSS JOIN messages message "
                 "ON message.jsonl_offset=item.jsonl_offset AND message.jsonl_length=item.jsonl_length "
             )
@@ -173,10 +181,10 @@ class RolloutViewAnchorMixin:
             ).fetchone()
             if require_assistant_reply and not later_user:
                 replies = connection.execute(
-                    f"SELECT message.message_sequence, TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' "
+                    "SELECT message.message_sequence, projection.has_visible_text "
                     + members + "JOIN message_projections projection USING(message_sequence) " + scope
                     + "AND message.role='assistant' AND projection.has_tool_calls=0 "
-                    f"AND (TRIM(projection.visible_text, {_MESSAGE_WHITESPACE})<>'' OR message.content_hash<>? AND ("
+                    "AND (projection.has_visible_text=1 OR message.content_hash<>? AND ("
                     "projection.visible_text_truncated=1 OR item.payload_kind<>'text' OR item.semantic_kind='reasoning' "
                     "OR json_extract(item.projection_manifest_json,'$.projection_group.content_form')='list'))",
                     (*bounds, _EMPTY_LIST_CONTENT_HASH),
@@ -206,9 +214,14 @@ class RolloutViewAnchorMixin:
         view_id = strict_text(view_id, field="context_views.view_id")
         connection = self._storage._snapshot_connection(snapshot)
         rows = connection.execute(
-            "SELECT item_id FROM context_view_items WHERE view_id = ? AND visible = 1 ORDER BY logical_item_ordinal",
+            "SELECT item.item_id,member.item_sequence FROM context_view_item_blocks refs "
+            "CROSS JOIN context_membership_items member USING(block_id) "
+            "LEFT JOIN item_catalog item USING(item_sequence) "
+            "WHERE refs.view_id=? AND member.visible=1 ORDER BY member.logical_item_ordinal",
             (view_id,),
         ).fetchall()
+        if missing := [sequence for item_id, sequence in rows if item_id is None]:
+            raise RuntimeError(f"context view 引用缺少 canonical item: {view_id}/{missing}")
         item_ids = tuple(
             strict_text(row[0], field="context_view_items.item_id") for row in rows
         )
@@ -287,7 +300,7 @@ class RolloutViewAnchorMixin:
                 raise RuntimeError(f"context view 父链成环: {current_view_id}")
             visited.add(current_view_id)
             row = connection.execute(
-                f"SELECT cvt.turn_id FROM context_view_turns cvt JOIN turns t ON t.turn_id = cvt.turn_id WHERE cvt.view_id = ? AND t.turn_kind = 'normal' AND t.user_message_sequence IS NOT NULL AND t.final_message_sequence IS NOT NULL AND t.status IN ('completed', 'succeeded') AND {_VISIBLE_NORMAL_TURN_PREDICATE} ORDER BY cvt.logical_turn_ordinal DESC LIMIT 1",
+                f"SELECT cvt.turn_id FROM context_view_turns cvt JOIN turns t ON t.turn_id = cvt.turn_id WHERE cvt.view_id = ? AND t.turn_kind = 'normal' AND t.user_message_sequence IS NOT NULL AND t.final_message_sequence IS NOT NULL AND t.status IN ('completed', 'succeeded') AND {_VISIBLE_NORMAL_TURN_PREDICATE} ORDER BY cvt.page_ordinal DESC,cvt.logical_turn_ordinal DESC LIMIT 1",
                 (current_view_id,),
             ).fetchone()
             if row is not None:
@@ -400,9 +413,13 @@ class RolloutViewAnchorMixin:
             visited.add(current_view_id)
             # 沿当前 lineage 精确查 Turn；不为通常一次命中的定位加载所有历史候选。
             current_view = connection.execute(
-                "SELECT view.branch_id, view.parent_view_id, turn.logical_turn_ordinal, turn.root_input_item_id "
-                "FROM context_views AS view LEFT JOIN context_view_turns AS turn "
-                "ON turn.view_id=view.view_id AND turn.turn_id=? WHERE view.view_id=?",
+                "SELECT view.branch_id,view.parent_view_id,turn.logical_turn_ordinal,root.item_id "
+                "FROM context_views view LEFT JOIN context_turn_page_coordinates turn "
+                "ON (turn.page_id,turn.turn_ordinal)="
+                + TURN_COORDINATE_LOCATION_SQL.format(
+                    view_set="view.turn_set_sequence", turn_ordinal="(SELECT turn_ordinal FROM turns WHERE turn_id=?)",
+                ) + " "
+                "LEFT JOIN item_catalog root ON root.item_sequence=turn.root_item_sequence WHERE view.view_id=?",
                 (turn_id, current_view_id),
             ).fetchone()
             if current_view is None:
@@ -412,7 +429,7 @@ class RolloutViewAnchorMixin:
                     item_id = strict_text(current_view[3], field="context_view_turns.root_input_item_id")
                     position = connection.execute(
                         "SELECT member.logical_item_ordinal,refs.block_ordinal "
-                        "FROM context_membership_items member CROSS JOIN context_view_item_blocks refs "
+                        "FROM context_membership_item_ids member CROSS JOIN context_view_item_blocks refs "
                         "ON refs.block_id=member.block_id WHERE member.item_id=? AND refs.view_id=? "
                         "AND member.visible=1 AND member.source_kind='canonical' LIMIT 1",
                         (item_id, current_view_id),
@@ -423,7 +440,7 @@ class RolloutViewAnchorMixin:
                         "SELECT item.item_id,member.logical_item_ordinal,refs.block_ordinal "
                         "FROM messages message INDEXED BY messages_turn_index CROSS JOIN item_catalog item "
                         "ON item.jsonl_offset=message.jsonl_offset AND item.jsonl_length=message.jsonl_length "
-                        "CROSS JOIN context_membership_items member ON member.item_id=item.item_id "
+                        "CROSS JOIN context_membership_items member ON member.item_sequence=item.item_sequence "
                         "CROSS JOIN context_view_item_blocks refs ON refs.block_id=member.block_id AND refs.view_id=? "
                         "WHERE message.turn_id=? AND member.visible=1 AND member.source_kind='canonical' "
                         "ORDER BY member.logical_item_ordinal DESC LIMIT 1",
@@ -522,7 +539,8 @@ class RolloutViewAnchorMixin:
             else None
         )
         row = connection.execute(
-            "SELECT checkpoint_id FROM checkpoints WHERE checkpoint_ns = ? AND view_id = ? AND status = 'active' AND (? IS NULL OR commit_id <= ?) ORDER BY commit_id DESC LIMIT 1",
+            "SELECT checkpoint_id FROM checkpoints WHERE checkpoint_ns = ? AND view_id = ? AND status = 'active' "
+            "AND (? IS NULL OR commit_id <= ?) ORDER BY commit_id DESC,control_sequence DESC LIMIT 1",
             (checkpoint_ns, view_id, max_commit_id, max_commit_id),
         ).fetchone()
         if row is not None:
@@ -549,10 +567,12 @@ class RolloutViewAnchorMixin:
     ) -> str:
         """定点读取根连续入选的前序 header，并按活动父链基点限界。"""
         current = connection.execute(
-            "SELECT checkpoint.view_id,checkpoint.branch_id,channel.context_view_id,"
+            "SELECT checkpoint.view_id,checkpoint.branch_id,messages.view_id,"
             "checkpoint.rewind_base_control_sequence FROM checkpoints checkpoint "
-            "LEFT JOIN checkpoint_channels channel ON channel.checkpoint_id=checkpoint.checkpoint_id "
-            "AND channel.channel_name='messages' WHERE checkpoint.checkpoint_id=? "
+            "LEFT JOIN checkpoint_channel_bindings channel ON channel.checkpoint_sequence=checkpoint.control_sequence "
+            "AND channel.channel_name='messages' "
+            "LEFT JOIN context_views messages ON messages.creation_sequence=channel.view_sequence "
+            "WHERE checkpoint.checkpoint_id=? "
             "AND checkpoint.checkpoint_ns=? AND checkpoint.status='active'",
             (checkpoint_id, checkpoint_ns),
         ).fetchone()
@@ -563,25 +583,52 @@ class RolloutViewAnchorMixin:
             connection, checkpoint_id=checkpoint_id, history_view_id=history_view,
             branch_id=branch, messages_view_id=messages_view,
         )
+        # 从根 Item 反查块，再以页和选集定位引用。直接 LEFT JOIN 展开的
+        # context_view_item_blocks 会物化无关历史视图的块引用。
         root = connection.execute(
-            "SELECT header.value FROM context_membership_items member INDEXED BY membership_items_identity "
-            "CROSS JOIN context_view_item_blocks refs INDEXED BY view_item_blocks_source "
-            "ON refs.block_id=member.block_id AND refs.view_id=? "
-            + REWIND_ROOT_HEADERS_JOIN_SQL
-            + "WHERE member.item_id=? AND member.visible=1 LIMIT 1", (messages_view, item_id),
+            "SELECT header.value FROM item_catalog item "
+            "CROSS JOIN context_membership_items member ON member.item_sequence=item.item_sequence "
+            "CROSS JOIN context_block_page_entries refs ON refs.block_id=member.block_id "
+            "CROSS JOIN context_views view ON view.view_id=? "
+            "LEFT JOIN checkpoints owner ON owner.control_sequence=refs.rewind_root_headers_control_sequence "
+            "LEFT JOIN checkpoint_channel_bindings channel ON channel.checkpoint_sequence=owner.control_sequence "
+            "AND channel.channel_name='messages' "
+            "LEFT JOIN context_views owner_view ON owner_view.creation_sequence=channel.view_sequence "
+            "LEFT JOIN json_each(COALESCE(refs.rewind_root_headers_json, ("
+            "SELECT entry.rewind_root_headers_json FROM context_block_page_entries entry "
+            f"WHERE entry.block_id=refs.block_id AND {page_in_set_sql('entry', 'owner_view.block_set_sequence')} "
+            "LIMIT 1))) header ON header.key=item.item_id "
+            "WHERE item.item_id=? AND member.visible=1 "
+            f"AND {page_in_set_sql('refs', 'view.block_set_sequence')} LIMIT 1",
+            (messages_view, item_id),
         ).fetchone()
         if root is None:
-            return checkpoint_id
+            # 压缩后的执行头不再包含旧输入。从输入的提交向前 seek 来源分支的
+            # 第一个 header，采用该 header 的前驱。输入可能在 checkpoint 之前单独提交。
+            historical = connection.execute(
+                "SELECT prior.checkpoint_id "
+                "FROM item_catalog item CROSS JOIN turn_records turn ON turn.turn_id=item.turn_id "
+                "CROSS JOIN checkpoints first INDEXED BY checkpoint_branch_namespace "
+                "ON first.branch_id=turn.source_branch_id AND first.checkpoint_ns=? "
+                "AND first.commit_id BETWEEN item.commit_id AND "
+                "(SELECT commit_id FROM checkpoints WHERE checkpoint_id=?) "
+                "LEFT JOIN checkpoints parent ON parent.checkpoint_id=first.parent_checkpoint_id "
+                "AND parent.checkpoint_ns=first.checkpoint_ns AND parent.status='active' "
+                "JOIN checkpoints prior ON prior.checkpoint_id=COALESCE(parent.checkpoint_id,first.checkpoint_id) "
+                "WHERE item.item_id=? AND first.status='active' "
+                "ORDER BY first.commit_id,first.rowid LIMIT 1", (checkpoint_ns, checkpoint_id, item_id),
+            ).fetchone()
+            if historical is None:
+                raise RuntimeError(f"Turn prefix 缺少该输入的冻结 checkpoint header: {item_id}")
+            return strict_text(historical[0], field="checkpoints.checkpoint_id")
         sequence = max(
             strict_non_negative_int(base, field="checkpoints.rewind_base_control_sequence"),
             strict_non_negative_int(root[0], field="context_view_item_blocks.rewind_root_headers_json"),
         )
         header = connection.execute(
-            "SELECT checkpoint.checkpoint_id FROM control_events event "
-            "JOIN checkpoints checkpoint ON checkpoint.checkpoint_id=event.checkpoint_id "
-            "WHERE event.control_sequence=? AND event.control_kind='checkpoint_created' "
-            "AND checkpoint.checkpoint_ns=? AND checkpoint.status='active'", (sequence, checkpoint_ns),
+            "SELECT checkpoint_id FROM checkpoints WHERE control_sequence=? AND checkpoint_ns=? AND status='active'",
+            (sequence, checkpoint_ns),
         ).fetchone()
         if header is None:
             raise RuntimeError(f"Turn prefix 缺少已索引的活动 checkpoint header: {checkpoint_id}/{sequence}")
-        return strict_text(header[0], field="control_events.checkpoint_id")
+        return strict_text(header[0], field="checkpoints.checkpoint_id")

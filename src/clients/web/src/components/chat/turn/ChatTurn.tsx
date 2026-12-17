@@ -23,7 +23,7 @@ export interface ChatTurnProps extends ChatTurnHandlers {
   showRawDetails: boolean;
   isLastTurn: boolean;
   sessionBusy: boolean;
-  onLoadAgentStateMessageRawContent: (
+  onLoadAgentStateMessageRawContent?: (
     sessionId: string,
     messageId: string,
   ) => Promise<string>;

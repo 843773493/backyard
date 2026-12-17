@@ -50,7 +50,7 @@ function updateCurrentSessionFromEvents(
       return previous;
     }
     const next = cloneMaps(previous);
-    const retained = (previous.eventQueuesBySession.get(context.sessionCacheKey) ?? [])
+    const retained = (previous.eventQueuesByThreadScope.get(context.sessionCacheKey) ?? [])
       .flatMap(item => item.kind === "trace" ? [item.event] : []);
     const sharedTraceEvents = traceEvents.map(event => {
       const shared = shareCompletedTraceText(event, retained);
@@ -64,7 +64,7 @@ function updateCurrentSessionFromEvents(
       sharedTraceEvents,
     );
     appendReceivedEvents(
-      next.eventQueuesBySession,
+      next.eventQueuesByThreadScope,
       context.sessionId,
       sharedTraceEvents,
       "sse",
@@ -83,7 +83,7 @@ function updateCurrentSessionFromEvents(
       if (!dispatch || dispatch.session_id !== context.sessionId || dispatch.thread_id !== (context.threadId ?? previous.currentSession.thread_id) || dispatch.job_id !== event.job_id) {
         throw new Error("Job 开始事件缺少同归属的队列水位");
       }
-      writeDispatchActiveJob(next.activeJobIdsBySession, dispatch, context.sessionCacheKey, next.pendingQueueVersions);
+      writeDispatchActiveJob(next.activeJobIdsByThreadScope, dispatch, context.sessionCacheKey, next.pendingQueueVersions);
     }
     return next;
   });

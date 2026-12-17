@@ -205,6 +205,9 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 raise ValueError(
                     "assembly execution 不存在或不属于 snapshot session/thread/Turn"
                 )
+            self._context.executions.require_first_background_result_seal(
+                connection, snapshot, checkpoint_ns=checkpoint_ns,
+            )
             prepared_refs = set()
             for prepared in prepared_details:
                 if not isinstance(prepared, PreparedDetail):
@@ -220,13 +223,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                     thread_id=thread_id, checkpoint_ns=checkpoint_ns,
                 )
             validate_assembly_details(connection, snapshot, checkpoint_ns, detail_key)
-            metadata: dict[str, object] = {
-                "session_id": snapshot.session_id,
-                "thread_id": snapshot.thread_id,
-                "assembly_id": snapshot.assembly_id,
-                "plan_hash": snapshot.plan_hash,
-                "request_hash": snapshot.request_hash,
-            }
+            metadata: dict[str, object] = {}
             if provider_preflight and snapshot.active_view_id is not None:
                 tail = self._storage.provider_preflight_tail(
                     connection, checkpoint_ns=checkpoint_ns, view_id=snapshot.active_view_id,
@@ -248,14 +245,14 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 metadata=metadata,
             )
             timestamp = _now()
-            # 先写入同一事务中的 Canonical Item，快照正文去重才能核验其版本和位置。
+            # 同一事务先写 Canonical Item，再封存与其关联的请求。
             # 队列引用的 assembly 外键在同一提交末尾检查。
             self._context.executions.apply_composer_supplements(
                 connection, snapshot, composer_supplements, checkpoint_ns=checkpoint_ns,
             )
-            snapshot_json = store_snapshot(connection, json.loads(seal.snapshot_json))
+            snapshot_blob = store_snapshot(connection, json.loads(seal.snapshot_json))
             cursor = connection.execute(
-                "INSERT INTO context_assemblies(assembly_id, session_id, thread_id, turn_id, execution_id, plan_id, plan_hash, request_hash, history_view_revision, source_overlay_epoch, snapshot_json, model_call_id, status, detail_ref, created_at, sealed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sealed', ?, ?, ?)",
+                "INSERT INTO context_assemblies(assembly_id, session_id, thread_id, turn_id, execution_id, plan_id, plan_hash, request_hash, history_view_revision, source_overlay_epoch, snapshot_json, snapshot_selection_policy, snapshot_view_id, model_call_id, status, detail_ref, created_at, sealed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sealed', ?, ?, ?)",
                 (
                     snapshot.assembly_id,
                     session_id,
@@ -267,7 +264,9 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                     snapshot.request_hash,
                     snapshot.history_view_revision,
                     snapshot.source_overlay_epoch,
-                    snapshot_json,
+                    snapshot_blob,
+                    snapshot.selection_policy,
+                    snapshot.active_view_id,
                     snapshot.model_call_id,
                     detail_key,
                     timestamp,
@@ -279,7 +278,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 connection, snapshot, checkpoint_ns=checkpoint_ns,
             )
             self._context.executions.bind_steer_in_assembly(connection, snapshot, checkpoint_ns)
-            registration = bind_sealed_registration(connection, seal, snapshot_json=snapshot_json)
+            registration = bind_sealed_registration(connection, seal, snapshot_blob=snapshot_blob)
             if activation_binding is not None:
                 # activation 行与 assembly 行必须原子提交：任何一侧失败都在
                 # 同一回滚边界内，绝不留下「assembly 已 dispatch 但无

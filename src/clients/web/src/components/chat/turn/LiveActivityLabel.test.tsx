@@ -61,7 +61,7 @@ test("标题计时仅持有当前 Item，隐藏／断线／卸载释放 timer �
     /></TranscriptTestView>;
     await act(async () => { renderer = create(process(item)); });
     const top = () => renderer!.root.find(node => node.type === "button"
-      && node.parent?.props.className?.includes("chat-turn-activity"));
+      && node.parent?.props.className === "chat-process-header");
     const group = () => renderer!.root.findByProps({className:"chat-activity-group"});
     expect(top().findAllByProps({className:"chat-live-activity-description"})).toHaveLength(0);
     expect(group().findByProps({className:"chat-live-activity-description"}).children.join("")).toBe("正在读取文件");

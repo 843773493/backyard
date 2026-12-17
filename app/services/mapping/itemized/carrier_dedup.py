@@ -105,10 +105,17 @@ def superseded_tool_group_item_ids(
 
     positions = {item.item_id: index for index, item in enumerate(items)}
     results = [item for item in items if item.semantic_kind == SemanticKind.TOOL_RESULT and item.status == "completed"]
-    checkpoint_results = {(_scope(item), _result_call_id(item)): positions[item.item_id]
-                          for item in results if _checkpoint_carrier(item)}
-    stream_results = {(_scope(item), _result_call_id(item))
-                      for item in results if not _checkpoint_carrier(item)}
+    checkpoint_results: dict[tuple[_ToolCarrierScope, str], int] = {}
+    stream_results: dict[tuple[_ToolCarrierScope, str], int] = {}
+    for item in results:
+        scope = _scope(item)
+        if scope is None:
+            continue
+        key = (scope, _result_call_id(item))
+        sink_results = checkpoint_results if _checkpoint_carrier(item) else stream_results
+        if key in sink_results:
+            raise ValueError(f"provider 工具结果 carrier 身份不唯一: {key}")
+        sink_results[key] = positions[item.item_id]
     superseded: set[str] = set()
     prefer_checkpoint: set[tuple[_ToolCarrierScope, str]] = set()
     prefer_stream: set[tuple[_ToolCarrierScope, str]] = set()

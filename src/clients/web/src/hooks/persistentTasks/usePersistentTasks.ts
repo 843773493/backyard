@@ -14,7 +14,7 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
   const [historyVersion, setHistoryVersion] = useState(0);
   const [view, setView] = useState({ scope, items: [] as api.PersistentTaskDTO[], runtime: null as api.TaskRuntimeStatusDTO | null,
     session_goal: null as api.PersistentTaskSnapshot["session_goal"], loaded: false,
-    error: null as string | null, streamError: null as string | null, busy: false });
+    actionError: null as string | null, refreshError: null as string | null, streamError: null as string | null, busy: false });
   const [selection, setSelection] = useState({ scope, id: "" });
   const items = view.scope === scope ? view.items : [];
   const selected = items.find((item) => selection.scope === scope && item.task_id === selection.id) ?? null;
@@ -26,7 +26,7 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
   useEffect(() => {
     const controller = new AbortController();
     scope.controller = controller;
-    setView({ scope, items: [], runtime: null, session_goal: null, loaded: false, error: null, streamError: null, busy: false });
+    setView({ scope, items: [], runtime: null, session_goal: null, loaded: false, actionError: null, refreshError: null, streamError: null, busy: false });
     setSelection({ scope, id: "" });
     return () => { controller.abort(); scope.reader.abort(); };
   }, [scope]);
@@ -39,7 +39,7 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
     const publish = (next: api.PersistentTaskSnapshot) => {
       if (!valid()) return;
       scope.observation += 1;
-      setView((previous) => ({ ...previous, scope, ...next, loaded: true, streamError: null }));
+      setView((previous) => ({ ...previous, scope, ...next, loaded: true, refreshError: null, streamError: null }));
       if (next.history_invalidated !== false) setHistoryVersion((value) => value + 1);
       observer.current?.({ snapshot: next });
     };
@@ -108,7 +108,7 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
     scope.busy = true;
     // 操作等待期间继续接收运行更新；较早的回执和回读不能覆盖这些新观察。
     const observation = scope.observation;
-    setView((previous) => ({ ...previous, scope, busy: true, error: null }));
+    setView((previous) => ({ ...previous, scope, busy: true, ...(reconnect ? {} : { actionError: null }) }));
     const valid = () => current.current === scope && !scope.controller.signal.aborted;
     const result = await settleTaskOperation(port, owner, scope.controller.signal, operation, (result) => {
       if (valid()) {
@@ -118,8 +118,10 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
     }, sessionId);
     if (valid()) {
       scope.busy = false;
-      setView((previous) => ({ ...previous, ...(scope.observation === observation ? result.snapshot ?? {} : {}), loaded: Boolean(result.snapshot) || previous.loaded, error: result.error, busy: false }));
-      if (reconnect || scope.reader.signal.aborted) setVersion((value) => value + 1);
+      setView((previous) => ({ ...previous, ...(scope.observation === observation ? result.snapshot ?? {} : {}), loaded: Boolean(result.snapshot) || previous.loaded,
+        refreshError: reconnect && scope.observation === observation ? result.error : result.snapshot ? null : previous.refreshError,
+        actionError: reconnect ? previous.actionError : result.error, busy: false }));
+      if (reconnect ? result.snapshot : scope.reader.signal.aborted) setVersion((value) => value + 1);
     }
     return valid() && result.succeeded;
   }, [port, owner, scope, sessionId]);
@@ -128,7 +130,8 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
 
   return {
     items, selected, loaded: view.scope === scope && view.loaded, busy: view.scope === scope && view.busy,
-    error: view.scope === scope ? view.error ?? view.streamError : null,
+    actionError: view.scope === scope ? view.actionError : null,
+    listError: view.scope === scope ? view.refreshError ?? view.streamError : null,
     runtime: view.scope === scope ? view.runtime : null,
     sessionGoal: view.scope === scope ? view.session_goal : null,
     history: history.scope === scope && history.taskId === selected?.task_id ? history : null,

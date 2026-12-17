@@ -32,6 +32,7 @@ from app.core.model_delta_context import (
     model_tool_invocation_scope,
 )
 from app.core.path_utils import get_session_catalog_components, workspace_context
+from app.core.resource_uri import thread_resource_uri
 from app.core.session_interrupt_state import JobInterrupt, current_job_interrupt
 from app.core.turn_execution_scope import ScopeCancelledError
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -45,6 +46,8 @@ from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.records import CanonicalItemRecord
 from app.schemas.gateway.secrets import ResolvedSecret
+from app.schemas.internal_v2.communication import ThreadMessageToolReceipt
+from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.business.resource_derivations.agents import (
     WORKSPACE_AGENTS_RESOURCE_ID,
 )
@@ -353,7 +356,7 @@ def agent_execution_dependencies(
     dependency_provider = MagicMock()
     dependency_provider.get_message_service.return_value = MagicMock()
     dependency_provider.get_session_service.return_value = MagicMock()
-    dependency_provider.get_session_orchestrator.return_value = MagicMock()
+    dependency_provider.get_runtime_source_dispatcher.return_value = MagicMock()
     accepted_inputs = _AcceptedUserInputStore()
     # 此处只测编排，Saver 端口和 checkpoint 业务写入由显式 fake 替代。
     # 生产依赖始终包含 checkpointer，不能用 None 隐式关闭整个 v2 生命周期。
@@ -749,25 +752,40 @@ async def test_run_step_pins_snapshot_through_async_tool_stage(
     assert active_snapshot.get() is None
 
 
+def _communication_receipt(*, kind="result", reply_to=None) -> ThreadMessageToolReceipt:
+    parent = GlobalThreadAddress("gw-question", WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)
+    return ThreadMessageToolReceipt(
+        communication_id="comm_report", source=parent, target=parent,
+        payload_hash="sha256:fixture", admission_id="admission_report",
+        accepted_at="2026-07-16T00:00:00Z", kind=kind,
+        reply_required=kind == "question", reply_to_communication_id=reply_to,
+    )
+
+
 def test_delegated_report_requires_successful_parent_directed_system_message():
-    parent = "ses_parent"
     obligation = delegated_report_obligation(
-        {"source": "session_subagent_delegation", "parent_session_id": parent},
+        {"internal": True, "source": "session_subagent_delegation",
+         "parent_session_id": SOURCE_SESSION, "parent_thread_id": SOURCE_THREAD},
         lambda: {"require_delegated_report": True},
     )
     assert obligation is not None
-    assert not obligation.accepts(SuccessfulToolCall("send_message_to_session", {"target_session_id": "ses_other"}))
+    assert not obligation.accepts(SuccessfulToolCall("send_message_to_thread", {"target_thread_id": SOURCE_THREAD}))
     assert not obligation.accepts(SuccessfulToolCall(
-        "send_message_to_session", {"target_session_id": parent, "kind": "progress"},
+        "send_message_to_thread", {}, _communication_receipt(kind="progress"),
     ))
+    receipt = _communication_receipt()
     assert obligation.accepts(SuccessfulToolCall(
-        "send_message_to_session", {"target_session_id": parent, "kind": "result"},
+        "send_message_to_thread", {"target_thread_uri": thread_resource_uri(WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)}, receipt,
+    ))
+    assert not obligation.accepts(SuccessfulToolCall(
+        "send_message_to_thread", {"target_thread_id": SOURCE_THREAD},
+        receipt.model_copy(update={"target": GlobalThreadAddress("other", WORKSPACE_ID, SOURCE_SESSION, SOURCE_THREAD)}),
     ))
 
 
 def test_session_question_reply_requires_matching_communication_id():
     obligation = session_reply_obligation({
-        "source": "send_message_to_session",
+        "source": "send_message_to_thread",
         "kind": "question",
         "reply_required": True,
         "communication_id": "comm_question",
@@ -776,10 +794,10 @@ def test_session_question_reply_requires_matching_communication_id():
     })
     assert obligation is not None
     assert obligation.accepts(SuccessfulToolCall(
-        "send_message_to_session", {"kind": "reply", "reply_to_communication_id": "comm_question"},
+        "send_message_to_thread", {}, _communication_receipt(kind="reply", reply_to="comm_question"),
     ))
     assert not obligation.accepts(SuccessfulToolCall(
-        "send_message_to_session", {"kind": "reply", "reply_to_communication_id": "comm_other"},
+        "send_message_to_thread", {}, _communication_receipt(kind="reply", reply_to="comm_other"),
     ))
 
 
@@ -812,8 +830,8 @@ async def test_delegated_report_is_not_enforced_by_default(agent_execution_depen
             message_id="msg_child",
             message_created_at="2026-07-16T00:00:00+00:00",
             message_metadata={
-                "source": "session_subagent_delegation",
-                "parent_session_id": "ses_parent",
+                "internal": True, "source": "session_subagent_delegation", "parent_session_id": SOURCE_SESSION,
+                "parent_thread_id": "thr_parent",
             },
             thread_id="thr_test",
         )
@@ -850,7 +868,7 @@ async def test_delegated_first_turn_fails_after_two_missing_tool_reports(
             new=AsyncMock(side_effect=stream_results),
         ) as process,
     ):
-        with pytest.raises(RuntimeError, match="没有通过 send_message_to_session"):
+        with pytest.raises(RuntimeError, match="没有通过 send_message_to_thread"):
             await _run_accepted_step(service, agent_execution_dependencies,
                 session_id="ses_child",
                 message="委派任务",
@@ -860,8 +878,8 @@ async def test_delegated_first_turn_fails_after_two_missing_tool_reports(
                 message_id="msg_child",
                 message_created_at="2026-07-16T00:00:00+00:00",
                 message_metadata={
-                    "source": "session_subagent_delegation",
-                    "parent_session_id": "ses_parent",
+                    "internal": True, "source": "session_subagent_delegation", "parent_session_id": SOURCE_SESSION,
+                    "parent_thread_id": "thr_parent",
                 },
                 thread_id="thr_test",
             )
@@ -879,11 +897,12 @@ async def test_delegated_progress_only_cannot_replace_final_result(
     ] = True
     service = _build_agent_execution_service(agent_execution_dependencies)
     progress_call = SuccessfulToolCall(
-        "send_message_to_session",
+        "send_message_to_thread",
         {
-            "target_session_id": "ses_parent",
+            "target_thread_id": "thr_parent",
             "kind": "progress",
         },
+        _communication_receipt(kind="progress"),
     )
     stream_results = [
         AgentEventStreamResult(
@@ -906,7 +925,7 @@ async def test_delegated_progress_only_cannot_replace_final_result(
             new=AsyncMock(side_effect=stream_results),
         ),
     ):
-        with pytest.raises(RuntimeError, match="没有通过 send_message_to_session"):
+        with pytest.raises(RuntimeError, match="没有通过 send_message_to_thread"):
             await _run_accepted_step(service, agent_execution_dependencies,
                 session_id="ses_child",
                 message="委派任务",
@@ -916,8 +935,8 @@ async def test_delegated_progress_only_cannot_replace_final_result(
                 message_id="msg_child",
                 message_created_at="2026-07-16T00:00:00+00:00",
                 message_metadata={
-                    "source": "session_subagent_delegation",
-                    "parent_session_id": "ses_parent",
+                    "internal": True, "source": "session_subagent_delegation", "parent_session_id": SOURCE_SESSION,
+                    "parent_thread_id": "thr_parent",
                 },
                 thread_id="thr_test",
             )
@@ -943,12 +962,13 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
             last_tool_result_text="accepted",
             successful_tool_calls=(
                 SuccessfulToolCall(
-                    "send_message_to_session",
+                    "send_message_to_thread",
                     {
-                        "target_session_id": SOURCE_SESSION,
+                        "target_thread_id": SOURCE_THREAD,
                         "kind": "reply",
                         "reply_to_communication_id": "comm_question",
                     },
+                    _communication_receipt(kind="reply", reply_to="comm_question"),
                 ),
             ),
         ),
@@ -977,7 +997,7 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
             message_id="msg_question",
             message_created_at="2026-07-16T00:00:00+00:00",
             message_metadata={
-                "source": "send_message_to_session",
+                "source": "send_message_to_thread",
                 "kind": "question",
                 "reply_required": True,
                 "source_address": {"gateway_id": "gw-question", "workspace_id": WORKSPACE_ID, "session_id": SOURCE_SESSION, "thread_id": SOURCE_THREAD},

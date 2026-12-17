@@ -1,7 +1,8 @@
 interface AvailableUpdate {
   status: 'available';
-  installed: { version: string };
-  manifest: { version: string };
+  installed: { version: string; generation: string };
+  index: { digest: string; expires_at: string };
+  manifest: { version: string; commit: string };
   bytes: number;
 }
 
@@ -11,5 +12,5 @@ export function checkWindowsUpdate(root: string, settings?: { signal?: AbortSign
 
 export function stageWindowsUpdate(plan: AvailableUpdate, cache: string, settings?: {
   signal?: AbortSignal;
-  onProgress?: (event: { component: string; received: number; planned: number }) => void;
+  onProgress?: (event: { received: number; planned: number; reused: number }) => void;
 }): Promise<{ folder: string; descriptor: string; received: number }>;

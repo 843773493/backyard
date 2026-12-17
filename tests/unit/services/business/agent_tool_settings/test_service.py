@@ -64,7 +64,7 @@ class _DependencyToolCatalogStub(_ToolCatalogStub):
                 "parameters": {"type": "object"},
             }
             for tool_id in (
-                "send_message_to_session",
+                "send_message_to_thread",
                 "task",
                 "create_team_member",
             )
@@ -474,13 +474,13 @@ async def test_update_selection_rejects_dependency_conflict_atomically(
 
     with pytest.raises(
         ToolSelectionError,
-        match="create_team_member, task.*依赖 send_message_to_session",
+        match="task 依赖 send_message_to_thread",
     ):
         await service.update_selection(
             ToolSelectionPatchRequest(
                 changes=[
                     ToolSelectionChange(
-                        tool_id="send_message_to_session",
+                        tool_id="send_message_to_thread",
                         execution_enabled=False,
                         model_visible=False,
                     )
@@ -504,17 +504,12 @@ async def test_update_selection_accepts_consistent_dependency_changes(
         ToolSelectionPatchRequest(
             changes=[
                 ToolSelectionChange(
-                    tool_id="send_message_to_session",
+                    tool_id="send_message_to_thread",
                     execution_enabled=False,
                     model_visible=False,
                 ),
                 ToolSelectionChange(
                     tool_id="task",
-                    execution_enabled=False,
-                    model_visible=False,
-                ),
-                ToolSelectionChange(
-                    tool_id="create_team_member",
                     execution_enabled=False,
                     model_visible=False,
                 ),
@@ -525,10 +520,10 @@ async def test_update_selection_accepts_consistent_dependency_changes(
     assert {
         tool.tool_id for tool in changed if not tool.execution_enabled
     } == {
-        "send_message_to_session",
+        "send_message_to_thread",
         "task",
-        "create_team_member",
     }
+    assert (await service.get("create_team_member")).execution_enabled
 
 
 def test_public_api_does_not_expose_context_free_tool_invoke() -> None:

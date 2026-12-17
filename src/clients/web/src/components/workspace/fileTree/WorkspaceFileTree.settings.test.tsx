@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
-import SessionWorkspaceFileTree from "./SessionWorkspaceFileTree";
+import WorkspaceFileTreeWithFavorites from "./WorkspaceFileTreeWithFavorites";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 
@@ -128,9 +128,6 @@ async function mountTree(
       return apiResponse({
         session_id: "ses_settings",
         session_shortcuts: [],
-        workspace_shortcuts: [],
-        default_shortcuts: [],
-        effective_shortcuts: [],
       });
     }
     if (url.pathname === "/api/v1/workspace/files") {
@@ -147,7 +144,7 @@ async function mountTree(
 
   await act(async () => {
     handle.renderer = create(
-      <SessionWorkspaceFileTree
+      <WorkspaceFileTreeWithFavorites
         active
         apiPort={port}
         workspaceId={WORKSPACE_KEY}
@@ -194,7 +191,7 @@ describe("工作区文件树快捷路径设置读取失败", () => {
 
     expect(handle.settingsRequests).toBe(1);
     // 失败必须落在状态栏之外的可见出口：文件树自身要出错误卡，而不是继续转圈。
-    expect(handle.statuses.some((text) => text.includes("快捷路径加载失败"))).toBe(true);
+    expect(handle.statuses.some((text) => text.includes("读取文件夹收藏失败"))).toBe(true);
     expect(treeBusy(handle.renderer)).toBe(false);
     expect(settingsErrorCards(handle.renderer)).toBe(1);
   });

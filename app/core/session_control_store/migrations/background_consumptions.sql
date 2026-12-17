@@ -3,7 +3,6 @@ CREATE TABLE IF NOT EXISTS background_consumptions (
     consumption_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
     thread_id TEXT NOT NULL REFERENCES thread_catalog(thread_id),
-    agent_id TEXT NOT NULL,
     preimage_hash TEXT NOT NULL,
     source_id TEXT,
     after_sequence INTEGER NOT NULL CHECK (after_sequence >= 0),

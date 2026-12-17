@@ -8,15 +8,15 @@ import { errorMessage } from "../../utils/errorMessage";
 export function useSessionTurnTimeline(
   state: AppState,
   latestStateRef: MutableRefObject<AppState>,
-  currentSessionCacheKey: string | null,
+  currentThreadScopeKey: string | null,
 ) {
   const getCurrentTurnTimeline = useCallback(() => {
     const latest = latestStateRef.current;
-    if (!currentSessionCacheKey) return null;
-    return latest.turnTimelinesBySession.get(currentSessionCacheKey) ?? null;
-  }, [currentSessionCacheKey]);
-  const currentTurnTimeline = currentSessionCacheKey
-    ? state.turnTimelinesBySession.get(currentSessionCacheKey) ?? null
+    if (!currentThreadScopeKey) return null;
+    return latest.turnTimelinesByThreadScope.get(currentThreadScopeKey) ?? null;
+  }, [currentThreadScopeKey]);
+  const currentTurnTimeline = currentThreadScopeKey
+    ? state.turnTimelinesByThreadScope.get(currentThreadScopeKey) ?? null
     : null;
   return { getCurrentTurnTimeline, currentTurnTimeline };
 }
@@ -36,14 +36,14 @@ export function useSessionJobTurnLoader({
   setState: SetAppState;
 }) {
   const activeJobId = sessionCacheKey
-    ? state.activeJobIdsBySession.get(sessionCacheKey) : undefined;
+    ? state.activeJobIdsByThreadScope.get(sessionCacheKey) : undefined;
   const activePending = sessionCacheKey && activeJobId
     ? state.pendingConversations.get(sessionCacheKey)?.find((conversation) =>
       conversation.jobId === activeJobId,
     ) : undefined;
   const activeTurnId = activePending?.turnId;
   const timeline = sessionCacheKey
-    ? state.turnTimelinesBySession.get(sessionCacheKey) : undefined;
+    ? state.turnTimelinesByThreadScope.get(sessionCacheKey) : undefined;
   const needsActiveTurn = Boolean(activeTurnId && timeline?.phase === "ready"
     && timeline.scopeKey === sessionCacheKey && !timeline.turnsById[activeTurnId]);
   // 模型调用的标记由原正文订阅交付；这里只补读尚未出现的根消息与附件身份。
@@ -67,7 +67,7 @@ export function useSessionJobTurnLoader({
       if (!sessionCacheKey) return;
       const state = latestStateRef.current;
       const pending = state.pendingConversations.get(sessionCacheKey)?.find((conversation) => conversation.jobId === jobId);
-      const timeline = state.turnTimelinesBySession.get(sessionCacheKey);
+      const timeline = state.turnTimelinesByThreadScope.get(sessionCacheKey);
       let turnId = pending?.turnId;
       if (!turnId && timeline) {
         for (const candidateTurnId in timeline.turnsById) {

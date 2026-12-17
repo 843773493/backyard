@@ -1,3 +1,5 @@
+import ListFeedback from '../../feedback/ListFeedback.js';
+import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
@@ -399,6 +401,7 @@ export default function EventQueuePanel({
       <div className="panel-header">
         <div className="panel-title">{t("inspection.event.title")}</div>
         <div className="panel-header-meta">
+          {historyError && traceItems.length > 0 && <PanelFeedback message={historyError} retry={onRetryHistory} retrying={historyLoading || historyLoadingOlder} />}
           <span>{displayItems.length} events</span>
           <span>{t("inspection.request.shown", formatNumber(renderedItems.length))}</span>
           <span>{t("inspection.event.authority")}</span>
@@ -409,13 +412,7 @@ export default function EventQueuePanel({
         </div>
       </div>
 
-      {historyError ? (
-        <div className="panel-feedback" role="alert">
-          <span className="failure-summary">{failureSummary(historyError)}</span>
-          <button type="button" className="button-with-icon bt-error-action" onClick={onRetryHistory}>{t("inspection.event.retry")}</button>
-        </div>
-      ) : null}
-
+      {historyError && !traceItems.length ? <ListFeedback kind="error" message={historyError} retry={onRetryHistory} retrying={historyLoading || historyLoadingOlder} /> : null}
       {traceItems.length > 0 ? (
         <>
           <KeyTraceSummary {...keyTraceSummary} />

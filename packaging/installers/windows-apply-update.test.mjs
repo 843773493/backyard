@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { build } from "esbuild";
+import { clearCommittedWindowsDownload } from "../../packages/launcher/src/configuration/windows-trial.mjs";
 
 const python = path.resolve(".venv/bin/python");
 const output = path.resolve("out/tests/packaging/installers/windows-apply-update");
@@ -88,14 +89,55 @@ def main():
     write(source, '"old"');
     expect(run("supported-before-stop", "accept").status).toBe(0);
     expect(JSON.parse(readFileSync(active, "utf8")).id).toBe(id);
-    expect(run("migration-after-stop", "before-trial")).toEqual({ status: 0, stdout: "migration", stderr: "" });
+    expect(run("migration-after-stop", "before-trial")).toEqual({ status: 10, stdout: "", stderr: "" });
     expect(readFileSync(source, "utf8")).toBe('"old"');
 
     write(source, '"current"');
-    expect(run("compatible-after-stop", "before-trial")).toEqual({ status: 0, stdout: "compatible", stderr: "" });
+    expect(run("compatible-after-stop", "before-trial")).toEqual({ status: 0, stdout: "", stderr: "" });
+    renameSync(application, path.join(installed, "application"));
+    renameSync(path.join(incoming, "runtime-manifest.json"), path.join(installed, "runtime-manifest.json"));
+    expect(run("runtime-only-reuses-application", "before-trial")).toEqual({ status: 0, stdout: "", stderr: "" });
     write(source, '"unknown"');
-    expect(run("unknown-after-stop", "before-trial").status).not.toBe(0);
+    expect(run("unknown-after-stop", "before-trial").status).toBe(1);
     expect(JSON.parse(readFileSync(active, "utf8")).id).toBe(id);
+
+    const trial = JSON.parse(readFileSync(active, "utf8"));
+    write(trial.receipt, JSON.stringify({ id, version: trial.to, pid: 123, boxteamHome,
+      error: "候选工作台未能初始化 Gateway" }));
+    const failure = run("trial-reports-startup-error", "ready");
+    expect(failure.status).toBe(1);
+    expect(failure.stderr).toContain("试启动桌面失败：候选工作台未能初始化 Gateway");
+    expect(existsSync(path.join(runRoot, "ready.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(active, "utf8")).id).toBe(id);
+
+    const cache = path.join(boxteamHome, "installations", "windows-update");
+    const archive = path.join(cache, trial.indexDigest, "cached.tar.gz");
+    const offline = path.join(cache, "BoxTeam-offline.exe");
+    write(archive, "更新缓存");
+    write(offline, "用户下载");
+    const abandoned = path.join(updates, randomUUID(), "receipt-plan.json");
+    write(abandoned, "未结算事务");
+    const blocked = new AbortController();
+    const pendingClean = clearCommittedWindowsDownload(root, trial, blocked.signal);
+    blocked.abort();
+    await expect(pendingClean).rejects.toThrow();
+    expect(existsSync(archive)).toBe(true);
+
+    expect(run("rollback-keeps-cached-archives", "rollback").status).toBe(0);
+    await clearCommittedWindowsDownload(root, trial);
+    expect(existsSync(archive)).toBe(true);
+    const oldSettled = path.join(updates, randomUUID(), "committed");
+    write(oldSettled, "{}");
+    write(source, '"current"');
+    expect(run("retry-reclaims-settled-staging", "accept").status).toBe(0);
+    expect(existsSync(oldSettled)).toBe(false);
+    expect(existsSync(abandoned)).toBe(true);
+
+    expect(run("commit-releases-owned-download", "commit").status).toBe(0);
+    await clearCommittedWindowsDownload(root, trial);
+    expect(existsSync(archive)).toBe(false);
+    expect(existsSync(offline)).toBe(true);
+    expect(existsSync(abandoned)).toBe(true);
   },
   80_000,
 );

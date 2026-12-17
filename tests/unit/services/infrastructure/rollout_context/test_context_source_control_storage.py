@@ -784,7 +784,9 @@ def test_previous_schema_without_checkpoint_source_assembly_is_rejected(
     rollout_storage.storage.initialize(owner.session_id, "", thread_id=owner.thread_id)
     index_path = rollout_storage.storage.index_path(owner.session_id, "", thread_id=owner.thread_id)
     with closing(sqlite3.connect(index_path)) as connection, connection:
-        connection.execute("ALTER TABLE checkpoint_context_source_snapshots DROP COLUMN source_assembly_id")
+        connection.execute("DROP VIEW checkpoint_context_source_entries")
+        connection.execute("DROP VIEW checkpoint_context_source_snapshots")
+        connection.execute("CREATE TABLE checkpoint_context_source_snapshots(checkpoint_id TEXT PRIMARY KEY)")
         connection.execute("UPDATE database_meta SET schema_version = 11")
     before = index_path.read_bytes()
     expected = f"current=11, target={ROLLOUT_SCHEMA_VERSION}"

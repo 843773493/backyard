@@ -47,7 +47,7 @@ _SHA256_BYTES_PATTERN = re.compile(r"^sha256:bytes:v1:[0-9a-f]{64}$")
 _WIRE_ROLES = frozenset({"system", "user", "assistant", "tool"})
 SourceTrackingAtSeal = Literal["tracked", "untracked"]
 """来源在本次封存时的追踪事实；canonical 引用用 None 表示不适用。"""
-_APPEND_REF_TYPES = frozenset({"canonical_item", "source_item"})
+_APPEND_REF_TYPES = frozenset({"canonical_item", "source_item", "fork_tool_receipt"})
 
 
 class EpochContractError(ItemSchemaError):
@@ -89,6 +89,7 @@ class EpochReason(StrEnum):
     TOOLSET_CHANGED = "toolset_changed"
     RUNTIME_NOTICE_CONSUMED = "runtime_notice_consumed"
     PROVIDER_CHANGED = "provider_changed"
+    MEMORY_SOURCE_WITHDRAWN = "memory_source_withdrawn"
 
 
 REBUILD_EPOCH_REASONS: frozenset[EpochReason] = frozenset(
@@ -98,6 +99,7 @@ REBUILD_EPOCH_REASONS: frozenset[EpochReason] = frozenset(
         EpochReason.TOOLSET_CHANGED,
         EpochReason.RUNTIME_NOTICE_CONSUMED,
         EpochReason.PROVIDER_CHANGED,
+        EpochReason.MEMORY_SOURCE_WITHDRAWN,
     }
 )
 PENDING_TRANSITION_REASONS: frozenset[EpochReason] = frozenset(
@@ -237,7 +239,7 @@ class AppendedItemRef:
     canonical 的 None 表示不适用，与来源的 untracked 严格区分。
     """
 
-    ref_type: Literal["canonical_item", "source_item"]
+    ref_type: Literal["canonical_item", "source_item", "fork_tool_receipt"]
     ref_id: str
     source_identity: str | None = None
     source_revision: str | None = None
@@ -247,11 +249,11 @@ class AppendedItemRef:
         if self.ref_type not in _APPEND_REF_TYPES:
             raise ItemSchemaError(f"未知 AppendedItemRef.ref_type: {self.ref_type}")
         _non_empty_string(self.ref_id, "AppendedItemRef.ref_id")
-        if self.ref_type == "canonical_item":
+        if self.ref_type != "source_item":
             if self.source_identity is not None or self.source_revision is not None:
-                raise ItemSchemaError("canonical AppendedItemRef 不得携带 source 绑定")
+                raise ItemSchemaError("非来源 AppendedItemRef 不得携带 source 绑定")
             if self.source_tracking_at_seal is not None:
-                raise ItemSchemaError("canonical AppendedItemRef 不得声明 tracking 状态")
+                raise ItemSchemaError("非来源 AppendedItemRef 不得声明 tracking 状态")
             return
         if self.source_tracking_at_seal not in {"tracked", "untracked"}:
             raise ItemSchemaError(
@@ -297,6 +299,8 @@ class ProviderProfileItemFrame:
             raise ItemSchemaError("ProviderProfileItemFrame.item_refs 必须是非空 typed 引用序列")
         if len({(ref.ref_type, ref.ref_id) for ref in self.item_refs}) != len(self.item_refs):
             raise ItemSchemaError("ProviderProfileItemFrame 不得重复引用同一 item")
+        if self.item_refs[0].ref_type == "fork_tool_receipt" and self.role != "tool":
+            raise ItemSchemaError("分支工具回执必须使用 tool role")
         if len(self.item_refs) > 1 and (
             self.role != "user" or self.source_protocol is None
             or any(ref.ref_type != "source_item" for ref in self.item_refs)

@@ -22,7 +22,7 @@ export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceR
   menus: IContextMenuService, editors: IEditorService, groups: IEditorGroupsService,
   instantiation: IInstantiationService, group: IEditorGroup): () => void {
   const { path, kind, anchor, source, onHide } = request;
-  const editorActions = kind === 'directory' ? [] : fileEditorActions(path, owner, editors, groups, instantiation, group);
+  const editorActions = fileEditorActions(path, kind === 'directory', owner, editors, groups, instantiation, group);
   const fileActions = request.groups.map(items => items.map(action => toAction({
     ...action, id: `boxteam.fileTree.${action.id}`,
   })));
@@ -36,7 +36,7 @@ export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceR
     getActions: () => actions,
     getKeyBinding: ({ id }) => instantiation.invokeFunction(accessor => {
       const service = accessor.get(IKeybindingService);
-      const key = id === 'boxteam.fileTree.copy' ? KeyCode.KeyC : id === 'boxteam.fileTree.paste' ? KeyCode.KeyV : undefined;
+      const key = id === 'boxteam.fileTree.copy' ? KeyCode.KeyC : id === 'boxteam.fileTree.cut' ? KeyCode.KeyX : id === 'boxteam.fileTree.paste' ? KeyCode.KeyV : undefined;
       return key === undefined ? service.lookupKeybinding(id) : service.resolveKeybinding(decodeKeybinding(KeyMod.CtrlCmd | key, OS)!)[0];
     }),
     onHide: () => {
@@ -49,7 +49,7 @@ export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceR
   };
 }
 
-function fileEditorActions(path: string, owner: WorkspaceRouteOwner, editors: IEditorService, groups: IEditorGroupsService,
+function fileEditorActions(path: string, directory: boolean, owner: WorkspaceRouteOwner, editors: IEditorService, groups: IEditorGroupsService,
   instantiation: IInstantiationService, group: IEditorGroup) {
   const root = resourceFileRootUri(path);
   if (!root) throw new Error(t('workbench.fileMenu.rootMissing'));
@@ -61,6 +61,8 @@ function fileEditorActions(path: string, owner: WorkspaceRouteOwner, editors: IE
   const command = (id: string, label: string) => toAction({ id, label,
     run: () => instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(id, resource)),
   });
+  const copyLink = command(COPY_RESOURCE_URI, t('fileTree.menu.copyResourceLink'));
+  if (directory) return [copyLink];
   return Separator.join([
     toAction({ id: 'boxteam.file.open', label: t('workbench.fileMenu.open'), run: () => open({ pinned: true }) }),
     toAction({ id: 'boxteam.file.preview', label: t('workbench.fileMenu.preview'), run: () => open({ pinned: false }) }),
@@ -72,7 +74,7 @@ function fileEditorActions(path: string, owner: WorkspaceRouteOwner, editors: IE
       if (options) await open({ ...options, pinned: true });
     } }),
   ], [
-    command(COPY_RESOURCE_URI, t('workbench.resource.copyUri')),
+    copyLink,
     command(ATTACH_RESOURCE_URI, t('workbench.resource.attachToChat')),
   ]);
 }

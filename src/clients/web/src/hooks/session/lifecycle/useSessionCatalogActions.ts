@@ -155,7 +155,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
             updatedSession.session_id,
           );
           appendFrontendEvent(
-            next.eventQueuesBySession,
+            next.eventQueuesByThreadScope,
             updatedSession.session_id,
             "session_renamed",
             t('navigation.sessions.nameAction'),

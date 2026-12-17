@@ -17,6 +17,7 @@ from app.core.resource_uri import (
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.internal_v2.persistent_task import (
+    HistoryMemoryActionDTO,
     PersistentTaskChangedDTO,
     PersistentTaskCheckRequest,
     PersistentTaskConfigurationDTO,
@@ -78,6 +79,11 @@ class PersistentTaskService:
         condition = configuration.condition
         if condition.model is not None:
             model = condition.model.model_copy(update={"thread_uri": await self._validate_thread_uri(condition.model.thread_uri)})
+            if model.history is not None:
+                gateway, _, _ = parse_session_thread_uri(model.thread_uri)
+                if any(target.gateway_id != gateway.gateway_authority and target.connection_id is None
+                       for target in model.history.targets):
+                    raise ValueError("完整历史任务的远端工作区需要明确指定连接")
             condition = condition.model_copy(update={"model": model})
         return configuration.model_copy(update={"action": action, "trigger": trigger, "condition": condition})
 
@@ -255,6 +261,9 @@ class PersistentTaskService:
             return detail
         if delivery.source_id != f"persistent-task:{task_id}":
             raise RuntimeError("任务投递回执来源与当前任务不一致")
+        if isinstance(action, HistoryMemoryActionDTO):
+            # 记忆动作的回执由记忆库提交，动作没有写入目标 Thread 的上下文。
+            return detail
         try:
             async with self._sessions.session_read_admission(work_target.session_id):
                 await self._sessions.resolve_thread(work_target.session_id, work_target.thread_id)

@@ -40,7 +40,7 @@ def _has_queued_user_input(connection: sqlite3.Connection, checkpoint_ns: str) -
     return connection.execute(
         "SELECT 1 FROM execution_queue q LEFT JOIN executions e ON e.execution_id=q.execution_id "
         "WHERE q.checkpoint_ns=? AND q.phase='queued' AND q.priority=0 "
-        "AND (q.composer_operation_id IS NOT NULL OR "
+        "AND ((q.composer_operation_id IS NOT NULL AND q.result_batch IS NULL) OR "
         "(e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL)) LIMIT 1",
         (checkpoint_ns,),
     ).fetchone() is not None
@@ -234,10 +234,6 @@ class RolloutExecutionSteeringMixin:
             self._context.checkpoints._materialize_canonical_message_projection(
                 connection, item, session_id=session_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns,
                 commit_id=commit_id, message_sequence=message_sequence, timestamp=timestamp,
-            )
-            connection.execute(
-                "UPDATE storage_commits SET first_message_sequence=?,last_message_sequence=? WHERE commit_id=?",
-                (message_sequence, message_sequence, commit_id),
             )
             connection.execute(
                 "UPDATE database_meta SET last_message_sequence=?,history_view_revision=history_view_revision+1,"

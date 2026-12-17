@@ -15,9 +15,10 @@ from pathlib import Path
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
-from app.core.resource_uri import parse_resource_uri, resource_display_uri
-from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
-    session_resource_uri,
+from app.core.resource_uri import (
+    parse_resource_uri,
+    resource_display_uri,
+    thread_resource_uri,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -568,6 +569,7 @@ async def test_model_ls_read_and_search_gateway_skill_children_without_activatio
             with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
                 owners = connection.execute("""SELECT DISTINCT activation_snapshot_id, bindings_hash,
                     activation_provenance_hash FROM resource_activation_assembly_bindings
+                    JOIN resource_activation_snapshot_headers USING(session_id,thread_id,activation_snapshot_id)
                     ORDER BY activation_snapshot_id, bindings_hash, activation_provenance_hash""").fetchall()
                 control_states[str(database.relative_to(case.context.workspace_root))] = connection.execute(
                     "SELECT * FROM context_source_control_states ORDER BY session_id,thread_id,source_id",
@@ -748,9 +750,10 @@ async def test_runtime_wakeup_cold_restore_uses_frozen_owner_without_request_con
     source_session = await create_session(source.client, "来源 A")
     target_session = await create_session(target.client, "目标 B 冷恢复")
 
+    target_thread = (await target.client.get(f"/api/v1/sessions/{target_session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
     source_calls = await case.plan("a", source_session, [
-        _tool("send_message_to_session", {
-            "target_session_id": session_resource_uri(target.workspace_id, target_session, gateway_authority=target.gateway_id),
+        _tool("send_message_to_thread", {
+            "target_thread_uri": thread_resource_uri(target.workspace_id, target_session, target_thread, gateway_authority=target.gateway_id),
             "content": "owner-wakeup-b",
         }, "call_owner_source_send"),
         {"content": "来源发送已接受"},

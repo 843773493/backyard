@@ -31,6 +31,7 @@ from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
     diagnostic_sink as diagnostic_sink,  # noqa: PLC0414 — 日志写入实际产生 ENOTDIR。
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
@@ -137,7 +138,7 @@ async def test_public_history_keeps_original_failure_and_recovers(
         await _job(case, successor_id)
         assert case.call_count(session, thread) == 3
         assert tuple(storage.read_items(session, thread))[:len(original_items)] == original_items
-        assemblies = case.container.checkpointer._storage.assemblies.list_context_assemblies(session, thread)
+        assemblies = read_retained_request_snapshots(case.container.checkpointer._storage, session, thread)
         assert {assembly.model_call_id for assembly in assemblies} == {*first_calls, successor_call}
         for assembly in assemblies:
             assert (assembly.session_id, assembly.thread_id) == (session, thread)

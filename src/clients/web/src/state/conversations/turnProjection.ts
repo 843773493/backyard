@@ -8,7 +8,7 @@ function turnConversationStatus(
   if (turn.status === "accepted" || turn.status === "queued") {
     return "queued";
   }
-  if (turn.status === "completed" || turn.status === "succeeded") {
+  if (turn.status === "completed" || turn.status === "succeeded" || turn.status === "truncated") {
     return "done";
   }
   if (
@@ -143,7 +143,7 @@ export function turnTimelineConversations(
   sessionCacheKey: string,
   sessionId: string,
 ): ConversationView[] {
-  const timeline = state.turnTimelinesBySession?.get(sessionCacheKey);
+  const timeline = state.turnTimelinesByThreadScope?.get(sessionCacheKey);
   if (!timeline) {
     return [];
   }

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { componentChannelObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { publishComponentRelease } from "../../packaging/runtime/component-release.mjs";
 import { packComponentNpmPackage, stageComponentNpmPackage } from "../../packaging/runtime/component-npm.mjs";
 import { assertReleaseSource, migrationComparison } from "./source-policy.mjs";
@@ -12,6 +13,7 @@ const { values } = parseArgs({ options: {
   "destination": { type: "string" },
   "signing-key": { type: "string" },
   "npm-component-url": { type: "string" },
+  "npm-channel": { type: "string" },
   "channel": { type: "string" },
   "sequence": { type: "string" },
   "expires-at": { type: "string" },
@@ -36,7 +38,13 @@ if (!values.channel && (values.sequence || values["expires-at"] || values.from |
     values["isolated-channel"] || values["compatibility-evidence"])) {
   throw new Error("发布序号、有效期及允许来源需要显式指定 --channel");
 }
-if (values["isolated-channel"] && values.channel === "stable") {
+if (values["npm-channel"] !== undefined) {
+  if (!values["npm-component-url"] || manifest.target !== "linux-x64") {
+    throw new Error("--npm-channel 需要 Linux x64 GNU 组件和 --npm-component-url");
+  }
+  componentChannelObject(manifest.target, values["npm-channel"]);
+}
+if (values["isolated-channel"] && (values.channel === "stable" || values["npm-channel"] === "stable")) {
   throw new Error("隔离签名渠道不能使用 stable 名称");
 }
 if (values.channel) {
@@ -87,6 +95,7 @@ let platformTarball;
 if (values["npm-component-url"]) {
   const packageRoot = await stageComponentNpmPackage({
     projectRoot: root, directory: path.join(source, "npm-stage"), signed, baseUrl: values["npm-component-url"],
+    channel: values["npm-channel"],
   });
   platformTarball = await packComponentNpmPackage(packageRoot, path.join(source, "npm-tarballs"));
 }

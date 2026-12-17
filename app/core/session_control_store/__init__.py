@@ -50,12 +50,6 @@ from app.core.session_control_store._schema import SchemaInitMixin
 from app.core.session_control_store.background_mailbox import BackgroundMailboxMixin
 from app.core.session_control_store.background_work import BackgroundWorkMixin
 from app.core.session_control_store.collaboration import (
-    CollaborationMember as CollaborationMember,
-)
-from app.core.session_control_store.collaboration import (
-    CollaborationMemberInput as CollaborationMemberInput,
-)
-from app.core.session_control_store.collaboration import (
     CollaborationMixin,
 )
 from app.core.session_control_store.collaboration_fanout import (
@@ -99,7 +93,6 @@ from app.core.sqlite_state import (
 )
 
 __all__ = [
-    "CollaborationMemberInput",
     "CommunicationInboxRecord",
     "CommunicationOutboxRecord",
     "SessionControlSchemaVersionError",
@@ -166,7 +159,7 @@ class SessionControlStore(
         "boxteam.contract-files:_schema.py",
         "boxteam.contract-files:migrations/*.sql",
         "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
-    ] = 30
+    ] = 33
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
         if not isinstance(database_path, Path):

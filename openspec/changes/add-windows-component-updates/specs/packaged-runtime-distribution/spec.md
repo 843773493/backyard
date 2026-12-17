@@ -6,6 +6,8 @@ Windows x64 桌面安装版和 Linux x64 GNU npm 版 SHALL 由固定候选生成
 
 Node.js 和 Browser Manager 的 Chromium SHALL 分别作为可复用组件，签名清单 SHALL 冻结各自构建所用的版本或修订号，并绑定同一产品候选使用的兼容组件组合。相同来源版本的重构建仍 SHALL 按实际内容摘要与布局判断复用。
 
+Linux x64 GNU 启用渠道更新时，npm 平台包 SHALL 携带受信渠道地址、渠道名称和公钥。发布方 SHALL 在组件及固定版本清单可获取后原子公布绑定该清单的已签名渠道索引。Launcher MUST 核对签名、目标、适用来源、有效期和发布序号，并沿安装范围保留防回放状态。固定版本 npm 安装仍可独立从平台包锁定的清单准备。
+
 #### Scenario: 两次构建的运行环境相同
 
 - **WHEN** 同一发行目标的两个候选使用内容、布局和运行要求相同的 Python、Node 和 Chromium
@@ -20,6 +22,11 @@ Node.js 和 Browser Manager 的 Chromium SHALL 分别作为可复用组件，签
 
 - **WHEN** 新的产品候选只升级一种随包运行时及其必要的配套依赖
 - **THEN** 新清单锁定更新后的版本或修订号，继续引用其它未变化的组件归档，已发布的清单保持原有引用
+
+#### Scenario: npm 包版本保持不变时发布渠道新版
+
+- **WHEN** Linux 签名渠道指向本目标可用的新版本，且相同 Node、Python 和 Chromium 的组件已在本地
+- **THEN** Launcher 使用签名索引确认精确目标，只传输变化组件并在既有安装范围发布完整运行时代，npm 包文件不参与自动更新
 
 ### Requirement: npm 只准备所选精确版本的缺失组件
 
@@ -42,7 +49,7 @@ Linux x64 GNU 的 npm 平台包 SHALL 锁定精确版本清单摘要，并携带
 
 ### Requirement: npm 运行时代独立存放并有界回收
 
-Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存放在用户安装范围内，独立于 npm 目录，发布后保持不可变。回收 MUST 保护准备中、在用及切换恢复所需资产，并有界回收无引用资产。安装与回收 MUST 保留用户配置、凭据及业务数据。npm 包移除后 MUST 仍有明确的停止实例和清理安装资源的方式。
+Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存放在用户安装范围内，独立于 npm 目录，发布后保持不可变。回收 MUST 保护准备中、在用、已启用及切换恢复所需资产，并有界回收无引用资产。安装与回收 MUST 保留用户配置、凭据及业务数据。npm 包移除后 MUST 仍有明确的停止实例和清理安装资源的方式。
 
 #### Scenario: npm 卸载后回收
 

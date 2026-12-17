@@ -1,3 +1,6 @@
+import ListFeedback from '../../../../web/src/components/feedback/ListFeedback.js';
+import { useDelayedBusy } from '../../../../web/src/components/feedback/ActionButton.js';
+import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import TooltipButton from '../../../../web/src/components/overlays/TooltipButton.js';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
@@ -8,7 +11,7 @@ import ModelReferencePicker, { type ModelReferenceChoice } from '../../../../web
 import { ModelRequestParameterFields } from '../../../../web/src/components/settings/ModelOptionFields.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
 import { modelReferenceKey } from '../../../../web/src/utils/modelReference.js';
-import { SettingDropdown, type OpenSettingDropdown } from './settingDropdown.js';
+import { SearchDropdownField, type PrepareSearchDropdownSelection } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 
 export const modelPlansPath = ['llm', 'model_plans'];
 export const sessionNamingPath = ['llm', 'tasks', 'session_naming'];
@@ -66,12 +69,12 @@ export function sourcePlanOptions(draft: DefinitionObject | undefined, document:
     new Map(sourceModelChoices(draft, document).map(model => [modelReferenceKey(model.reference), model])));
 }
 
-function SessionNamingSettings({ document, draft, plans, onEdit, onChoose }: {
+function SessionNamingSettings({ document, draft, plans, onEdit, prepareSelection }: {
   document: ConfigSourceDocumentDTO;
   draft?: DefinitionObject;
   plans: ReturnType<typeof planOptions>;
   onEdit(key: string, value: unknown): void;
-  onChoose: OpenSettingDropdown;
+  prepareSelection: PrepareSearchDropdownSelection;
 }) {
   const local = definitionObject(definitionValue(draft, ['settings', 'workspace', ...sessionNamingPath]));
   const inherited = definitionObject(definitionValue(document.source_inherited, sessionNamingPath));
@@ -83,9 +86,9 @@ function SessionNamingSettings({ document, draft, plans, onEdit, onChoose }: {
     <div className="configuration-entity-field">
       <span>{label}</span>
       <div className="configuration-field-control">
-        <SettingDropdown label={label} selected={read(field)}
+        <SearchDropdownField className="configuration-setting-dropdown" label={label} selected={read(field)} focusSelected
           caption={choices.find(value => value.id === read(field))?.label ?? t(read(field) ? 'configuration.modelPicker.missingPlan' : 'configuration.naming.choosePlan')}
-          choices={choices} disabled={disabled} open={onChoose} onSelect={value => onEdit(field, value.id)} />
+          items={choices} disabled={disabled} prepareSelection={prepareSelection} onSelect={value => onEdit(field, value.id)} />
         {restore(field)}
       </div>
     </div>
@@ -94,7 +97,7 @@ function SessionNamingSettings({ document, draft, plans, onEdit, onChoose }: {
     {t(Object.hasOwn(local, field) ? 'configuration.naming.local' : Object.hasOwn(inherited, field)
       ? 'configuration.naming.inherited' : 'configuration.naming.builtin')}
     {Object.hasOwn(local, field) && <button type="button" disabled={disabled}
-      onClick={() => onEdit(field, undefined)}>{t('configuration.entities.restoreField')}</button>}
+      onClick={() => onEdit(field, undefined)}>{t(Object.hasOwn(inherited, field) ? 'configuration.entities.restoreField' : 'configuration.entities.restoreBuiltin')}</button>}
   </small>;
   return <details className="configuration-entity-field">
     <summary>{t('configuration.naming.title')}</summary>
@@ -128,14 +131,14 @@ function PlanMemberParameters({ document, member, source, disabled, override, mo
   disabled: boolean; model?: ConfigPlanModelOptionsDTO; error?: string; open: boolean;
   onOpen(open: boolean): void; onEdit(key: string, value: unknown): void;
 }) {
+  const waiting = useDelayedBusy(open && !error && !model);
   const memberParameters = definitionObject(definitionValue(member, requestParametersPath));
   return <details className="configuration-option-section" open={open} onToggle={event => onOpen(event.currentTarget.open)}>
-    <summary>{t('configuration.plan.memberParameters')}</summary>
+    <summary>{t('configuration.plan.memberParameters')} {open && error && <PanelFeedback message={error} />}
+      {waiting && <span role="status" className="codicon codicon-loading codicon-modifier-spin" aria-label={t('configuration.inspect.loading')} />}</summary>
     {open ? <>
       {Object.keys(memberParameters).length ? <small>{t('configuration.plan.memberParameterSource', source)}</small> : null}
       {override && !disabled ? <button type="button" onClick={override.apply}>{override.label}</button> : null}
-      {error ? <p role="alert" className="bt-error-notice">{error}</p>
-        : !model ? <small role="status">{t('configuration.inspect.loading')}</small> : null}
       <ModelRequestParameterFields schema={definitionObject(definitionValue(document.json_schema, ['$defs', 'modelRequestParameters']))}
         protocol={model?.protocol}
         local={override ? undefined : memberParameters} inherited={definitionObject(model?.parameters)}
@@ -146,11 +149,11 @@ function PlanMemberParameters({ document, member, source, disabled, override, mo
   </details>;
 }
 
-export function ModelPlanSettings({ document, draft, draftKey, selectedId, error, dirty, onSelect, onEdit, onEditNaming, onChoose, prepareModelChoice, inspectPlanModels, onRemove, onMore }: {
-  document: ConfigSourceDocumentDTO; draft?: DefinitionObject; draftKey: string; selectedId?: string; error?: string; dirty: boolean;
+export function ModelPlanSettings({ document, draft, draftKey, selectedId, error, onSelect, onEdit, onEditNaming, prepareSelection, prepareModelChoice, inspectPlanModels, onRemove, onMore }: {
+  document: ConfigSourceDocumentDTO; draft?: DefinitionObject; draftKey: string; selectedId?: string; error?: string;
   onSelect(id: string): void; onEdit(id: string, path: (string | number)[], value: unknown): void;
   onEditNaming(key: string, value: unknown): void;
-  onChoose: OpenSettingDropdown;
+  prepareSelection: PrepareSearchDropdownSelection;
   prepareModelChoice(apply: (reference: ModelReference) => void): (reference: ModelReference) => void;
   inspectPlanModels(planId: string, signal: AbortSignal): Promise<ConfigPlanModelOptionsDTO[]>;
   onRemove(id: string): void; onMore(id: string, anchor: HTMLElement): void;
@@ -266,12 +269,11 @@ export function ModelPlanSettings({ document, draft, draftKey, selectedId, error
     });
   };
   return <section className={`configuration-entity-content configuration-plans${selected && detail ? ' configuration-plans-detail' : ''}`}>
-    {error ? <p className="bt-error-notice" role="alert">{error}</p> : null}
-    {dirty || document.status?.restart_required ? <small role="status">{t(dirty ? 'configuration.plan.unsaved' : 'configuration.plan.pending')}</small> : null}
-    <SessionNamingSettings document={document} draft={draft} plans={planOptions(entries, modelsByKey)} onEdit={onEditNaming} onChoose={onChoose} />
+    <SessionNamingSettings document={document} draft={draft} plans={planOptions(entries, modelsByKey)} onEdit={onEditNaming} prepareSelection={prepareSelection} />
     <div className="configuration-entity-columns">
       <div className="configuration-agent-sidebar">
-        <div className="configuration-directory-heading">{t('workbench.settings.modelPlans')} · {entries.length}</div>
+        <div className="configuration-directory-heading">{t('workbench.settings.modelPlans')} · {entries.length}
+          {error && <PanelFeedback message={error} />}</div>
         {entries.length > 1 || query ? <input className="configuration-list-search" type="search"
           aria-label={t('configuration.entities.filterPlans')} placeholder={t('configuration.entities.filterPlans')}
           value={query} onChange={event => setQuery(event.target.value)} /> : null}
@@ -280,7 +282,7 @@ export function ModelPlanSettings({ document, draft, draftKey, selectedId, error
           aria-pressed={entry.id === selected?.id} onClick={() => { onSelect(entry.id); setDetail(true); }}>
           <strong>{entry.name}</strong><small>{labelOf(entry.local.primary ?? entry.inherited.primary)}</small>
         </button>)}
-          {!matches.length && <p role="status">{t(entries.length ? 'configuration.catalog.noMatches' : 'configuration.entities.empty')}</p>}
+          {!matches.length && <ListFeedback kind="empty" icon="search" message={t(entries.length ? 'configuration.catalog.noMatches' : 'configuration.entities.empty')} />}
         </nav>
       </div>
       {!selected && selectedId !== undefined && <p role="status">{t('configuration.entities.definitionChanged', selectedId)}</p>}

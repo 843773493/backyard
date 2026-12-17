@@ -2,7 +2,7 @@ import { t } from '../../../../shared/core/i18n/index.js';
 import { useEffect, useRef, useState } from "react";
 import { getSessionForkSourcePoint } from "../../api/session/sessions";
 import { HttpRequestError } from "../../api/http";
-import { gatewayWorkspaceKey, workspaceRequestTargetFromKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type {
   SessionForkMode,
   SessionForkRequest,
@@ -18,6 +18,15 @@ interface SafeForkAnchor {
   anchor_mode: "before";
   anchor_kind: string;
   anchor_preview: string;
+}
+
+export function forkAnchorLabel(anchor: { anchor_kind?: string | null; anchor_preview?: string | null } | null): string {
+  if (anchor?.anchor_preview) return anchor.anchor_preview;
+  const kind = anchor?.anchor_kind;
+  return t(`navigation.fork.anchorKind.${
+    kind === "user_input" || kind === "assistant_output" || kind === "tool_call" || kind === "tool_result"
+      ? kind : "other"
+  }`);
 }
 
 export interface SessionForkDialogState {
@@ -44,7 +53,7 @@ export type SessionForkDialogSelection = Pick<SessionForkDialogState, "mode" | "
 };
 
 export interface SessionForkSourceSelection {
-  threadId?: string; turnId?: string; itemId?: string;
+  threadId?: string; turnId?: string; itemId?: string; upperBoundItemId?: string; groupItemIds?: readonly string[];
   sourceViewId?: string; sourceViewRevision?: number;
   quickDestination?: QuickForkDestination;
 }
@@ -96,7 +105,11 @@ export function useSessionForkDialog({
   }, []);
 
   const publishFork = async (workspaceId: string, result: SessionForkResult, intent: number, notice?: string) => {
-    invalidateSessionCatalog(gatewayWorkspaceKey(workspaceRequestTargetFromKey(workspaceId)));
+    if (result.creation_kind === "new_session_main") {
+      invalidateSessionCatalog(gatewayWorkspaceKey({
+        gateway_id: result.target_gateway_id, workspace_id: result.session.workspace_id,
+      }));
+    }
     await onForkCreated?.(workspaceId, result, intent, notice);
   };
 
@@ -115,7 +128,9 @@ export function useSessionForkDialog({
       invocation?.assertAccess();
       if (!point.anchor_item_id || point.resource_mode !== "view_prefix_fork"
         || (sourceSelection.sourceViewId && sourceSelection.sourceViewId !== point.source_view_id)
-        || (point.resource_anchor_mode === "inclusive" && sourceSelection.itemId && point.anchor_item_id !== sourceSelection.itemId)) {
+        || (sourceSelection.itemId && (point.anchor_item_id !== sourceSelection.itemId || point.resource_anchor_mode !== "inclusive"))
+        || (sourceSelection.groupItemIds && (!sourceSelection.groupItemIds.includes(point.anchor_item_id)
+          || point.resource_anchor_mode !== "inclusive"))) {
         throw new Error(t('navigation.fork.sourceReceiptMismatch'));
       }
       const shouldOpen = readSessionSelectionIntent() === initialIntent;
@@ -127,13 +142,15 @@ export function useSessionForkDialog({
         creation_kind: quickDestination === "child_thread" ? "new_child_thread" : "new_session_main",
         naming_intent: "after_publish",
         branch_context: {},
-        relationship: "detached",
         resources: point.resources.filter(resource => !resource.required_for_context)
           .map(resource => ({ resource_uri: resource.resource_uri, action: "omit" })),
       });
       const intent = shouldOpen ? readSessionSelectionIntent() : -1;
-      await publishFork(workspaceId, await operation, intent,
-        point.resource_anchor_mode === "before" ? t('chat.itemMenu.forkAdjusted') : undefined);
+      const notice = t(
+        point.resource_anchor_mode === "before" ? "chat.itemMenu.forkCreatedBefore" : "chat.itemMenu.forkCreatedThrough",
+        forkAnchorLabel(point),
+      );
+      await publishFork(workspaceId, await operation, intent, notice);
       return;
     }
     command.current?.complete();
@@ -152,6 +169,8 @@ export function useSessionForkDialog({
       if (sourceSelection.sourceViewId !== undefined && (
         sourcePoint.source_view_id !== sourceSelection.sourceViewId
         || sourceSelection.itemId !== undefined && sourcePoint.anchor_item_id !== sourceSelection.itemId
+        || sourceSelection.groupItemIds && (!sourcePoint.anchor_item_id
+          || !sourceSelection.groupItemIds.includes(sourcePoint.anchor_item_id))
       )) throw new Error(t('navigation.fork.sourceReceiptMismatch'));
       setForkDialog((currentDialog) => currentDialog ? {
         ...currentDialog, sourcePoint,

@@ -114,8 +114,9 @@ async def test_public_session_history_and_replay_stay_on_main_with_real_child(
                 assert response.status_code == 200, response.text
                 data = response.json()["data"]
                 assert data["thread_id"] == thread_id
-                assert data["dispatch"]["thread_id"] == thread_id
+                assert data["disposition"] == "opened" and data["job_id"]
                 job = container.job_service._jobs[data["job_id"]]
+                assert job.thread_id == thread_id
                 await asyncio.wait_for(asyncio.shield(job.task), 20)
                 assert job.status.value == "completed", job.error_message
                 accepted[thread_id].append(data)
@@ -252,7 +253,7 @@ async def test_public_pending_and_job_control_preserve_real_thread_owner(
         response = await history_client.post(endpoint, json=with_message_run_operation_id({"message": {"content": content}, "run": {}}))
         assert response.status_code == 200, response.text
         data = response.json()["data"]
-        assert data["thread_id"] == data["dispatch"]["thread_id"] == thread
+        assert data["thread_id"] == thread
         return data
 
     async def request(method: str, endpoint: str, **kwargs):
@@ -264,10 +265,11 @@ async def test_public_pending_and_job_control_preserve_real_thread_owner(
         try:
             for thread in (main, child):
                 active[thread] = await send(thread, "执行真实工具并等待用户控制。")
+                assert active[thread]["disposition"] == "opened" and active[thread]["job_id"]
                 await asyncio.wait_for(entered[thread].wait(), 15)
                 queued[thread] = await send(thread, "保留精确 Thread 的排队消息。")
-                assert queued[thread]["status"] == "queued"
-            child_tail = await send(child, "通过 Job ID 取消的 child 队尾。")
+                assert queued[thread]["disposition"] == "queued" and queued[thread]["job_id"] is None
+            child_tail = await send(child, "通过消息身份撤回的 child 队尾。")
             aggregate = await request("GET", base + "/pending-requests")
             assert aggregate["thread_id"] is None
             expected = {queued[thread]["message_id"]: thread for thread in (main, child)}
@@ -290,17 +292,20 @@ async def test_public_pending_and_job_control_preserve_real_thread_owner(
             removed = await request("DELETE", base + f"/pending-requests/{queued[main]['message_id']}")
             assert removed["thread_id"] == main and removed["requests"] == []
 
-            cancelled = await request("POST", f"/api/v1/jobs/{child_tail['job_id']}/control", json={"action": "cancel"})
-            assert (cancelled["session_id"], cancelled["thread_id"], cancelled["job_id"], cancelled["status"]) == (
-                session_id, child, child_tail["job_id"], "cancelled",
-            )
+            tail_withdrawn = await request("POST", base + f"/threads/{child}/pending-requests/withdraw", json={
+                "message_ids": [child_tail["message_id"]],
+            })
+            assert tail_withdrawn["outcomes"] == {child_tail["message_id"]: "withdrawn"}
             remaining = await request("GET", base + "/pending-requests")
             assert [(row["message_id"], row["thread_id"]) for row in remaining["requests"]] == [(queued[child]["message_id"], child)]
-            cleared = await request("DELETE", base + "/pending-requests")
-            assert cleared["thread_id"] is None and cleared["requests"] == []
+            withdrawn = await request("POST", base + f"/threads/{child}/pending-requests/withdraw", json={
+                "message_ids": [queued[child]["message_id"]],
+            })
+            assert withdrawn["outcomes"] == {queued[child]["message_id"]: "withdrawn"}
+            assert withdrawn["snapshot"]["thread_id"] == child and withdrawn["snapshot"]["requests"] == []
             for thread, accepted in [(main, queued[main]), (child, queued[child]), (child, child_tail)]:
-                record = case.runner.saver.execution_queue_record(session_id, thread, accepted["job_id"])
-                assert record.phase == "terminal" and record.outcome == "cancelled"
+                receipt = await request("GET", base + f"/threads/{thread}/message-submissions/{accepted['operation_id']}")
+                assert receipt["accepted"]["disposition"] == "withdrawn"
 
             for thread in (main, child):
                 job_id = active[thread]["job_id"]

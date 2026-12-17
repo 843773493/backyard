@@ -14,6 +14,7 @@ from tests.integration.backend.sessions.rollout_context.test_agent_production_co
     factory_context,
     registry_db,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.support.rollout.workspace import (
     prepare_rollout_workspace,
 )
@@ -113,11 +114,11 @@ def test_conditional_source_follows_visible_tool_policy_and_preserves_sealed_ret
             assert manager.prepare_pending() == pending_before_retry
             assert saver.load_context_source_control_states(owner) == control_before_retry
             assert selection.snapshot("default") == chosen
-            assert len(saver.list_context_assemblies(session, thread)) == len(records)
+            assert len(read_retained_request_snapshots(saver._storage, session, thread)) == len(records)
 
         task = f"conditional-policy-{policy_key}-{step}"
         outbound = dispatch(task)
-        assemblies = saver.list_context_assemblies(session, thread)
+        assemblies = read_retained_request_snapshots(saver._storage, session, thread)
         assert len(assemblies) == step + 1
         snapshot = assemblies[-1]
         binding = snapshot.seal_binding

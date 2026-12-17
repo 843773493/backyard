@@ -1,4 +1,3 @@
-import type { SessionViewState } from "../state/sessionViewState";
 // 前端内部类型
 import type {
   Agent,
@@ -99,7 +98,7 @@ export interface ConversationView {
   turnItemsView?: "summary" | "full";
   rootLogicalItemOrdinal?: number;
   /** 后端 Turn 原始状态；status 是前端为展示折叠后的状态。 */
-  turnStatus?: JobStatus;
+  turnStatus?: JobStatus | "truncated";
   /** 原终态提交的失败事实；不从 Item 或工具 attempt 推断。 */
   turnFailure?: TurnSummary["failure"];
   firstModelRequest?: TurnSummary["first_model_request"];
@@ -205,7 +204,6 @@ export interface AppState {
   gatewayWorkspacesStale: boolean;
   browserViewScope?: string;
 
-  sessionViewStates: Map<string, SessionViewState>;
   uiSettings: WebUiSettings;
   uiSettingsLoaded: boolean;
   workspaceName: string | null;
@@ -215,7 +213,7 @@ export interface AppState {
   currentSession: Session | null;
   threadSelection: ThreadSelectionDTO | null;
   currentSessionWorkspaceId: string | null;
-  turnTimelinesBySession: Map<string, SessionTurnTimeline>;
+  turnTimelinesByThreadScope: Map<string, SessionTurnTimeline>;
   messageStreamsByTurnStream?: Map<string, MessageStreamState>;
   llmRequestLogs: LLMRequestLogSummaryDTO[];
   llmRequestLogsLoadedAt: string | null;
@@ -225,11 +223,11 @@ export interface AppState {
   sessionResourcesLoadedAt: string | null;
   sessionResourcesLoading: boolean;
   sessionResourcesError: string | null;
-  eventQueuesBySession: Map<string, FrontendReceivedEvent[]>;
-  sessionTraceHistoryBySession: Map<string, SessionTraceHistoryState>;
+  eventQueuesByThreadScope: Map<string, FrontendReceivedEvent[]>;
+  sessionTraceHistoryByThreadScope: Map<string, SessionTraceHistoryState>;
   pendingConversations: Map<string, ConversationView[]>;
   pendingQueueVersions: Map<string, Map<string, number>>;
-  activeJobIdsBySession: Map<string, string>;
+  activeJobIdsByThreadScope: Map<string, string>;
   status: string;
   error: string | null;
   isBootstrapping: boolean;

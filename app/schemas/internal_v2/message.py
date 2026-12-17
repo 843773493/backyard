@@ -70,13 +70,13 @@ class ChannelMessageSource(BaseModel):
 class RunOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    mode: RunMode = RunMode.single_agent
+    mode: Literal[RunMode.single_agent] = RunMode.single_agent
     agent_id: str | None = None
-    response_mode: str = "stream"
-    async_run: bool = Field(default=True, alias="async")
-    max_steps: int = 20
-    timeout_seconds: int = 600
-    context: dict[str, object] = Field(default_factory=dict)
+    response_mode: Literal["stream"] = "stream"
+    async_run: Literal[True] = Field(default=True, alias="async")
+    max_steps: Literal[20] = 20
+    timeout_seconds: Literal[600] = 600
+    context: dict[str, object] = Field(default_factory=dict, max_length=0)
     queue_dispatch_policy: ComposerDelivery = "after_execution"
 
 
@@ -161,6 +161,7 @@ class MessageReplayAttachmentSelection(BaseModel):
 
 
 class MessageReplayRequest(BaseModel):
+    operation_id: str | None = Field(default=None, min_length=1, max_length=200)
     action: TurnReplayAction
     content: str | None = None
     acknowledge_context_only: bool = False
@@ -169,8 +170,7 @@ class MessageReplayRequest(BaseModel):
     skill_selection: MessageSkillSelection | None = None
 
 
-class MessageReplayAccepted(MessageRunAccepted):
-    session_id: str
+class MessageReplayAccepted(ComposerInputAccepted):
     action: TurnReplayAction
     replaced_message_id: str
     workspace_changes_reverted: Literal[False] = False

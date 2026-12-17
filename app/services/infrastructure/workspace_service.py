@@ -247,6 +247,15 @@ class WorkspaceService:
         return WorkspaceFileRootsDTO(workspace_uri=self.file_paths.workspace_uri,
                                      filesystem_uri=filesystem_uri, filesystem_label=native.anchor)
 
+    async def file_display_path(self, uri: str, *, relative: bool) -> str:
+        """仅供用户复制；资源操作和持久引用仍使用原 URI。"""
+        def resolve() -> str:
+            with self.file_paths.access(uri):
+                native, _ = self.file_paths.resolve(uri, materialize=False)
+                return str(native.relative_to(self._workspace_root) if relative else native)
+
+        return await asyncio.to_thread(resolve)
+
     async def file_references(self, paths: list[str]) -> WorkspaceFileReferencesDTO:
         def resolve():
             return [self.file_paths.resolve(path, allow_empty=False, materialize=False)[1] for path in paths]

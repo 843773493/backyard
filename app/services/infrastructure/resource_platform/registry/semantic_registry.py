@@ -35,10 +35,12 @@ class ResourceRegistry:
         *,
         publication_lock: RLock | None = None,
         capture_validator: Callable[[ResourceRegistryCapture], None] | None = None,
+        declared_kinds: frozenset[str] = frozenset(),
     ) -> None:
         # MCP Owner 和全部 runtime Registry 共用这唯一一把发布锁。
         self._lock = publication_lock if publication_lock is not None else RLock()
         self._capture_validator = capture_validator
+        self._declared_kinds = declared_kinds
         self._descriptors: dict[str, SemanticResourceDescriptor] = {}
         self._snapshots: dict[str, ResourceSnapshot] = {}
         self._last_valid: dict[str, ResourceSnapshot] = {}
@@ -86,7 +88,7 @@ class ResourceRegistry:
             capture = ResourceRegistryCapture(
                 descriptors=descriptors,
                 snapshots=tuple(self._snapshots.values()),
-                resource_kinds=frozenset(item.resource_kind for item in descriptors),
+                resource_kinds=self._declared_kinds.union(item.resource_kind for item in descriptors),
             )
             if self._capture_validator is not None:
                 self._capture_validator(capture)
@@ -100,13 +102,6 @@ class ResourceRegistry:
         """返回当前全部已发布快照；组合读取使用 capture。"""
         with self._lock:
             return tuple(self._snapshots.values())
-
-    def resource_kinds(self) -> frozenset[str]:
-        """返回已登记的 resource kind 闭集，供 activation policy 校验。"""
-        with self._lock:
-            return frozenset(
-                descriptor.resource_kind for descriptor in self._descriptors.values()
-            )
 
     def publish(self, snapshot: ResourceSnapshot) -> ResourceSnapshot:
         """CAS 发布完整不可变值；同语义 revision 的成员变化仍须发布。"""

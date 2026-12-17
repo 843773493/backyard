@@ -36,6 +36,7 @@ from app.services.orchestration.execution_step.reminders import (
 from app.services.orchestration.execution_step.reminders import (
     internal_retry_message,
 )
+from app.services.orchestration.message_stream.tool_calls import ToolCallbackBinding
 
 EMPTY_RESPONSE_RETRY_LIMIT = 2
 CUSTOM_TOOL_RESPONSE_RETRY_LIMIT = 2
@@ -94,7 +95,7 @@ async def run_agent_with_retries(
     resolved_agent_id: str,
     config: dict[str, Any],
     next_input_messages: list[Any],
-    extension_skill_names_resolver: Callable[[str, str], tuple[str, ...]],
+    extension_skill_names_resolver: Callable[[ToolCallbackBinding, str], Awaitable[tuple[str, ...]]],
     publish: Callable[[str, dict[str, Any]], Awaitable[None]],
     workspace_root: Path,
     model_timeout_seconds: float | None,

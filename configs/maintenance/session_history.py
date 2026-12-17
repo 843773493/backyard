@@ -102,11 +102,20 @@ from app.core.session_control_store.migrations.v28_sqlite_to_v29_sqlite import (
     # boxteam.source:_THREAD_REASONING_EFFORT_SOURCE
     upgrade_control_to_v29,
 )
-from app.core.session_control_store.migrations.v29_sqlite_to_v30_sqlite import (
-    # boxteam.migrations:session.control.sqlite:29:30
+from app.core.session_control_store.migrations.v29_sqlite_to_v33_sqlite import (
+    UnmappedControlHistoryError,
+    require_control_upgrade_source,
+    # boxteam.migrations:session.control.sqlite:29:33
     # boxteam.plan:thread-deletion
     # boxteam.source:_THREAD_DELETION_SOURCE
-    upgrade_control_v29,
+    upgrade_control_v29_to_v33,
+)
+from app.core.session_control_store.migrations.v30_sqlite_to_v33_sqlite import (
+    require_v30_delete_receipt_targets,
+    # boxteam.migrations:session.control.sqlite:30:33
+    # boxteam.plan:thread-deletion
+    # boxteam.source:_PRECISE_THREAD_DELETION_SOURCE
+    upgrade_control_v30_to_v33,
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
     read_fence_row,
@@ -173,14 +182,12 @@ from app.services.infrastructure.rollout_context.storage.migrations.v40_sqlite_t
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v41_sqlite_to_v42_sqlite import (
     # boxteam.migrations:rollout.schema:41:42
+    # boxteam.plan:thread-notices
     # boxteam.source:_THREAD_NOTICES_SOURCE
     upgrade_rollout_v41,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v43_sqlite import (
-    # boxteam.migrations:rollout.schema:42:43
-    # boxteam.plan:rollout-manifests
-    # boxteam.source:_ROLLOUT_MANIFESTS_SOURCE
-    upgrade_rollout_v42,
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v82_sqlite import (
+    ROLLOUT_STORAGE_UPGRADES,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_FORMAT_VERSION,
@@ -226,14 +233,18 @@ TURNLESS_EXECUTION_INDEX_JOURNAL = ".session-turnless-execution-index-migration.
 _SESSION_NAMING_SOURCE = "3626846bf8caa858521ef31a11377c2ac6985169"
 _THREAD_NOTICES_SOURCE = "8736e8ac971c08435132fe277ed5b8fd553a00f3"
 THREAD_NOTICES_JOURNAL = ".thread-notices-history-migration.json"
-_ROLLOUT_MANIFESTS_SOURCE = "1fc779962ab5c42223cb4572e068a35924602632"
-ROLLOUT_MANIFESTS_JOURNAL = ".rollout-manifests-history-migration.json"
+LEGACY_ROLLOUT_MANIFESTS_JOURNAL = ".rollout-manifests-history-migration.json"
+ROLLOUT_STORAGE_JOURNAL = ".rollout-storage-migration.json"
 SESSION_NAMING_JOURNAL = ".session-naming-history-migration.json"
 _THREAD_REASONING_EFFORT_SOURCE = "9f4d0f0d3a2b4c5d6e7f8091a2b3c4d5e6f70819"
 THREAD_REASONING_EFFORT_JOURNAL = ".session-thread-reasoning-effort-migration.json"
 _THREAD_DELETION_SOURCE = "20b8a459125d71f836cf74f7844ef8ce8176f08a"
-THREAD_DELETION_JOURNAL = ".session-thread-deletion-migration.json"
-PENDING_DELETE_CONTROL_JOURNAL = ".session-pending-delete-control-migration.json"
+_PRECISE_THREAD_DELETION_SOURCE = "1fc779962ab5c42223cb4572e068a35924602632"
+_THREAD_DELETION_UPGRADES = {29: upgrade_control_v29_to_v33, 30: upgrade_control_v30_to_v33}
+LEGACY_THREAD_DELETION_JOURNAL = ".session-thread-deletion-migration.json"
+LEGACY_PENDING_DELETE_CONTROL_JOURNAL = ".session-pending-delete-control-migration.json"
+THREAD_DELETION_JOURNAL = ".session-thread-deletion-v33-migration.json"
+PENDING_DELETE_CONTROL_JOURNAL = ".session-pending-delete-control-v33-migration.json"
 
 
 @dataclass(frozen=True)
@@ -430,7 +441,8 @@ def _preview_rollout_indexes(
     for session_id, thread_id, path in _registered_rollout_indexes(workspace):
         jsonl = path.with_name("rollout.jsonl")
         with closing(_readonly(path)) as source:
-            if _rollout_index_version(source, path, session_id, thread_id) in {42, ROLLOUT_SCHEMA_VERSION}:
+            version = _rollout_index_version(source, path, session_id, thread_id)
+            if version in ROLLOUT_STORAGE_UPGRADES or version == ROLLOUT_SCHEMA_VERSION:
                 continue
             if needs_index(source, jsonl, session_id=session_id, thread_id=thread_id):
                 databases.append((path, partial(
@@ -455,7 +467,7 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
     for session_id, main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as source:
             version = source.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {27, 28, 29, SessionControlStore.SCHEMA_VERSION}:
+            if version not in {27, 28, *_THREAD_DELETION_UPGRADES, SessionControlStore.SCHEMA_VERSION}:
                 raise UnsupportedHistorySchemaError(f"会话命名升级不支持控制库 v{version}，保留原件: {control}")
             if version in {27, 28}:
                 databases.append((control, upgrade_control_to_v29))
@@ -464,7 +476,7 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
             jsonl = path.with_name("rollout.jsonl")
             with closing(_readonly(path)) as source:
                 version = _rollout_index_version(source, path, session_id, thread_id)
-                if version in {41, 42, ROLLOUT_SCHEMA_VERSION}:
+                if version in (41, *ROLLOUT_STORAGE_UPGRADES, ROLLOUT_SCHEMA_VERSION):
                     continue
                 if version != 40:
                     raise UnsupportedHistorySchemaError(f"会话命名升级不支持 rollout v{version}，保留原件: {path}")
@@ -477,20 +489,24 @@ def preview_rollout_schema_upgrades(
     workspace: Path,
 ) -> tuple[SessionHistoryPlan | None, SessionHistoryPlan | None]:
     notices = []
-    manifests = []
+    storage = []
+    oldest_storage_version = ROLLOUT_SCHEMA_VERSION
     for session_id, thread_id, path in _registered_rollout_indexes(workspace):
         with closing(_readonly(path)) as source:
             version = _rollout_index_version(source, path, session_id, thread_id)
         jsonl = path.with_name("rollout.jsonl")
         if version == 41:
             notices.append((path, partial(upgrade_rollout_v41, jsonl=jsonl)))
-        elif version == 42:
-            manifests.append((path, partial(upgrade_rollout_v42, jsonl=jsonl)))
+        elif version in ROLLOUT_STORAGE_UPGRADES:
+            _, upgrade = ROLLOUT_STORAGE_UPGRADES[version]
+            storage.append((path, partial(upgrade, jsonl=jsonl)))
+            oldest_storage_version = min(oldest_storage_version, version)
         elif version not in {40, ROLLOUT_SCHEMA_VERSION}:
             raise UnsupportedHistorySchemaError(f"会话历史升级不支持 rollout v{version}，保留原件: {path}")
     return (
         SessionHistoryPlan(workspace, tuple(notices), (), _THREAD_NOTICES_SOURCE) if notices else None,
-        SessionHistoryPlan(workspace, tuple(manifests), (), _ROLLOUT_MANIFESTS_SOURCE) if manifests else None,
+        SessionHistoryPlan(workspace, tuple(storage), (), ROLLOUT_STORAGE_UPGRADES[oldest_storage_version][0])
+        if storage else None,
     )
 
 
@@ -498,7 +514,7 @@ def preview_thread_notices(workspace: Path) -> SessionHistoryPlan | None:
     return preview_rollout_schema_upgrades(workspace)[0]
 
 
-def preview_rollout_manifests(workspace: Path) -> SessionHistoryPlan | None:
+def preview_rollout_storage(workspace: Path) -> SessionHistoryPlan | None:
     return preview_rollout_schema_upgrades(workspace)[1]
 
 
@@ -514,7 +530,7 @@ def preview_thread_reasoning_effort(workspace: Path) -> SessionHistoryPlan | Non
     for _session_id, _main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as source:
             version = source.execute("PRAGMA user_version").fetchone()[0]
-        if version in {29, SessionControlStore.SCHEMA_VERSION}:
+        if version in {*_THREAD_DELETION_UPGRADES, SessionControlStore.SCHEMA_VERSION}:
             continue
         if version not in {27, 28}:
             raise UnsupportedHistorySchemaError(
@@ -534,18 +550,34 @@ def preview_thread_deletion(workspace: Path) -> SessionHistoryPlan | None:
         if source.execute("PRAGMA user_version").fetchone()[0] != SessionCatalogStore.SCHEMA_VERSION:
             return None
     databases = []
+    source_commit = _PRECISE_THREAD_DELETION_SOURCE
     for _session_id, _main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as source:
             version = source.execute("PRAGMA user_version").fetchone()[0]
-        if version == 29:
-            databases.append((control, upgrade_control_v29))
-    return SessionHistoryPlan(workspace, tuple(databases), (), _THREAD_DELETION_SOURCE) if databases else None
+            if version not in _THREAD_DELETION_UPGRADES:
+                continue
+            _require_thread_deletion_source(source, control, version)
+            databases.append((control, _THREAD_DELETION_UPGRADES[version]))
+            if version == 29:
+                source_commit = _THREAD_DELETION_SOURCE
+    return SessionHistoryPlan(workspace, tuple(databases), (), source_commit) if databases else None
+
+
+def _require_thread_deletion_source(connection: sqlite3.Connection, control: Path, version: int) -> None:
+    try:
+        require_control_upgrade_source(connection)
+        if version == 30:
+            require_v30_delete_receipt_targets(connection)
+    except UnmappedControlHistoryError as error:
+        raise UnsupportedHistorySchemaError(f"{error}，保留原件: {control}") from error
 
 
 def _upgrade_deleting_control(connection: sqlite3.Connection) -> None:
-    if connection.execute("PRAGMA user_version").fetchone()[0] < 29:
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version in {27, 28}:
         upgrade_control_to_v29(connection)
-    upgrade_control_v29(connection)
+        version = 29
+    _THREAD_DELETION_UPGRADES[version](connection)
 
 
 def preview_pending_delete_controls(workspace: Path) -> SessionHistoryPlan | None:
@@ -590,8 +622,9 @@ def preview_pending_delete_controls(workspace: Path) -> SessionHistoryPlan | Non
                     version = before.execute("PRAGMA user_version").fetchone()[0]
                     if version == SessionControlStore.SCHEMA_VERSION:
                         continue
-                    if version not in {27, 28, 29}:
+                    if version not in {27, 28, *_THREAD_DELETION_UPGRADES}:
                         raise UnsupportedHistorySchemaError(f"待收尾删除不支持控制库 v{version}，保留原件: {control}")
+                    _require_thread_deletion_source(before, control, version)
                     main = before.execute("SELECT thread_id FROM thread_catalog WHERE kind='main'").fetchall()
                     if [row[0] for row in main] != [node["main_thread_id"]]:
                         raise ValueError(f"待收尾删除控制库与主 Thread 不符，保留原件: {session_id}")
@@ -629,7 +662,7 @@ def _registered_rollout_indexes(workspace: Path) -> Iterator[tuple[str, str, Pat
     for session_id, main, control in _registered_session_controls(workspace):
         with closing(_readonly(control)) as threads:
             version = threads.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {25, 27, 28, 29, SessionControlStore.SCHEMA_VERSION}:
+            if version not in {25, 27, 28, *_THREAD_DELETION_UPGRADES, SessionControlStore.SCHEMA_VERSION}:
                 raise ValueError(f"Rollout 索引预检不支持控制库 v{version}，保留原件: {control}")
             paths = _registered_session_rollouts(threads, control, main)
         for thread_id, path in paths:
@@ -790,8 +823,9 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
     format_notice = {
         _SESSION_NAMING_SOURCE: "备份 control v27 与 rollout v40，增加命名字段、Thread 思考强度列和派生索引；不改 canonical JSONL。",
         _THREAD_NOTICES_SOURCE: "备份 rollout v41，增加提示确认表；不改 canonical JSONL。",
-        _ROLLOUT_MANIFESTS_SOURCE: "备份 rollout v42，合并相同的上下文清单并移除重复的引用索引；不改 canonical JSONL。",
         _THREAD_REASONING_EFFORT_SOURCE: "备份 control v28，仅增加 Thread 思考强度列；消息、检查点与 canonical JSONL 不改写。",
+        _THREAD_DELETION_SOURCE: "备份 control v29／v30，升级 Thread 删除、Fork 引用索引和统一信箱，保留消息身份、顺序和正文。",
+        _PRECISE_THREAD_DELETION_SOURCE: "备份 control v30，保留原删除回执和收尾状态，升级 Fork 索引及统一信箱。",
         _TASK_TURNS_SOURCE: "完整原始 SQLite 和 JSONL 保存在 backup_root；只改写 canonical envelope 版本，保留正文与偏移。",
         _THREAD_COLLABORATION_SOURCE: "保留原通信 ID、载荷摘要、租约和回执；不改写消息正文。",
         _WORKSPACE_COPY_SOURCE: "保留目录、创建意图、冻结缓存路由及线程身份；不改写消息正文。",
@@ -801,8 +835,10 @@ def _prepare(plan: SessionHistoryPlan, journal_name: str) -> SessionHistoryJourn
         _REPLAY_HEADER_INDEX_SOURCE: "将 rollout SQLite v37 升至 v38 并保留原库，消息正文与提交偏移不变。",
         _TURNLESS_EXECUTION_INDEX_SOURCE: "将 rollout SQLite v38 升至 v39 并保留原库，消息正文与提交偏移不变。",
     }.get(plan.source_commit, "原 catalog 创建意图和 preimage、SQLite 与 Trace JSONL 全部保存在 backup_root；消息及请求正文不重写。")
+    if journal_name == ROLLOUT_STORAGE_JOURNAL:
+        format_notice = "备份原始 rollout SQLite，一次发布瘦身后的候选；canonical JSONL 不改写。"
     if journal_name == PENDING_DELETE_CONTROL_JOURNAL:
-        format_notice = "备份并升级待收尾删除的 control v27／v28。保留原删除 journal 和历史内容。"
+        format_notice = "备份并升级待收尾删除的 control v27 至 v30。保留原删除 journal 和历史内容。"
     return {"format_version": 1, "action": "session-history",
             "state": "prepared", "workspaces": [str(plan.workspace)],
             "source_commit": plan.source_commit, "discarded_trace_events": discarded,
@@ -893,7 +929,8 @@ def migrate_session_history(
     replay_header_index: bool = False, turnless_execution_index: bool = False, thread_collaboration: bool = False,
     workspace_copy: bool = False, session_naming: bool = False, thread_reasoning_effort: bool = False,
     pending_delete_control: bool = False, thread_notices: bool = False, thread_deletion: bool = False,
-    rollout_manifests: bool = False,
+    rollout_storage: bool = False, legacy_thread_deletion: bool = False,
+    legacy_pending_delete_control: bool = False, legacy_rollout_manifests: bool = False,
 ) -> dict[str, object] | None:
     workspace = workspace.expanduser().resolve()
     journal_name = ".session-history-migration.json"
@@ -943,14 +980,29 @@ def migrate_session_history(
     if thread_notices:
         journal_name = THREAD_NOTICES_JOURNAL
         plan_builder = preview_thread_notices
-    if rollout_manifests:
-        journal_name = ROLLOUT_MANIFESTS_JOURNAL
-        plan_builder = preview_rollout_manifests
+    if rollout_storage:
+        journal_name = ROLLOUT_STORAGE_JOURNAL
+        plan_builder = preview_rollout_storage
+    legacy_history_journal = None
+    if legacy_thread_deletion or thread_deletion:
+        legacy_history_journal = LEGACY_THREAD_DELETION_JOURNAL
+    elif legacy_pending_delete_control or pending_delete_control:
+        legacy_history_journal = LEGACY_PENDING_DELETE_CONTROL_JOURNAL
+    elif legacy_rollout_manifests or rollout_storage:
+        legacy_history_journal = LEGACY_ROLLOUT_MANIFESTS_JOURNAL
+    resume_legacy_history = legacy_thread_deletion or legacy_pending_delete_control or legacy_rollout_manifests
+    if resume_legacy_history:
+        assert legacy_history_journal is not None
+        journal_name = legacy_history_journal
     journal_path = workspace / ".boxteam" / journal_name
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
         _lock_databases([workspace / ".boxteam/state/workspace.sqlite"], stack)
         journal = cast(SessionHistoryJournal | None, json.loads(journal_path.read_bytes()) if journal_path.exists() else None)
+        if legacy_history_journal is not None and not resume_legacy_history:
+            legacy_journal = workspace / ".boxteam" / legacy_history_journal
+            if legacy_journal.exists() and json.loads(legacy_journal.read_bytes())["state"] != "completed":
+                raise ValueError(f"请先沿启动入口结算原历史迁移: {legacy_journal}")
         if journal is not None and journal["format_version"] != 1:
             raise ValueError("会话历史迁移 journal 版本未知，保留原件")
         if journal is not None and journal["workspaces"] != [str(workspace)]:
@@ -958,6 +1010,8 @@ def migrate_session_history(
         if journal is not None and journal["state"] == "restored" and not restore:
             raise ValueError("会话历史已显式回退，不自动反转原恢复方向")
         if journal is None:
+            if resume_legacy_history:
+                raise ValueError(f"冻结的旧历史迁移计划缺失: {journal_path}")
             if restore:
                 raise ValueError("没有可恢复的会话历史迁移原件")
             plan = plan_builder(workspace)
@@ -996,15 +1050,16 @@ if __name__ == "__main__":
     source.add_argument("--turnless-execution-index", action="store_true", help="核对或恢复启动使用的 v38→v39 无 Turn Item 执行索引升级")
     source.add_argument("--session-naming", action="store_true", help="预检或恢复 0.0.58 会话命名存储升级")
     source.add_argument("--thread-reasoning-effort", action="store_true", help="预检或恢复 Thread 思考强度列升级")
-    source.add_argument("--thread-deletion", action="store_true", help="预检或恢复子 Thread 删除的控制库 v29→v30 升级")
+    source.add_argument("--thread-deletion", action="store_true",
+                        help=f"预检或恢复子 Thread 删除的控制库 v29／v30→v{SessionControlStore.SCHEMA_VERSION} 升级")
     source.add_argument("--pending-delete-control", action="store_true", help="预检或恢复待收尾删除的旧会话控制库升级")
     source.add_argument("--thread-notices", action="store_true", help="预检或恢复 rollout v41→v42 提示确认升级")
-    source.add_argument("--rollout-manifests", action="store_true", help="预检或恢复 rollout v42→v43 上下文清单升级")
+    source.add_argument("--rollout-storage", action="store_true", help=f"预检或恢复 rollout v42／v43→v{ROLLOUT_SCHEMA_VERSION} 存储升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
-        if args.rollout_manifests:
-            plan = preview_rollout_manifests(workspace)
+        if args.rollout_storage:
+            plan = preview_rollout_storage(workspace)
         elif args.thread_notices:
             plan = preview_thread_notices(workspace)
         elif args.pending_delete_control:
@@ -1050,5 +1105,5 @@ if __name__ == "__main__":
                                          workspace_copy=args.workspace_copy, session_naming=args.session_naming,
                                          thread_reasoning_effort=args.thread_reasoning_effort, thread_deletion=args.thread_deletion,
                                          pending_delete_control=args.pending_delete_control, thread_notices=args.thread_notices,
-                                         rollout_manifests=args.rollout_manifests)
+                                         rollout_storage=args.rollout_storage)
     print(json.dumps(result, ensure_ascii=False))

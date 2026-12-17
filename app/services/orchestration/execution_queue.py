@@ -28,9 +28,11 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
     QueueOrderConflictError,
+    QueueWithdrawalOutcome,
 )
 from app.domain.itemized.execution_steering import ExecutionSteerSnapshot
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from app.domain.itemized.records import RuntimeNoticePayload, task_input_notice
 from app.schemas.internal_v2.attachment import AttachmentRef
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.pending_request import (
@@ -206,10 +208,14 @@ class ExecutionQueueService:
             message_id=entry.message_id, delivery=delivery, expected_revision=expected_revision,
         )
 
+    async def withdraw_composer_inputs(
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...],
+    ) -> dict[str, QueueWithdrawalOutcome]:
+        return await run_sync_shielded(self._owner.withdraw_composer_inputs, session_id, thread_id, message_ids)
+
     async def withdraw_composer(self, entry: ComposerPendingRecord) -> None:
-        if not await run_sync_shielded(
-            self._owner.withdraw_composer_input, entry.session_id, entry.thread_id, message_id=entry.message_id,
-        ):
+        results = await self.withdraw_composer_inputs(entry.session_id, entry.thread_id, (entry.message_id,))
+        if results.get(entry.message_id) != "withdrawn":
             raise QueueOrderConflictError("Composer 输入已不再等待")
 
     async def startup_state(self) -> tuple[tuple[ExecutionQueuePause, ...], tuple[ExecutionQueueRecord, ...]]:
@@ -285,18 +291,23 @@ class ExecutionQueueService:
     def _project_composer(self, entry: ComposerPendingRecord, *, position: int, version: int, waiting_reason: str | None) -> PendingRequestDTO:
         frozen = entry.projection_input
         assert frozen is not None  # 只有完整展示快照读取待发正文。
-        # 待发正文还不是历史 Item；只用已冻结身份与公共用户正文投影。
         payload = frozen.payload
-        display = (user_content_projection(payload["content"], payload)
-                   if isinstance(payload, dict) else user_content_projection(payload))
+        if entry.background_result:
+            notice = task_input_notice(payload)
+            display_part = None if isinstance(notice, str) else RuntimeNoticePayload.from_dict(notice).display_part
+            display = user_content_projection(display_part.text if display_part else "后台结果")
+        else:
+            display = (user_content_projection(payload["content"], payload)
+                       if isinstance(payload, dict) else user_content_projection(payload))
         return PendingRequestDTO(
             job_id=None, turn_id=None, execution_binding=None, operation_id=entry.operation_id,
             session_id=entry.session_id, thread_id=entry.thread_id, message_id=entry.message_id,
             queue_dispatch_policy=entry.queue_dispatch_policy, enqueue_sequence=entry.received_commit_id,
-            reorderable=True, position=position, snapshot_version=version, agent_id=frozen.agent_id,
+            reorderable=not entry.background_result, position=position, snapshot_version=version, agent_id=frozen.agent_id,
             waiting_reason=waiting_reason,
             gateway_id=frozen.gateway_id, request_id=frozen.request_id, created_at=datetime.fromisoformat(entry.created_at),
             updated_at=datetime.fromisoformat(entry.updated_at), content=display.visible_text,
+            task_trigger="follow_up" if entry.background_result else None,
             attachments=[AttachmentRef.model_validate(ref) for ref in display.attachments],
             message_created_at=frozen.created_at,
             message_metadata={"updated_at": frozen.created_at, "boxteam_model_plan_id": frozen.model_plan_id,
@@ -333,18 +344,16 @@ class ExecutionQueueService:
             raise ValueError("待处理摘要 limit 必须在 1..8 范围内")
         version, snapshots = await run_sync_shielded(self._read_scope, session_id, thread_id)
         entries = tuple(entry for _, snapshot in snapshots for entry in snapshot.entries)
-        pending = [entry for entry in entries if self._pending(entry)]
-        summaries = []
-        for entry in pending[:limit]:
-            if isinstance(entry, ComposerPendingRecord):
-                job_id, message_id, target, sequence = None, entry.message_id, entry.thread_id, entry.received_commit_id
-            else:
-                job_id, message_id = entry.cursor.admission.job_id, entry.input.message_id
-                target, sequence = entry.cursor.admission.thread_id, entry.cursor.commit_id
-            summaries.append(PendingRequestSummaryDTO(
-                job_id=job_id, message_id=message_id, thread_id=target, enqueue_sequence=sequence,
+        # 尚未准入的 Composer 输入由待发队列展示，历史启动摘要只投影真实 Job。
+        pending = [entry for entry in entries if isinstance(entry, ExecutionQueueRecord) and entry.phase == "queued"]
+        summaries = [
+            PendingRequestSummaryDTO(
+                job_id=entry.cursor.admission.job_id, message_id=entry.input.message_id,
+                thread_id=entry.cursor.admission.thread_id, enqueue_sequence=entry.cursor.commit_id,
                 queue_dispatch_policy=entry.queue_dispatch_policy, status="queued", updated_at=datetime.fromisoformat(entry.updated_at),
-            ))
+            )
+            for entry in pending[:limit]
+        ]
         return PendingRequestSummaryListDTO(
             session_id=session_id, thread_id=thread_id, active_job_id=self._active_job(entries), requests=summaries,
             request_count=len(pending), snapshot_version=version,

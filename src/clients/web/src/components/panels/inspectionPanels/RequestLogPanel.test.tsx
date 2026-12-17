@@ -72,6 +72,6 @@ describe("RequestLogPanel", () => {
 
     expect(html).toContain('role="alert"');
     expect(html).toContain("请求超时");
-    expect(html).toContain("重新读取请求日志");
+    expect(html).toContain('aria-label="重试"');
   });
 });

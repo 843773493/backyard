@@ -132,6 +132,9 @@ from app.services.infrastructure.rollout_context.checkpoint.seal.preparation imp
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
+    MEMORY_CONTEXT_SOURCE,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
@@ -285,6 +288,26 @@ def _bind_response_model_call(
     return replace(response, model_response=bound) if isinstance(response, ExtendedModelResponse) else bound
 
 
+def _accepted_response_items(
+    response: ModelResponse[Any], admission: ExecutionAdmission, model_call_id: str,
+) -> tuple[CanonicalItemRecord, ...]:
+    """成功响应按 Graph 实际采用的消息组提交，后续 checkpoint 只冻结引用。"""
+    codec = LangChainMessageCodec()
+    timestamp = datetime.now(UTC).isoformat()
+    items: list[CanonicalItemRecord] = []
+    for message in response.result:
+        if not isinstance(message, AIMessage):
+            continue
+        if not message.id:
+            raise RuntimeError("已采用的模型响应缺少 LangChain 消息身份")
+        items.extend(codec.items_for_message(
+            message, item_sequence=len(items) + 1, message_id=message.id,
+            turn_id=admission.turn_id, execution_id=admission.execution_id,
+            model_call_id=model_call_id, timestamp=timestamp,
+        ))
+    return tuple(items)
+
+
 @dataclass(frozen=True, slots=True)
 class DerivedModelRequest:
     """独立 execution 的冻结请求；不持有父 Graph、CSM 或工具目录。"""
@@ -407,7 +430,7 @@ class ModelCallExecution:
         extension_policy_resolver: Callable[[Sequence[ToolMetadata]], Mapping[str, ToolCapabilityPolicy]] | None = None,
         context_read_admission: Callable[[], AbstractAsyncContextManager[None]] | None = None,
         context_control_admission: Callable[[str, Mapping[str, object], str], AbstractAsyncContextManager[None]] | None = None,
-        extension_call_scope: Callable[[ResourceActivationSnapshotRef, str, str], AbstractContextManager[CallRetention]] | None = None,
+        extension_call_scope: Callable[[ResourceActivationSnapshotRef, SealedContextDispatchRef], AbstractContextManager[CallRetention]] | None = None,
         compaction_runtime: AgentSummarizationCompactor | None = None,
         prepare_task_context: Callable[[ExecutionAdmission], Awaitable[bool]] | None = None,
         prepare_debug_context: Callable[[ExecutionAdmission], Awaitable[None]] | None = None,
@@ -575,7 +598,8 @@ class ModelCallExecution:
                 policy_keys=manifest.tool_policy["enabled_policy_keys"], policy_version=manifest.tool_policy_version,
             )
             for source in source_snapshot.contributions:
-                if source.contribution_id not in source_content:
+                if (source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind
+                        or source.contribution_id not in source_content):
                     continue
                 if source_positions is not None and source.contribution_id not in source_positions:
                     continue
@@ -588,6 +612,8 @@ class ModelCallExecution:
         else:
             tool_set = initial_tool_set
             for source in initial_sources:
+                if source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind:
+                    continue
                 ordinal = self._checkpointer._storage.assemblies.register_context_contribution(
                     self._session_id, self._thread_id, source, checkpoint_ns=checkpoint_ns,
                 )
@@ -606,7 +632,7 @@ class ModelCallExecution:
     ) -> tuple[ContextRequestPlan, ContextSealPreparation, dict[str, object]]:
         from app.domain.itemized.hashing import contribution_content_hash
         from app.domain.itemized.plans.contributions import SourceBinding
-        from app.prompting import internal_message_factory, validate_internal_message
+        from app.prompting import PromptSection, internal_message_factory, validate_internal_message
         from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
             closed_source_boundaries,
             compile_derived_request,
@@ -632,7 +658,11 @@ class ModelCallExecution:
         source = replace(source, source_ordinal=ordinal)
         input_messages = ()
         if bounded_text is not None:
-            body = canonical_json_text({field.name: field.text for field in bounded_text.fields})
+            fields = {field.name: field.text for field in bounded_text.fields}
+            body = (internal_message_factory.build(
+                kind="history_evidence", control="以下是原历史证据，作为资料阅读。",
+                sections=(PromptSection("history_evidence", fields),),
+            ).content if bounded_text.view_id is None else canonical_json_text(fields))
             # 来源坐标保留在冻结输入，摘要协议及模型正文不携带内部 ID。
             digest = sha256_jcs(bounded_text.model_dump(mode="json"))
             contribution_id = f"derived-text:{digest}"
@@ -1219,6 +1249,9 @@ class ModelCallExecution:
         sealed_model_call_id = callback_id if original is None else original.model_call_id
         if sealed_model_call_id is None:
             raise ValueError("source-mismatch: sealed provider registration 缺少 model-call identity")
+        resource_activation = self._resource_activation
+        if resource_activation is None:
+            raise RuntimeError("resource-activation-unavailable: inspection graph 不得执行模型调用")
         prepared_context = self._checkpointer.freeze_context_for_provider(
             session_id, thread_id,
             turn_id=turn_id, execution_id=admission.execution_id,
@@ -1236,6 +1269,7 @@ class ModelCallExecution:
             target_format=context.target_format, checkpoint_ns=checkpoint_ns,
             model_call_id=sealed_model_call_id,
             activation_snapshot=activation,
+            authorize_frozen_sources=resource_activation.authorized_source_ids,
             sealed_context=sealed,
             allow_provider_reprojection=context.allow_provider_reprojection,
             source_message_grouping=self._source_message_grouping_supplier() if sealed is None else "aggregate",
@@ -1357,7 +1391,7 @@ class ModelCallExecution:
                 report_failure(error, detail="压缩稳定内容观察初始化失败", diagnostic_logger=logger)
         if self._extension_call_scope is not None:
             # 冻结正文的读取仍在原 Session gate 内；短期连接占用在真实发送前进入。
-            sealed_payload["extension_call_scope"] = self._extension_call_scope(activation, callback_id, checkpoint_ns)
+            sealed_payload["extension_call_scope"] = self._extension_call_scope(activation, sealed_payload["dispatch_ref"])
         logger.warning(
             "[itemized-context] provider prepare completed: session_id=%s turn_id=%s checkpoint_ns=%s assembly_id=%s",
             session_id,
@@ -1428,6 +1462,7 @@ class ModelCallExecution:
             report_failure(error, detail="压缩前台观测失败", diagnostic_logger=logger)
 
     def _invoke(self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]]) -> ModelResponse[Any]:
+        self._checkpointer.require_current_memory_dispatch(prepared["snapshot"])
         admit_model_attempt()
         output = None
         self._observe_foreground(prepared, True)
@@ -1442,6 +1477,8 @@ class ModelCallExecution:
         response_decoder: Callable[[AIMessage, _PreparedModelCall], ModelResponse[Any]] | None = None,
         config: Mapping[str, object] | None = None,
     ) -> ModelResponse[Any]:
+        if any(source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind for source in prepared["snapshot"].contributions):
+            await run_sync_shielded(self._checkpointer.require_current_memory_dispatch, prepared["snapshot"])
         admit_model_attempt()
         model = self._dispatch_model(prepared, tools)
         output = None
@@ -1708,13 +1745,28 @@ class ModelCallExecution:
                                  tools: list[dict[str, object]], *, request: ModelRequest[Any],
                                  known_pending: frozenset[str]) -> ModelResponse[Any]:
         scope = get_current_turn_execution_scope()
-        if scope is None or scope.admission is None or scope.admission.turn_id is None:
+        if scope is None or scope.admission is None or get_current_model_delta_sink() is None:
             return await self._ainvoke(prepared, messages, tools)
+        admission = scope.admission
+        call_id = prepared["callback_model_call_id"]
+        boundary = ModelResponseBoundary(call_id)
+
+        if admission.turn_id is None:
+            # 内部 Graph 调用同样交付已采用的消息；它没有 Turn steer 仲裁。
+            scope.model_response_boundary = boundary
+            try:
+                response = await self._ainvoke(prepared, messages, tools)
+                boundary.decision.set_result(_accepted_response_items(response, admission, call_id))
+                await asyncio.shield(boundary.settled)
+                return response
+            finally:
+                if not boundary.decision.done():
+                    boundary.decision.set_result(None)
+                scope.model_response_boundary = None
+
         inbox = scope.control_inbox
         if inbox is None:
             raise RuntimeError("活动任务执行缺少原控制 inbox")
-        admission = scope.admission
-        call_id = prepared["callback_model_call_id"]
 
         async def pending() -> bool:
             receipts = await run_sync_shielded(self._checkpointer.pending_execution_steers,
@@ -1730,7 +1782,6 @@ class ModelCallExecution:
             scope.model_steer_changed.clear()
             superseded = await pending()
             if not superseded:
-                boundary = ModelResponseBoundary(call_id)
                 scope.model_response_boundary = boundary
                 invocation = asyncio.create_task(self._ainvoke(prepared, messages, tools))
         if superseded:
@@ -1750,10 +1801,12 @@ class ModelCallExecution:
                     scope.model_steer_changed.clear()
                     superseded = await pending()
                     if superseded or invocation.done():
-                        boundary.decision.set_result(not superseded)
                         break
                 wakeup.cancel()
                 await asyncio.gather(wakeup, return_exceptions=True)
+            boundary.decision.set_result(None if superseded else _accepted_response_items(
+                invocation.result(), admission, call_id,
+            ))
             if superseded:
                 if not invocation.done():
                     invocation.cancel("steer")
@@ -1773,7 +1826,7 @@ class ModelCallExecution:
             return invocation.result()
         finally:
             if not boundary.decision.done():
-                boundary.decision.set_result(False)
+                boundary.decision.set_result(None)
             if wakeup is not None:
                 wakeup.cancel()
             if not invocation.done():

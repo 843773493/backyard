@@ -41,6 +41,7 @@ from tests.support.rollout.context_registry import (
 from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
 @pytest.mark.parametrize("factory_context", ["chat_completions", "responses"], indirect=True)
@@ -66,7 +67,7 @@ def test_internal_aggregates_keep_explicit_null_through_seal_restart_and_fork(
     assert registry.snapshot(MCP_TOOL_CATALOG_RESOURCE_ID).members == ()
 
     dispatch("aggregate-null-uri")
-    assembly = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    assembly = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     activation = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=assembly.assembly_id,
         plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
@@ -120,7 +121,7 @@ async def test_product_activation_cold_read_rejects_raw_locations_without_republ
     assert isinstance(first["job_id"], str)
     await _job(case, first["job_id"])
     saver = case.container.checkpointer
-    assembly = saver._storage.assemblies.list_context_assemblies(session, thread)[-1]
+    assembly = read_retained_request_snapshots(saver._storage, session, thread)[-1]
     original = saver.load_sealed_resource_activation(
         session, thread_id=thread, assembly_id=assembly.assembly_id,
         plan_hash=assembly.plan_hash, request_hash=assembly.request_hash,
@@ -132,7 +133,7 @@ async def test_product_activation_cold_read_rejects_raw_locations_without_republ
     rejections = []
     with closing(sqlite3.connect(sqlite_file_uri(storage.index_path(session, "", thread_id=thread)), uri=True)) as connection:
         policy_json, = connection.execute(
-            "SELECT activation_policy_json FROM resource_activation_snapshots WHERE activation_snapshot_id=?",
+            "SELECT activation_policy_json FROM resource_activation_snapshot_headers WHERE activation_snapshot_id=?",
             (original.activation_snapshot_id,),
         ).fetchone()
         policy = json.loads(policy_json)

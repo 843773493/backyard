@@ -30,7 +30,10 @@ from app.services.infrastructure.rollout_history.errors import (
     StaleTurnCursorError,
 )
 from app.services.infrastructure.rollout_history.paging import HistoryPageReadMixin
-from app.services.infrastructure.rollout_history.snapshot import IndexedHistory
+from app.services.infrastructure.rollout_history.snapshot import (
+    HistoryReadView,
+    IndexedHistory,
+)
 from app.services.mapping.itemized.history_turns.internal_execution import (
     build_internal_execution_history,
 )
@@ -134,9 +137,10 @@ class _HistoryHarness(HistoryPageReadMixin):
         self._context_reader = context_reader
         self.pages: list[dict[str, object]] = []
 
-    def _indexed_page(
+    def _project_page(
         self,
         _session_id: str,
+        _view: HistoryReadView,
         spans: list[object],
         **kwargs: object,
     ) -> dict[str, object]:
@@ -150,6 +154,10 @@ class _HistorySetup:
     reader: _HistoryHarness
     indexed_history: IndexedHistory
     snapshot: SimpleNamespace
+
+    def view(self, local: IndexedHistory | None = None) -> HistoryReadView:
+        return HistoryReadView(self.reader._context_reader, thread_id=self.snapshot.thread_id,
+                               local=local if local is not None else self.indexed_history)
 
 
 @pytest.fixture
@@ -271,7 +279,6 @@ def test_internal_only_tail_returns_safe_typed_display_and_composite_cursor(
     history_setup: _HistorySetup,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
     reader._context_reader.bounds = HistorySnapshotBounds(
         view_id="view-1",
         history_view_revision=7,
@@ -286,7 +293,7 @@ def test_internal_only_tail_returns_safe_typed_display_and_composite_cursor(
     page = reader._load_indexed_history(
         "session-1",
         TurnHistoryLoadRequest(direction="tail"),
-        indexed,
+        history_setup.view(),
         policy=None,
     )
 
@@ -394,7 +401,6 @@ def test_tail_cursor_anchor_only_tracks_non_exhausted_lane(
     expected_item: int | None,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
     reader._context_reader.turn_pages["tail"] = [[(_turn_row("turn-2", 2),), turn_has_more]]
     reader._context_reader.internal_pages["before"] = [
         InternalExecutionHistoryPage(
@@ -406,7 +412,7 @@ def test_tail_cursor_anchor_only_tracks_non_exhausted_lane(
     page = reader._load_indexed_history(
         "session-1",
         TurnHistoryLoadRequest(direction="tail", include=["internal"]),
-        indexed,
+        history_setup.view(),
         policy=None,
     )
 
@@ -423,7 +429,6 @@ def test_default_anchor_include_reads_internal_history(
     history_setup: _HistorySetup,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
     entry = _entry(80, logical_item_ordinal=20)
     reader._context_reader.internal_pages["before"] = [
         InternalExecutionHistoryPage((entry,), False)
@@ -432,7 +437,7 @@ def test_default_anchor_include_reads_internal_history(
     page = reader._load_indexed_history(
         "session-1",
         TurnHistoryLoadRequest(direction="before"),
-        indexed,
+        history_setup.view(),
         policy=None,
     )
 
@@ -452,7 +457,6 @@ def test_continuation_queries_both_lanes_from_independent_anchors(
     expected_query_direction: str,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
     snapshot = history_setup.snapshot
     anchor_direction = "before" if direction == "before" else "after"
     reader._context_reader.turn_pages[anchor_direction] = [
@@ -475,7 +479,7 @@ def test_continuation_queries_both_lanes_from_independent_anchors(
     page = reader._load_indexed_history(
         "session-1",
         TurnHistoryLoadRequest(direction=direction, cursor=cursor),
-        indexed,
+        history_setup.view(),
         policy=None,
     )
 
@@ -495,7 +499,7 @@ def test_around_uses_nearest_turn_pages_across_ordinal_gaps(
     history_setup: _HistorySetup,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
+    reader._context_reader.bounds = replace(reader._context_reader.bounds, upper_turn_ordinal=12)
     reader._context_reader.around_rows = [_turn_row("turn-anchor", 9)]
     reader._context_reader.turn_pages["before"] = [
         ([_turn_row("turn-3", 3), _turn_row("turn-6", 6)], True)
@@ -518,7 +522,7 @@ def test_around_uses_nearest_turn_pages_across_ordinal_gaps(
             after_turns=1,
             include=["internal"],
         ),
-        indexed,
+        history_setup.view(),
         policy=None,
     )
 
@@ -537,7 +541,6 @@ def test_cursor_rejects_changed_include_and_stale_history_revision(
     current_view_id: str,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
     snapshot = history_setup.snapshot
     cursor = _cursor(
         reader,
@@ -556,7 +559,7 @@ def test_cursor_rejects_changed_include_and_stale_history_revision(
                 cursor=cursor,
                 include=["internal"],
             ),
-            indexed,
+            history_setup.view(),
             policy=None,
         )
 
@@ -580,7 +583,7 @@ def test_cursor_rejects_changed_include_and_stale_history_revision(
         reader._load_indexed_history(
             "session-1",
             TurnHistoryLoadRequest(direction="before", cursor=stale),
-            replace(indexed, view_id=current_view_id),
+            history_setup.view(replace(history_setup.indexed_history, view_id=current_view_id)),
             policy=None,
         )
 
@@ -598,12 +601,12 @@ def test_cursor_direction_mismatch_remains_invalid_after_snapshot_drift(
     request_direction: str,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
     snapshot = history_setup.snapshot
     cursor = _cursor(
         reader, snapshot, direction=cursor_direction,
         turn_ordinal=4, logical_item_ordinal=80,
     )
+    indexed = history_setup.indexed_history
     if drift == "projection_epoch":
         indexed = replace(indexed, projection_epoch=4)
     else:
@@ -614,12 +617,12 @@ def test_cursor_direction_mismatch_remains_invalid_after_snapshot_drift(
     with pytest.raises(InvalidTurnCursorError, match="direction 与请求不一致"):
         reader._load_indexed_history(
             "session-1", TurnHistoryLoadRequest(direction=request_direction, cursor=cursor),
-            indexed, policy=None,
+            history_setup.view(indexed), policy=None,
         )
     with pytest.raises(StaleTurnCursorError) as error:
         reader._load_indexed_history(
             "session-1", TurnHistoryLoadRequest(direction=cursor_direction, cursor=cursor),
-            indexed, policy=None,
+            history_setup.view(indexed), policy=None,
         )
     assert error.value.detail.reason == drift
     assert reader._context_reader.turn_queries == []
@@ -653,7 +656,6 @@ def test_cursor_rejects_physical_item_sequence_shape(
     history_setup: _HistorySetup,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
     snapshot = history_setup.snapshot
     current = reader._decode_cursor_payload(
         _cursor(
@@ -674,7 +676,7 @@ def test_cursor_rejects_physical_item_sequence_shape(
         reader._load_indexed_history(
             "session-1",
             TurnHistoryLoadRequest(direction="before", cursor=old_shape),
-            indexed,
+            history_setup.view(),
             policy=None,
         )
 
@@ -696,7 +698,7 @@ def test_cursor_rejects_previous_or_non_integer_version_before_reading(
     with pytest.raises(InvalidTurnCursorError, match="版本不受支持"):
         reader._load_indexed_history(
             "session-1", TurnHistoryLoadRequest(direction="before", cursor=cursor),
-            history_setup.indexed_history, policy=None,
+            history_setup.view(), policy=None,
         )
     assert reader._context_reader.turn_queries == []
     assert reader._context_reader.internal_queries == []
@@ -717,7 +719,7 @@ def test_cursor_rejects_part_coordinate_in_current_version(
     with pytest.raises(InvalidTurnCursorError, match="字段非法"):
         reader._load_indexed_history(
             "session-1", TurnHistoryLoadRequest(direction="before", cursor=cursor),
-            history_setup.indexed_history, policy=None,
+            history_setup.view(), policy=None,
         )
     assert reader._context_reader.turn_queries == []
     assert reader._context_reader.internal_queries == []
@@ -748,13 +750,12 @@ def test_cursor_rejects_sibling_thread_even_with_same_session_and_revision(
     history_setup: _HistorySetup,
 ) -> None:
     reader = history_setup.reader
-    indexed = history_setup.indexed_history
     snapshot = history_setup.snapshot
     cursor = _cursor(reader, snapshot, direction="before", turn_ordinal=4, logical_item_ordinal=80)
     snapshot.thread_id = "sibling-thread"
     with pytest.raises(InvalidTurnCursorError, match="历史游标不属于当前 rollout"):
         reader._load_indexed_history(
-            "session-1", TurnHistoryLoadRequest(direction="before", cursor=cursor), indexed, policy=None,
+            "session-1", TurnHistoryLoadRequest(direction="before", cursor=cursor), history_setup.view(), policy=None,
         )
     assert reader._context_reader.turn_queries == []
     assert reader._context_reader.internal_queries == []

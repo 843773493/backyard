@@ -47,9 +47,16 @@ try {
     await openTarget(second);
     await expect(existing).toBeVisible();
     const menu = await openMenu(first, fixture.original);
-    await menu.getByRole("menuitem", { name: "迁移工作区数据…" }).click();
-    const dialog = first.getByRole("dialog").filter({ hasText: "迁移工作区数据" });
-    await dialog.getByLabel("复制到").selectOption({ label: fixture.target.name });
+    await menu.getByRole("menuitem", { name: "复制会话到其他工作区…" }).click();
+    const dialog = first.getByRole("dialog").filter({ hasText: "复制会话到其他工作区" });
+    const target = dialog.getByRole("button", { name: "复制到" });
+    await target.press("Enter");
+    await expect(dialog.getByRole("listbox", { name: "复制到" })).toBeFocused();
+    await first.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await expect(target).toBeFocused();
+    await target.click();
+    await dialog.locator(".boxteam-search-dropdown").getByText(fixture.target.name, { exact: true }).click();
     await dialog.getByRole("button", { name: "预览范围" }).click();
     await expect(dialog.getByText("3 个会话（3 个已归档），1 个文件夹")).toBeVisible();
     // 让真实 Gateway 拒绝过期预览；没有回执的首次拒绝不能把目标锁死。
@@ -63,7 +70,7 @@ try {
     const rejected = first.waitForResponse(response => migrationEndpoint(new URL(response.url())) && response.request().method() === "PUT");
     await dialog.getByRole("button", { name: "确认复制" }).click();
     expect((await rejected).status()).toBe(409);
-    await expect(dialog.getByLabel("复制到")).toBeEnabled();
+    await expect(target).toBeEnabled();
     await first.unroute(migrationEndpoint, staleConfirmation);
     await dialog.getByRole("button", { name: "预览范围" }).click();
     await expect(dialog.getByText("3 个会话（3 个已归档），1 个文件夹")).toBeVisible();

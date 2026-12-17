@@ -12,13 +12,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
-import psutil
 from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.config_migration_guard import require_settled_migration_journal
 from app.core.sqlite_state import Migration, SQLiteStateDatabase, sqlite_file_uri
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.control.gateway_state import _GATEWAY_MIGRATIONS
+from app.services.infrastructure.config.recovery import live_gateway_generations
 from app.services.infrastructure.external_resource_leases.database import (
     retire_empty_legacy_ledger,
 )
@@ -36,10 +36,13 @@ from configs.maintenance.session_creation_envelope_repair import (
 )
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
+    LEGACY_PENDING_DELETE_CONTROL_JOURNAL,
+    LEGACY_ROLLOUT_MANIFESTS_JOURNAL,
+    LEGACY_THREAD_DELETION_JOURNAL,
     PENDING_DELETE_CONTROL_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
     REQUEST_BUDGET_INDEX_JOURNAL,
-    ROLLOUT_MANIFESTS_JOURNAL,
+    ROLLOUT_STORAGE_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
@@ -51,8 +54,8 @@ from configs.maintenance.session_history import (
     UnsupportedHistorySchemaError,
     migrate_session_history,
     preview_pending_delete_controls,
-    preview_rollout_manifests,
     preview_rollout_schema_upgrades,
+    preview_rollout_storage,
     preview_session_archive,
     preview_session_naming,
     preview_thread_deletion,
@@ -159,8 +162,11 @@ def prepare_startup_migrations(
         "workspace_copy": WORKSPACE_COPY_JOURNAL,
         "session_naming": SESSION_NAMING_JOURNAL,
         "thread_notices": THREAD_NOTICES_JOURNAL,
-        "rollout_manifests": ROLLOUT_MANIFESTS_JOURNAL,
+        "legacy_rollout_manifests": LEGACY_ROLLOUT_MANIFESTS_JOURNAL,
+        "rollout_storage": ROLLOUT_STORAGE_JOURNAL,
         "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
+        "legacy_thread_deletion": LEGACY_THREAD_DELETION_JOURNAL,
+        "legacy_pending_delete_control": LEGACY_PENDING_DELETE_CONTROL_JOURNAL,
         "thread_deletion": THREAD_DELETION_JOURNAL,
         "pending_delete_control": PENDING_DELETE_CONTROL_JOURNAL,
         "fork_indexes": FORK_INDEX_JOURNAL,
@@ -169,7 +175,7 @@ def prepare_startup_migrations(
     }
     current_history_upgrades: dict[str, list[Path]] = {
         "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [], "thread_deletion": [],
-        "pending_delete_control": [], "thread_notices": [], "rollout_manifests": [],
+        "pending_delete_control": [], "thread_notices": [], "rollout_storage": [],
     }
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
@@ -201,10 +207,11 @@ def prepare_startup_migrations(
                 and preview_thread_reasoning_effort(root) is not None
             )
             thread_deletion_upgrade = index_states["thread_deletion"] in {None, "completed"} and (
-                index_states["thread_reasoning_effort"] in {None, "completed"}
+                index_states["legacy_thread_deletion"] in {None, "completed"}
+                and index_states["thread_reasoning_effort"] in {None, "completed"}
                 and preview_thread_deletion(root) is not None
             )
-            notice_plan, manifest_plan = (
+            notice_plan, storage_plan = (
                 preview_rollout_schema_upgrades(root)
                 if not archive_upgrade and not copy_upgrade
                 and all(value in {None, "completed"} for value in index_states.values())
@@ -213,11 +220,12 @@ def prepare_startup_migrations(
             notice_upgrade = index_states["thread_notices"] in {None, "completed"} and (
                 naming_upgrade or notice_plan is not None
             )
-            manifest_upgrade = index_states["rollout_manifests"] in {None, "completed"} and (
-                notice_upgrade or manifest_plan is not None
+            rollout_upgrade = index_states["rollout_storage"] in {None, "completed"} and (
+                notice_upgrade or storage_plan is not None
             )
             delete_control_upgrade = (
                 index_states["pending_delete_control"] in {None, "completed"}
+                and index_states["legacy_pending_delete_control"] in {None, "completed"}
                 and preview_pending_delete_controls(root) is not None
             )
         except (_StartupSQLiteSchemaError, UnsupportedHistorySchemaError) as error:
@@ -245,7 +253,7 @@ def prepare_startup_migrations(
                   or (key == "thread_deletion" and thread_deletion_upgrade)
                   or (key == "pending_delete_control" and delete_control_upgrade)
                   or (key == "thread_notices" and notice_upgrade)
-                  or (key == "rollout_manifests" and manifest_upgrade)):
+                  or (key == "rollout_storage" and rollout_upgrade)):
                 if index_state == "completed":
                     raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
                 current_history_upgrades[key].append(root)
@@ -313,10 +321,7 @@ def prepare_startup_migrations(
             with closing(sqlite3.connect(sqlite_file_uri(gateway_root / "gateway.sqlite") + "?mode=ro", uri=True)) as connection:
                 live_generations = {
                     f"gateway_runtime_generation:{generation}"
-                    for generation, pid in connection.execute(
-                        "SELECT generation_id,process_id FROM gateway_runtime_generation "
-                        "WHERE state NOT IN ('closed','failed') AND process_id IS NOT NULL"
-                    ) if psutil.pid_exists(pid)
+                    for generation, _ in live_gateway_generations(connection)
                 }
         connection_upgrades = {item.key for item in plan.inputs if item.kind == "connection_identity" and item.config_version == 3}
         identity = replace(identity, blockers=tuple(
@@ -403,7 +408,7 @@ def prepare_startup_migrations(
             ("thread_deletion", preview_thread_deletion, roots),
             ("pending_delete_control", preview_pending_delete_controls, roots),
             ("thread_notices", preview_thread_notices, recovered_rollout_roots),
-            ("rollout_manifests", preview_rollout_manifests, recovered_rollout_roots),
+            ("rollout_storage", preview_rollout_storage, recovered_rollout_roots),
         ):
             for root in candidates:
                 journal = root / ".boxteam" / history_journals[key]

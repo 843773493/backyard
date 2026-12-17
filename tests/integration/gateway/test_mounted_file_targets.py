@@ -59,6 +59,10 @@ async def test_three_file_inputs_keep_mount_owner_and_external_native_target(
         assert address.scope == "workspace" and address.scope_id == workspace["workspace_id"]
 
     async def read_and_update(index: int) -> None:
+        for relative, expected in ((True, name), (False, str(targets[index]))):
+            display = await case.data("GET", "/api/v1/workspace/files/display-path", headers=headers[index],
+                                      params={"uri": uris[index], "relative": relative})
+            assert display == expected
         for step, value in enumerate((name, str(targets[index]), uris[index])):
             current = await case.data("GET", "/api/v1/workspace/files/content",
                                       headers=headers[index], params={"path": value})

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import shutil
-import sqlite3
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
 from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
@@ -14,12 +14,15 @@ from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.exceptions import NotFoundError
 from app.core.filesystem import fsync_directory
 from app.core.key_lock_pool import KeyLockPool
-from app.core.session_control_primitives import CONTROL_DATABASE_NAME
-from app.core.session_control_store import SessionControlStore
 from app.core.session_control_thread_catalog.deletion import (
     DeleteIdentity,
+    ThreadDeleteIntent,
+    ThreadDeleteReceipt,
+    committed_delete,
     delete_receipt,
     pending_deletions,
+    plan_thread_delete,
+    read_thread_delete_scope,
     record_cleanup,
     record_resources_drained,
     register_thread_delete,
@@ -33,41 +36,45 @@ from app.schemas.internal_v2.session import ThreadDeleteRequest, ThreadDeleteRes
 from app.schemas.internal_v2.session_navigation.operations import (
     NavigationMutationReceiptDTO,
 )
+from app.services.mapping.thread_deletion import thread_delete_result
 
 if TYPE_CHECKING:
-    from app.abstractions.session_subagent import OwnerThreadCreationFactoryProtocol
-    from app.services.business.session_service import SessionService
+    from app.core.session_catalog_resolver import SessionCatalogPathResolver
+    from app.core.session_control_store import SessionControlStore
 
 logger = logging.getLogger(__name__)
-BindingCommit = Callable[[sqlite3.Connection], None]
-DeleteParticipant = Callable[[SessionControlStore, str, str, str], BindingCommit | None]
-
-
-def thread_delete_result(session_id: str, row: sqlite3.Row) -> ThreadDeleteResultDTO:
-    return ThreadDeleteResultDTO(session_id=session_id, **dict(row))
-
-
-def _identity(row: sqlite3.Row) -> DeleteIdentity:
-    return row["gateway_id"], row["actor"], row["operation_id"]
 
 
 class ThreadDeletionService:
     def __init__(
-        self, sessions: SessionService, factory: OwnerThreadCreationFactoryProtocol,
-        cleanup: Callable[[str, str], Awaitable[None]], participants: tuple[DeleteParticipant, ...],
+        self, resolver: SessionCatalogPathResolver,
+        open_control: Callable[[str, bool], AbstractContextManager[SessionControlStore]],
+        cleanup: Callable[[str, str], Awaitable[None]],
         queue_revision: Callable[[str, str], int],
         covering_delete: Callable[[str], NavigationMutationReceiptDTO | None],
     ) -> None:
-        self._sessions = sessions
-        self._factory = factory
+        self._resolver = resolver
+        self._admit_delete = resolver.directory_write_admission
+        self._open_control = open_control
         self._cleanup = cleanup
-        self._participants = participants
+        self._commit_listeners: list[Callable[[str], None]] = []
         self._queue_revision = queue_revision
         self._covering_delete = covering_delete
-        self._scope = LifetimeScope(f"thread-deletion:{sessions.workspace_id}")
+        self._scope = LifetimeScope(f"thread-deletion:{resolver.workspace_id}")
         self._running: set[tuple[str, DeleteIdentity]] = set()
         self._locks = KeyLockPool()
-        self._gate = SessionLifecycleGate(sessions.path_resolver.sessions_root)
+        self._gate = SessionLifecycleGate(resolver.sessions_root)
+
+    def register_commit_listener(self, listener: Callable[[str], None]) -> None:
+        self._commit_listeners.append(listener)
+
+    def committed_operations(self, session_id: str, thread_ids: tuple[str, ...]) -> dict[str, str]:
+        """按精确目标读取已提交的删除操作，物理收尾不影响结果。"""
+        with self._open_control(session_id, True) as control:
+            return {
+                thread_id: row.operation_id for thread_id in thread_ids
+                if (row := committed_delete(control, thread_id)) is not None
+            }
 
     async def delete(
         self, session_id: str, thread_id: str, request: ThreadDeleteRequest, *, gateway_id: str, actor: str,
@@ -78,30 +85,25 @@ class ThreadDeletionService:
 
         async def admit() -> None:
             nonlocal result
-            async with self._sessions.archive_admission(session_id, require_active=False):
+            async with self._admit_delete(session_id):
                 result = await run_sync_shielded(self._register, session_id, thread_id, identity, request)
                 if result.state == "deleting":
                     self._schedule(session_id, result.thread_id, identity)
+                    for listener in self._commit_listeners:
+                        listener(session_id)
 
         await run_cleanup_shielded(admit, propagate_cancel=True)
         return result
 
-    def _find_receipt(self, session_id: str, identity: DeleteIdentity) -> sqlite3.Row | None:
-        resolver = self._sessions.path_resolver
+    def _find_receipt(self, session_id: str, identity: DeleteIdentity) -> ThreadDeleteReceipt | None:
         try:
-            node = resolver.catalog_store.get_node(session_id)
-        except KeyError:
+            with self._open_control(session_id, True) as control:
+                return delete_receipt(control, identity)
+        except (KeyError, NotFoundError):
             return None
-        if node.storage_relative_locator is None:
-            return None
-        path = resolver.catalog_store.resolve_session_locator(node.storage_relative_locator) / CONTROL_DATABASE_NAME
-        if node.state != "active" and not path.is_file():
-            return None
-        with self._factory.for_owner_session(session_id, read_only=True) as owner:
-            return delete_receipt(owner.control_store, identity)
 
     async def read(self, session_id: str, thread_id: str, identity: DeleteIdentity) -> ThreadDeleteResultDTO | None:
-        async with self._sessions.archive_admission(session_id, require_active=False):
+        async with self._admit_delete(session_id):
             return await run_sync_shielded(self._replay, session_id, thread_id, identity)
 
     def _replay(
@@ -112,7 +114,7 @@ class ThreadDeletionService:
         if child is not None and child.state == "rejected":
             return child
         try:
-            self._sessions.assert_session_active(session_id)
+            self._resolver.require_active_session(session_id)
         except (SessionDeletionPendingError, NotFoundError):
             pass
         else:
@@ -130,72 +132,67 @@ class ThreadDeletionService:
 
     @staticmethod
     def _match_receipt(
-        session_id: str, thread_id: str, row: sqlite3.Row, request: ThreadDeleteRequest | None,
+        session_id: str, thread_id: str, row: ThreadDeleteReceipt, request: ThreadDeleteRequest | None,
     ) -> ThreadDeleteResultDTO:
-        if row["thread_id"] != thread_id or (request is not None and (
-            row["expected_session_revision"], row["expected_thread_revision"],
-        ) != (request.expected_session_node_revision, request.expected_thread_catalog_revision)):
+        if row.thread_id != thread_id or (request is not None and (
+            row.expected_session_revision, row.expected_thread_revision, row.preview_operation_id,
+        ) != (request.expected_session_node_revision, request.expected_thread_catalog_revision, request.preview_operation_id)):
             raise SessionArchiveConflictError("operation_conflict", session_id, thread_id, "同一删除操作的输入已变化")
-        return thread_delete_result(session_id, row)
+        return thread_delete_result(session_id, row, impact_tree=row.impact_tree)
 
     def _register(self, session_id: str, thread_id: str, identity: DeleteIdentity,
                   request: ThreadDeleteRequest) -> ThreadDeleteResultDTO:
-        resolver = self._sessions.path_resolver
+        resolver = self._resolver
         try:
-            self._sessions.assert_session_active(session_id)
+            self._resolver.require_active_session(session_id)
         except (SessionDeletionPendingError, NotFoundError):
             previous = self._replay(session_id, thread_id, identity, request)
             if previous is None:
                 raise
             return previous
-        with self._factory.for_owner_session(session_id) as owner:
-            control = owner.control_store
-            previous = delete_receipt(control, identity)
-            if previous is not None:
-                return self._match_receipt(session_id, thread_id, previous, request)
-            rejection = None
-            settlements: list[BindingCommit] = []
-            try:
-                target = control.require_thread_archive_open(session_id, thread_id, allow_archived=True)
-                if target["kind"] != "child":
-                    raise SessionArchiveConflictError("main_thread", session_id, thread_id, "主 Thread 随会话删除")
-                if resolver.get_node(session_id).node_revision != request.expected_session_node_revision:
-                    raise SessionArchiveConflictError("stale_session_catalog", session_id, thread_id, "会话目录已更新")
-                if control.get_thread_catalog_revision() != request.expected_thread_catalog_revision:
-                    raise SessionArchiveConflictError("stale_thread_catalog", session_id, thread_id, "Thread 目录已更新")
-                resolver.resolve_thread_node(session_id, thread_id, control=control)
-                claim_id = resolver.catalog_store.blocking_thread_retention_claim(session_id, thread_id)
-                if claim_id is not None:
-                    raise SessionArchiveConflictError("fork_retention", session_id, thread_id, f"Thread 仍被 Fork 保留: {claim_id}")
-            except SessionArchiveConflictError as error:
-                rejection = (error.code, str(error))
-            except KeyError as error:
-                rejection = ("thread_not_found", str(error))
-            except RuntimeError as error:
-                rejection = ("target_unverified", str(error))
-
-            if rejection is None:
-                for check in self._participants:
+        intent = ThreadDeleteIntent(
+            identity, thread_id, request.expected_session_node_revision,
+            request.expected_thread_catalog_revision, request.preview_operation_id,
+        )
+        with self._open_control(session_id, False) as control:
+            def validate_targets(targets: tuple[str, ...]) -> tuple[str, str] | None:
+                if resolver.get_node(session_id).node_revision != intent.expected_session_revision:
+                    return "stale_session_catalog", "会话目录已更新"
+                for target_id in targets:
                     try:
-                        commit = check(control, session_id, thread_id, request.operation_id)
-                    except Exception as error:
-                        logger.warning("删除参与者 %s 未通过: %s", check, error, exc_info=True)
-                        rejection = ("binding_blocked", str(error))
-                        break
-                    if commit is not None:
-                        settlements.append(commit)
+                        target = control.require_thread_archive_open(session_id, target_id, allow_archived=True)
+                        if target["kind"] != "child":
+                            return "main_thread", "主 Thread 随会话删除"
+                        resolver.resolve_thread_node(session_id, target_id, control=control)
+                        claim_id = resolver.catalog_store.blocking_thread_retention_claim(session_id, target_id)
+                        if claim_id is not None:
+                            return "fork_retention", f"Thread {target_id} 仍被 Fork 保留: {claim_id}"
+                    except SessionArchiveConflictError as error:
+                        current = committed_delete(control, target_id) if error.code == "thread_deleted" else None
+                        if current is not None and current.state == "deleting":
+                            return "thread_deletion_in_progress", f"Thread {target_id} 已移出目录，正在完成删除收尾"
+                        return error.code, str(error)
+                    except KeyError as error:
+                        return "thread_not_found", str(error)
+                    except RuntimeError as error:
+                        return "target_unverified", str(error)
+                return None
 
-            def settle(connection: sqlite3.Connection) -> None:
-                for commit in settlements:
-                    commit(connection)
-
-            return thread_delete_result(session_id, register_thread_delete(
-                control, identity=identity, thread_id=thread_id,
-                session_revision=request.expected_session_node_revision,
-                thread_revision=request.expected_thread_catalog_revision,
-                queue_revision=self._queue_revision(session_id, thread_id) if rejection is None else 0,
-                rejection=rejection, settle_bindings=settle,
-            ))
+            while True:
+                previous = delete_receipt(control, identity)
+                if previous is not None:
+                    return self._match_receipt(session_id, thread_id, previous, request)
+                scope = read_thread_delete_scope(control, intent)
+                targets = tuple(node.thread_id for node in scope.targets)
+                plan = plan_thread_delete(scope=scope, rejection=validate_targets(targets or (thread_id,)))
+                retired_queue_revision = (
+                    sum(self._queue_revision(session_id, target) for target in targets) if plan.state == "deleting" else 0
+                )
+                receipt = register_thread_delete(
+                    control, plan=plan, retired_queue_revision=retired_queue_revision,
+                )
+                if receipt is not None:
+                    return self._match_receipt(session_id, thread_id, receipt, request)
 
     def _schedule(self, session_id: str, thread_id: str, identity: DeleteIdentity) -> None:
         key = session_id, identity
@@ -204,62 +201,60 @@ class ThreadDeletionService:
             self._running.add(key)
             task.add_done_callback(lambda _: self._running.discard(key))
 
-    def _pending(self, session_id: str) -> tuple[sqlite3.Row, ...]:
-        with self._factory.for_owner_session(session_id, read_only=True) as owner:
-            return pending_deletions(owner.control_store)
+    def _pending(self, session_id: str) -> tuple[ThreadDeleteReceipt, ...]:
+        with self._open_control(session_id, True) as control:
+            return pending_deletions(control)
 
     async def recover(self) -> None:
         def pending():
-            _, nodes = self._sessions.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
+            _, nodes = self._resolver.catalog_store.read_nodes_snapshot(kind="session")
             return [(node.node_id, row) for node in nodes if node.state == "active" for row in self._pending(node.node_id)]
 
         for session_id, row in await run_sync_shielded(pending):
-            self._schedule(session_id, row["thread_id"], _identity(row))
+            self._schedule(session_id, row.thread_id, row.identity)
 
     async def drain_for_session_delete(self, session_id: str) -> None:
         for row in await run_sync_shielded(self._pending, session_id):
-            await self._finish(session_id, row["thread_id"], _identity(row), require_complete=True)
+            await self._finish(session_id, row.thread_id, row.identity, require_complete=True)
 
     async def close(self) -> None:
         await self._scope.close()
 
     async def _finish(self, session_id: str, thread_id: str, identity: DeleteIdentity, *, require_complete: bool = False) -> None:
-        def receipt() -> sqlite3.Row | None:
-            with self._factory.for_owner_session(session_id, read_only=True) as owner:
-                return delete_receipt(owner.control_store, identity)
+        def receipt() -> ThreadDeleteReceipt | None:
+            with self._open_control(session_id, True) as control:
+                return delete_receipt(control, identity)
 
-        def publish(error: str | None) -> None:
-            with self._factory.for_owner_session(session_id) as owner:
-                record_cleanup(owner.control_store, identity, error=error)
+        def publish(index: int, last: bool, error: str | None) -> None:
+            with self._open_control(session_id, False) as control:
+                record_cleanup(control, identity, cleanup_index=index, last=last, error=error)
 
-        def remove_directory() -> None:
-            session_dir = self._sessions.path_resolver.resolve_session_node(session_id)
-            with self._factory.for_owner_session(session_id, read_only=True) as owner:
-                locator = owner.control_store.get_published_child_thread_locator(thread_id)
-            path = session_dir / locator
-            if path.is_symlink() or path.parent.is_symlink():
-                raise RuntimeError(f"Thread 清理拒绝符号链接: {path}")
-            # 已记录清理原资源，目录缺失只可能位于物理清理的重启窗口。
+        def remove_directory(target_id: str) -> None:
+            path = self._resolver.resolve_thread_cleanup_path(session_id, target_id)
             if path.exists():
                 shutil.rmtree(path)
             fsync_directory(path.parent)
 
         async with self._locks.lock_for(f"{session_id}/{thread_id}"):
             previous = await run_sync_shielded(receipt)
-            if previous is None or previous["state"] != "deleting":
+            if previous is None or previous.state != "deleting":
                 return
-            try:
-                if not previous["resources_drained"]:
-                    await self._cleanup(session_id, thread_id)
-                    async with self._gate.exclusive(session_id):
-                        with self._factory.for_owner_session(session_id) as owner:
-                            record_resources_drained(owner.control_store, identity)
-                # 原读者已在提交标记前结清。上级删除也等待此收尾，兄弟 Thread 无需等待清理磁盘。
-                await run_sync_shielded(remove_directory)
-            except Exception as error:
-                logger.exception("子 Thread 删除收尾失败: %s/%s", session_id, thread_id)
-                await run_sync_shielded(publish, str(error))
-                if require_complete:
-                    raise
-            else:
-                await run_sync_shielded(publish, None)
+            targets = tuple(reversed(previous.impact_tree))
+            first = previous.cleanup_index
+            for index in range(first, len(targets)):
+                target_id = targets[index].thread_id
+                last = index == len(targets) - 1
+                try:
+                    if index != first or not previous.resources_drained:
+                        await self._cleanup(session_id, target_id)
+                        async with self._gate.exclusive(session_id):
+                            with self._open_control(session_id, False) as control:
+                                record_resources_drained(control, identity, cleanup_index=index)
+                    await run_sync_shielded(remove_directory, target_id)
+                except Exception as error:
+                    logger.exception("子 Thread 删除收尾失败: %s/%s", session_id, target_id)
+                    await run_sync_shielded(publish, index, last, str(error))
+                    if require_complete:
+                        raise
+                    return
+                await run_sync_shielded(publish, index, last, None)

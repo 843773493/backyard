@@ -117,7 +117,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         updateState = setState;
         const latest = React.useRef(state);
         latest.current = state;
-        const getCurrentTimeline = React.useCallback(() => latest.current.turnTimelinesBySession.get(SCOPE_KEY) ?? null, []);
+        const getCurrentTimeline = React.useCallback(() => latest.current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null, []);
         history = useSessionTurnHistory({ apiPort, sessionId: SESSION_ID,
           workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, getCurrentTimeline,
           reloadNonce: state.sessionHistoryReloadNonce, setState });
@@ -161,8 +161,8 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       if (order === "internal_turn") {
         expect(requests).toEqual([]);
         expect(currentState.pendingConversations.has(SCOPE_KEY)).toBe(false);
-        expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.orderedTurnIds).toEqual([]);
-        expect(currentState.activeJobIdsBySession.get(SCOPE_KEY)).toBe(jobId);
+        expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.orderedTurnIds).toEqual([]);
+        expect(currentState.activeJobIdsByThreadScope.get(SCOPE_KEY)).toBe(jobId);
         act(() => renderer.unmount());
         return;
       }
@@ -171,7 +171,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         await act(async () => {
           updateState((previous) => {
             const next = cloneMaps(previous);
-            writePendingSnapshot(next.pendingConversations, next.activeJobIdsBySession,
+            writePendingSnapshot(next.pendingConversations, next.activeJobIdsByThreadScope,
               { ...snapshot, active_job_id: jobId, snapshot_version: 3 }, SCOPE_KEY, next.pendingQueueVersions);
             return next;
           });
@@ -187,7 +187,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       }
       if (order === "full_then_metadata") {
         await act(async () => { resolveFull(full); await fullRequest; await wait(30); });
-        expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId]?.response_items)
+        expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.turnsById[turnId]?.response_items)
           .toEqual(fullParts);
       }
       if (order !== "metadata_first") {
@@ -201,7 +201,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         await act(async () => { renderer.root.findByType("button").props.onClick(); await wait(30); });
         expect(requests).toHaveLength(2);
         const toggle = renderer.root.findByType("button");
-        expect(toggle.props["aria-description"]).toContain("1s");
+        expect(toggle.props["aria-description"]).toContain("耗时 1.00s");
         expect(toggle.props["aria-description"]).toContain("Item 1 项");
         expect(toggle.props["aria-busy"]).toBe(true);
         await act(async () => { resolveFull(full); await wait(40); });
@@ -210,7 +210,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         updateState((previous) => {
           const next = cloneMaps(previous);
           for (const version of [4, 4]) writePendingSnapshot(next.pendingConversations,
-            next.activeJobIdsBySession, { ...snapshot, active_job_id: jobId, snapshot_version: version }, SCOPE_KEY, next.pendingQueueVersions);
+            next.activeJobIdsByThreadScope, { ...snapshot, active_job_id: jobId, snapshot_version: version }, SCOPE_KEY, next.pendingQueueVersions);
           return next;
         });
         await wait(40);
@@ -238,9 +238,9 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         expect(projected.responseItems).toBeUndefined();
       }
       if (order === "metadata_then_full" || order === "full_then_metadata") {
-        expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId]?.response_items)
+        expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.turnsById[turnId]?.response_items)
           .toEqual(fullParts);
-        const fullTurn = currentState.turnTimelinesBySession.get(SCOPE_KEY)?.turnsById[turnId];
+        const fullTurn = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.turnsById[turnId];
         expect(fullTurn && "final_response" in fullTurn ? fullTurn.final_response : null).toBe("历史完整正文");
       }
       expect(currentState.pendingConversations.get(SCOPE_KEY)?.[0]?.rootLogicalItemOrdinal).toBeUndefined();
@@ -263,7 +263,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       assistantMessages: [], events: [], status: "running", jobId, pending: true, source: "pending" }]);
     const targetTurn = { ...bootstrap("ready", 1).latest_turn!, session_id: targetSessionId,
       turn_id: "turn_target_metadata", job_id: "job_target_metadata", root_logical_item_ordinal: 85 };
-    initialState.turnTimelinesBySession.set(targetScopeKey, {
+    initialState.turnTimelinesByThreadScope.set(targetScopeKey, {
       ...upsertTurns(createSessionTurnTimeline(targetScopeKey), [targetTurn]),
       phase: "ready", projectionEpoch: 1, projectionState: "ready", threadId: THREAD_ID,
     });
@@ -298,7 +298,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       const latest = React.useRef(state);
       latest.current = state;
       const scopeKey = sessionScopeKey(state.currentSessionWorkspaceId, state.currentSession!.session_id);
-      const getCurrentTimeline = React.useCallback(() => latest.current.turnTimelinesBySession.get(scopeKey) ?? null, [scopeKey]);
+      const getCurrentTimeline = React.useCallback(() => latest.current.turnTimelinesByThreadScope.get(scopeKey) ?? null, [scopeKey]);
       const setHistoryState = React.useCallback((update: React.SetStateAction<AppState>) => {
         if (holdWriteBack) delayedUpdates.push(update);
         else setState(update);
@@ -326,11 +326,11 @@ describe("useSessionTurnHistory pending bootstrap", () => {
     await act(async () => { updateState((previous) => ({ ...previous,
       currentSession: { ...previous.currentSession!, session_id: targetSessionId, workspace_id: targetWorkspaceId },
       currentSessionWorkspaceId: targetWorkspaceKey })); await wait(40); });
-    const previousTimeline = currentState.turnTimelinesBySession.get(SCOPE_KEY);
-    const targetBefore = currentState.turnTimelinesBySession.get(targetScopeKey);
+    const previousTimeline = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY);
+    const targetBefore = currentState.turnTimelinesByThreadScope.get(targetScopeKey);
     await act(async () => { updateState(delayedUpdates[0]!); await wait(30); });
-    expect(currentState.turnTimelinesBySession.get(SCOPE_KEY)).toBe(previousTimeline);
-    expect(currentState.turnTimelinesBySession.get(targetScopeKey)).toBe(targetBefore);
+    expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)).toBe(previousTimeline);
+    expect(currentState.turnTimelinesByThreadScope.get(targetScopeKey)).toBe(targetBefore);
     const visible = getConversationsForSession(targetSessionId, currentState, targetScopeKey);
     expect(visible.map((conversation) => conversation.turnId)).toEqual([targetTurn.turn_id]);
     expect(visible[0]?.rootLogicalItemOrdinal).toBe(85);
@@ -380,7 +380,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       turnStatus: "failed",
       pending: false,
     } satisfies ConversationView;
-    currentState.turnTimelinesBySession.set(SCOPE_KEY, {
+    currentState.turnTimelinesByThreadScope.set(SCOPE_KEY, {
       ...createSessionTurnTimeline(SCOPE_KEY), projectionEpoch: 1, threadId: THREAD_ID,
     });
     currentState.pendingConversations.set(SCOPE_KEY, [optimisticReplay, failedTurn]);
@@ -438,7 +438,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -459,7 +459,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
     expect(replay?.userMessage?.metadata?.replay_action).toBe("regenerate");
     expect(replay?.jobId).toBe(activeJobId);
     expect(replay?.activeJobOverlay).toBe(true);
-    expect(currentState.activeJobIdsBySession.get(SCOPE_KEY)).toBe(activeJobId);
+    expect(currentState.activeJobIdsByThreadScope.get(SCOPE_KEY)).toBe(activeJobId);
     act(() => renderer!.unmount());
   });
 
@@ -540,7 +540,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
@@ -555,7 +555,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       await wait(100);
     });
 
-    expect(currentState.activeJobIdsBySession.has(SCOPE_KEY)).toBe(false);
+    expect(currentState.activeJobIdsByThreadScope.has(SCOPE_KEY)).toBe(false);
     expect(currentState.pendingConversations.get(SCOPE_KEY)?.[0]?.userMessage?.content)
       .toBe("排队消息真实内容");
     expect(currentState.pendingConversations.get(SCOPE_KEY)?.[0]?.activeJobOverlay)
@@ -611,7 +611,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         sessionId: SESSION_ID,
         workspaceId: WORKSPACE_KEY,
         sessionCacheKey: SCOPE_KEY,
-        getCurrentTimeline: () => currentState.turnTimelinesBySession.get(SCOPE_KEY) ?? null,
+        getCurrentTimeline: () => currentState.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null,
         reloadNonce: 0,
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;

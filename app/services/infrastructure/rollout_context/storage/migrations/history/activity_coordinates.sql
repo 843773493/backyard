@@ -1,7 +1,7 @@
 , surviving_items AS MATERIALIZED (
     SELECT item.*, membership.logical_item_ordinal
     FROM carriers AS membership
-    JOIN item_catalog AS item ON item.item_id=membership.item_id
+    JOIN item_catalog AS item ON item.item_sequence=membership.item_sequence
     WHERE {survivor}
 ), segment_events AS MATERIALIZED (
     SELECT item_id,logical_item_ordinal,0 AS barrier FROM surviving_items
@@ -9,7 +9,7 @@
     SELECT item.item_id,membership.logical_item_ordinal,1
     FROM context_view_item_blocks refs
     CROSS JOIN context_membership_items membership ON membership.block_id=refs.block_id
-    CROSS JOIN item_catalog item ON item.item_id=membership.item_id
+    CROSS JOIN item_catalog item ON item.item_sequence=membership.item_sequence
     WHERE refs.view_id=:view_id AND membership.visible=1
         AND membership.logical_item_ordinal BETWEEN
             (SELECT MIN(logical_item_ordinal) FROM surviving_items) AND

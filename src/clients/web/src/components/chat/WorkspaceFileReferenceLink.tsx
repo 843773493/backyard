@@ -70,9 +70,9 @@ export default function WorkspaceFileReferenceLink({ target, children, inlineCod
     return <><TooltipButton type="button" className={`chat-file-reference${inlineCode ? " inline-code" : ""}`}
       {...menu}
       tooltip={errorTitle ?? (previewable ? t("chat.file.open", target, "") : actionLabel)} aria-label={actionLabel}
-      aria-busy={opening} disabled={opening} onClick={() => void open()}>
-      <span className={`codicon ${previewable ? "codicon-file" : "codicon-cloud-download"}`} aria-hidden="true" /><span>{children}</span>
-    </TooltipButton>{errorTitle ? <span className="chat-inline-error bt-error-notice" role="alert">{errorTitle}</span> : null}</>;
+      aria-invalid={!!errorTitle} aria-busy={opening} disabled={opening} onClick={() => void open()}>
+      <span className={`codicon ${errorTitle ? "codicon-error" : previewable ? "codicon-file" : "codicon-cloud-download"}`} aria-hidden="true" /><span>{children}</span>
+    </TooltipButton>{errorTitle ? <span className="feedback-announcement" role="alert">{errorTitle}</span> : null}</>;
   }
   return inlineCode ? <code>{children}</code>
     : <span className="chat-file-reference-fallback">{children}</span>;

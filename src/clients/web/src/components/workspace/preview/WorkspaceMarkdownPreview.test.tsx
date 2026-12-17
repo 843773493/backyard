@@ -63,7 +63,7 @@ describe("大文档 Markdown 预览的渲染上限", () => {
 
     expect(markup).toContain("workspace-preview-truncation-notice");
     expect(markup).toContain(content.length.toLocaleString());
-    expect(markup).toContain("渲染完整 Markdown");
+    expect(markup).toContain("展开全文");
     act(() => renderer.unmount());
   });
 
@@ -73,7 +73,7 @@ describe("大文档 Markdown 预览的渲染上限", () => {
     const expandButton = renderer.root.find(
       (node) =>
         node.type === "button"
-        && JSON.stringify(node.props.children ?? "").includes("渲染完整 Markdown"),
+        && JSON.stringify(node.props.children ?? "").includes("展开全文"),
     );
     expect(JSON.stringify(renderer.toJSON())).not.toContain(BEYOND_LIMIT_MARKER);
 

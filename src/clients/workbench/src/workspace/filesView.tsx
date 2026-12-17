@@ -1,3 +1,4 @@
+import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { createElement, useMemo } from 'react';
 import { MutableDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
@@ -13,18 +14,17 @@ import { IOpenerService } from '../../upstream/src/vs/platform/opener/common/ope
 import { IThemeService } from '../../upstream/src/vs/platform/theme/common/themeService.js';
 import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
-import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IEditorResolverService } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
 import TooltipButton from '../../../web/src/components/overlays/TooltipButton.js';
-import WorkspaceFileTree from '../../../web/src/components/workspace/fileTree/WorkspaceFileTree.js';
+import WorkspaceFileTreeWithFavorites from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeWithFavorites.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { ReactSurface } from '../react/surface.js';
 import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
-import { IWorkspaceBrowser, selectBrowseWorkspace } from './browseWorkspace.js';
+import { IWorkspaceBrowser } from './browseWorkspace.js';
 import { gitFileTreeDecorations } from './gitDecorations.js';
 import { withWorkspaceFileConnection, workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
 import workspaceStyles from '../../../web/src/styles/workspace/workspace.css?text';
@@ -40,35 +40,33 @@ const registerDrop = (element: HTMLElement) => {
   const drop = registerInputDropTarget(element);
   return () => drop.dispose();
 };
-const reportStatus = (message: string) => console.info('工作区文件：', message);
 const keepSearchOpen = () => {};
 
-function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, open, menu }: {
+function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, open, menu, reportStatus }: {
+  reportStatus: (message: string) => void;
   browser: IWorkspaceBrowser; visible: boolean; decorateGit: boolean; activeFile?: string;
   reveal?: { path: string; missing: () => void };
-  pick: () => void; open: (path: string, pinned: boolean) => void;
+  pick: (anchor: HTMLButtonElement) => void; open: (path: string, pinned: boolean) => void;
   menu: ShowFileTreeMenu;
 }) {
-  const { target, selectedKey, requestKey, selectionError, status, gitError } = browser.state;
+  const { target, targetLabel, selectedKey, requestKey, selectionError, status, gitError } = browser.state;
   const decorations = useMemo(() => decorateGit && status ? gitFileTreeDecorations(status) : undefined, [decorateGit, status]);
-  const control = <>
-    <TooltipButton type="button" className="button-with-icon files-workspace-select" aria-haspopup="listbox"
-      tooltip={target ? `${target.name} · ${target.gateway_id}` : t('workbench.files.selectWorkspace')}
-      onClick={pick}>
+  const control = <div className="files-workspace-controls">
+    <TooltipButton type="button" className="button-with-icon files-workspace-select" aria-haspopup="listbox" aria-expanded={false}
+      tooltip={target ? `${targetLabel} · ${target.gateway_id}` : t('workbench.files.selectWorkspace')}
+      onClick={event => pick(event.currentTarget)}>
       <span className="codicon codicon-folder-opened" aria-hidden="true" />
-      <span>{target?.name ?? t('workbench.files.selectWorkspace')}</span>
+      <span>{targetLabel ?? t('workbench.files.selectWorkspace')}</span>
       <span className="codicon codicon-chevron-down" aria-hidden="true" />
     </TooltipButton>
-    {gitError ? <div className="files-workspace-status" role="status">{gitError}
-      <button type="button" className="button-with-icon" onClick={() => browser.retry(selectedKey)}>{t('fileTree.retry')}</button>
-    </div> : null}
-  </>;
+    {gitError && <PanelFeedback message={gitError} retry={() => browser.retry(selectedKey)} />}
+  </div>;
   if (!target || !selectedKey || !requestKey || selectionError) return <div className="browse-workspace-files">{control}
     <div className="files-workspace-status" role={selectionError ? 'alert' : 'status'}>
       {selectionError ?? t('workbench.files.loading')}
     </div>
   </div>;
-  return <div className="browse-workspace-files"><WorkspaceFileTree key={JSON.stringify([requestKey, target.backend_generation])} active={visible} apiPort={0}
+  return <div className="browse-workspace-files"><WorkspaceFileTreeWithFavorites key={JSON.stringify([requestKey, target.backend_generation])} active={visible} apiPort={0}
     workspaceId={requestKey} workspaceName={target.name} activeFilePath={reveal?.path ?? activeFile ?? null} reveal={reveal} searchOpen
     collapseVersion={0} expandedPaths={browser.expanded(selectedKey)}
     onExpandedPathsChange={paths => browser.storeExpanded(selectedKey, paths)}
@@ -82,6 +80,10 @@ export class WorkspaceFilesView extends ViewPane {
   private surface?: ReactSurface;
   private readonly observation = this._register(new MutableDisposable());
   private reveal?: { ownerKey: string; path: string; missing: () => void };
+
+  private readonly reportStatus = (message: string) => {
+    this.notifications.status(message, { hideAfter: 2400 });
+  };
 
   constructor(options: IViewPaneOptions,
     @IKeybindingService keybindings: IKeybindingService,
@@ -98,7 +100,6 @@ export class WorkspaceFilesView extends ViewPane {
     @IEditorGroupsService private readonly groups: IEditorGroupsService,
     @IEditorResolverService private readonly resolver: IEditorResolverService,
     @INotificationService private readonly notifications: INotificationService,
-    @ICommandService private readonly commands: ICommandService,
   ) {
     super({ ...options, minimumBodySize: 220 }, keybindings, menus, workbenchConfiguration, contexts, views, services, opener, theme, hover);
     this._register(this.onDidChangeBodyVisibility(visible => this.observe(visible)));
@@ -126,7 +127,7 @@ export class WorkspaceFilesView extends ViewPane {
 
   private observe(visible: boolean): void {
     if (visible && !this.observation.value) this.observation.value = this.browser.observe();
-    if (!visible) this.observation.clear();
+    if (!visible) { this.observation.clear(); this.browser.closeWorkspaceMenu(); }
     this.renderTree();
   }
 
@@ -137,11 +138,12 @@ export class WorkspaceFilesView extends ViewPane {
     const editor = this.editors.activeEditor?.resource;
     const current = editor?.scheme === 'boxteam-file' && workspaceFileSource(editor);
     this.surface?.render(createElement(BrowseFiles, {
+      reportStatus: this.reportStatus,
       browser: this.browser, visible: this.isBodyVisible(),
       decorateGit: this.workbenchConfiguration.getValue<boolean>('git.decorations.enabled') !== false,
       activeFile: current && current.gatewayId === owner?.gatewayId && current.workspaceId === owner?.workspaceId ? current.path : undefined,
       reveal: this.reveal,
-      pick: () => void this.commands.executeCommand(selectBrowseWorkspace).catch(error => this.notifications.error(error)),
+      pick: anchor => void this.browser.showWorkspaceMenu(anchor).catch(error => this.notifications.error(error)),
       open: (path, pinned) => {
         const root = resourceFileRootUri(path);
         if (!owner || !root) return this.notifications.error(t('workbench.fileMenu.rootMissing'));

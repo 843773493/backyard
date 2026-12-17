@@ -8,6 +8,7 @@ rollout/
 ├── workspace.py           按测试路径准备工作区与会话 catalog
 ├── execution.py           Runner 装配、执行准入与持久状态观察
 ├── itemized_projection.py  投影 fixture、历史快照和结果观察
+├── request_snapshots.py   在同一只读快照观察仍保留正文的封存
 ├── fixture_output.py      经真实执行 owner 提交静态历史输出
 ├── compaction_application.py  真实冻结、摘要生成和候选采用
 ├── skill_catalog.py       局部合同的冻结 Skill 输入，经正式 load 激活
@@ -31,5 +32,6 @@ rollout/
 # 规范
 
 - 静态输出必须经过正式执行 owner；候选压缩必须经真实 freeze/generate/adopt 链路；view 损坏必须隔离在测试连接内。
+- 请求快照装具复用生产的按 ID 正文校验，用于验证保留窗口。验证已退役的历史证据时使用原历史或诊断入口。
 - 场景数据使用调用方提供的隔离工作区和稳定身份，不从当前日期或显示名推导路径。
 - 新增文件按历史准备阶段命名，并同步更新 `tests/support/AGENTS.md` 的职责树。

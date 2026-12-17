@@ -338,15 +338,6 @@ class RolloutInternalConvergenceMixin:
                 next_message_sequence = sequence + 1
 
         if new_message_sequences:
-            commit_update = connection.execute(
-                "UPDATE storage_commits SET first_message_sequence = ?, "
-                "last_message_sequence = ? WHERE commit_id = ?",
-                (min(new_message_sequences), max(new_message_sequences), commit_id),
-            )
-            if commit_update.rowcount != 1:
-                raise RuntimeError(
-                    "internal terminal storage commit message sequence 更新失败"
-                )
             meta_update = connection.execute(
                 "UPDATE database_meta SET last_message_sequence = ?, "
                 "history_view_revision = history_view_revision + 1, updated_at = ? "

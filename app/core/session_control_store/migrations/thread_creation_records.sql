@@ -15,8 +15,6 @@ CREATE TABLE IF NOT EXISTS thread_creation_records (
     task_reference TEXT,
     owner_session_lifecycle_generation INTEGER NOT NULL,
     catalog_precondition_revision INTEGER NOT NULL,
-    collaboration_precondition_revision INTEGER,
-    membership_preimage_hash TEXT,
     initial_state TEXT NOT NULL CHECK (initial_state IN ('running', 'idle')),
     admission_intent TEXT,
     abort_reason TEXT,

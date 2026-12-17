@@ -3,7 +3,7 @@
 承载 creation record 的可见性提交点与终态方法：冻结 artifact manifest、CAS
 发布（唯一可见性提交点）、abort 终结与 published 终态幂等校验。发布事务在同一
 事务内插入 ``thread_catalog`` child row、推进 record 状态、建立 owner binding
-字段槽。委派的成员与交付记录由协作创建事务结算。
+字段槽，以及既有任务的初始执行意图。
 
 错误分类沿用宿主约定：``TypeError`` 输入类型错误、``ValueError`` 输入形态
 非法、``KeyError`` 目标行不存在、``RuntimeError`` 语义冲突。
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
 from datetime import UTC, datetime
 
 from app.core.identifier import validate_thread_id
@@ -28,12 +27,14 @@ from app.core.session_control_store.sql import (
 )
 from app.core.session_control_store.thread_creation_record import (
     ThreadCreationRecord,
+    require_shared_fork_source,
 )
 from app.core.session_control_thread_catalog.thread_catalog import (
     read_fence_row,
     validate_thread_relative_locator,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.domain.session_catalog import ThreadForkCompletion
 
 
 class ThreadCreationPublishMixin:
@@ -143,13 +144,58 @@ class ThreadCreationPublishMixin:
         ).fetchone()
         return None if row is None else str(row[0])
 
+    def get_published_child_fork_completion(self, thread_id: str) -> ThreadForkCompletion | None:
+        """读取已发布创建回执，准备中的保留尚不可供目标读取。"""
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT fork_completion_json FROM thread_creation_records "
+            "WHERE child_thread_id=? AND state='published' AND purpose='fork'",
+            (thread_id,),
+        ).fetchone()
+        return ThreadForkCompletion.model_validate_json(row[0]) if row and row[0] is not None else None
+
+    def get_published_child_fork_record(self, thread_id: str) -> ThreadCreationRecord | None:
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT thread_creation_idempotency_key FROM thread_creation_records "
+            "WHERE child_thread_id=? AND state='published' AND request_intent_json IS NOT NULL "
+            "AND purpose IN ('fork', 'task')",
+            (thread_id,),
+        ).fetchone()
+        return self.get_thread_creation_record(row[0]) if row is not None else None
+
+    def publish_thread_creation_record(self, idempotency_key: str, *, session_id: str) -> ThreadCreationRecord:
+        validate_thread_creation_key(idempotency_key)
+        with self._write_transaction(notify=False) as connection:
+            row = self._fetch_thread_creation_record(connection, idempotency_key)
+            if row is None:
+                raise KeyError(f"thread creation record 不存在: key={idempotency_key!r}")
+            published = self._publish_thread_creation_transaction(connection, row, session_id=session_id)
+        self.notify_thread_directory_change(self.database_path)
+        return published
+
+    def abort_thread_creation_record(self, idempotency_key: str, reason: str) -> ThreadCreationRecord:
+        validate_thread_creation_key(idempotency_key)
+        if not isinstance(reason, str):
+            raise TypeError(f"abort reason 必须是字符串: {reason!r}")
+        if not reason:
+            raise ValueError("abort reason 不能为空")
+        with self._write_transaction() as connection:
+            row = self._fetch_thread_creation_record(connection, idempotency_key)
+            if row is None:
+                raise KeyError(f"thread creation record 不存在: key={idempotency_key!r}")
+            if row["state"] == "published":
+                raise RuntimeError(f"thread creation record 已发布，不可撤销: key={idempotency_key!r}")
+            if row["state"] == "aborted":
+                return self._thread_creation_record_from_row(row)
+            return self._abort_thread_creation_transaction(connection, row, reason)
+
     def _publish_thread_creation_transaction(
         self,
         connection: sqlite3.Connection,
         row: sqlite3.Row,
         *,
         session_id: str,
-        before_publish: Callable[[], None] | None,
     ) -> ThreadCreationRecord:
         """CAS 发布 Thread 目录、locator 和初始执行。调用方持原 Session 写事务。"""
         idempotency_key = row["thread_creation_idempotency_key"]
@@ -236,8 +282,6 @@ class ThreadCreationPublishMixin:
                 f"frozen_revision={frozen_revision}, "
                 f"actual_revision={actual_revision}"
             )
-        if before_publish is not None:
-            before_publish()
         # 唯一可见性提交点前的最后占用预检（UNIQUE 兜底）。
         occupied = connection.execute(
             SELECT_THREAD_CATALOG_CHILD_ROW,
@@ -254,15 +298,20 @@ class ThreadCreationPublishMixin:
         graph_binding = ThreadGraphBindingRecord.from_creation_json(
             str(row["graph_binding"])
         )
-        if row["request_intent_json"] is not None and row["purpose"] != "workspace_copy":
-            if row["fork_completion_json"] is None:
+        record = self._thread_creation_record_from_row(row)
+        if record.inherits_context:
+            proof = record.fork_completion
+            if proof is None:
                 raise RuntimeError("继承上下文的 child 发布必须有完成证明")
-            proof = json.loads(row["fork_completion_json"])
-            if (proof["target_session_id"], proof["target_thread_id"]) != (session_id, child_thread_id):
+            if (proof.target_session_id, proof.target_thread_id) != (session_id, child_thread_id):
                 raise RuntimeError("fork child 完成证明与精确发布 owner 不一致")
+            require_shared_fork_source(connection, row, proof, session_id)
         if row["purpose"] == "fork" and row["admission_intent"] is not None:
             raise RuntimeError("idle fork child 不得有初始 execution intent")
         intent = json.loads(row["request_intent_json"]) if row["request_intent_json"] is not None else {}
+        title = intent.get("display_title")
+        if title is None and row["task_seed"] is not None:
+            title = json.loads(row["task_seed"]).get("display_title")
         connection.execute(
             "INSERT INTO thread_catalog (thread_id, kind, created_at, "
             "graph_id, graph_revision, graph_schema_hash, "
@@ -275,7 +324,7 @@ class ThreadCreationPublishMixin:
                 row["initial_agent_id"],
                 row["initial_model_plan_id"],
                 intent.get("archived_at") if row["purpose"] == "workspace_copy" else None,
-                intent.get("display_title") if row["purpose"] in {"fork", "workspace_copy"} else None,
+                title,
             ),
         )
         connection.execute(
@@ -295,7 +344,7 @@ class ThreadCreationPublishMixin:
             created_at=datetime.now(UTC).isoformat(),
             updated_at=datetime.now(UTC).isoformat(),
         )
-        if row["purpose"] == "task":
+        if row["admission_intent"] is not None:
             self._create_or_get_initial_execution_intent_transaction(
                 connection, admission_idempotency_key=idempotency_key,
                 session_id=session_id, thread_id=child_thread_id,
@@ -325,7 +374,7 @@ class ThreadCreationPublishMixin:
             raise RuntimeError(f"thread creation record abort 后不可见: key={idempotency_key!r}")
         return self._thread_creation_record_from_row(updated)
 
-    def _require_published_thread_creation(
+    def mark_thread_creation_published(
         self,
         idempotency_key: str,
     ) -> ThreadCreationRecord:

@@ -75,7 +75,7 @@ export class ProviderSettings extends Disposable {
 
   render(document: ConfigSourceDocumentDTO, draft: Record<string, unknown> | undefined, error: string | undefined) {
     this.observeSecrets();
-    return <ConfigurationEntities selectedId={this.selectedId} selectedModelId={this.selectedModelId} draft={draft} document={document} error={error} credentialNames={this.credentialNames} dirty={this.source.model.isDirty()}
+    return <ConfigurationEntities selectedId={this.selectedId} selectedModelId={this.selectedModelId} draft={draft} document={document} error={error} credentialNames={this.credentialNames}
       draftVersion={this.source.model.textEditorModel!.getVersionId()}
       isNodeReady={(selector, forParent) => this.nodeReady(selector, forParent)}
       readPreparedConnection={providerId => {
@@ -86,8 +86,7 @@ export class ProviderSettings extends Disposable {
       onInspectModel={(selector, signal) => this.inspectOptions(selector, signal)}
       onEditOptions={(selector, path, value) => this.actions.run(() => this.editNode(selector, path, value))}
       onEditNodeParent={(selector, value) => this.actions.run(() => this.editNode(selector, ['extends'], value))}
-      pendingSubmission={this.source.pendingSubmission}
-      onQuerySubmission={() => this.actions.run(() => this.source.querySubmission())}
+      submissionPending={this.source.saving || !!this.source.pendingSubmission}
       onSetSecret={(id, modelId) => this.actions.run(() => this.setSecret(id, modelId))}
       onSelect={id => { this.selectedId = id; this.selectedModelId = undefined; this.actions.refresh(); }}
       onSelectModel={id => { this.selectedModelId = id; this.actions.refresh(); }}
@@ -281,7 +280,8 @@ export class ProviderSettings extends Disposable {
     this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
   }
   private async setSecret(id: string, modelId?: string): Promise<void> {
-    if (this.source.pendingSubmission) { await this.source.querySubmission(); return; }
+    if (this.source.saving) throw new Error(t('configuration.entities.saveInProgress'));
+    if (this.source.pendingSubmission) { await this.source.saveOrQuery(); return; }
     const version = this.source.model.textEditorModel!.getVersionId();
     const credential = await chooseProviderCredential(this.source.location, this.quick, this.lifetime, this.storage);
     this.check();

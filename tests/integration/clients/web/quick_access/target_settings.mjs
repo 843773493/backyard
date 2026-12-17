@@ -133,9 +133,9 @@ try {
 
   await checkpoint('open-agent-form');
   await openAgentSource(sourceKey);
-  const sourceDefault = () => form.getByRole('button', { name: '配置来源默认 Agent', exact: true });
+  const sourceDefault = () => form.getByRole('button', { name: '配置中的默认 Agent', exact: true });
   await sourceDefault().click();
-  await page.getByText('Code Reviewer', { exact: true }).and(page.locator('.boxteam-picker-menu *')).click();
+  await page.locator('.boxteam-search-dropdown').getByText('Code Reviewer', { exact: true }).click();
   await expect(sourceDefault()).toHaveText('Code Reviewer');
   await expect(page.locator('.tabs-container .tab.active')).toHaveClass(/\bdirty\b/);
   expect(phaseWrites('open-agent-form')).toEqual([]);
@@ -166,10 +166,17 @@ try {
     return route.continue();
   };
   await context.route('**/api/v1/config/sources/**', sourceRoute);
+  const status = form.locator('.settings-save-status');
+  const defaultsTop = () => form.locator('.configuration-agent-defaults').evaluate(node => node.getBoundingClientRect().top);
+  const originalTop = await defaultsTop();
+  await expect(status).toHaveText('未保存');
   const putRequest = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname === sourcePath);
   await form.getByRole('button', { name: '保存来源', exact: true }).click();
   try {
     expect(await preflightReady.promise).toBe(200);
+    await expect(status).toHaveText('保存中');
+    await expect(form.getByRole('button', { name: '保存来源', exact: true })).toBeDisabled();
+    expect(await defaultsTop()).toBe(originalTop);
     expect(phaseWrites('set').map(item => item.method)).toEqual(['POST']);
     await api(`/api/gateway/workspaces/${ownerB.workspace_id}/activate`, ownerB, 'POST', {});
   } finally { resumeSave.resolve(); }
@@ -177,6 +184,8 @@ try {
   await expect(modal).toBeHidden();
   await expect.poll(() => blockedQueries).toBeGreaterThan(0);
   await expect(form.getByRole('button', { name: '查询原提交', exact: true })).toBeVisible();
+  await expect(status).toHaveText('待确认');
+  expect(await defaultsTop()).toBe(originalTop);
   expect(unknownSave?.edit.source_saved).toBe(true);
   expect(unknownSave?.edit.layer_imported).toBe(true);
   const setWrites = phaseWrites('set');

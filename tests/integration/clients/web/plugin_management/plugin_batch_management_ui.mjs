@@ -164,7 +164,7 @@ try {
   const pinned = view.getByRole('listitem', { name: '缺少必填参数', exact: true });
   await pinned.getByRole('button', { name: '管理 缺少必填参数', exact: true }).click();
   await page.getByRole('menuitem', { name: '固定此版本', exact: true }).click({ delay: 150 });
-  await pick('确认保存Gateway新建工作区默认模板');
+  await pick('确认保存Gateway新工作区模板');
   const templateEntries = async () => (await api(gatewayPath)).effective.plugins.workspace_defaults.entries
     .map(item => [item.plugin_id, item.package_version, item.enabled, Boolean(item.pinned)]);
   const beforeUpdate = [['workspace-preference', '1.0.0', false, false], ['workspace-required', '1.0.0', false, true]];

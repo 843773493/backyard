@@ -75,6 +75,7 @@ from tests.integration.backend.sessions.rollout_context.test_derived_summary_req
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414
 )
+from tests.support.rollout.view_mutations import insert_unreadable_layout_items
 
 pytestmark = [
     pytest.mark.parametrize("registry_db", ["protected"], indirect=True),
@@ -486,14 +487,17 @@ def test_naming_seeks_across_sparse_history(derived_preparation_case, monkeypatc
     # 在真实 owner 写出的正文后放 32,768 个无命名资格的布局成员，只扩大索引搜索空间。
     with case.connection:
         case.connection.execute("BEGIN IMMEDIATE")
+        insert_unreadable_layout_items(
+            case.connection, (f"non-candidate-{ordinal}" for ordinal in range(cutoff + 1, cutoff + 32769)),
+        )
         append_members(case.connection, view, (
             (f"non-candidate-{ordinal}", ordinal, 0, "local", 0, None)
             for ordinal in range(cutoff + 1, cutoff + 32769)
         ))
-    plan = case.connection.execute("EXPLAIN QUERY PLAN " + _READ_VIEW_TEXT,
+    plan = case.connection.execute("EXPLAIN QUERY PLAN " + _READ_VIEW_TEXT["question"],
         {"view": view, "facet": "question", "cutoff": cutoff + 32768, "limit": 2048}).fetchall()
     print("naming query plan:", [row[3] for row in plan])
-    assert any("SEARCH" in row[3] and "context_view_text_seek" in row[3] for row in plan)
+    assert any("SEARCH" in row[3] and "block_directory_question_seek" in row[3] for row in plan)
     steps.clear()
     sparse = read()
     print(f"naming SQLite VM steps, short={baseline}, sparse={len(steps)}")

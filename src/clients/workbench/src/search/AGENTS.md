@@ -28,7 +28,7 @@ Quick Access 分支只按后端 `state` 区分取消与失败：`cancelled` 显�
 
 `workspace ` 只调用原 Gateway 登记发现 API，沿原导航 cursor 有界续查；浏览、范围选择和取消不启动、连接或激活目标。工作区菜单和 Quick Access 的「管理后端」按明确工作区定位主窗口底部面板「工作区后端」中的所属后端。启停和重启由面板交给共享的托管后端命令，不依赖导航挂载或激活工作区。执行前固定并重新核验完整 owner。
 
-会话重命名、上下文分支与删除由 `sessionActions` 的同一 Action／Command 交原导航对话框、确认与生命周期 writer；导航菜单和 Session 候选按钮不另建 writer。显式 Session／分支快照优先于发起 Thread，发起 child 的分支保留精确 Thread，仍不明确时用原 `session ` Provider 只选择，不先读取 main Thread 或打开详情。命令重解稳定 owner、核验 ready 状态及权威会话标题；原确认前身份失效拒绝写入，已受理操作继续由原 owner 结算，不重放、不把排队回执说成物理删除完成。
+会话重命名、上下文分支与删除由 `sessionActions` 的同一 Action／Command 交原导航对话框、确认与生命周期 writer；导航菜单和 Session 候选按钮不另建 writer。显式 Session／分支快照优先于发起 Thread，发起 child 的分支保留精确 Thread，仍不明确时用原 `session ` Provider 只选择。命令重解稳定 owner 并核验 ready 状态。重命名和删除读取权威会话标题；分支预检由 Workspace 核验来源并返回标题。原确认前身份失效拒绝写入，已受理操作继续由原 owner 结算，不重放、不把排队回执说成物理删除完成。
 
 管理调用的 `resourceSelection` 明确区分 Session 与 Thread，只选择时返回原领域身份，不执行打开或行内动作。资源关联复用专用 `thread ` 前缀和冻结的单 owner；不新建 Thread 目录或只枚举已打开编辑器，folder 不作为接收者。
 

@@ -22,6 +22,7 @@ class ThreadActivityNoticePage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     items: list[ThreadActivityNotice] = Field(default_factory=list, max_length=NOTICE_PAGE_SIZE)
     next_after: NoticeId | None = None
+    previous_before: NoticeId | None = None
 
 
 class ThreadNoticeScope(BaseModel):

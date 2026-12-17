@@ -88,7 +88,7 @@ async def test_generate_shared(shared_blob_case: BackupCase) -> None:
 async def test_generate_preview(online_backup_case: BackupCase, startup_container: AppContainer) -> None:
     content = BytesIO()
     Image.new("RGB", (900, 600), (32, 64, 96)).save(content, format="PNG")
-    message = await startup_container.message_service.create(online_backup_case.session_id, MessageCreateRequest(
+    message = await startup_container.message_service.prepare_user_input(online_backup_case.session_id, MessageCreateRequest(
         content="图片预览", attachments=[AttachmentRef(
             file_id="inline:image.png", name="图像.png", content_type="image/png",
             data_url="data:image/png;base64," + base64.b64encode(content.getvalue()).decode(),

@@ -437,6 +437,39 @@ def test_posix_service_identity_keeps_single_process_contract(managed_process_st
     assert managed.pid == 4321 and managed.is_alive()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX 服务身份来自原组根")
+def test_owned_service_exit_is_visible_before_supervisor_finishes(
+    monkeypatch: pytest.MonkeyPatch, managed_process_stub_factory,
+) -> None:
+    from app.gateway.runtime import process_lifecycle
+
+    supervisor = managed_process_stub_factory(timeout_once=False)
+    monkeypatch.setattr(process_lifecycle, "OwnedProcess", type(supervisor))
+    monkeypatch.setattr(
+        process_lifecycle, "_capture_posix_group_leader_start_marker",
+        lambda pid: 42 if pid == supervisor.pid else None,
+    )
+    service_alive = True
+
+    def root_alive(pid, marker):
+        assert pid == supervisor.pid and marker == 42
+        return service_alive
+
+    monkeypatch.setattr(process_lifecycle, "_posix_group_leader_is_alive", root_alive)
+    log = _LogFile()
+    managed = ManagedProcess(supervisor, log)
+    managed.confirm_service_identity(supervisor.pid)
+    assert managed.is_alive()
+
+    service_alive = False
+    assert supervisor.poll() is None
+    assert not managed.is_alive()
+    assert not managed.release_if_exited()
+    managed.close()
+    assert supervisor.terminate_calls == supervisor.wait_calls == 1
+    assert log.closed
+
+
 @pytest.mark.parametrize("adopted", [False, True])
 def test_native_shutdown_transport_is_requested_once_and_still_waits_for_owned_exit(
     monkeypatch: pytest.MonkeyPatch, managed_process_stub_factory, adopted: bool,

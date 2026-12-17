@@ -13,6 +13,7 @@ import pytest
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.workspace_identity import read_workspace_id
+from app.domain.itemized.records import CANONICAL_ITEM_FORMAT_VERSION
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 正式 Workbench 产物
@@ -136,7 +137,7 @@ async def test_partial_text_cancelled_turn_is_explicit_in_real_web_chain(
         if record.get("turn_id") == PARTIAL_TEXT_TURN_ID
         and record.get("item_id") == PARTIAL_TEXT_ITEM_ID
     )
-    assert boundary_record["format_version"] == 3
+    assert boundary_record["format_version"] == CANONICAL_ITEM_FORMAT_VERSION
     assert boundary_record["record_type"] == "item"
     assert boundary_record["semantic_kind"] == "assistant_output"
     assert boundary_record["payload_kind"] == "text"

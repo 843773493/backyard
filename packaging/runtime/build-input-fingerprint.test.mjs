@@ -16,10 +16,8 @@ for (const kind of ["workspace", "artifacts"]) {
   mkdirSync(path.join(outputRoot, kind, runId));
 }
 const moduleUrl = new URL("./build-input-fingerprint.mjs", import.meta.url).href;
-const golden = {
-  "linux-x64": "20c5ec5bcd51dbcd39fd5149d615b10b39b22fd3c7aaee9e7d69b5e7ce747ffd",
-  "windows-x64": "fef36f24d10df9cccfe8c3bc47fc0414813cb242ef46c62b5189e1f378832bf0",
-};
+const targets = ["linux-x64", "windows-x64"];
+const golden = "5f7848877ffa406b758a3f4f9209ca0b27d77d1f4b6cc943b9f5b0a6634885d4";
 
 function sourceFixture(targetPlatform, scenario) {
   const platformRoot = path.join(fixtureRunRoot, targetPlatform);
@@ -42,14 +40,13 @@ function sourceFixture(targetPlatform, scenario) {
     ["packages/launcher/input.mjs", "export {};\n"],
     ["packages/process-runtime/src/linux/supervise.c", "/* supervisor fixture */\n"],
     ["packaging/runtime/input.mjs", "export {};\n"],
-    ["scripts/install/runtime-postinstall.mjs", "// install\n"],
+    ["scripts/install/prepare-npm-runtime.mjs", "// install\n"],
     ["scripts/build-process-runtime.mjs", "// process runtime build\n"],
     ["scripts/release/package-runtime.mjs", "// runtime\n"],
     ["scripts/release/internal/package-product.mjs", "// packaging\n"],
     ["scripts/release/source-policy.mjs", "// source policy\n"],
   ];
-  for (const platform of Object.keys(golden)) {
-    inputs.push([`packages/runtime-${platform}/package.json`, `${platform}\n`]);
+  for (const platform of targets) {
 
   }
   // 逆序落盘，以免测试仅依赖目录插入顺序；不复制仓库或创建业务数据。
@@ -210,7 +207,7 @@ function observeHostPathOrdering(projectRoot, targetPlatform) {
 }
 
 describe("构建输入指纹的文件读取", () => {
-  for (const targetPlatform of Object.keys(golden)) {
+  for (const targetPlatform of targets) {
     test(`${targetPlatform}SDK安装元数据不触发重建，真实源码变化仍失效`, () => {
       const projectRoot = sourceFixture(targetPlatform, "sdk-editable-metadata");
       const source = path.join(projectRoot, "sdk/python/src/boxteam_plugin_sdk/lifecycle.py");
@@ -248,12 +245,12 @@ describe("构建输入指纹的文件读取", () => {
 
     test(`${targetPlatform}保留既有路径、正文及分隔符指纹`, () => {
       const projectRoot = sourceFixture(targetPlatform, "golden-format");
-      expect(computeBuildInputFingerprint({ projectRoot, targetPlatform })).toBe(golden[targetPlatform]);
+      expect(computeBuildInputFingerprint({ projectRoot, targetPlatform })).toBe(golden);
       mkdirSync(path.join(projectRoot, "app/out"));
       writeFileSync(path.join(projectRoot, "app/out/ignored.bin"), "ignored");
-      expect(computeBuildInputFingerprint({ projectRoot, targetPlatform })).toBe(golden[targetPlatform]);
+      expect(computeBuildInputFingerprint({ projectRoot, targetPlatform })).toBe(golden);
       writeFileSync(path.join(projectRoot, "app/零 空.py"), "changed");
-      expect(computeBuildInputFingerprint({ projectRoot, targetPlatform })).not.toBe(golden[targetPlatform]);
+      expect(computeBuildInputFingerprint({ projectRoot, targetPlatform })).not.toBe(golden);
     });
 
     test(`${targetPlatform}的shared源码变化会改变构建指纹`, () => {
@@ -459,12 +456,12 @@ describe("构建输入指纹的文件读取", () => {
       test(`${targetPlatform}/${scenario}复用有限缓冲区，短读取不丢失正文`, () => {
         const result = observeFileReads(sourceFixture(targetPlatform, scenario), targetPlatform, scenario);
         expect(result.error).toBeUndefined();
-        expect(result.digest).toBe(golden[targetPlatform]);
+        expect(result.digest).toBe(golden);
         expect(result.fullReads).toBe(0);
         expect(result.bufferCount).toBe(1);
         expect(result.maxRequestedBytes).toBeLessThanOrEqual(64 * 1024);
         expect(result.reads).toBeGreaterThan(16);
-        expect(result.opens).toBe(24);
+        expect(result.opens).toBe(23);
         expect(result.closes).toBe(result.opens);
         expect(result.remainingDescriptors).toBe(0);
         if (scenario === "bounded") {

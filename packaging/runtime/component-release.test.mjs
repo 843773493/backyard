@@ -1,19 +1,110 @@
 import { expect, test } from "bun:test";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { once } from "node:events";
-import { createServer } from "node:http";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { t as listTar } from "tar";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { extractComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
-import { componentChannelObject, componentObject, readComponentChannel, readSignedObject, sha256, windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
-import { cleanRuntimeInstallations, discoverNpmUpdate, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
+import { extractComponent, fetchReleaseDocument, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
+import { componentAssetUrl, componentChannelObject, componentObject, DEFAULT_COMPONENT_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256, windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { acceptNpmUpdate, cleanRuntimeInstallations, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
 import { scheduleComponentUpdate } from "../../packages/launcher/src/configuration/component-update-schedule.mjs";
 import { checkWindowsUpdate, stageWindowsUpdate } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { installedUpdates } from "../../src/clients/electron/main/installed-updates.mjs";
-import { stageComponentNpmPackage } from "./component-npm.mjs";
+import { packComponentNpmPackage, packRuntimeNpmPackages } from "./component-npm.mjs";
 import { buildComponentRelease, publishComponentRelease } from "./component-release.mjs";
+import { npmRegistry } from "../../packages/launcher/src/configuration/npm-registry.mjs";
+import { npmComponentPackages, npmRuntimePackage } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
+import { serveUpdateMirror } from "../../scripts/release/serve-update-mirror.mjs";
+
+test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => {
+  const latest = new URL(DEFAULT_COMPONENT_ORIGIN);
+  expect(componentAssetUrl(latest, "channels/stable.json").href)
+    .toBe(DEFAULT_COMPONENT_ORIGIN + "channels--stable.json");
+  const version = pinnedComponentOrigin(latest, "0.0.81");
+  expect(componentAssetUrl(version, `manifests/windows-x64/0.0.81/${"a".repeat(64)}.json`).href)
+    .toBe(`https://github.com/843773493/vscode-graph-agent-opencode/releases/download/v0.0.81/manifests--windows-x64--0.0.81--${"a".repeat(64)}.json`);
+  expect(componentAssetUrl(version, componentObject("b".repeat(64))).pathname)
+    .toBe(`/843773493/vscode-graph-agent-opencode/releases/download/v0.0.81/components--${"b".repeat(64)}.tar.gz`);
+});
+
+test.each(["GitHub", "本地签名目录"])("内网镜像从 %s 发布原签名和完整包", async (input) => {
+  const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
+  const origin = path.join(workspace, "origin");
+  const cache = path.join(workspace, "mirror");
+  const keys = generateKeyPairSync("ed25519");
+  const publicKey = keys.publicKey.export({ format: "pem", type: "spki" });
+  const privateKey = keys.privateKey.export({ format: "pem", type: "pkcs8" });
+  let unavailable = false;
+  const github = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const object = new URL(request.url).pathname.slice(1);
+    const file = Bun.file(path.join(origin, object));
+    return unavailable || !await file.exists() ? new Response(null, { status: 503 }) : new Response(file);
+  } });
+  let mirror;
+  async function publish(version, sequence) {
+    const commit = String(sequence).repeat(40);
+    const installer = `boxteam-desktop-windows-x64-${version}-setup.exe`;
+    await mkdir(origin, { recursive: true });
+    await writeFile(path.join(origin, installer), version);
+    await writeFile(path.join(origin, installer + ".sha256"), `${sha256(version)}  ${installer}\n`);
+    const target = "windows-x64";
+    const root = path.join(workspace, "build", version);
+    const runtime = path.join(root, "runtime");
+    for (const item of ["node/node.exe", "python/python.exe", "python/Lib/site-packages/package.py",
+      "chromium/chromium-1273/chrome", "web/index.html", "desktop/boxteam.exe"]) {
+      const file = path.join(runtime, item);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, item);
+    }
+    await writeFile(path.join(runtime, "THIRD_PARTY_LICENSES.json"), JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
+    await writeFile(path.join(runtime, "runtime-manifest.json"), JSON.stringify({ chromium_executable: "chromium/chromium-1273/chrome" }));
+    await writeFile(path.join(runtime, "version.txt"), version);
+    const source = path.join(workspace, "unsigned", version);
+    const manifest = await buildComponentRelease({ root, output: source, target, version, commit });
+    const archive = windowsExecutorObject(sha256(version));
+    await mkdir(path.join(source, "executors"), { recursive: true });
+    await writeFile(path.join(source, archive), version);
+    manifest.executor = { id: "windows-executor", archive, archive_sha256: sha256(version), archive_bytes: version.length };
+    await writeFile(path.join(source, "manifest.unsigned.json"), JSON.stringify(manifest));
+    return publishComponentRelease({ source, destination: origin, privateKey,
+      channel: { name: "stable", sequence, expiresAt: new Date(Date.now() + 60_000).toISOString(), sources: [commit] } });
+  }
+  const serve = () => serveUpdateMirror({
+    root: cache, publicKey, host: "127.0.0.1", port: 0, upstream: github.url,
+    localRelease: input === "本地签名目录" ? origin : undefined,
+  });
+  try {
+    const oldVersion = "0.0.81", version = "0.0.82";
+    const older = await publish(oldVersion, 1);
+    mirror = await serve();
+    expect((await fetchReleaseDocument(mirror.url, "installers/latest.exe")).toString()).toBe(oldVersion);
+    await mirror.stop();
+    await publish(version, 2);
+    mirror = await serve();
+    const channel = componentChannelObject("windows-x64", "stable");
+    const bytes = await fetchReleaseDocument(mirror.url, channel);
+    expect(bytes).toEqual(await readFile(path.join(origin, channel)));
+    expect(readComponentChannel(bytes, { target: "windows-x64", publicKey, channel: "stable" }).version).toBe(version);
+    expect((await fetch(new URL("channels/linux-x64/stable.json", mirror.url))).status).toBe(404);
+    const response = await fetch(new URL("installers/latest.exe", mirror.url));
+    expect(await response.text()).toBe(version);
+    expect(response.headers.get("content-disposition")).toContain(version);
+    await expect(access(path.join(cache, "releases", oldVersion))).rejects.toHaveProperty("code", "ENOENT");
+    expect(await fetchReleaseDocument(mirror.url, older.object)).toEqual(await readFile(path.join(origin, older.object)));
+    expect((await fetch(new URL("current", mirror.url))).status).toBe(404);
+    await mirror.stop();
+    unavailable = true;
+    if (input === "本地签名目录") await rm(path.join(origin, channel));
+    mirror = await serve();
+    expect((await fetchReleaseDocument(mirror.url, "installers/latest.exe")).toString()).toBe(version);
+  } finally {
+    await mirror?.stop();
+    await github.stop(true);
+  }
+});
 
 test("后台更新首次等五分钟，结算后每小时检查，取消在途时不再调度", async () => {
   const timers = new Map();
@@ -51,14 +142,15 @@ test("后台更新首次等五分钟，结算后每小时检查，取消在途�
   expect(timers.size).toBe(0);
 });
 
-test("Linux npm 平台包携带独立的签名渠道和固定清单", async () => {
+test("npm registry 安装精确组件，Linux 更新只取得变更的组件", async () => {
   const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
   const root = path.join(workspace, "staging");
-  const source = path.join(workspace, "unsigned");
-  const destination = path.join(workspace, "signed");
+  const storage = path.join(workspace, "signed");
   const target = "linux-x64";
-  const channel = { name: "test", sequence: 1, expiresAt: new Date(Date.now() + 60_000).toISOString(), sources: ["a".repeat(40)] };
+  const first = "0.0.57", second = "0.0.58";
+  const channel = { name: "test", sequence: 1, expiresAt: new Date(Date.now() + 120_000).toISOString(), sources: ["a".repeat(40)] };
   const { privateKey } = generateKeyPairSync("ed25519");
+  const key = privateKey.export({ format: "pem", type: "pkcs8" });
   for (const item of ["python/bin/python3.12", "python/lib/python3.12/site-packages/package.py",
     "chromium/chromium-1273/chrome", "node/bin/node", "web/index.html"]) {
     const file = path.join(root, item);
@@ -67,64 +159,117 @@ test("Linux npm 平台包携带独立的签名渠道和固定清单", async () =
   }
   await writeFile(path.join(root, "runtime-manifest.json"), JSON.stringify({ chromium_executable: "chromium/chromium-1273/chrome" }));
   await writeFile(path.join(root, "THIRD_PARTY_LICENSES.json"), JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
-  const originalSource = path.join(workspace, "original");
-  const key = privateKey.export({ format: "pem", type: "pkcs8" });
-  await buildComponentRelease({ root, output: originalSource, target, version: "0.0.57", commit: channel.sources[0] });
-  const original = await publishComponentRelease({ source: originalSource, destination, privateKey: key });
+  const tarballs = path.join(workspace, "tarballs");
+  async function build(version, commit, sequence) {
+    const source = path.join(workspace, version);
+    await buildComponentRelease({ root, output: source, target, version, commit });
+    const signed = await publishComponentRelease({ source, destination: storage, privateKey: key, channel: { ...channel, sequence } });
+    const packages = await packRuntimeNpmPackages({
+      projectRoot: process.cwd(), directory: path.join(source, "npm"), signed, storage, channel: channel.name,
+    }, tarballs);
+    return { signed, ...packages };
+  }
+  const original = await build(first, channel.sources[0], 1);
   await writeFile(path.join(root, "web/index.html"), "新版工作台");
-  await buildComponentRelease({ root, output: source, target, version: "0.0.58", commit: "b".repeat(40) });
-  const published = await publishComponentRelease({ source, destination, channel, privateKey: key });
-  const directory = path.join(workspace, "npm-stage");
+  const next = await build(second, "b".repeat(40), 2);
+  const records = new Map();
+  const archives = new Map();
+  let latest = first;
   const requests = [];
-  const server = createServer(async (request, response) => {
-    requests.push(request.url);
-    try {
-      response.end(await readFile(path.join(destination, request.url.slice(1))));
-    } catch (error) {
-      response.writeHead(error.code === "ENOENT" ? 404 : 500).end();
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    const object = decodeURIComponent(new URL(request.url).pathname.slice(1));
+    if (archives.has(object)) {
+      requests.push(object);
+      return new Response(archives.get(object));
     }
-  }).listen(0, "127.0.0.1");
+    const versions = records.get(object);
+    if (!versions) return new Response(JSON.stringify({ error: "missing" }), { status: 404 });
+    const version = object === "boxteam" ? latest : Object.keys(versions).at(-1);
+    return Response.json({ name: object, "dist-tags": { latest: version }, versions });
+  } });
   try {
-    await once(server, "listening");
-    const baseUrl = `http://127.0.0.1:${server.address().port}/`;
-    const packageRoot = await stageComponentNpmPackage({ projectRoot: process.cwd(), directory, signed: original,
-      baseUrl, channel: channel.name });
-    const descriptor = JSON.parse(await readFile(path.join(packageRoot, "component-release.json"), "utf8"));
-    expect(descriptor).toEqual({ target, channel: channel.name, base_url: baseUrl, version: "0.0.57",
-      manifest_sha256: original.digest, public_key: published.publicKey });
-    const indexPath = componentChannelObject(target, descriptor.channel);
-    const indexBytes = await readFile(path.join(destination, indexPath));
-    const options = { target, channel: descriptor.channel, publicKey: descriptor.public_key };
-    const index = readComponentChannel(indexBytes, options);
-    expect(index).toMatchObject({ manifest: published.object, sequence: 1, sources: channel.sources });
-    expect(await readFile(path.join(destination, componentChannelObject(target, channel.name, 1)))).toEqual(indexBytes);
-    expect(() => readComponentChannel(indexBytes, { ...options, target: "windows-x64" })).toThrow("渠道不适用");
-    expect(() => readComponentChannel(indexBytes, { ...options, accepted: { sequence: 2 } })).toThrow("渠道序号已被替代");
-    await expect(access(path.join(destination, componentChannelObject("windows-x64", channel.name)))).rejects.toHaveProperty("code", "ENOENT");
-
+    for (const archive of new Set([original.platformTarball, next.platformTarball, ...original.componentTarballs, ...next.componentTarballs])) {
+      let body = "";
+      await listTar({ file: archive, onReadEntry(entry) {
+        entry.on("data", bytes => { body += bytes; });
+      } }, ["package/package.json"]);
+      const pkg = JSON.parse(body);
+      const bytes = await readFile(archive);
+      const object = "packages/" + path.basename(archive);
+      archives.set(object, bytes);
+      if (!records.has(pkg.name)) records.set(pkg.name, {});
+      records.get(pkg.name)[pkg.version] = { ...pkg, dist: {
+        tarball: new URL(object, server.url).href,
+        integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64"),
+      } };
+    }
+    // 为隔离 registry 提供主包选择和第三方依赖元数据；安装准备调用仓库中的真实验签和解包实现。
+    records.set("boxteam", Object.fromEntries([first, second].map(version => [version, { name: "boxteam", version }])));
+    for (const [name, version] of [["@lickle/lock", "0.0.1"], ["tar", "7.5.22"]]) {
+      const directory = path.join(workspace, name);
+      await mkdir(directory, { recursive: true });
+      await writeFile(path.join(directory, "package.json"), JSON.stringify({ name, version }));
+      const archive = await packComponentNpmPackage(directory, tarballs);
+      const object = "packages/" + path.basename(archive);
+      const bytes = await readFile(archive);
+      archives.set(object, bytes);
+      records.set(name, { [version]: { name, version, dist: {
+        tarball: new URL(object, server.url).href,
+        integrity: "sha512-" + createHash("sha512").update(bytes).digest("base64"),
+      } } });
+    }
+    const npm = Bun.which("npm");
+    const node = await import("node:fs/promises").then(fs => fs.realpath(Bun.which("node")));
+    const environment = { ...process.env, npm_config_registry: server.url.href,
+      npm_config_cache: path.join(workspace, "npm-cache"), npm_config_userconfig: path.join(workspace, "empty.npmrc"),
+      npm_config_fetch_retries: "0", NO_PROXY: "127.0.0.1" };
+    const install = path.join(workspace, "installed");
+    await promisify(execFile)(npm, ["install", "--prefix", install, "--ignore-scripts", "--no-audit", "--no-fund",
+      `${npmRuntimePackage(target)}@${first}`], { cwd: workspace, env: environment, timeout: 30_000 });
+    expect(requests.filter(object => original.componentTarballs.some(file => object.endsWith("/" + path.basename(file))))).toHaveLength(6);
+    const directory = path.join(install, "node_modules", npmRuntimePackage(target));
+    const release = { ...JSON.parse(await readFile(path.join(directory, "component-release.json"), "utf8")), directory };
+    expect(release).toMatchObject({ target, channel: channel.name, version: first, manifest_sha256: original.signed.digest });
+    expect(release).not.toHaveProperty("base_url");
     const boxteamHome = path.join(workspace, "home");
-    const entry = path.join(packageRoot, "package.json");
-    const older = await prepareRuntimeGeneration({ boxteamHome, release: descriptor });
-    expect(requests).not.toContain("/" + indexPath);
-    const update = await discoverNpmUpdate({ boxteamHome, entry, release: descriptor, current: descriptor });
-    expect(update.release.version).toBe("0.0.58");
-    const reused = [];
-    const newer = await prepareRuntimeGeneration({ boxteamHome, release: update.release, onComponent: event => reused.push(event) });
-    expect(reused.filter(event => !event.reused).map(event => event.id)).toEqual(["workbench"]);
-    expect(await enabledNpmRelease(boxteamHome, entry, descriptor)).toBeNull();
+    const entry = path.join(directory, "package.json");
+    requests.length = 0;
+    const older = await prepareRuntimeGeneration({ boxteamHome, release });
+    expect(requests).toEqual([]);
+
+    latest = second;
+    const updateRoot = path.join(workspace, "npm-update");
+    await mkdir(updateRoot);
+    const registry = npmRegistry({ node, directory: updateRoot, environment });
+    const candidate = await registry.candidate(release, release);
+    const parameters = { boxteamHome, entry, release, current: release, candidate: candidate.release };
+    const update = await acceptNpmUpdate({ ...parameters, indexBytes: candidate.indexBytes });
+    await expect(acceptNpmUpdate({ ...parameters, indexBytes: candidate.indexBytes.subarray(0, -2) })).rejects.toThrow();
+    await expect(acceptNpmUpdate({ ...parameters, candidate: release,
+      indexBytes: await readFile(path.join(release.directory, "channel.signed.json")) })).rejects.toThrow("渠道序号已被替代");
+    const newer = await prepareRuntimeGeneration({
+      boxteamHome, release: candidate.release, readArchive: component => registry.component(target, component),
+    });
+    const workbench = next.signed.manifest.components.find(component => component.id === "workbench");
+    const [{ name, version }] = npmComponentPackages(target, workbench);
+    expect(requests).toEqual([
+      "packages/" + path.basename(next.platformTarball),
+      `packages/${name.slice(1).replace("/", "-")}-${version}.tgz`,
+    ]);
+    expect(await readFile(path.join(older, "web/index.html"), "utf8")).toBe("web/index.html");
+    expect(await enabledNpmRelease(boxteamHome, entry, release)).toBeNull();
     await update.assertCurrent();
-    await enableNpmRelease(boxteamHome, entry, descriptor, update.release);
+    await enableNpmRelease(boxteamHome, entry, release, candidate.release);
     await cleanRuntimeInstallations(boxteamHome);
-    const enabled = await enabledNpmRelease(boxteamHome, entry, descriptor);
-    expect(enabled.manifest_sha256).toBe(published.digest);
+    const enabled = await enabledNpmRelease(boxteamHome, entry, release);
+    expect(enabled.manifest_sha256).toBe(next.signed.digest);
     expect(await readFile(path.join(newer, "web/index.html"), "utf8")).toBe("新版工作台");
     await expect(access(older)).rejects.toHaveProperty("code", "ENOENT");
-    await expect(discoverNpmUpdate({ boxteamHome, entry, release: descriptor, current: enabled })).resolves.toBeNull();
+    await expect(registry.candidate(release, enabled)).resolves.toBeNull();
   } finally {
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
+    await server.stop(true);
   }
-});
+}, 60_000);
 
 test.each([
   ["node", "runtime/node/node.exe", "Node"],
@@ -235,7 +380,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch(request) {
-      const key = new URL(request.url).pathname.slice(1);
+      const key = new URL(request.url).pathname.replace(/^\/(?:mirror\/)?/, "");
       requests.push(key);
       return paths.has(key)
         ? new Response(Bun.file(path.join(source, key)), { headers: { Connection: "close" } })
@@ -348,6 +493,20 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await updates.download();
     await updates.install();
     expect(updates.state.phase).toBe("ready");
+    const accepted = { sequence: plan.index.sequence, digest: plan.index.digest };
+    await mkdir(path.join(root, ".boxteam-updates"));
+    const acceptedFile = path.join(root, ".boxteam-updates", "accepted.json");
+    await writeFile(acceptedFile, JSON.stringify(accepted));
+    expect(await updates.setSource(new URL("mirror", server.url).href))
+      .toEqual({ defaultUrl: server.url.href, sourceUrl: new URL("mirror/", server.url).href });
+    expect(updates.state.phase).toBe("idle");
+    await updates.check();
+    const pending = updates.download();
+    await expect(updates.setSource(null)).rejects.toThrow("更新操作正在执行");
+    await pending;
+    expect(updates.state.phase).toBe("ready");
+    expect(JSON.parse(await readFile(acceptedFile, "utf8"))).toEqual(accepted);
+    expect(await updates.setSource(null)).toEqual({ defaultUrl: server.url.href, sourceUrl: null });
     expect(auxiliaryStates).toEqual(mainStates);
     disposeAuxiliary();
     disposeMain();

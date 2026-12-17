@@ -237,7 +237,7 @@ async function start() {
     if (workbench && updates) {
       const trusted = (/** @type {Electron.WebFrameMain | null} */ frame) => frame && frame === contents.mainFrame
         && frame.origin === origin && new URL(frame.url).pathname === '/';
-      contents.ipc.handle('boxteam:installed-update', async (event, action) => {
+      contents.ipc.handle('boxteam:installed-update', async (event, action, value) => {
         if (!trusted(event.senderFrame)) throw new Error('当前页面无权管理本机安装更新');
         switch (action) {
           case 'state': return updates.state;
@@ -245,6 +245,8 @@ async function start() {
           case 'download': return updates.download();
           case 'install': await updates.install(); return;
           case 'cancel': return updates.cancel();
+          case 'source': return updates.readSource();
+          case 'set-source': return updates.setSource(value);
           default: throw new Error('不支持的安装更新操作');
         }
       });

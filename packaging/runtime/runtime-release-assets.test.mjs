@@ -177,7 +177,6 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   write("LICENSE", "BoxTeam MIT License\n");
   write("resources/branding/fixture.txt", "Runtime branding fixture\n");
   write("package.json", JSON.stringify({ version: fixtureVersion }));
-  write(`packages/runtime-${target}/package.json`, JSON.stringify({ name: `@boxteam/runtime-${target}` }));
   write("packaging/runtime/node-package.json", "{}");
   const sourceRoot = path.join(fixtureRoot, "packages/launcher");
   fs.cpSync(launcherSourceRoot, sourceRoot, {
@@ -253,7 +252,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
           assert.equal(options.file, "fixture-node.tgz");
           assert.equal(options.cwd, path.join(runtimePackageRoot, "node"));
           assert.equal(options.strip, 1);
-          assert.deepEqual(Array.from(entries), ["node-v22.17.0-linux-x64/bin/node", "node-v22.17.0-linux-x64/LICENSE"]);
+          assert.deepEqual(Array.from(entries), ["node-v22.17.0-linux-x64/bin/node", "node-v22.17.0-linux-x64/LICENSE", "node-v22.17.0-linux-x64/lib/node_modules/npm"]);
           write(path.relative(fixtureRoot, nodeExecutable), "fixture-node");
           write(path.relative(fixtureRoot, path.join(options.cwd, "LICENSE")), "fixture-license");
         }
@@ -422,14 +421,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     "@boxteam/runtime-windows-x64": fixtureVersion,
   });
   const runtimePackage = path.join(runtimePackageRoot, "package.json");
-  if (mode === "linux") {
-    assert.equal(fs.existsSync(runtimePackage), false);
-  } else {
-    assert.deepEqual(fs.readFileSync(path.join(runtimePackageRoot, "LICENSE")), license);
-    assert.deepEqual(JSON.parse(fs.readFileSync(runtimePackage, "utf8")), {
-      name: `@boxteam/runtime-${target}`, version: fixtureVersion,
-    });
-  }
+  assert.equal(fs.existsSync(runtimePackage), false);
   const runtimeManifest = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, "runtime-manifest.json"), "utf8"));
   const themeManifest = JSON.parse(fs.readFileSync(path.join(themeSource, "plugin.jsonc"), "utf8"));
   const themeArchive = "application/resources/plugins/alpine-lake.zip";
@@ -480,7 +472,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     assert.equal(fs.readFileSync(options.output, "utf8"), `ZIP fixture\n${JSON.stringify(expectedTarget)}\n`);
   }
   assert.equal(packCalls.length, 1);
-  assert.equal(packCalls[0].cwd, mode === "linux" ? launcherPackageRoot : runtimePackageRoot);
+  assert.equal(packCalls[0].cwd, launcherPackageRoot);
   return { mode, sourceFiles: sourceFiles.length, stagedFiles: stagedFiles.length,
     sourceBytes: sourceFiles.reduce((total, file) => total + file.bytes, 0),
     stagedBytes: stagedFiles.reduce((total, file) => total + file.bytes, 0), launcherVersion: String(cli.stdout).trim() };

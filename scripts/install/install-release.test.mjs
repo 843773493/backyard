@@ -16,7 +16,7 @@ const fixtureInstallPrefix = path.join(fixtureWorkspaceRoot, "隔离 安装");
 describe("发布版安装入口", () => {
   test("Linux x64 从当前源码路径构建本地 tarball 安装命令", () => {
     const launcherTarball = path.join(fixtureProjectRoot, "out", "packaging", "linux-x64", "tarballs", `boxteam-${BOXTEAM_VERSION}.tgz`);
-    const runtimeTarball = path.join(fixtureProjectRoot, "out", "packaging", "linux-x64", "release-assets", `boxteam-runtime-linux-x64-${BOXTEAM_VERSION}.tgz`);
+    const runtimeTarball = path.join(fixtureProjectRoot, "out", "packaging", "linux-x64", "tarballs", `boxteam-runtime-linux-x64-${BOXTEAM_VERSION}.tgz`);
     const command = buildReleaseInstallCommand({
       platform: "linux",
       architecture: "x64",
@@ -31,7 +31,6 @@ describe("发布版安装入口", () => {
         "--no-audit",
         "--no-fund",
         "--offline",
-        "--omit=optional",
         launcherTarball,
         runtimeTarball,
       ],
@@ -62,11 +61,10 @@ describe("发布版安装入口", () => {
       "--no-audit",
       "--no-fund",
       "--offline",
-      "--omit=optional",
       "--prefix",
       fixtureInstallPrefix,
       path.join(fixtureProjectRoot, "out", "packaging", "windows-x64", "tarballs", `boxteam-${BOXTEAM_VERSION}.tgz`),
-      path.join(fixtureProjectRoot, "out", "packaging", "windows-x64", "release-assets", `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}.tgz`),
+      path.join(fixtureProjectRoot, "out", "packaging", "windows-x64", "tarballs", `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}.tgz`),
     ]);
   });
 

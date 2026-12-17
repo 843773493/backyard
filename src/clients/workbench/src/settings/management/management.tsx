@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { SaveStatus } from '../saveStatus.js';
 import { Action, type IAction } from '../../../upstream/src/vs/base/common/actions.js';
 import { Disposable, DisposableStore } from '../../../upstream/src/vs/base/common/lifecycle.js';
@@ -42,14 +43,62 @@ import { selectPluginTheme } from '../../extensions/packages/pluginThemes.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { getGatewayMaintenanceStatus, retryGatewayMaintenanceUnit, setGatewayMaintenancePaused } from '../../../../web/src/gatewayApi.js';
 import { MaintenanceSettings } from '../../../../web/src/components/settings/MaintenanceSettings.js';
+import { updateBridge, type InstalledUpdateSource } from '../../host/code-oss/installedUpdateBridge.js';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { connections: 'connections', credentials: 'connections', appearance: 'client', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
+const pageCategory = { connections: 'connections', credentials: 'connections', appearance: 'client', updates: 'client', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
 const pageTitle = { connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
-  appearance: 'settings.client.appearance',
+  appearance: 'settings.client.appearance', updates: 'settings.updateSource.title',
   channels: 'channels.title', network: 'settings.category.network', auxiliaryWindows: 'workbench.auxiliaryWindows.title',
   maintenance: 'settings.maintenance.title' } as const;
+
+function UpdateSourceSettings() {
+  const bridge = updateBridge()!;
+  const [source, setSource] = useState<InstalledUpdateSource>();
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void bridge.source().then(value => {
+      if (!active) return;
+      setSource(value);
+      setDraft(value.sourceUrl ?? '');
+    }, cause => { if (active) setError(errorMessage(cause)); });
+    return () => { active = false; };
+  }, [bridge]);
+  async function save(value: string | null) {
+    setSaving(true);
+    setError('');
+    setSaved(false);
+    try {
+      const result = await bridge.setSource(value);
+      setSource(result);
+      setDraft(result.sourceUrl ?? '');
+      setSaved(true);
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setSaving(false); }
+  }
+  return <div className="settings-network-content">
+    <p>{t('settings.updateSource.description')}</p>
+    {source && <form className="settings-update-source" onSubmit={event => { event.preventDefault(); void save(draft); }}>
+      <label className="configuration-entity-field">
+        {t('settings.updateSource.address')}
+        <input type="url" value={draft} placeholder={source.defaultUrl} disabled={saving}
+          onChange={event => { setDraft(event.target.value); setSaved(false); }} />
+      </label>
+      <p>{t('settings.updateSource.default', source.defaultUrl)}</p>
+      <button type="submit" className="settings-management-form-button"
+        disabled={saving || !draft.trim() || draft === source.sourceUrl}>{t('settings.updateSource.save')}</button>
+      <button type="button" className="settings-management-form-button"
+        disabled={saving || source.sourceUrl === null} onClick={() => void save(null)}>{t('settings.updateSource.reset')}</button>
+    </form>}
+    {error && <p className="bt-error-notice" role="alert">{error}</p>}
+    {saved && <p role="status">{t('settings.updateSource.saved')}</p>}
+  </div>;
+}
 
 export interface ManagementViewState {
   page: keyof typeof pageCategory | null;
@@ -127,7 +176,11 @@ export class SettingsManagementView extends Disposable {
     this.ready = workspaceContext.ensureReady().then(() => {
       if (this._store.isDisposed) return;
       this.lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
-      this._register(this.lifetime.token.onCancellationRequested(() => { this.channelObservation?.controller.abort(); this.hide(); this.toolbar.setActions([]); }));
+      this._register(this.lifetime.token.onCancellationRequested(() => {
+        this.channelObservation?.controller.abort();
+        if (this.page !== 'updates') this.hide();
+        this.toolbar.setActions([]);
+      }));
       this.updateActions(); this.render();
     });
     this.ready.catch(error => { if (!this._store.isDisposed) this.notifications.error(error); });
@@ -151,7 +204,8 @@ export class SettingsManagementView extends Disposable {
     this.category = category; this.source = source; this.request = request;
     const localConnections = category === 'connections' && source?.location.gateway_id === workspaceContext.getSnapshot().gatewayId;
     const defaultPage = preservePage ? previousPage : localConnections ? 'connections' : undefined;
-    this.page = searching ? undefined : category === 'client' ? (isAppearanceSection(request.settingsSection) ? 'appearance' : undefined)
+    this.page = searching ? undefined : category === 'client' ? (isAppearanceSection(request.settingsSection) ? 'appearance'
+      : request.settingsSection === 'updates' && updateBridge() ? 'updates' : undefined)
       : category === 'network' || category === 'auxiliaryWindows' ? (source ? category : undefined)
       : request.managementPage ?? (restored ? restored.page ?? undefined : defaultPage);
     this.restoreAppearance = this.page === 'appearance' ? restored?.appearance : undefined;
@@ -226,7 +280,7 @@ export class SettingsManagementView extends Disposable {
         if (this.page === 'connections' && this.surface.focus('.gateway-connection-editor')) return;
         this.dialog = this.page === 'credentials' ? 'external-device' : 'ssh'; this.render();
       }));
-    if (this.page && this.page !== 'appearance') {
+    if (this.page && this.page !== 'appearance' && this.page !== 'updates') {
       secondary.push(action('settings.management.refresh', t('gateway.common.refresh'), 'refresh', async () => {
         try { if (this.page === 'connections') await this.updateWorkspaceDirectory(); }
         finally { this.revision++; this.render(); }
@@ -284,7 +338,7 @@ export class SettingsManagementView extends Disposable {
   }
 
   private render(): void {
-    if (!this.lifetime || this.lifetime.signal.aborted) return;
+    if (this.page !== 'updates' && (!this.lifetime || this.lifetime.signal.aborted)) return;
     const location = this.source?.location;
     const catalogTarget = compactionCatalogTarget(this.source, this.request, this.page);
     const inlineCatalog = catalogTarget !== undefined;
@@ -301,6 +355,10 @@ export class SettingsManagementView extends Disposable {
       return;
     }
     if (!this.page) { this.surface.render(null); return; }
+    if (this.page === 'updates') {
+      this.surface.render(<UpdateSourceSettings />);
+      return;
+    }
     if (this.page === 'network') {
       this.surface.render(networkSettings(this.source!, () => this.lifetime.check(), this.notifications));
       return;

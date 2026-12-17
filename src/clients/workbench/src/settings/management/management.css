@@ -23,6 +23,8 @@
 .settings-management-body { flex: 1; min-height: 0; }
 .settings-network-content { box-sizing: border-box; height: 100%; overflow: auto; padding: 8px 24px 24px; font-size: 13px; }
 .settings-network-content .configuration-proxy-fields { max-width: 480px; }
+.settings-update-source { max-width: 580px; }
+.settings-update-source button { margin: 0 8px 4px 0; }
 .settings-network-content p { color: var(--bt-text-muted); overflow-wrap: anywhere; }
 .settings-network-content .configuration-entity-field { display: flex; flex-direction: column; gap: 5px; margin: 0 0 14px; }
 .settings-network-content .configuration-proxy-auth { flex-direction: row; align-items: center; }
@@ -378,7 +380,7 @@
   outline: 1px solid var(--bt-focus-border);
   outline-offset: -1px;
 }
-.settings-auxiliary-window-button {
+.settings-auxiliary-window-button, .settings-management-form-button {
   padding: 4px 8px;
   border-radius: 3px;
   font: inherit;

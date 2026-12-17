@@ -31,7 +31,7 @@ const FIXED_BUILD_INPUTS = Object.freeze([
   "packaging/runtime",
   "packaging/archives",
   "packaging/installers",
-  "scripts/install/runtime-postinstall.mjs",
+  "scripts/install/prepare-npm-runtime.mjs",
   "scripts/build-process-runtime.mjs",
   "scripts/plugins",
 ]);
@@ -105,7 +105,6 @@ export function computeBuildInputFingerprint({
   const inputPaths = [];
   for (const inputPath of [
     ...FIXED_BUILD_INPUTS,
-    ...(targetPlatform.startsWith("macos-") ? [] : [`packages/runtime-${targetPlatform}/package.json`]),
     "scripts/release/package-runtime.mjs",
     "scripts/release/internal/package-product.mjs",
     "scripts/release/source-policy.mjs",

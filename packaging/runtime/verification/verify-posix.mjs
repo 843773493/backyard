@@ -1,6 +1,5 @@
 import { parseArgs } from "node:util";
 import {
-  createReadStream,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -8,18 +7,13 @@ import {
   renameSync,
   mkdtempSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
-import { generateKeyPairSync } from "node:crypto";
-import { createServer } from "node:http";
 import { createServer as createPortProbe } from "node:net";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 
 import { BOXTEAM_VERSION } from "../versions.mjs";
-import { publishComponentRelease } from "../component-release.mjs";
-import { packComponentNpmPackage, stageComponentNpmPackage } from "../component-npm.mjs";
 import { generationLocation } from "../../../packages/launcher/src/configuration/component-installation.mjs";
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
 import { verifyBrowserResource } from "./browser-product.mjs";
@@ -202,33 +196,8 @@ async function main() {
   const mainTarball = requiredTarball(`boxteam-${BOXTEAM_VERSION}`);
   mkdirSync(installRoot, { recursive: true });
   mkdirSync(emptyPath, { recursive: true });
-  const origin = path.join(verificationRoot, "origin");
-  const { privateKey } = generateKeyPairSync("ed25519");
-  const signed = await publishComponentRelease({ source: path.join(outputRoot, "component-release"),
-    destination: origin, privateKey: privateKey.export({ type: "pkcs8", format: "pem" }) });
-  const downloads = [];
-  const server = createServer((request, response) => {
-    const relative = request.url?.slice(1);
-    const file = relative && /^[a-z\d][a-z\d/.-]+$/.test(relative) && !relative.split("/").includes("..")
-      ? path.join(origin, relative) : null;
-    if (request.method !== "GET" || !file || !existsSync(file) || !statSync(file).isFile()) {
-      response.writeHead(404).end();
-      return;
-    }
-    const bytes = statSync(file).size;
-    response.writeHead(200, { "Content-Length": bytes });
-    response.once("finish", () => downloads.push({ object: relative, bytes }));
-    const stream = createReadStream(file);
-    stream.on("error", (error) => response.destroy(error));
-    response.once("close", () => stream.destroy());
-    stream.pipe(response);
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  try {
-  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
-  const platformPack = await stageComponentNpmPackage({ projectRoot, directory: path.join(verificationRoot, "npm-stage"), signed, baseUrl });
-  const runtimeTarball = await packComponentNpmPackage(platformPack, path.join(verificationRoot, "tarballs"));
+  const build = JSON.parse(readFileSync(path.join(outputRoot, "build-result.json"), "utf8"));
+  const runtimeTarball = requiredTarball(`boxteam-runtime-${target}-${BOXTEAM_VERSION}`);
   run(
     "npm",
     [
@@ -240,6 +209,7 @@ async function main() {
       installRoot,
       mainTarball,
       runtimeTarball,
+      ...build.npm_components.map(component => path.join(tarballRoot, component.filename)),
     ],
   );
   renameSync(installRoot, relocatedRoot);
@@ -278,9 +248,9 @@ async function main() {
   if (doctorPayload.npm?.selected !== BOXTEAM_VERSION || doctorPayload.npm.prepared !== null) {
     throw new Error(`doctor 未显示准确的未准备状态: ${doctor}`);
   }
-  const installedRuntimeRoot = generationLocation(boxteamHome, {
-    target, version: BOXTEAM_VERSION, manifest_sha256: signed.digest,
-  });
+  const descriptor = JSON.parse(readFileSync(path.join(relocatedRoot, "node_modules", "@boxteam",
+    `runtime-${target}`, "component-release.json"), "utf8"));
+  const installedRuntimeRoot = generationLocation(boxteamHome, descriptor);
 
   const child = spawn(nodeExecutable, [launcherEntry, "--no-open"], {
     cwd: relocatedRoot,
@@ -299,7 +269,7 @@ async function main() {
   }
   try {
     await waitForInstalledGateway({
-      // --ignore-scripts 将组件准备延后到首次启动，预算包含本地传输、落盘与服务启动。
+      // --ignore-scripts 将本地组件准备延后到首次启动，预算包含解包、落盘与服务启动。
       child, url: `${gatewayUrl}/api/gateway/health`, headers, timeoutMs: 300_000,
     });
     const expectedToken = readFileSync(path.join(boxteamHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
@@ -346,11 +316,7 @@ async function main() {
   }
   verifyInstalledProcessRuntime(manifestPath, environment);
   process.stdout.write(`relocation 验证通过: ${relocatedRoot}\n`);
-  } finally {
-    server.close();
-    server.closeAllConnections();
-    writeFileSync(path.join(verificationRoot, "downloads.json"), JSON.stringify(downloads, null, 2) + "\n");
-  }
+
 }
 
 await main();

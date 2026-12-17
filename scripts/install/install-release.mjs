@@ -3,6 +3,8 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crossSpawn from "cross-spawn";
+import { installedNpmComponent, npmSignedManifest } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
+import { readComponentManifest, readSignedObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { assertReleaseSource } from "../release/source-policy.mjs";
 
 import { computeBuildInputFingerprint } from "../../packaging/runtime/build-input-fingerprint.mjs";
@@ -44,7 +46,7 @@ function resolveLocalPackagePaths({ projectRoot, targetPlatform, version }) {
     ),
     runtimeTarball: path.join(
       outputRoot,
-      "release-assets",
+      "tarballs",
       `boxteam-runtime-${targetPlatform}-${version}.tgz`,
     ),
   });
@@ -99,15 +101,19 @@ async function buildResultMatches({
     return false;
   }
 
-  const [launcherDigest, runtimeDigest] = await Promise.all([
-    sha256File(paths.launcherTarball),
-    sha256File(paths.runtimeTarball),
-  ]);
-
-  return (
-    installTarballs.launcher.sha256 === launcherDigest &&
-    installTarballs.runtime.sha256 === runtimeDigest
-  );
+  const components = result.npm_components;
+  if (!Array.isArray(components) || !components.length ||
+      components.some(item => typeof item?.filename !== "string" ||
+        !new RegExp(`^boxteam-runtime-${targetPlatform}-[a-z0-9-]+-0\\.0\\.0-sha256\\.h[a-f0-9]{64}\\.tgz$`).test(item.filename) ||
+        !/^[a-f0-9]{64}$/.test(item.sha256)) ||
+      new Set(components.map(item => item.filename)).size !== components.length) {
+    return false;
+  }
+  const componentFiles = components.map(item => path.join(path.dirname(paths.runtimeTarball), item.filename));
+  if (componentFiles.some(file => !existsSync(file) || !statSync(file).isFile())) return false;
+  const expected = [installTarballs.launcher, installTarballs.runtime, ...components];
+  const actual = await Promise.all([paths.launcherTarball, paths.runtimeTarball, ...componentFiles].map(sha256File));
+  return actual.every((digest, index) => digest === expected[index].sha256) && componentFiles;
 }
 
 function runPackageBuild({
@@ -152,7 +158,6 @@ export function buildReleaseInstallCommand({
     "--no-audit",
     "--no-fund",
     "--offline",
-    "--omit=optional",
   ];
   if (prefix !== null) {
     args.push("--prefix", path.resolve(requiredValue(prefix, "--prefix")));
@@ -269,28 +274,16 @@ export function verifyInstalledRelease({
     );
   }
 
-  const manifestPath = path.join(runtimeRoot, "runtime-manifest.json");
-  const launcherPath = path.join(launcherRoot, "bin", "boxteam.mjs");
-  if (!existsSync(manifestPath) || !existsSync(launcherPath)) {
-    throw new Error(`全局 npm 安装缺少运行文件: ${globalRoot}`);
+  if (!existsSync(path.join(launcherRoot, "bin", "boxteam.mjs"))) {
+    throw new Error(`全局 npm 安装缺少启动入口: ${launcherRoot}`);
   }
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  const requiredRuntimePaths = [
-    manifest.python_executable,
-    manifest.application_root,
-    manifest.web_assets,
-    manifest.chromium_executable,
-  ];
-  for (const relativePath of requiredRuntimePaths) {
-    if (
-      typeof relativePath !== "string" ||
-      !existsSync(path.join(runtimeRoot, relativePath))
-    ) {
-      throw new Error(
-        `全局 npm runtime 缺少 manifest 文件: ${String(relativePath)}`,
-      );
-    }
-  }
+  const release = JSON.parse(readFileSync(path.join(runtimeRoot, "component-release.json"), "utf8"));
+  const target = command.targetPlatform === "windows-x64" ? "windows-npm-x64" : command.targetPlatform;
+  const bytes = readFileSync(path.join(runtimeRoot, npmSignedManifest));
+  const { document } = readSignedObject(bytes, release.public_key, release.manifest_sha256);
+  const manifest = readComponentManifest(document, target, command.version);
+  for (const component of manifest.components) installedNpmComponent({ ...release, directory: runtimeRoot }, component);
+
 }
 
 export async function ensureCurrentLocalPackage({
@@ -313,11 +306,12 @@ export async function ensureCurrentLocalPackage({
     version: command.version,
     sourceFingerprint,
   };
-  if (await buildResultMatches(buildMetadata)) {
+  const cached = await buildResultMatches(buildMetadata);
+  if (cached) {
     process.stdout.write(
       `本地发行包与当前源码匹配: ${command.targetPlatform} ${command.version}\n`,
     );
-    return;
+    return cached;
   }
 
   process.stdout.write(
@@ -336,14 +330,13 @@ export async function ensureCurrentLocalPackage({
     projectRoot,
     targetPlatform: command.targetPlatform,
   });
-  if (
-    rebuiltFingerprint !== sourceFingerprint ||
-    !(await buildResultMatches(buildMetadata))
-  ) {
+  const rebuilt = rebuiltFingerprint === sourceFingerprint && await buildResultMatches(buildMetadata);
+  if (!rebuilt) {
     throw new Error(
       `本地发行包构建结果与当前源码不一致: ${command.targetPlatform}`,
     );
   }
+  return rebuilt;
 }
 
 export async function main(args = process.argv.slice(2)) {
@@ -365,10 +358,10 @@ export async function main(args = process.argv.slice(2)) {
     prefix: options.prefix,
     projectRoot,
   });
-  await ensureCurrentLocalPackage({ command, projectRoot });
+  const componentFiles = await ensureCurrentLocalPackage({ command, projectRoot });
   runReleaseInstall({
     command: command.command,
-    args: command.args,
+    args: [...command.args, ...componentFiles],
     cwd: projectRoot,
   });
   verifyInstalledRelease({

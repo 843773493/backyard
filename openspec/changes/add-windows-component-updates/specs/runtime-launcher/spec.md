@@ -31,7 +31,7 @@ Linux x64 GNU 的常驻 Launcher 与受管服务 SHALL 固定从完整运行时�
 
 ### Requirement: 本机 Launcher 定时更新 Linux 渠道版本
 
-跟随签名渠道且开启自动更新的 Linux npm 运行实例 SHALL 在 Launcher 启动约五分钟后首次检查，此后每小时检查一次。同一安装归属和 Home SHALL 只有一个调度，复用签名验证、组件准备和原切换事务。定时检查及下载 MUST NOT 阻塞启动或中断正在运行的用户工作。准备完成后，在原生命周期可安全停止时 SHALL 自动切换。关闭自动更新或显式固定版本 SHALL 保持当前选择，手动操作继续可用。用户或远程管理入口通过目标机固定的 Launcher 更新命令触发同一流程，命令 SHALL 返回目标、实际运行版本和结果。
+跟随签名渠道且开启自动更新的 Linux npm 运行实例 SHALL 在 Launcher 启动约五分钟后首次检查，此后每小时检查一次。同一安装归属和 Home SHALL 只有一个调度，通过运行时代自带的 npm CLI 查询 `boxteam@latest`，获取该版本的 npm 平台包和缺失组件，复用签名验证、组件准备和原切换事务。定时检查及下载 MUST NOT 阻塞启动或中断正在运行的用户工作。准备完成后，在原生命周期可安全停止时 SHALL 自动切换。关闭自动更新或显式固定版本 SHALL 保持当前选择，手动操作继续可用。用户或远程管理入口通过目标机固定的 Launcher 更新命令触发同一流程，命令 SHALL 返回目标、实际运行版本和结果。
 
 #### Scenario: 无需 npm 更新完成后台切换
 
@@ -43,7 +43,11 @@ Linux x64 GNU 的常驻 Launcher 与受管服务 SHALL 固定从完整运行时�
 - **WHEN** 到达复查时间但仍有活跃任务，或随后试启动未达到就绪
 - **THEN** 活跃任务先继续运行；若切换失败且可回退，恢复原版本并报告失败，启用版本保持原选择
 
-## MODIFIED Requirements
+#### Scenario: npm 使用配置的 registry
+
+- **WHEN** 用户按 npm 的普通设置选择 registry
+- **THEN** 初装、显式 npm 更新和 Launcher 检查均使用 npm 的 registry 与缓存
+- **AND** 平台包携带的签名渠道继续验证来源、有效期及序号，Windows 桌面更新地址不参与 npm 路由
 
 ### Requirement: 可扩展 Node provider
 

@@ -10,7 +10,7 @@ runtime/
 ├── build-input-fingerprint.mjs    构建输入指纹，复用64KiB缓冲区读取正文
 ├── build-input-fingerprint.test.mjs 指纹格式、shared源码、发布边界与短读取
 ├── runtime-build-result.mjs       构建版本快照、失效及发布元数据
-├── runtime-release-assets.mjs     runtime/Launcher包组装、manifest、下载器及体积报告
+├── runtime-release-assets.mjs     Launcher 包组装、摘要及体积报告
 ├── pinned-archive-download.mjs     固定归档下载、续传与摘要校验，显式接收下载根
 ├── pinned-archive-download.test.mjs 构建归档下载、缓存、续传及文件边界
 ├── build-archive-downloads.test.mjs 构建入口选择下载owner、目录及顺序
@@ -58,7 +58,7 @@ Linux/Windows构建入口只传runtime根、输出根、npm tarball和具名发�
 
 构建输入指纹由Linux/Windows构建和本地安装复核共用，包含浏览器bundle会引入的`src/shared/`；按既有排序依次写入路径、NUL分隔符、正文或链接目标，不改变同步接口或摘要格式。顶层输入用`lstat`识别类型，后代复用`readdir({withFileTypes:true})`返回的`Dirent`，不重复查询同一条目的类型；链接只记录目标，不递归跟随。文件正文只复用一个64KiB缓冲区，目录清单仍保存在内存中；读取异常也须关闭本次描述符，不能将“正文有界”写成整个算法内存恒定。`runtime-build-result.mjs`在输出被替换前清除旧成功metadata，发布前复核源码仍与起始快照一致，并将该快照写入metadata。
 
-`runtime-release-assets.mjs::stageRuntimeAndLauncherPackages`是两平台runtime manifest与Launcher staging的唯一owner。Launcher排除任意层级的`node_modules`及普通`AGENTS.md`、`*.test.mjs`文件；生产入口、schema和其它文件保留原字节，版本与平台依赖继续在staging注入；staged manifest去掉已无对应测试文件的`test`脚本，其它脚本保留，源码包测试入口不变。Windows便携版沿用这份Launcher staging，不再复制开发文件；npm命令和Windows shell参数仍归平台builder。
+`runtime-release-assets.mjs::stageLauncherPackage`是两个平台 Launcher staging 的 owner。npm 平台包和摘要组件包由 `component-npm.mjs` 从签名清单和归档生成。Launcher排除任意层级的`node_modules`及普通`AGENTS.md`、`*.test.mjs`文件；生产入口、schema和其它文件保留原字节，版本与平台依赖继续在staging注入；staged manifest去掉已无对应测试文件的`test`脚本，其它脚本保留，源码包测试入口不变。Windows便携版沿用这份Launcher staging，不再复制开发文件；npm命令和Windows shell参数仍归平台builder。
 
 Windows 便携版复制 Launcher 后只移除其顶层 runtime optionalDependencies，再按 win32/x64 安装生产依赖；保留日志锁依赖的 optional 平台原生包，不能全局 omit optional。npm 安装版继续由包管理器安装 Launcher 的正式依赖。
 

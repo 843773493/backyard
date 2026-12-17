@@ -3,7 +3,8 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import { promisify } from "node:util";
 import { scheduleComponentUpdate } from "../../../../packages/launcher/src/configuration/component-update-schedule.mjs";
-import { checkWindowsUpdate, stageWindowsUpdate } from "../../../../packages/launcher/src/configuration/windows-component-plan.mjs";
+import { readComponentUpdateSource, writeComponentUpdateSource } from "../../../../packages/launcher/src/configuration/component-installation.mjs";
+import { checkWindowsUpdate, readWindowsDefaultUpdateSource, stageWindowsUpdate } from "../../../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { readWindowsTrial } from "../../../../packages/launcher/src/configuration/windows-trial.mjs";
 
 const execute = promisify(execFile);
@@ -30,6 +31,33 @@ export function installedUpdates({ installRoot, boxteamHome, tray, dialog }) {
   let staged;
   /** @type {AbortController | undefined} */
   let operation;
+  let changingSource = false;
+
+  async function readSource() {
+    const defaultUrl = await readWindowsDefaultUpdateSource(installRoot);
+    const source = await readComponentUpdateSource(boxteamHome);
+    return { defaultUrl, sourceUrl: source?.href ?? null };
+  }
+
+  /** @param {string | null} value */
+  async function setSource(value) {
+    if (changingSource || operation || state.phase === "installing") {
+      throw new Error("更新操作正在执行，请先取消或等待结算");
+    }
+    changingSource = true;
+    try {
+      const { defaultUrl, sourceUrl } = await readSource();
+      const saved = await writeComponentUpdateSource(boxteamHome, value);
+      if (saved !== sourceUrl) {
+        plan = undefined;
+        staged = undefined;
+        publish({ phase: "idle" });
+      }
+      return { defaultUrl, sourceUrl: saved };
+    } finally {
+      changingSource = false;
+    }
+  }
   /** @param {InstalledUpdateState} next */
   function publish(next) {
     state = next;
@@ -41,14 +69,15 @@ export function installedUpdates({ installRoot, boxteamHome, tray, dialog }) {
 
   async function check(automatic = false) {
     const previous = state;
-    if (previous.phase !== "idle" &&
-        !(automatic && (previous.phase === "available" || previous.phase === "ready"))) return;
+    if (changingSource || (previous.phase !== "idle" &&
+        !(automatic && (previous.phase === "available" || previous.phase === "ready")))) return;
     const controller = new AbortController();
     operation = controller;
     publish({ phase: "checking" });
     try {
       readWindowsTrial(installRoot);
-      const result = await checkWindowsUpdate(installRoot, { signal: controller.signal });
+      const source = await readComponentUpdateSource(boxteamHome);
+      const result = await checkWindowsUpdate(installRoot, { signal: controller.signal, source });
       controller.signal.throwIfAborted();
       if (result.status === "available") {
         if (previous.phase === "ready" && plan?.index.digest === result.index.digest &&
@@ -83,7 +112,7 @@ export function installedUpdates({ installRoot, boxteamHome, tray, dialog }) {
   }
 
   async function download() {
-    if (!plan || state.phase !== "available") return;
+    if (changingSource || !plan || state.phase !== "available") return;
     const { release } = state;
     const controller = new AbortController();
     operation = controller;
@@ -112,7 +141,7 @@ export function installedUpdates({ installRoot, boxteamHome, tray, dialog }) {
   }
 
   async function install(whenIdle = false) {
-    if (!plan || !staged || state.phase !== "ready") return false;
+    if (changingSource || !plan || !staged || state.phase !== "ready") return false;
     if (Date.parse(plan.index.expires_at) <= Date.now()) {
       plan = undefined;
       staged = undefined;
@@ -195,7 +224,7 @@ export function installedUpdates({ installRoot, boxteamHome, tray, dialog }) {
 
   return {
     get state() { return state; },
-    check, download, install, cancel, startAutomaticChecks,
+    check, download, install, cancel, readSource, setSource, startAutomaticChecks,
     installOnQuit: () => process.env.BOXTEAM_AUTO_UPDATE === "0" ? false : install(true),
     /** @param {(state: InstalledUpdateState) => void} listener */
     observe(listener) {

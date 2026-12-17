@@ -77,7 +77,7 @@ export async function main(args, { onReady } = {}) {
   const explicitManifest = environment.BOXTEAM_RUNTIME_MANIFEST?.trim();
   const { discoverRuntime, discoverNpmComponentRelease } = await import("./configuration/runtime-discovery.mjs");
   const explicitRuntime = explicitManifest ? discoverRuntime({ environment }) : null;
-  const installedNpm = !explicitManifest && (process.platform === "linux" || process.platform === "darwin");
+  const installedNpm = !explicitManifest;
   let installedHome = null;
   if (process.platform === "win32" && explicitRuntime?.distribution === "standalone") {
     const { readWindowsInstalledHome } = await import("./configuration/windows-trial.mjs");
@@ -88,8 +88,8 @@ export async function main(args, { onReady } = {}) {
   );
   environment.BOXTEAM_HOME = boxteamHome;
   if (command === "installations") {
-    if (!["linux", "darwin"].includes(process.platform) || effectiveArgs.length !== 1 || effectiveArgs[0] !== "clean") {
-      throw new Error("用法：boxteam installations clean（Linux / macOS npm 安装）");
+    if (effectiveArgs.length !== 1 || effectiveArgs[0] !== "clean") {
+      throw new Error("用法：boxteam installations clean");
     }
     const { cleanRuntimeInstallations } = await import("./configuration/component-installation.mjs");
     await cleanRuntimeInstallations(boxteamHome);
@@ -124,7 +124,7 @@ export async function main(args, { onReady } = {}) {
     const enabled = release.channel ? await enabledNpmRelease(boxteamHome, entry, release) : null;
     const selectedRelease = enabled ?? release;
     function onComponent(event) {
-      process.stderr.write(`BoxTeam 组件 ${event.id}: ${event.reused ? "复用" : `下载 ${event.transferred} 字节`}\n`);
+      process.stderr.write(`BoxTeam 组件 ${event.id}: ${event.reused ? "复用" : event.transferred ? `准备 npm 组件归档 ${event.transferred} 字节` : "使用已安装的 npm 组件"}\n`);
     }
     delete environment.BOXTEAM_NPM_CHANNEL_FOLLOW;
     if (release.channel && environment.BOXTEAM_AUTO_UPDATE !== "0") {
@@ -156,7 +156,7 @@ export async function main(args, { onReady } = {}) {
     environment.BOXTEAM_NPM_ENTRY = entry;
     const runtime = discoverRuntime({ environment });
     if (runtime.version !== selectedRelease.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与 npm 选择不一致");
-    if (command === "restart") {
+    if (command === "restart" && process.platform !== "win32") {
       const { switchNpmRuntime } = await import("./npm-switch.mjs");
       const url = await switchNpmRuntime(runtime, boxteamHome, environment);
       if (url) {
@@ -169,7 +169,7 @@ export async function main(args, { onReady } = {}) {
         return;
       }
     }
-    if (command !== "doctor") {
+    if (command !== "doctor" && process.platform !== "win32") {
       if (typeof process.execve !== "function") throw new Error("BoxTeam npm 入口需要支持 execve 的 Node.js 22.17 或以上");
       process.execve(runtime.nodeExecutable, [runtime.nodeExecutable, path.join(selected, "launcher/bin/boxteam.mjs"),
         command === "restart" ? "start" : command, ...effectiveArgs], environment);

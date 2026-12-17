@@ -4,19 +4,7 @@ import { CommandsRegistry } from '../../../upstream/src/vs/platform/commands/com
 import { InstantiationType, registerSingleton } from '../../../upstream/src/vs/platform/instantiation/common/extensions.js';
 import { IUpdateService, State, UpdateType } from '../../../upstream/src/vs/platform/update/common/update.js';
 import type { InstalledUpdateState } from '../../../../electron/main/installed-updates.mjs';
-
-interface InstalledUpdateBridge {
-  state(): Promise<InstalledUpdateState>;
-  check(): Promise<void>;
-  download(): Promise<void>;
-  install(): Promise<void>;
-  cancel(): Promise<void>;
-  observe(receive: (value: InstalledUpdateState) => void): () => void;
-}
-
-function updateBridge() {
-  return (window as Window & { boxteamInstalledUpdates?: InstalledUpdateBridge }).boxteamInstalledUpdates;
-}
+import { updateBridge } from './installedUpdateBridge.js';
 
 export function hasInstalledUpdates(): boolean {
   return Boolean(updateBridge());

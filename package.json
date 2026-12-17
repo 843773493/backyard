@@ -13,6 +13,7 @@
     "workspace": "bun scripts/launch/workspace.mjs",
     "release:policy": "bun scripts/release/policy.mjs",
     "release:components": "bun scripts/release/publish-components.mjs",
+    "release:mirror": "bun scripts/release/serve-update-mirror.mjs",
     "dev:backend": "bun run scripts/launch/dev.mjs --service=backend",
     "dev:gateway": "bun run scripts/launch/dev.mjs --service=gateway",
     "test:matrix": "bun tests/runner/run-tests.mjs",

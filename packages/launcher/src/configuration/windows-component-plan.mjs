@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  COMPONENT_PROTOCOL, compareReleaseVersions, componentChannelObject, componentOrigin,
-  missingComponents, readComponentChannel, readComponentManifest, readSignedObject,
+  COMPONENT_PROTOCOL, compareReleaseVersions, componentChannelObject, componentOrigin, DEFAULT_COMPONENT_ORIGIN,
+  missingComponents, pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject,
 } from "./component-manifest.mjs";
 import { fetchComponent, fetchReleaseDocument, verifyComponentArchive } from "./component-files.mjs";
 
@@ -48,6 +48,10 @@ export async function readWindowsComponentInstallation(root) {
   return { root, installed, base, trust, accepted: accepted && JSON.parse(accepted) };
 }
 
+export async function readWindowsDefaultUpdateSource(root) {
+  return (await readWindowsComponentInstallation(root))?.base.href ?? DEFAULT_COMPONENT_ORIGIN;
+}
+
 export async function validateWindowsUpdate(installation, indexBytes, manifestBytes) {
   const { installed, trust, accepted, root } = installation;
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
@@ -81,12 +85,14 @@ export async function validateWindowsUpdate(installation, indexBytes, manifestBy
     bytes: transfers.reduce((total, component) => total + component.archive_bytes, 0) };
 }
 
-export async function checkWindowsUpdate(root, { signal } = {}) {
+export async function checkWindowsUpdate(root, { signal, source } = {}) {
   const installation = await readWindowsComponentInstallation(root);
   if (!installation) return { status: "offline-required" };
-  const { base, installed, trust, accepted } = installation;
-  const indexBytes = await fetchReleaseDocument(base, componentChannelObject(installed.target, trust.channel), signal);
+  const { installed, trust, accepted } = installation;
+  const origin = source ?? installation.base;
+  const indexBytes = await fetchReleaseDocument(origin, componentChannelObject(installed.target, trust.channel), signal);
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
+  const base = pinnedComponentOrigin(origin, index.version);
   const manifestBytes = await fetchReleaseDocument(base, index.manifest, signal);
   const plan = await validateWindowsUpdate(installation, indexBytes, manifestBytes);
   return { ...plan, indexBytes, manifestBytes, base };

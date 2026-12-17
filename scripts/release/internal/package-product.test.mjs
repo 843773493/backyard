@@ -153,6 +153,13 @@ test("Windows 桌面打包仅接受 Ed25519 SPKI，私钥在构建前拒绝", ()
   expect(JSON.parse(build.calls.at(-1).windowsTrust)).toEqual({
     protocol: 1, channel: "test", base_url: "http://127.0.0.1:13449/", public_key: pem,
   });
+  const stable = runEntry(fixture("desktop-update-trust-stable"), { ...options,
+    args: ["--development", "--windows-channel-public-key", keyPath] });
+  expect(stable.result.status).toBe(0);
+  expect(JSON.parse(stable.calls.at(-1).windowsTrust)).toEqual({
+    protocol: 1, channel: "stable", public_key: pem,
+    base_url: "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/",
+  });
 });
 
 for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git来源、不创建产物`, () => {

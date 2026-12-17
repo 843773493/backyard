@@ -1,5 +1,6 @@
 import type { GatewaySettingsPage } from '../../../web/src/components/workspace/gateway/GatewaySettingsContent.js';
 import { t } from '../../../shared/core/i18n/index.js';
+import { updateBridge } from '../host/code-oss/installedUpdateBridge.js';
 
 export type SettingsScope = 'gateway' | 'backend' | 'workspace';
 export const agentSharedGroups = ['tooling', 'mcp', 'resources'] as const;
@@ -19,7 +20,7 @@ export const settingsCategories = [
   { id: 'runtime', icon: 'settings-gear', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: ['runtime', 'context', 'ui', 'features', 'permissions'] },
 ] as const;
 export type SettingsCategory = typeof settingsCategories[number]['id'];
-export type ManagementPage = GatewaySettingsPage | 'maintenance';
+export type ManagementPage = GatewaySettingsPage | 'maintenance' | 'updates';
 
 export interface SettingsCategoryOptions {
   settingsCategory?: SettingsCategory;
@@ -35,7 +36,7 @@ export function settingsCategory(id: string | undefined) {
 }
 
 export function settingsSections(category: typeof settingsCategories[number]): readonly string[] {
-  if (category.id === 'client') return clientSettingsSections;
+  if (category.id === 'client') return updateBridge() ? [...clientSettingsSections, 'updates'] : clientSettingsSections;
   // 专用表单已覆盖整页，保留来源字段分组，但不再重复导航。
   if (category.id === 'network' || category.id === 'auxiliaryWindows') return [];
   return category.groups;
@@ -43,7 +44,7 @@ export function settingsSections(category: typeof settingsCategories[number]): r
 
 export function settingsGroupLabel(id: string): string {
   const labels: Record<string, string> = {
-    appearance: 'settings.client.appearance', commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all',
+    appearance: 'settings.client.appearance', commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all', updates: 'settings.updateSource.title',
     tooling: 'settings.editor.groupTools', mcp: 'settings.editor.groupMcp', resources: 'settings.editor.groupResources',
     agents: 'settings.editor.groupAgents', default_agent: 'settings.editor.groupDefaultAgent', workspaces: 'settings.editor.groupConnections',
     logging: 'settings.editor.groupLogging', telemetry: 'settings.editor.groupTelemetry', statistics: 'settings.editor.groupStatistics',

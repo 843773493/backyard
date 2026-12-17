@@ -1,11 +1,14 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const COMPONENT_PROTOCOL = 1;
+export const DEFAULT_COMPONENT_ORIGIN = "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/";
+const githubReleases = new URL("../../", DEFAULT_COMPONENT_ORIGIN);
 const digestPattern = /^[a-f0-9]{64}$/;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const componentIdPattern = /^[a-z][a-z0-9-]*$/;
 export const componentTargets = Object.freeze({
   "windows-x64": { os: "win32", arch: "x64", abi: "msvc", product: "desktop" },
+  "windows-npm-x64": { os: "win32", arch: "x64", abi: "msvc", product: "runtime" },
   "linux-x64": { os: "linux", arch: "x64", abi: "gnu", product: "runtime" },
   "macos-arm64": { os: "darwin", arch: "arm64", abi: "darwin", product: "runtime" },
   "macos-x64": { os: "darwin", arch: "x64", abi: "darwin", product: "runtime" },
@@ -18,7 +21,7 @@ export function sha256(bytes) {
 export function componentPath(value, target) {
   if (typeof value !== "string" || value.split("/").some((part) =>
     !part || part === "." || part === ".." || /[\x00-\x1f\\:]/.test(part) ||
-    (target === "windows-x64" && (/[<>|"*?]|[. ]$/.test(part) ||
+    (componentTargets[target]?.os === "win32" && (/[<>|"*?]|[. ]$/.test(part) ||
       /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))))) {
     throw new Error(`组件安装路径无效: ${String(value)}`);
   }
@@ -55,14 +58,31 @@ export function componentChannelObject(target, channel, sequence) {
   return sequence === undefined ? `${root}/${channel}.json` : `${root}/${channel}/${sequence}.json`;
 }
 
-export function componentOrigin(value) {
+export function componentOrigin(value, { allowHttp = false } = {}) {
   const url = new URL(value);
   const loopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]";
-  if ((url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
+  if ((url.protocol !== "https:" && !((loopback || allowHttp) && url.protocol === "http:")) ||
       url.username || url.password || url.search || url.hash || !url.pathname.endsWith("/")) {
-    throw new Error("组件下载源必须是目录型 HTTPS 地址，隔离渠道可使用回环 HTTP");
+    throw new Error(allowHttp ? "更新地址必须是目录型 HTTP 或 HTTPS 地址，且不能带凭据、查询或片段"
+      : "组件下载源必须是目录型 HTTPS 地址，隔离渠道可使用回环 HTTP");
   }
   return url;
+}
+
+export function githubReleaseAssetName(object) {
+  return object.replaceAll("/", "--");
+}
+
+export function pinnedComponentOrigin(base, version) {
+  if (base.href !== DEFAULT_COMPONENT_ORIGIN) return base;
+  if (!versionPattern.test(version)) throw new Error("固定发行地址需要稳定版本号");
+  return new URL(`../../download/v${version}/`, base);
+}
+
+export function componentAssetUrl(base, object) {
+  const github = base.href === DEFAULT_COMPONENT_ORIGIN || (base.origin === githubReleases.origin &&
+    base.pathname.startsWith(githubReleases.pathname) && /^download\/v[\d.]+\/$/.test(base.pathname.slice(githubReleases.pathname.length)));
+  return new URL(github ? githubReleaseAssetName(object) : object, base);
 }
 
 export function compareReleaseVersions(left, right) {

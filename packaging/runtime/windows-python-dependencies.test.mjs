@@ -157,11 +157,10 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     ["packages/process-runtime/bindings/python/boxteam_process_runtime.py", "# fixture binding\n"],
     ["packages/process-runtime/bindings/node/process-runtime.mjs", "// fixture binding\n"],
     ["bun.lock", "fixture lock\n"], ["uv.lock", "fixture lock\n"],
-    ["packages/runtime-windows-x64/package.json", '{"version":"fixture"}\n'],
     ["scripts/release/package-runtime.mjs", "export {};\n"],
     ["scripts/release/internal/package-product.mjs", "export {};\n"],
     ["scripts/release/source-policy.mjs", "export {};\n"],
-    ["scripts/install/runtime-postinstall.mjs", "export {};\n"],
+    ["scripts/install/prepare-npm-runtime.mjs", "export {};\n"],
     ["scripts/build-process-runtime.mjs", "export {};\n"],
   ]) {
     const file = path.join(projectRoot, relative);

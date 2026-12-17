@@ -6,7 +6,9 @@ interface AvailableUpdate {
   bytes: number;
 }
 
-export function checkWindowsUpdate(root: string, settings?: { signal?: AbortSignal }): Promise<AvailableUpdate
+export function readWindowsDefaultUpdateSource(root: string): Promise<string>;
+
+export function checkWindowsUpdate(root: string, settings?: { signal?: AbortSignal; source?: URL | null }): Promise<AvailableUpdate
   | { status: 'current'; installed: { version: string } }
   | { status: 'offline-required' }>;
 

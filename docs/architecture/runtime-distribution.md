@@ -219,8 +219,9 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 | 命令 | 产物和验收 |
 | --- | --- |
 | `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256。Windows 还生成包含 Gateway、后端和桌面的完整安装器。Linux/macOS 桌面连接已有 Gateway。 |
-| `bun run package:runtime` | Linux x64 GNU／macOS arm64／macOS x64 生成 npm 主包、组件和待签名清单，并从另一目录执行真实 npm 安装及产品验收。Windows x64 生成后台 npm 包、便携 ZIP 和后台完整 EXE。 |
-| `bun run release:components` | 从固定候选打包结果以显式 Ed25519 私钥签署组件版本清单。可按目标生成精确版本 npm 平台包，或原子推进 Windows 与 Linux 更新渠道。 |
+| `bun run package:runtime` | Linux x64 GNU／macOS arm64／macOS x64 生成 npm 主包、组件和待签名清单，并从另一目录执行真实 npm 安装及产品验收。Windows x64 生成后台 npm 主包、组件和待签名清单、便携 ZIP 和后台完整 EXE。 |
+| `bun run release:components` | 从固定候选打包结果以显式 Ed25519 私钥签署组件版本清单。`--npm` 生成精确依赖的 npm 平台包和组件包。Windows 桌面输出签名索引及固定附件。 |
+| `bun run release:mirror` | 从 GitHub 或本地签名产物目录提供 Windows 内网更新源和最新完整安装包。 |
 | `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中使用已经构建的 npm 与便携版归档，独立检查安装、目录迁移、Gateway、Browser 和 Debug。 |
 
 两个打包命令的 `--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
@@ -239,14 +240,20 @@ boxteam
 └── @boxteam/runtime-windows-x64
 ```
 
-Linux x64 GNU 的 npm 平台包固定匹配版本的签名清单、公钥和组件源。普通 `npm install -g boxteam`、`npm update -g boxteam` 和 `npm install -g boxteam@<version>` 只选择和准备该版本。禁用脚本或由其他用户布置共享包时，在首次 `boxteam start` 或 `boxteam restart` 准备。运行实例使用已发布的完整代，npm 更新后由 `boxteam restart --no-open` 显式启用。使用 `boxteam doctor --json` 核对选定、已准备及实际运行版本；不同 npm prefix 分别拥有自己的运行入口。Windows x64 沿用 npm 后台运行时。macOS 两种架构保留本地组件化打包入口，公开发行等待对应原生验收。
+Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单、公钥和精确组件依赖。npm 使用配置的 registry 和正常缓存。组件包版本绑定 SHA-256，超过 64 MiB 的组件归档按固定分段打包并在准备时按原签名清单校验完整归档。普通 `npm install -g boxteam`、`npm update -g boxteam` 和 `npm install -g boxteam@<version>` 只选择和准备该版本。禁用脚本或由其他用户布置共享包时，在首次 `boxteam start` 或 `boxteam restart` 准备。运行实例使用已发布的完整代，npm 更新后由 `boxteam restart --no-open` 显式启用。使用 `boxteam doctor --json` 核对选定、已准备及实际运行版本；不同 npm prefix 分别拥有自己的运行入口。Windows npm 安装在首次启动准备后台运行时代。macOS 两种架构保留本地组件化打包入口，公开发行等待对应原生验收。
 
-带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`boxteam update` 立即走同一个准备和切换入口。工作区仍有运行任务时继续使用旧版。新版实际就绪后保存启用代，同一 Home 和 npm 入口的 `boxteam start` 和 `boxteam restart` 均使用该代。npm 提供新的精确清单后，可用 `boxteam restart` 切到新清单对应的代。`boxteam doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
+带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`boxteam update` 立即走同一个入口。Launcher 通过运行时代内置的 npm CLI 查询 `boxteam@latest`，仅取本地缺失的组件，切换前验证原公钥、来源、有效期和签名序号。工作区仍有运行任务时继续使用旧版。新版实际就绪后保存启用代，同一 Home 和 npm 入口的 `boxteam start` 和 `boxteam restart` 均使用该代。npm 提供新的精确清单后，可用 `boxteam restart` 切到新清单对应的代。`boxteam doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
 
-安装资源位于 `${BOXTEAM_HOME}/installations/`。卸载前先执行 `boxteam stop`，再执行 `boxteam installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代运行 `node/bin/node launcher/bin/boxteam.mjs stop`，然后通过同一入口执行 `installations clean`。旧 Linux 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
+安装资源位于 `${BOXTEAM_HOME}/installations/`。卸载前先执行 `boxteam stop`，再执行 `boxteam installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/boxteam.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
-签名发布使用可原子写入的静态文件根。Windows 打包通过 `--windows-channel-url`、`--windows-channel-name` 和 `--windows-channel-public-key` 嵌入渠道信任根。签名发布先写固定组件与清单，再公布依赖入口或渠道。稳定渠道只允许明确验收且无需转换持久数据的来源提交。隔离验收单独使用测试公钥、测试渠道和回环地址，通过 `--isolated-channel` 指定。公开 CI 发布由受控的 `boxteam-release` 环境显式触发，使用其静态存储和签名权限，先核对所有匹配平台包可用，再公布同版本的唯一 npm 主包。
+Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。公开 CI 核对标签位于 `main` 历史，先准备完整安装包、固定组件、清单和签名索引，再将 Draft 标为 Latest。签名继续使用 `boxteam-release` 环境中的原公私钥。允许在线升级的其它来源须经明确验收且无需转换持久数据。隔离验收仍可通过 `--isolated-channel` 使用独立测试渠道及公钥。
 
-首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。发布这个版本时留空在线来源、序号和有效期，保留现有渠道。后续在线发布填写已验收来源，发布前先核对其持久化格式与目标版本兼容。
+已安装的 Windows 桌面从「设置 → 界面与编辑器 → 更新」修改或恢复下载地址。本机 Home 只保存地址，应用同一安装的公钥、稳定渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
+
+在 `out/worktrees/release` 的 `.env` 设置 `BOXTEAM_UPDATE_MIRROR_PORT` 和原 `BOXTEAM_COMPONENT_PUBLIC_KEY`（PEM），再从该目录运行 `bun run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
+
+本地发行可设置 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 为 `release:components` 的签名输出目录。先把对应版本的完整安装包及其 `.sha256` 放入该目录，再签发渠道索引。镜像使用同一公钥和渠道序号校验产物。
+
+首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。首次发布可留空在线来源，填写序号与有效期，签名索引仅允许本候选。后续在线发布填写已验收来源，发布前先核对其持久化格式与目标版本兼容。
 
 Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\BoxTeam`，目录页可改选本机可写位置，高级设置可单独选定 Home。已有机器级安装沿原位置及系统权限升级。桌面定时准备签名更新，按用户安装可在托盘正常退出且后台空闲时应用，机器级安装从「退出并安装」确认。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。

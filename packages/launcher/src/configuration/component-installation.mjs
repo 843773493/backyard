@@ -1,11 +1,13 @@
 import { lstat, link, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import path from "node:path";
 import {
-  componentChannelObject, componentOrigin, compareReleaseVersions, manifestObject,
+  COMPONENT_PROTOCOL, componentChannelObject, componentOrigin, compareReleaseVersions, manifestObject,
   readComponentChannel, readComponentManifest, readSignedObject, sha256,
 } from "./component-manifest.mjs";
-import { extractComponent, fetchComponent, fetchReleaseDocument } from "./component-files.mjs";
+import { extractComponent, verifyComponentArchive, writeVerifiedComponentArchive } from "./component-files.mjs";
+import { installedNpmComponent, npmSignedManifest } from "./npm-component-packages.mjs";
 
 const complete = ".boxteam-complete.json";
 const digestName = /^[a-f\d]{64}$/;
@@ -42,7 +44,7 @@ async function readNpmState(file) {
   return JSON.parse(await optionalFile(file)) ?? {};
 }
 
-async function writeNpmState(file, state) {
+async function writeInstallationRecord(file, state) {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const stage = file + "." + randomUUID();
   try {
@@ -51,6 +53,35 @@ async function writeNpmState(file, state) {
   } finally {
     await rm(stage, { force: true });
   }
+}
+
+function updateSourcePath(boxteamHome) {
+  return path.join(boxteamHome, "installations", "update-source.json");
+}
+
+export async function readComponentUpdateSource(boxteamHome) {
+  const bytes = await optionalFile(updateSourcePath(boxteamHome));
+  if (bytes === null) return null;
+  const record = JSON.parse(bytes);
+  if (record?.protocol !== COMPONENT_PROTOCOL || typeof record.source_url !== "string") {
+    throw new Error("本机组件更新地址记录无效");
+  }
+  return componentOrigin(record.source_url, { allowHttp: true });
+}
+
+/** @param {string} boxteamHome @param {string | null} value */
+export async function writeComponentUpdateSource(boxteamHome, value) {
+  const file = updateSourcePath(boxteamHome);
+  if (value === null) {
+    await rm(file, { force: true });
+    return null;
+  }
+  if (typeof value !== "string" || !value.trim()) throw new Error("请填写更新地址或恢复默认地址");
+  const url = new URL(value.trim());
+  if (!url.pathname.endsWith("/")) url.pathname += "/";
+  const source = componentOrigin(url.href, { allowHttp: true }).href;
+  await writeInstallationRecord(file, { protocol: COMPONENT_PROTOCOL, source_url: source });
+  return source;
 }
 
 export async function enabledNpmRelease(boxteamHome, entry, release) {
@@ -73,33 +104,35 @@ export async function enableNpmRelease(boxteamHome, entry, release, selected) {
     } else {
       delete state.enabled;
     }
-    await writeNpmState(file, state);
+    await writeInstallationRecord(file, state);
   });
 }
 
-export async function discoverNpmUpdate({ boxteamHome, entry, release, current }) {
-  const base = componentOrigin(release.base_url);
+export async function acceptNpmUpdate({ boxteamHome, entry, release, current, candidate, indexBytes }) {
   const object = componentChannelObject(release.target, release.channel);
   const file = npmStatePath(boxteamHome, entry);
-  const channelKey = sha256(JSON.stringify([base.href, object, release.public_key]));
+  // 已接受序号归同一个平台、渠道和发行公钥。
+  const channelKey = sha256(JSON.stringify([object, release.public_key]));
   const metadata = JSON.parse(await readFile(path.join(generationLocation(boxteamHome, current), complete), "utf8"));
-  const bytes = await fetchReleaseDocument(base, object);
   return withInstallations(boxteamHome, async () => {
     const state = await readNpmState(file);
     const channels = state.channels ?? {};
-    const index = readComponentChannel(bytes, {
-      target: release.target, publicKey: release.public_key, channel: release.channel, accepted: channels[channelKey],
+    const index = readComponentChannel(indexBytes, {
+      target: release.target, publicKey: release.public_key, channel: release.channel,
+      accepted: channels[channelKey],
     });
+    if (index.version !== candidate.version || index.manifest_sha256 !== candidate.manifest_sha256) {
+      throw new Error("npm 平台包与发布签名索引不一致");
+    }
     if (index.manifest_sha256 === current.manifest_sha256) return null;
     if (compareReleaseVersions(index.version, current.version) <= 0 || !index.sources.includes(metadata.commit)) {
       throw new Error(`渠道候选 ${index.version} 不适用于当前运行时代 ${current.version} (${metadata.commit})`);
     }
     if (channels[channelKey]?.digest !== index.digest) {
       channels[channelKey] = { sequence: index.sequence, digest: index.digest };
-      await writeNpmState(file, { ...state, channels });
+      await writeInstallationRecord(file, { ...state, channels });
     }
     return {
-      release: { ...release, version: index.version, manifest_sha256: index.manifest_sha256 },
       async assertCurrent() {
         const latest = await readNpmState(file);
         if (latest.channels?.[channelKey]?.digest !== index.digest || Date.parse(index.expires_at) <= Date.now()) {
@@ -165,7 +198,7 @@ async function collect(installationRoot, boxteamHome, retain, keepRecent) {
       retained.add(state.enabled.manifest_sha256);
     } else {
       delete state.enabled;
-      await writeNpmState(file, state);
+      await writeInstallationRecord(file, state);
     }
   }
   for (const name of await names(pins)) {
@@ -225,11 +258,11 @@ export async function cleanRuntimeInstallations(boxteamHome) {
   await withInstallations(boxteamHome, (root) => collect(root, boxteamHome, null, 0));
 }
 
-export async function prepareRuntimeGeneration({ boxteamHome, release, onComponent, pin = false }) {
+export async function prepareRuntimeGeneration({ boxteamHome, release, onComponent, pin = false, readArchive }) {
   const root = generationLocation(boxteamHome, release);
   return withInstallations(boxteamHome, async (installationRoot) => {
     if (!await preparedGeneration(boxteamHome, release)) {
-      await assembleRuntimeGeneration(boxteamHome, installationRoot, root, release, onComponent);
+      await assembleRuntimeGeneration(installationRoot, root, release, readArchive, onComponent);
       await collect(installationRoot, boxteamHome, release.manifest_sha256, 2);
     }
     if (pin) {
@@ -241,12 +274,11 @@ export async function prepareRuntimeGeneration({ boxteamHome, release, onCompone
   });
 }
 
-async function assembleRuntimeGeneration(boxteamHome, installationRoot, root, release, onComponent) {
+async function assembleRuntimeGeneration(installationRoot, root, release, readArchive, onComponent) {
   let temporary;
   try {
-    const base = componentOrigin(release.base_url);
-    const object = manifestObject(release.target, release.version, release.manifest_sha256);
-    const { document, digest } = readSignedObject(await fetchReleaseDocument(base, object), release.public_key, release.manifest_sha256);
+    const bytes = await readFile(path.join(release.directory, npmSignedManifest));
+    const { document, digest } = readSignedObject(bytes, release.public_key, release.manifest_sha256);
     const manifest = readComponentManifest(document, release.target, release.version);
     temporary = await mkdtemp(path.join(installationRoot, ".preparing-"));
     const stage = path.join(temporary, "generation");
@@ -260,15 +292,24 @@ async function assembleRuntimeGeneration(boxteamHome, installationRoot, root, re
       let transferred = 0;
       if (record !== cacheKey) {
         if (record !== null) throw new Error(`组件缓存登记损坏: ${cache}`);
-        const archive = path.join(temporary, component.archive_sha256 + ".tar.gz");
-        transferred = await fetchComponent(base, component, archive);
+        const archives = readArchive ? await readArchive(component) : installedNpmComponent(release, component);
+        let [archive] = archives;
+        if (archives.length === 1) {
+          await verifyComponentArchive(archive, component);
+        } else {
+          archive = path.join(temporary, component.id + ".tar.gz");
+          async function* parts() {
+            for (const file of archives) yield* createReadStream(file);
+          }
+          await writeVerifiedComponentArchive(parts(), archive, component);
+        }
+        transferred = readArchive ? component.archive_bytes : 0;
         const unpack = path.join(temporary, component.id);
         const payload = path.join(unpack, "payload");
         await extractComponent(archive, payload, component, manifest.target);
         await writeFile(path.join(unpack, complete), cacheKey);
         await mkdir(path.dirname(cache), { recursive: true, mode: 0o700 });
         await rename(unpack, cache);
-        await rm(archive);
       }
       for (const entry of component.paths) {
         const destination = path.join(stage, entry);

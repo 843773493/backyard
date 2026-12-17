@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { open, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { initializeUserConfiguration } from "./config-bootstrap.mjs";
 import { loadRuntimeManifest, assertRuntimeResources, resolveNodeExecutable } from "./configuration/runtime-manifest.mjs";
@@ -12,7 +12,8 @@ import { LauncherStopRejected, stopLauncher } from "./stop.mjs";
 import { LAUNCHER_STARTUP_TIMEOUT_MS } from "./gateway/client.mjs";
 import { verifyInstalledWorkspace } from "./gateway/product-readiness.mjs";
 import { discoverNpmComponentRelease, discoverRuntime } from "./configuration/runtime-discovery.mjs";
-import { discoverNpmUpdate, enableNpmRelease, generationLocation, prepareRuntimeGeneration } from "./configuration/component-installation.mjs";
+import { acceptNpmUpdate, enableNpmRelease, generationLocation, prepareRuntimeGeneration } from "./configuration/component-installation.mjs";
+import { npmRegistry } from "./configuration/npm-registry.mjs";
 import { scheduleComponentUpdate } from "./configuration/component-update-schedule.mjs";
 
 export function scheduleNpmUpdate({ boxteamHome, environment, runtime, logger }) {
@@ -43,18 +44,30 @@ export function scheduleNpmUpdate({ boxteamHome, environment, runtime, logger })
 export async function updateNpmRuntime({ boxteamHome, entry, release, current, environment, onComponent }) {
   const { Lock, openLock } = await import("@lickle/lock");
   const guard = await openLock(path.join(boxteamHome, "installations", "npm-update.lock"), Lock.Exclusive, { timeout: 5_000 });
+  let directory;
   try {
     const running = readLauncherLock(boxteamHome)?.value;
     if (!running || !processIsAlive(running.pid) || running.npm_entry !== entry ||
         running.manifest_path !== path.join(generationLocation(boxteamHome, current), "runtime-manifest.json")) {
       throw new Error("当前实例与此 npm 入口的启用版本不一致，请先从该入口启动或显式重启");
     }
-    const update = await discoverNpmUpdate({ boxteamHome, entry, release, current });
+    // 同一更新锁内复用暂存位置，下次检查会清理异常退出留下的包。
+    directory = path.join(boxteamHome, "installations", ".npm-update");
+    await rm(directory, { recursive: true, force: true });
+    await mkdir(directory, { mode: 0o700 });
+    const node = resolveNodeExecutable(loadRuntimeManifest(running.manifest_path));
+    const registry = npmRegistry({ node, directory, environment });
+    const candidate = await registry.candidate(release, current);
+    if (!candidate) return { status: "current", target: release.target, running: running.version };
+    const update = await acceptNpmUpdate({ boxteamHome, entry, release, current, candidate: candidate.release, indexBytes: candidate.indexBytes });
     if (!update) return { status: "current", target: release.target, running: running.version };
-    const root = await prepareRuntimeGeneration({ boxteamHome, release: update.release, pin: true, onComponent });
+    const root = await prepareRuntimeGeneration({
+      boxteamHome, release: candidate.release, pin: true, onComponent,
+      readArchive: (component) => registry.component(release.target, component),
+    });
     const targetEnvironment = { ...environment, BOXTEAM_NPM_ENTRY: entry, BOXTEAM_RUNTIME_MANIFEST: path.join(root, "runtime-manifest.json") };
     const runtime = discoverRuntime({ environment: targetEnvironment });
-    if (runtime.version !== update.release.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与渠道目标不一致");
+    if (runtime.version !== candidate.release.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与渠道目标不一致");
     const url = await switchNpmRuntime(runtime, boxteamHome, targetEnvironment, {
       expectedToken: running.token,
       async assertCandidate() {
@@ -63,12 +76,13 @@ export async function updateNpmRuntime({ boxteamHome, entry, release, current, e
         }
         await update.assertCurrent();
       },
-      commitEnabled: () => enableNpmRelease(boxteamHome, entry, release, update.release),
+      commitEnabled: () => enableNpmRelease(boxteamHome, entry, release, candidate.release),
     });
     return url ? { status: "updated", target: release.target, running: runtime.version, url }
       : { status: "blocked", target: release.target, running: running.version, prepared: runtime.version };
   } finally {
-    await guard.drop();
+    try { if (directory) await rm(directory, { recursive: true, force: true }); }
+    finally { await guard.drop(); }
   }
 }
 async function assertRuntimeCanSwitch(runtime, environment, processRuntimeRoot) {

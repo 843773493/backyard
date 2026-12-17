@@ -4907,7 +4907,7 @@
   "settings.updateSource.default": "默认地址为 {0}",
   "settings.updateSource.save": "保存地址",
   "settings.updateSource.reset": "恢复默认",
-  "settings.updateSource.saved": "下次检查更新时将使用此地址。",
+  "settings.updateSource.saved": "更新地址已保存，下次检查时生效。",
   "settings.client.editor": "编辑器与文件",
   "settings.client.all": "全部编辑器设置",
   "settings.category.select": "设置分类",

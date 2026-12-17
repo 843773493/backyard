@@ -4907,7 +4907,7 @@
   "settings.updateSource.default": "Default address: {0}",
   "settings.updateSource.save": "Save address",
   "settings.updateSource.reset": "Restore default",
-  "settings.updateSource.saved": "The new address will be used the next time BoxTeam checks for updates.",
+  "settings.updateSource.saved": "Update address saved. It takes effect on the next check.",
   "settings.client.editor": "Editor & Files",
   "settings.client.all": "All Editor Settings",
   "settings.category.select": "Settings Category",

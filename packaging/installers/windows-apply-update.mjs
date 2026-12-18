@@ -30,9 +30,10 @@ function runWindowsPowerShell(script) {
 function readInstallationRegistration(scope, installedEdition) {
   const hive = scope === 'machine' ? 'LocalMachine' : 'CurrentUser';
   const product = productEdition(installedEdition);
-  const registration = JSON.parse(runWindowsPowerShell(String.raw`
+  const registryPath = `SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${product.name}`;
+  const registration = JSON.parse(runWindowsPowerShell(`
     $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('${hive}', 'Registry64')
-    $key = $hive.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\${product.name}')
+    $key = $hive.OpenSubKey('${registryPath}')
     if (!$key) { throw '找不到 ${product.name} 安装登记' }
     @{ location = $key.GetValue('InstallLocation'); version = $key.GetValue('DisplayVersion') } | ConvertTo-Json -Compress
   `));

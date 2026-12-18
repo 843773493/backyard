@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { ActionButton, useActionFeedback } from '../../../../web/src/components/feedback/ActionButton.js';
+import ListFeedback from '../../../../web/src/components/feedback/ListFeedback.js';
 import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import { TooltipText } from '../../../../web/src/components/overlays/TooltipButton.js';
 import { errorMessage } from '../../../../web/src/utils/errorMessage.js';
@@ -43,16 +44,18 @@ export function UpdateSourceSettings() {
         <input type="url" value={draft} placeholder={source?.defaultUrl} disabled={!source || saving}
           onChange={event => { setDraft(event.target.value); setSaved(undefined); }} />
       </label>
-      <p>{source ? t('settings.updateSource.default', source.defaultUrl) : error ? null : t('gateway.diagnostics.loading')}</p>
       <div className="settings-update-actions">
         <ActionButton type="submit" className="settings-management-form-button" busy={saving}
           disabled={!source || !draft.trim() || draft === source.sourceUrl} label={t('settings.updateSource.save')} />
         <button type="button" className="settings-management-form-button"
           disabled={!source || saving || source.sourceUrl === null} onClick={() => void save(null)}>{t('settings.updateSource.reset')}</button>
-        {error && <PanelFeedback message={error} retry={source ? undefined : () => { setError(''); setAttempt(n => n + 1); }} />}
+        {source && error && <PanelFeedback message={error} />}
         {saved && <TooltipText role="status" tabIndex={0} aria-label={saved.message} tooltip={saved.message}
           className="codicon codicon-check" />}
       </div>
+      {source ? <p>{t('settings.updateSource.default', source.defaultUrl)}</p>
+        : error ? <ListFeedback kind="error" message={error} retry={() => { setError(''); setAttempt(n => n + 1); }} />
+        : <ListFeedback kind="loading" message={t('gateway.diagnostics.loading')} />}
     </form>
   </div>;
 }

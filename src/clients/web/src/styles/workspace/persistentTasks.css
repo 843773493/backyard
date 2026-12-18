@@ -227,3 +227,11 @@
   .persistent-task-row-meta { display: none; }
   .persistent-task-list .persistent-task-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
 }
+
+.persistent-task-runs .task-decision, .persistent-task-reason { max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; }
+.persistent-task-runs section { margin-block: 8px; }
+.persistent-task-runs li { overflow-wrap: anywhere; }
+.persistent-task-detail .property-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 0 12px; }
+.persistent-task-detail .property-list dd { user-select: text; }
+.persistent-task-actions > details { margin: 0; }
+.persistent-task-actions summary { cursor: pointer; }

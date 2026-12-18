@@ -77,7 +77,7 @@ def remote_uri_environment(
     primary = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     primary["models"]["default"]["model"] = "e2e-stub-model"
     config["profiles"]["provider.primary"]["settings"]["model_options"]["api_key"] = ""
-    config["settings"]["workspace"]["llm"]["model_plans"]["default"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = []
     configuration_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with model_stream_replay(

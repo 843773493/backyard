@@ -43,6 +43,8 @@ import { selectPluginTheme } from '../../extensions/packages/pluginThemes.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { getGatewayMaintenanceStatus, retryGatewayMaintenanceUnit, setGatewayMaintenancePaused } from '../../../../web/src/gatewayApi.js';
 import { MaintenanceSettings } from '../../../../web/src/components/settings/MaintenanceSettings.js';
+import appearanceStyles from './appearanceSettings.css?text';
+import catalogStyles from '../models/compactionPolicyCatalog.css?text';
 import styles from './management.css?text';
 import './management.css';
 
@@ -114,7 +116,7 @@ export class SettingsManagementView extends Disposable {
       actionViewItemProvider: (action, options) => action.id.startsWith('settings.management.') || action.id.endsWith('.save')
         ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
     }));
-    this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles], message => log.error(message), workbenchLayout));
+    this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles, appearanceStyles, catalogStyles], message => log.error(message), workbenchLayout));
     let observedHeight = -1;
     const resize = new ResizeObserver(() => {
       const height = element.offsetHeight;

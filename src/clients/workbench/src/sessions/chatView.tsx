@@ -48,7 +48,7 @@ import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/us
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { sessionActionCommands } from '../search/sessionActions.js';
 import { taskActionCommand } from '../persistentTasks/actions.js';
-import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
+import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTaskPanel.js';
 import { WorkspaceMcpService } from '../mcp/service.js';
 
 

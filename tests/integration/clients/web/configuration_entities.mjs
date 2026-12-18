@@ -71,6 +71,7 @@ try {
     source_key: 'workspace_root_mutable_override', name: '定义管理工作区' };
   const sourceUrl = '/api/v1/config/sources/' + location.source_key;
   const original = (await api(sourceUrl, fixture)).data;
+  const replayProviderId = 'mcp-plugin-replay';
   const quick = page.locator('.quick-input-widget');
   const dropdown = page.locator('.boxteam-search-dropdown:visible');
   const modal = page.locator('.monaco-dialog-box[role="dialog"]');
@@ -229,12 +230,6 @@ try {
   await expect(form('providers')).toBeVisible();
   await expect(searchInput).toContainText('@id:boxteam.appearance');
   await expect(form('providers').locator('.settings-group-title-label')).toHaveText('模型与 Provider');
-  assert.deepEqual(await selectedContext(), contextBefore);
-  const providers = form('providers');
-  await providers.getByRole('searchbox', { name: '搜索已配置的服务' }).fill('backup_3');
-  await providers.locator('.configuration-definition-selector nav').getByRole('button').click();
-  await expect(providers.locator('article[data-definition-id]')).toHaveAttribute('data-definition-id', 'backup_3');
-  await expect(selectedCategory).toHaveText('模型与 Provider');
   assert.deepEqual(await selectedContext(), contextBefore);
   await page.screenshot({ path: path.join(artifacts, 'settings-hierarchy.png') });
   await page.setViewportSize({ width: 560, height: 840 });
@@ -403,6 +398,14 @@ try {
   await page.screenshot({ path: path.join(artifacts, 'provider-simple-form.png') });
   assert.equal(localModelOptions(parse(result.writes.at(-1).jsonc), providerId).api_key, '${ENTITIES_MISSING_KEY}');
   assert.equal(localModelOptions(parse(providerSaved.jsonc), providerId).api_key, '${ENTITIES_MISSING_KEY}', '公开来源保留引用，不能展开凭据');
+  const providers = form('providers');
+  const providerSearch = providers.getByRole('searchbox', { name: '搜索已配置的服务' });
+  await providerSearch.fill(replayProviderId);
+  const filteredProviders = providers.locator('.configuration-definition-selector nav').getByRole('button');
+  await expect(filteredProviders).toHaveCount(1);
+  await filteredProviders.click();
+  await expect(providers.locator('article[data-definition-id]')).toHaveAttribute('data-definition-id', replayProviderId);
+  await providerSearch.clear();
   result.phase = 'model-plan-create-replace-fallback-and-delete';
   await command('boxteam.settings.modelPlans', location);
   const plansForm = form('modelPlans');
@@ -420,7 +423,7 @@ try {
     await picker.getByRole('searchbox', { name: '搜索模型或服务' }).fill(search);
     await picker.getByRole('button').filter({ hasText: modelName }).click();
   };
-  await pickModel('主模型', 'big-pickle', 'big-pickle');
+  await pickModel('主模型', 'mcp-plugin-model', 'mcp-plugin-model');
   await pickModel('添加备用模型', 'entities-provider entities-model-edited', 'entities-model-edited');
   await pickModel('添加备用模型', 'entities-provider entities-backup', 'entities-backup');
   await pickModel(/^entities-backup(?: · |$)/, 'entities-provider gpt-6-luna', 'gpt-6-luna');
@@ -430,7 +433,7 @@ try {
   const savedPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
   const createdPlan = Object.entries(savedPlans).find(([, plan]) => plan.name === planName);
   assert(createdPlan);
-  assert.deepEqual(createdPlan[1].primary, { provider_id: 'primary', model_id: 'default' });
+  assert.deepEqual(createdPlan[1].primary, { provider_id: replayProviderId, model_id: 'default' });
   assert.deepEqual(createdPlan[1].fallbacks, [
     { provider_id: providerId, model_id: 'entities-model' },
     { provider_id: providerId, model_id: 'gpt-6-luna' },
@@ -889,19 +892,22 @@ try {
   const lowerUrl = '/api/v1/config/sources/' + lowerKey;
   const lowerBefore = (await api(lowerUrl, fixture)).data;
   const lowerJsonc = parse(lowerBefore.jsonc);
-  const lowerProviderId = 'mcp-plugin-replay';
   const lowerOptions = { endpoint: 'https://inherited.example/v1',
     api_key: '${INHERITED_MISSING_KEY}', custom_llm_provider: 'openai',
     api_mode: { protocol: 'chat_completions', model_info: { supports_function_calling: true, supports_reasoning: false },
       supports_reasoning: {} } };
   const lowerProvider = { config_ref: '#/profiles/lower-provider', models: { default: {
-    model: 'inherited-model', config_ref: `context:provider/${lowerProviderId}` } } };
+    model: 'inherited-model', config_ref: `context:provider/${replayProviderId}` } } };
   lowerJsonc.profiles ??= {};
   lowerJsonc.profiles['lower-provider'] = { extends: 'context:workspace', settings: { model_options: lowerOptions } };
   lowerJsonc.settings.workspace ??= {};
   lowerJsonc.settings.workspace.llm ??= {};
   lowerJsonc.settings.workspace.llm.providers ??= {};
-  lowerJsonc.settings.workspace.llm.providers[lowerProviderId] = lowerProvider;
+  lowerJsonc.settings.workspace.llm.providers[replayProviderId] = lowerProvider;
+  lowerJsonc.settings.workspace.llm.model_plans ??= {};
+  lowerJsonc.settings.workspace.llm.model_plans.default = {
+    name: '下层模型方案', primary: { provider_id: replayProviderId, model_id: 'default' },
+  };
   lowerJsonc.settings.workspace.agents ??= {};
   lowerJsonc.settings.workspace.agents['inherited-agent'] = { name: '下层 Agent', instructions: { system_prompt: '提示词来自下层来源' },
     model_plan_id: 'default' };
@@ -949,9 +955,9 @@ try {
   const lowerAfterRestore = (await api(lowerUrl, fixture)).data;
   assert.equal(parse(providerRestored.jsonc).settings.workspace.llm?.providers, undefined, '仅移除当前层 Provider 对象，恢复下层定义');
   assert.deepEqual(providerRestored.source_effective.llm.providers, lowerAfterRestore.source_effective.llm.providers);
-  assert.equal(providerRestored.source_effective.llm.providers[lowerProviderId].models.default.model, lowerProvider.models.default.model);
+  assert.equal(providerRestored.source_effective.llm.providers[replayProviderId].models.default.model, lowerProvider.models.default.model);
   assert.equal(result.writes.length, writesBeforeInheritance + 4, '仅Agent覆盖/删除及Provider删除/整组恢复写入本层');
-  result.inheritance = { agentId: 'inherited-agent', providerId: lowerProviderId, lowerSource: lowerKey };
+  result.inheritance = { agentId: 'inherited-agent', providerId: replayProviderId, lowerSource: lowerKey };
   assert.equal(result.modelRequests.length, 0);
   assert(result.writes.every(write => write.gateway_id === fixture.gatewayId && write.workspace_id === fixture.workspaceId));
   assert.deepEqual(result.pageErrors, []);

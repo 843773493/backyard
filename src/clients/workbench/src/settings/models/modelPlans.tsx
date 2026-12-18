@@ -134,7 +134,7 @@ function PlanMemberParameters({ document, member, source, disabled, override, mo
   const waiting = useDelayedBusy(open && !error && !model);
   const memberParameters = definitionObject(definitionValue(member, requestParametersPath));
   return <details className="configuration-option-section" open={open} onToggle={event => onOpen(event.currentTarget.open)}>
-    <summary>{t('configuration.plan.memberParameters')} {open && error && <PanelFeedback message={error} />}
+    <summary className="configuration-member-summary">{t('configuration.plan.memberParameters')} {open && error && <PanelFeedback message={error} />}
       {waiting && <span role="status" className="codicon codicon-loading codicon-modifier-spin" aria-label={t('configuration.inspect.loading')} />}</summary>
     {open ? <>
       {Object.keys(memberParameters).length ? <small>{t('configuration.plan.memberParameterSource', source)}</small> : null}

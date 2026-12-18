@@ -46,7 +46,7 @@ function DisplayValue({ value, display, source }: { value: string; display?: str
   </small>;
 }
 
-export function BackgroundDisplaySetting({ resolved, override, busy, previewVisible, update, openJson }: {
+export function BackgroundDisplaySettings({ resolved, override, busy, previewVisible, update, openJson }: {
   resolved: ReturnType<typeof resolveWorkbenchBackground>;
   override?: BackgroundOverride;
   busy: boolean;

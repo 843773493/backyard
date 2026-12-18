@@ -200,16 +200,14 @@
   display: inline-flex;
 }
 .composer-view-menu {
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
   width: min(220px, var(--anchored-overlay-available-width, 220px));
   padding: 4px;
   border: 1px solid var(--bt-menu-border);
-  border-radius: var(--bt-radius-small);
-  background: var(--bt-menu-background);
   color: var(--bt-menu-foreground);
-  box-shadow: var(--bt-surface-shadow);
   overflow: auto;
   max-height: min(70vh, 520px, var(--anchored-overlay-available-height, 520px));
 }
@@ -395,7 +393,4 @@
   border-radius: var(--bt-radius-large);
   background: var(--bt-panel-background);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--bt-text-primary) 18%, transparent);
-}
-.composer-view-menu {
-  pointer-events: auto;
 }

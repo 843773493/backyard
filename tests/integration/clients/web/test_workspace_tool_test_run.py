@@ -68,7 +68,9 @@ def tool_test_run_environment(request: pytest.FixtureRequest) -> Iterator[dict[s
             "custom_llm_provider": "openai", "api_mode": {"protocol": "chat_completions",
                 "supports_reasoning": {"reasoning_content": False}, "model_info": {"supports_function_calling": True}}}},
     }
-    workspace_settings["llm"]["model_plans"]["default"].update({"primary": model_ref, "fallbacks": []})
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "Tool test plan", "primary": model_ref,
+    }}
     configuration.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     fixture_root = runtime / "model-stream-fixture"
     (fixture_root / "scenarios").mkdir(parents=True, exist_ok=True)

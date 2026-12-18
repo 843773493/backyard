@@ -112,7 +112,7 @@ try {
   await expect.poll(async () => (await current(a, tasks[0].task_id)).lifecycle).toBe('active');
   expect(writes(result.phase)).toHaveLength(1); result.directControl = true;
 
-  await phase('trial'); await show(); await choose('检查试运行');
+  await phase('trial'); await show(); await choose('仅检查条件');
   await expect.poll(async () => (await api(`/api/v1/persistent-tasks/${tasks[0].task_id}/runs`, a)).items[0]?.phase).toBe('checked');
   const trial = (await api(`/api/v1/persistent-tasks/${tasks[0].task_id}/runs`, a)).items[0];
   expect(trial.check_only).toBe(true); expect(trial.delivery).toBeNull();
@@ -120,7 +120,7 @@ try {
 
   await phase('history'); await show(); await choose('查看运行历史');
   const detail = page.locator('.persistent-task-detail').filter({ visible: true });
-  await expect(detail).toContainText('运行记录'); await expect(detail).toContainText('检查试运行'); await expect(detail).toContainText('检查已结束');
+  await expect(detail).toContainText('运行记录'); await expect(detail).toContainText('仅检查条件'); await expect(detail).toContainText('检查已结束');
   expect(writes(result.phase)).toEqual([]); result.originalHistory = true;
   await phase('react-pause'); await detail.getByRole('button', { name: '暂停任务', exact: true }).click();
   await expect(detail.getByRole('button', { name: '恢复任务', exact: true })).toBeVisible();
@@ -154,8 +154,9 @@ try {
   expect((await api('/api/gateway/workspaces?check_health=false')).active_workspace).toEqual(a); result.ownerB = true;
 
   await phase('terminate-cancel');
+  await detail.getByText('更多操作', { exact: true }).click();
   await detail.getByRole('button', { name: '终止任务', exact: true }).click();
-  const dialog = page.getByRole('dialog').filter({ hasText: '终止持久任务？' });
+  const dialog = page.getByRole('dialog').filter({ hasText: '终止任务？' });
   await expect(dialog).toContainText('已经接受的工作执行继续由执行入口管理');
   await dialog.getByRole('button', { name: /Cancel|取消/ }).click();
   expect(writes(result.phase)).toEqual([]);

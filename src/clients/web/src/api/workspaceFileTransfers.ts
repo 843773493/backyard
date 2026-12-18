@@ -129,6 +129,7 @@ function transferView(value: unknown): FileTransferView {
 
 type TransferObserver = {
   update: (items: readonly FileTransferView[], snapshot: boolean) => void;
+  disconnected?: (error: unknown) => void;
   outsidePage?: (item: FileTransferView) => void;
   error: (error: unknown) => void;
 };
@@ -158,6 +159,10 @@ export function observeWorkspaceFileTransfers(port: number, workspace: string, o
       return { path: ROOT + "/events", headers: workspaceHeader(workspace) };
     }, {
       signal,
+      onDisconnected: error => {
+        current.items = undefined;
+        for (const listener of current.observers) listener.disconnected?.(error);
+      },
       events: {
         error: defineRealtimeEvent(validateSseError, error => { throw new Error(error.message); }),
         snapshot_begin: defineRealtimeEvent(() => null, () => { page = []; }),

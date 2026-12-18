@@ -73,7 +73,9 @@ async def test_configuration_nodes_survive_restart_without_changing_shared_origi
         }},
         "peer": {"name": "共享节点同伴", "config_ref": "./node-shared.jsonc#/profiles/provider", "models": {}},
     }
-    business["llm"]["model_plans"]["default"].update({"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []})
+    business["llm"]["model_plans"] = {"default": {
+        "name": "节点持久化方案", "primary": {"provider_id": "primary", "model_id": "default"},
+    }}
     ports = integration_ports_for_file(Path(request.node.path))
     backend_port, gateway_port = ports.port(0), ports.port(20)
     gateway_url = f"http://127.0.0.1:{gateway_port}"

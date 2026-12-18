@@ -330,7 +330,6 @@ class PersistentTaskRuntime:
         if work.recovering:
             assert work.goal is not None
             self._recovering.discard(work.goal.goal_id)
-            self.events.publish(PersistentTaskChanged(history_invalidated=False), {work.session_id})
 
     @asynccontextmanager
     async def action_admission(self) -> AsyncIterator[bool]:
@@ -491,6 +490,7 @@ class PersistentTaskRuntime:
             await self._job_events.register_durable_listener(self.on_event)
             self._accepting = True
             self.events.publish(PersistentTaskChanged())
+            recovering_count = len(self._recovering)
             initialized.set_result(None)
             # 初始化回执先交还工作区 owner，再推进任何逐任务恢复。
             await asyncio.sleep(0)
@@ -501,6 +501,10 @@ class PersistentTaskRuntime:
             completed: set[tuple[str, str]] = set()
             while True:
                 self._wake.clear()
+                # 恢复计数属于整个工作区。同轮完成的任务和 Goal 只刷新一次状态，不使历史分页失效。
+                if recovering_count != len(self._recovering):
+                    recovering_count = len(self._recovering)
+                    self.events.publish(PersistentTaskChanged(history_invalidated=False))
                 completed.update(self._collect_job_observations())
                 for task_id, running in tuple(self._inflight.items()):
                     if running.done():
@@ -630,7 +634,6 @@ class PersistentTaskRuntime:
                 return
         if task_id in self._recovering:
             self._recovering.remove(task_id)
-            self.notify(task_id)
 
     async def _collect_execution_completions(self, task_id: str) -> None:
         async with self.locks.lock_for(task_id):

@@ -39,6 +39,7 @@ test("团队目录只打开选定团队，成员显示名称，未结任务可�
     expect(buttons.join(" ")).not.toMatch(/退出团队|发消息|投递方式|暂停 Thread|打断执行|近期加入与退出/);
     const details = root.findByType("details");
     expect(details.props.open).toBeFalsy();
+    expect(details.findAllByType("div").some(row => row.children.includes("文档审查 · 评审 · 第 2 轮"))).toBe(true);
     expect(details.props["data-team-task-status"]).toBe("blocked");
     expect(details.findByType("p").children).toEqual(["等待正文确认"]);
     const text = root.findAllByType("span").flatMap(node => node.children).filter(child => typeof child === "string").join("");

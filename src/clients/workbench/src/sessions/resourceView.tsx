@@ -31,7 +31,7 @@ import type { ICommandService } from '../../upstream/src/vs/platform/commands/co
 import type { INotificationService, IStatusHandle } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { resourceActionCommand } from '../resources/runtimeActions.js';
 import { TaskView } from './taskView.js';
-import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
+import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTaskPanel.js';
 import { ThreadDebugSummary } from '../debug/threadSummary.js';
 import { useArchiveFilter, useArchivePage } from './navigation/useArchivePage.js';
 import ChildThreadPanel, { ThreadDirectory } from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';

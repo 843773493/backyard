@@ -106,15 +106,16 @@ async function openCatalog(page, configured) {
   const section = catalog(page);
   await expect(section).toBeVisible({ timeout: 30_000 });
   await expect(section.getByRole("heading", { name: "压缩策略目录", exact: true })).toBeVisible();
-  const fetchButton = section.getByRole("button", { name: "获取目录", exact: true });
+  const fetchButton = section.getByRole("button", { name: "获取最新策略目录", exact: true });
   if (configured) await expect(fetchButton).toBeEnabled();
   else await expect(fetchButton).toBeDisabled();
   return { section, elapsedMs: performance.now() - started };
 }
 
 async function fetchCatalog(section, sourceId, revision) {
-  await section.getByRole("combobox", { name: "受信目录来源", exact: true }).selectOption(sourceId);
-  await section.getByRole("button", { name: "获取目录", exact: true }).click();
+  await section.getByRole("button", { name: "受信目录来源", exact: true }).click();
+  await section.page().getByRole("option", { name: sourceId, exact: true }).click();
+  await section.getByRole("button", { name: "获取最新策略目录", exact: true }).click();
   await expect(section).toContainText(`已获取目录修订 ${revision}`, { timeout: 15_000 });
 }
 
@@ -127,16 +128,17 @@ async function previewCatalog(section, revision) {
 }
 
 async function adoptPreview(section) {
-  await section.getByRole("button", { name: "确认采用预览", exact: true }).click();
+  await section.getByRole("button", { name: "应用此策略目录", exact: true }).click();
   await expect(statusField(section, "当前来源")).toContainText("已采用目录", { timeout: 15_000 });
 }
 
 async function failedFetch(section, sourceId, expected) {
-  await section.getByRole("combobox", { name: "受信目录来源", exact: true }).selectOption(sourceId);
-  await section.getByRole("button", { name: "获取目录", exact: true }).click();
+  await section.getByRole("button", { name: "受信目录来源", exact: true }).click();
+  await section.page().getByRole("option", { name: sourceId, exact: true }).click();
+  await section.getByRole("button", { name: "获取最新策略目录", exact: true }).click();
   const alert = section.getByRole("alert");
   await expect(alert).toContainText(expected, { timeout: 30_000 });
-  await expect(section.getByRole("button", { name: "获取目录", exact: true })).toBeEnabled();
+  await expect(section.getByRole("button", { name: "获取最新策略目录", exact: true })).toBeEnabled();
   return await alert.innerText();
 }
 
@@ -202,9 +204,11 @@ try {
     for (const section of [firstCatalog, secondCatalog]) {
       await expect(section).toContainText("工作区显式最晚压缩位置优先于目录建议值。");
       await expect(statusField(section, "显式最晚压缩位置")).toContainText("93%");
-      const options = await section.getByRole("combobox", { name: "受信目录来源", exact: true })
-        .locator("option").evaluateAll(items => items.map(item => item.value));
-      assert.deepEqual(options, input.sourceIds);
+      await section.getByRole("button", { name: "受信目录来源", exact: true }).click();
+      const popup = section.page().locator(".boxteam-search-dropdown:visible");
+      await expect(popup.getByRole("option")).toHaveText(input.sourceIds);
+      await section.page().keyboard.press("Escape");
+      await expect(popup).toBeHidden();
     }
     await expect.poll(() => realtimeObservers.map(activeConfigSubscriptions)).toEqual([1, 1]);
     assert.deepEqual(realtimeSubscriptions.filter(item => item.path.startsWith(`${configEventPath}?`))

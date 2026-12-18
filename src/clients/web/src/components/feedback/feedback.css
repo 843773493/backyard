@@ -28,3 +28,7 @@ button.panel-feedback-toggle:hover { background: var(--bt-toolbar-hover-backgrou
 
 .feedback-actions { display: flex; align-items: center; gap: 6px; }
 .feedback-corner { position: absolute; inset-block-start: 2px; inset-inline-end: 2px; }
+
+.property-list > div, .property-list dd { min-width: 0; overflow-wrap: anywhere; }
+.structured-data pre { max-height: min(32vh, 22rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.structured-data summary { cursor: pointer; overflow-wrap: anywhere; }

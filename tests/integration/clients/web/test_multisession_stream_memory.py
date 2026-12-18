@@ -32,7 +32,9 @@ def streaming_workspace(integration_workspace_root_path, integration_workspace_c
     workspace["llm"]["providers"] = {"primary": workspace["llm"]["providers"]["primary"]}
     # 回放模型的输入容量覆盖多轮大正文；本场景验证前端释放，不消费压缩模型回放。
     config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]["max_input_tokens"] = 4_000_000
-    workspace["llm"]["model_plans"]["default"].update(primary={"provider_id": "primary", "model_id": "default"}, fallbacks=[])
+    workspace["llm"]["model_plans"] = {"default": {
+        "name": "并行会话流式回放", "primary": {"provider_id": "primary", "model_id": "default"},
+    }}
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
     return Path(integration_workspace_root_path)
 

@@ -108,7 +108,7 @@ process.stdout.write(JSON.stringify({actions, model, invalid, tools, goal, usage
     expect(output.editor).toContain('用户任务');
     expect(output.editor).toContain('用户提示 {0}');
     expect(output.history).toContain(locale === 'en' ? 'Definition revision 12,345' : '定义版本 12,345');
-    expect(output.history).toContain(locale === 'en' ? 'Content saved; this does not mean the model has consumed it' : '内容已保存，尚不代表模型已消费');
+    expect(output.history).toContain(locale === 'en' ? 'Content saved. Inclusion in a model request is unconfirmed.' : '内容已保存，尚未确认进入模型请求');
     expect(output.history).toContain('原始判断原因 {0}');
     expect(output.schedule).toBe(locale === 'en' ? 'Check every 12,345 seconds' : '每 12,345 秒检查');
     expect(output.unknownTaskLabel).toBe('未识别的原始状态');

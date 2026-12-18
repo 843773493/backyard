@@ -129,8 +129,9 @@ fieldset.workspace-dialog-grid {
   grid-column: 1 / -1;
 }
 
-.property-list > div, .property-list dd { min-width: 0; overflow-wrap: anywhere; }
 
+.workspace-storage-path { display: flex; align-items: center; gap: 4px; }
+.workspace-storage-path > button { flex: none; }
 .workspace-details-dialog dd {
   margin: 4px 0 0;
 }

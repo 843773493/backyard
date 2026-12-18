@@ -36,7 +36,10 @@ from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 未提供固定资产时复用正式构建
 )
-from tests.support.developer_tools import seed_developer_tools_package
+from tests.support.developer_tools import (
+    seed_developer_tools_package,
+    wait_for_workspace_plugin_handoff,
+)
 from tests.support.http_server import running_http_server
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
@@ -246,6 +249,13 @@ def _catalog_server(
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     with running_http_server(server):
         yield f"https://127.0.0.1:{server.server_port}", ca_file, requests
+
+
+async def _wait_for_plugin_defaults(base_url: str, owner: dict[str, str]) -> None:
+    async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, trust_env=False) as client:
+        await wait_for_workspace_plugin_handoff(
+            client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
+        )
 
 
 def _wait_for_workspace(base_url: str) -> dict[str, str]:
@@ -522,6 +532,7 @@ def test_compaction_policy_catalog_real_workbench_flow(
             )
             assert configured_owner["workspace_id"] != offline_owner["workspace_id"]
             assert configured_owner["gateway_id"] != offline_owner["gateway_id"]
+            asyncio.run(_wait_for_plugin_defaults(base_url, configured_owner))
             configured_source = configured_config_path.read_bytes()
             configured = _run_browser_phase(
                 context=context,

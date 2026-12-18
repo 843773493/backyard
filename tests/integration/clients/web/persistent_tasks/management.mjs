@@ -97,7 +97,7 @@ try {
   assert.equal(await form.getByLabel("判断方式", { exact: true }).count(), 0);
   await form.getByLabel("任务名称", { exact: true }).fill("浏览器创建的任务");
   await form.getByLabel("间隔（秒）", { exact: true }).fill("3600");
-  await form.getByLabel("工作线程链接", { exact: true }).fill(fixture.targetUri);
+  await form.getByLabel("任务执行线程链接", { exact: true }).fill(fixture.targetUri);
   await form.getByLabel("提示内容", { exact: true }).fill("浏览器创建的提示正文");
   await form.getByLabel("动作", { exact: true }).selectOption("context_only");
   const created = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/persistent-tasks" && response.request().method() === "POST");
@@ -109,9 +109,9 @@ try {
   assert.equal(createdBody.data.configuration.condition.version, "1");
   assert.equal(createdResponse.headers()["x-request-id"], createdBody.request_id);
   const taskId = createdBody.data.task_id;
-  await panel.getByRole("button", { name: "检查试运行", exact: true }).click();
-  await panel.getByText("检查试运行 · 检查已结束", { exact: true }).waitFor();
-  assert.equal(await panel.getByText("内容已保存，尚不代表模型已消费", { exact: true }).count(), 0);
+  await panel.getByRole("button", { name: "仅检查条件", exact: true }).click();
+  await panel.getByText("仅检查条件 · 检查已结束", { exact: true }).waitFor();
+  assert.equal(await panel.getByText("内容已保存，尚未确认进入模型请求", { exact: true }).count(), 0);
   await panel.getByRole("button", { name: "编辑任务", exact: true }).click();
   form = panel.getByRole("form", { name: "编辑任务" });
   await form.getByLabel("启用附加条件", { exact: true }).check();
@@ -127,9 +127,9 @@ try {
   assert.equal(updatedTask.task_id, taskId);
   assert.equal(updatedTask.next_run_at, createdBody.data.next_run_at);
   assert.deepEqual(updatedTask.configuration.trigger, createdBody.data.configuration.trigger);
-  await panel.getByRole("button", { name: "立即检查", exact: true }).click();
-  await panel.getByText("内容已保存，尚不代表模型已消费", { exact: false }).waitFor();
-  const deliveredRow = panel.locator(".persistent-task-runs > li").filter({ hasText: "内容已保存，尚不代表模型已消费" });
+  await panel.getByRole("button", { name: "立即检查并按条件执行", exact: true }).click();
+  await panel.getByText("内容已保存，尚未确认进入模型请求", { exact: false }).waitFor();
+  const deliveredRow = panel.locator(".persistent-task-runs > li").filter({ hasText: "内容已保存，尚未确认进入模型请求" });
   const inspected = page.waitForResponse((response) => new URL(response.url()).pathname.startsWith(`/api/v1/persistent-tasks/${taskId}/runs/`));
   await deliveredRow.getByRole("button", { name: "查看运行详情", exact: true }).click();
   const inspectedResponse = await inspected;
@@ -144,7 +144,7 @@ try {
   await decisionResult.locator("summary").click();
   assert.deepEqual(JSON.parse(await decisionResult.locator("pre").innerText()), { pointer: "/trigger/type", found: true, actual: "manual", expected: "manual" });
   await page.screenshot({ path: path.join(artifacts, "run-detail.png"), fullPage: true });
-  await deliveredRow.getByRole("button", { name: "打开工作 Thread", exact: true }).click();
+  await deliveredRow.getByRole("button", { name: "打开任务执行线程", exact: true }).click();
   // 模拟另一真实客户端在本次请求发出后编辑；原请求继续到后端产生真实409。
   let conflict = false;
   await page.route(`**/persistent-tasks/${taskId}/control`, async (route) => {
@@ -167,6 +167,7 @@ try {
   await panel.getByRole("button", { name: "暂停任务", exact: true }).click();
   await panel.getByRole("button", { name: "恢复任务", exact: true }).click();
   await panel.getByRole("button", { name: "暂停任务", exact: true }).waitFor();
+  await panel.getByText("更多操作", { exact: true }).click();
   await panel.getByRole("button", { name: "终止任务", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "终止任务", exact: true }).click();
   await panel.getByRole("button", { name: "终止任务", exact: true }).waitFor({ state: "visible" });

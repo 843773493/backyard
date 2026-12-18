@@ -50,7 +50,7 @@ test("普通定时默认隐藏判断器，增加模型条件时保留时间、�
     expect(saved[0]).toEqual(original);
     await act(async () => { renderer.root.findByProps({ "aria-label": "启用附加条件" }).props.onChange({ target: { checked: true } }); });
     await act(async () => { renderer.root.findByProps({ "aria-label": "判断方式" }).props.onChange({ target: { value: "builtin.model" } }); });
-    await act(async () => { renderer.root.findByProps({ "aria-label": "判断线程链接" }).props.onChange({ target: { value: "boxteam://workspace/ws/resources/session/ses/threads/judge" } }); });
+    await act(async () => { renderer.root.findByProps({ "aria-label": "条件判断线程链接" }).props.onChange({ target: { value: "boxteam://workspace/ws/resources/session/ses/threads/judge" } }); });
     await act(async () => { renderer.root.findByProps({ "aria-label": "判断说明" }).props.onChange({ target: { value: "判断是否上线" } }); });
     await act(async () => { await renderer.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
     expect(saved[1]).toEqual({ ...original, condition: { type_id: "builtin.model", version: "1", model: { thread_uri: "boxteam://workspace/ws/resources/session/ses/threads/judge", instruction: "判断是否上线" } } });
@@ -72,9 +72,9 @@ test("会话创建预填工作目标，编辑既有任务时保持其原目标",
   const defaultUri = "boxteam://workspace/ws/resources/session/current/threads/main";
   try {
     await act(async () => { renderer = create(<TaskEditor apiPort={8014} target={owner} initialTargetUri={defaultUri} busy={false} onCancel={() => {}} onSave={async () => true} />); });
-    expect(renderer.root.findByProps({ "aria-label": "工作线程链接" }).props.value).toBe(defaultUri);
+    expect(renderer.root.findByProps({ "aria-label": "任务执行线程链接" }).props.value).toBe(defaultUri);
     act(() => renderer.unmount());
     await act(async () => { renderer = create(<TaskEditor apiPort={8014} target={owner} configuration={config} initialTargetUri={defaultUri} busy={false} onCancel={() => {}} onSave={async () => true} />); });
-    expect(renderer.root.findByProps({ "aria-label": "工作线程链接" }).props.value).toBe(config.action?.target_uri);
+    expect(renderer.root.findByProps({ "aria-label": "任务执行线程链接" }).props.value).toBe(config.action?.target_uri);
   } finally { act(() => renderer?.unmount()); }
 });

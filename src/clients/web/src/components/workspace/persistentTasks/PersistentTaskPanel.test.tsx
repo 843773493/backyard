@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import * as api from '../../../api/persistentTasks';
-import PersistentTasks from './PersistentTasks';
+import PersistentTaskPanel from './PersistentTaskPanel';
 import WarmConfirmProvider from '../../shell/WarmConfirmProvider';
 
 let renderer: ReactTestRenderer | undefined;
@@ -39,7 +39,7 @@ test('任务编辑首次保留原版本，冲突重读后保留草稿并允许�
   });
   restores.push(() => watch.mockRestore(), () => list.mockRestore(), () => history.mockRestore(), () => update.mockRestore());
   await act(async () => {
-    renderer = create(<WarmConfirmProvider><PersistentTasks apiPort={0} target={{ gateway_id: "gateway-test", workspace_id: 'backend' }}
+    renderer = create(<WarmConfirmProvider><PersistentTaskPanel apiPort={0} target={{ gateway_id: "gateway-test", workspace_id: 'backend' }}
       onAction={(action, source, configuration) => source.run(action, configuration)} sessionId="session" goalSessionId="session" onOpenSession={async () => {}} onOpenThread={async () => {}} /></WarmConfirmProvider>);
   });
   const root = () => renderer!.root;

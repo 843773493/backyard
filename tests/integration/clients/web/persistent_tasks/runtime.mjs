@@ -56,12 +56,12 @@ try {
   const panel = await persistentTasksPanel(page);
   await panel.getByRole("button", { name: /恢复期间暂停的任务/ }).click();
   await request("/api/v1/_test/task-runtime/stop", {});
-  await panel.getByRole("status").filter({ hasText: "持久任务运行时：已停止" }).waitFor();
+  await panel.getByRole("button", { name: /持久任务运行时：已停止/ }).waitFor();
   barrier = "web-task-recovery";
   await testControl({ action: "arm_match", barrier_id: barrier, phase: "task.recovery.started", details: { task_id: task.task_id } });
   await request("/api/v1/_test/task-runtime/start", {});
   await testControl({ action: "acknowledged_match", barrier_id: barrier });
-  const recovering = panel.getByRole("status").filter({ hasText: "工作区已就绪；1 个任务仍在后台恢复" });
+  const recovering = panel.getByRole("button", { name: /工作区已就绪；1 个任务仍在后台恢复/ });
   await recovering.waitFor();
   const queued = (await request(`${root}/${task.task_id}/checks`, { expected_revision: task.revision, idempotency_key: "during-recovery", check_only: false })).data;
   const pauseReceipt = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(`/${task.task_id}/control`));

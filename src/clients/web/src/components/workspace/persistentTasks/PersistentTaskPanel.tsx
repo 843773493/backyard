@@ -1,3 +1,5 @@
+import PropertyList from '../../feedback/PropertyList';
+import StructuredDataDetails from '../../feedback/StructuredDataDetails';
 import PathLabel from '../../feedback/PathLabel.js';
 import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
@@ -29,7 +31,7 @@ const persistentTaskTemplates = [
 export type TaskViewIntent = { sequence: number } & (
   { action: "list" } | { action: Exclude<PersistentTaskAction, TaskMutation>; task: PersistentTaskDTO }
 );
-export default function PersistentTasks({ apiPort, target, sessionId, goalSessionId, hostError, onOpenSession, onOpenThread, onAction, intent, active = true }: {
+export default function PersistentTaskPanel({ apiPort, target, sessionId, goalSessionId, hostError, onOpenSession, onOpenThread, onAction, intent, active = true }: {
   apiPort: number; target: GatewayWorkspaceRequestTarget; sessionId?: string; goalSessionId: string | null;
   onOpenThread: (target: TaskThreadTargetDTO) => Promise<void>;
   hostError?: string; onOpenSession: (sessionId: string) => Promise<void>;
@@ -102,7 +104,7 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
     historyHeading.current?.focus();
   }, [intent?.sequence, task?.task_id]);
 
-  const problemMessage = [hostError, navigationError, state.actionError, state.history?.error].filter(Boolean).join("\n");
+  const problemMessage = [hostError, navigationError, state.actionError].filter(Boolean).join("\n");
   return <section className={`persistent-tasks${sessionId ? " persistent-tasks-session" : ""}${detailOpen ? " has-detail" : ""}${listItems.length ? " has-rows" : ""}`} aria-label={sessionId ? t("tasks.list.sessionAria") : t("tasks.list.workspaceAria")}>
     <header className="persistent-task-heading">
       {detailOpen ? <TooltipButton className="persistent-task-back persistent-task-icon" type="button" disabled={preparing}
@@ -180,11 +182,21 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
               <button disabled={state.busy || terminal || Boolean(problem)} onClick={() => void dispatch("edit", task)}>{t("tasks.action.edit")}</button>
               <button disabled={state.busy || task.lifecycle !== "active"} onClick={() => void dispatch("check", task)}>{t("tasks.action.check")}</button>
               <button disabled={state.busy || terminal} onClick={() => void dispatch("checkOnly", task)}>{t("tasks.action.checkOnly")}</button>
-              <button disabled={state.busy || terminal} onClick={() => void dispatch("terminate", task)}>{t("tasks.action.terminate")}</button>
+              <details key={task.task_id}><summary>{t("tasks.action.more")}</summary>
+                <button disabled={state.busy || terminal} onClick={() => void dispatch("terminate", task)}>{t("tasks.action.terminate")}</button>
+              </details>
+              {problem && <PanelFeedback message={problem} />}
             </div>
-            {problem ? <div className="bt-error-notice" role="alert">{problem}</div> : null}
-            <dl><dt>{t("tasks.editor.trigger")}</dt><dd>{taskSchedule(task)}</dd><dt>{t("tasks.detail.workTarget")}</dt><dd>{editable.action?.target_uri && <PathLabel path={editable.action.target_uri} />}</dd><dt>{t("tasks.detail.nextRun")}</dt><dd>{time(task.next_run_at)}</dd><dt>{t("tasks.detail.content")}</dt><dd><pre>{editable.context?.content}</pre></dd></dl>
-            <details><summary>{t("tasks.detail.advanced")}</summary><p>{t("tasks.detail.dryRunHint")}</p><code>{t("tasks.detail.taskId", task.task_id)}</code><pre>{JSON.stringify(editable, null, 2)}</pre></details>
+            <p className="persistent-task-hint">{t("tasks.detail.dryRunHint")}</p>
+            <PropertyList entries={[
+              [t("tasks.editor.trigger"), taskSchedule(task)],
+              [t("tasks.detail.workTarget"), editable.action?.target_uri && <PathLabel path={editable.action.target_uri} />],
+              [t("tasks.detail.nextRun"), time(task.next_run_at)],
+            ]} />
+            <StructuredDataDetails label={t("tasks.detail.content")} value={editable.context?.content} />
+            <StructuredDataDetails label={t("tasks.detail.advanced")} value={editable}>
+              <code>{t("tasks.detail.taskId", task.task_id)}</code>
+            </StructuredDataDetails>
           </> : task.goal ? <>
             <TaskGoalDetail key={task.goal.session_id} apiPort={apiPort} workspaceId={target} sessionId={task.goal.session_id}
               snapshot={state.sessionGoal} goal={task.goal} />
@@ -193,9 +205,9 @@ export default function PersistentTasks({ apiPort, target, sessionId, goalSessio
               void onOpenSession(task.goal!.session_id).catch((cause: unknown) => setNavigationError(errorMessage(cause)));
             }}>{t("tasks.detail.openSession")}</button> : null}
           </> : <div className="bt-error-notice" role="alert">{t("tasks.detail.unsupported", task.application_type, task.application_version)}</div>}
-          <h4 ref={historyHeading} tabIndex={-1}>{t("tasks.history.title")}</h4>
+          <h4 ref={historyHeading} tabIndex={-1}>{t("tasks.history.title")} {state.history?.error && <PanelFeedback message={state.history.error} />}</h4>
           {state.history?.nextBefore ? <button disabled={state.history.loading} onClick={state.loadOlder}>{t("tasks.history.older")}</button> : null}
-          {state.history?.runs.length ? <TaskRunHistory apiPort={apiPort} target={target} runs={state.history.runs} onOpenSession={onOpenSession} onOpenThread={onOpenThread} /> : !state.history?.loading && !state.history?.error ? <p className="persistent-task-hint">{t("tasks.history.empty")}</p> : null}
+          {state.history?.runs.length ? <TaskRunHistory apiPort={apiPort} target={target} runs={state.history.runs} onOpenThread={onOpenThread} /> : !state.history?.loading && !state.history?.error ? <p className="persistent-task-hint">{t("tasks.history.empty")}</p> : null}
 
         </> : null}
       </div> : null}

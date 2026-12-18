@@ -9,14 +9,14 @@ import { sceneWallpaperStatus, type SceneWallpaperStatus } from '../../theme/sce
 import { WallpaperLibrarySetting, sceneMatches, sourceLabels } from './wallpaperLibrarySetting.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
 import { resolveWorkbenchBackground } from '../../theme/workbenchBackground.js';
-import { BackgroundDisplaySetting } from './backgroundDisplaySetting.js';
+import { BackgroundDisplaySettings } from './backgroundDisplaySettings.js';
 
 const sceneStatusLabels: Partial<Record<SceneWallpaperStatus, Parameters<typeof t>[0]>> = {
   loading: 'appearance.sceneLoading', reduced: 'appearance.sceneReduced', unavailable: 'appearance.sceneUnavailable',
   failed: 'appearance.scenePreviewRetained',
 };
 
-export function BackgroundSettings({ gatewayId, settings, inventory, inventoryError, initialExpanded, update, openJson }: {
+export function BackgroundSourceSettings({ gatewayId, settings, inventory, inventoryError, initialExpanded, update, openJson }: {
   gatewayId: string;
   settings: AppearanceSettings;
   inventory?: PluginInventoryResultDTO;
@@ -101,7 +101,7 @@ export function BackgroundSettings({ gatewayId, settings, inventory, inventoryEr
       <summary>{t('appearance.display')}</summary>
       {scene && !isScene
         ? <p>{t(sceneStatusLabels[status] ?? 'appearance.sceneLoading')}</p>
-        : <BackgroundDisplaySetting key={JSON.stringify([image, scene, position, size, repeat, overlay])} resolved={resolved}
+        : <BackgroundDisplaySettings key={JSON.stringify([image, scene, position, size, repeat, overlay])} resolved={resolved}
           override={settings.overrides.background} busy={busy} previewVisible={displayOpen} update={update} openJson={openJson} />}
     </details>
     <details className="appearance-section" data-appearance-anchor="wallpapers" open={scenesOpen} onToggle={event => setScenesOpen(event.currentTarget.open)}>

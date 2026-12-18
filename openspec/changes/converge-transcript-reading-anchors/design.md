@@ -93,7 +93,7 @@
 | 入口／现有 owner | 常见操作与选择 |
 |---|---|
 | 主窗口的底部面板 → 输出／Gateway 日志，`workspaceOutput.ts` / `workspaceLogHistory.ts` | 默认看最新；回滚排错时用现有滚动锁、查询和有界字节窗口。日志按文件代际和不透明游标定位，轮转后旧地址可能失效。继续由日志 owner 负责临时保位；若以后有跨重开续读需求，只扩展其现有位置入口，不套 Transcript 节点、不让所有频道启动就自动回读。 |
-| 主窗口的底部面板 → 终端、插件 attach，`TerminalContent.tsx` / `TerminalOutput.tsx` / attach terminal | 重连后重点是接回同一工作进程、当前屏幕和输入。xterm 缓冲行受列宽、重排、清屏、截断和替代屏幕影响，不是持久坐标。保留各自 attach、回放和跟尾行为；不保存行号、不新增恢复提示。若将来要回看某条命令，应采用终端 owner 能确认的命令标记。 |
+| 主窗口的底部面板 → 终端、插件 attach，`TerminalContent.tsx` / `TerminalSnapshotView.tsx` / attach terminal | 重连后重点是接回同一工作进程、当前屏幕和输入。xterm 缓冲行受列宽、重排、清屏、截断和替代屏幕影响，不是持久坐标。保留各自 attach、回放和跟尾行为；不保存行号、不新增恢复提示。若将来要回看某条命令，应采用终端 owner 能确认的命令标记。 |
 | 会话请求／Trace、开发诊断事件，`RequestLogPanel.tsx` / `eventQueue/useScrollWindow.ts` | 已有按请求／Trace 打开的精确资源和诊断列表窗口内保位；临时比较保留已有行为，打开具体请求用原稳定引用而非另存滚动记录。不共用 Transcript 的历史和存储。 |
 | 文件与只读资源编辑器、搜索结果，Workbench editor／search owners | 深读文件确实需要恢复，但原生 editor view state、行列及选中位置已服务此用途；搜索使用正式结果跳原文、筛选视图保持原状态。保留现有实现，不将索引或文件选中行转换成会话锚点。 |
 | 主窗口的底部面板 → 浏览器连接、文件传输与自动化，`workspacePanelView.tsx` / `BrowserContent.tsx` / `fileTransferView.tsx` / `TaskView` | 主要关注当前网页、连接、传输和运行中的任务。继续使用浏览器页面或任务的稳定资源 ID、原选中目标及已有显式揭示。远程网页滚动由实际网页或浏览器会话持有，不从前端画面反推；传输／自动化检查临时列表，不恢复像素、不额外回读任务。 |

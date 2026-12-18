@@ -5,6 +5,7 @@ import { getWorkspace } from "../../api/workspace";
 import type { GatewayWorkspace } from "../../types/backend";
 import { errorDiagnostic, errorSummary } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
+import CopyButton from "../feedback/CopyButton";
 import PathLabel from "../feedback/PathLabel";
 import { ActionButton } from "../feedback/ActionButton";
 import PanelFeedback from "../feedback/PanelFeedback";
@@ -81,9 +82,14 @@ export default function WorkspaceDetailsDialog({ target, workspaces, onClose, on
             <div><dt>{t("gateway.workspaceDetails.backend")}</dt><dd><code>{workspace.backend_id ?? t("gateway.workspaceDetails.unassigned")}</code></dd></div>
             <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.generation")}</dt><dd><code>{workspace.backend_generation ?? t("gateway.workspaceDetails.unassigned")}</code></dd></div>
             <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.endpoint")}</dt><dd><code>{workspace.backend_url}</code></dd></div>
-            <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.dataDirectory")}</dt><dd>
-              {storage?.workspaceKey === target.workspaceKey ? storage.error ? <PanelFeedback summary={errorSummary(storage.error)} message={errorDiagnostic(storage.error)} />
-                : storage.directory ? <PathLabel path={storage.directory} /> : t("gateway.storage.unreported") : t(workspace.status === "ready" ? "gateway.diagnostics.loading" : "gateway.storage.unreported")}
+            <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.dataDirectory")}</dt><dd className="workspace-storage-path">
+              {storage?.workspaceKey !== target.workspaceKey
+                ? t(workspace.status === "ready" ? "gateway.diagnostics.loading" : "gateway.storage.unreported")
+                : storage.error ? <PanelFeedback summary={errorSummary(storage.error)} message={errorDiagnostic(storage.error)} />
+                : storage.directory ? <>
+                  <PathLabel path={storage.directory} />
+                  <CopyButton iconOnly className="workspace-dialog-icon-button" label={t("fileTree.menu.copyAbsolutePath")} text={storage.directory} />
+                </> : t("gateway.storage.unreported")}
             </dd></div>
             <div className="workspace-dialog-wide"><dt>{t("gateway.workspaceDetails.members")}</dt><dd><ul>{workspace.affected_workspace_ids.map(id => {
               const member = workspaces.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === id);

@@ -34,6 +34,7 @@ class ManagedHTTPServer(uvicorn.Server):
             return
         # 原 ASGI lifespan state 会由 Uvicorn 交给各请求，不另建服务注册或进程 owner。
         self.lifespan.state["request_process_shutdown"] = self.request_process_shutdown
+        self.lifespan.state["process_shutdown_http_drain_seconds"] = self.config.timeout_graceful_shutdown
         await super().startup(sockets=sockets)
         if not self.started or self.should_exit:
             return

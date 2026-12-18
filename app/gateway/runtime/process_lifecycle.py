@@ -294,26 +294,25 @@ class ManagedProcessHandle(Protocol):
 
 
 def _request_live_service_shutdown(
-    request: Callable[[], None], is_service_alive: Callable[[], bool]
-) -> bool:
+    request: Callable[[], int], is_service_alive: Callable[[], bool]
+) -> int | None:
     if not is_service_alive():
-        return False
+        return None
     try:
-        request()
+        return request()
     except httpx.TransportError:
         # 服务可能在身份检查之后退出，剩余的原进程组仍须由启动 owner 结清。
         if is_service_alive():
             raise
-        return False
-    return True
+        return None
 
 
 @dataclass(slots=True)
 class ManagedProcess:
     process: subprocess.Popen[str] | OwnedProcess
     log_file: object
-    shutdown_request: Callable[[], None] | None = field(default=None, repr=False)
-    _shutdown_requested: bool = field(default=False, init=False, repr=False)
+    shutdown_request: Callable[[], int] | None = field(default=None, repr=False)
+    _shutdown_grace_seconds: int | None = field(default=None, init=False, repr=False)
     close_failure: TimeoutError | None = field(default=None, init=False, repr=False)
     _leader_start_marker: ProcessStartMarker | None = field(
         default=None, init=False, repr=False
@@ -389,13 +388,13 @@ class ManagedProcess:
     def request_terminate(self) -> None:
         if not self._close_target_is_alive():
             return
-        if self._shutdown_requested:
+        if self._shutdown_grace_seconds is not None:
             return
         if self.shutdown_request is not None:
-            self._shutdown_requested = _request_live_service_shutdown(
+            self._shutdown_grace_seconds = _request_live_service_shutdown(
                 self.shutdown_request, self.is_alive
             )
-            if self._shutdown_requested:
+            if self._shutdown_grace_seconds is not None:
                 return
         try:
             self._terminate_group()
@@ -410,12 +409,14 @@ class ManagedProcess:
             raise self.close_failure
         if self._close_target_is_alive():
             self.request_terminate()
+            # Backend 自己决定连接和应用收尾期限；原进程等待预算供它完成原生退出。
+            graceful_timeout = (self._shutdown_grace_seconds or 0) + timeout_seconds
             try:
-                self._wait_closed(timeout_seconds)
+                self._wait_closed(graceful_timeout)
             except subprocess.TimeoutExpired as error:
                 self.close_failure = TimeoutError(
                     "受管进程组未完成优雅关闭，已进入强制回收: "
-                    f"pid={self.process.pid}, timeout_seconds={timeout_seconds}"
+                    f"pid={self.process.pid}, timeout_seconds={graceful_timeout}"
                 )
                 self.close_failure.__cause__ = error
                 self._kill_group()
@@ -423,7 +424,7 @@ class ManagedProcess:
                 raise self.close_failure from error
         # 原生信号停止的辅助进程可以按信号退出；只有接受应用关闭请求的 Backend
         # 必须报告成功退出。真正的退出码不能被 HTTP ACK 或重试覆盖。
-        if self._shutdown_requested and (exit_code := self.process.poll()) != 0:
+        if self._shutdown_grace_seconds is not None and (exit_code := self.process.poll()) != 0:
             raise RuntimeError(f"受管 Backend 关闭失败: pid={self.pid}, exit={exit_code}")
         # 关闭失败仍由原 owner 持有进程与日志句柄，避免重试丢失诊断输出。
         self._release_log()
@@ -532,8 +533,8 @@ class AdoptedManagedProcess:
     # TODO: 接管没有当前进程的原始等待句柄；系统退出可核实，应用关闭结果仍需由原 owner 交付。
     pid: int
     log_ownership: ProcessLogOwnership | None = None
-    shutdown_request: Callable[[], None] | None = field(default=None, repr=False)
-    _shutdown_requested: bool = field(default=False, init=False, repr=False)
+    shutdown_request: Callable[[], int] | None = field(default=None, repr=False)
+    _shutdown_grace_seconds: int | None = field(default=None, init=False, repr=False)
     close_failure: TimeoutError | None = field(default=None, init=False, repr=False)
     _leader_start_marker: ProcessStartMarker | None = field(
         default=None, init=False, repr=False
@@ -577,13 +578,13 @@ class AdoptedManagedProcess:
     def request_terminate(self) -> None:
         if not self._close_target_is_alive():
             return
-        if self._shutdown_requested:
+        if self._shutdown_grace_seconds is not None:
             return
         if self.shutdown_request is not None:
-            self._shutdown_requested = _request_live_service_shutdown(
+            self._shutdown_grace_seconds = _request_live_service_shutdown(
                 self.shutdown_request, self.is_alive
             )
-            if self._shutdown_requested:
+            if self._shutdown_grace_seconds is not None:
                 return
         try:
             if os.name == "posix":
@@ -599,13 +600,14 @@ class AdoptedManagedProcess:
     def close(self, *, timeout_seconds: float = 8) -> None:
         if self.close_failure is None:
             self.request_terminate()
-            deadline = time.monotonic() + timeout_seconds
+            graceful_timeout = (self._shutdown_grace_seconds or 0) + timeout_seconds
+            deadline = time.monotonic() + graceful_timeout
             if _wait_until_closed(self._close_target_is_alive, deadline=deadline):
                 self._release_log()
                 return
             self.close_failure = TimeoutError(
                 "已接管进程组未完成优雅关闭，已进入强制回收: "
-                f"pid={self.pid}, timeout_seconds={timeout_seconds}"
+                f"pid={self.pid}, timeout_seconds={graceful_timeout}"
             )
         if self._close_target_is_alive():
             try:

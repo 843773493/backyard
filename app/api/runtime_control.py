@@ -15,7 +15,11 @@ from boxteam_plugin_sdk.http import (
 from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
-from app.backend_lifecycle import BackendLifespan, WorkspaceMembershipRejected
+from app.backend_lifecycle import (
+    BACKEND_LIFESPAN_CLOSE_TIMEOUT_SECONDS,
+    BackendLifespan,
+    WorkspaceMembershipRejected,
+)
 from app.core.failures import failure_detail
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.workspace_identity import validate_workspace_id
@@ -39,13 +43,21 @@ async def shutdown(
     request_id: str = Depends(get_request_id),
 ) -> APIResponse[RuntimeShutdownAccepted]:
     _require_process(payload)
-    callback = cast(Callable[[], Awaitable[None]] | None,
-        request.scope.get("state", {}).get("request_process_shutdown"))
+    state = request.scope.get("state", {})
+    callback = cast(Callable[[], Awaitable[None]] | None, state.get("request_process_shutdown"))
     if callback is None:
         raise HTTPException(status_code=503, detail="当前 HTTP 进程未由受管 runner 启动")
+    http_drain_seconds = state.get("process_shutdown_http_drain_seconds")
+    if http_drain_seconds is None:
+        raise HTTPException(status_code=503, detail="当前 HTTP 进程未配置连接排空期限")
+    accepted = RuntimeShutdownAccepted(
+        **payload.model_dump(),
+        accepted=True,
+        grace_period_seconds=http_drain_seconds + BACKEND_LIFESPAN_CLOSE_TIMEOUT_SECONDS,
+    )
     # ACK 发出后由同一事件循环请求原 Uvicorn 退出；不把已接受冒充实际退出。
     background.add_task(callback)
-    return APIResponse(data=RuntimeShutdownAccepted(**payload.model_dump(), accepted=True), request_id=request_id)
+    return APIResponse(data=accepted, request_id=request_id)
 
 
 def _require_process(payload: RuntimeShutdownRequest) -> None:

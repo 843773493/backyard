@@ -42,7 +42,7 @@ from app.schemas.internal_v2.config import (
     ConfigPendingHealthProofRequest,
     ConfigStartupContractDTO,
 )
-from app.schemas.runtime_control import RuntimeShutdownRequest
+from app.schemas.runtime_control import RuntimeShutdownAccepted, RuntimeShutdownRequest
 
 if TYPE_CHECKING:
     from app.gateway.registry import GatewayWorkspaceRegistry
@@ -181,14 +181,15 @@ def _validate_config_proof(
 
 def _request_runtime_shutdown(
     url: str, payload: RuntimeShutdownRequest, token: str,
-) -> None:
+) -> int:
     with httpx.Client(timeout=2, trust_env=False) as client:
         response = client.post(url,
             json=payload.model_dump(), headers={"X-Local-Token": token})
         response.raise_for_status()
-        accepted = dict(response.json()["data"])
-    if accepted.pop("accepted") is not True or type(payload).model_validate(accepted) != payload:
+        accepted = RuntimeShutdownAccepted.model_validate(response.json()["data"])
+    if (accepted.process_id, accepted.backend_generation) != (payload.process_id, payload.backend_generation):
         raise RuntimeError("受管服务未确认原进程身份的关闭请求")
+    return accepted.grace_period_seconds
 
 
 def _bind_backend_shutdown(process: ManagedProcess | AdoptedManagedProcess, contract: ManagedBackendContract) -> None:

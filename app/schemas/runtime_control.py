@@ -14,6 +14,7 @@ class RuntimeShutdownRequest(BaseModel):
 
 class RuntimeShutdownAccepted(RuntimeShutdownRequest):
     accepted: Literal[True]
+    grace_period_seconds: int = Field(gt=0)
 
 
 class RuntimeWorkspaceMountRequest(RuntimeShutdownRequest):

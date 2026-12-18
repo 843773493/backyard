@@ -1115,7 +1115,7 @@ async def test_start_recovers_backend_after_restart_reported_forced_cleanup(
     previous = owner.contract
     child = managed_process_stub_factory(timeout_once=True)
     log = StringIO()
-    old = ManagedProcess(child, log, shutdown_request=lambda: None)
+    old = ManagedProcess(child, log, shutdown_request=lambda: 32)
     monkeypatch.setattr(ManagedProcess, "_close_target_is_alive", lambda self: child.poll() is None)
     monkeypatch.setattr(ManagedProcess, "_kill_group", lambda self: child.kill())
     owner.set_process(old)

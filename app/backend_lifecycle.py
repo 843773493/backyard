@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+BACKEND_LIFESPAN_CLOSE_TIMEOUT_SECONDS = 30
+
 
 class WorkspaceMembershipRejected(ValueError):
     """操作未开始关闭，或启动失败已完成回滚。"""
@@ -208,7 +210,7 @@ class BackendLifespan:
             self._close_owner.add_done_callback(self._report_close_failure)
         close_owner = self._close_owner
         # 只限制本次观察；取消或到期不能取消仍在写入/核实的原关闭owner。
-        deadline = timeout(30)
+        deadline = timeout(BACKEND_LIFESPAN_CLOSE_TIMEOUT_SECONDS)
         try:
             async with deadline:
                 await asyncio.shield(close_owner)
@@ -223,7 +225,7 @@ class BackendLifespan:
                 for workspace in self.workspaces.values() if not workspace.closed
             )
             raise TimeoutError(
-                f"Backend关闭等待超过30秒: stage={self._steps[0][0]} "
+                f"Backend关闭等待超过{BACKEND_LIFESPAN_CLOSE_TIMEOUT_SECONDS}秒: stage={self._steps[0][0]} "
                 f"pending_workspaces=[{pending}]；原关闭owner与未释放依赖继续保留"
             ) from error
 

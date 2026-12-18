@@ -326,7 +326,7 @@ def test_authenticated_shutdown_uses_original_runner_and_keeps_callback_until_qu
         response = client.post(runner.url + "/api/internal/runtime/shutdown", json=payload, headers=headers)
         assert response.status_code == 200
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
-        assert response.json()["data"] == payload | {"accepted": True}
+        assert response.json()["data"] == payload | {"accepted": True, "grace_period_seconds": 31}
         runner.wait_for_event("quiesce-enter")
         assert runner.process.poll() is None
         assert client.post(runner.url + "/callback").raise_for_status().json() == {"original_owner": True}

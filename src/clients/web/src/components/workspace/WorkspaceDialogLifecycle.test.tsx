@@ -22,7 +22,7 @@ for (const name of ['WorkspaceRenameDialog', 'WorkspaceDetailsDialog']) {
         onOpenSettings={async () => {}} onOpenLogs={async () => { await operation(); }} />;
     const submit = () => name === 'WorkspaceRenameDialog'
       ? renderer.root.findByType('form').props.onSubmit({ preventDefault() {} })
-      : renderer.root.findAllByType('button').find(button => button.children.includes(t('gateway.workspaceDetails.logs')))!.props.onClick();
+      : renderer.root.findAllByType('button').find(button => button.props['aria-label'] === t('gateway.workspaceDetails.logs'))!.props.onClick();
     await act(async () => { renderer = create(element(0)); });
     try {
       await act(async () => { submit(); });

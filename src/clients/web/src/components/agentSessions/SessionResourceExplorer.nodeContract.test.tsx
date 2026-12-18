@@ -322,7 +322,7 @@ test("真实搜索流按完整 owner 隔离同 UUID 会话的运行、未读与�
       output.close();
       await flushReactEffects();
     });
-    const rows = tree.root.findAllByProps({ className: "session-resource-search-result" });
+    const rows = tree.root.findAll(node => node.type === "button" && node.props.className === "session-resource-search-result");
     expect(searchCalls).toBe(1);
     expect(rows.map(row => row.findByType("strong").props.children)).toEqual(["结果 0", "结果 1"]);
     expect(rows[0].findAllByProps({ "aria-label": "会话正在运行" })).toHaveLength(1);

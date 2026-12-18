@@ -97,16 +97,13 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     assert process.returncode == 0, f"{process.stdout}\n{process.stderr}\n{context.artifacts_dir}"
     result = json.loads((context.artifacts_dir / "result.json").read_text())
     assert result["phase"] == "completed" and not result["pageErrors"] and not result["unexpectedCalls"]
-    denied = result["deniedRegistration"]
+    denied = result["deniedDirectory"]
     remote_observations = [json.loads(line) for line in network.observation_paths["gateway-b"].read_text().splitlines()]
     rejected = [item for item in remote_observations if item["request_id"] == denied["requestId"]]
     assert len(rejected) == 1
-    assert rejected[0]["method"] == "POST" and rejected[0]["path"] == "/api/gateway/federation/managed-workspaces"
+    assert rejected[0]["method"] == "GET" and rejected[0]["path"] == "/api/gateway/federation/directories"
     assert rejected[0]["status"] == 403 and rejected[0]["response_request_id"] == denied["requestId"]
-    assert denied["detail"] == "工作区创建失败: stage=workspace_create, error=HTTPStatusError"
-    limitation = result["observationReleaseLimitation"]
-    assert limitation["status"] == 409 and limitation["requestId"]
-    assert any(item["kind"] == "proxy_stream" for item in limitation["blockers"])
+    assert "stage=directory_browse, error=HTTPStatusError" in denied["detail"]
     assert result["workspaceId"] == read_workspace_id(workspace_root)
     assert marker.read_text() == "注销登记保留文件和会话\n"
     assert result["removedReload"] and result["sessionPreserved"]

@@ -21,28 +21,29 @@
 .settings-management-header { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 3px 16px; flex: 0 0 auto; box-sizing: border-box; }
 .settings-editor.boxteam-settings > .settings-body .settings-tree-container .settings-management-header > h2 { font-size: 17px; font-weight: 600; flex: 1; height: auto; min-width: 0; padding: 0; margin: 0; line-height: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings-management-body { flex: 1; min-height: 0; }
-.settings-network-content { box-sizing: border-box; height: 100%; overflow: auto; padding: 8px 24px 24px; font-size: 13px; }
+.settings-form-content { box-sizing: border-box; height: 100%; overflow: auto; padding: 8px 24px 24px; font-size: 13px; }
 .settings-network-content .configuration-proxy-fields { max-width: 480px; }
 .settings-update-source { max-width: 580px; }
-.settings-update-source button { margin: 0 8px 4px 0; }
-.settings-network-content p { color: var(--bt-text-muted); overflow-wrap: anywhere; }
-.settings-network-content .configuration-entity-field { display: flex; flex-direction: column; gap: 5px; margin: 0 0 14px; }
+.settings-update-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-inline-end: 28px; position: relative; }
+.settings-update-actions > :is(.panel-feedback-toggle, .codicon-check) { position: absolute; inset-inline-end: 0; }
+.settings-form-content p { color: var(--bt-text-muted); overflow-wrap: anywhere; }
+.settings-form-content .configuration-entity-field { display: flex; flex-direction: column; gap: 5px; margin: 0 0 14px; }
 .settings-network-content .configuration-proxy-auth { flex-direction: row; align-items: center; }
-.settings-network-content select { max-width: 240px; }
-.settings-network-content :is(input:not([type=checkbox]), select) {
+.settings-form-content select { max-width: 240px; }
+.settings-form-content :is(input:not([type=checkbox]), select) {
   box-sizing: border-box; width: 100%; min-width: 0; min-height: 26px; padding: 4px 6px; border-radius: 2px;
   color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent);
 }
-.settings-network-content select {
+.settings-form-content select {
   color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border-color: var(--vscode-dropdown-border, transparent);
 }
-.settings-network-content :is(input, select):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.settings-form-content :is(input, select):focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .gateway-settings-content { box-sizing: border-box; height: 100%; overflow: auto; padding: 0 24px 24px; font-size: 13px; }
 .gateway-settings-content h2, .gateway-settings-content h3 { font-size: 13px; font-weight: 600; margin: 8px 0; }
 .gateway-settings-content p, .gateway-settings-content small { color: var(--bt-text-muted); overflow-wrap: anywhere; }
 .gateway-settings-content :is(.gateway-connection-section,.gateway-device-section,.gateway-federation-peers) { background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 8px 0; }
 .gateway-settings-content :is(.gateway-connection-section > article,.gateway-device-list > article) { border: 0; border-bottom: 1px solid var(--vscode-widget-border); border-radius: 0; background: transparent; box-shadow: none; padding: 10px 0; }
-:is(.gateway-settings-content,.settings-network-content,.compaction-policy-catalog) p.bt-error-notice { color: var(--bt-error-foreground); }
+:is(.gateway-settings-content,.settings-form-content,.compaction-policy-catalog) p.bt-error-notice { color: var(--bt-error-foreground); }
 .gateway-settings-content article:hover { background-color: var(--vscode-list-hoverBackground); }
 .gateway-settings-content button:where(:not(.panel-feedback-toggle)) { border-radius: 2px; min-height: 24px; font-size: inherit; box-shadow: none; }
 .gateway-settings-content input, .gateway-settings-content select { border-radius: 2px; min-height: 24px; max-width: 100%; }
@@ -407,5 +408,5 @@
   .settings-editor .settings-management-header > .settings-management-actions { grid-column: 2; min-width: 0; }
   .settings-editor .settings-management-actions { max-width: 100%; overflow-x: auto; }
 }
-.gateway-settings-content, .settings-network-content, .appearance-settings { padding-inline: 16px; }
+.gateway-settings-content, .settings-form-content, .appearance-settings { padding-inline: 16px; }
 .appearance-settings-group { padding-block: 8px; border-bottom: 1px solid var(--bt-settings-divider); }

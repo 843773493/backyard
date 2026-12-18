@@ -64,7 +64,7 @@ try {
   });
   await page.goto(`http://127.0.0.1:${address.port}/react_surface_harness.html`, { waitUntil: "networkidle", timeout: 30_000 });
   await page.waitForFunction(() => typeof window.reactSurfaceHarness?.mount === "function", null, { timeout: 30_000 });
-  const outsideColors = () => page.locator("#outside").evaluate(element => Array.from(element.querySelectorAll("[data-bt-surface],.auxiliary-view-body"), node => getComputedStyle(node).backgroundColor));
+  const outsideColors = () => page.locator("#outside").evaluate(element => Array.from(element.querySelectorAll("[data-bt-surface],.thread-resource-view-body"), node => getComputedStyle(node).backgroundColor));
   const before = await outsideColors();
   assert.deepEqual(before, ["rgb(21, 31, 41)", "rgb(21, 31, 41)", "rgb(21, 31, 41)"]);
   await page.evaluate(() => window.reactSurfaceHarness.mount());
@@ -81,22 +81,23 @@ try {
       return getComputedStyle(node).backgroundColor;
     };
     return { layout: color('[data-bt-surface="layout"]'), panel: color('[data-bt-surface="panel"]'),
-      expectedPanel: color('[data-testid="expected-panel"]'), auxiliary: color(".auxiliary-view-body") };
+      expectedPanel: color('[data-testid="expected-panel"]'), auxiliary: color(".thread-resource-view-body") };
   });
   assert.equal(observations.styles.layout, "rgba(0, 0, 0, 0)");
   assert.equal(observations.styles.auxiliary, "rgba(0, 0, 0, 0)");
   assert.notEqual(observations.styles.panel, "rgba(0, 0, 0, 0)", "正向面板样式未加载");
   assert.equal(observations.styles.panel, observations.styles.expectedPanel);
   observations.resourceTabs = [];
-  for (const tab of ["files", "goal", "resources", "threads", "debug"]) {
+  for (const tab of ["files", "tasks", "connections", "threads", "teams", "debug"]) {
     await first.getByRole("combobox", { name: "first 资源标签", exact: true }).selectOption(tab);
-    const bodies = first.locator(".auxiliary-panel > .auxiliary-view-body");
-    await expect(bodies).toHaveCount(5);
-    await expect(first.locator(".auxiliary-panel > .auxiliary-view-body:not([hidden])")).toHaveCount(1);
+    const bodies = first.locator(".thread-resource-panel > .thread-resource-view-body");
+    const mounted = tab === "teams" ? 6 : 5;
+    await expect(bodies).toHaveCount(mounted);
+    await expect(first.locator(".thread-resource-panel > .thread-resource-view-body:not([hidden])")).toHaveCount(1);
     const colors = await bodies.evaluateAll(elements => elements.map(element => ({
       surface: element.getAttribute("data-bt-surface"), background: getComputedStyle(element).backgroundColor,
     })));
-    assert.deepEqual(colors, Array.from({ length: 5 }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
+    assert.deepEqual(colors, Array.from({ length: mounted }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
     observations.resourceTabs.push({ tab, colors });
   }
   const tabs = first.getByRole("tablist");
@@ -243,7 +244,7 @@ try {
     await first.getByText("安全诊断", { exact: true }).click();
     await expect(first.locator('pre')).toContainText(expected);
     await first.getByRole("button", { name: "复制安全诊断", exact: true }).click();
-    await expect(first.getByRole('status')).toHaveText('已复制');
+    await expect(first.getByRole('status', { name: '已复制', exact: true })).toBeVisible();
     assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes(expected));
     await expect(first.getByRole("note")).toHaveCount(0);
     await second.getByRole("button", { name: `second 计数 ${count}`, exact: true }).click();

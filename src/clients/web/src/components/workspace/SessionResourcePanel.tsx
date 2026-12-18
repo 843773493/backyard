@@ -68,36 +68,36 @@ export default function SessionResourcePanel({
 }: SessionResourcePanelProps) {
   return (
     <aside
-      className={`auxiliary-panel${visible ? "" : " preserve-mounted-hidden"}`}
+      className={`thread-resource-panel${visible ? "" : " preserve-mounted-hidden"}`}
       hidden={!visible}
       style={{ flexBasis: 0, flexGrow: flexRatio }}
       data-bt-surface="workspace"
     >
       <div
-        className={`auxiliary-view-body auxiliary-files-body${
+        className={`thread-resource-view-body thread-resource-files-body${
           tab === "files" ? "" : " preserve-mounted-hidden"
         }`}
         hidden={tab !== "files"}
         data-bt-surface="layout"
       >
-          <div className="auxiliary-files-toolbar" aria-label={t("workspace.auxiliary.fileActions")}>
+          <div className="thread-resource-files-toolbar" aria-label={t("workspace.auxiliary.fileActions")}>
             <button
               type="button"
-              className={`auxiliary-icon-button${searchOpen ? " active" : ""}`}
+              className={`thread-resource-icon-button${searchOpen ? " active" : ""}`}
               title={t("workspace.auxiliary.searchFiles")}
               aria-label={t("workspace.auxiliary.searchFiles")}
               onClick={onToggleSearch}
             >
-              <span className="auxiliary-action-icon search" aria-hidden="true" />
+              <span className="thread-resource-action-icon search" aria-hidden="true" />
             </button>
             <button
               type="button"
-              className="auxiliary-icon-button"
+              className="thread-resource-icon-button"
               title={t("workspace.auxiliary.collapseAll")}
               aria-label={t("workspace.auxiliary.collapseAll")}
               onClick={onCollapseAll}
             >
-              <span className="codicon codicon-collapse-all auxiliary-action-icon" aria-hidden="true" />
+              <span className="codicon codicon-collapse-all thread-resource-action-icon" aria-hidden="true" />
             </button>
           </div>
           {attachmentPreview}
@@ -122,7 +122,7 @@ export default function SessionResourcePanel({
           />
       </div>
       <div
-        className={`auxiliary-view-body auxiliary-resources-body${extensionWindow ? " extension-window-body" : ""}${runtimePreview ? " has-runtime-preview" : ""}${
+        className={`thread-resource-view-body thread-resource-runtime-body${extensionWindow ? " extension-window-body" : ""}${runtimePreview ? " has-runtime-preview" : ""}${
           tab === "connections" ? "" : " preserve-mounted-hidden"
         }`}
         hidden={tab !== "connections"}
@@ -133,7 +133,7 @@ export default function SessionResourcePanel({
         {resourcePanel}
       </div>
       <div
-        className={`auxiliary-view-body auxiliary-threads-body${tab === "threads" ? "" : " preserve-mounted-hidden"}`}
+        className={`thread-resource-view-body thread-resource-threads-body${tab === "threads" ? "" : " preserve-mounted-hidden"}`}
         hidden={tab !== "threads"}
         data-bt-surface="layout"
         role="tabpanel"
@@ -141,12 +141,12 @@ export default function SessionResourcePanel({
       >
         {threadPanel}
       </div>
-      {tab === "teams" && <div className="auxiliary-view-body auxiliary-teams-body" data-bt-surface="layout"
+      {tab === "teams" && <div className="thread-resource-view-body thread-resource-teams-body" data-bt-surface="layout"
         role="tabpanel" aria-label={t("teams.title")}>
         {teamPanel}
       </div>}
       <div
-        className={`auxiliary-view-body auxiliary-tasks-body${tab === "tasks" ? "" : " preserve-mounted-hidden"}`}
+        className={`thread-resource-view-body thread-resource-tasks-body${tab === "tasks" ? "" : " preserve-mounted-hidden"}`}
         hidden={tab !== "tasks"}
         data-bt-surface="layout"
         role="tabpanel"
@@ -155,7 +155,7 @@ export default function SessionResourcePanel({
         {tab === "tasks" ? taskPanel : null}
       </div>
       <div
-        className={`auxiliary-view-body auxiliary-debug-body${tab === "debug" ? "" : " preserve-mounted-hidden"}`}
+        className={`thread-resource-view-body thread-resource-debug-body${tab === "debug" ? "" : " preserve-mounted-hidden"}`}
         hidden={tab !== "debug"}
         data-bt-surface="layout"
       >

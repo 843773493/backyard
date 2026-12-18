@@ -1,3 +1,4 @@
+import TooltipButton from "../overlays/TooltipButton";
 import type { WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
@@ -5,7 +6,7 @@ import type { WorkspacePreviewTab } from "./WorkspaceFilePreviewArea";
 import type { SessionResourceTab } from "./SessionResourcePanel";
 import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
 import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
-import { BrowserActivityDialog } from "./BrowserActivity";
+import { BrowserActivityDialog } from "./BrowserActivityDialog";
 
 export type WorkspaceRuntimePreviewTab = Extract<
   WorkspacePreviewTab,
@@ -117,22 +118,23 @@ export default function WorkspaceRuntimePreviewArea({
       aria-label={extensionWindow ? t("workspace.runtime.extensionWindow") : t("workspace.runtime.preview")}
       data-extension-region={extensionWindow ? "primary" : undefined}
     >
-      {!extensionWindow && !browserView && !browserChrome ? <header className="workspace-runtime-preview-header">
+      {!extensionWindow && !browserView && !browserChrome ? <header className="panel-toolbar workspace-runtime-preview-header">
         {onExitExtensionWindow ? (
-          <button
+          <TooltipButton
             type="button"
             className="workspace-runtime-preview-close"
-            title={t("workspace.runtime.returnToStandardWindow")}
+            tooltip={t("workspace.runtime.returnToStandardWindow")}
             aria-label={t("workspace.runtime.returnToStandardWindow")}
             onClick={onExitExtensionWindow}
           >
             <span className="codicon codicon-chevron-left" aria-hidden="true" />
-          </button>
+          </TooltipButton>
         ) : null}
-        <button
+        <TooltipButton
           type="button"
           className="workspace-runtime-preview-toggle"
           aria-expanded={expanded}
+          tooltip={[tab.name, tab.scopeLabel, tab.path].filter(Boolean).join("\n")}
           onClick={() => setExpanded((value) => !value)}
         >
           <span
@@ -140,26 +142,20 @@ export default function WorkspaceRuntimePreviewArea({
             aria-hidden="true"
           />
           <span className="workspace-runtime-preview-copy">
-          <strong>{extensionWindow ? t("workspace.runtime.extensionWindow") : isBrowser ? t("workspace.runtime.browser") : t("workspace.runtime.terminal")}</strong>
-          <span title={tab.scopeLabel ?? tab.path}>
-            {extensionWindow
-              ? `${isBrowser ? t("workspace.runtime.browser") : t("workspace.runtime.terminal")} · ${tab.name}`
-              : tab.name}
+            <strong>{isBrowser ? t("workspace.runtime.browser") : t("workspace.runtime.terminal")}</strong>
+            <span className="resource-label">{tab.name}</span>
+            {tab.scopeLabel && <small className="resource-label">{tab.scopeLabel}</small>}
           </span>
-          {extensionWindow && tab.scopeLabel ? (
-            <small title={tab.scopeLabel}>{tab.scopeLabel}</small>
-          ) : null}
-          </span>
-        </button>
-        <button
+        </TooltipButton>
+        <TooltipButton
           type="button"
           className="workspace-runtime-preview-close"
-          title={t("workspace.runtime.closePreview")}
+          tooltip={t("workspace.runtime.closePreview")}
           aria-label={t("workspace.runtime.closePreview")}
           onClick={() => void onClose()}
         >
           <span className="codicon codicon-close" aria-hidden="true" />
-        </button>
+        </TooltipButton>
       </header> : null}
       {expanded ? (
         <iframe

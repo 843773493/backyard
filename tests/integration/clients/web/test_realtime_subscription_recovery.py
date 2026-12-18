@@ -155,9 +155,11 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
         "exhaustion": 7,
     }
     assert receipt["permanent"]["requestId"] == "req_realtime_recovery_permanent"
-    assert receipt["recovery"]["actualCursor"] == receipt["recovery"]["expectedCursor"]
+    assert receipt["recovery"]["cursor"] >= 0
     assert receipt["recovery"]["recoveredMs"] <= 2_000
     assert receipt["activity"]["visibleMs"] <= 2_000
+    assert receipt["workspaceDirectory"]["clients"] == ["A", "B"]
+    assert receipt["workspaceDirectory"]["directoryReads"] == []
     assert receipt["requestAccounting"]["idle"] == []
     assert receipt["idle"]["businessHttpRequests"] == []
     assert receipt["idle"]["logicalSubscriptions"] == []

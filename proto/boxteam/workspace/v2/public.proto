@@ -690,6 +690,8 @@ message SessionCatalogVersionDTO {
   string workspace_id = 1;
   int64 catalog_revision = 2;
   string projection_revision = 3;
+  NavigationSessionInsertionDTO session_insertion = 4;
+  NavigationNodeUpdateDTO node_update = 5;
 }
 
 message HistorySourceDirectoryRequest {
@@ -703,12 +705,28 @@ message HistorySourceDirectoryPage {
   optional string next_cursor = 3;
 }
 
+message NavigationSessionInsertionDTO {
+  SessionCatalogNodeDTO node = 1;
+  int32 index = 2;
+}
+
+message NavigationNodeUpdateDTO {
+  SessionCatalogNodeDTO node = 1;
+  int32 index = 2;
+  string operation_id = 3;
+  optional string previous_parent_node_id = 4;
+  bool replace_existing = 5;
+  repeated SessionCatalogNodeDTO parents = 6;
+}
+
 message NavigationSnapshotDTO {
   string workspace_id = 1;
   int64 catalog_revision = 2;
   int64 event_seq_watermark = 3;
   int64 generation = 4;
   optional string projection_revision = 5;
+  NavigationSessionInsertionDTO session_insertion = 6;
+  NavigationNodeUpdateDTO node_update = 7;
 }
 
 // 工作区搜索的能力与生命周期；领域分页仍由原 owner 解释。
@@ -1944,6 +1962,8 @@ message WorkspaceGitStatusDTO {
   optional WorkspaceGitParentDTO parent = 5;
   repeated WorkspaceGitRepositoryDTO repositories = 7;
   repeated WorkspaceGitUnsafeRepositoryDTO unsafe_repositories = 8;
+  optional string status_cursor = 9;
+  optional bool partial = 10;
 }
 
 message WorkspaceGitMergeDTO {

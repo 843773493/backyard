@@ -39,7 +39,7 @@ export function useGatewayWorkspaceHierarchy(
             throw new Error(t("gateway.workspace.updatedWorkspaceMissing", workspaceId));
           }
           setState((previous) => ({
-            ...withFreshGatewayWorkspaceList(previous, workspaceList.items),
+            ...withFreshGatewayWorkspaceList(previous, workspaceList),
             ...(selectionIntent === selectionIntentRef.current ? {
               ...activeGatewayWorkspaceFields(workspaceList),
               gatewayError: null,
@@ -56,7 +56,7 @@ export function useGatewayWorkspaceHierarchy(
           try {
             const workspaceList = await listGatewayWorkspaces(apiPort);
             setState((previous) => ({
-              ...withFreshGatewayWorkspaceList(previous, workspaceList.items),
+              ...withFreshGatewayWorkspaceList(previous, workspaceList),
               ...(selectionIntent === selectionIntentRef.current ? activeGatewayWorkspaceFields(workspaceList) : {}),
             }));
           } catch (reconciliationError) {

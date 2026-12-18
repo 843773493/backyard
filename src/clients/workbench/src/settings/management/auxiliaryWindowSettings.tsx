@@ -1,7 +1,7 @@
 import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import { useEffect, useId, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { definitionValue } from '../../../../web/src/components/settings/ConfigurationEntities.js';
+import { definitionValue } from '../../../../web/src/components/settings/configurationDefinition.js';
 import TooltipButton from '../../../../web/src/components/overlays/TooltipButton.js';
 import { SearchDropdownField } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';

@@ -6,7 +6,7 @@
   min-height: 0;
   height: 100%;
 }
-.auxiliary-panel > .auxiliary-tasks-body { padding: 0; overflow: hidden; }
+.thread-resource-panel > .thread-resource-tasks-body { padding: 0; overflow: hidden; }
 .persistent-tasks { container: tasks / inline-size; color: var(--bt-text-primary); }
 .persistent-task-heading {
   display: flex;
@@ -165,7 +165,9 @@
   color: var(--bt-text-muted);
   font-size: var(--bt-font-size-small);
 }
-.persistent-task-editor, .persistent-task-editor fieldset { display: flex; flex-direction: column; gap: 10px; }
+.persistent-task-editor { display: flex; flex-direction: column; height: 100%; }
+.persistent-task-fields { flex: 1; align-content: start; overflow: auto; padding: 2px; }
+.persistent-task-fields, .persistent-task-editor fieldset { display: flex; flex-direction: column; gap: 10px; }
 .persistent-task-editor label { display: flex; flex-direction: column; gap: 5px; }
 .persistent-task-editor :is(input, select, textarea) { min-width: 0; max-width: 100%; box-sizing: border-box; }
 .persistent-task-editor fieldset { border: 1px solid var(--bt-panel-border); border-radius: 4px; min-width: 0; margin: 0; }
@@ -173,10 +175,8 @@
 .persistent-task-editor p { margin: 4px 0; line-height: 1.6; font-size: var(--bt-font-size-small); color: var(--bt-text-muted); }
 .persistent-task-editor label:has(> input[type="checkbox"]) { flex-direction: row; align-items: center; }
 .persistent-task-editor-actions {
-  position: sticky;
-  bottom: -10px;
-  padding: 6px 0 8px;
-  background: var(--bt-panel-surface);
+  flex: none;
+  padding-top: 6px;
   border-top: 1px solid var(--bt-panel-border);
 }
 .persistent-task-runs { padding-inline-start: 22px; }
@@ -210,8 +210,8 @@
 .persistent-tasks-session .persistent-task-templates { grid-template-columns: minmax(0, 1fr); }
 
 @container task-detail (min-width: 640px) {
-  .persistent-task-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  .persistent-task-editor > :not(fieldset) { grid-column: 1 / -1; }
+  .persistent-task-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .persistent-task-fields > :not(fieldset) { grid-column: 1 / -1; }
   .persistent-task-editor-target { grid-column: 2; grid-row: 2 / span 2; }
 }
 

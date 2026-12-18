@@ -10,6 +10,7 @@ import commentjson
 
 from app.core.filesystem import native_io_path
 from configs import WORKSPACE_CONFIG_VERSION
+from configs.runtime import read_jsonc_object
 from tests.harness.python.run_context import observe_test_path
 
 
@@ -21,6 +22,17 @@ def render_test_workspace_config(source_text: str) -> str:
         raise ValueError(f"测试 Workspace 模板必须显式使用 v{WORKSPACE_CONFIG_VERSION} 节点文档")
     payload["$schema"] = "./workspace_schema.jsonc"
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def write_model_fixture_inline(target: Path) -> Path:
+    """模型继承用例从测试模板注入目录，仍沿真实发行默认值装配其余配置。"""
+    inline = read_jsonc_object(Path("configs/workspace_inline.jsonc"))
+    fixture = read_jsonc_object(Path("configs/tests/workspace/default.jsonc"))
+    workspace = inline["settings"]["workspace"]
+    workspace["llm"].update(fixture["settings"]["workspace"]["llm"])
+    inline["profiles"] = fixture["profiles"]
+    target.write_text(json.dumps(inline, ensure_ascii=False), encoding="utf-8")
+    return target
 
 
 def clear_test_provider_api_keys(config: dict, *, endpoint: str | None = None) -> None:

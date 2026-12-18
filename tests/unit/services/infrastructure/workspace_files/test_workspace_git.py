@@ -1621,6 +1621,42 @@ async def git_observation(workspace: Path):
         await watcher.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_git_status_delta_covers_coalesced_invalidations_and_layout_reset(workspace, git_observation):
+    service, _ = git_observation
+    owner = service.git
+    for name in ("first", "second", "third"):
+        root = workspace / name
+        root.mkdir()
+        git(root, "init")
+        git(root, "commit", "--allow-empty", "-m", "baseline")
+
+    async with asyncio.timeout(8), aclosing(owner.events()) as events:
+        assert (await anext(events)).ready
+        initial = await owner.status()
+        assert {repo.name for repo in initial.repositories} == {"first", "second", "third"}
+        for name in ("first", "second"):
+            changed = workspace / name / "untracked.txt"
+            changed.write_text(name)
+            owner.files_changed((changed,))
+        assert not (await anext(events)).ready
+
+        changed = await owner.status(since=initial.status_cursor)
+        assert changed.partial
+        assert {repo.name for repo in changed.repositories} == {"first", "second"}
+        assert all([entry.repository_path for entry in repo.changes] == ["untracked.txt"]
+                   for repo in changed.repositories)
+        assert (await owner.status(since=changed.status_cursor)).repositories == []
+
+        other = workspace / "fourth"
+        other.mkdir()
+        git(other, "init")
+        owner.files_changed((other,), directory_operation=True)
+        full = await owner.status(since=changed.status_cursor)
+        assert not full.partial
+        assert {repo.name for repo in full.repositories} == {"first", "second", "third", "fourth"}
+
+
 async def _watch_state(events, owner, root: Path, state: str):
     while True:
         await anext(events)

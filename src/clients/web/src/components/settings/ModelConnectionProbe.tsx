@@ -1,3 +1,4 @@
+import DiagnosticDetails from '../feedback/DiagnosticDetails.js';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import ModelReferencePicker from './ModelReferencePicker.js';
@@ -306,14 +307,11 @@ export function ModelConnectionProbe({ providerId, providerName, models, selecte
     {entry.result ? <p>{t('configuration.probe.timing', entry.result.first_content_ms?.toFixed(0) ?? '—', entry.result.elapsed_ms.toFixed(0))}
       {entry.result.preview_truncated ? ` · ${t('configuration.probe.truncated')}` : ''}
       {entry.result.usage ? ` · usage ${JSON.stringify(entry.result.usage)}` : ''}</p> : null}
-    {entry.error || entry.result?.error ? <>
-      <p role="alert" className="failure-summary bt-error-notice">{entry.error ? errorSummary(entry.error) : failureSummary(entry.result!.error!.message)}</p>
-      <details><summary className="bt-error-action">{t('configuration.probe.errorDetails')}</summary>
-        <pre>{entry.error ? errorDiagnostic(entry.error) : `${entry.result!.error!.category}${entry.result!.error!.field ? ` · ${entry.result!.error!.field}` : ''}\n${entry.result!.error!.message}`}
-          {entry.start ? `\nrequest_id: ${entry.start.request_id}` : ''}</pre>
-        {onOpenSource ? <button type="button" className="bt-error-action" onClick={onOpenSource}>{t('configuration.entities.openJsonc')}</button> : null}
-      </details>
-    </> : null}
+    {entry.error || entry.result?.error ? <DiagnosticDetails label={t('configuration.probe.errorDetails')}
+      summary={entry.error ? errorSummary(entry.error) : failureSummary(entry.result!.error!.message)}
+      text={(entry.error ? errorDiagnostic(entry.error) : formatProbeError(entry.result!.error!)) + (entry.start ? `\nrequest_id: ${entry.start.request_id}` : '')}>
+      {onOpenSource ? <button type="button" className="bt-error-action" onClick={onOpenSource}>{t('configuration.entities.openJsonc')}</button> : null}
+    </DiagnosticDetails> : null}
     {entry.status === 'passed' && entry.result ? <button type="button" disabled={!document.writable || !canApplyMode(entry.modelId) || testStale(entry) || !models.some(model => model.id === entry.modelId)} onClick={() => onApplyMode(entry.modelId, entry.result!.streaming)}>{t('configuration.probe.applyMode')}</button> : null}
   </>;
   const quickTest = tests[`model:${selectedModelId}`];
@@ -344,12 +342,8 @@ export function ModelConnectionProbe({ providerId, providerName, models, selecte
       <p role="status">{t(catalog.result.complete ? 'configuration.probe.completeCatalog' : 'configuration.probe.incompleteCatalog', catalog.result.models.length)}
         {stale(catalog.result.observation, catalog.version) ? ` · ${t('configuration.probe.stale')}` : ''}</p>
       {catalog.result.observation ? <details><summary>{t('configuration.probe.observationDetails')}</summary>{observation(catalog.result.observation)}</details> : null}
-      {catalog.result.error ? <>
-        <p role="alert" className="failure-summary bt-error-notice">{failureSummary(catalog.result.error.message)}</p>
-        <details><summary className="bt-error-action">{t('configuration.probe.errorDetails')}</summary>
-          <pre>{`${catalog.result.error.category}${catalog.result.error.field ? ` · ${catalog.result.error.field}` : ''}\n${catalog.result.error.message}`}</pre>
-        </details>
-      </> : null}
+      {catalog.result.error && <DiagnosticDetails label={t('configuration.probe.errorDetails')}
+        summary={failureSummary(catalog.result.error.message)} text={formatProbeError(catalog.result.error)} />}
       {catalog.result.models.length > 0 ? <>
       <div className="configuration-form-grid"><label className="configuration-entity-field">{t('configuration.probe.modelType')}
         <select value={hasMetadata ? modelFilter : 'all'} onChange={event => setModelFilter(event.target.value)}>
@@ -429,4 +423,8 @@ export function ModelConnectionProbe({ providerId, providerName, models, selecte
     </details>
     {error ? <p role="alert" className="failure-summary bt-error-notice">{errorSummary(error)}</p> : null}
   </section>;
+}
+
+function formatProbeError(error: { category: string; field?: string | null; message: string }) {
+  return `${error.category}${error.field ? ' · ' + error.field : ''}\n${error.message}`;
 }

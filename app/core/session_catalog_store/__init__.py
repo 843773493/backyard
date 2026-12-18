@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Annotated
@@ -59,6 +59,7 @@ from app.core.session_catalog_store.contracts import (
     CatalogBackupManifest,
     CatalogIntegrityReport,
     CatalogMaintenanceRequiredError,
+    CatalogNodeChange,
     ForkRetentionClaim,
     SessionCatalogNode,
     SessionCreationPurpose,
@@ -184,6 +185,7 @@ class SessionCatalogStore(
         # 可重入（同线程事务体内再走本类方法/锁内取 connection 属性），
         # 单线程行为与此前逐行等价。SQLite 操作短，串行化代价可忽略。
         self._commit_listeners: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+        self._last_node_change: CatalogNodeChange | None = None
         self._connection_lock = threading.RLock()
         self._connection = self._connect()
         try:
@@ -358,7 +360,9 @@ class SessionCatalogStore(
         self._connection.execute("COMMIT")
 
     @contextmanager
-    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+    def write_transaction(
+        self, *, committed_change: Callable[[], CatalogNodeChange | None] | None = None,
+    ) -> Iterator[sqlite3.Connection]:
         """单个写事务：BEGIN IMMEDIATE 内先验证后写入，异常回滚。
 
         事务全程持有连接串行锁。组合写入复用调用方已持有的连接。
@@ -380,6 +384,8 @@ class SessionCatalogStore(
 
             # 只在 COMMIT 成功后通知；回滚与读取不产生通知，慢消费者合并为一次失效。
             try:
+                if committed_change is not None and (change := committed_change()) is not None:
+                    self._last_node_change = change
                 for loop, changed in self._commit_listeners:
                     loop.call_soon_threadsafe(changed.set)
             except BaseException as error:
@@ -403,6 +409,12 @@ class SessionCatalogStore(
         finally:
             with self._connection_lock:
                 self._commit_listeners.remove(listener)
+
+    def node_change_at(self, revision: int) -> CatalogNodeChange | None:
+        """仅返回指定版本的最近一次可投影变更。"""
+        with self._connection_lock:
+            change = self._last_node_change
+            return change if change is not None and change.revision == revision else None
 
     @staticmethod
     def _bump_generation(connection: sqlite3.Connection) -> None:

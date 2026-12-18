@@ -18,14 +18,13 @@ import type { IEditorResolverService } from '../../upstream/src/vs/workbench/ser
 import type { IWorkingCopyBackupService } from '../../upstream/src/vs/workbench/services/workingCopy/common/workingCopyBackup.js';
 import { newWriteableStream, ReadableStreamEvents } from '../../upstream/src/vs/base/common/stream.js';
 import { IFileService, FileSystemProviderCapabilities, IFileSystemProviderWithFileReadWriteCapability, IFileSystemProviderWithFileReadStreamCapability, IFileReadStreamOptions, IFileWriteOptions, IStat, FileType, IFileChange, FileChangeType, createFileSystemProviderError, FileSystemProviderErrorCode, FileOperationError, FileOperationResult, toFileSystemProviderErrorCode } from '../../upstream/src/vs/platform/files/common/files.js';
-import type { WorkspaceFileContentDTO, WorkspaceFileReferencesDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { WorkspaceFileList } from '../../../web/src/types/backend.js';
+import type { WorkspaceDirectoryRevisionDTO, WorkspaceFileContentDTO, WorkspaceFileReferencesDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { ResourceNavigationResultDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { WorkspaceOwner, WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { AUDIO_PREVIEW_EDITOR_ID, IMAGE_PREVIEW_EDITOR_ID, VIDEO_PREVIEW_EDITOR_ID } from '../../upstream/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.js';
 import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { streamWorkspaceFileEvents } from '../../../web/src/api/stream/workspaceFileEvents.js';
-import { getWorkspaceFileRoots, getWorkspaceFiles, readWorkspaceRawFile, getWorkspaceRawFileMimeType } from '../../../web/src/api/workspaceFilesystem.js';
+import { decodeFileTreePath, getWorkspaceFileRoots, getWorkspaceFiles, readWorkspaceRawFile, getWorkspaceRawFileMimeType } from '../../../web/src/api/workspaceFilesystem.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { gateway, GatewayRequestError } from './agentApi.js';
@@ -366,6 +365,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   readonly onDidWatchError = this.watchErrors.event;
   // 仅完整正文读取能建立保存基线；stat/watch 和媒体范围读取不得推进它。
   private readonly revisions = new Map<string, string>();
+  private directoryObservation?: { route: string; value: WorkspaceDirectoryRevisionDTO };
   private readonly watches = new Map<string, FileWatch>();
   constructor(private readonly identity: IUriIdentityService) { }
   private key(resource: URI): string { return this.identity.extUri.getComparisonKey(resource); }
@@ -404,27 +404,29 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   private async createEntry(resource: URI, kind: 'file' | 'directory'): Promise<void> {
     const source = workspaceFileSource(resource);
     const workspaceKey = workspaceFileRequestKey(source, resource);
-    const roots = await getWorkspaceFileRoots(0, workspaceKey);
-    const root = source.root;
-    const scope: 'workspace' | 'filesystem' | null = root === roots.workspace_uri ? 'workspace'
-      : root === roots.filesystem_uri ? 'filesystem' : null;
-    if (!scope) {
-      throw new Error('文件创建必须来自后端明确公布的工作区或文件系统 URI 根');
-    }
+    const route = JSON.stringify([workspaceContext.getSnapshot().gatewayId, workspaceKey]);
+    const { scope } = decodeFileTreePath(source.root);
+    const roots = scope === 'filesystem' ? await getWorkspaceFileRoots(0, workspaceKey) : undefined;
+    if (roots && source.root !== roots.filesystem_uri) throw new Error('文件创建必须来自后端公布的文件系统 URI 根');
     const parent = URI.from({ scheme: resource.scheme, authority: resource.authority,
       path: resource.path.substring(0, resource.path.lastIndexOf('/')) });
     const parentSource = workspaceFileSource(parent);
     const directoryPath = parentSource.path;
     const intentStore = await openWorkspaceFileIntentStore();
-    const intentScope = { gatewayId: source.gatewayId, workspaceId: source.workspaceId, workspaceRoot: roots.workspace_uri, actor: 'local' as const };
+    const intentScope = { gatewayId: source.gatewayId, workspaceId: source.workspaceId, workspaceRoot: roots?.workspace_uri ?? source.root, actor: 'local' as const };
     for (const previous of await intentStore.load(intentScope)) {
       const previousReceipt = await waitForWorkspaceFileOperation(0, previous, intentStore, undefined, undefined, workspaceKey);
       await intentStore.remove(previous);
       if (previousReceipt.state !== 'committed') throw new Error(`前序文件操作未提交: ${previousReceipt.error_detail ?? previousReceipt.state}`);
+      this.directoryObservation = undefined;
     }
     const query = new URLSearchParams({ path: directoryPath, scope });
-    const snapshot = await gateway.request<WorkspaceFileList>(`/api/v1/workspace/files?${query}`, {}, workspaceKey);
-    if (!snapshot.directory_key || snapshot.directory_key.path !== directoryPath || snapshot.directory_key.workspace_id !== source.workspaceId) {
+    const known = this.directoryObservation;
+    const snapshot = known?.route === route && known.value.directory_key?.path === directoryPath
+      && known.value.directory_key.root === source.root
+      ? known.value : await gateway.request<WorkspaceDirectoryRevisionDTO>(`/api/v1/workspace/files/directory-revision?${query}`, {}, workspaceKey);
+    if (!snapshot.exists || !snapshot.directory_key || snapshot.directory_key.path !== directoryPath
+      || snapshot.directory_key.workspace_id !== source.workspaceId || snapshot.directory_key.root !== source.root) {
       throw new Error('创建目标目录响应缺少配对 URI、owner 与 revision');
     }
     const record = await intentStore.insert({
@@ -443,7 +445,10 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
       }
       if (receipt.created_path !== source.path) throw new Error('文件创建回执与原资源 URI 不一致，保留回执供核实');
       await intentStore.remove(record);
+      const observation = receipt.directories.find(value => value.exists && value.directory_key?.path === directoryPath);
+      this.directoryObservation = observation ? { route, value: observation } : undefined;
     } catch (error) {
+      this.directoryObservation = undefined;
       if (error instanceof WorkspaceFileIntentRejectedError) {
         await intentStore.remove(record);
         conflict = error.errors[0] instanceof GatewayRequestError && error.errors[0].status === 409;
@@ -593,7 +598,11 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   private async watchPath(source: ReturnType<typeof workspaceFileSource>, watch: FileWatch, workspaceKey: string): Promise<void> {
     const signal = watch.controller.signal;
     if (signal.aborted) return;
-    const invalidate = () => this.changes.fire([...watch.resources.values()].map(({ resource }) => ({ resource, type: FileChangeType.UPDATED })));
+    const route = JSON.stringify([workspaceContext.getSnapshot().gatewayId, workspaceKey]);
+    const invalidate = () => {
+      if (this.directoryObservation?.route === route) this.directoryObservation = undefined;
+      this.changes.fire([...watch.resources.values()].map(({ resource }) => ({ resource, type: FileChangeType.UPDATED })));
+    };
     let connected = false;
     await streamWorkspaceFileEvents(0, [source.path], {
       workspaceId: workspaceKey, signal,
@@ -602,6 +611,18 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
       onBatch: batch => {
         if (signal.aborted) return;
         if (batch.overflow || batch.invalidated_roots.length) { invalidate(); return; }
+        const known = this.directoryObservation;
+        if (known?.route === route && known.value.directory_key) {
+          const key = known.value.directory_key;
+          const revision = batch.directories.find(item => item.directory_key?.path === key.path
+            && item.directory_key.workspace_id === key.workspace_id && item.directory_key.root === key.root);
+          if (revision && revision.directory_revision > known.value.directory_revision) {
+            this.directoryObservation = { route, value: revision };
+          } else if (batch.changes.some(change => change.kind !== 'edit'
+            && (change.path === key.path || change.path.slice(0, change.path.lastIndexOf('/')) === key.path))) {
+            this.directoryObservation = undefined;
+          }
+        }
         const watched = [...watch.resources.values()];
         const changes = batch.changes.flatMap(change => {
           if (change.path !== source.path && !change.path.startsWith(source.path + '/')) return [];
@@ -619,10 +640,14 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   async mkdir(resource: URI): Promise<void> { await this.createEntry(resource, 'directory'); }
   async readdir(resource: URI): Promise<[string, FileType][]> {
     const source = workspaceFileSource(resource);
-    const page = await this.access(resource, workspaceKey => getWorkspaceFiles(0, source.path, workspaceKey, undefined, { complete: true }));
-    if (page.directory_key?.workspace_id !== source.workspaceId) throw new Error('文件目录列表不属于请求工作区');
-    if (page.truncated || page.next_cursor) throw new Error('文件目录未完整返回；完整读取不应包含分页游标');
-    return page.items!.map((item): [string, FileType] => [item.name, item.kind === 'directory' ? FileType.Directory : FileType.File]);
+    return this.access(resource, async workspaceKey => {
+      const route = JSON.stringify([workspaceContext.getSnapshot().gatewayId, workspaceKey]);
+      const page = await getWorkspaceFiles(0, source.path, workspaceKey, undefined, { complete: true });
+      if (page.directory_key?.workspace_id !== source.workspaceId) throw new Error('文件目录列表不属于请求工作区');
+      if (page.truncated || page.next_cursor) throw new Error('文件目录未完整返回；完整读取不应包含分页游标');
+      this.directoryObservation = { route, value: { directory_key: page.directory_key, directory_revision: page.directory_revision, exists: true } };
+      return page.items!.map((item): [string, FileType] => [item.name, item.kind === 'directory' ? FileType.Directory : FileType.File]);
+    });
   }
   async delete(): Promise<void> { throw new Error('文本资源不支持直接删除后端文件'); }
   async rename(): Promise<void> { throw new Error('文本资源不支持直接重命名后端文件'); }

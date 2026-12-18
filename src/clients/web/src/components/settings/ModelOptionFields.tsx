@@ -123,11 +123,11 @@ function JsonOption({ label, value, inherited, inheritedSource, disabled, object
           : <textarea key={shown(value)} name="value" aria-label={label} defaultValue={shown(value)} {...completion.inputProps} rows={3} required disabled={disabled}
             onInput={event => event.currentTarget.setCustomValidity('')} />}
       </label>
-      {completion.hint}
       <div className="configuration-option-actions">
         <button type="submit" disabled={disabled}>{t('configuration.options.applyValue')}</button>
         {value !== undefined ? <button type="button" disabled={disabled} onClick={() => onEdit(undefined)}>{t(inherited === undefined ? 'configuration.options.clear' : 'configuration.entities.restoreField')}</button> : null}
         {actions}
+        {completion.hint}
       </div>
     </form>
     {inherited !== undefined ? <small>{t('configuration.options.lowerDefinition', shown(inherited))}{inheritedSource ? ` · ${inheritedSource}` : ''}</small> : null}

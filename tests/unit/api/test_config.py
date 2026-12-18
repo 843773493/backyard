@@ -57,6 +57,8 @@ def _base_config() -> dict[str, object]:
             "llm": {"providers": {"primary": {
                 "config_ref": "#/profiles/primary",
                 "models": {"default": {"model": "model-a", "config_ref": "context:provider/primary"}},
+            }}, "model_plans": {"default": {
+                "name": "测试方案", "primary": {"provider_id": "primary", "model_id": "default"},
             }}},
             "default_agent": "default",
             "agents": {"default": {

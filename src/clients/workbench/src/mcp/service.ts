@@ -250,7 +250,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
       this.synchronizePluginRuntimes();
     }
     const catalogs = [...this.selected];
-    try { await Promise.all(catalogs.map(catalog => catalog.refresh(options))); }
+    try { await Promise.all(catalogs.map(catalog => options?.refresh ? catalog.refresh(options) : catalog.readForSearch())); }
     catch (error) {
       const visible = catalogs.find(catalog => catalog.snapshot.error === error
         && ((this.selected.has(catalog) && this.visibleLists > 0) || this.visibleDetails.has(catalog)));

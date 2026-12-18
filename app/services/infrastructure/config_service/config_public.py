@@ -162,7 +162,7 @@ class ConfigPublicMixin:
         auto_summarize = public_config.get("auto_summarize", True)
 
         return ConfigDTO(
-            default_model=default_model,
+            default_model=default_model if default_model is not None else "",
             default_orchestration=default_orchestration,
             max_concurrent_agents=max_concurrent_agents,
             allow_shell_tools=allow_shell_tools,

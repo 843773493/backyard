@@ -27,7 +27,8 @@ import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
 import { gitFileTreeDecorations } from './gitDecorations.js';
 import { withWorkspaceFileConnection, workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
-import workspaceStyles from '../../../web/src/styles/workspace/workspace.css?text';
+import workspaceStyles from '../../../web/src/styles/workspace/workspaceDialogs.css?text';
+import fileTreeStyles from '../../../web/src/styles/workspace/fileTree.css?text';
 import layoutStyles from '../../../web/src/styles/foundation/workbenchLayout.css?text';
 import surfaceStyles from '../../../web/src/styles/foundation/panelShared.css?text';
 import menuStyles from '../../../web/src/styles/session/agentSessionsPanel.css?text';
@@ -121,7 +122,7 @@ export class WorkspaceFilesView extends ViewPane {
 
   protected override renderBody(container: HTMLElement): void {
     super.renderBody(container);
-    this.surface = this._register(new ReactSurface(container, [actionButtonStyles, workspaceStyles, layoutStyles, surfaceStyles, menuStyles, filesStyles]));
+    this.surface = this._register(new ReactSurface(container, [actionButtonStyles, workspaceStyles, layoutStyles, fileTreeStyles, surfaceStyles, menuStyles, filesStyles]));
     this.observe(this.isBodyVisible());
   }
 

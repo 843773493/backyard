@@ -396,6 +396,7 @@ async def list_resources(
     thread_id: CanonicalThreadId | None = None,
     source_session_id: CanonicalSessionId | None = None,
     source_thread_id: CanonicalThreadId | None = None,
+    resource_id: Annotated[list[str] | None, Query(max_length=128)] = None,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     terminal_owner: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
     browser_owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
@@ -410,6 +411,7 @@ async def list_resources(
                 items.extend(await owner.list_resources(
                     session_id=session_id, thread_id=thread_id, retention_scope=retention_scope,
                     source_session_id=source_session_id, source_thread_id=source_thread_id,
+                    resource_ids=None if resource_id is None else frozenset(resource_id),
                 ))
     return APIResponse(data=WorkspaceResourceListDTO(
         workspace_id=terminal_owner.workspace_id, items=[WorkspaceResourceDTO.from_owner(item) for item in items],

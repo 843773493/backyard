@@ -1,3 +1,4 @@
+import { statusLabel } from "../../state/display/resourceDisplay";
 import ListFeedback from '../feedback/ListFeedback.js';
 import { ActionButton } from '../feedback/ActionButton.js';
 import PanelFeedback from '../feedback/PanelFeedback.js';
@@ -169,12 +170,12 @@ export default function SessionContextForkDialog({
   return (
     <ModalDialog className="compact-dialog session-context-fork-dialog" labelledBy={labelId} busy={state.submitting} onClose={onCancel}>
       <form aria-busy={state.loading || state.submitting} onSubmit={submit}>
-        <div className="session-name-header">
+        <div className="session-name-header dialog-heading">
           <h2 id={labelId}>{t('navigation.fork.title')}</h2>
           {problem && <PanelFeedback message={problem} />}
           <button type="button" className="session-name-close" aria-label={t('navigation.close')} disabled={state.submitting} onClick={onCancel}>×</button>
         </div>
-        <div className="session-context-fork-body">
+        <div className="session-context-fork-body dialog-scroll-body">
 
         {sourcePoint && !state.publishedTitle ? <>
           <div className="fork-source-summary">
@@ -341,7 +342,7 @@ export default function SessionContextForkDialog({
                     if (event.target.checked) next.add(key); else next.delete(key);
                     return next;
                   })} />{resource.kind === "terminal" ? t('navigation.fork.terminal') : t('navigation.fork.browser')} · {resource.resource_id}</span>
-                <span>{resource.retention_scope === "workspace" ? t('navigation.fork.workspaceRetained') : t('navigation.fork.sourceThreadOnly')} · {resource.status} · {resource.reconciliation_status}</span>
+                <span>{resource.retention_scope === "workspace" ? t('resources.retainedInWorkspace') : t('navigation.fork.sourceThreadOnly')} · {statusLabel(resource.status)} · {resource.reconciliation_status === "verified" ? t("resources.verified") : t("resources.notVerified", resource.reconciliation_status)}</span>
                 {resource.error ? <span className="failure-summary" role="status">{failureSummary(resource.error)}</span> : null}
               </label>;
             })}
@@ -361,12 +362,14 @@ export default function SessionContextForkDialog({
           </div>
         </> : state.publishedTitle ? <p>{t('navigation.fork.createdWithFollowup', state.publishedTitle)}</p>
           : !state.error ? <p role="status">{t('navigation.fork.loadingHistory')}</p> : null}
-        {state.safeAnchor && <p role="alert">{state.error}</p>}
         </div>
-        <div className="compact-dialog-actions">
-          {state.safeAnchor ? <button type="button" className="fork-safe-anchor" onClick={() => void onSelectionChange({ useSafeAnchor: true })}>
+        {state.safeAnchor && <div className="fork-recovery">
+          <span role="alert">{state.error}</span>
+          <button type="button" className="fork-safe-anchor" disabled={state.submitting} onClick={() => void onSelectionChange({ useSafeAnchor: true })}>
             {t('navigation.fork.useSafeAnchor', forkAnchorLabel(state.safeAnchor))}
-          </button> : null}
+          </button>
+        </div>}
+        <div className="compact-dialog-actions">
           <button type="button" disabled={state.submitting} onClick={onCancel}>{t(state.publishedTitle ? 'navigation.close' : 'navigation.cancel')}</button>
           <ActionButton type="submit" className="session-name-confirm" busy={state.submitting}
             disabled={!sourcePoint || (!state.frozenRequest && (!resourcesReady || !readyAgent)) || !targetContainerUri.trim()}

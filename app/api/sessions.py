@@ -557,6 +557,7 @@ async def session_control_events(
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[SessionService, Depends(get_session_service)],
     thread_id: CanonicalThreadId | None = None,
+    directory: Literal["child_threads", "teams"] = "child_threads",
 ):
     if thread_id is None:
         await service.get(session_id)
@@ -566,7 +567,7 @@ async def session_control_events(
 
     async def events():
         source_events = (
-            service.session_control_changes(session_id) if thread_id is None
+            service.session_control_changes(session_id, directory=directory) if thread_id is None
             else service.thread_selection_changes(session_id, thread_id)
         )
         async with aclosing(stream_events_with_heartbeat(
@@ -1120,7 +1121,7 @@ async def session_resource_events(
                 if isinstance(change, str):
                     yield change
                 else:
-                    yield encode_event("resources_changed", {"resource_ids": None})
+                    yield encode_event("resources_changed", {"resource_ids": None if change is None else sorted(change)})
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
@@ -1131,17 +1132,17 @@ async def session_resource_events(
 )
 async def list_session_resources(
     session_id: CanonicalSessionId,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    include_history: bool = Query(default=True),
-    session_resource_service: SessionResourceService = Depends(
-        get_session_resource_service
-    ),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_resource_service: Annotated[SessionResourceService, Depends(get_session_resource_service)],
+    include_history: bool = True,
+    resource_id: Annotated[list[str] | None, Query(max_length=128)] = None,
 ):
     try:
         result = await session_resource_service.list(
             session_id,
             include_history=include_history,
+            resource_ids=None if resource_id is None else frozenset(resource_id),
         )
     except SessionDeletionPendingError as exc:
         raise state_conflict_http_error(exc) from exc

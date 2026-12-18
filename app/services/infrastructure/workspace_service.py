@@ -35,6 +35,7 @@ from app.schemas.internal_v2.workspace import (
 )
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryKeyDTO,
+    WorkspaceDirectoryRevisionDTO,
     WorkspaceFileListDTO,
     WorkspaceFileMutationIntentDTO,
     WorkspaceFileNodeDTO,
@@ -247,6 +248,16 @@ class WorkspaceService:
         return WorkspaceFileRootsDTO(workspace_uri=self.file_paths.workspace_uri,
                                      filesystem_uri=filesystem_uri, filesystem_label=native.anchor)
 
+    async def file_directory_revision(self, path: str, scope: WorkspaceFileScope) -> WorkspaceDirectoryRevisionDTO:
+        owner = self.file_operations
+
+        def observe() -> WorkspaceDirectoryRevisionDTO:
+            with self.file_paths.access(path):
+                key, target = owner.directory_key(path, scope)
+                return owner.observe_directories([(key, target)])[0]
+
+        return await run_sync_shielded(observe)
+
     async def file_display_path(self, uri: str, *, relative: bool) -> str:
         """仅供用户复制；资源操作和持久引用仍使用原 URI。"""
         def resolve() -> str:
@@ -291,8 +302,13 @@ class WorkspaceService:
               os.scandir(native_io_path(target_path)) as directory_entries):
             resolved_directory = Path(os.path.realpath(target_path))
             # 全目录只校验名字和成员类型，大小与修改时间只读取响应页。
-            entries = (sorted(observed_entries(directory_entries), key=lambda row: row[0]) if limit is None
-                       else heapq.nsmallest(limit + 1, observed_entries(directory_entries), key=lambda row: row[0]))
+            if limit == 0:
+                for _ in observed_entries(directory_entries):
+                    pass
+                entries = []
+            else:
+                entries = (sorted(observed_entries(directory_entries), key=lambda row: row[0]) if limit is None
+                           else heapq.nsmallest(limit + 1, observed_entries(directory_entries), key=lambda row: row[0]))
             page = entries[:limit]
             items = [WorkspaceFileNodeDTO(**self._entry_to_file_node(entry, uri, kind))
                      for _, entry, uri, kind in page]

@@ -171,3 +171,99 @@
 @container composer (width < 600px) {
   .composer-hint:not(.composer-slash-status) { display: none; }
 }
+
+.composer-slash-menu {
+  width: min(520px, calc(100vw - 40px), var(--anchored-overlay-available-width, 520px));
+  max-height: min(320px, 48vh, var(--anchored-overlay-available-height, 320px));
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--bt-border);
+  border-radius: 8px;
+  background: var(--bt-input-background);
+  box-shadow: var(--bt-surface-shadow);
+}
+.composer-slash-options {
+  scrollbar-gutter: stable;
+}
+.composer-slash-menu-item {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bt-input-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.composer-slash-empty {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  color: var(--bt-text-disabled);
+}
+.composer-slash-menu-item:hover,
+.composer-slash-menu-item.active {
+  background: var(--bt-hover-background);
+}
+.composer-slash-menu-item:is(:hover, .active) .composer-slash-command {
+  color: inherit;
+}
+.composer-slash-menu-item.disabled {
+  color: var(--bt-text-disabled);
+  cursor: default;
+}
+.composer-slash-menu-item.disabled:hover {
+  background: transparent;
+}
+.composer-slash-menu-item.disabled .composer-slash-command,
+.composer-slash-menu-item.disabled .composer-slash-description {
+  color: var(--bt-text-disabled);
+}
+.composer-slash-command {
+  font-family: var(
+    --bt-font-family-mono,
+    ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    "Liberation Mono",
+    monospace
+  );
+  font-size: var(--bt-font-size);
+  color: var(--bt-link-foreground);
+}
+.composer-slash-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.composer-slash-title {
+  font-size: var(--bt-font-size);
+  line-height: var(--bt-line-height);
+}
+.composer-slash-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--bt-font-size-small);
+  color: var(--bt-text-muted);
+}
+.composer-slash-more {
+  margin: 4px -6px -6px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--bt-border);
+  background: color-mix(in srgb, var(--bt-input-background), var(--bt-surface-raised) 8%);
+  font-size: var(--bt-font-size-small);
+  line-height: var(--bt-line-height-small);
+}

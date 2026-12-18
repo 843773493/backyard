@@ -347,9 +347,10 @@ export type GatewayRemoteConnectionSummary = GatewayRemoteConnectionSummaryDTO;
 export type GatewayServiceStatus = GatewayServiceStatusDTO;
 export type GatewayWorkspaceList = Omit<
   Required<GatewayWorkspaceListDTO>,
-  "items"
+  "items" | "directory_cursor"
 > & {
   items: GatewayWorkspace[];
+  directory_cursor?: string | null;
 };
 
 export type GatewayResourceScopeError = GatewayResourceScopeErrorDTO;

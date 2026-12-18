@@ -34,8 +34,6 @@ from app.schemas.gateway.lifecycle import (
     GatewayRuntimeRestartResultDTO,
     GatewayRuntimeStateResultDTO,
 )
-from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
-from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.schemas.internal_v2.config import (
     ConfigPendingHealthProofRequest,
     ConfigRestartCandidateDTO,
@@ -456,12 +454,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
             "gateway_id": target.gateway_id, "workspace_id": target.workspace_id, "status": data["status"],
             "backend_generation": data.get("backend_generation"), "affected_workspace_ids": affected,
             "blockers": blockers,
-            "workspaces": GatewayWorkspaceListDTO(
-                active_workspace=GatewaySearchWorkspaceOwnerDTO(
-                    gateway_id=self._registry.active_workspace[0], workspace_id=self._registry.active_workspace[1],
-                ) if self._registry.active_workspace is not None else None,
-                items=await self._registry.list_dtos(),
-            ),
+            "workspaces": await self._registry.workspace_directory(),
         }
         return GatewayRuntimeRestartResultDTO.model_validate({**result, "forced": forced}) if restart else GatewayRuntimeStateResultDTO.model_validate(result)
 

@@ -184,6 +184,14 @@ class WorkspaceActivityMixin:
             last_allocated_seq=last_allocated_seq,
         )
 
+    def latest_activity_cursor(self) -> int:
+        connection = self._database.connection()
+        try:
+            row = connection.execute("SELECT seq FROM sqlite_sequence WHERE name = 'workspace_activity'").fetchone()
+            return int(row[0]) if row is not None else 0
+        finally:
+            connection.close()
+
     def prune_activity(self, *, retention_days: int = 30) -> int:
         if retention_days < 1:
             raise ValueError("Workspace 活动事件保留天数必须大于 0")
@@ -250,6 +258,9 @@ class WorkspaceActivityService:
             self._delivery_failures += 1
             logger.exception("工作区活动交接失败: event_id=%s", event_id)
         return record
+
+    def latest_cursor(self) -> int:
+        return self.store.latest_activity_cursor()
 
     def list(self, *, after: int = 0, limit: int = 100) -> tuple[WorkspaceActivityRecord, ...]:
         page = self.store.read_activity_page(after=after, limit=limit)

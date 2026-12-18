@@ -467,7 +467,7 @@ async def _proxy_workspace_request(
     capture_route = segments == ["resources", "browser-captures"]
     file_observation = segments == ["workspace", "files", "events"] or (capture_route and request.method == "GET")
     file_browse = segments[:2] == ["workspace", "files"] and (
-        (request.method in {"GET", "HEAD"} and segments[2:] in ([], ["content"], ["raw"]))
+        (request.method in {"GET", "HEAD"} and segments[2:] in ([], ["content"], ["raw"], ["directory-revision"]))
         or (request.method == "POST" and segments[2:] == ["references"])
     )
     file_receipt = segments == ["workspace", "files", "operations"]

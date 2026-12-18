@@ -18,7 +18,7 @@ import { ITargetSettingsContext } from './scope.js';
 import { captureSettingsLocation } from './sources/editor.js';
 import type { TargetSettingsLocation } from './scope.js';
 import { settingsSourceScope, type SourceDocument } from './sources/sourceOwner.js';
-import { settingsSections, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
+import { isLocalSettingsCategory, settingsSections, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
 import { createManagementTargetLifecycle, managementGateway, managementWorkspace,
   selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
 import { ManagementTargetSelect } from '../workspace/managementTargetSelect.js';
@@ -190,7 +190,7 @@ export class SettingsCategoryNavigation extends Disposable {
     if (this.workspaceId) this.rememberedWorkspaces.set(targetKey(this.currentTarget()), this.workspaceId);
     this.update();
   }
-  get supportsSource(): boolean { return this.category === 'client' || this.accepts(this.category, this.scope); }
+  get supportsSource(): boolean { return isLocalSettingsCategory(this.category) || this.accepts(this.category, this.scope); }
   private accepts(category: SettingsCategory, scope: SettingsScope): boolean {
     return settingsCategories.some(item => item.id === category && (item.scopes as readonly SettingsScope[]).includes(scope));
   }
@@ -248,7 +248,7 @@ export class SettingsCategoryNavigation extends Disposable {
       };
     });
   }
-  get filter(): SettingsTreeGroupElement | undefined { return this.category === 'client' ? undefined : this.nodes.find(node => node.id === `boxteam.settings.category.${this.category}`); }
+  get filter(): SettingsTreeGroupElement | undefined { return isLocalSettingsCategory(this.category) ? undefined : this.selectedNode; }
   private updateCategory(section?: string): void {
     const index = compactCategories.findIndex(item => item.category === this.category && item.section === section);
     this.categorySelector.setOptions(compactCategories, index === -1 ? compactCategories.findIndex(item => item.category === this.category) : index);
@@ -304,7 +304,7 @@ export class SettingsCategoryNavigation extends Disposable {
   async openCategory(category: SettingsCategory, section?: string): Promise<void> {
     this.opening.value?.cancel();
     const activeSource = Boolean(this.context.target);
-    const needsSource = category !== 'client' && this.accepts(category, this.scope) && (this.scope !== 'workspace' || Boolean(this.workspaceId));
+    const needsSource = this.accepts(category, this.scope) && (this.scope !== 'workspace' || Boolean(this.workspaceId));
     if (needsSource !== activeSource) {
       await this.open(category, undefined, this.scope, this.workspaceId, false, section);
       return;
@@ -335,7 +335,7 @@ export class SettingsCategoryNavigation extends Disposable {
         ?? (sameTarget ? previous.workspace_id : undefined)
         ?? (this.workspaces(target).length ? managementWorkspace('settings', target).workspace_id : undefined);
       let captured: Awaited<ReturnType<typeof captureSettingsLocation>>;
-      if (category !== 'client' && this.accepts(category, scope) && (scope === 'gateway' || workspace)) {
+      if (this.accepts(category, scope) && (scope === 'gateway' || workspace)) {
         const retained = !select && sameTarget && (scope !== 'workspace' || workspaceId === previous.workspace_id);
         captured = await captureSettingsLocation(this.parent, request.token, target, {
           workspace_id: workspace, source_key: retained ? previous.source_key : undefined,

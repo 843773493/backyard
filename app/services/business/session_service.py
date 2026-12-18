@@ -460,6 +460,14 @@ class SessionService:
 
         return self.project_catalog_session(await run_sync_shielded(read))
 
+    async def activity_session_summary(self, session_id: str) -> SessionDTO | None:
+        """活动只更新现有目录镜像，读取原 catalog 摘要，不打开历史或 manifest。"""
+        try:
+            node = await run_sync_shielded(self._path_resolver.require_active_session, session_id)
+        except (NotFoundError, SessionDeletionPendingError):
+            return None
+        return self.project_catalog_session(node)
+
     def project_catalog_session(
         self,
         node: SessionCatalogSessionProjection,
@@ -785,10 +793,9 @@ class SessionService:
             limit=limit,
         )
 
-    async def session_control_changes(self, session_id: str):
-        # 所有写入者共用原控制库的提交边界；不因窗口增加启动扫描任务。
+    async def session_control_changes(self, session_id: str, *, directory: str):
         path = self._path_resolver.resolve_session_node(session_id) / "session-control.sqlite"
-        async for _ in SessionControlStore.changes(path):
+        async for _ in SessionControlStore.changes(path, topic=directory):
             yield None
 
     async def list_child_threads(self, session_id: str, *, report_thread_id: str | None = None) -> ChildThreadListDTO:

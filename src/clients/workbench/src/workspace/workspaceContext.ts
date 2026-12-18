@@ -8,10 +8,12 @@ import { browserGatewayId } from '../../../web/src/hooks/settings/browserUiSetti
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { createSerialTaskQueue } from '../../../web/src/hooks/runtime/serialTaskQueue.js';
+import { olderGatewayWorkspaceDirectory } from '../../../web/src/state/gatewayWorkspaceState.js';
 
 interface WorkspaceSnapshot {
   gatewayId: string | null;
   workspaces: GatewayWorkspace[];
+  directoryCursor?: string | null;
   activeId: string | null;
   settings: WebUiSettings | null;
   loading: boolean;
@@ -47,7 +49,7 @@ export const workspaceContext = {
   publish(next: WorkspaceSnapshot): void {
     // 首次识别入口身份不会使并行读取的首份工作区目录失效。
     if (next.activeId !== snapshot.activeId || (snapshot.gatewayId !== null && next.gatewayId !== snapshot.gatewayId)) selectionVersion += 1;
-    if (next.gatewayId === snapshot.gatewayId && next.workspaces === snapshot.workspaces && next.activeId === snapshot.activeId
+    if (next.gatewayId === snapshot.gatewayId && next.workspaces === snapshot.workspaces && next.directoryCursor === snapshot.directoryCursor && next.activeId === snapshot.activeId
       && next.settings === snapshot.settings && next.loading === snapshot.loading && next.error === snapshot.error) return;
     snapshot = next;
     for (const listener of listeners) listener();
@@ -55,8 +57,10 @@ export const workspaceContext = {
   applyDirectory(directory: GatewayWorkspaceList, capturedSelection: number | undefined, gatewayId = snapshot.gatewayId): void {
     // 目录可以独立收口；正切换导航或已经有新选择时，不使用旧回执的活动工作区。
     const initialize = gatewayId !== snapshot.gatewayId;
+    if (!initialize && olderGatewayWorkspaceDirectory(directory.directory_cursor, snapshot.directoryCursor)) return;
     const applySelection = initialize || (!navigationSwitching && selectionVersion === capturedSelection);
-    this.publish({ ...snapshot, gatewayId, workspaces: directory.items, settings: initialize ? null : snapshot.settings, loading: false, error: null,
+    this.publish({ ...snapshot, gatewayId, workspaces: directory.items, directoryCursor: directory.directory_cursor,
+      settings: initialize ? null : snapshot.settings, loading: false, error: null,
       activeId: applySelection ? nullableGatewayWorkspaceKey(directory.active_workspace) : snapshot.activeId });
     directoryChanged.fire({ directory, applySelection });
   },
@@ -66,15 +70,17 @@ export const workspaceContext = {
   refresh(): Promise<void> {
     if (refreshing) return refreshing;
     refreshing = this.runDirectoryTask(async () => {
+      const before = snapshot;
       const selection = selectionVersion;
       let directory: GatewayWorkspaceList;
       let gatewayId: string;
       try {
         [directory, gatewayId] = await Promise.all([listGatewayWorkspaces(0), browserGatewayId(0)]);
       } catch (cause) {
-        this.reportDirectoryFailure(cause);
+        if (snapshot === before) this.reportDirectoryFailure(cause);
         return;
       }
+      if (snapshot !== before && snapshot.gatewayId !== gatewayId) return;
       this.applyDirectory(directory, selection, gatewayId);
     }).then(async () => {
       const { gatewayId, settings } = snapshot;

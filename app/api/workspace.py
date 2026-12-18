@@ -89,6 +89,7 @@ from app.schemas.internal_v2.workspace import (
     WorkspaceIndexStatusDTO,
 )
 from app.schemas.internal_v2.workspace_file_operations import (
+    WorkspaceDirectoryRevisionDTO,
     WorkspaceFileListDTO,
     WorkspaceFileOperationReceiptDTO,
     WorkspaceFileOperationStatusDTO,
@@ -141,6 +142,7 @@ async def get_workspace_git_status(
     ignore_submodules: bool = False,
     similarity_threshold: Annotated[int, Query(ge=0, le=100)] = 50,
     status_limit: Annotated[int, Query(ge=0)] = 10000,
+    since: Annotated[str | None, Query(pattern=r"^[0-9a-f]{32}:[0-9]{1,20}$")] = None,
     closed_repository_id: Annotated[list[Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")]] | None, Query(max_length=128)] = None,
 ):
     try:
@@ -148,7 +150,8 @@ async def get_workspace_git_status(
             scan_depth=scan_depth, ignored_folders=tuple(ignored_folder or ()), scan_paths=tuple(scan_path or ()),
             submodule_limit=submodule_limit, worktree_limit=worktree_limit,
             closed_repository_ids=frozenset(closed_repository_id or ()), ignored_repositories=tuple(ignored_repository or ()),
-            ignore_submodules=ignore_submodules, similarity_threshold=similarity_threshold, status_limit=status_limit)
+            ignore_submodules=ignore_submodules, similarity_threshold=similarity_threshold, status_limit=status_limit,
+            since=since)
     except GitComparisonChanged as error:
         raise HTTPException(409, detail=str(error)) from error
     except GitComparisonUnavailable as error:
@@ -831,6 +834,22 @@ async def list_workspace_files(
         raise HTTPException(status_code=403, detail=file_access_error_detail(error)) from error
     except (NotADirectoryError, ValueError) as error:
         raise HTTPException(status_code=400, detail=file_access_error_detail(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/files/directory-revision", response_model=APIResponse[WorkspaceDirectoryRevisionDTO])
+async def get_workspace_directory_revision(
+    path: str, scope: WorkspaceFileScope,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+):
+    try:
+        result = await workspace_service.file_directory_revision(path, scope)
+    except WorkspaceFileOperationConflictError as error:
+        raise state_conflict_http_error(error) from error
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 
 

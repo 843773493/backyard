@@ -103,8 +103,8 @@ class ConfigAgentsMixin:
         scope = graph.resolve_scope()
 
         for agent_id, agent in config["agents"].items():
-            plan_id = agent["model_plan_id"]
-            if plan_id not in config["llm"]["model_plans"]:
+            plan_id = agent.get("model_plan_id")
+            if plan_id is not None and plan_id not in config["llm"]["model_plans"]:
                 origin = scope.origins.locate(("workspace", "agents", agent_id, "model_plan_id"))
                 raise ValueError(f"Agent 引用了不存在的模型方案: source={graph.source_keys[origin.source_uri]}, field=/agents/{agent_id}/model_plan_id, model_plan_id={plan_id}")
         recipes = {(model["provider_id"], model["model_id"]): model for model in models}
@@ -235,7 +235,9 @@ class ConfigAgentsMixin:
         agent_id = config["default_agent"] if agent_id is None else agent_id
         if agent_id not in config["agents"]:
             raise ValueError(f"agent {agent_id} 不存在")
-        plan_id = config["agents"][agent_id]["model_plan_id"] if model_plan_id is None else model_plan_id
+        plan_id = config["agents"][agent_id].get("model_plan_id") if model_plan_id is None else model_plan_id
+        if plan_id is None:
+            raise ValueError(f"Agent 尚未配置默认模型方案，请在设置中选择模型方案: agent_id={agent_id}")
         return self.validate_model_plan_id(plan_id)
 
     def validate_model_plan_id(self, plan_id: str) -> str:

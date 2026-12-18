@@ -34,6 +34,7 @@ export class WorkspaceMcpCatalog {
   private generation = 0;
   private busy = false;
   private observation?: AbortController;
+  private baseline?: ReturnType<typeof Promise.withResolvers<void>>;
   private reading?: { promise: Promise<void>; refresh: boolean };
   private readonly controller = new AbortController();
 
@@ -43,7 +44,11 @@ export class WorkspaceMcpCatalog {
   }
 
   observe(enabled: boolean): void {
-    if (!enabled) { this.observation?.abort(); this.observation = undefined; this.operationsObserved = false; return; }
+    if (!enabled) {
+      this.observation?.abort(); this.observation = undefined; this.operationsObserved = false;
+      this.baseline?.reject(new CancellationError()); this.baseline = undefined;
+      return;
+    }
     if (this.observation || this.controller.signal.aborted) return;
     const controller = this.observation = new AbortController();
     void watchMcpCatalog(0, this.target, controller.signal, {
@@ -65,12 +70,17 @@ export class WorkspaceMcpCatalog {
         ++this.generation;
         this.snapshot = { ...this.snapshot, operations: data.filter(operation => this.server(operation.server_id)), error: undefined };
         this.changed();
+        this.baseline?.resolve(); this.baseline = undefined;
       },
       operation: ({ data }) => {
         if (!controller.signal.aborted && data) this.updateOperation(data);
       },
     }).catch(error => {
-      if (!controller.signal.aborted) { this.operationsObserved = false; this.snapshot = { ...this.snapshot, error }; this.changed(); }
+      if (!controller.signal.aborted) {
+        this.observation = undefined;
+        this.operationsObserved = false; this.snapshot = { ...this.snapshot, error }; this.changed();
+        this.baseline?.reject(error); this.baseline = undefined;
+      }
     });
   }
 
@@ -90,6 +100,13 @@ export class WorkspaceMcpCatalog {
       && this.snapshot.operations.some(operation => operation.action === 'connect' && operation.status === 'waiting_user');
   }
   get isBusy(): boolean { return this.busy; }
+
+  readForSearch(): Promise<void> {
+    if (!this.observation || this.snapshot.error) return this.refresh();
+    if (this.operationsObserved) return Promise.resolve();
+    this.baseline ??= Promise.withResolvers<void>();
+    return this.baseline.promise;
+  }
 
   refresh({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
     if (this.controller.signal.aborted) return Promise.reject(new Error(t('workbench.mcp.workspaceRemoved')));
@@ -172,7 +189,7 @@ export class WorkspaceMcpCatalog {
 
   dispose(): void {
     if (this.controller.signal.aborted) return;
-    ++this.generation; this.controller.abort(); this.observation?.abort(); this.operationsObserved = false;
+    ++this.generation; this.controller.abort(); this.observe(false);
     this.snapshot = { ...this.snapshot, error: t('workbench.mcp.workspaceRemoved') }; this.changed();
   }
 }

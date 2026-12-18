@@ -3,8 +3,6 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { SelectedAttachment } from "../../utils/media/mediaAttachments";
 import { messageMediaKind } from "../../utils/media/messageMedia";
-import { failureSummary } from "../../../../shared/core/failurePresentation";
-import { copyItemAction, useChatItemMenu } from "../chat/itemContextMenu";
 import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
 import AttachmentFileIcon from "../cards/AttachmentFileIcon";
 
@@ -29,20 +27,17 @@ function AttachmentPreview({ attachment, name, details }: { attachment: Selected
 
 export default function ComposerAttachmentTray({
   attachments,
-  error,
   progress,
   disabled = false,
   onRemove,
   onRetry,
 }: {
   attachments: SelectedAttachment[];
-  error?: string;
   progress: ReadonlyMap<string, number>;
   disabled?: boolean;
   onRemove: (fileId: string) => void;
   onRetry: (fileId: string) => void;
 }): React.ReactNode {
-  const menu = useChatItemMenu(() => error ? [copyItemAction(error)] : [], Boolean(error));
   return (
     <>
       {attachments.length > 0 && (
@@ -77,7 +72,6 @@ export default function ComposerAttachmentTray({
           })}
         </div>
       )}
-      {error && <div className="composer-attachment-error bt-error-notice" role="alert" {...menu}>{failureSummary(error)}</div>}
     </>
   );
 }

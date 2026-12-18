@@ -22,6 +22,18 @@ try {
   page = await context.newPage();
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   const catalogGets = [];
+  const initiatorReads = [];
+  const observerReads = [];
+  function collectCatalogReads(browserPage, reads) {
+    browserPage.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() === 'GET'
+        && /\/session-catalog\/(?:navigation-events|snapshot|export|children|breadcrumb\/[^/]+)$/.test(url.pathname)) {
+        reads.push(url.pathname + url.search);
+      }
+    });
+  }
+  collectCatalogReads(page, initiatorReads);
   const subscriptions = [];
   observeRealtime(page, { subscribe(request) {
     if (new URL(request.url).pathname === '/api/v1/session-catalog/snapshot/events') subscriptions.push(request);
@@ -94,18 +106,118 @@ try {
   expect(crossSite.status()).toBe(403);
   await api(asset.url, { method: 'DELETE' });
   result.nativeImage = { loadedWidth: loaded, invalidCredentialStatus: invalid.status(), crossSiteStatus: crossSite.status() };
-  async function createFolder(name) {
+  async function enqueueCatalogMutation(intent) {
     const snapshot = (await api('/api/v1/session-catalog/snapshot')).data;
     const accepted = await api('/api/v1/session-catalog/operations:enqueue', { method: 'POST', data: { intents: [{
       client_operation_id: `op_${randomUUID().replaceAll('-', '')}`, client_sequence: 1,
-      kind: 'create_folder', base_catalog_revision: snapshot.catalog_revision, name,
+      base_catalog_revision: snapshot.catalog_revision, ...intent,
     }] } });
     expect(accepted.data.accepted_count).toBe(1);
+    return accepted.data.receipts[0];
   }
   result.phase = 'online-commit';
-  await createFolder('在线推送验收目录');
+  await enqueueCatalogMutation({ kind: 'create_folder', name: '在线推送验收目录' });
   await expect(page.getByText('在线推送验收目录', { exact: true })).toBeVisible();
   result.onlineUpdateVisible = true;
+  result.phase = 'create-session-with-open-branch';
+  const catalogNodePrefix = `catalog-node-${JSON.stringify([target.gateway_id, target.workspace_id])}-`;
+  const folderRow = page.locator('.session-resource-row').filter({ hasText: '在线推送验收目录' });
+  const folderId = (await folderRow.getAttribute('data-testid')).slice(catalogNodePrefix.length);
+  await api('/api/v1/sessions', { method: 'POST', data: {
+    title: '目录内已有会话', folder_id: folderId,
+  } });
+  await folderRow.locator('.session-resource-expand-toggle').click();
+  await expect(page.getByText('目录内已有会话', { exact: true })).toBeVisible();
+  const observerContext = await browser.newContext();
+  scope.addCleanup('观察端 BrowserContext', () => observerContext.close());
+  const observer = await observerContext.newPage();
+  observer.on('pageerror', error => result.pageErrors.push(String(error)));
+  collectCatalogReads(observer, observerReads);
+  let observerReady = false;
+  const archiveEvents = [];
+  observeRealtime(observer, { data(_request, frame) {
+    if (frame.event === 'session_navigation') {
+      observerReady = true;
+      archiveEvents.push(frame.data);
+    }
+  } });
+  await observer.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  const observedFolder = observer.getByTestId(`${catalogNodePrefix}${folderId}`);
+  await expect(observedFolder).toBeVisible({ timeout: 30_000 });
+  await observedFolder.locator('.session-resource-expand-toggle').click();
+  await expect(observer.getByText('目录内已有会话', { exact: true })).toBeVisible();
+  await expect.poll(() => observerReady).toBe(true);
+  const initiatorStart = initiatorReads.length;
+  const observerStart = observerReads.length;
+  await workspaceRow.hover();
+  const created = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/v1/sessions');
+  await workspaceRow.locator('.session-resource-create').click();
+  const createdResponse = await created;
+  expect(createdResponse.ok()).toBe(true);
+  const { data: { session_id: sessionId } } = await createdResponse.json();
+  const sessionRow = page.getByTestId(`${catalogNodePrefix}${sessionId}`);
+  await expect(sessionRow).toHaveClass(/current-session/);
+  await expect(observer.getByTestId(`${catalogNodePrefix}${sessionId}`)).toBeVisible();
+  // 非根目录同样使用权威插入位置；非 ASCII 名称按服务端排序。
+  const nestedSession = await api('/api/v1/sessions', { method: 'POST', data: {
+    title: 'Alpha', folder_id: folderId,
+  } });
+  for (const browserPage of [page, observer]) {
+    const inserted = browserPage.getByTestId(`${catalogNodePrefix}${nestedSession.data.session_id}`);
+    await expect(inserted).toBeVisible();
+    const visible = await browserPage.locator('.session-resource-row').allTextContents();
+    expect(visible.findIndex(row => row.includes('Alpha')))
+      .toBeLessThan(visible.findIndex(row => row.includes('目录内已有会话')));
+  }
+  result.creationReads = {
+    initiator: initiatorReads.slice(initiatorStart),
+    observer: observerReads.slice(observerStart),
+  };
+  expect(result.creationReads.observer).toEqual([]);
+  // 发起端会打开新会话，首次定位允许读取 breadcrumb。
+  expect(result.creationReads.initiator.filter(path => !path.includes('/breadcrumb'))).toEqual([]);
+  result.phase = 'folder-rename-and-session-move';
+  const mutationStart = [initiatorReads.length, observerReads.length];
+  const secondFolder = await enqueueCatalogMutation({ kind: 'create_folder', name: '第二个推送验收目录' });
+  const secondFolderTestId = `${catalogNodePrefix}${secondFolder.created_node_id}`;
+  await expect(page.getByTestId(secondFolderTestId)).toHaveText('第二个推送验收目录');
+  await expect(observer.getByTestId(secondFolderTestId)).toHaveText('第二个推送验收目录');
+  const folder = (await api(`/api/v1/session-catalog/breadcrumb/${secondFolder.created_node_id}`)).data.items.at(-1);
+  await enqueueCatalogMutation({ kind: 'rename_node', target_node_id: folder.node_id, expected_revision: folder.node_revision,
+    name: '已改名的推送验收目录' });
+  for (const browserPage of [page, observer]) {
+    await expect(browserPage.getByTestId(secondFolderTestId)).toHaveText('已改名的推送验收目录');
+  }
+  const nested = (await api(`/api/v1/session-catalog/breadcrumb/${nestedSession.data.session_id}`)).data.items.at(-1);
+  await enqueueCatalogMutation({ kind: 'move_node', target_node_id: nested.node_id, expected_revision: nested.node_revision, parent_node_id: null });
+  for (const browserPage of [page, observer]) {
+    const moved = browserPage.getByTestId(`${catalogNodePrefix}${nested.node_id}`);
+    // 根项在父文件夹及其剩余子项之后。
+    await expect.poll(async () => (await browserPage.locator('.session-resource-row').allTextContents()).findIndex(row => row.includes('Alpha'))
+      > (await browserPage.locator('.session-resource-row').allTextContents()).findIndex(row => row.includes('已改名的推送验收目录'))).toBe(true);
+    await expect(moved).toBeVisible();
+  }
+  result.mutationReads = { initiator: initiatorReads.slice(mutationStart[0]), observer: observerReads.slice(mutationStart[1]) };
+  expect(result.mutationReads).toEqual({ initiator: [], observer: [] });
+  await expect(page.locator('.session-resource-list > .session-resource-error-card')).toHaveCount(0);
+  result.phase = 'archive-observation';
+  const archiveReads = [];
+  observer.on('request', request => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/v1/session-catalog/archived') {
+      archiveReads.push(request.url());
+    }
+  });
+  await observer.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.archivedSessions.focus'));
+  await expect(observer.getByText('没有归档会话', { exact: true })).toBeVisible();
+  const archiveStart = archiveReads.length;
+  const activeSession = await api('/api/v1/sessions', { method: 'POST', data: { title: '不会刷新归档的会话' } });
+  await expect(page.getByTestId(`${catalogNodePrefix}${activeSession.data.session_id}`)).toBeVisible();
+  await expect.poll(() => archiveEvents.some(event => event?.session_insertion?.node?.node_id === activeSession.data.session_id)).toBe(true);
+  await expect(observer.getByText('没有归档会话', { exact: true })).toBeVisible();
+  result.unrelatedArchiveReads = archiveReads.length - archiveStart;
+  expect(result.unrelatedArchiveReads).toBe(0);
+  result.createdSessionVisible = true;
   result.subscriptions = subscriptions;
   expect(result.retiredUserRequests).toEqual([]);
   result.phase = 'complete';

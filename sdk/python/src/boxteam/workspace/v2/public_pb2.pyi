@@ -1232,14 +1232,18 @@ class SessionCatalogSyncDTO(_message.Message):
     def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., source: _Optional[str] = ..., stale: _Optional[bool] = ..., authoritative_confirmed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., error: _Optional[str] = ...) -> None: ...
 
 class SessionCatalogVersionDTO(_message.Message):
-    __slots__ = ("workspace_id", "catalog_revision", "projection_revision")
+    __slots__ = ("workspace_id", "catalog_revision", "projection_revision", "session_insertion", "node_update")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     CATALOG_REVISION_FIELD_NUMBER: _ClassVar[int]
     PROJECTION_REVISION_FIELD_NUMBER: _ClassVar[int]
+    SESSION_INSERTION_FIELD_NUMBER: _ClassVar[int]
+    NODE_UPDATE_FIELD_NUMBER: _ClassVar[int]
     workspace_id: str
     catalog_revision: int
     projection_revision: str
-    def __init__(self, workspace_id: _Optional[str] = ..., catalog_revision: _Optional[int] = ..., projection_revision: _Optional[str] = ...) -> None: ...
+    session_insertion: NavigationSessionInsertionDTO
+    node_update: NavigationNodeUpdateDTO
+    def __init__(self, workspace_id: _Optional[str] = ..., catalog_revision: _Optional[int] = ..., projection_revision: _Optional[str] = ..., session_insertion: _Optional[_Union[NavigationSessionInsertionDTO, _Mapping]] = ..., node_update: _Optional[_Union[NavigationNodeUpdateDTO, _Mapping]] = ...) -> None: ...
 
 class HistorySourceDirectoryRequest(_message.Message):
     __slots__ = ("cursor", "limit")
@@ -1259,19 +1263,47 @@ class HistorySourceDirectoryPage(_message.Message):
     next_cursor: str
     def __init__(self, catalog_revision: _Optional[int] = ..., thread_uris: _Optional[_Iterable[str]] = ..., next_cursor: _Optional[str] = ...) -> None: ...
 
+class NavigationSessionInsertionDTO(_message.Message):
+    __slots__ = ("node", "index")
+    NODE_FIELD_NUMBER: _ClassVar[int]
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    node: SessionCatalogNodeDTO
+    index: int
+    def __init__(self, node: _Optional[_Union[SessionCatalogNodeDTO, _Mapping]] = ..., index: _Optional[int] = ...) -> None: ...
+
+class NavigationNodeUpdateDTO(_message.Message):
+    __slots__ = ("node", "index", "operation_id", "previous_parent_node_id", "replace_existing", "parents")
+    NODE_FIELD_NUMBER: _ClassVar[int]
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    PREVIOUS_PARENT_NODE_ID_FIELD_NUMBER: _ClassVar[int]
+    REPLACE_EXISTING_FIELD_NUMBER: _ClassVar[int]
+    PARENTS_FIELD_NUMBER: _ClassVar[int]
+    node: SessionCatalogNodeDTO
+    index: int
+    operation_id: str
+    previous_parent_node_id: str
+    replace_existing: bool
+    parents: _containers.RepeatedCompositeFieldContainer[SessionCatalogNodeDTO]
+    def __init__(self, node: _Optional[_Union[SessionCatalogNodeDTO, _Mapping]] = ..., index: _Optional[int] = ..., operation_id: _Optional[str] = ..., previous_parent_node_id: _Optional[str] = ..., replace_existing: _Optional[bool] = ..., parents: _Optional[_Iterable[_Union[SessionCatalogNodeDTO, _Mapping]]] = ...) -> None: ...
+
 class NavigationSnapshotDTO(_message.Message):
-    __slots__ = ("workspace_id", "catalog_revision", "event_seq_watermark", "generation", "projection_revision")
+    __slots__ = ("workspace_id", "catalog_revision", "event_seq_watermark", "generation", "projection_revision", "session_insertion", "node_update")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     CATALOG_REVISION_FIELD_NUMBER: _ClassVar[int]
     EVENT_SEQ_WATERMARK_FIELD_NUMBER: _ClassVar[int]
     GENERATION_FIELD_NUMBER: _ClassVar[int]
     PROJECTION_REVISION_FIELD_NUMBER: _ClassVar[int]
+    SESSION_INSERTION_FIELD_NUMBER: _ClassVar[int]
+    NODE_UPDATE_FIELD_NUMBER: _ClassVar[int]
     workspace_id: str
     catalog_revision: int
     event_seq_watermark: int
     generation: int
     projection_revision: str
-    def __init__(self, workspace_id: _Optional[str] = ..., catalog_revision: _Optional[int] = ..., event_seq_watermark: _Optional[int] = ..., generation: _Optional[int] = ..., projection_revision: _Optional[str] = ...) -> None: ...
+    session_insertion: NavigationSessionInsertionDTO
+    node_update: NavigationNodeUpdateDTO
+    def __init__(self, workspace_id: _Optional[str] = ..., catalog_revision: _Optional[int] = ..., event_seq_watermark: _Optional[int] = ..., generation: _Optional[int] = ..., projection_revision: _Optional[str] = ..., session_insertion: _Optional[_Union[NavigationSessionInsertionDTO, _Mapping]] = ..., node_update: _Optional[_Union[NavigationNodeUpdateDTO, _Mapping]] = ...) -> None: ...
 
 class SearchProviderCapabilityDTO(_message.Message):
     __slots__ = ("provider_id", "category", "operations", "contract_version", "supported_options", "position_kind", "max_results", "cache_policy", "match_modes")
@@ -3373,16 +3405,20 @@ class WorkspaceGitUnsafeRepositoryDTO(_message.Message):
     def __init__(self, repository_id: _Optional[str] = ..., native_root: _Optional[str] = ..., root_uri: _Optional[str] = ...) -> None: ...
 
 class WorkspaceGitStatusDTO(_message.Message):
-    __slots__ = ("workspace_id", "parent", "repositories", "unsafe_repositories")
+    __slots__ = ("workspace_id", "parent", "repositories", "unsafe_repositories", "status_cursor", "partial")
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     PARENT_FIELD_NUMBER: _ClassVar[int]
     REPOSITORIES_FIELD_NUMBER: _ClassVar[int]
     UNSAFE_REPOSITORIES_FIELD_NUMBER: _ClassVar[int]
+    STATUS_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    PARTIAL_FIELD_NUMBER: _ClassVar[int]
     workspace_id: str
     parent: WorkspaceGitParentDTO
     repositories: _containers.RepeatedCompositeFieldContainer[WorkspaceGitRepositoryDTO]
     unsafe_repositories: _containers.RepeatedCompositeFieldContainer[WorkspaceGitUnsafeRepositoryDTO]
-    def __init__(self, workspace_id: _Optional[str] = ..., parent: _Optional[_Union[WorkspaceGitParentDTO, _Mapping]] = ..., repositories: _Optional[_Iterable[_Union[WorkspaceGitRepositoryDTO, _Mapping]]] = ..., unsafe_repositories: _Optional[_Iterable[_Union[WorkspaceGitUnsafeRepositoryDTO, _Mapping]]] = ...) -> None: ...
+    status_cursor: str
+    partial: bool
+    def __init__(self, workspace_id: _Optional[str] = ..., parent: _Optional[_Union[WorkspaceGitParentDTO, _Mapping]] = ..., repositories: _Optional[_Iterable[_Union[WorkspaceGitRepositoryDTO, _Mapping]]] = ..., unsafe_repositories: _Optional[_Iterable[_Union[WorkspaceGitUnsafeRepositoryDTO, _Mapping]]] = ..., status_cursor: _Optional[str] = ..., partial: _Optional[bool] = ...) -> None: ...
 
 class WorkspaceGitMergeDTO(_message.Message):
     __slots__ = ("base", "current", "incoming")

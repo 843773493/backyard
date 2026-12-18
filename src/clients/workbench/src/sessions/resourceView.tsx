@@ -209,7 +209,10 @@ export function ResourceView({ input, runtime, editors, groupId, commands, notif
       if (typeof revision !== 'number') throw new Error(t('thread.resources.revisionMissing'));
       await commands.executeCommand(resourceActionCommand(action), { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId },
         resource: { resource_id: id, owner_revision: revision }, thread: target });
-    } finally { await content.refreshSessionResources(owner.sessionId, { force: true }); }
+    } catch (error) {
+      await content.refreshSessionResources(owner.sessionId, { force: true });
+      throw error;
+    }
   };
   const openThread = (threadId: string, title: string, turnId?: string) => {
     void editors.openEditor(new ThreadInput({ ...owner, threadId, title }), threadOpenOptions(owner.gatewayConnectionId, {

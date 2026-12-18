@@ -245,6 +245,8 @@
   flex-wrap: wrap;
 }
 
+.fork-recovery { max-height: 25dvh; overflow: auto; display: grid; gap: 6px; overflow-wrap: anywhere; }
+
 .fork-safe-anchor {
   overflow-wrap: anywhere;
 }

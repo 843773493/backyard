@@ -1,5 +1,5 @@
 import { ConfigurationProxyFields } from '../../../../web/src/components/settings/ConfigurationProxyFields.js';
-import { definitionObject, definitionValue } from '../../../../web/src/components/settings/ConfigurationEntities.js';
+import { definitionObject, definitionValue } from '../../../../web/src/components/settings/configurationDefinition.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
 import type { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import type { SourceSettings } from '../sources/editor.js';
@@ -9,7 +9,7 @@ export function networkSettings(source: SourceSettings, check: () => void, notif
     const draft = source.readDraft(), path = ['network', 'proxy'];
     const local = definitionValue(draft, ['settings', ...path]);
     const inherited = definitionValue(source.document.source_inherited, path);
-    return <div className="settings-network-content">
+    return <div className="settings-form-content settings-network-content">
       <ConfigurationProxyFields key={source.resource.toString()}
         local={local === undefined ? undefined : definitionObject(local)}
         inherited={inherited === undefined ? undefined : definitionObject(inherited)}
@@ -20,6 +20,6 @@ export function networkSettings(source: SourceSettings, check: () => void, notif
         }} />
     </div>;
   } catch (error) {
-    return <div className="settings-network-content"><p className="bt-error-notice" role="alert">{errorSummary(error)}</p></div>;
+    return <div className="settings-form-content settings-network-content"><p className="bt-error-notice" role="alert">{errorSummary(error)}</p></div>;
   }
 }

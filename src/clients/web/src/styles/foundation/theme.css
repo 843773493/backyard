@@ -35,7 +35,7 @@
   );
   --bt-workspace-header-background: color-mix(
     in srgb,
-    var(--bt-panel-background) 34%,
+    var(--bt-reading-background) 84%,
     transparent
   );
   --bt-bottom-panel-header-background: color-mix(

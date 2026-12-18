@@ -106,6 +106,8 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
     can_steer: true, pending_steers: [], steer_revision: 11 };
   await act(async () => publish("control", running));
   await until(() => refreshes.includes("turn"));
+  await act(async () => publish("steer", receipt("S3", "applied", running.steer_revision)));
+  expect(refreshes).toEqual(["turn"]);
   expect(state.sessionExecutionSyncError).toBeNull();
   expect(state.turnTimelinesByThreadScope.get(key)?.turnsById.turn).toMatchObject({ final_response: "已展开正文" });
   expect(state.pendingConversations.get(key)?.[0]).toMatchObject({ turnId: "turn", executionId: "execution" });

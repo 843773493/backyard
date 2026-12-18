@@ -36,7 +36,10 @@ class FakeResourceProvider:
         session_id: str,
         *,
         include_history: bool = True,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[SessionResourceDTO]:
+        if resource_ids is not None and f"{self.kind}_1" not in resource_ids:
+            return []
         now = datetime(2026, 7, 13, 12, 0, 0, tzinfo=UTC)
         return [
             SessionResourceDTO(

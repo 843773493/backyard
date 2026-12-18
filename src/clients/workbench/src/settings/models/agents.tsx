@@ -3,7 +3,7 @@ import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback
 import TooltipButton, { TooltipText } from '../../../../web/src/components/overlays/TooltipButton.js';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/ConfigurationEntities.js';
+import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/configurationDefinition.js';
 import { setWorkspaceDefaultAgent, setWorkspaceDefaultModelPlan } from '../../../../web/src/api/workspace.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';

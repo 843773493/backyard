@@ -22,6 +22,7 @@ interface ResourceOperationError {
 
 type RefreshBatch = Pick<ReturnType<typeof Promise.withResolvers<void>>, "promise" | "resolve"> & {
   clearErrorVersion?: number;
+  ids: Set<string> | null;
 };
 
 function resourceWriteKey(resource: WorkspaceResourceDTO): ResourceWriteKey {
@@ -62,7 +63,7 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
   const writes = useMemo(() => new Set<ResourceWriteKey>(), [apiPort, workspaceId, kind]);
   const scope = useMemo(() => ({ retentionScope, writes, observer: null as AbortController | null,
     retry: undefined as ReturnType<typeof setTimeout> | undefined,
-    pending: null as ResourceListRead | null }), [writes, retentionScope, enabled]);
+    pending: null as ResourceListRead | null, needsSnapshot: true }), [writes, retentionScope, enabled]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const readList = useCallback(async (batch: RefreshBatch, attempt = 0): Promise<void> => {
@@ -74,21 +75,30 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
     scope.pending = read;
     setLoading(true);
     try {
-      const result = await listWorkspaceResources(apiPort, workspaceId, kind, scope.observer.signal, retentionScope);
+      const result = await listWorkspaceResources(apiPort, workspaceId, kind, scope.observer.signal, retentionScope, batch.ids ?? undefined);
       if (scopeRef.current === scope && scope.pending === read) {
         // 只合并读取期间收到的回执；同一授权版本下，外观按 owner 更新时间排序。
-        setItems(applyResourceReceipts(result.items, [...read.receipts.values()].reverse(), retentionScope));
+        const ids = batch.ids;
+        const receipts = [...read.receipts.values()].reverse();
+        setItems(previous => {
+          const observed = ids ? [...result.items, ...previous.filter(item => !ids.has(item.resource_id))]
+            .sort((left, right) => right.updated_at.localeCompare(left.updated_at)) : result.items;
+          return applyResourceReceipts(observed, receipts, retentionScope);
+        });
+        scope.needsSnapshot = false;
         setReadError(null);
         setOperationError(error => error?.version === batch.clearErrorVersion ? null : error);
       }
     } catch (cause) {
       if (scopeRef.current === scope && scope.pending === read) {
         setReadError(errorMessage(cause));
+        scope.needsSnapshot = true;
+        if (read.queued) read.queued.ids = null;
         // 只恢复失败的读取，最多两次；写入不重放，也不恢复周期轮询。
         if (!read.queued && attempt < 2 && (!(cause instanceof HttpRequestError)
           || cause.status === 409 || cause.status >= 500)) {
           scope.retry = setTimeout(() => void readList({
-            ...Promise.withResolvers<void>(), clearErrorVersion: batch.clearErrorVersion,
+            ...Promise.withResolvers<void>(), clearErrorVersion: batch.clearErrorVersion, ids: null,
           }, attempt + 1), 1000 * 2 ** attempt);
         }
       }
@@ -101,11 +111,22 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
       batch.resolve();
     }
   }, [apiPort, scope, workspaceId, kind, retentionScope]);
-  const refresh = useCallback((manual = true): Promise<void> => {
+  const refresh = useCallback((manual = true, resourceIds: string[] | null = null): Promise<void> => {
     if (scopeRef.current !== scope || !scope.observer) return Promise.resolve();
+    if (resourceIds?.length === 0) return Promise.resolve();
+    // 有失败重试时下一次读取补全基线，不能用一次无关的局部读掩盖它。
+    const ids = resourceIds && resourceIds.length <= 128 && !scope.needsSnapshot ? new Set(resourceIds) : null;
     clearTimeout(scope.retry);
+    scope.retry = undefined;
     const read = scope.pending;
-    const batch: RefreshBatch = read?.queued ?? Promise.withResolvers<void>();
+    const batch: RefreshBatch = read?.queued ?? { ...Promise.withResolvers<void>(), ids };
+    if (read?.queued) {
+      if (!ids) batch.ids = null;
+      else if (batch.ids) {
+        for (const id of ids) batch.ids.add(id);
+        if (batch.ids.size > 128) batch.ids = null;
+      }
+    }
     if (manual) batch.clearErrorVersion = operationErrorVersion.current;
     if (read) read.queued = batch;
     else void readList(batch);
@@ -130,7 +151,7 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
     scope.observer = controller;
     const observe = async () => {
       try {
-        await observeWorkspaceResources(apiPort, workspaceId, () => void refresh(false), controller.signal, kind);
+        await observeWorkspaceResources(apiPort, workspaceId, ids => void refresh(false, ids), controller.signal, kind);
         if (!controller.signal.aborted) throw new Error("资源观察流已结束");
       } catch (cause) {
         if (!controller.signal.aborted && scopeRef.current === scope) setReadError(errorMessage(cause));

@@ -293,8 +293,7 @@
 }
 .list-feedback button.bt-error-action:hover:enabled { background: var(--bt-button-secondary-hover-background); }
 .list-feedback button.bt-error-action:focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: 2px; }
-.archive-search { display: flex; align-items: center; gap: 4px; }
-.archive-filter {
+.panel-search-input {
   min-width: 0;
   box-sizing: border-box;
   width: 100%;
@@ -304,13 +303,13 @@
   background: var(--bt-input-background);
   border: 1px solid var(--bt-input-border, transparent);
 }
-.archive-filter:focus {
+.panel-search-input:focus {
   outline: 1px solid var(--bt-focus-border);
   outline-offset: -1px;
 }
 
 /* 右侧资源区的轻量按钮共享宿主主题与焦点样式。 */
-.auxiliary-panel .panel-action {
+.thread-resource-panel .panel-action {
   font: inherit;
   color: var(--bt-text-primary);
   background: transparent;
@@ -319,10 +318,38 @@
   padding: 4px 7px;
   cursor: pointer;
 }
-.auxiliary-panel .panel-action:hover:enabled { background: var(--bt-toolbar-hover-background); }
-.auxiliary-panel .panel-action:disabled { color: var(--bt-text-disabled); cursor: default; }
-.auxiliary-panel .panel-action[type="submit"]:enabled {
+.thread-resource-panel .panel-action:hover:enabled { background: var(--bt-toolbar-hover-background); }
+.thread-resource-panel .panel-action:disabled { color: var(--bt-text-disabled); cursor: default; }
+.thread-resource-panel .panel-action[type="submit"]:enabled {
   color: var(--bt-button-foreground);
   background: var(--bt-button-background);
 }
-.auxiliary-panel .panel-action[type="submit"]:enabled:hover { background: var(--bt-button-primary-hover-background); }
+.thread-resource-panel .panel-action[type="submit"]:enabled:hover { background: var(--bt-button-primary-hover-background); }
+
+.resource-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+
+.panel-corner-feedback {
+  position: absolute;
+  z-index: 5;
+  inset-block-start: 4px;
+  inset-inline-end: 10px;
+  border-radius: var(--bt-radius-small);
+  background: var(--bt-reading-background);
+}
+
+.dialog-heading { display: flex; align-items: center; flex: none; gap: 8px; }
+.dialog-heading > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dialog-scroll-body { min-height: 0; overflow: auto; scrollbar-gutter: stable; }

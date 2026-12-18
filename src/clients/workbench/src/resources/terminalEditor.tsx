@@ -29,12 +29,12 @@ import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspa
 import { getWorkspaceResource, observeWorkspaceResources, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
 import { TerminalViewer, terminalIcon, terminalName, type TerminalConnectionIntent, type TerminalViewerHandle } from '../../../web/src/components/panels/bottomPanel/TerminalViewer.js';
 import { beginTerminalDisplayMove, terminalDisplayId } from '../../../web/src/components/panels/bottomPanel/terminalDisplay.js';
-import { TerminalThemeContext } from '../../../web/src/components/panels/bottomPanel/TerminalOutput.js';
+import { TerminalThemeContext } from '../../../web/src/components/panels/bottomPanel/TerminalSnapshotView.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { ReactSurface } from '../react/surface.js';
 import { productStyles } from '../react/productStyles.js';
 import { getTerminalTheme } from '../theme/terminalColors.js';
-import panelStyle from '../../../web/src/styles/foundation/workbenchPanel.css?text';
+import panelStyle from '../../../web/src/styles/workspace/terminalPanel.css?text';
 
 export const terminalScheme = 'boxteam-terminal';
 export const workspaceTerminalViewId = 'boxteam.workspace.terminal';

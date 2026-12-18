@@ -235,7 +235,7 @@ import { SettingsContextHeader } from ${JSON.stringify(resolve(root, 'src/settin
 import { ConfigurationEntityView, type DefinitionEditorOptions } from ${JSON.stringify(resolve(root, 'src/settings/models/entities.js'))};
 import { SettingsCategoryNavigation } from ${JSON.stringify(resolve(root, 'src/settings/navigation.js'))};
 import { SettingsManagementView, type ManagementViewState } from ${JSON.stringify(resolve(root, 'src/settings/management/management.js'))};
-import { agentSharedGroups, isAppearanceSection, settingsCategory, type AgentSharedGroup, type SettingsCategory } from ${JSON.stringify(resolve(root, 'src/settings/categories.js'))};
+import { agentSharedGroups, isAppearanceSection, isLocalSettingsCategory, settingsCategory, type AgentSharedGroup, type SettingsCategory } from ${JSON.stringify(resolve(root, 'src/settings/categories.js'))};
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { CancellationError } from '../../../../base/common/errors.js';
@@ -352,10 +352,12 @@ export class SettingsEditor2 extends EditorPane {`);
     contents = replaceOnce(contents, '\tprivate _setOptions(options: ISettingsEditorOptions): void {', `\tprivate _setOptions(options: ISettingsEditorOptions): void {
     const definition = options as ISettingsEditorOptions & DefinitionEditorOptions;
     if (definition.settingsCategory || definition.definitionKind) options = { ...options, focusSearch: false };
-    if (definition.settingsCategory === 'client' && this.targetSettingsContext.target) {
+    const requestedCategory = definition.settingsCategory;
+    if (requestedCategory && isLocalSettingsCategory(requestedCategory) && this.targetSettingsContext.target) {
       const input = this.input;
-      void this.settingsNavigation.openCategory('client', definition.settingsSection ?? (options.revealSetting ? 'editorAll' : undefined)).then(() => {
-        if (this.input === input && this.settingsNavigation.selected === 'client' && !this.targetSettingsContext.target) {
+      const section = definition.settingsSection ?? (requestedCategory === 'client' && options.revealSetting ? 'editorAll' : undefined);
+      void this.settingsNavigation.openCategory(requestedCategory, section).then(() => {
+        if (this.input === input && this.settingsNavigation.selected === requestedCategory && !this.targetSettingsContext.target) {
           this._setOptions({ ...options, target: ConfigurationTarget.USER_LOCAL });
         }
       }).catch(error => { if (!isCancellationError(error)) this.notificationService.error(error); });
@@ -432,11 +434,12 @@ export class SettingsEditor2 extends EditorPane {`);
     this.settingsNavigation.setCategory(category, settingsGroup, this.settingsSection);
     this.renderedSettingsCategory = category;
     this.settingsKey = options.settingsKey;
-    const business = category !== 'client';
+    const business = !isLocalSettingsCategory(category);
     const unsupported = !this.settingsNavigation.supportsSource;
     const pickScope = business && (unsupported || !this.targetSettingsContext.target);
     this.rootElement.classList.toggle('boxteam-business-settings', business);
-    this.rootElement.classList.toggle('boxteam-settings-appearance', !business && isAppearanceSection(this.settingsSection));
+    this.rootElement.classList.toggle('boxteam-settings-appearance', category === 'client' && isAppearanceSection(this.settingsSection));
+    this.rootElement.classList.toggle('boxteam-settings-software-update', category === 'updates');
     this.rootElement.classList.toggle('boxteam-settings-pick-scope', pickScope);
     if (pickScope) this.settingsNavigation.renderScopePrompt(this.scopePrompt);
     this.refreshTOCTree();

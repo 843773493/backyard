@@ -42,7 +42,7 @@ function displayPath(uri: string) {
   const path = new URL(uri).pathname.split('/').slice(1);
   const resources = path.indexOf('resources');
   const relative = path.slice(resources === -1 ? 0 : resources + 3).map(decodeURIComponent).join('/');
-  return relative || '/';
+  return relative || t('fileTree.transfer.root');
 }
 
 function transferTitle(transfer: FileTransferView) {
@@ -376,7 +376,7 @@ export function FileTransferViewPanel({ visible, renderToolbar, hover }: { visib
                   <span className="transfer-name">{title}</span>
                   {entryCount > 1 && <small>{t('fileTree.transfer.entryCount', entryCount)}</small>}
                 </TransferHint>
-                {transfer.directory ? <TransferPath className="transfer-destination" path={directory} prefix={`${transfer.workspaceName} · `} />
+                {transfer.directory ? <TransferPath className="transfer-destination" path={directory} hint={destination + "\n" + transfer.directory} prefix={`${transfer.workspaceName} · `} />
                   : <TransferHint as="span" className="transfer-destination" hint={destination}>{destination}</TransferHint>}
                 <div className="transfer-state">
                   <TransferHint as="span" className="transfer-status" data-tone={tone} hint={status}>{status}</TransferHint>

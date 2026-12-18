@@ -184,7 +184,7 @@ try {
     await messageSurface.getByRole("button", { name: "预览 valid.png", exact: true }).click();
     const viewer = page.getByRole("dialog", { name: "预览 valid.png" });
     await viewer.locator('img[alt="valid.png"]').waitFor({ state: "visible", timeout: 10_000 });
-    const resourcePanel = page.locator(".auxiliary-files-body");
+    const resourcePanel = page.locator(".thread-resource-files-body");
     result.imageOpenedInViewer = await resourcePanel.getByRole("region", { name: "附件预览：valid.png" }).count() === 0
       && attachmentRequests.some(
         (request) => request.fileId.endsWith("att_ca0fdda93084dec429773195bbc9904e") && request.variant === "original",

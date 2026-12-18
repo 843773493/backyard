@@ -622,6 +622,43 @@ async def test_warm_browse_and_periodic_sync_share_version_read_without_export_o
 
 
 @pytest.mark.asyncio
+async def test_contiguous_catalog_changes_reuse_mirror_and_checkpoint_together(catalog_service, catalog_snapshot):
+    target = catalog_service._registry.upsert(replace(_offline_target(), backend_url="http://workspace.test", managed=False))
+    catalog_service._snapshots[OWNER] = catalog_snapshot
+    folder = catalog_snapshot.nodes_by_id["folder-needle"]
+    original = catalog_snapshot.nodes_by_id["session-needle"]
+    added = original.model_copy(update={"node_id": "session-alpha", "session_id": "session-alpha", "name": "Alpha"})
+    renamed = folder.model_copy(update={"name": "发布笔记", "node_revision": 2})
+    _ = catalog_snapshot.children_by_parent, catalog_snapshot.folded_search_terms
+    requests = []
+
+    def respond(request):
+        assert request.url.path.endswith("/version"), "连续版本不应全量导出"
+        after = int(request.url.params["after_catalog_revision"])
+        requests.append(after)
+        delta = {"session_insertion": {"node": added.model_dump(mode="json"), "index": 0}} if after == 7 else {
+            "node_update": {"node": renamed.model_dump(mode="json"), "index": 0,
+                            "operation_id": "rename", "replace_existing": True, "parents": []},
+        }
+        return httpx.Response(200, json={"data": {"workspace_id": OWNER.workspace_id, "catalog_revision": after + 1,
+                                                "projection_revision": "config-one", **delta}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        catalog_service._http_client = client
+        first = await catalog_service._sync_workspace(target, request_id="req_insertion")
+        second = await catalog_service._sync_workspace(target, request_id="req_rename")
+        assert requests == [7, 8]
+        assert first.children_by_parent[folder.node_id] == (added.node_id, original.node_id)
+        assert catalog_snapshot.children_by_parent[folder.node_id] == (original.node_id,)
+        assert {item.node.node_id for item in _mirror(catalog_service, second, "发布笔记", limit=10)} == {
+            folder.node_id, added.node_id, original.node_id,
+        }
+        assert catalog_service._load_snapshot(OWNER) is None
+        await catalog_service.stop()
+    assert catalog_service._load_snapshot(OWNER) == second
+
+
+@pytest.mark.asyncio
 async def test_route_replacement_confirms_while_old_read_drains(catalog_service, catalog_snapshot):
     registry = catalog_service._registry
     target = registry.upsert(replace(_offline_target(), backend_url="http://previous.test", managed=False))

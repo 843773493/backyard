@@ -63,6 +63,7 @@ ENDPOINTS = [
     ("POST", "/transfers", {**MANIFEST, "intent": INTENT}, "begin"),
     ("GET", "/operations", None, "status"),
     ("POST", "/reveal", None, "reveal_file_entry"),
+    ("GET", "/directory-revision", None, "file_directory_revision"),
 ]
 
 
@@ -73,6 +74,7 @@ def boundary_client() -> Iterator[tuple[TestClient, Mock, Mock]]:
     service = Mock(spec=WorkspaceService, workspace_id=WORKSPACE_ID)
     service.file_operations.upload_receiver.begin = AsyncMock()
     service.file_paths = Mock(workspace=Path("/explicit-unit-placeholder"), workspace_uri=ROOT)
+    service.file_paths.resolve.return_value = (service.file_paths.workspace, ROOT)
     watcher = Mock(spec=WorkspaceFileWatchService)
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
@@ -95,6 +97,8 @@ def _request(client: TestClient, method: str, suffix: str, payload: dict[str, ob
     params = {"path": "entry.txt"}
     if suffix == "/operations":
         params = {"operation_id": OPERATION_ID, "expected_workspace_id": WORKSPACE_ID}
+    if suffix == "/directory-revision":
+        params["scope"] = "workspace"
     return client.request(method, BASE + suffix, params=params, json=payload)
 
 

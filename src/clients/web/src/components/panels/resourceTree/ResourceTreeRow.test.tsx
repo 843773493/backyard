@@ -23,7 +23,7 @@ test("工作区 Browser 展示全部跨会话关联，并解除用户指定的�
     }} />); });
   try {
     act(() => renderer.root.findByProps({ className: "resource-tree-chevron" }).props.onClick());
-    const button = renderer.root.findByProps({ title: `${other.session_id} / ${other.thread_id}` }).findByType("button");
+    const button = renderer.root.findByProps({ tooltip: `${other.session_id} / ${other.thread_id}` }).parent!.findByType("button");
     expect(button.children).toEqual(["解除关联"]);
     act(() => button.props.onClick());
     expect(detached).toEqual([other]);

@@ -255,7 +255,7 @@ class SessionControlStore(
         path = database_path.resolve()
         with _commit_observers_lock:
             for (owner, _thread_id, topic), listeners in _commit_observers.items():
-                if owner == path and topic is None:
+                if owner == path and topic in (None, "child_threads", "teams"):
                     for loop, changed in listeners:
                         loop.call_soon_threadsafe(changed.set)
 
@@ -313,7 +313,8 @@ class SessionControlStore(
 
     @contextmanager
     def _write_transaction(
-        self, *, notify: bool = True, on_publication_error: Callable[[Exception], None] | None = None,
+        self, *, notify: bool = True, topic: str | None = None,
+        on_publication_error: Callable[[Exception], None] | None = None,
     ) -> Iterator[sqlite3.Connection]:
         """在同一发布锁内结算写事务并通知已提交的协作记录。"""
         with self._publication_lock:
@@ -322,12 +323,16 @@ class SessionControlStore(
                 isolate_connection=self._isolate_failed_connection,
             ) as connection:
                 try:
+                    before = connection.total_changes
                     yield connection
                     revisions = tuple(self._collaboration_notifications)
+                    changed = connection.total_changes != before
                 finally:
                     self._collaboration_notifications.clear()
             try:
                 self._publish_committed(revisions, notify=notify)
+                if topic is not None and changed:
+                    self.notify_change(self.database_path, topic=topic)
             except Exception as error:
                 if on_publication_error is None:
                     raise
@@ -335,6 +340,8 @@ class SessionControlStore(
 
     def _publish_committed(self, revisions: tuple[int, ...], *, notify: bool) -> None:
         failure: BaseException | None = None
+        if revisions:
+            self.notify_change(self.database_path, topic="teams")
         if notify:
             try:
                 self._notify_committed()

@@ -1172,8 +1172,7 @@
       "additionalProperties": false,
       "required": [
         "name",
-        "instructions",
-        "model_plan_id"
+        "instructions"
       ],
       "properties": {
         "name": {
@@ -2065,7 +2064,6 @@
             },
             "model_plans": {
               "type": "object",
-              "minProperties": 1,
               "propertyNames": {
                 "$ref": "#/$defs/modelPlanId"
               },
@@ -2075,7 +2073,6 @@
             },
             "providers": {
               "type": "object",
-              "minProperties": 1,
               "propertyNames": {
                 "pattern": "^[a-zA-Z0-9._-]{2,64}$"
               },

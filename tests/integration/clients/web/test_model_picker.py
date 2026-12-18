@@ -58,9 +58,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     config = commentjson.loads(source.read_text(encoding="utf-8"))
     workspace_settings = config["settings"]["workspace"]
     secret_id = f"sec_{uuid4().hex}"
-    inline = commentjson.loads(Path("configs/workspace_inline.jsonc").read_text(encoding="utf-8"))
-    provider_ids = list({**inline["settings"]["workspace"]["llm"]["providers"],
-                         **workspace_settings["llm"]["providers"]})
+    provider_ids = list(workspace_settings["llm"]["providers"])
     provider_ids.extend(f"catalog-{index}" for index in range(20 - len(provider_ids)))
     model_ids = ["default", "backup", "catalog-only", *(f"model-{index}" for index in range(7))]
     providers = {provider_id: {
@@ -83,7 +81,10 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
             "protocol": "responses", "supports_reasoning": {},
             "model_info": {"supports_function_calling": True, "supports_reasoning": False},
         }
-        shared_llm["model_plans"] = {"default": {"fallbacks": inherited_fallbacks}}
+        shared_llm["model_plans"] = {"default": {
+            "name": "用户级方案", "primary": {"provider_id": "primary", "model_id": "default"},
+            "fallbacks": inherited_fallbacks,
+        }}
     user_source.write_text(json.dumps({
         "config_version": 7, "extends": "builtin:workspace",
         "settings": {"workspace": {"llm": shared_llm}},

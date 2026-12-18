@@ -1010,55 +1010,68 @@ export default function SessionResourceExplorer({
   </div>;
 
   if (search) {
-    return (
-      <section className="session-resource-search-results panel-feedback-host" aria-label={t('navigation.search.results')} aria-busy={explorer.searching}>
-        {feedback}
+    const names = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    for (const item of explorer.searchResults.items) {
+      if (item.node_kind === "workspace_folder") continue;
+      const key = gatewayWorkspaceKey(item.owner);
+      if (names.has(item.workspace_name) && names.get(item.workspace_name) !== key) ambiguous.add(item.workspace_name);
+      names.set(item.workspace_name, key);
+    }
+    return <>
+      {feedback}
+      <section className="session-resource-search-results panel-scroll-body" aria-label={t('navigation.search.results')} aria-busy={explorer.searching}>
         {!explorer.searching && !explorer.searchError && explorer.searchResults.items.length === 0
           && !explorer.searchResults.workspaces.some((workspace) => workspace.status === "unavailable" || workspace.limited)
           ? <div className="session-resource-state">{t('navigation.search.empty')}</div> : null}
-        {explorer.searchResults.items.map((item) => (
-          <button
+        {explorer.searchResults.items.map(item => {
+          const workspaceKey = item.node_kind === "workspace_folder" ? null : gatewayWorkspaceKey(item.owner);
+          const workspace = workspaceKey ? workspacesById.get(workspaceKey) : undefined;
+          const gateway = item.node_kind === "workspace_folder" ? undefined
+            : workspace?.connection_kind === "remote_gateway" ? remoteGatewayName(workspace) : item.owner.gateway_id;
+          const root = item.node_kind === "workspace_folder" || item.node_kind === "workspace"
+            ? t("navigation.search.workspaceFolders") : item.workspace_name;
+          const parents = item.breadcrumb_node_ids.at(-1) === item.node_id
+            ? item.breadcrumb_names.slice(0, -1) : item.breadcrumb_names;
+          const location = [root, ...parents].join(" › ");
+          const source = item.node_kind !== "workspace_folder" && ambiguous.has(item.workspace_name) ? gateway : undefined;
+          const sessionKey = item.node_kind === "session" && item.session_id && workspaceKey
+            ? sessionScopeKey(workspaceKey, item.session_id) : undefined;
+          return <TooltipButton
+            tooltip={[`${location} › ${item.name}`, gateway && t("navigation.search.sourceGateway", gateway)].filter(Boolean).join("\n")}
             type="button"
             className="session-resource-search-result"
-            key={`${item.workspace_id}:${item.node_id}`}
+            key={workspaceKey ? `${workspaceKey}:${item.node_id}` : item.node_id}
             onClick={() => {
               if (item.node_kind === "workspace_folder") {
                 explorer.revealWorkspaceFolder(item.breadcrumb_node_ids);
-                onStatusChange(t('navigation.search.workspaceFolderRevealed', item.relative_path));
+                onStatusChange(t('navigation.search.workspaceFolderRevealed', item.breadcrumb_names.join(' › ')));
                 return;
               }
-              if (!item.owner) throw new Error(t('navigation.search.ownerMissing'));
               const nodeKind = item.node_kind;
               void resolveCatalogSearchTarget(apiPort, item.owner).then(async (route) => {
                 if (nodeKind === "workspace") {
                   await onActivateWorkspace(route);
                 } else {
-                  const breadcrumb = nodeKind === "session" && item.session_id && item.owner
+                  const breadcrumb = nodeKind === "session" && item.session_id
                     ? await getSessionCatalogBreadcrumb(apiPort,
                       { gateway_id: item.owner.gateway_id, workspace_id: item.owner.workspace_id }, item.session_id)
                     : undefined;
                   await explorer.revealSearchResult(route,
-                    breadcrumb?.items.map((node) => node.node_id) ?? item.breadcrumb_node_ids, nodeKind);
+                    breadcrumb?.items.map((node) => node.node_id) ?? item.breadcrumb_node_ids, nodeKind,
+                    { minimumCatalogRevision: breadcrumb?.catalog_revision, knownRevision: breadcrumb?.revision });
                   if (nodeKind === "session") onCloseSearch();
                   if (item.session_id) await onSelectSession(route, item.session_id);
                 }
               }).catch((error) => handleError(t('navigation.search.revealFailed'), error));
             }}
           >
-            <strong>{item.name}</strong>
-            <span title={item.relative_path}>{item.workspace_name} / {item.relative_path}</span>
-            {item.node_kind === "session" && item.session_id ? (
-              <SessionActivityIndicator
-                running={runningSessionKeys.has(
-                  sessionScopeKey(item.workspace_id, item.session_id),
-                )}
-                unread={unreadSessionKeys.has(
-                  sessionScopeKey(item.workspace_id, item.session_id),
-                )}
-              />
-            ) : null}
-          </button>
-        ))}
+            <strong className="resource-label">{item.name}</strong>
+            <span className="resource-label">{[source, location].filter(Boolean).join(" · ")}</span>
+            {sessionKey && <SessionActivityIndicator running={runningSessionKeys.has(sessionKey)}
+              unread={unreadSessionKeys.has(sessionKey)} />}
+          </TooltipButton>;
+        })}
         {explorer.searchResults.limited ? <div className="session-resource-state">{t('navigation.search.limitReached')}</div> : null}
         {explorer.searchResults.workspaces.some((workspace) => workspace.status === "stale" || workspace.status === "unavailable"
           || workspace.limited || (workspace.branch?.diagnostics?.length ?? 0) > 0) ? (
@@ -1066,7 +1079,7 @@ export default function SessionResourceExplorer({
             <summary>{t('navigation.search.diagnosticSummary')}</summary>
             {explorer.searchResults.workspaces.filter((workspace) => workspace.status === "stale" || workspace.status === "unavailable"
               || workspace.limited || (workspace.branch?.diagnostics?.length ?? 0) > 0)
-              .map((workspace) => <div key={workspace.workspace_id}>
+              .map((workspace) => <div key={workspace.workspaceKey}>
                 {t('navigation.search.workspaceStatus', workspace.workspace_name, t(workspace.status === "stale" ? 'navigation.search.cached'
                   : workspace.status === "unavailable" ? 'navigation.search.unsearchable' : 'navigation.search.available'), workspace.error ?? "")}
                 {workspace.limited ? ` · ${t('navigation.search.limitReached')}` : ""}
@@ -1092,7 +1105,7 @@ export default function SessionResourceExplorer({
           </details>
         ) : null}
       </section>
-    );
+    </>;
   }
 
   return (

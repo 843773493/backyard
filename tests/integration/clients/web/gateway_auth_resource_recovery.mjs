@@ -84,7 +84,7 @@ async function panelLayout(body, panelSelector) {
   await expect(body.locator(panelSelector)).toBeVisible();
   return body.evaluate((element, panelSelector) => {
     const panel = element.querySelector(panelSelector);
-    const auxiliary = element.closest(".auxiliary-panel");
+    const auxiliary = element.closest(".thread-resource-panel");
     const resources = element.closest(".native-thread-resources");
     if (!panel || !auxiliary || !resources) throw new Error("窄屏布局缺少真实资源容器");
     const bodyRect = element.getBoundingClientRect();
@@ -156,10 +156,10 @@ try {
   await resources.evaluate(element => { element.style.flex = "0 0 236px"; });
   await expect.poll(() => resources.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(236);
   result.resourcePanelVisible = await resources.isVisible();
-  result.resourcePanelLayout = await panelLayout(resources.locator(".auxiliary-resources-body"), ".resource-panel");
+  result.resourcePanelLayout = await panelLayout(resources.locator(".thread-resource-runtime-body"), ".resource-panel");
   result.resourcePanelFillsBody = fillsBody(result.resourcePanelLayout);
   await resources.getByRole("tab", { name: "调试", exact: true }).click();
-  result.debugPanelLayout = await panelLayout(resources.locator(".auxiliary-debug-body"), ".debug-panel");
+  result.debugPanelLayout = await panelLayout(resources.locator(".thread-resource-debug-body"), ".debug-panel");
   result.debugPanelFillsBody = fillsBody(result.debugPanelLayout);
   const beforeHidden = resourceResponses.length;
   // 跨越原有 5 秒周期，隐藏的资源页不得继续轮询。

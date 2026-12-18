@@ -58,9 +58,11 @@ export function observeWorkspaceResources(port: number, workspaceId: WorkspaceRe
 
 export async function listWorkspaceResources(port: number, workspaceId: WorkspaceRequestSelection, kind: WorkspaceConnectionKind, signal?: AbortSignal,
   retentionScope?: WorkspaceResourceDTO["retention_scope"],
+  resourceIds?: ReadonlySet<string>,
 ): Promise<WorkspaceResourceListDTO> {
   const query = new URLSearchParams({ kind });
   if (retentionScope) query.set("retention_scope", retentionScope);
+  for (const id of resourceIds ?? []) query.append("resource_id", id);
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceListDTO>>(
     port, `/api/v1/resources?${query}`, { headers: workspaceHeader(workspaceId), signal },
   ));
@@ -148,7 +150,7 @@ export async function controlWorkspaceResource(
 }
 
 export async function observeSessionResources(port: number, workspaceId: WorkspaceRequestSelection, sessionId: string, signal: AbortSignal,
-  changed: () => void): Promise<void> {
+  changed: (ids: string[] | null) => void): Promise<void> {
   await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/resources/events`,
     headers: workspaceHeader(workspaceId) }), { signal, events: {
       resources_changed: defineRealtimeEvent((data, frame) => validateResourceChanges(data), changed),

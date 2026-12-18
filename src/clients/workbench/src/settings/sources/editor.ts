@@ -31,6 +31,14 @@ import { inspectActiveConfigOptions } from '../../../../web/src/api/configSource
 import { comparePluginVersionsNewestFirst } from '../../extensions/packages/pluginInventory.js';
 
 type Schema = Record<string, unknown>;
+const fieldMessages: Record<string, string> = {
+  'session_history.loading.initial.turns': 'settings.history.initialTurns',
+  'session_history.loading.initial.include': 'settings.history.initialInclude',
+  'session_history.loading.anchor.before_turns': 'settings.history.beforeTurns',
+  'session_history.loading.anchor.after_turns': 'settings.history.afterTurns',
+  'session_history.loading.anchor.include': 'settings.history.anchorInclude',
+  'context.compaction.apply_fraction': 'settings.compaction.applyFraction',
+};
 interface SourceSetting { path: string[]; schema: Schema }
 function object(value: unknown): Schema { return value && typeof value === 'object' && !Array.isArray(value) ? value as Schema : {}; }
 function at(value: unknown, path: readonly (string | number)[]): unknown {
@@ -335,8 +343,11 @@ export class SourceSettings extends Disposable {
       if (!path.length || schema.const !== undefined) return;
       // 点分键只作原设置树身份；保留真实 JSON 路径，避免包 ID 中的点与层级碰撞。
       const key = path.map(part => encodeURIComponent(part).replaceAll('.', '%2E')).join('.'), secret = schema.writeOnly === true;
-      const setting: ISetting = { key, title: typeof schema.title === 'string' ? schema.title : path.at(-1), value: schema.default,
-        description: [typeof schema.description === 'string' ? schema.description : '', ...(secret ? [t('settings.editor.secretInputDescription')] : [])],
+      const message = fieldMessages[key];
+      const title = message ? t(message) : typeof schema.title === 'string' ? schema.title : path.at(-1);
+      const description = message ? t(message + '.description') : typeof schema.description === 'string' ? schema.description : '';
+      const setting: ISetting = { key, title, value: schema.default,
+        description: [description, ...(secret ? [t('settings.editor.secretInputDescription')] : [])],
         descriptionRanges: [], range: nullRange, keyRange: nullRange, valueRange: nullRange, overrides: [], scope: ConfigurationScope.MACHINE,
         type: secret ? undefined : schema.type as string | string[] | undefined, enum: schema.enum as string[] | undefined,
         enumItemLabels: Array.isArray(schema.enumItemLabels) ? schema.enumItemLabels as string[] : undefined,

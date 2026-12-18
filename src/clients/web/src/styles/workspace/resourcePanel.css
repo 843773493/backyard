@@ -457,11 +457,7 @@
   color: var(--bt-text-muted);
 }
 
-.resource-detail-row dd {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
+.resource-detail-row dd { margin: 0; }
 
 @container (max-width: 320px) {
   .resource-tree-copy small,

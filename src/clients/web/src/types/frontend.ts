@@ -191,6 +191,7 @@ export interface SessionAttachmentSummary {
 export interface AppState {
   apiPort: number | null;
   gatewayWorkspaces: GatewayWorkspace[];
+  gatewayWorkspaceDirectoryCursor?: string | null;
   activeGatewayWorkspaceId: string | null;
   sessionsByWorkspace: Map<string, Session[]>;
   sessionGatewayWorkspaceById: Map<string, string>;

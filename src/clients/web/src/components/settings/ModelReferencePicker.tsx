@@ -124,7 +124,7 @@ function ModelReferenceOptions({ id, label, choices, selected, multiple, onChoos
         aria-label={t('configuration.catalog.backToProviders')} tooltip={group.name} onClick={() => showProvider()}>
         <span className="codicon codicon-chevron-left" aria-hidden="true" /><span>{group.name}</span>
       </TooltipButton> : null}
-      <div className="configuration-catalog-results">
+      <div className="configuration-catalog-results panel-scroll-body">
         {browseProviders ? groups.map(({ key }) => {
           const { name, detail } = groupLabels.get(key)!;
           return <TooltipButton key={key} type="button" data-model-picker-row

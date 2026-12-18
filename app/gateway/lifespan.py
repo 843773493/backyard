@@ -364,10 +364,7 @@ async def _lifespan_owned(
     app.state.federation_policy_store = federation_policy
     app.state.federation_control_store = federation_control
     async def federation_inventory() -> GatewayWorkspaceListDTO:
-        return GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(check_health=False),
-        )
+        return await registry.workspace_directory(check_health=False)
 
     preserve_handoff: bool | None = None
 

@@ -49,28 +49,28 @@ describe("顶层语义表面", () => {
       Bun.file(new URL("./workbenchLayout.css", import.meta.url)).text(),
     ]);
     const contractStart = surfaceCss.indexOf(
-      ".auxiliary-panel > .auxiliary-view-body",
+      ".thread-resource-panel > .thread-resource-view-body",
     );
     const contractEnd = surfaceCss.indexOf("}", contractStart);
     const contract = surfaceCss.slice(contractStart, contractEnd + 1);
 
     expect(contractStart).toBeGreaterThanOrEqual(0);
     for (const selector of [
-      ".auxiliary-panel > .auxiliary-view-body",
-      ".auxiliary-resources-body > .resource-panel",
-      ".auxiliary-resources-body .panel-list",
-      ".auxiliary-resources-body .resource-tree",
-      ".auxiliary-resources-body .empty-state",
+      ".thread-resource-panel > .thread-resource-view-body",
+      ".thread-resource-runtime-body > .resource-panel",
+      ".thread-resource-runtime-body .panel-list",
+      ".thread-resource-runtime-body .resource-tree",
+      ".thread-resource-runtime-body .empty-state",
     ]) {
       expect(contract).toContain(selector);
     }
     expect(contract).toMatch(/background:\s*transparent/);
-    // 所有五个真实资源标签的 surface 及计算背景色由 react_surface.mjs 逐项核对。
+    // 所有六个真实资源标签的 surface 及计算背景色由 react_surface.mjs 逐项核对。
     expect(layoutCss).not.toMatch(
-      /\.auxiliary-resources-body\s*\{[^}]*background:/,
+      /\.thread-resource-runtime-body\s*\{[^}]*background:/,
     );
     expect(layoutCss).not.toMatch(
-      /\.auxiliary-resources-body\s+\.(?:resource-panel|panel-list|empty-state)\s*\{[^}]*background:/,
+      /\.thread-resource-runtime-body\s+\.(?:resource-panel|panel-list|empty-state)\s*\{[^}]*background:/,
     );
   });
 

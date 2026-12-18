@@ -9,7 +9,10 @@ workspace/
 ├── gatewayConsole.css          # Gateway 设置内容、连接对话框与背景资源
 ├── resourcePanel.css           # 后台资源树
 ├── sessionResourceExplorer.css # 会话资源浏览器
-└── workspace.css               # 工作区文件与预览区域
+├── workspacePreview.css       # 文件与运行资源预览、轻量编辑和 Markdown
+├── fileTree.css                # 工作区文件树、搜索和收藏
+├── terminalPanel.css           # 底部面板及终端编辑器的终端布局
+└── workspaceDialogs.css        # 工作区管理弹窗与共享弹窗布局
 ```
 
 # 可修改内容

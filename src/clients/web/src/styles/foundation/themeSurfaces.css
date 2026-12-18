@@ -11,13 +11,13 @@ body {
 }
 
 [data-bt-surface="workspace"],
-.auxiliary-panel,
+.thread-resource-panel,
 .workspace-preview-panel {
   background: var(--bt-workspace-surface);
   backdrop-filter: var(--bt-workspace-backdrop-filter);
 }
 
-.workspace-editor-body > .auxiliary-panel,
+.workspace-editor-body > .thread-resource-panel,
 .workspace-editor-body > .workspace-preview-panel {
   background: color-mix(in srgb, var(--bt-workspace-surface) 94%, var(--bt-panel-surface));
   backdrop-filter: none;
@@ -35,11 +35,11 @@ body {
 }
 
 /* 辅助区标签页与滚动列表是工作区的布局后代，不能重新铺满内容面板底色。 */
-.auxiliary-panel > .auxiliary-view-body,
-.auxiliary-resources-body > .resource-panel,
-.auxiliary-resources-body .panel-list,
-.auxiliary-resources-body .resource-tree,
-.auxiliary-resources-body .empty-state {
+.thread-resource-panel > .thread-resource-view-body,
+.thread-resource-runtime-body > .resource-panel,
+.thread-resource-runtime-body .panel-list,
+.thread-resource-runtime-body .resource-tree,
+.thread-resource-runtime-body .empty-state {
   background: transparent;
 }
 .composer-view-menu,
@@ -49,8 +49,7 @@ body {
 .workspace-dialog,
 .compact-dialog,
 .warm-confirm-dialog,
-.gateway-connection-dialog,
-.gateway-workspace-menu > div {
+.gateway-connection-dialog {
   background: var(--bt-floating-surface);
   backdrop-filter: var(--bt-surface-backdrop-filter);
 }
@@ -83,7 +82,7 @@ pre code {
 
 @media (max-width: 760px) {
   .agent-sessions-panel,
-  .auxiliary-panel {
+  .thread-resource-panel {
     background: var(--bt-chrome-surface);
   }
 }

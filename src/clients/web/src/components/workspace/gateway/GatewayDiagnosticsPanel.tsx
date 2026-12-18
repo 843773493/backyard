@@ -12,6 +12,7 @@ import { formatByteSize, formatLocalTimestamp } from "../../../utils/format";
 import {
   diagnosticLogStatusLabel, diagnosticLogUnavailableHint,
 } from "../../panels/gatewayLogPresentation";
+import DiagnosticDetails from "../../feedback/DiagnosticDetails";
 import { errorDiagnostic, errorSummary } from "../../../utils/errorMessage";
 import { copyTextToClipboard } from "../../../utils/clipboard";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
@@ -195,7 +196,7 @@ export default function GatewayDiagnosticsPanel({
                       <><p>{t("gateway.diagnostics.logEntry")}{process.state.log_sink.log_id ?? t("gateway.diagnostics.noLogForScope")}</p><p>{t("gateway.diagnostics.processLogOwner", process.state.log_sink.owner_id)} · {t("gateway.diagnostics.source")}{process.state.log_sink.source}</p><p>{t("gateway.diagnostics.fileIdentity")}{process.state.log_sink.device}:{process.state.log_sink.inode}</p></>
                     ) : <p>{t("gateway.diagnostics.stdoutOnly", process.output_mode)}</p>}
                   </>
-                ) : <p className="failure-summary" role="alert">{errorSummary(process.error)}</p>}
+                ) : <DiagnosticDetails summary={errorSummary(process.error)} label={t("navigation.diagnostic.details")} text={errorDiagnostic(process.error)} />}
                 {process.workspace_ids.length ? <p>{t("gateway.diagnostics.mountedWorkspaces")}{process.workspace_ids.join(", ")}</p> : null}
               </div>
             ))}

@@ -1,5 +1,6 @@
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
-import { agentSharedGroups, clientSettingsSections, isAppearanceSection, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections } from '../../../../src/clients/workbench/src/settings/categories.js';
+import { workspaceLabels } from '../../../../src/clients/web/src/components/workspace/workspaceOptions.js';
+import { agentSharedGroups, clientSettingsSections, isAppearanceSection, isLocalSettingsCategory, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections } from '../../../../src/clients/workbench/src/settings/categories.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../src/clients/web/src/api/workspaceIdentity.js';
 import { HttpRequestError } from '../../../../src/clients/web/src/api/http.js';
 import { errorSummary } from '../../../../src/clients/web/src/utils/errorMessage.js';
@@ -106,7 +107,7 @@ const { Settings2EditorModel, DefaultSettings } = evaluate(modelParsed,
 const { sourceDocumentPath, settingsSourceScope, sourceFanoutStatus } = evaluate(await source('src/settings/sources/sourceOwner.ts', true), ['sourceDocumentPath', 'settingsSourceScope', 'sourceFanoutStatus'], {});
 const { settingsEditorIdentity, settingsHistoryLocation, parseSettingsLocation, SourceSettings } =
   evaluate(await source('src/settings/sources/editor.ts', true),
-    ['object', 'at', 'settingsEditorIdentity', 'settingsHistoryLocation', 'parseSettingsLocation', 'SourceDefaults', 'SourceSettings'], {
+    ['object', 'at', 'fieldMessages', 'settingsEditorIdentity', 'settingsHistoryLocation', 'parseSettingsLocation', 'SourceDefaults', 'SourceSettings'], {
       Disposable, Emitter, URI, settingsGroupLabel, ConfigurationScope, ConfigurationTarget: { USER_LOCAL: 3, USER_REMOTE: 4, DEFAULT: 7 }, IConfigurationService,
       DefaultSettings, Settings2EditorModel, nullRange, parse, parseTree, findNodeAtLocation, setProperty, applyEdits, configSourceEditorUri,
       sourceDocumentPath, comparePluginVersionsNewestFirst,
@@ -161,7 +162,7 @@ const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts'
   ReactSurface: class { constructor() { settingsHeaderSurfaces.push(this); } render(tree) { this.tree = tree; } dispose() {} },
   document: { createElement: () => new HeaderElement() }, clearNode: element => { element.textContent = ''; },
 });
-const { definitionObject, definitionValue } = evaluate(await source('../web/src/components/settings/ConfigurationEntities.tsx', true),
+const { definitionObject, definitionValue } = evaluate(await source('../web/src/components/settings/configurationDefinition.ts'),
   ['definitionObject', 'definitionValue'], {});
 const { sourcePlanOptions } = evaluate(await source('src/settings/models/modelPlans.tsx', true),
   ['modelPlansPath', 'string', 'sourcePlanChoices', 'sourceModelChoices', 'referenceOf', 'identity', 'planOptions', 'sourcePlanOptions'],
@@ -242,7 +243,7 @@ const { SettingsEditor2 } = evaluate(await source('workbench/contrib/preferences
   isCancellationError, parseQuery: parseSearchQuery,
   EMBEDDINGS_SEARCH_PROVIDER_NAME, LLM_RANKED_SEARCH_PROVIDER_NAME, STRING_MATCH_SEARCH_PROVIDER_NAME,
   TF_IDF_SEARCH_PROVIDER_NAME, FILTER_MODEL_SEARCH_PROVIDER_NAME,
-  ConfigurationEntityView: class {}, settingsHistoryLocation, isAppearanceSection, settingsCategory, t,
+  ConfigurationEntityView: class {}, settingsHistoryLocation, isAppearanceSection, isLocalSettingsCategory, settingsCategory, t,
 }, settingsEditorMembers);
 
 function scenario(name, callback) {
@@ -683,7 +684,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
   const remote = { gateway_id: 'gateway-remote', gateway_connection_id: 'ssh-remote', connection_kind: 'remote_gateway', name: '远端' };
   const alternate = { ...remote, gateway_connection_id: 'ssh-alternate', name: '远端备用连接' };
   const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['targetKey', 'compactCategories', 'SettingsCategoryNavigation'], {
-    Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections, settingsSourceScope,
+    Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, isLocalSettingsCategory, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections, settingsSourceScope, workspaceLabels,
     ObjectTreeElementCollapseState: { PreserveOrExpanded: 2 },
     IInstantiationService: serviceIdentifier(), IContextViewService: serviceIdentifier(), ILayoutService: serviceIdentifier(),
     IQuickInputService: serviceIdentifier(), IHoverService: serviceIdentifier(),
@@ -1180,6 +1181,20 @@ scenario('source Input 身份只由 Gateway、工作区和 source key 决定，�
     expect(restored.matches(input)).toBe(true);
     restored.dispose();
   } finally { input.dispose(); sameOwner.dispose(); }
+});
+
+scenario('会话历史按完整配置路径区分首次加载和定位加载，显示名称不改写键', async () => {
+  const target = location(), f = makeSource(target);
+  f.document.json_schema = parse(await readFile('configs/workspace_schema.jsonc', 'utf8'));
+  const settings = new SourceSettings(target, f.model, f.files, { plugins: [] }, f.textFileModels);
+  try {
+    const group = settings.groups.find(item => item.id === 'session_history');
+    expect(group.title).toBe(t('settings.editor.groupSessionHistory'));
+    const fields = group.sections[0].settings;
+    expect(fields.find(item => item.key === 'session_history.loading.initial.include').title).toBe(t('settings.history.initialInclude'));
+    expect(fields.find(item => item.key === 'session_history.loading.anchor.include').title).toBe(t('settings.history.anchorInclude'));
+    expect(fields.every(item => item.description[0] && item.title !== item.key.split('.').at(-1))).toBe(true);
+  } finally { settings.dispose(); f.source.dispose(); }
 });
 
 scenario('来源 schema 只构造当前 Settings2EditorModel，JSONC 表单编辑保持路径、注释和继承投影', async () => {

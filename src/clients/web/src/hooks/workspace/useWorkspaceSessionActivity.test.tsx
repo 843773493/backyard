@@ -5,7 +5,7 @@ import * as sessionActivityApi from "../../api/session/sessionActivity";
 import * as sessionRefresh from "../sessionEventStream/sessionRefresh";
 import { SESSION_STREAM_MAX_RECONNECT_ATTEMPTS } from "../sessionEventStream/sessionEventStreamPolicy";
 import type { AppState } from "../../types/frontend";
-import type { SessionActivity } from "../../types/backend";
+import type { Session } from "../../types/backend";
 import { useWorkspaceSessionActivity } from "./useWorkspaceSessionActivity";
 import { gatewayWorkspaceKey, requireGatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
@@ -56,16 +56,14 @@ function installDocument(): void {
   });
 }
 
-function activity(eventId: string): SessionActivity {
-  return { event_id: eventId, session_id: "session-1" } as unknown as SessionActivity;
-}
-
 function appState(
   gatewayWorkspaces: AppState["gatewayWorkspaces"] = [],
 ): AppState {
   return {
     apiPort: API_PORT,
     activeGatewayWorkspaceId: WORKSPACE_ID,
+    sessionsByWorkspace: new Map(),
+    sessions: [],
     gatewayWorkspaces,
     status: "准备就绪",
   } as unknown as AppState;
@@ -140,8 +138,9 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     restoreSpies.push(() => listSpy.mockRestore(), () => streamSpy.mockRestore());
     await mountActivity(appState(), () => {}, 0);
     await flush();
-    expect(listSpy.mock.calls[0]?.[0]).toBe(0);
+    expect(listSpy).not.toHaveBeenCalled();
     expect(streamSpy.mock.calls[0]?.[0]).toBe(0);
+    expect(streamSpy.mock.calls[0]?.[2]?.after).toBeUndefined();
   });
   test("AppState 切换工作区 owner 后只重建一次订阅，并使用新 UUID", async () => {
     installWindow();
@@ -204,10 +203,7 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     await act(async () => updateUnrelatedState());
     await drainMicrotasks();
 
-    expect(listedBackendWorkspaceIds).toEqual([
-      "00000000-0000-0000-0000-000000000001",
-      "00000000-0000-0000-0000-000000000002",
-    ]);
+    expect(listedBackendWorkspaceIds).toEqual([]);
     expect(streamedBackendWorkspaceIds).toEqual([
       "00000000-0000-0000-0000-000000000001",
       "00000000-0000-0000-0000-000000000002",
@@ -242,10 +238,10 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     const listSpy = spyOn(sessionActivityApi, "listSessionActivity")
       .mockResolvedValue({ items: [], next_cursor: 0 } as never);
     const streamSpy = spyOn(sessionActivityApi, "streamSessionActivity")
+      .mockRejectedValueOnce(new sessionActivityApi.SessionActivityCursorGoneError(7))
       .mockImplementation(async (_port, _workspaceId, options) => {
-        // 先送一个活动事件触发会话摘要刷新，再抛错进入重连分支。
-        options?.onEvent?.(activity("evt-1"), 1);
-        throw new Error("断开");
+        options?.onReady?.(8);
+        await new Promise<void>(resolve => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
       });
     const refreshSpy = spyOn(sessionRefresh, "refreshWorkspaceSessionList")
       .mockReturnValue(pendingRefresh as never);
@@ -317,13 +313,35 @@ describe("useWorkspaceSessionActivity 游标失效有界重连", () => {
       await flush();
     }
 
-    // 六次领域恢复各自刷新会话摘要并重读有效 activity cursor；第七次 410 收口。
-    expect(refreshSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS);
-    expect(listSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
+    // 只有收到新游标才回读一次；上游持续拒绝时不反复请求两份列表。
+    expect(refreshSpy).not.toHaveBeenCalled();
+    expect(listSpy).not.toHaveBeenCalled();
     expect(streamSpy).toHaveBeenCalledTimes(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
     expect(state.status).toContain("已停止自动恢复");
     listSpy.mockRestore();
     streamSpy.mockRestore();
     refreshSpy.mockRestore();
   });
+});
+
+test("普通活动用流中的权威摘要替换已加载会话，无列表回读", async () => {
+  installWindow();
+  const session = { session_id: "session-1", workspace_id: WORKSPACE_TARGET.workspace_id,
+    node_revision: 2, title: "原摘要" } as Session;
+  const other = { ...session, session_id: "session-2" };
+  const state = appState();
+  state.sessionsByWorkspace.set(WORKSPACE_ID, [other, session]);
+  state.sessions = [other, session];
+  const streamSpy = spyOn(sessionActivityApi, "streamSessionActivity").mockImplementation(async (_port, _target, options) => {
+    options?.onReady?.(2000);
+    options?.onEvent?.({ event_id: "evt-2001", session_id: session.session_id, event_seq: 2001,
+      occurred_at: "2026-12-16T12:00:00Z", status: "completed", summary: "任务完成",
+      session: { ...session, node_revision: 3, title: "活动摘要" } }, 2001);
+    await new Promise<void>(resolve => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const refresh = spyOn(sessionRefresh, "refreshWorkspaceSessionList");
+  restoreSpies.push(() => streamSpy.mockRestore(), () => refresh.mockRestore());
+  await mountActivity(state, () => undefined);
+  expect(state.sessions).toEqual([other, { ...session, node_revision: 3, title: "活动摘要" }]);
+  expect(refresh).not.toHaveBeenCalled();
 });

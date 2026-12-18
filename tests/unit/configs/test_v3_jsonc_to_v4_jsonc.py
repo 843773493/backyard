@@ -1,4 +1,4 @@
-"""授权的完整 v3 配置和冻结快照通过原维护入口转换，不改写会话业务数据。"""
+"""历史 v3 配置的确定性转换及当前维护入口的保护边界。"""
 
 from __future__ import annotations
 
@@ -14,13 +14,13 @@ from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.config.loader import load_gateway_config
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import load_or_create_gateway_id
-from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.maintenance.runtime_logging_commit import commit_runtime_logging_migration
 from configs.migrations.workspace.v3_jsonc_to_v4_jsonc import (
     migrate_v3_jsonc_to_v4_jsonc,
 )
 from configs.runtime import read_jsonc_object
+from tests.support.workspaces import write_model_fixture_inline
 
 
 def _write(path: Path, payload: dict[str, object]) -> str:
@@ -31,8 +31,8 @@ def _write(path: Path, payload: dict[str, object]) -> str:
 
 
 @pytest.fixture
-def legacy_workspace_config() -> dict[str, object]:
-    inline = read_jsonc_object(Path.cwd() / 'configs/workspace_inline.jsonc')
+def legacy_workspace_config(tmp_path: Path) -> dict[str, object]:
+    inline = read_jsonc_object(write_model_fixture_inline(tmp_path / 'workspace_inline.jsonc'))
     payload = deepcopy(inline['settings']['workspace'])
     for definition in payload['llm']['providers'].values():
         name = definition.pop('config_ref').split('/')[-1]
@@ -40,7 +40,7 @@ def legacy_workspace_config() -> dict[str, object]:
         for model in definition['models'].values():
             model.pop('config_ref')
     payload['llm']['providers']['primary']['defaults']['api_key'] = '${MIGRATION_TEST_KEY}'
-    payload['llm']['providers']['primary']['defaults']['request_options']['no_proxy'] = True
+    payload['llm']['providers']['primary']['defaults'].setdefault('request_options', {})['no_proxy'] = True
     payload['config_version'] = 3
     return payload
 
@@ -70,7 +70,7 @@ def test_conversion_preserves_stable_ids_keys_parameters_and_model_override(lega
     assert converted['profiles']['model.primary.custom/id']['settings']['model_options']['request_options']['parameters'] == {'temperature': 0.2}
 
 
-def test_workspace_active_replays_frozen_values_after_file_changes_and_restores_exact_bytes(
+def test_current_maintenance_preserves_unsupported_v3_sources_and_active_snapshot(
     migration_paths, legacy_workspace_config,
 ) -> None:
     home, workspace = migration_paths
@@ -84,32 +84,15 @@ def test_workspace_active_replays_frozen_values_after_file_changes_and_restores_
         for key, payload, value in [('workspace_mutable_override', legacy_workspace_config, digest),
                                     ('workspace_root_mutable_override', root_payload, root_digest)]:
             store.sync_config_source(config_key=key, uri=None, config_version=3, presence='present', payload=payload, layer_digest=value)
-        store.ensure_active_config_snapshot(
+        original_active = store.ensure_active_config_snapshot(
             config_domain='workspace', payload=legacy_workspace_config,
             source_baseline={'workspace_root_mutable_override': {'layer_digest': root_digest}}, source_generation=0,
             layer_revisions={}, layer_digests={}, effective_digest=config_revision(legacy_workspace_config), secret_bindings={}, schema_version=3,
         )
-    result = commit_runtime_logging_migration(boxteam_home=home, workspaces=(workspace,), project_root=Path.cwd())
-    assert result['state'] == 'completed'
-    assert read_jsonc_object(home / 'config/workspace_local.jsonc')['extends'] == 'user:workspace'
+    with pytest.raises(ValueError, match='Workspace v3 .*缺少已验收升级基线'):
+        commit_runtime_logging_migration(boxteam_home=home, workspaces=(workspace,), project_root=Path.cwd())
     with WorkspaceStateStore(workspace_root=workspace) as store:
-        record = store.get_active_config_snapshot('workspace')
-        assert record.schema_version == 4
-        config = ConfigService(config_path=user, workspace_root=workspace)
-        frozen = config._build_persisted_snapshot(record, loaded_source='active')
-        model = config._llm_resolution.resolve_model_reference(frozen.graph, {'provider_id': 'primary', 'model_id': 'default'}, expand_credentials=False)
-        assert model['api_key'] == '${MIGRATION_TEST_KEY}'
-        assert model['network']['proxy']['mode'] == 'direct'
-        # 源文件发生变动也不能改变已经冻结的 active。
-        migrated_user = user.read_bytes()
-        changed = read_jsonc_object(user)
-        changed['profiles']['provider.primary']['settings']['model_options']['api_key'] = '${OTHER_KEY}'
-        _write(user, changed)
-        recovered = config._build_persisted_snapshot(record, loaded_source='active')
-        assert recovered.revision == frozen.revision
-        user.write_bytes(migrated_user)
-    assert commit_runtime_logging_migration(boxteam_home=home, workspaces=(workspace,), project_root=Path.cwd())['state'] == 'unchanged'
-    assert commit_runtime_logging_migration(boxteam_home=home, restore=True)['state'] == 'restored'
+        assert store.get_active_config_snapshot('workspace') == original_active
     assert {path: path.read_bytes() for path in original} == original
     assert not (home / 'config/workspace_local.jsonc').exists()
 

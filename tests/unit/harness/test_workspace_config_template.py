@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.services.infrastructure.config_service import ConfigService
+from configs import WORKSPACE_CONFIG_VERSION
 from configs.installer import install_user_configuration
 from configs.runtime import validate_config_document_payload
 from tests.support import workspaces
@@ -36,7 +37,7 @@ def test_isolated_provider_keys_pass_schema_and_resolve_without_secrets(
     endpoint: str | None, workspace_config_schema: dict, tmp_path: Path,
 ) -> None:
     config = json.loads(workspaces.render_test_workspace_config(
-        Path("configs/workspace_inline.jsonc").read_text(encoding="utf-8"),
+        Path("configs/tests/workspace/default.jsonc").read_text(encoding="utf-8"),
     ))
     config["settings"]["workspace"]["llm"]["providers"]["primary"]["models"]["default"]["config_ref"] = "#/profiles/private-model"
     config["profiles"]["private-model"] = {"extends": "context:provider/primary", "settings": {
@@ -90,7 +91,7 @@ def test_unchanged_source_is_parsed_once_and_changed_source_is_not_stale(
 
 @pytest.mark.parametrize("source", ['{}', '{"config_version":3,"llm":{}}', '{"config_version":7}'])
 def test_render_rejects_old_or_incomplete_documents(source: str) -> None:
-    with pytest.raises(ValueError, match="v6"):
+    with pytest.raises(ValueError, match=f"v{WORKSPACE_CONFIG_VERSION}"):
         workspaces.render_test_workspace_config(source)
 
 

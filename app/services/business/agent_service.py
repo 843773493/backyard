@@ -27,7 +27,7 @@ class AgentService:
                     agent_id=agent_id,
                     name=agent["name"],
                     description=agent.get("description"),
-                    default_model_plan_id=overrides.get(agent_id, agent["model_plan_id"]),
+                    default_model_plan_id=overrides.get(agent_id, agent.get("model_plan_id", "")),
                     workspace_default_model_plan_id=overrides.get(agent_id),
                     tools=sorted(config.resolve_agent_tool_policy(agent_id).enabled_names),
                     capabilities=list(agent.get("tags", [])),

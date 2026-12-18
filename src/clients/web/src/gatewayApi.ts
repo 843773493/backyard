@@ -3,7 +3,7 @@ import { consumeRealtimeSubscription } from './api/stream/realtime';
 import { defineRealtimeEvent } from "../../../shared/realtime.js";
 import type { GatewayDiagnosticLog } from './types/backend';
 import type { GatewayMaintenancePauseResult, GatewayMaintenanceStatus, GatewayMaintenanceUnit } from './types/maintenance';
-import { validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO } from '../../../shared/sseRuntimeValidators.js';
+import { validateGatewayDiagnosticLogDTO, validateGatewayInstanceResourcesDTO, validateGatewayManagementDirectoryDTO, validateGatewayWorkspaceListDTO } from '../../../shared/sseRuntimeValidators.js';
 import { formatNumber, t } from "../../shared/core/i18n/index.js";
 import type { GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, UpdateReverseGatewayAccessRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "./types/protocol_generated/boxteam/gateway/v2/public";
 import type {
@@ -367,6 +367,17 @@ export async function listGatewayWorkspaces(
       { timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS, signal: options.signal },
     ),
   );
+}
+
+export function watchGatewayWorkspaceDirectory(port: number, onSnapshot: (directory: GatewayWorkspaceList) => void,
+  signal: AbortSignal): Promise<void> {
+  return consumeRealtimeSubscription(port, () => ({ path: '/api/gateway/workspaces/events' }), {
+    signal,
+    events: { snapshot: defineRealtimeEvent(data => {
+      if (!validateGatewayWorkspaceListDTO(data)) throw new Error(t('gateway.connections.invalidDirectory'));
+      return data as GatewayWorkspaceList;
+    }, onSnapshot) },
+  });
 }
 
 export async function listGatewayResources(

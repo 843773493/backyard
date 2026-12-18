@@ -5,7 +5,7 @@ import hashlib
 import logging
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 
@@ -45,6 +45,7 @@ from app.services.mapping.session_catalog_search import (
 
 logger = logging.getLogger(__name__)
 _CATALOG_CACHE_SCHEMA_VERSION = 5
+_CHECKPOINT_INTERVAL = timedelta(minutes=2)
 
 @dataclass(frozen=True)
 class _CatalogSnapshot:
@@ -87,6 +88,7 @@ class GatewaySessionCatalogSearchService:
         self._snapshots: dict[GatewaySearchWorkspaceOwnerDTO, _CatalogSnapshot] = {}
         self._workspace_errors: dict[tuple[str, str], str] = {}
         self._confirmed_at: dict[GatewaySearchWorkspaceOwnerDTO, datetime] = {}
+        self._dirty_since: dict[GatewaySearchWorkspaceOwnerDTO, datetime] = {}
         self._in_flight: dict[tuple[GatewaySearchWorkspaceOwnerDTO, object], asyncio.Task[_CatalogSnapshot]] = {}
         self._stop_event = asyncio.Event()
         self._wake_event = asyncio.Event()
@@ -193,6 +195,11 @@ class GatewaySessionCatalogSearchService:
             return_exceptions=True,
         )
         self._in_flight.clear()
+        for owner, snapshot in self._snapshots.items():
+            if self._dirty_since.get(owner) is not None:
+                outcome = await asyncio.gather(run_sync_shielded(self._save_snapshot, snapshot), return_exceptions=True)
+                outcomes.extend(outcome)
+        self._dirty_since.clear()
         errors = [
             outcome
             for outcome in outcomes
@@ -308,6 +315,7 @@ class GatewaySessionCatalogSearchService:
         for owner in self._snapshots.keys() - live_owners:
             self._snapshots.pop(owner)
             self._confirmed_at.pop(owner, None)
+            self._dirty_since.pop(owner, None)
         for workspace_id in set(self._workspace_errors) - live_workspace_ids:
             self._workspace_errors.pop(workspace_id, None)
         sync_requests = []
@@ -334,6 +342,7 @@ class GatewaySessionCatalogSearchService:
             or workspace_owner(self._registry.resolve(target.key)) != owner):
             self._snapshots.pop(owner, None)
             self._confirmed_at.pop(owner, None)
+            self._dirty_since.pop(owner, None)
             raise RuntimeError(f"会话目录同步期间登记归属已改变: {target.workspace_id}")
 
     def _get_or_start_catalog_sync(self, target: WorkspaceTarget, *, request_id: str) -> asyncio.Task[_CatalogSnapshot]:
@@ -376,6 +385,7 @@ class GatewaySessionCatalogSearchService:
                     if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in {401, 403, 404}:
                         self._snapshots.pop(owner, None)
                         self._confirmed_at.pop(owner, None)
+                        self._dirty_since.pop(owner, None)
                         await run_sync_shielded(self._cache_path(owner).unlink, missing_ok=True)
                 raise
 
@@ -395,8 +405,10 @@ class GatewaySessionCatalogSearchService:
         owner = workspace_owner(target)
         self._require_owner(target, owner)
         base = f"{route.base_url}/api/v1/session-catalog"
+        observed = self._snapshots.get(owner)
         response = await route.read(lambda: self._http_client.get(
             f"{base}/version", headers=route.headers, timeout=self._request_timeout_seconds,
+            params={"after_catalog_revision": observed.catalog_revision} if observed is not None else None,
         ))
         response.raise_for_status()
         version = SessionCatalogVersionDTO.model_validate(response.json()["data"])
@@ -406,11 +418,35 @@ class GatewaySessionCatalogSearchService:
         projection_rules_version = version.projection_revision
         cached = self._snapshots.get(owner)
         if cached is not None and cached.catalog_view_revision == compute_catalog_view_revision(version.catalog_revision, projection_rules_version):
-            self._confirmed_at[owner] = datetime.now(UTC)
+            now = datetime.now(UTC)
+            since = self._dirty_since.get(owner)
+            if since is not None and now - since >= _CHECKPOINT_INTERVAL:
+                await run_sync_shielded(self._save_snapshot, cached)
+                self._dirty_since.pop(owner, None)
+            self._confirmed_at[owner] = now
             self._workspace_errors.pop(target.key, None)
             return cached
         if cached is not None and cached.catalog_revision > version.catalog_revision:
             raise RuntimeError("会话目录权威版本回退")
+        if cached is not None and cached is observed and version.catalog_revision == cached.catalog_revision + 1 and (
+            cached.catalog_view_revision == compute_catalog_view_revision(cached.catalog_revision, projection_rules_version)
+        ):
+            route.require_active()
+            self._require_owner(target, owner)
+            applied = self._apply_delta(cached, version)
+            if applied is not None:
+                since = self._dirty_since.get(owner)
+                if since is not None and applied.updated_at - since >= _CHECKPOINT_INTERVAL:
+                    await run_sync_shielded(self._save_snapshot, applied)
+                    self._dirty_since.pop(owner, None)
+                else:
+                    self._dirty_since.setdefault(owner, applied.updated_at)
+                route.require_active()
+                self._require_owner(target, owner)
+                self._snapshots[owner] = applied
+                self._confirmed_at[owner] = applied.updated_at
+                self._workspace_errors.pop(target.key, None)
+                return applied
         response = await route.read(lambda: self._http_client.get(
             f"{base}/export", headers=route.headers,
             params={"minimum_catalog_revision": version.catalog_revision}, timeout=self._request_timeout_seconds,
@@ -437,9 +473,61 @@ class GatewaySessionCatalogSearchService:
         route.require_active()
         self._require_owner(target, owner)
         self._snapshots[owner] = snapshot
+        self._dirty_since.pop(owner, None)
         self._confirmed_at[owner] = datetime.now(UTC)
         self._workspace_errors.pop(target.key, None)
         return snapshot
+
+    @staticmethod
+    def _apply_delta(cached: _CatalogSnapshot, delta: SessionCatalogVersionDTO) -> _CatalogSnapshot | None:
+        update = delta.node_update
+        change = update or delta.session_insertion
+        if change is None:
+            return None
+        node = change.node
+        nodes = cached.nodes_by_id
+        previous = nodes.get(node.node_id)
+        if (previous is not None) != (update is not None and update.replace_existing):
+            return None
+        parent = node.parent_node_id
+        if parent is not None and parent not in nodes:
+            return None
+        old_parent = previous.parent_node_id if previous is not None else parent
+        if update is not None and previous is not None and update.previous_parent_node_id != old_parent:
+            return None
+        # 已建立的索引只更新受影响的两个分支及发生路径变化的子树。
+        children = cached.__dict__.get("children_by_parent")
+        terms = cached.__dict__.get("folded_search_terms")
+        if terms is not None and node.has_children and children is None:
+            children = cached.children_by_parent
+        branches = {}
+        if children is not None:
+            for branch in {old_parent, parent}:
+                siblings = [node_id for node_id in children.get(branch, ()) if node_id != node.node_id]
+                if branch == parent:
+                    if not 0 <= change.index <= len(siblings):
+                        return None
+                    siblings.insert(change.index, node.node_id)
+                branches[branch] = tuple(siblings)
+        # 搜索可在线程池读取旧快照；保持既有快照及索引不可变。
+        nodes = {**nodes, node.node_id: node}
+        if update is not None:
+            nodes.update((item.node_id, item) for item in update.parents)
+        elif parent is not None and not nodes[parent].has_children:
+            nodes[parent] = nodes[parent].model_copy(update={"has_children": True})
+        next_snapshot = _CatalogSnapshot(cached.owner, delta.catalog_revision,
+                                        compute_catalog_view_revision(delta.catalog_revision, delta.projection_revision),
+                                        datetime.now(UTC), nodes)
+        if children is not None:
+            children = {**children, **branches}
+            next_snapshot.__dict__["children_by_parent"] = children
+        if terms is not None:
+            affected = [node.node_id]
+            if children is not None and previous is not None and (old_parent != parent or previous.name != node.name):
+                for node_id in affected:
+                    affected.extend(children.get(node_id, ()))
+            next_snapshot.__dict__["folded_search_terms"] = {**terms, **catalog_search_terms(nodes, node_ids=affected)}
+        return next_snapshot
 
     def _load_snapshot(self, owner: GatewaySearchWorkspaceOwnerDTO) -> _CatalogSnapshot | None:
         path = self._cache_path(owner)

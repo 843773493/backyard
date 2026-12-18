@@ -9,15 +9,6 @@
   color: var(--bt-terminal-foreground);
 }
 
-.panel-corner-feedback {
-  position: absolute;
-  z-index: 5;
-  inset-block-start: 4px;
-  inset-inline-end: 10px;
-  border-radius: var(--bt-radius-small);
-  background: var(--bt-reading-background);
-}
-
 .terminal-panel-final-output {
   display: flex;
   flex: 1;
@@ -301,10 +292,6 @@
   color: var(--bt-text-primary);
   font-size: var(--bt-font-size);
 }
-
-/* 端口面板复用工作区端口转发能力，但以底部面板的标签结构承载。 */
-
-/* 自动化属于当前工作区，与终端、输出和端口共享底部面板的标签栏。 */
 
 @media (max-width: 720px) {
   .terminal-panel-list {

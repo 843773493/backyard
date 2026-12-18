@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { definitionObject, definitionValue } from '../../../../web/src/components/settings/ConfigurationEntities.js';
+import { definitionObject, definitionValue } from '../../../../web/src/components/settings/configurationDefinition.js';
 import styles from '../../../../web/src/components/settings/configurationEntities.css?text';
 import toolStyles from '../../../../web/src/components/settings/agentTools.css?text';
 import { Action, toAction } from '../../../upstream/src/vs/base/common/actions.js';

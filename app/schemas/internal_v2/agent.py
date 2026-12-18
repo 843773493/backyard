@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -35,7 +35,7 @@ class AgentDTO(BaseModel):
     agent_id: str
     name: str
     description: str | None = None
-    default_model_plan_id: ModelPlanId
+    default_model_plan_id: ModelPlanId | Literal[""]
     workspace_default_model_plan_id: ModelPlanId | None = None
     tools: list[str]
     capabilities: list[str]

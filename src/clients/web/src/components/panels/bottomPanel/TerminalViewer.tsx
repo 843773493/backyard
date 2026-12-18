@@ -6,7 +6,7 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import { buildGatewayAttachUrl } from "../../../utils/attachUrls";
 import { errorMessage } from "../../../utils/errorMessage";
 import { stripTerminalNamePrefix } from "../../../state/display/resourceDisplay";
-import { TerminalOutput } from "./TerminalOutput";
+import { TerminalSnapshotView } from "./TerminalSnapshotView";
 import { mountTerminalDisplay, type TerminalDisplayStatus } from "./terminalDisplay";
 
 type TerminalFrameAction = "connect" | "disconnect" | "search" | "refresh";
@@ -136,7 +136,7 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
       ].filter(Boolean).join("\n")} />
     </div>}
     {entry && stopped && workspaceId ? (
-        <TerminalOutput
+        <TerminalSnapshotView
           key={`${workspaceId}:${entry.resource_id}:${entry.owner_revision}:${outputReloadToken}`}
           apiPort={apiPort} workspaceId={workspaceId} resourceId={entry.resource_id}
         />
@@ -155,7 +155,7 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
                 ? attach.error
                 : t("bottom.terminal.attach.timeoutDetail")}
             </span>
-            {attach && "error" in attach && workspaceId ? <TerminalOutput
+            {attach && "error" in attach && workspaceId ? <TerminalSnapshotView
               key={`${workspaceId}:${entry.resource_id}:${entry.owner_revision}:${outputReloadToken}`}
               apiPort={apiPort} workspaceId={workspaceId} resourceId={entry.resource_id}
             /> : null}

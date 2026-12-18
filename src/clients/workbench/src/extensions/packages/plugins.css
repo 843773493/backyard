@@ -2,7 +2,7 @@
 .service-plugin-packages-view { position: relative; display: flex; flex-direction: column; min-width: 0; }
 .service-plugin-search { margin: 5px 12px 6px; }
 .service-plugin-search .monaco-inputbox { width: 100%; }
-.service-plugin-controls { margin: 0 12px 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+.service-plugin-controls:not([hidden]) { margin: 0 12px 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
 .service-plugin-target { grid-column: 1 / -1; min-width: 0; }
 .service-plugin-controls .boxteam-search-trigger { width: 100%; }
 .service-plugin-target .boxteam-search-trigger:not(:hover) { background: transparent; }

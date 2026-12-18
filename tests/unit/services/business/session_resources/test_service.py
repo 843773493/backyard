@@ -78,14 +78,16 @@ class FakeTerminalResourceOwner:
         self,
         *,
         session_id: str | None = None,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[dict[str, object]]:
         self.listed_session_ids.append(session_id)
         return [
             terminal
             for terminal in self.terminals
-            if session_id is None or any(
+            if (resource_ids is None or terminal["terminal_id"] in resource_ids)
+            and (session_id is None or any(
                 ref["session_id"] == session_id for ref in terminal["thread_associations"]
-            )
+            ))
         ]
 
     async def get_resource(self, terminal_id: str) -> dict[str, object]:
@@ -112,8 +114,11 @@ class FakeBrowserResourceOwner:
         self.deleted_browser_ids: list[str] = []
         self.woken_browser_ids: list[str] = []
 
-    async def list_resources(self, *, session_id: str) -> list[dict[str, object]]:
+    async def list_resources(
+        self, *, session_id: str, resource_ids: frozenset[str] | None = None,
+    ) -> list[dict[str, object]]:
         return [browser for browser in self.browsers if browser["status"] != "deleted"
+                and (resource_ids is None or browser["browser_id"] in resource_ids)
                 and any(ref["session_id"] == session_id for ref in browser["thread_associations"])]
 
     async def get_resource(self, resource_id: str) -> dict[str, object]:
@@ -221,8 +226,8 @@ async def test_resource_list_holds_read_admission_until_providers_finish(catalog
     entered, release, deleting = asyncio.Event(), asyncio.Event(), asyncio.Event()
     registry = SessionResourceProviderRegistry()
 
-    async def held_list(owner_id, *, include_history):
-        assert owner_id == session_id and include_history is True
+    async def held_list(owner_id, *, include_history, resource_ids=None):
+        assert owner_id == session_id and include_history is True and resource_ids is None
         entered.set()
         await release.wait()
         assert source.is_dir(), "已准入资源读取完成前，删除不得隔离 Session 目录"
@@ -267,7 +272,7 @@ async def test_resource_list_api_rejects_deleting_session_before_provider_reads(
     registry = SessionResourceProviderRegistry()
     provider_calls = []
 
-    async def observed_list(owner_id, *, include_history):
+    async def observed_list(owner_id, *, include_history, resource_ids=None):
         provider_calls.append(owner_id)
         return []
 

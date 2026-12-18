@@ -189,11 +189,13 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
   } : historyAvailability;
   const threadsVisible = active && input.resourcesVisible && input.resourceTab === 'threads';
   const [archiveScope, setArchiveScope] = useState(false);
-  const control = useSessionControl(0, requestKey, owner.sessionId, active && !accessDenied && !timeline?.restoredFromCache && !availability.deletion);
+  const canObserveDirectory = active && !accessDenied && !timeline?.restoredFromCache && !availability.deletion;
   const showThreads = !accessDenied && threadsVisible && !archiveScope && availability.archived === null;
   const reportThread = !accessDenied && owner.threadId !== seed.session.thread_id ? owner.threadId : undefined;
-  const children = useChildThreadLoader(showThreads || reportThread ? control : null, showThreads ? undefined : reportThread);
-  const teams = useSessionTeams(control, input.resourcesVisible && input.resourceTab === 'teams');
+  const children = useChildThreadLoader(useSessionControl(0, requestKey, owner.sessionId,
+    canObserveDirectory && Boolean(showThreads || reportThread)), showThreads ? undefined : reportThread);
+  const teams = useSessionTeams(useSessionControl(0, requestKey, owner.sessionId,
+    canObserveDirectory && input.resourcesVisible && input.resourceTab === 'teams', 'teams'), true);
   const reportTurn = children.threads.find(item => item.thread_id === owner.threadId && item.report_status !== 'unknown')?.report_turn_id;
   const currentChildTitle = state.threadSelection?.display_title;
   useEffect(() => { if (currentChildTitle) input.refreshChildTitle(currentChildTitle); }, [input, currentChildTitle]);

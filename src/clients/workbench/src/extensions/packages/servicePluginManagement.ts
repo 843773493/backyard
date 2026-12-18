@@ -292,8 +292,10 @@ export class ServicePluginPackagesView extends ViewPane {
   private async runOperation(operation: () => Promise<void>): Promise<void> {
     const revision = this.refreshRevision;
     try { await operation(); }
-    catch (error) { this.notifications.error(error instanceof Error ? error : errorMessage(error)); }
-    finally { if (revision === this.refreshRevision) await this.refresh(); }
+    catch (error) {
+      this.notifications.error(error instanceof Error ? error : errorMessage(error));
+      if (revision === this.refreshRevision) await this.refresh();
+    }
   }
 
   private async runTargetOperation(operation: (lifecycle: ReturnType<typeof createManagementTargetLifecycle>) => Promise<void>,
@@ -382,16 +384,25 @@ export class ServicePluginPackagesView extends ViewPane {
     if (this.content !== container || revision !== this.refreshRevision) return;
     const packageVersions = (value: PluginInventoryResultDTO) => JSON.stringify(value.packages.map(item =>
       [item.manifest?.package_id, item.manifest?.version, item.digest, item.bundled_state]));
-    const renderedPackages = packageVersions(inventory);
     state.observeInventory(inventory);
-    const runtime = state.runtime, scopeBindings = state.bindings;
-    const boundVersions = () => JSON.stringify(state.bindings.map(item => [item.package_id, item.plugin_id, item.package_version]));
-    const renderedVersions = boundVersions();
+    let renderedPackages = packageVersions(inventory);
+    const boundVersions = () => JSON.stringify(state.bindings);
+    let renderedVersions = boundVersions();
+    this.drawPackages(container, state, inventory, entryGatewayId);
     state.onDidChange(() => {
-      if (state !== this.state) return;
-      if (boundVersions() !== renderedVersions || (state.inventory && packageVersions(state.inventory) !== renderedPackages)) void this.refresh();
-      else this.updateRuntimeStatusPresentation();
+      if (state !== this.state || !state.inventory) return;
+      const packages = packageVersions(state.inventory), bindings = boundVersions();
+      if (bindings !== renderedVersions || packages !== renderedPackages) {
+        renderedPackages = packages;
+        renderedVersions = bindings;
+        this.drawPackages(container, state, state.inventory, entryGatewayId);
+      } else this.updateRuntimeStatusPresentation();
     });
+  }
+
+  private drawPackages(container: HTMLElement, state: PluginScope, inventory: PluginInventoryResultDTO, entryGatewayId: string): void {
+    const { scope, target: pluginTarget, workspace, runtime, bindings: scopeBindings } = state;
+    const target = pluginTarget;
     const scrollTop = container.scrollTop;
     this.packageActions.clear();
     this.lists.length = 0;
@@ -478,6 +489,7 @@ export class ServicePluginPackagesView extends ViewPane {
               batchBindings,
               enabled, lifecycle.check, lifecycle.token, lifecycle.signal);
             if (!results) return;
+            await state.refreshBindings();
             let current: PluginRuntimeStatusDTO | undefined, readError: string | undefined;
             if (scope !== 'defaults') {
               try {
@@ -616,8 +628,11 @@ export class ServicePluginPackagesView extends ViewPane {
       unbind.textContent = scope === 'defaults' ? t('plugins.removeFromDefaults') : t('plugins.unbindScope');
       unbind.addEventListener('click', () => {
         unbind.disabled = true;
-        void this.runTargetOperation(lifecycle => manageConfig(scope, target, workspace, this.quickInput, this.notifications,
-          binding, null, false, undefined, lifecycle.check, lifecycle.token, lifecycle.signal), entryGatewayId);
+        void this.runTargetOperation(async lifecycle => {
+          await manageConfig(scope, target, workspace, this.quickInput, this.notifications,
+            binding, null, false, undefined, lifecycle.check, lifecycle.token, lifecycle.signal);
+          await state.refreshBindings();
+        }, entryGatewayId).finally(() => { unbind.disabled = false; });
       });
     }
     this.search(this.query);

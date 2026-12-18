@@ -88,7 +88,7 @@ export default function ChatTurnEditForm({
       beforeInput={references.menu}
       afterInput={<ComposerSkillChips skills={skills} disabled={actions.actionRunning}
         onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />}
-      attachments={{ attachments: items, error, progress: upload.progress, onRemove: upload.remove, onRetry: upload.retry }}
+      attachments={{ attachments: items, progress: upload.progress, onRemove: upload.remove, onRetry: upload.retry }}
       onAttachFiles={files => void upload.addFiles(files)} selection={selection}
       actions={<>
         <TooltipButton type="button" className="button-with-icon composer-icon-button composer-edit-cancel"
@@ -101,6 +101,7 @@ export default function ChatTurnEditForm({
           {actions.actionRunning ? <span className="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" /> : null}
         </ComposerSendButton>
       </>} />
+    {error ? <div className="chat-turn-edit-error" role="alert">{error}</div> : null}
     {actions.actionError ? <div className="chat-turn-edit-error" role="alert">{actions.actionError}</div> : null}
     <div className="chat-turn-action-warning">{t("chat.turn.rewindWarning")}</div>
   </form>;

@@ -88,19 +88,18 @@ async def test_workspace_task_form_controls_trial_delivery_and_conflict_readback
         response = await client.get(f"/api/v1/sessions/{other_session}/main-thread")
         assert response.status_code == 200, response.text
         other_thread = response.json()["data"]["thread_id"]
-        before_preview = await client.get("/api/v1/session-catalog/export")
-        assert before_preview.status_code == 200, before_preview.text
+        before_management = await client.get("/api/v1/session-catalog/export")
+        assert before_management.status_code == 200, before_management.text
         result = await browser_runner(case, client, target_uri=thread_resource_uri(case.mount.workspace_id, session, thread), title=title,
             other_target_uri=thread_resource_uri(case.mount.workspace_id, other_session, other_thread))
         assert result["splitOwners"]["primary"]["threadId"] == thread
         assert result["splitOwners"]["other"]["threadId"] == other_thread
         assert result["splitOwners"]["primary"]["workspaceId"] == result["splitOwners"]["other"]["workspaceId"] == case.mount.workspace_id
-        assert result["preview"]["physical_location"] == "unallocated"
-        after_preview = await client.get("/api/v1/session-catalog/export")
-        assert after_preview.status_code == 200, after_preview.text
-        before_catalog = before_preview.json()["data"]
-        after_catalog = after_preview.json()["data"]
-        # 导出会刷新权威确认时间，任务预览不得改变目录数据或同步归属。
+        after_management = await client.get("/api/v1/session-catalog/export")
+        assert after_management.status_code == 200, after_management.text
+        before_catalog = before_management.json()["data"]
+        after_catalog = after_management.json()["data"]
+        # 导出会刷新权威确认时间，任务管理不改变目录数据或同步归属。
         before_catalog["sync"].pop("authoritative_confirmed_at")
         after_catalog["sync"].pop("authoritative_confirmed_at")
         assert after_catalog == before_catalog

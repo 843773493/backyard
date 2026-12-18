@@ -4,7 +4,7 @@ import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback
 import TooltipButton from '../../../../web/src/components/overlays/TooltipButton.js';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/ConfigurationEntities.js';
+import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/configurationDefinition.js';
 import type { ConfigPlanModelOptionsDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
 import type { ModelReference } from '../../../../web/src/types/backend.js';
 import ModelReferencePicker, { type ModelReferenceChoice } from '../../../../web/src/components/settings/ModelReferencePicker.js';

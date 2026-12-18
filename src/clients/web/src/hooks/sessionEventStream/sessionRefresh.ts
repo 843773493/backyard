@@ -25,7 +25,7 @@ export async function refreshWorkspaceSessionList(
   apiPort: number,
   workspaceTarget: GatewayWorkspaceRequestTarget | null,
   setState: SetAppState,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; signal?: AbortSignal } = {},
 ): Promise<void> {
   if (!workspaceTarget) {
     throw new Error("刷新工作区会话列表时缺少 workspace_id");
@@ -36,11 +36,11 @@ export async function refreshWorkspaceSessionList(
     workspaceTarget,
     options,
   );
-  if (!isCurrentWorkspaceSessionListSnapshot(snapshot)) {
+  if (options.signal?.aborted || !isCurrentWorkspaceSessionListSnapshot(snapshot)) {
     return;
   }
   setState((previous) => {
-    if (!isCurrentWorkspaceSessionListSnapshot(snapshot)) {
+    if (options.signal?.aborted || !isCurrentWorkspaceSessionListSnapshot(snapshot)) {
       return previous;
     }
     const previousWorkspaceSessions =

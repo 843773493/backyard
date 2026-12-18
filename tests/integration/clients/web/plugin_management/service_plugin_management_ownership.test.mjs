@@ -568,7 +568,7 @@ test('批量开关保留各插件绑定版本，未绑定项采用所选版本�
       { id: 'excluded', instance_scope: pluginScope === 'gateway' ? 'workspace' : 'gateway' }] };
     for (const enabled of [true, false]) {
       const batches = [], confirmations = [], batchButtons = [{ enabled: true }, { enabled: true }];
-      const click = classCallback('ServicePluginPackagesView', 'renderPackages', 'setPluginBindings', {
+      const click = classCallback('ServicePluginPackagesView', 'drawPackages', 'setPluginBindings', {
         target, workspace, scope, pluginScope, matching, manifest, enabled, batchButtons,
         configurable: matching.map(plugin => ({ plugin, manifest })),
         pluginTarget: target, entryGatewayId: target.gateway_id,
@@ -593,7 +593,7 @@ test('批量开关保留各插件绑定版本，未绑定项采用所选版本�
 test('卸载菜单在发起确认与请求流程前立即禁用，结算后恢复', async () => {
   const uninstall = { enabled: true }, release = Promise.withResolvers();
   let operationStarted = false;
-  const click = classCallback('ServicePluginPackagesView', 'renderPackages', 'uninstallPackageFromView', {
+  const click = classCallback('ServicePluginPackagesView', 'drawPackages', 'uninstallPackageFromView', {
     uninstall, entryGatewayId: 'entry-gateway', pluginTarget: { gateway_id: 'gateway-original' },
     manifest: { package_id: 'sample', version: '1.0.0' }, uninstallPackageFromView: async () => {},
     group: { versions: [{ package_id: 'sample', version: '1.0.0' }] }, state: { lifecycle: { token: {} } },
@@ -658,7 +658,7 @@ test('来源保存结果未知且查询失败时保留原关联，不重放成�
   expect(result.error.message).toContain('original-operation');
 });
 
-test('旧操作结算不刷新用户已切换的范围，当前视图操作完成仍读取权威状态', async () => {
+test('插件视图成功后沿订阅更新，失败仅在原范围回读', async () => {
   const parsed = ts.createSourceFile(sourcePath, source, ts.ScriptTarget.Latest, true);
   const owner = parsed.statements.find(statement => statement.name?.text === 'ServicePluginPackagesView');
   const member = owner.members.find(member => ts.isMethodDeclaration(member) && member.name?.getText(parsed) === 'runOperation');
@@ -676,12 +676,12 @@ test('旧操作结算不刷新用户已切换的范围，当前视图操作完�
   await settled;
   expect(refreshes).toBe(0);
   await view.runOperation(async () => {});
-  expect(refreshes).toBe(1);
+  expect(refreshes).toBe(0);
   await view.runOperation(async () => { throw new Error('原操作失败'); });
   expect(errors).toHaveLength(1);
   expect(errors[0]).toBeInstanceOf(Error);
   expect(errors[0].message).toBe('原操作失败');
-  expect(refreshes).toBe(2);
+  expect(refreshes).toBe(1);
 });
 
 test('动作跟随来源绑定，pending 期望不被旧 active 状态覆盖，版本冲突不暴露参数或重启', async () => {

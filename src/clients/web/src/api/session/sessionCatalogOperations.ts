@@ -1,12 +1,13 @@
 import { consumeRealtimeSubscription } from "../stream/realtime";
-import {  defineRealtimeEvent } from "../../../../../shared/realtime.js";
-import type { APIResponse } from "../../types/backend";
+import { defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
+import { validateNavigationSnapshotDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import type { APIResponse, SessionCatalogNode } from "../../types/backend";
 import {
   gatewayWorkspaceRequestHeaders,
   requestJson,
   unwrapApiData,
 } from "../http";
-import type { NavigationSnapshotDTO, SessionCatalogPageDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { NavigationNodeUpdateDTO, NavigationSessionInsertionDTO, NavigationSnapshotDTO, SessionCatalogPageDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
 
 /**
@@ -137,8 +138,10 @@ export interface SessionCatalogNavigationEventsPage {
   cursor_gone: boolean;
 }
 
-export type SessionCatalogSnapshot = Omit<NavigationSnapshotDTO, "projection_revision"> & {
+export type SessionCatalogSnapshot = Omit<NavigationSnapshotDTO, "projection_revision" | "session_insertion" | "node_update"> & {
   projection_revision?: string | null;
+  session_insertion?: (Omit<NavigationSessionInsertionDTO, "node"> & { node: SessionCatalogNode }) | null;
+  node_update?: (Omit<NavigationNodeUpdateDTO, "node" | "parents"> & { node: SessionCatalogNode; parents: SessionCatalogNode[] }) | null;
 };
 
 const ENQUEUE_PATH = "/api/v1/session-catalog/operations:enqueue";
@@ -235,7 +238,7 @@ export async function listSessionCatalogNavigationEvents(
   ));
 }
 
-/** 目录版本通知复用同工作区的物理 SSE；每次连接先发布当前快照。 */
+/** 目录快照和普通创建增量共用工作区实时订阅；每次连接先发布当前快照。 */
 export function streamSessionCatalogSnapshots(
   port: number,
   workspaceTarget: GatewayWorkspaceRequestTarget,
@@ -246,7 +249,10 @@ export function streamSessionCatalogSnapshots(
     onConnected: options.onConnected,
     events: {
       session_navigation: defineRealtimeEvent(
-        (data, frame) => data as SessionCatalogSnapshot,
+        data => {
+          if (!validateNavigationSnapshotDTO(data)) throw new RealtimeProtocolError("会话目录推送格式无效");
+          return data as SessionCatalogSnapshot;
+        },
         options.onSnapshot,
       ),
     },

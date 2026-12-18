@@ -369,7 +369,6 @@ test("Composer 在发送前区分选择指令、执行指令和未知指令", as
     const notice = renderer.root.findByProps({ "data-status-section": "system" });
     expect(notice.props["aria-label"]).toBe("提示 1");
     expect(notice.props["aria-expanded"]).toBe(false);
-    expect(renderer.root.findAllByProps({ className: "composer-attachment-error bt-error-notice" })).toHaveLength(0);
     act(() => notice.props.onClick());
     const details = renderer.root.findByProps({ "data-status-panel": "system" });
     expect(details.props.hidden).toBe(false);

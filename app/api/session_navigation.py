@@ -382,8 +382,12 @@ async def cancel_workspace_copy(
 async def get_session_catalog_version(
     request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
+    after_catalog_revision: Annotated[int | None, Query(ge=0)] = None,
 ):
-    return APIResponse(data=service.version(), request_id=request_id)
+    result = service.version()
+    if after_catalog_revision is not None:
+        await service.add_navigation_delta(result, after_catalog_revision)
+    return APIResponse(data=result, request_id=request_id)
 
 
 catalog_discovery_router = APIRouter(

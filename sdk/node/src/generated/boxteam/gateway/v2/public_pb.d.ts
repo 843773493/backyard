@@ -3811,6 +3811,11 @@ export declare type GatewayWorkspaceListDTO = Message<"boxteam.gateway.v2.Gatewa
    * @generated from field: boxteam.gateway.v2.GatewaySearchWorkspaceOwnerDTO active_workspace = 3;
    */
   activeWorkspace?: GatewaySearchWorkspaceOwnerDTO | undefined;
+
+  /**
+   * @generated from field: optional string directory_cursor = 4;
+   */
+  directoryCursor?: string | undefined;
 };
 
 /**

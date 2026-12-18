@@ -3025,6 +3025,16 @@ export declare type SessionCatalogVersionDTO = Message<"boxteam.workspace.v2.Ses
    * @generated from field: string projection_revision = 3;
    */
   projectionRevision: string;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.NavigationSessionInsertionDTO session_insertion = 4;
+   */
+  sessionInsertion?: NavigationSessionInsertionDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.NavigationNodeUpdateDTO node_update = 5;
+   */
+  nodeUpdate?: NavigationNodeUpdateDTO | undefined;
 };
 
 /**
@@ -3081,6 +3091,68 @@ export declare type HistorySourceDirectoryPage = Message<"boxteam.workspace.v2.H
 export declare const HistorySourceDirectoryPageSchema: GenMessage<HistorySourceDirectoryPage>;
 
 /**
+ * @generated from message boxteam.workspace.v2.NavigationSessionInsertionDTO
+ */
+export declare type NavigationSessionInsertionDTO = Message<"boxteam.workspace.v2.NavigationSessionInsertionDTO"> & {
+  /**
+   * @generated from field: boxteam.workspace.v2.SessionCatalogNodeDTO node = 1;
+   */
+  node?: SessionCatalogNodeDTO | undefined;
+
+  /**
+   * @generated from field: int32 index = 2;
+   */
+  index: number;
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.NavigationSessionInsertionDTO.
+ * Use `create(NavigationSessionInsertionDTOSchema)` to create a new message.
+ */
+export declare const NavigationSessionInsertionDTOSchema: GenMessage<NavigationSessionInsertionDTO>;
+
+/**
+ * @generated from message boxteam.workspace.v2.NavigationNodeUpdateDTO
+ */
+export declare type NavigationNodeUpdateDTO = Message<"boxteam.workspace.v2.NavigationNodeUpdateDTO"> & {
+  /**
+   * @generated from field: boxteam.workspace.v2.SessionCatalogNodeDTO node = 1;
+   */
+  node?: SessionCatalogNodeDTO | undefined;
+
+  /**
+   * @generated from field: int32 index = 2;
+   */
+  index: number;
+
+  /**
+   * @generated from field: string operation_id = 3;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: optional string previous_parent_node_id = 4;
+   */
+  previousParentNodeId?: string | undefined;
+
+  /**
+   * @generated from field: bool replace_existing = 5;
+   */
+  replaceExisting: boolean;
+
+  /**
+   * @generated from field: repeated boxteam.workspace.v2.SessionCatalogNodeDTO parents = 6;
+   */
+  parents: SessionCatalogNodeDTO[];
+};
+
+/**
+ * Describes the message boxteam.workspace.v2.NavigationNodeUpdateDTO.
+ * Use `create(NavigationNodeUpdateDTOSchema)` to create a new message.
+ */
+export declare const NavigationNodeUpdateDTOSchema: GenMessage<NavigationNodeUpdateDTO>;
+
+/**
  * @generated from message boxteam.workspace.v2.NavigationSnapshotDTO
  */
 export declare type NavigationSnapshotDTO = Message<"boxteam.workspace.v2.NavigationSnapshotDTO"> & {
@@ -3108,6 +3180,16 @@ export declare type NavigationSnapshotDTO = Message<"boxteam.workspace.v2.Naviga
    * @generated from field: optional string projection_revision = 5;
    */
   projectionRevision?: string | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.NavigationSessionInsertionDTO session_insertion = 6;
+   */
+  sessionInsertion?: NavigationSessionInsertionDTO | undefined;
+
+  /**
+   * @generated from field: boxteam.workspace.v2.NavigationNodeUpdateDTO node_update = 7;
+   */
+  nodeUpdate?: NavigationNodeUpdateDTO | undefined;
 };
 
 /**
@@ -8565,6 +8647,16 @@ export declare type WorkspaceGitStatusDTO = Message<"boxteam.workspace.v2.Worksp
    * @generated from field: repeated boxteam.workspace.v2.WorkspaceGitUnsafeRepositoryDTO unsafe_repositories = 8;
    */
   unsafeRepositories: WorkspaceGitUnsafeRepositoryDTO[];
+
+  /**
+   * @generated from field: optional string status_cursor = 9;
+   */
+  statusCursor?: string | undefined;
+
+  /**
+   * @generated from field: optional bool partial = 10;
+   */
+  partial?: boolean | undefined;
 };
 
 /**

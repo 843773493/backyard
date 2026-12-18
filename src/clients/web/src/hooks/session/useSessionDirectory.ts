@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { observeSessionControl } from "../../api/session/sessions";
 import { errorMessage } from "../../utils/errorMessage";
 
-// 同一编辑器共享会话控制库的失效通知，各目录独立读取、取消和报告错误。
-export function useSessionControl(port: number, workspaceId: string, sessionId: string, enabled: boolean) {
+// 只观察当前视图依赖的会话目录，物理连接仍由 Gateway 实时入口共享。
+export function useSessionControl(port: number, workspaceId: string, sessionId: string, enabled: boolean, directory: 'child_threads' | 'teams' = 'child_threads') {
   const source = useMemo(() => enabled ? { port, workspaceId, sessionId } : null, [port, workspaceId, sessionId, enabled]);
   const [event, setEvent] = useState<{ source: SessionSource; error?: string }>();
   useEffect(() => {
@@ -11,11 +11,11 @@ export function useSessionControl(port: number, workspaceId: string, sessionId: 
     const controller = new AbortController();
     void observeSessionControl(source.port, source.workspaceId, source.sessionId, controller.signal, () => {
       if (!controller.signal.aborted) setEvent({ source });
-    }).catch(error => {
+    }, directory).catch(error => {
       if (!controller.signal.aborted) setEvent({ source, error: errorMessage(error) });
     });
     return () => controller.abort();
-  }, [source]);
+  }, [source, directory]);
   return source && event?.source === source ? event : null;
 }
 

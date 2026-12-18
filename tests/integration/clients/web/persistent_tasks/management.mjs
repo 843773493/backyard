@@ -213,7 +213,7 @@ try {
   assert(conflict);
   assert.deepEqual(errors, []);
   await page.screenshot({ path: path.join(artifacts, "task-management.png"), fullPage: true });
-  await writeFile(path.join(artifacts, "actual.json"), JSON.stringify({ taskId, initialization, conflict, preview, splitOwners, noPageErrors: true }, null, 2));
+  await writeFile(path.join(artifacts, "actual.json"), JSON.stringify({ taskId, initialization, conflict, splitOwners, noPageErrors: true }, null, 2));
 } catch (error) {
   if (page) {
     await page.screenshot({ path: path.join(artifacts, "failure.png"), fullPage: true });

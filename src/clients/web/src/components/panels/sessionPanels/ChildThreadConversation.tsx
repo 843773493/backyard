@@ -1,6 +1,6 @@
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t } from "../../../../../shared/core/i18n/index.js";
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useContext, useMemo } from "react";
 import { Virtuoso } from "react-virtuoso";
 import { chatTranscriptItems } from "../../chat/transcriptItems";
 import { useTurnBodyWindow } from "../../chat/useTurnBodyWindow";
@@ -19,9 +19,10 @@ import { turnUserNode } from "../../chat/transcriptItems";
 import { InternalExecutionActivity, TurnActivitySummary } from "../../chat/turn/TurnActivitySummary";
 import { TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptViewContext";
 import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
-import { ChatItemOwnerContext, copyItemAction, forkItemActions, useChatItemMenu } from "../../chat/itemContextMenu";
+import PanelFeedback from "../../feedback/PanelFeedback";
+import { ChatItemMenuContext, ChatItemOwnerContext, copyItemAction, forkItemActions, useChatItemMenu } from "../../chat/itemContextMenu";
 import MessageSubmissionRecovery from "../../composer/MessageSubmissionRecovery";
-import TooltipButton from "../../overlays/TooltipButton";
+import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import ContextNotice, { TurnLeadingContext } from "../../chat/ContextNotice";
 import { ForkOriginActions } from "../../chat/ForkOriginActions";
 
@@ -125,24 +126,33 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
 export default function ChildThreadConversation({ thread, conversation, onFork }: { thread: ChildThreadSummary; conversation: Conversation; onFork?: ForkPoint }) {
   const { snapshot } = conversation;
   const page = snapshot[snapshot.view];
+  const showMenu = useContext(ChatItemMenuContext);
+  const canReport = !!thread.report_turn_id && !!thread.report_status && thread.report_status !== "unknown";
+  const secondary = [
+    { id: "report", label: t("child.viewReport"), enabled: canReport, run: () => conversation.openReport() },
+    ...(onFork ? [{ id: "fork", label: t("child.fork"), enabled: true, run: () => onFork({}) }] : []),
+  ];
   const sendDisabled = conversation.submitBlocked !== null || snapshot.sending || !snapshot.draft.trim();
   return (
-    <section className="child-thread-conversation panel-feedback-host" aria-busy={snapshot.loading} aria-label={t("child.conversationAria", thread.title ?? thread.thread_id)} data-thread-id={thread.thread_id}>
+    <section className="child-thread-conversation" aria-busy={snapshot.loading} aria-label={t("child.conversationAria", thread.title ?? thread.thread_id)} data-thread-id={thread.thread_id}>
       <div className="child-thread-conversation-header">
-        <strong>{thread.title ?? t("child.conversation")}</strong>
+        <strong><TooltipText tooltip={thread.title ?? t("child.conversation")}>{thread.title ?? t("child.conversation")}</TooltipText></strong>
+        {snapshot.error && <PanelFeedback summary={failureSummary(snapshot.error)} message={snapshot.error} />}
         <button type="button" onClick={conversation.close} aria-label={t("child.closeAria")}>{t("child.close")}</button>
       </div>
       <div className="child-thread-conversation-actions">
-        <button type="button" onClick={() => void conversation.refresh()} disabled={snapshot.loading}><span className={`codicon codicon-refresh${snapshot.loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />{t("child.latest")}</button>
-        <button type="button" onClick={() => void conversation.openReport()} disabled={snapshot.loading || !thread.report_turn_id || !thread.report_status || thread.report_status === "unknown"}>{t("child.viewReport")}</button>
-        {onFork ? <button type="button" onClick={() => onFork({})}>{t("child.fork")}</button> : null}
+        <button type="button" onClick={() => void conversation.refresh()} disabled={snapshot.loading}><span className={`codicon codicon-refresh${snapshot.loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />{t(snapshot.view === "report" ? "child.backToHistory" : "child.refresh")}</button>
+        {secondary.map(action => <button key={action.id} className={showMenu ? "child-thread-secondary" : undefined}
+          type="button" disabled={snapshot.loading || !action.enabled} onClick={action.run}>{action.label}</button>)}
+        {showMenu && <TooltipButton type="button" className="child-thread-more" aria-haspopup="menu" disabled={snapshot.loading}
+          aria-label={t("child.moreActions")} tooltip={t("child.moreActions")} onClick={({ currentTarget }) =>
+            showMenu({ source: currentTarget, anchor: currentTarget, actions: secondary.map(action => ({ ...action, tooltip: action.label })) })}>
+          <span className="codicon codicon-ellipsis" aria-hidden="true" />
+        </TooltipButton>}
         {conversation.owner && <ForkOriginActions key={thread.thread_id} workspaceId={conversation.media.workspaceId}
           sessionId={conversation.owner.sessionId} threadId={thread.thread_id} />}
         {page?.has_before ? <button type="button" onClick={() => void conversation.loadEarlier()} disabled={snapshot.loading}>{t("child.earlier")}</button> : null}
       </div>
-      {snapshot.error ? <p className="panel-feedback failure-summary" role="alert">{failureSummary(snapshot.error)}</p> : null}
-
-
       <ChatItemOwnerContext.Provider value={conversation.owner}>
         <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={onFork}
           media={conversation.media}

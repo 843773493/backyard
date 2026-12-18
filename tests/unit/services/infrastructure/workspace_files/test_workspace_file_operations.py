@@ -411,10 +411,19 @@ async def test_durable_202_original_id_replay_and_terminal_directory_version(fil
     app.dependency_overrides[get_workspace_service] = lambda: case.service
     app.dependency_overrides[verify_local_token] = lambda: "测试已认证local-token"
     app.dependency_overrides[get_request_id] = lambda: "req_file_202"
-    command = await intent(case)
-    payload = {"name": "中文 空格.txt", "kind": "file", "intent": command.model_dump()}
+    listing = await case.service.list_files(path="target")
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://file.test") as client:
+            revision = await client.get("/api/v1/workspace/files/directory-revision", params={"path": listing.path, "scope": "workspace"})
+            assert revision.status_code == 200, revision.text
+            observed = revision.json()["data"]
+            assert observed == {"directory_key": listing.directory_key.model_dump(),
+                                "directory_revision": listing.directory_revision, "exists": True}
+            command = WorkspaceFileMutationIntentDTO(
+                client_operation_id="op_" + uuid4().hex, client_sequence=1,
+                directory_key=observed["directory_key"], expected_directory_revision=observed["directory_revision"],
+            )
+            payload = {"name": "中文 空格.txt", "kind": "file", "intent": command.model_dump()}
             response = await client.post("/api/v1/workspace/files/entries?path=target", json=payload)
             assert response.status_code == 202
             accepted = response.json()["data"]

@@ -10,6 +10,7 @@ import "../../../../src/clients/web/src/styles/foundation/theme.css";
 import "../../../../src/clients/web/src/styles/foundation/panelShared.css";
 import "../../../../src/clients/web/src/styles/session/agentSessionsPanel.css";
 import "../../../../src/clients/web/src/styles/foundation/workbenchLayout.css";
+import "../../../../src/clients/web/src/styles/workspace/fileTree.css";
 
 interface MeasurementConfig {
   gatewayPort: number;

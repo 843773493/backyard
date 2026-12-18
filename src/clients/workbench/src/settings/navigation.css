@@ -8,6 +8,13 @@
   min-width: 0;
 }
 
+/* 原生树的分组行固定为 42px，普通行与吸顶副本共用同一基线。 */
+.settings-editor.boxteam-settings > .settings-body .settings-tree-container .settings-editor-tree .settings-group-title-label {
+  padding-block: 9px;
+  line-height: 24px;
+  font-size: 18px;
+}
+
 .settings-editor.boxteam-settings .settings-tree-container > .no-results-message {
   display: none;
   padding: 12px 24px;
@@ -69,6 +76,7 @@
 
 /* 只有显式打开项目后，编辑器设置才有多个原生作用域。 */
 .settings-editor .settings-target-container[hidden],
+.settings-editor.boxteam-settings-software-update:not(.boxteam-settings-show-search) :is(.settings-category-context, .settings-target-container),
 .settings-editor.boxteam-business-settings .settings-target-container,
 .settings-editor.boxteam-settings-appearance:not(.boxteam-settings-show-search) .settings-target-container {
   display: none;

@@ -262,7 +262,12 @@ def test_development_templates_enable_development_capabilities_and_docker_gatewa
         "evaluate_expression",
     }
     assert debugging_tools <= _default_custom_tool_names(workspace)
-    assert "default_agent" not in workspace_dev and "agents" not in workspace_dev
+    assert "default_agent" not in workspace_dev
+    assert workspace["llm"]["providers"] == workspace["llm"]["model_plans"] == {}  # type: ignore[index]
+    assert workspace_dev["llm"]["providers"] and workspace_dev["llm"]["model_plans"]  # type: ignore[index]
+    assert workspace_dev["agents"] == {
+        agent_id: {"model_plan_id": "default"} for agent_id in workspace["agents"]  # type: ignore[attr-defined]
+    }
 
 
 def test_initialize_user_configuration_only_creates_missing_configs(

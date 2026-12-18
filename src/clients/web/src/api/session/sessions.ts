@@ -359,8 +359,8 @@ export async function compactSessionContext(
 
 /** 只观察会话控制库提交，具体清单由各业务模块读取。 */
 export async function observeSessionControl(port: number, workspaceId: string | null, sessionId: string,
-  signal: AbortSignal, changed: () => void): Promise<void> {
-  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/control/events`,
+  signal: AbortSignal, changed: () => void, directory: 'child_threads' | 'teams' = 'child_threads'): Promise<void> {
+  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/control/events${directory === 'teams' ? '?directory=teams' : ''}`,
     headers: workspaceHeader(workspaceId) }), { signal, events: {
       session_changed: defineRealtimeEvent((data, frame) => {
         const value = data;

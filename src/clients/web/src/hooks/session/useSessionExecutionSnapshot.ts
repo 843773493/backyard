@@ -83,12 +83,18 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       if (!controller.signal.aborted && ownerRef.current === owner)
         setState(previous => ({ ...previous, sessionExecutionSyncError: errorMessage(error) }));
     };
-    const refreshInputs = async (turnId: string, received = false) => {
+    let inputsRead: { turnId: string; revision: number; promise: Promise<void> } | undefined;
+    const refreshInputs = async (turnId: string, revision: number, received = false) => {
       const turn = readState().turnTimelinesByThreadScope?.get(currentThreadScopeKey)?.turnsById[turnId];
       // 已接收回执可先于活动 Turn 的首次读回；离开窗口的历史仍按需加载。
       if (turn?.bodyEvicted || (!turn && (!received || turnId !== activeTurnId))) return;
-      try { await refreshTurnInputs(turnId); }
-      catch (error) { reportError(error); }
+      if (inputsRead?.turnId === turnId && inputsRead.revision >= revision) return inputsRead.promise;
+      const promise = refreshTurnInputs(turnId).catch(error => {
+        if (inputsRead?.promise === promise) inputsRead = undefined;
+        reportError(error);
+      });
+      inputsRead = { turnId, revision, promise };
+      await promise;
     };
     const receiveSteer = async (receipt: ExecutionSteerReceiptDTO) => {
       if (controller.signal.aborted || ownerRef.current !== owner) return;
@@ -102,7 +108,7 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
       if (receipt.status === "pending") pendingSteers.set(receipt.operation_id, receipt);
       else pendingSteers.delete(receipt.operation_id);
       if (input?.steer && input.steer.revision >= receipt.revision) return;
-      if (!input) await refreshInputs(receipt.turn_id, true);
+      if (!input) await refreshInputs(receipt.turn_id, receipt.revision, true);
       setState(previous => {
         if (controller.signal.aborted || ownerRef.current !== owner) return previous;
         const current = previous.turnTimelinesByThreadScope?.get(currentThreadScopeKey);
@@ -153,11 +159,11 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
             }]);
             return next;
           });
-          void refreshInputs(nextTurnId);
+          void refreshInputs(nextTurnId, snapshotRevision);
         } else if (changed && nextTurnId) {
           // 队列版本也会在普通执行结束时推进。终态历史已沿原 Turn 结算，
           // 这里仅补读活动 Turn 内可能错过的补充输入。
-          void refreshInputs(nextTurnId);
+          void refreshInputs(nextTurnId, snapshotRevision);
         }
         const previous = pendingSteers;
         pendingSteers = new Map(snapshot.pending_steers.map(item => [item.operation_id, item]));

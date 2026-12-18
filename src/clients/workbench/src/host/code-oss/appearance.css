@@ -110,6 +110,7 @@
   --bt-widget-border: var(--vscode-widget-border);
   --bt-composer-input-background: var(--vscode-boxteam-chat-inputBackground);
   --bt-reading-background: var(--vscode-editorWidget-background);
+  --bt-sticky-background: rgb(from var(--bt-reading-background) r g b / 1);
   --bt-reading-foreground: var(--vscode-editorWidget-foreground);
   --bt-reading-muted: var(--vscode-descriptionForeground);
   --bt-button-secondary-border: var(--vscode-button-secondaryBorder, transparent);
@@ -155,6 +156,17 @@
 
 .settings-editor.boxteam-settings .boxteam-react-surface {
   background: transparent;
+}
+
+/* 树行的悬停和选中色可半透明，容器必须遮住下方滚动内容。 */
+.monaco-workbench .part:is(.sidebar, .auxiliarybar, .panel) .monaco-list .monaco-scrollable-element .monaco-tree-sticky-container {
+  background-color: var(--bt-sticky-background);
+}
+
+/* 内容区透出阅读底面，吸顶行则必须遮住滚过的表单，包括悬停和选中态。 */
+.settings-editor.boxteam-settings .settings-editor-tree .monaco-tree-sticky-container {
+  --vscode-editor-background: var(--bt-sticky-background);
+  --vscode-list-hoverBackground: var(--vscode-editor-background);
 }
 
 .monaco-workbench.boxteam-theme-background .part.editor > .content .gettingStartedContainer {

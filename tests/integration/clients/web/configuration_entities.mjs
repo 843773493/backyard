@@ -72,7 +72,7 @@ try {
   const sourceUrl = '/api/v1/config/sources/' + location.source_key;
   const original = (await api(sourceUrl, fixture)).data;
   const quick = page.locator('.quick-input-widget');
-  const options = page.locator('.action-widget:visible');
+  const dropdown = page.locator('.boxteam-search-dropdown:visible');
   const modal = page.locator('.monaco-dialog-box[role="dialog"]');
   const form = kind => page.locator(`.configuration-entities[data-definition-kind="${kind}"]`);
   const input = async value => {
@@ -748,7 +748,7 @@ try {
   await expect(thread.locator('.composer-model-pill')).toBeVisible({ timeout: 30000 });
   await thread.locator('.composer-model-pill').click();
   const planSourceRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === sourceUrl);
-  await options.getByRole('button', { name: '管理模型方案', exact: true }).click();
+  await dropdown.getByRole('button', { name: '管理模型方案', exact: true }).click();
   const planSourceResponse = await planSourceRead, planSourceDocument = await planSourceResponse.json();
   assert.equal(planSourceResponse.status(), 200);
   assert.equal(planSourceDocument.data.gateway_id, fixture.gatewayId);
@@ -794,7 +794,7 @@ try {
     }
   }
   result.phase = 'workspace-session-defaults';
-  const settingsOptions = page.locator('.boxteam-search-dropdown').getByRole('listbox');
+  const settingsOptions = dropdown.getByRole('listbox');
   await command('boxteam.settings.agents', location, 'coder');
   await expect(form('agents')).toBeVisible();
   const beforeDefaults = (await api(sourceUrl, fixture)).data;

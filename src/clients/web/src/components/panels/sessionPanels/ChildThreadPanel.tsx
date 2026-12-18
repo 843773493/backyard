@@ -159,83 +159,85 @@ export default function ChildThreadPanel({
               </div>
             </article>
           ) : null}
-          {displayedThreads.map((thread) => {
-            const isCurrent = thread.thread_id === activeThreadId;
-            const archive = thread.archive_operation;
-            const statusLabel = archive?.state === "running" ? t("thread.archive.stopping")
-              : archive?.state === "rejected" ? t("thread.archive.failed") : childThreadStatusLabel(thread.status);
-            const status = archive?.state === "running" ? "pending" : archive?.state === "rejected" ? "failed" : thread.status;
-            const title = thread.title ?? thread.thread_id;
-            const subtitle = [thread.subagent_type, formatDateTime(thread.created_at)]
-              .filter(Boolean).join(" · ");
-            const hasReport = Boolean(thread.report_turn_id && thread.report_status && thread.report_status !== "unknown");
-            const unreadReport = hasReport && conversation.isUnread(thread);
-            const reportLabel = t(unreadReport ? "child.newReport" : "child.report");
-            const runtime = thread.runtime;
-            const tooltip = [
-              t("child.openConversation", title),
-              subtitle,
-              statusLabel,
-              archive?.error_detail,
-              runtime && [
-                { cold: t("child.runtime.cold"), loading: t("child.runtime.loading"), resident: t("child.runtime.resident"),
-                  unloading: t("child.runtime.unloading") }[runtime.residency],
-                runtime.cold_eligible ? t("child.runtime.eligible") : "",
-                runtime.last_activity_at ? t("child.lastActivity", formatDateTime(runtime.last_activity_at)) : "",
-                runtime.idle_deadline ? t("child.idleDeadline", formatDateTime(runtime.idle_deadline)) : "",
-              ].filter(Boolean).join(" · "),
-              ...(runtime?.blockers.map(blocker => blocker.reason) ?? []),
-              thread.admission_state ? t("child.admission", thread.admission_state) : null,
-            ].filter(Boolean).join("\n");
-            return (
-              <article
-                key={thread.thread_id}
-                className="child-thread-item"
-                role="listitem"
-                data-start-status={thread.status}
-                data-thread-id={thread.thread_id}
-              >
-                <div className="child-thread-row">
-                  <ChildThreadRowButton
-                    type="button"
-                    className="child-thread-main button-with-icon"
-                    actions={() => [
-                      ...threadActions(thread.thread_id, archive?.state !== "running"),
-                      ...(archive?.state === "running" ? [] : [
-                        ...(onArchiveThread ? [{ id: "archiveThread", label: t("thread.archive.archiveThread"), tooltip: t("thread.archive.archiveThread"),
-                          run: () => onArchiveThread(thread.thread_id) }] : []),
-                        ...(onDeleteThread ? [{ id: "deleteThread", label: t("thread.deletion.action"), tooltip: t("thread.deletion.action"),
-                          run: () => onDeleteThread(thread.thread_id, title) }] : []),
-                      ]),
-                    ]}
-                    onMenuVisibility={visible => setMenuOrder(visible ? threads.map(item => item.thread_id) : null)}
-                    aria-current={isCurrent ? "page" : undefined}
-                    onClick={() => onOpenThread(thread)}
-                    tooltip={tooltip}
-                  >
-                    <span
-                      className={`child-thread-icon codicon ${copied?.id === thread.thread_id ? "codicon-check" : CHILD_THREAD_ICON}`}
-                      aria-hidden="true"
-                    />
-                    <span className="child-thread-copy">
-                      <strong>{title}</strong>
-                    </span>
-                    <span
-                      className={`child-thread-status ${childThreadStatusClass(status)}`}
+          <div className="child-thread-children" role="presentation">
+            {displayedThreads.map((thread) => {
+              const isCurrent = thread.thread_id === activeThreadId;
+              const archive = thread.archive_operation;
+              const statusLabel = archive?.state === "running" ? t("thread.archive.stopping")
+                : archive?.state === "rejected" ? t("thread.archive.failed") : childThreadStatusLabel(thread.status);
+              const status = archive?.state === "running" ? "pending" : archive?.state === "rejected" ? "failed" : thread.status;
+              const title = thread.title ?? thread.thread_id;
+              const subtitle = [thread.subagent_type, formatDateTime(thread.created_at)]
+                .filter(Boolean).join(" · ");
+              const hasReport = Boolean(thread.report_turn_id && thread.report_status && thread.report_status !== "unknown");
+              const unreadReport = hasReport && conversation.isUnread(thread);
+              const reportLabel = t(unreadReport ? "child.newReport" : "child.report");
+              const runtime = thread.runtime;
+              const tooltip = [
+                t("child.openConversation", title),
+                subtitle,
+                statusLabel,
+                archive?.error_detail,
+                runtime && [
+                  { cold: t("child.runtime.cold"), loading: t("child.runtime.loading"), resident: t("child.runtime.resident"),
+                    unloading: t("child.runtime.unloading") }[runtime.residency],
+                  runtime.cold_eligible ? t("child.runtime.eligible") : "",
+                  runtime.last_activity_at ? t("child.lastActivity", formatDateTime(runtime.last_activity_at)) : "",
+                  runtime.idle_deadline ? t("child.idleDeadline", formatDateTime(runtime.idle_deadline)) : "",
+                ].filter(Boolean).join(" · "),
+                ...(runtime?.blockers.map(blocker => blocker.reason) ?? []),
+                thread.admission_state ? t("child.admission", thread.admission_state) : null,
+              ].filter(Boolean).join("\n");
+              return (
+                <article
+                  key={thread.thread_id}
+                  className="child-thread-item"
+                  role="listitem"
+                  data-start-status={thread.status}
+                  data-thread-id={thread.thread_id}
+                >
+                  <div className="child-thread-row">
+                    <ChildThreadRowButton
+                      type="button"
+                      className="child-thread-main button-with-icon"
+                      actions={() => [
+                        ...threadActions(thread.thread_id, archive?.state !== "running"),
+                        ...(archive?.state === "running" ? [] : [
+                          ...(onArchiveThread ? [{ id: "archiveThread", label: t("thread.archive.archiveThread"), tooltip: t("thread.archive.archiveThread"),
+                            run: () => onArchiveThread(thread.thread_id) }] : []),
+                          ...(onDeleteThread ? [{ id: "deleteThread", label: t("thread.deletion.action"), tooltip: t("thread.deletion.action"),
+                            run: () => onDeleteThread(thread.thread_id, title) }] : []),
+                        ]),
+                      ]}
+                      onMenuVisibility={visible => setMenuOrder(visible ? threads.map(item => item.thread_id) : null)}
+                      aria-current={isCurrent ? "page" : undefined}
+                      onClick={() => onOpenThread(thread)}
+                      tooltip={tooltip}
                     >
-                      <span className="child-thread-status-label">{statusLabel}</span>
-                    </span>
-                  </ChildThreadRowButton>
-                  {hasReport ? (
-                    <TooltipButton type="button" className={`resource-icon-button child-thread-report-link${unreadReport ? " is-unread" : ""}`}
-                      aria-label={reportLabel} tooltip={reportLabel} onClick={() => conversation.selectThread(thread.thread_id, "report")}>
-                      <span className="codicon codicon-file" aria-hidden="true" />
-                    </TooltipButton>
-                  ) : null}
-                </div>
-              </article>
-            );
-          })}
+                      <span
+                        className={`child-thread-icon codicon ${copied?.id === thread.thread_id ? "codicon-check" : CHILD_THREAD_ICON}`}
+                        aria-hidden="true"
+                      />
+                      <span className="child-thread-copy">
+                        <strong>{title}</strong>
+                      </span>
+                      <span
+                        className={`child-thread-status ${childThreadStatusClass(status)}`}
+                      >
+                        <span className="child-thread-status-label">{statusLabel}</span>
+                      </span>
+                    </ChildThreadRowButton>
+                    {hasReport ? (
+                      <TooltipButton type="button" className={`resource-icon-button child-thread-report-link${unreadReport ? " is-unread" : ""}`}
+                        aria-label={reportLabel} tooltip={reportLabel} onClick={() => conversation.selectThread(thread.thread_id, "report")}>
+                        <span className="codicon codicon-file" aria-hidden="true" />
+                      </TooltipButton>
+                    ) : null}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
         </div>
       ) : null}
       {!loading && !error && loaded && conversation.selectionIntent && !conversation.selectedThread
@@ -276,7 +278,7 @@ export function ThreadDirectory({ archive, archiveButton, filter, setFilter, emp
       {archive.error && archive.items.length > 0 && <PanelFeedback message={archive.error}
         retry={() => void archive.read(archive.cursor)} retrying={archive.loading} />}
     </div>
-    <input type="search" className="archive-filter" aria-label={t('thread.archive.searchThreads')}
+    <input type="search" className="panel-search-input" aria-label={t('thread.archive.searchThreads')}
       placeholder={t('thread.archive.searchThreads')} value={filter} maxLength={512}
       onChange={event => setFilter(event.currentTarget.value)} />
     {archive.error && !archive.items.length && <ListFeedback kind="error" message={archive.error}

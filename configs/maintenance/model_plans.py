@@ -67,6 +67,19 @@ from configs.migrations.workspace.v4_sqlite_to_v5_sqlite import (
 from configs.runtime import read_jsonc_object, validate_config_document_payload
 
 _SOURCE_COMMIT = "436395bfd48c5558ea8acdd14d7cfdeb11292f69"
+# 候选顺序和身份来自固定 v4 来源，当前开发模板可独立调整。
+_SOURCE_DEFAULT_PLAN = {
+    "name": "通用方案",
+    "primary": {"provider_id": "primary", "model_id": "default"},
+    "fallbacks": [
+        {"provider_id": "backup_1", "model_id": "default"},
+        {"provider_id": "backup_2", "model_id": "default"},
+        {"provider_id": "backup_3", "model_id": "default"},
+        {"provider_id": "backup_4", "model_id": "default"},
+        {"provider_id": "newapi_deepseek", "model_id": "default"},
+        {"provider_id": "DeepSeek-V4.1-Flash", "model_id": "default"},
+    ],
+}
 ROLLOUT_MIGRATIONS: Annotated[
     dict[tuple[int, int], Callable[..., None]],
     "boxteam.migrations:rollout.schema",
@@ -131,7 +144,7 @@ def _prepare(home: Path, project: Path, workspaces: list[Path], backup: Path, *,
     inline = project / "configs/workspace_inline.jsonc"
     schema_file = project / "configs/workspace_schema.jsonc"
     schema = read_jsonc_object(schema_file)
-    default = read_jsonc_object(inline)["settings"]["workspace"]["llm"]["model_plans"]["default"]
+    default = _SOURCE_DEFAULT_PLAN
     user = home / "config/workspace.jsonc"
     local = home / "config/workspace_local.jsonc"
     files = [user, local, *(root / ".boxteam/workspace.jsonc" for root in workspaces)]
@@ -171,7 +184,7 @@ def _prepare(home: Path, project: Path, workspaces: list[Path], backup: Path, *,
         documents[service._source_uri_for_path(inline)] = read_jsonc_object(inline)
         graph = service._build_source_graph(source_documents=documents)
         for agent in graph.resolve_scope().settings["workspace"]["agents"].values():
-            if agent["model_plan_id"] != "default":
+            if agent.get("model_plan_id") != "default":
                 raise ValueError(f"dev 配置的 Agent 指向未登记迁移方案: {root}")
         service._llm_resolution.list_models(graph)
 

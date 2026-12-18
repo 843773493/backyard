@@ -1,4 +1,6 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
+import PanelFeedback from "../../feedback/PanelFeedback";
+import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import { useState, type ReactNode } from "react";
 import { formatDateTime } from "../../../utils/format";
 import type { ResourceThreadRef } from "../../../api/workspaceResources";
@@ -103,12 +105,12 @@ export default function ResourceTreeRow<Action extends ResourceDisplayAction>({
             aria-hidden="true"
           />
         </button>
-        <button
+        <TooltipButton
           type="button"
           className="resource-tree-main"
           disabled={busy}
           onClick={handleOpen}
-          title={`${title} · ${description}`}
+          tooltip={`${title} · ${description}`}
         >
           <span
             className={`resource-tree-kind codicon ${resourceKindIcon(resource.kind)}`}
@@ -121,89 +123,89 @@ export default function ResourceTreeRow<Action extends ResourceDisplayAction>({
           <span className={`resource-tree-status resource-status-${resource.status}`}>
             {selected ? t("resources.current") : resourceTreeStatus(resource)}
           </span>
-        </button>
+        </TooltipButton>
       </div>
 
       {expanded ? (
         <div className="resource-tree-detail">
           <div className="resource-tree-actions" aria-label={t("resources.actions", title)}>
             {canOpen && resource.kind === "terminal" ? (
-              <button
+              <TooltipButton
                 type="button"
                 className="resource-action-open"
                 disabled={busy}
                 onClick={handleOpen}
-                title={openLabel}
+                tooltip={openLabel}
                 aria-label={openLabel}
               >
                 <span className={`codicon ${extensionWindow ? "codicon-open-preview" : "codicon-terminal"}`} aria-hidden="true" />
-              </button>
+              </TooltipButton>
             ) : null}
             {canOpen && resource.kind === "terminal" && onOpenTerminalExtension ? (
-              <button
+              <TooltipButton
                 type="button"
                 className="resource-action-extension"
                 disabled={busy}
                 onClick={() => onOpenTerminalExtension(resource.resource_id)}
-                title={t("resources.open.extensionTerminal")}
+                tooltip={t("resources.open.extensionTerminal")}
                 aria-label={t("resources.open.extensionTerminal")}
               >
                 <span className="codicon codicon-open-preview" aria-hidden="true" />
-              </button>
+              </TooltipButton>
             ) : null}
             {canOpen && resource.kind === "browser" ? (
-              <button
+              <TooltipButton
                 type="button"
                 className="resource-action-open"
                 disabled={busy}
                 onClick={handleOpen}
-                title={openLabel}
+                tooltip={openLabel}
                 aria-label={openLabel}
               >
                 <span className="codicon codicon-open-preview" aria-hidden="true" />
-              </button>
+              </TooltipButton>
             ) : null}
           {resource.available_actions.map((action) => {
             const label = busy ? t("resources.busy") : actionLabelForKind(resource.kind, action);
             return (
-              <button
+              <TooltipButton
                 key={action}
                 type="button"
                 className={`resource-action-${action}`}
                 disabled={busy}
                 onClick={() => onControl(action)}
-                title={label}
+                tooltip={label}
                 aria-label={label}
               >
                 <span className={`codicon ${resourceActionIcon(action)}`} aria-hidden="true" />
-              </button>
+              </TooltipButton>
             );
           })}
             {resource.kind === "browser" && onReplaceBrowser &&
             (resource.status === "lost" || resource.available_actions.some(action => action === "resume")) ? (
-              <button
+              <TooltipButton
                 type="button"
                 className="resource-action-replace"
                 disabled={busy}
                 onClick={onReplaceBrowser}
-                title={t("resources.replaceBrowser")}
+                tooltip={t("resources.replaceBrowser")}
                 aria-label={t("resources.replaceBrowser")}
               >
                 <span className="codicon codicon-add" aria-hidden="true" />
-              </button>
+              </TooltipButton>
             ) : null}
           </div>
           {["terminal", "browser"].includes(resource.kind) ? <div className="resource-tree-lifecycle">
             <span>{t(resource.metadata.retention_scope === "workspace" ? "resources.retainedInWorkspace" : "resources.releaseWithThread")}</span>
             {resource.metadata.retention_scope === "thread" && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "promote")}>{t(resource.kind === "terminal" && typeof resource.metadata.command === "string" ? "resources.keepTerminalExecution" : "resources.keep")}</button> : null}
-            {resourceThreadAssociations(resource).filter((ref) => extensionWindow || previewContext === "workspace" || ref.session_id === resource.session_id).map((ref) => <span key={`${ref.session_id}/${ref.thread_id}`} title={`${ref.session_id} / ${ref.thread_id}`}>
-              {t("resources.thread", ref.thread_id.slice(-8))}
+            {resourceThreadAssociations(resource).filter((ref) => extensionWindow || previewContext === "workspace" || ref.session_id === resource.session_id).map((ref) => <span key={`${ref.session_id}/${ref.thread_id}`}>
+              <TooltipText tooltip={`${ref.session_id} / ${ref.thread_id}`}>{t("resources.thread", ref.thread_id.slice(-8))}</TooltipText>
               {onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "detach", ref)}>{t("resources.detach")}</button> : null}
             </span>)}
             {canAttachCurrent && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "attach")}>{t("resources.attach")}</button> : null}
-            {typeof resource.metadata.reclaim_at === "string" ? <span>{t("resources.reclaim", formatDateTime(resource.metadata.reclaim_at))} {t("resources.reclaimCancelHint")}</span> : null}
+            {typeof resource.metadata.reclaim_at === "string" ? <span><TooltipText tooltip={t("resources.reclaimCancelHint")}>{t("resources.reclaim", formatDateTime(resource.metadata.reclaim_at))}</TooltipText></span> : null}
             {lifecycleControl}
-            {typeof resource.metadata.error === "string" && resource.metadata.error ? <span className="failure-summary" role="alert">{failureSummary(resource.metadata.error)}</span> : null}
+            {typeof resource.metadata.error === "string" && resource.metadata.error ? <PanelFeedback summary={failureSummary(resource.metadata.error)} message={resource.metadata.error} /> : null}
           </div> : null}
           {metadataRows.length > 0 ? (
             <details className="resource-details">
@@ -211,13 +213,13 @@ export default function ResourceTreeRow<Action extends ResourceDisplayAction>({
               <div className="resource-tree-lifecycle">
                 <span>{t("resources.created", formatDateTime(resource.created_at) || t("resources.unknown"))}</span>
                 {resource.ended_at ? <span>{t("resources.ended", formatDateTime(resource.ended_at))}</span> : null}
-                <span title={resource.resource_id}>ID {resource.resource_id}</span>
+                <TooltipText tooltip={resource.resource_id}>ID {resource.resource_id}</TooltipText>
               </div>
               <button type="button" onClick={() => onCopy(resource.resource_id)}>
 
                 {t("resources.copyId")}
               </button>
-              <dl className="resource-detail-grid">
+              <dl className="resource-detail-grid property-list">
                 {metadataRows.map(([key, value]) => (
                   <div key={key} className="resource-detail-row">
                     <dt>{key}</dt>

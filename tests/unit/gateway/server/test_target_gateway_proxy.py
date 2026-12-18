@@ -152,7 +152,8 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
 
 
 @pytest.mark.parametrize(("method", "suffix"), [
-    ("GET", ""), ("GET", "/content"), ("HEAD", "/raw"), ("GET", "/raw"), ("POST", "/references"),
+    ("GET", ""), ("GET", "/content"), ("HEAD", "/raw"), ("GET", "/raw"),
+    ("GET", "/directory-revision"), ("POST", "/references"),
 ])
 async def test_workspace_file_browse_respects_federated_read_revocation(target_proxy: Proxy, method, suffix):
     state = target_proxy

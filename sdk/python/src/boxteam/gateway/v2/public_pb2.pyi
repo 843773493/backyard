@@ -1485,12 +1485,14 @@ class GatewayWorkspaceDTO(_message.Message):
     def __init__(self, workspace_id: _Optional[str] = ..., name: _Optional[str] = ..., backend_url: _Optional[str] = ..., connection_kind: _Optional[str] = ..., status: _Optional[str] = ..., active: _Optional[bool] = ..., managed: _Optional[bool] = ..., removable: _Optional[bool] = ..., system_default: _Optional[bool] = ..., runtime_action: _Optional[str] = ..., services: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., connection_error: _Optional[str] = ..., checked_at: _Optional[str] = ..., backend_generation: _Optional[str] = ..., affected_workspace_ids: _Optional[_Iterable[str]] = ..., gateway_id: _Optional[str] = ..., parent_workspace: _Optional[_Union[GatewaySearchWorkspaceOwnerDTO, _Mapping]] = ..., remote_gateways: _Optional[_Iterable[_Union[GatewayRemoteConnectionSummaryDTO, _Mapping]]] = ..., backend_id: _Optional[str] = ...) -> None: ...
 
 class GatewayWorkspaceListDTO(_message.Message):
-    __slots__ = ("items", "active_workspace")
+    __slots__ = ("items", "active_workspace", "directory_cursor")
     ITEMS_FIELD_NUMBER: _ClassVar[int]
     ACTIVE_WORKSPACE_FIELD_NUMBER: _ClassVar[int]
+    DIRECTORY_CURSOR_FIELD_NUMBER: _ClassVar[int]
     items: _containers.RepeatedCompositeFieldContainer[GatewayWorkspaceDTO]
     active_workspace: GatewaySearchWorkspaceOwnerDTO
-    def __init__(self, items: _Optional[_Iterable[_Union[GatewayWorkspaceDTO, _Mapping]]] = ..., active_workspace: _Optional[_Union[GatewaySearchWorkspaceOwnerDTO, _Mapping]] = ...) -> None: ...
+    directory_cursor: str
+    def __init__(self, items: _Optional[_Iterable[_Union[GatewayWorkspaceDTO, _Mapping]]] = ..., active_workspace: _Optional[_Union[GatewaySearchWorkspaceOwnerDTO, _Mapping]] = ..., directory_cursor: _Optional[str] = ...) -> None: ...
 
 class PortForwardProcessDTO(_message.Message):
     __slots__ = ("name", "pid")

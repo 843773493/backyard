@@ -64,6 +64,7 @@ from tests.support.rollout.context_registry import (
     restore_rollout_v42,
     restore_rollout_v46,
 )
+from tests.support.workspaces import write_model_fixture_inline
 from tests.unit.configs.conftest import LegacyGateway
 
 
@@ -828,7 +829,7 @@ def test_current_configuration_fanout_only_blocks_an_actual_migration(
 
 
 def test_gateway_upgrade_validates_workspace_source_environment_refs_as_configuration(
-    startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
 ) -> None:
     workspace = startup_home / "workspace"
     workspace.mkdir(parents=True)
@@ -837,7 +838,7 @@ def test_gateway_upgrade_validates_workspace_source_environment_refs_as_configur
     ])
     main()
     capsys.readouterr()
-    payload = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    payload = read_jsonc_object(write_model_fixture_inline(tmp_path / "workspace_inline.jsonc"))
     with WorkspaceStateStore(workspace_root=workspace) as store:
         source = store.sync_config_source(
             config_key="inline:0", uri=None, config_version=WORKSPACE_CONFIG_VERSION, presence="present",

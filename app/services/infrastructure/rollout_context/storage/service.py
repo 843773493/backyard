@@ -355,7 +355,8 @@ class RolloutStorage(
     def notify_thread_task_changed(self, session_id: str, thread_id: str) -> None:
         if thread_id != self.main_thread_id(session_id):
             control_path = self.fork_paths.session_node(session_id) / CONTROL_DATABASE_NAME
-            SessionControlStore.notify_change(control_path)
+            SessionControlStore.notify_change(control_path, topic="child_threads")
+            SessionControlStore.notify_change(control_path, topic="teams")
 
     def _is_removed_rollout_layout(self, root: Path) -> bool:
         return self._maintenance_owner._is_removed_rollout_layout(root)

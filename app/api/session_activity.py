@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import aclosing
+from typing import Annotated
 
 from boxteam_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -8,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.api.deps import (
+    get_session_service,
     get_workspace_activity_service,
     verify_local_token,
 )
@@ -18,6 +20,8 @@ from app.protocol.event_stream import (
 )
 from app.schemas.canonical_params import CanonicalSessionId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
+from app.schemas.internal_v2.session import SessionDTO
+from app.services.business.session_service import SessionService
 from app.services.infrastructure.workspace_state_store import (
     WorkspaceActivityCursorGoneError,
     WorkspaceActivityRecord,
@@ -32,6 +36,10 @@ class SessionActivityDTO(BaseModel):
     status: str
     summary: str
     occurred_at: str
+
+
+class SessionActivityEventDTO(SessionActivityDTO):
+    session: SessionDTO | None = None
 
 
 router = APIRouter(prefix="/session-catalog/events", tags=["session-catalog-events"])
@@ -50,11 +58,11 @@ def _dto(record: WorkspaceActivityRecord) -> SessionActivityDTO:
 
 @router.get("", response_model=APIResponse[CursorPage[SessionActivityDTO]])
 async def list_session_activity(
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    service: Annotated[WorkspaceActivityService, Depends(get_workspace_activity_service)],
     after: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=1000),
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    service: WorkspaceActivityService = Depends(get_workspace_activity_service),
 ):
     try:
         records = service.list(after=after, limit=limit + 1)
@@ -74,25 +82,33 @@ async def list_session_activity(
 
 @router.get("/stream")
 async def stream_session_activity(
-    after: int = Query(default=0, ge=0),
-    _: str = Depends(verify_local_token),
-    service: WorkspaceActivityService = Depends(get_workspace_activity_service),
+    _: Annotated[str, Depends(verify_local_token)],
+    service: Annotated[WorkspaceActivityService, Depends(get_workspace_activity_service)],
+    sessions: Annotated[SessionService, Depends(get_session_service)],
+    after: int | None = Query(default=None, ge=0),
 ):
     return StreamingResponse(
-        _stream_session_activity_events(service, after=after),
+        _stream_session_activity_events(service, sessions, after=after),
         media_type="application/x-ndjson",
         headers=EVENT_NO_CACHE_HEADERS,
     )
 
 
-async def _stream_session_activity_events(service: WorkspaceActivityService, *, after: int):
+async def _stream_session_activity_events(
+    service: WorkspaceActivityService, sessions: SessionService, *, after: int | None,
+):
+    if after is None:
+        after = service.latest_cursor()
+        yield encode_event("ready", {"cursor": after})
     async with aclosing(service.stream(after=after)) as stream:
         try:
             async for record in stream:
                 if record is None:
                     yield EVENT_HEARTBEAT
                     continue
-                payload = _dto(record)
+                payload = SessionActivityEventDTO(
+                    **_dto(record).model_dump(), session=await sessions.activity_session_summary(record.session_id),
+                )
                 yield encode_event("session_activity", payload, id=record.event_seq)
         except WorkspaceActivityCursorGoneError as error:
             yield encode_event("cursor_gone", {"message": str(error)})

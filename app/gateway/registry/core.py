@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
+from uuid import uuid4
 
 from app.core.identifier import validate_gateway_id
 from app.core.workspace_identity import validate_workspace_id
@@ -196,6 +197,8 @@ class RegistryCoreMixin:
         self._targets: dict[WorkspaceKey, WorkspaceTarget] = {}
         self._active_workspace: WorkspaceKey | None = None
         self._registry_revision = 0
+        self._directory_epoch = uuid4().hex
+        self._directory_sequence = 0
         self._order_customized = False
         self._runtimes: dict[str, WorkspaceRuntime] = {}
         self._backend_owners: dict[str, ManagedBackendOwner] = {}

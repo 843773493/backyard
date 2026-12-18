@@ -3,7 +3,7 @@
 .native-thread-conversation { height: 100%; display: flex; flex-direction: column; min-height: 0; overflow: clip; }
 .native-thread-conversation .chat-panel { flex: 1; min-height: 0; }
 .native-thread-conversation .composer { flex: 0 0 auto; }
-.native-thread-toolbar { container: bt-action-toolbar / inline-size; display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; min-height: var(--boxteam-thread-toolbar-height); padding: 0 8px; border-bottom: var(--bt-surface-border); background: var(--bt-surface-background); }
+.native-thread-toolbar { container: bt-action-toolbar / inline-size; display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; min-height: var(--boxteam-thread-toolbar-height); padding: 0 8px; border-bottom: var(--bt-surface-border); background: var(--bt-workspace-header-background); }
 .native-thread-toolbar button { background: transparent; border: 0; padding: 4px; }
 .native-thread-toolbar .native-thread-picker { max-width: min(70%, 320px); margin-right: auto; color: var(--bt-text-body); font: inherit; cursor: pointer; }
 .native-thread-cached-history { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: clip; }
@@ -15,7 +15,7 @@
 .native-thread-layout.has-resources > .native-thread-conversation { min-width: 280px; }
 .native-thread-resources { display: flex; flex: 1 1 0; flex-direction: column; min-width: 240px; border-left: var(--bt-surface-border); min-height: 0; container: thread-resources / inline-size; }
 .native-thread-resources[hidden] { display: none; }
-.native-thread-resources .auxiliary-panel { min-height: 0; flex: 1; }
+.native-thread-resources .thread-resource-panel { min-height: 0; flex: 1; }
 .native-file-tree-back { display: none; }
 .preserve-mounted-hidden { display: none !important; }
 
@@ -28,10 +28,8 @@
 }
 /* 文件仍在原资源区预览，窄时以预览取代树，关闭预览即回到树。 */
 @container thread-resources (width < 560px) {
-  .native-file-tree-back { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; min-height: 28px; padding: 4px 10px; border: 0; border-bottom: var(--bt-surface-border); background: transparent; color: var(--bt-text-primary); cursor: pointer; }
-  .workspace-editor-body.has-shared-preview > .auxiliary-panel { display: none; }
-  .workspace-file-preview-toolbar .workspace-preview-scope,
-  .workspace-file-preview-toolbar .workspace-preview-meta { display: none; }
+  .native-file-tree-back { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; min-height: 28px; padding: 4px 10px; border: 0; border-bottom: var(--bt-surface-border); background: var(--bt-reading-background); color: var(--bt-reading-foreground); cursor: pointer; }
+  .workspace-editor-body.has-shared-preview > .thread-resource-panel { display: none; }
 }
 
 

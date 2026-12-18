@@ -11,10 +11,13 @@ export async function getSessionResources(
   port: number,
   sessionId: string,
   workspaceId?: string | null,
+  resourceIds?: ReadonlySet<string>,
 ): Promise<SessionResourceList> {
+  const query = new URLSearchParams();
+  for (const id of resourceIds ?? []) query.append("resource_id", id);
   const data = await requestJson<APIResponse<SessionResourceList>>(
     port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/resources`,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/resources${query.size ? `?${query}` : ""}`,
     { headers: workspaceHeader(workspaceId) },
   );
   return unwrapApiData(data);

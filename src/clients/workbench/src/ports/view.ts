@@ -22,7 +22,7 @@ import { PortRenderer, describeRule, formatEndpoint, gridColumns, type GridDeleg
 import { createElement } from 'react';
 import { ReactSurface } from '../react/surface.js';
 import { PortEditor } from './editor.js';
-import workspaceStyle from '../../../web/src/styles/workspace/workspace.css?text';
+import workspaceStyle from '../../../web/src/styles/workspace/workspaceDialogs.css?text';
 import panelStyle from '../../../web/src/styles/foundation/panelShared.css?text';
 import editorStyle from './editor.css?text';
 import './view.css';

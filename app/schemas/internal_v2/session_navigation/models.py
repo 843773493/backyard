@@ -44,10 +44,24 @@ class SessionCatalogSyncDTO(BaseModel):
     error: str | None = None
 
 
+class NavigationSessionInsertionDTO(BaseModel):
+    node: SessionCatalogNodeDTO
+    index: int = Field(ge=0)
+
+
+class NavigationNodeUpdateDTO(NavigationSessionInsertionDTO):
+    operation_id: str
+    previous_parent_node_id: str | None = None
+    replace_existing: bool
+    parents: list[SessionCatalogNodeDTO]
+
+
 class SessionCatalogVersionDTO(BaseModel):
     workspace_id: str
     catalog_revision: int = Field(ge=0)
     projection_revision: str
+    session_insertion: NavigationSessionInsertionDTO | None = Field(default=None, exclude_if=lambda value: value is None)
+    node_update: NavigationNodeUpdateDTO | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SessionCatalogDiscoveryDTO(BaseModel):

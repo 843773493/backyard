@@ -122,6 +122,8 @@ class WorkspaceGitStatusDTO(_WorkspaceMetadataDTO):
     repositories: list[WorkspaceGitRepositoryDTO]
     parent: WorkspaceGitParentDTO | None = None
     unsafe_repositories: list[WorkspaceGitUnsafeRepositoryDTO] = Field(default_factory=list)
+    status_cursor: str | None = None
+    partial: bool = False
 
 
 class WorkspaceGitMergeDTO(_WorkspaceMetadataDTO):

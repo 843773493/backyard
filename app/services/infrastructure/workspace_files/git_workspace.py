@@ -106,6 +106,9 @@ class WorkspaceGit:
         self.paths = paths
         self._subscribers = 0
         self._generation = 0
+        self._status_epoch = uuid4().hex
+        self._full_status_generation = 0
+        self._repository_status_generations: dict[str, int] = {}
         self._refs_revision = 0
         self._repository_refs: dict[str, int] = {}
         self._refresh_revision = 0
@@ -137,12 +140,21 @@ class WorkspaceGit:
         if self._subscribers and self._notify_timer is None:
             self._notify_timer = asyncio.get_running_loop().call_later(_NOTIFICATION_DELAY, self._publish_change)
 
+    def _require_full_status(self) -> None:
+        self._generation += 1
+        self._full_status_generation = self._generation
+        self._repository_status_generations.clear()
+
     def _invalidate(self, *, repository_ids: Iterable[str] = (), layout: bool = False,
                     refs: bool = False, all_repositories: bool = False) -> None:
         ids = frozenset(repository_ids)
         if not (ids or layout or all_repositories):
             return
-        self._generation += 1
+        if layout or all_repositories:
+            self._require_full_status()
+        else:
+            self._generation += 1
+            self._repository_status_generations.update(dict.fromkeys(ids, self._generation))
         if all_repositories:
             self._snapshots.clear()
         elif ids:
@@ -867,13 +879,15 @@ class WorkspaceGit:
                      scan_depth: int = 1, ignored_folders: tuple[str, ...] = (),
                      scan_paths: tuple[str, ...] = (), submodule_limit: int = 10, worktree_limit: int = 0,
                      closed_repository_ids: frozenset[str] = frozenset(), ignored_repositories: tuple[str, ...] = (),
-                     ignore_submodules: bool = False, similarity_threshold: int = 50, status_limit: int = 10000) -> WorkspaceGitStatusDTO:
+                     ignore_submodules: bool = False, similarity_threshold: int = 50, status_limit: int = 10000,
+                     since: str | None = None) -> WorkspaceGitStatusDTO:
         settings = (scan_depth, ignored_folders, scan_paths, submodule_limit, worktree_limit, closed_repository_ids,
                     parent_repository_id, ignored_repositories)
         # 并发显式刷新共享一个已开始的权威读取。
         requested_refresh = self._refresh_revision
         async with self._reads:
             if refresh and requested_refresh == self._refresh_revision:
+                self._require_full_status()
                 self._layouts.clear()
                 self._snapshots.clear()
                 self._refs_revision += 1
@@ -882,6 +896,9 @@ class WorkspaceGit:
             for _ in range(3):
                 generation = self._generation
                 layout = self._layouts.get(settings)
+                epoch, _, prior = (since or "").partition(":")
+                revision = int(prior) if epoch == self._status_epoch and prior.isascii() and prior.isdecimal() else -1
+                partial = not refresh and layout is not None and self._full_status_generation <= revision <= generation
                 if layout is None:
                     layout = await run_sync_shielded(self._discover, *settings)
                 discovered, unsafe = layout
@@ -905,6 +922,9 @@ class WorkspaceGit:
                     raise GitComparisonChanged("原 Git 父仓库已变化或不在目标的访问范围内")
                 repositories = [repo for repo in discovered if repo.repository_id not in closed_repository_ids
                                 and (repo != parent_repo or parent_repository_id is not None)]
+                if partial:
+                    repositories = [repo for repo in repositories
+                                    if self._repository_status_generations.get(repo.repository_id, 0) > revision]
                 keys = [(repo, ignore_submodules, similarity_threshold or 50) for repo in repositories]
                 snapshots = {key: self._snapshots[key] for key in keys if key in self._snapshots}
                 missing = [key for key in keys if key not in snapshots]
@@ -918,10 +938,12 @@ class WorkspaceGit:
                     if len(self._layouts) >= 16:
                         self._layouts.clear()
                     self._layouts[settings] = layout
-                current = {repo.repository_id: repo.root for repo in repositories}
-                known = {identity: root for identity, root in self._known_repositories.items()
-                         if root not in current.values() and native_io_path(root / ".git").exists()}
-                self._known_repositories = known | current
+                if not partial:
+                    current = {repo.repository_id: repo.root for repo in repositories}
+                    roots = set(current.values())
+                    known = {identity: root for identity, root in self._known_repositories.items()
+                             if root not in roots and native_io_path(root / ".git").exists()}
+                    self._known_repositories = known | current
                 for key in keys:
                     if status_limit and len(snapshots[key].changes) > status_limit:
                         raise GitComparisonUnavailable(
@@ -929,7 +951,8 @@ class WorkspaceGit:
                             "提高该设置后刷新以读取完整仓库状态"
                         )
                 return WorkspaceGitStatusDTO(workspace_id=self.paths.workspace_id, parent=parent,
-                    repositories=[self._with_watch_state(key[0], snapshots[key]) for key in keys], unsafe_repositories=unsafe_candidates)
+                    repositories=[self._with_watch_state(key[0], snapshots[key]) for key in keys], unsafe_repositories=unsafe_candidates,
+                    status_cursor=f"{self._status_epoch}:{generation}", partial=partial)
             raise RuntimeError("Git 状态持续变化，未发布过期快照，请重试")
 
     def _comparison_target(self, repository_id: str, path: str,
@@ -1119,6 +1142,7 @@ class WorkspaceGit:
         if desired != self._configured:
             self._configured = desired
             self._configure.set()
+            self._require_full_status()
             self._schedule_change()
 
     def _with_watch_state(self, repo: WorkspaceGitRepository, snapshot: WorkspaceGitRepositoryDTO) -> WorkspaceGitRepositoryDTO:
@@ -1153,6 +1177,7 @@ class WorkspaceGit:
                 for root in self._configured.keys() - self._watch_tasks.keys():
                     self._watch_tasks[root] = asyncio.create_task(self._watch_repository(root, watcher),
                                                                   name=f"workspace-git-watch:{root}")
+                self._require_full_status()
                 self._schedule_change()
         finally:
             tasks = tuple(self._watch_tasks.values())
@@ -1201,4 +1226,5 @@ class WorkspaceGit:
         except (OSError, RuntimeError, ValueError, ForbiddenError, StopAsyncIteration) as error:
             detail = report_failure(error, detail=failure_detail(error, stage="workspace-git-watch", label=f"Git 实时刷新失败：{root}"))
             self._watch_state[root] = ("failed", detail)
+            self._require_full_status()
             self._schedule_change()

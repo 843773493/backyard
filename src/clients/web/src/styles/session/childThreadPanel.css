@@ -5,16 +5,18 @@
   border-top: var(--bt-surface-border);
 }
 
-.auxiliary-threads-body .child-thread-panel { border: 0; }
-.auxiliary-threads-body .child-thread-list { gap: 0; margin: 0; }
-.auxiliary-threads-body .child-thread-item { border: 0; border-radius: 0; background: transparent; }
-.auxiliary-threads-body .child-thread-copy strong { font-weight: normal; }
+.thread-resource-threads-body .child-thread-panel { height: 100%; border: 0; }
+.thread-resource-threads-body .child-thread-list { gap: 0; margin: 0; }
+.thread-resource-threads-body .child-thread-item { border: 0; border-radius: 0; background: transparent; }
+.thread-resource-threads-body .child-thread-copy strong { font-weight: normal; }
 .child-thread-archive { display: flex; justify-content: flex-end; align-items: center; gap: 4px; padding-bottom: 4px; }
-.child-thread-list .child-thread-owner-item {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--bt-panel-background);
+.child-thread-owner-item { flex: none; }
+.child-thread-list:has(> .child-thread-children) { overflow: hidden; }
+.child-thread-children {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  overflow: auto;
 }
 .child-thread-main[aria-current="page"] {
   --bt-button-hover-background: color-mix(in srgb, var(--bt-inactive-selection-background), var(--bt-inactive-selection-foreground) 8%);
@@ -140,6 +142,7 @@
 }
 
 .child-thread-conversation {
+  container-type: inline-size;
   margin: 8px;
   padding: 8px;
   border: var(--bt-surface-border);
@@ -155,7 +158,23 @@
   margin-bottom: 8px;
 }
 
-.child-thread-conversation-header strong { overflow-wrap: anywhere; }
+.child-thread-conversation-header { align-items: center; }
+.child-thread-conversation-header strong,
+.child-thread-conversation-actions .button-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.child-thread-conversation-header strong { flex: 1; }
+.child-thread-conversation-header button { flex: none; }
+.child-thread-conversation-actions { justify-content: flex-start; flex-wrap: wrap; }
+.child-thread-conversation-actions button { min-width: 0; max-width: 100%; }
+.child-thread-conversation-actions .child-thread-more { display: none; }
+@container (max-width: 360px) {
+  .child-thread-conversation-actions .child-thread-secondary { display: none; }
+  .child-thread-conversation-actions .child-thread-more { display: inline-flex; align-items: center; }
+}
 .child-thread-conversation-history { max-height: 420px; overflow: auto; }
 .child-thread-turn,
 .child-thread-report { padding: 8px 0; border-bottom: var(--bt-surface-border); }

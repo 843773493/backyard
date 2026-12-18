@@ -201,6 +201,13 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
     assert recovered.status_code == 200, recovered.text
     assert all(int(event["event_seq"]) > first_cursor for event in recovered.json()["data"]["items"])
 
+    async with activity_client.stream("GET", "/api/v1/session-catalog/events/stream", params={"after": first_cursor}) as response:
+        assert response.status_code == 200
+        frame = json.loads(await anext(response.aiter_lines()))
+        assert frame["event"] == "session_activity"
+        assert frame["data"]["session"]["session_id"] == frame["data"]["session_id"]
+        assert frame["data"]["session"]["title"] == "未打开会话失败"
+
     connection = sqlite3.connect(state_db)
     try:
         connection.execute("DELETE FROM workspace_activity")
@@ -212,3 +219,8 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
         params={"after": first_cursor, "limit": 100},
     )
     assert stale.status_code == 410, stale.text
+
+    async with activity_client.stream("GET", "/api/v1/session-catalog/events/stream") as response:
+        assert response.status_code == 200
+        ready = json.loads(await anext(response.aiter_lines()))
+        assert ready["event"] == "ready" and ready["data"]["cursor"] == events[-1]["event_seq"]

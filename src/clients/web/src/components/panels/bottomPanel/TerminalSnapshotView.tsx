@@ -1,5 +1,5 @@
 import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
-import { failureSummary } from "../../../../../shared/core/failurePresentation";
+import ListFeedback from "../../feedback/ListFeedback";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ITheme, Terminal } from "@xterm/xterm";
 import { t } from "../../../../../shared/core/i18n/index.js";
@@ -35,7 +35,7 @@ function historyOutput(text: string): string {
 }
 
 /** 只读回放终端快照，不连接 PTY，也不向后台发送输入或尺寸变更。 */
-export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
+export function TerminalSnapshotView({ apiPort, workspaceId, resourceId }: {
   apiPort: number; workspaceId: WorkspaceRequestSelection; resourceId: string;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -43,7 +43,8 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
   const terminalTheme = useContext(TerminalThemeContext);
   const themeRef = useRef(terminalTheme);
   themeRef.current = terminalTheme;
-  const [state, setState] = useState<"loading" | "ready" | { error: string }>("loading");
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<"loading" | "empty" | "ready" | { error: string }>("loading");
   useEffect(() => {
     const abort = new AbortController();
     const container = host.current!;
@@ -53,7 +54,7 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
     void getWorkspaceResource(apiPort, workspaceId, resourceId, abort.signal).then(async resource => {
       const metadata = resource.metadata;
       if (!metadata || typeof metadata.display_buffer !== "string") {
-        if (!abort.signal.aborted) setState("ready");
+        if (!abort.signal.aborted) setState("empty");
         return;
       }
       const runtime = await loadTerminalRuntime();
@@ -88,13 +89,14 @@ export function TerminalOutput({ apiPort, workspaceId, resourceId }: {
       setState("ready");
     }).catch((error: unknown) => { if (!abort.signal.aborted) setState({ error: errorMessage(error) }); });
     return () => { abort.abort(); resizeObserver?.disconnect(); terminalRef.current = undefined; terminal?.dispose(); container.replaceChildren(); };
-  }, [apiPort, workspaceId, resourceId]);
+  }, [apiPort, workspaceId, resourceId, attempt]);
   useEffect(() => {
     // 沿原 xterm 的更新入口重绘已有缓冲，不因主题变化重新读取或回放输出。
     if (terminalRef.current) terminalRef.current.options.theme = terminalTheme;
   }, [terminalTheme]);
-  return <section className="terminal-panel-final-output panel-feedback-host" aria-label={t("bottom.terminal.output")} aria-busy={state === "loading"}>
-    {typeof state === "object" ? <span className="panel-feedback failure-summary" role="alert">{failureSummary(state.error)}</span> : null}
+  return <section className="terminal-panel-final-output" aria-label={t("bottom.terminal.output")} aria-busy={state === "loading"}>
+    {typeof state === "object" && <ListFeedback kind="error" message={state.error} retry={() => setAttempt(n => n + 1)} />}
+    {state === "empty" && <ListFeedback kind="empty" icon="terminal" message={t("bottom.terminal.noSnapshot")} />}
     <div className="terminal-panel-output-screen" ref={host} />
   </section>;
 }

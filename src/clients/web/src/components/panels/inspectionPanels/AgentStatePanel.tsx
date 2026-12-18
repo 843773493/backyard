@@ -1,3 +1,4 @@
+import DiagnosticDetails from "../../feedback/DiagnosticDetails";
 import ListFeedback from '../../feedback/ListFeedback.js';
 import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
@@ -72,17 +73,8 @@ export default function AgentStatePanel({
         </div>
       ) : null}
       {invalidLines.length > 0 ? (
-        <div className="agent-state-invalid-lines bt-error-notice" role="alert">
-          <strong>
-            {t("inspection.state.invalidLines", formatNumber(invalidLines.length))}
-          </strong>
-          <details>
-            <summary className="bt-error-action">{t("inspection.state.invalidDetails")}</summary>
-            {invalidLines.map((line) => (
-              <code key={line.lineNumber}>{agentStateInvalidLineNote(line)}</code>
-            ))}
-          </details>
-        </div>
+        <DiagnosticDetails summary={t("inspection.state.invalidLines", formatNumber(invalidLines.length))}
+          label={t("inspection.state.invalidDetails")} text={invalidLines.map(agentStateInvalidLineNote).join("\n")} />
       ) : null}
       {error && !displayJsonl && <ListFeedback kind="error" message={t("inspection.state.failed") + " · " + error} />}
       {displayJsonl ? (

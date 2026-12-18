@@ -725,6 +725,8 @@ export interface SessionCatalogVersionDTO {
   workspace_id: string;
   catalog_revision: number;
   projection_revision: string;
+  session_insertion: NavigationSessionInsertionDTO | undefined;
+  node_update: NavigationNodeUpdateDTO | undefined;
 }
 
 export interface HistorySourceDirectoryRequest {
@@ -738,12 +740,28 @@ export interface HistorySourceDirectoryPage {
   next_cursor?: string | undefined;
 }
 
+export interface NavigationSessionInsertionDTO {
+  node: SessionCatalogNodeDTO | undefined;
+  index: number;
+}
+
+export interface NavigationNodeUpdateDTO {
+  node: SessionCatalogNodeDTO | undefined;
+  index: number;
+  operation_id: string;
+  previous_parent_node_id?: string | undefined;
+  replace_existing: boolean;
+  parents: SessionCatalogNodeDTO[];
+}
+
 export interface NavigationSnapshotDTO {
   workspace_id: string;
   catalog_revision: number;
   event_seq_watermark: number;
   generation: number;
   projection_revision?: string | undefined;
+  session_insertion: NavigationSessionInsertionDTO | undefined;
+  node_update: NavigationNodeUpdateDTO | undefined;
 }
 
 /** 工作区搜索的能力与生命周期；领域分页仍由原 owner 解释。 */
@@ -1970,6 +1988,8 @@ export interface WorkspaceGitStatusDTO {
   parent?: WorkspaceGitParentDTO | undefined;
   repositories: WorkspaceGitRepositoryDTO[];
   unsafe_repositories: WorkspaceGitUnsafeRepositoryDTO[];
+  status_cursor?: string | undefined;
+  partial?: boolean | undefined;
 }
 
 export interface WorkspaceGitMergeDTO {
@@ -9812,7 +9832,13 @@ export const SessionCatalogSyncDTO: MessageFns<SessionCatalogSyncDTO> = {
 };
 
 function createBaseSessionCatalogVersionDTO(): SessionCatalogVersionDTO {
-  return { workspace_id: "", catalog_revision: 0, projection_revision: "" };
+  return {
+    workspace_id: "",
+    catalog_revision: 0,
+    projection_revision: "",
+    session_insertion: undefined,
+    node_update: undefined,
+  };
 }
 
 export const SessionCatalogVersionDTO: MessageFns<SessionCatalogVersionDTO> = {
@@ -9821,6 +9847,10 @@ export const SessionCatalogVersionDTO: MessageFns<SessionCatalogVersionDTO> = {
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
       catalog_revision: isSet(object.catalog_revision) ? globalThis.Number(object.catalog_revision) : 0,
       projection_revision: isSet(object.projection_revision) ? globalThis.String(object.projection_revision) : "",
+      session_insertion: isSet(object.session_insertion)
+        ? NavigationSessionInsertionDTO.fromJSON(object.session_insertion)
+        : undefined,
+      node_update: isSet(object.node_update) ? NavigationNodeUpdateDTO.fromJSON(object.node_update) : undefined,
     };
   },
 
@@ -9835,6 +9865,12 @@ export const SessionCatalogVersionDTO: MessageFns<SessionCatalogVersionDTO> = {
     if (message.projection_revision !== "") {
       obj.projection_revision = message.projection_revision;
     }
+    if (message.session_insertion !== undefined) {
+      obj.session_insertion = NavigationSessionInsertionDTO.toJSON(message.session_insertion);
+    }
+    if (message.node_update !== undefined) {
+      obj.node_update = NavigationNodeUpdateDTO.toJSON(message.node_update);
+    }
     return obj;
   },
 
@@ -9846,6 +9882,12 @@ export const SessionCatalogVersionDTO: MessageFns<SessionCatalogVersionDTO> = {
     message.workspace_id = object.workspace_id ?? "";
     message.catalog_revision = object.catalog_revision ?? 0;
     message.projection_revision = object.projection_revision ?? "";
+    message.session_insertion = (object.session_insertion !== undefined && object.session_insertion !== null)
+      ? NavigationSessionInsertionDTO.fromPartial(object.session_insertion)
+      : undefined;
+    message.node_update = (object.node_update !== undefined && object.node_update !== null)
+      ? NavigationNodeUpdateDTO.fromPartial(object.node_update)
+      : undefined;
     return message;
   },
 };
@@ -9927,6 +9969,111 @@ export const HistorySourceDirectoryPage: MessageFns<HistorySourceDirectoryPage> 
   },
 };
 
+function createBaseNavigationSessionInsertionDTO(): NavigationSessionInsertionDTO {
+  return { node: undefined, index: 0 };
+}
+
+export const NavigationSessionInsertionDTO: MessageFns<NavigationSessionInsertionDTO> = {
+  fromJSON(object: any): NavigationSessionInsertionDTO {
+    return {
+      node: isSet(object.node) ? SessionCatalogNodeDTO.fromJSON(object.node) : undefined,
+      index: isSet(object.index) ? globalThis.Number(object.index) : 0,
+    };
+  },
+
+  toJSON(message: NavigationSessionInsertionDTO): unknown {
+    const obj: any = {};
+    if (message.node !== undefined) {
+      obj.node = SessionCatalogNodeDTO.toJSON(message.node);
+    }
+    if (message.index !== 0) {
+      obj.index = Math.round(message.index);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NavigationSessionInsertionDTO>, I>>(base?: I): NavigationSessionInsertionDTO {
+    return NavigationSessionInsertionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NavigationSessionInsertionDTO>, I>>(
+    object: I,
+  ): NavigationSessionInsertionDTO {
+    const message = createBaseNavigationSessionInsertionDTO();
+    message.node = (object.node !== undefined && object.node !== null)
+      ? SessionCatalogNodeDTO.fromPartial(object.node)
+      : undefined;
+    message.index = object.index ?? 0;
+    return message;
+  },
+};
+
+function createBaseNavigationNodeUpdateDTO(): NavigationNodeUpdateDTO {
+  return {
+    node: undefined,
+    index: 0,
+    operation_id: "",
+    previous_parent_node_id: undefined,
+    replace_existing: false,
+    parents: [],
+  };
+}
+
+export const NavigationNodeUpdateDTO: MessageFns<NavigationNodeUpdateDTO> = {
+  fromJSON(object: any): NavigationNodeUpdateDTO {
+    return {
+      node: isSet(object.node) ? SessionCatalogNodeDTO.fromJSON(object.node) : undefined,
+      index: isSet(object.index) ? globalThis.Number(object.index) : 0,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      previous_parent_node_id: isSet(object.previous_parent_node_id)
+        ? globalThis.String(object.previous_parent_node_id)
+        : undefined,
+      replace_existing: isSet(object.replace_existing) ? globalThis.Boolean(object.replace_existing) : false,
+      parents: globalThis.Array.isArray(object?.parents)
+        ? object.parents.map((e: any) => SessionCatalogNodeDTO.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: NavigationNodeUpdateDTO): unknown {
+    const obj: any = {};
+    if (message.node !== undefined) {
+      obj.node = SessionCatalogNodeDTO.toJSON(message.node);
+    }
+    if (message.index !== 0) {
+      obj.index = Math.round(message.index);
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.previous_parent_node_id !== undefined) {
+      obj.previous_parent_node_id = message.previous_parent_node_id;
+    }
+    if (message.replace_existing !== false) {
+      obj.replace_existing = message.replace_existing;
+    }
+    if (message.parents?.length) {
+      obj.parents = message.parents.map((e) => SessionCatalogNodeDTO.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<NavigationNodeUpdateDTO>, I>>(base?: I): NavigationNodeUpdateDTO {
+    return NavigationNodeUpdateDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<NavigationNodeUpdateDTO>, I>>(object: I): NavigationNodeUpdateDTO {
+    const message = createBaseNavigationNodeUpdateDTO();
+    message.node = (object.node !== undefined && object.node !== null)
+      ? SessionCatalogNodeDTO.fromPartial(object.node)
+      : undefined;
+    message.index = object.index ?? 0;
+    message.operation_id = object.operation_id ?? "";
+    message.previous_parent_node_id = object.previous_parent_node_id ?? undefined;
+    message.replace_existing = object.replace_existing ?? false;
+    message.parents = object.parents?.map((e) => SessionCatalogNodeDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
 function createBaseNavigationSnapshotDTO(): NavigationSnapshotDTO {
   return {
     workspace_id: "",
@@ -9934,6 +10081,8 @@ function createBaseNavigationSnapshotDTO(): NavigationSnapshotDTO {
     event_seq_watermark: 0,
     generation: 0,
     projection_revision: undefined,
+    session_insertion: undefined,
+    node_update: undefined,
   };
 }
 
@@ -9947,6 +10096,10 @@ export const NavigationSnapshotDTO: MessageFns<NavigationSnapshotDTO> = {
       projection_revision: isSet(object.projection_revision)
         ? globalThis.String(object.projection_revision)
         : undefined,
+      session_insertion: isSet(object.session_insertion)
+        ? NavigationSessionInsertionDTO.fromJSON(object.session_insertion)
+        : undefined,
+      node_update: isSet(object.node_update) ? NavigationNodeUpdateDTO.fromJSON(object.node_update) : undefined,
     };
   },
 
@@ -9967,6 +10120,12 @@ export const NavigationSnapshotDTO: MessageFns<NavigationSnapshotDTO> = {
     if (message.projection_revision !== undefined) {
       obj.projection_revision = message.projection_revision;
     }
+    if (message.session_insertion !== undefined) {
+      obj.session_insertion = NavigationSessionInsertionDTO.toJSON(message.session_insertion);
+    }
+    if (message.node_update !== undefined) {
+      obj.node_update = NavigationNodeUpdateDTO.toJSON(message.node_update);
+    }
     return obj;
   },
 
@@ -9980,6 +10139,12 @@ export const NavigationSnapshotDTO: MessageFns<NavigationSnapshotDTO> = {
     message.event_seq_watermark = object.event_seq_watermark ?? 0;
     message.generation = object.generation ?? 0;
     message.projection_revision = object.projection_revision ?? undefined;
+    message.session_insertion = (object.session_insertion !== undefined && object.session_insertion !== null)
+      ? NavigationSessionInsertionDTO.fromPartial(object.session_insertion)
+      : undefined;
+    message.node_update = (object.node_update !== undefined && object.node_update !== null)
+      ? NavigationNodeUpdateDTO.fromPartial(object.node_update)
+      : undefined;
     return message;
   },
 };
@@ -18059,7 +18224,14 @@ export const WorkspaceGitUnsafeRepositoryDTO: MessageFns<WorkspaceGitUnsafeRepos
 };
 
 function createBaseWorkspaceGitStatusDTO(): WorkspaceGitStatusDTO {
-  return { workspace_id: "", parent: undefined, repositories: [], unsafe_repositories: [] };
+  return {
+    workspace_id: "",
+    parent: undefined,
+    repositories: [],
+    unsafe_repositories: [],
+    status_cursor: undefined,
+    partial: undefined,
+  };
 }
 
 export const WorkspaceGitStatusDTO: MessageFns<WorkspaceGitStatusDTO> = {
@@ -18073,6 +18245,8 @@ export const WorkspaceGitStatusDTO: MessageFns<WorkspaceGitStatusDTO> = {
       unsafe_repositories: globalThis.Array.isArray(object?.unsafe_repositories)
         ? object.unsafe_repositories.map((e: any) => WorkspaceGitUnsafeRepositoryDTO.fromJSON(e))
         : [],
+      status_cursor: isSet(object.status_cursor) ? globalThis.String(object.status_cursor) : undefined,
+      partial: isSet(object.partial) ? globalThis.Boolean(object.partial) : undefined,
     };
   },
 
@@ -18090,6 +18264,12 @@ export const WorkspaceGitStatusDTO: MessageFns<WorkspaceGitStatusDTO> = {
     if (message.unsafe_repositories?.length) {
       obj.unsafe_repositories = message.unsafe_repositories.map((e) => WorkspaceGitUnsafeRepositoryDTO.toJSON(e));
     }
+    if (message.status_cursor !== undefined) {
+      obj.status_cursor = message.status_cursor;
+    }
+    if (message.partial !== undefined) {
+      obj.partial = message.partial;
+    }
     return obj;
   },
 
@@ -18105,6 +18285,8 @@ export const WorkspaceGitStatusDTO: MessageFns<WorkspaceGitStatusDTO> = {
     message.repositories = object.repositories?.map((e) => WorkspaceGitRepositoryDTO.fromPartial(e)) || [];
     message.unsafe_repositories =
       object.unsafe_repositories?.map((e) => WorkspaceGitUnsafeRepositoryDTO.fromPartial(e)) || [];
+    message.status_cursor = object.status_cursor ?? undefined;
+    message.partial = object.partial ?? undefined;
     return message;
   },
 };

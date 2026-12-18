@@ -6,7 +6,7 @@ import ts from '../../../../src/clients/workbench/node_modules/typescript/lib/ty
 import { parse, parseTree } from '../../../../src/clients/workbench/upstream/src/vs/base/common/json.js';
 import { applyEdits, setProperty } from '../../../../src/clients/workbench/upstream/src/vs/base/common/jsonEdit.js';
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
-import { definitionObject, definitionValue, localProfilePath } from '../../../../src/clients/web/src/components/settings/ConfigurationEntities.js';
+import { definitionObject, definitionValue, localProfilePath } from '../../../../src/clients/web/src/components/settings/configurationDefinition.js';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
 const run = await TestRunContext.fromTestFile('tests/integration/clients/web/settings_model_nodes.test.mjs').prepare();

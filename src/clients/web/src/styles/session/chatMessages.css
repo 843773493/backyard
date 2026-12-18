@@ -172,7 +172,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 
 .chat-history-page-footer { padding-bottom: 30px; }
 
-.chat-history-page-progress { position: absolute; z-index: 5; top: 4px; right: 12px; }
+.chat-history-page-progress { margin-inline: auto 12px; }
 
 .chat-transcript {
   flex: 1 1 auto;

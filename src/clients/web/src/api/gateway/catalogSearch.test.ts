@@ -39,7 +39,7 @@ test("目录消费者仅发一次明确 all，快页先发布并保留离线来�
   send("branch", { branch: branch(0) });
   for (let count = 0; !views.some(view => view.items.some(item => item.node_id === "folder-0")) && count < 100; count++) await Bun.sleep(1);
   expect(views.at(-1)?.items.some(item => item.node_id === "folder-0")).toBe(true);
-  expect(views.at(-1)?.workspaces.find(item => item.workspace_id === gatewayWorkspaceKey(owners[1]))?.status).toBe("searching");
+  expect(views.at(-1)?.workspaces.find(item => item.workspaceKey === gatewayWorkspaceKey(owners[1]))?.status).toBe("searching");
   const source = { kind: "gateway_catalog_mirror", updated_at: scope.resolved_at, stale: true, unavailable_reason: "目标断开" };
   send("page", { branch: branch(1), page: page(1), source });
   send("branch", { branch: branch(1) });
@@ -49,8 +49,10 @@ test("目录消费者仅发一次明确 all，快页先发布并保留离线来�
   expect(calls).toHaveLength(2);
   expect(calls.find(call => call.path === "/api/gateway/search")?.body).toMatchObject({ scope: { mode: "all" }, queries: [{ category: "catalog", allow_catalog_mirror: true }] });
   expect(views.at(-1)?.items.map(item => item.node_id)).toEqual(["gateway-folder", "folder-0", "folder-1"]);
-  expect(views.at(-1)?.workspaces[1]).toMatchObject({ workspace_id: gatewayWorkspaceKey(owners[1]), status: "stale", source });
-  expect(views.at(-1)?.items.at(-1)?.owner).toEqual(owners[1]);
+  expect(views.at(-1)?.workspaces[1]).toMatchObject({ workspaceKey: gatewayWorkspaceKey(owners[1]), status: "stale", source });
+  expect(views.at(-1)?.items[0]).toEqual({ node_kind: "workspace_folder", node_id: "gateway-folder",
+    name: "Needle folder", breadcrumb_names: ["Needle folder"], breadcrumb_node_ids: ["gateway-folder"] });
+  expect(views.at(-1)?.items.at(-1)).toMatchObject({ owner: owners[1], breadcrumb_names: ["Needle"] });
 });
 
 test("目录命中按完整 owner 解析目标，明确失败不改投活动目标", async () => {
@@ -63,7 +65,7 @@ test("目录命中按完整 owner 解析目标，明确失败不改投活动目�
     ] } }) : Response.json({ detail: { code: "owner_unavailable", message: "原目标已移除" } }, { status: 404 });
   });
   expect(await resolveCatalogSearchTarget(49_362, owners[1])).toBe(gatewayWorkspaceKey(owners[1]));
-  await expect(resolveCatalogSearchTarget(49_362, owners[1])).rejects.toThrow(/404/);
+  await expect(resolveCatalogSearchTarget(49_362, owners[1])).rejects.toMatchObject({ status: 404, message: "原目标已移除" });
   expect(calls).toBe(2);
 });
 

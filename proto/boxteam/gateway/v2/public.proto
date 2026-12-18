@@ -895,6 +895,7 @@ message GatewayWorkspaceListDTO {
   reserved "active_workspace_id";
   repeated GatewayWorkspaceDTO items = 2;
   GatewaySearchWorkspaceOwnerDTO active_workspace = 3;
+  optional string directory_cursor = 4;
 }
 
 message PortForwardProcessDTO {

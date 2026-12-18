@@ -5,7 +5,8 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import ModalDialog from "../overlays/ModalDialog";
 import { DialogActions } from "../overlays/WarmActionDialog";
 import type { GatewayWorkspace } from "../../types/backend";
-import { errorSummary } from "../../utils/errorMessage";
+import { TooltipText } from "../overlays/TooltipButton";
+import { errorDiagnostic, errorSummary } from "../../utils/errorMessage";
 
 interface WorkspaceRenameDialogProps {
   workspace: GatewayWorkspace | null;
@@ -59,19 +60,19 @@ export default function WorkspaceRenameDialog({
   };
 
   return (
-    <ModalDialog className="workspace-dialog" labelledBy="workspace-rename-dialog-title" initialFocus="input" busy={submitting} onClose={onClose}>
+    <ModalDialog className="workspace-dialog workspace-rename-dialog" labelledBy="workspace-rename-dialog-title" initialFocus="input" busy={submitting} onClose={onClose}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
           void handleSubmit();
         }}
       >
-        <header className="workspace-dialog-header workspace-dialog-heading">
+        <header className="workspace-dialog-header dialog-heading">
           <div>
             <h2 id="workspace-rename-dialog-title">{t("gateway.workspaceRename.title")}</h2>
-            <p title={workspace.workspace_id}>{workspace.workspace_id}</p>
+            <TooltipText className="workspace-rename-target" tabIndex={0} tooltip={workspace.name + "\n" + workspace.workspace_id}>{workspace.name}</TooltipText>
           </div>
-          {error ? <PanelFeedback message={errorSummary(error)} /> : null}
+          {error ? <PanelFeedback summary={errorSummary(error)} message={errorDiagnostic(error)} /> : null}
           <button
             type="button"
             className="workspace-dialog-icon-button"
@@ -79,10 +80,10 @@ export default function WorkspaceRenameDialog({
             onClick={onClose}
             disabled={submitting}
           >
-            ×
+            <span className="codicon codicon-close" aria-hidden="true" />
           </button>
         </header>
-        <div className="workspace-dialog-grid">
+        <div className="workspace-dialog-grid dialog-scroll-body">
           <label className="workspace-dialog-wide">
             <span>{t("gateway.workspaceRename.workspaceName")}</span>
             <input

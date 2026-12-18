@@ -7,6 +7,7 @@ import WorkspaceFileTree from "../../../../../src/clients/web/src/components/wor
 import "../../../../../src/clients/web/src/styles/foundation/theme.css";
 import "../../../../../src/clients/web/src/index.css";
 import "../../../../../src/clients/web/src/styles/foundation/workbenchLayout.css";
+import "../../../../../src/clients/web/src/styles/workspace/fileTree.css";
 import type { WorkspaceFileNode } from "../../../../../src/clients/web/src/types/backend";
 import { gatewayWorkspaceKey } from "../../../../../src/clients/web/src/api/workspaceIdentity";
 

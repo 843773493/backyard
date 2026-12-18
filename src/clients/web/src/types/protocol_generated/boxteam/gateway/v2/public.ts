@@ -880,6 +880,7 @@ export interface GatewayWorkspaceDTO {
 export interface GatewayWorkspaceListDTO {
   items: GatewayWorkspaceDTO[];
   active_workspace: GatewaySearchWorkspaceOwnerDTO | undefined;
+  directory_cursor?: string | undefined;
 }
 
 export interface PortForwardProcessDTO {
@@ -6880,7 +6881,7 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
 };
 
 function createBaseGatewayWorkspaceListDTO(): GatewayWorkspaceListDTO {
-  return { items: [], active_workspace: undefined };
+  return { items: [], active_workspace: undefined, directory_cursor: undefined };
 }
 
 export const GatewayWorkspaceListDTO: MessageFns<GatewayWorkspaceListDTO> = {
@@ -6892,6 +6893,7 @@ export const GatewayWorkspaceListDTO: MessageFns<GatewayWorkspaceListDTO> = {
       active_workspace: isSet(object.active_workspace)
         ? GatewaySearchWorkspaceOwnerDTO.fromJSON(object.active_workspace)
         : undefined,
+      directory_cursor: isSet(object.directory_cursor) ? globalThis.String(object.directory_cursor) : undefined,
     };
   },
 
@@ -6902,6 +6904,9 @@ export const GatewayWorkspaceListDTO: MessageFns<GatewayWorkspaceListDTO> = {
     }
     if (message.active_workspace !== undefined) {
       obj.active_workspace = GatewaySearchWorkspaceOwnerDTO.toJSON(message.active_workspace);
+    }
+    if (message.directory_cursor !== undefined) {
+      obj.directory_cursor = message.directory_cursor;
     }
     return obj;
   },
@@ -6915,6 +6920,7 @@ export const GatewayWorkspaceListDTO: MessageFns<GatewayWorkspaceListDTO> = {
     message.active_workspace = (object.active_workspace !== undefined && object.active_workspace !== null)
       ? GatewaySearchWorkspaceOwnerDTO.fromPartial(object.active_workspace)
       : undefined;
+    message.directory_cursor = object.directory_cursor ?? undefined;
     return message;
   },
 };

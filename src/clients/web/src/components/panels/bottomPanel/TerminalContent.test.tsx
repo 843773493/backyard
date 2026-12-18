@@ -4,7 +4,7 @@ import React from "react";
 import { act, create as createRenderer, type ReactTestRenderer } from "react-test-renderer";
 import type { WorkspaceResourceDTO } from "../../../api/workspaceResources";
 import { TerminalContent } from "./TerminalContent";
-import { TerminalOutput } from "./TerminalOutput";
+import { TerminalSnapshotView } from "./TerminalSnapshotView";
 import { publishResourceAppearance } from "../../../hooks/workspace/useResourceAppearance";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
@@ -380,11 +380,11 @@ describe("TerminalContent 终端连接兜底", () => {
       status: "completed", metadata: { title: "单次命令", last_command: "pwd", exit_code: 0 } }]);
     expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     expect(findFrameFallback(renderer)).toBeUndefined();
-    expect(renderer.root.findByType(TerminalOutput).props.resourceId).toBe("term_completed");
+    expect(renderer.root.findByType(TerminalSnapshotView).props.resourceId).toBe("term_completed");
     const row = renderer.root.findByProps({ "data-resource-id": "term_completed" });
     const button = row.findAllByType("button")[0]!;
     expect(textOf(button.props.children)).toContain("命令已结束");
-    expect(button.props.title).toContain("工作区保留");
+    expect(button.props.title).toContain("由工作区管理");
     act(() => renderer.unmount());
   });
 
@@ -398,7 +398,7 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => { renderer = create(<TerminalContent {...panelProps(items)} selectedId="terminal_old" />); });
     expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     expect(findFrameFallback(renderer)).toBeUndefined();
-    expect(renderer.root.findByType(TerminalOutput).props.resourceId).toBe("terminal_old");
+    expect(renderer.root.findByType(TerminalSnapshotView).props.resourceId).toBe("terminal_old");
     expect(renderer.root.findAllByProps({ className: "terminal-panel-history-status" })).toHaveLength(0);
     const list = renderer.root.findByProps({ className: "terminal-panel-list" });
     const rows = list.findAll(node => node.type === "button" && String(node.props.className).split(" ").includes("terminal-panel-list-item"));
@@ -411,7 +411,7 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => renderer.update(<TerminalContent {...panelProps(items)} selectedId="terminal_live" />));
     expect(renderedFrame(renderer).src).toContain("terminal_live");
     expect(renderer.root.findAllByType("details")).toHaveLength(0);
-    expect(renderer.root.findAllByType(TerminalOutput)).toHaveLength(0);
+    expect(renderer.root.findAllByType(TerminalSnapshotView)).toHaveLength(0);
     act(() => renderer.unmount());
   });
 

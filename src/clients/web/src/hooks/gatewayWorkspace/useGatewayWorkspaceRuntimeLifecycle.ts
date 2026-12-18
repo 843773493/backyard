@@ -82,7 +82,7 @@ export function useGatewayWorkspaceRuntimeLifecycle({
       setState((prev) => {
         if (!generationIsCurrent()) return prev;
         return {
-          ...withFreshGatewayWorkspaceList(prev, workspaces.items),
+          ...withFreshGatewayWorkspaceList(prev, workspaces),
           ...(activeWorkspaceIsListed && selectionIsCurrent() ? activeGatewayWorkspaceFields(workspaces) : {}),
           ...(!activeWorkspaceIsListed ? { gatewayWorkspacesStale: true } : {}),
         };
@@ -224,7 +224,7 @@ export function useGatewayWorkspaceRuntimeLifecycle({
       try {
         await runGatewayWorkspaceListTask(() => apiProbeExternalGatewayWorkspace(resolvedApiPort, workspaceId), (workspaces) => {
           setState((prev) => ({
-            ...withFreshGatewayWorkspaceList(prev, workspaces.items),
+            ...withFreshGatewayWorkspaceList(prev, workspaces),
             ...(selectionIntent === selectionIntentRef.current ? activeGatewayWorkspaceFields(workspaces) : {}),
           }));
         });

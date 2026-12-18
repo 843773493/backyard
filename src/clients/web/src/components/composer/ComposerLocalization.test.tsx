@@ -119,7 +119,7 @@ process.stdout.write(JSON.stringify({actions, model, invalid, tools, goal, usage
     expect(output.resourceStatus).toBe(locale === 'en' ? 'Disconnected (lost)' : '已断开 (lost)');
     expect(output.resourceGroup).toBe('attention');
     expect(output.unknownResourceStatus).toBe('原始未知状态');
-    expect(output.child).toContain(locale === 'en' ? 'Latest conversation' : '最新对话');
+    expect(output.child).toContain(locale === 'en' ? 'Refresh conversation' : '刷新对话');
     expect(output.child).toContain('"aria-busy":true');
     expect(output.child).toContain(locale === 'en' ? 'Send to child Thread' : '发送到子线程');
     expect(output.child).toContain('用户子线程 {0}');

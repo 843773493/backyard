@@ -358,6 +358,7 @@ class WorkspaceBrowser extends Disposable {
     let connected = false;
     let disconnected = false;
     let refresh = false;
+    let baselineQuery: string | undefined;
     const request = this.readStatus = async (force = false) => {
       if (controller.signal.aborted) return;
       refresh ||= force;
@@ -369,7 +370,6 @@ class WorkspaceBrowser extends Disposable {
           try {
             const parent = this.openedParent(selectedKey, this.snapshot.status);
             const params = new URLSearchParams();
-            if (refresh) params.set('refresh', 'true');
             if (parent) params.set('parent_repository_id', parent);
             for (const closed of this.closedRepositories(selectedKey)) params.append('closed_repository_id', closed.repository_id);
             for (const path of this.configuration.getValue<string[]>('git.ignoredRepositories').slice(0, 128)) {
@@ -409,11 +409,23 @@ class WorkspaceBrowser extends Disposable {
             ]);
             params.delete('scan_path');
             for (const path of [...paths].slice(0, 128)) params.append('scan_path', path);
+            const query = params.toString();
+            const baseline = this.snapshot.status;
+            const cursor = !refresh && query === baselineQuery ? baseline?.status_cursor : undefined;
+            if (refresh) params.set('refresh', 'true');
+            if (cursor) params.set('since', cursor);
             refresh = false;
-            const status = await gateway.request<WorkspaceGitStatusDTO>(
+            let status = await gateway.request<WorkspaceGitStatusDTO>(
               '/api/v1/workspace/git/status' + (params.size ? '?' + params : ''), { signal: controller.signal }, requestKey);
             if (status.workspace_id !== target.workspace_id) throw new Error(t('workbench.git.ownerMismatch'));
             if (!controller.signal.aborted && captured === generation) {
+              if (status.partial) {
+                if (!cursor || !baseline) throw new Error(t('workbench.git.ownerMismatch'));
+                const changed = new Map(status.repositories.map(repository => [repository.repository_id, repository]));
+                status = { ...status, partial: false, repositories: baseline.repositories.map(repository =>
+                  changed.get(repository.repository_id) ?? repository) };
+              }
+              baselineQuery = query;
               this.publish({ ...this.snapshot, status, gitError: disconnected ? t('workbench.files.gitReconnecting') : undefined });
               if (this.openedParent(selectedKey, status) !== parent) generation++;
             }
@@ -425,12 +437,11 @@ class WorkspaceBrowser extends Disposable {
         } while (!controller.signal.aborted && captured !== generation);
       })().finally(() => { inFlight = undefined; });
     };
-    void request();
     void streamWorkspaceFileEvents(0, [], {
       workspaceId: requestKey, gitStatusWorkspaceId: target.workspace_id, signal: controller.signal,
       onReady: () => {
         disconnected = false;
-        if (connected) void request(true);
+        void request(connected);
         connected = true;
       },
       onBatch: () => { void request(); },

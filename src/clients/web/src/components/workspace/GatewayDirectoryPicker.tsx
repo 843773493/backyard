@@ -7,7 +7,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 
 import { browseGatewayLocalDirectories } from "../../gatewayApi";
 import type { GatewayDirectoryList } from "../../types/backend";
-import { errorSummary } from "../../utils/errorMessage";
+import { errorDiagnostic, errorSummary } from "../../utils/errorMessage";
 
 export interface GatewayDirectorySelection {
   path: string;
@@ -208,7 +208,9 @@ export default function GatewayDirectoryPicker({
             onKeyDown={event => {
               if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
             }} />
-          {error ? <PanelFeedback message={errorSummary(error)} /> : null}
+          {error ? <PanelFeedback summary={errorSummary(error)} message={connectionId
+            ? t("gateway.workspaceDetails.directoryFailed", locationLabel ?? title, connectionId, errorDiagnostic(error))
+            : errorDiagnostic(error)} /> : null}
           <TooltipButton type="submit" className="workspace-add-icon-button" aria-label={goLabel} tooltip={goLabel}
             disabled={submitting || confirming || !draft?.text.trim()}>
             <span className="codicon codicon-arrow-right" aria-hidden="true" />

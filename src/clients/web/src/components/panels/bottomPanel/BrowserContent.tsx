@@ -1,3 +1,4 @@
+import TooltipButton from "../../overlays/TooltipButton";
 import PanelFeedback from '../../feedback/PanelFeedback.js';
 import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
 import type { RenderPanelToolbar } from "./PanelToolbar";
@@ -11,7 +12,7 @@ import { copyTextToClipboard } from "../../../utils/clipboard";
 import { errorMessage } from "../../../utils/errorMessage";
 import ResourceTreeRow from "../resourceTree/ResourceTreeRow";
 import WorkspaceRuntimePreviewArea from "../../workspace/WorkspaceRuntimePreviewArea";
-import { BrowserActivityList } from "../../workspace/BrowserActivity";
+import { BrowserActivityList } from "../../workspace/BrowserActivityDialog";
 import { useWarmConfirm } from "../../shell/WarmConfirmProvider";
 
 function browserRuntimeLabel(resource: WorkspaceResourceDTO) {
@@ -100,7 +101,7 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
         disabled: controller.isPersistentBrowserPending, run: openPersistentBrowser },
       { id: 'refresh', kind: 'action', primary: true, label: t("bottom.browser.refreshWorkspace"), icon: 'refresh',
         disabled: controller.loading, run: () => controller.refresh() },
-      { id: 'captures', kind: 'action', label: '截图与录制…', icon: 'folder-opened', run: onBrowseCaptures },
+      { id: 'captures', kind: 'action', label: t("bottom.browser.captures"), icon: 'folder-opened', run: onBrowseCaptures },
       { id: 'retention', kind: 'select', label: t("bottom.browser.retentionScope"), icon: 'pin', value: retention,
         options: [{ value: 'workspace', label: t("bottom.common.keepForWorkspace") }, { value: 'thread', label: t("bottom.common.temporaryBrowser") }],
         onChange: value => setRetention(value as 'thread' | 'workspace') },
@@ -110,20 +111,23 @@ export function BrowserContent({ controller, workspaceId, currentThread, active,
         message={[problem, threadOnly && t("bottom.browser.threadOnlyNotice")].filter(Boolean).join("\n")} />
     </div>}
     <div className="workspace-browser-content">
+      {active && preview && <TooltipButton className="browser-return-to-list" type="button"
+        tooltip={t("bottom.browser.list")} aria-label={t("bottom.browser.list")} onClick={() => onSelect(null)}>
+        <span className="codicon codicon-list-unordered" aria-hidden="true" />
+      </TooltipButton>}
       <div className="resource-tree workspace-browser-list" role="tree" aria-label={t("bottom.browser.list")}>
         {controller.items.map(resource => <ResourceTreeRow key={resource.resource_id} resource={workspaceResourceDisplay(resource)}
           selected={resource.resource_id === selectedId} busy={controller.isResourceBusy(resource)} previewContext="workspace"
           lifecycleControl={resource.metadata?.persistent !== true ? <>
             <span>{browserRuntimeLabel(resource)}</span>
             {resource.available_actions.includes("resource-policy") ? <>
-              <button type="button" disabled={controller.isResourceBusy(resource)} aria-pressed={resource.metadata?.resource_policy === "keep_alive"}
+              <TooltipButton type="button" tooltip={t("bottom.browser.keepRunningHint")} disabled={controller.isResourceBusy(resource)} aria-pressed={resource.metadata?.resource_policy === "keep_alive"}
                 onClick={() => { void controller.setBrowserPolicy(resource,
                   resource.metadata?.resource_policy === "keep_alive" ? "automatic" : "keep_alive").catch(() => {
                     // 控制器保留错误并补读，不能在此把按钮当作成功回执。
                   }); }}>
                 {t("bottom.browser.keepRunning")}
-              </button>
-              <span>{t("bottom.browser.keepRunningHint")}</span>
+              </TooltipButton>
             </> : resource.retention_scope === "thread" && resource.status === "running" && resource.reconciliation_status === "verified"
               ? <span>{t("bottom.browser.keepRunningPromote")}</span> : null}
           </> : null}

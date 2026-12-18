@@ -1,3 +1,4 @@
+import TooltipButton from "../../../../web/src/components/overlays/TooltipButton.js";
 import { workspaceLabels } from '../../../../web/src/components/workspace/workspaceOptions.js';
 import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import ListFeedback from '../../../../web/src/components/feedback/ListFeedback.js';
@@ -27,6 +28,7 @@ import { getSession } from '../../../../web/src/api.js';
 import { isSessionUnavailableError } from '../../../../web/src/api/session/sessions.js';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import type { GatewayWorkspace, Session } from '../../../../web/src/types/backend.js';
+import type { SessionCatalogSnapshot } from '../../../../web/src/api/session/sessionCatalogOperations.js';
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { EditorsOrder, type IEditorIdentifier } from '../../../upstream/src/vs/workbench/common/editor.js';
 import type { IEditorGroupsService } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
@@ -85,7 +87,8 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       sessionId: session.session_id, threadId: session.thread_id, title: session.title }), { pinned: true });
   }, [editors]);
   const notifyError = useCallback((message: string) => { notifications.error(message); }, [notifications]);
-  const refreshEditors = useCallback(async (target: GatewayWorkspaceRequestTarget, signal: AbortSignal) => {
+  const refreshEditors = useCallback(async (target: GatewayWorkspaceRequestTarget, signal: AbortSignal,
+    update?: NonNullable<SessionCatalogSnapshot['node_update']>) => {
     const key = gatewayWorkspaceKey(target);
     const snapshot = workspaceContext.getSnapshot();
     const workspace = snapshot.workspaces.find(item => gatewayWorkspaceKey(item) === key);
@@ -94,6 +97,19 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     const matchingEditors = () => editors.getEditors(EditorsOrder.SEQUENTIAL).filter((entry): entry is IEditorIdentifier & { editor: ThreadInput } =>
       entry.editor instanceof ThreadInput && entry.editor.owner.gatewayId === owner.gatewayId
         && entry.editor.owner.workspaceId === owner.workspaceId);
+    if (update) {
+      const session = update.node.session;
+      if (session) {
+        if (session.workspace_id !== owner.workspaceId || session.session_id !== update.node.node_id) {
+          throw new Error(t('navigation.catalog.editorOwnerMismatch', target.workspace_id, update.node.node_id));
+        }
+        signal.throwIfAborted();
+        for (const { editor } of matchingEditors()) {
+          if (editor.owner.sessionId === session.session_id) editor.refreshSession(session);
+        }
+      }
+      return;
+    }
     const sessionIds = new Set(matchingEditors().map(({ editor }) => editor.owner.sessionId));
     await Promise.all([...sessionIds].map(async sessionId => {
       let session: Session;
@@ -394,13 +410,14 @@ function ArchivedSessionList({ target, onOpen, onRestore, onDelete }: {
   const [observationError, setObservationError] = useState<string>();
   const [observationAttempt, setObservationAttempt] = useState(0);
   const observedRevision = useRef<number>();
+  const invalidatedRevision = useRef<number>();
   const pageRevision = useRef<number>();
   const readArchive = useCallback(async (cursor: string | undefined, signal: AbortSignal) => {
     const page = await listArchivedSessions(0, target, { query: archiveQuery, cursor, signal });
     signal.throwIfAborted();
     pageRevision.current = page.catalog_revision;
-    if (observedRevision.current !== undefined && observedRevision.current > page.catalog_revision) {
-      setExpectedRevision(observedRevision.current);
+    if (invalidatedRevision.current !== undefined && invalidatedRevision.current > page.catalog_revision) {
+      setExpectedRevision(invalidatedRevision.current);
     }
     return { ...page, items: page.items.map(item => ({ ...item, catalogRevision: page.catalog_revision })) };
   }, [target, archiveQuery]);
@@ -417,7 +434,12 @@ function ArchivedSessionList({ target, onOpen, onRestore, onDelete }: {
       },
       onSnapshot: snapshot => {
         if (snapshot.workspace_id !== target.workspace_id) throw new Error(t('workbench.panel.ownerChanged'));
+        const previous = observedRevision.current ?? pageRevision.current;
         observedRevision.current = snapshot.catalog_revision;
+        // 活动节点的连续插入只推进目录水位，归档列表仍然有效。
+        if (!reconnecting && previous !== undefined && (snapshot.catalog_revision === previous
+          || (snapshot.catalog_revision === previous + 1 && (snapshot.session_insertion || snapshot.node_update?.replace_existing === false)))) return;
+        invalidatedRevision.current = snapshot.catalog_revision;
         if (pageRevision.current !== undefined && snapshot.catalog_revision > pageRevision.current) {
           setExpectedRevision(snapshot.catalog_revision);
         } else if (reconnecting) {
@@ -439,34 +461,39 @@ function ArchivedSessionList({ target, onOpen, onRestore, onDelete }: {
     void archive.read();
   };
   return <>
-    <div className="archive-search">
-      <input type="search" className="archive-filter" aria-label={t('thread.archive.searchSessions')}
+    <div className="archive-search panel-toolbar">
+      <input type="search" className="panel-search-input" aria-label={t('thread.archive.searchSessions')}
         placeholder={t('thread.archive.searchSessions')} value={archiveFilter} maxLength={512}
         onChange={event => setArchiveFilter(event.currentTarget.value)} />
       {failure && archive.items.length > 0 && <PanelFeedback message={failure} retry={retry} retrying={archive.loading} />}
     </div>
-    {!archive.items.length && (failure ? <ListFeedback kind="error" message={failure} retry={retry} retrying={archive.loading} />
-      : archive.loading ? <ListFeedback kind="loading" message={t('thread.archive.loadingSessions')} />
-      : <ListFeedback kind="empty" icon="archive" message={t(archiveQuery ? 'thread.archive.noSessionMatches' : 'thread.archive.noSessions')} />)}
-    {archive.items.map(item => <div className="archive-session-row row-with-actions" key={item.node_id}>
-      <button type="button" className="button-with-icon" title={[
-        item.archive_parent_path ? `${item.archive_parent_path} / ${item.name}` : item.name,
-        item.archived_at ? t('thread.archive.archivedAt', formatDateTime(item.archived_at)) : null,
-      ].filter(Boolean).join('\n')}
-        onClick={() => onOpen(item.node_id)}>
-        <span className="codicon codicon-archive" aria-hidden="true" /><span>{item.name}</span>
-        {item.archive_parent_path ? <small>{item.archive_parent_path}</small> : null}
-      </button>
-      <button type="button" className="row-end-action" title={t('thread.archive.restoreSession')} aria-label={t('thread.archive.restoreSession')}
-        onClick={() => onRestore(item.node_id, { catalogRevision: item.catalogRevision, nodeRevision: item.node_revision })}>
-        <span className="codicon codicon-discard" aria-hidden="true" />
-      </button>
-      <button type="button" className="row-end-action" title={t('navigation.sessions.delete')} aria-label={t('navigation.sessions.delete')}
-        onClick={() => onDelete(item.node_id)}>
-        <span className="codicon codicon-trash" aria-hidden="true" />
-      </button>
-    </div>)}
-    {archive.cursor ? <button type="button" disabled={archive.loading} onClick={() => void archive.read(archive.cursor)}>{t('thread.archive.more')}</button> : null}
+    <div className="archive-results panel-scroll-body">
+      {!archive.items.length && (failure ? <ListFeedback kind="error" message={failure} retry={retry} retrying={archive.loading} />
+        : archive.loading ? <ListFeedback kind="loading" message={t('thread.archive.loadingSessions')} />
+        : <ListFeedback kind="empty" icon="archive" message={t(archiveQuery ? 'thread.archive.noSessionMatches' : 'thread.archive.noSessions')} />)}
+      {archive.items.map(item => <div className="archive-session-row row-with-actions" key={item.node_id}>
+        <TooltipButton type="button" className="button-with-icon" tooltip={[
+          item.name, item.archive_parent_path && t('thread.archive.originalLocation', item.archive_parent_path),
+          item.archived_at ? t('thread.archive.archivedAt', formatDateTime(item.archived_at)) : null,
+        ].filter(Boolean).join('\n')}
+          onClick={() => onOpen(item.node_id)}>
+          <span className="codicon codicon-archive" aria-hidden="true" /><span className="resource-label">{item.name}</span>
+          {item.archive_parent_path ? <small className="resource-label">{item.archive_parent_path}</small> : null}
+        </TooltipButton>
+        <TooltipButton type="button" className="row-end-action" tooltip={t('thread.archive.restoreSession')} aria-label={t('thread.archive.restoreSession')}
+          onClick={() => onRestore(item.node_id, { catalogRevision: invalidatedRevision.current !== undefined
+            && invalidatedRevision.current > item.catalogRevision ? item.catalogRevision
+            : Math.max(item.catalogRevision, observedRevision.current ?? 0), nodeRevision: item.node_revision })}>
+          <span className="codicon codicon-discard" aria-hidden="true" />
+        </TooltipButton>
+        <TooltipButton type="button" className="row-end-action" tooltip={t('navigation.sessions.delete')} aria-label={t('navigation.sessions.delete')}
+          onClick={() => onDelete(item.node_id)}>
+          <span className="codicon codicon-trash" aria-hidden="true" />
+        </TooltipButton>
+      </div>)}
+      {archive.cursor ? <button type="button" disabled={archive.loading} onClick={() => void archive.read(archive.cursor,
+        (observedRevision.current ?? 0) > (pageRevision.current ?? 0))}>{t('thread.archive.more')}</button> : null}
+    </div>
   </>;
 }
 

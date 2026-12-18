@@ -362,7 +362,7 @@ async def reconnect_gateway_connection(
         raise HTTPException(409, detail=str(error)) from error
     except (OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(502, detail=failure_detail(error, stage="gateway_connection_reconnect", label="远端 Gateway 连接重连失败")) from error
-    return APIResponse(data=GatewayWorkspaceListDTO(active_workspace=registry.active_workspace_dto, items=await registry.list_dtos()), request_id=request_id)
+    return APIResponse(data=await registry.workspace_directory(), request_id=request_id)
 
 
 @router.delete("/api/gateway/remote-gateways/{connection_id}", response_model=APIResponse[GatewayWorkspaceListDTO])
@@ -391,4 +391,4 @@ async def remove_gateway_connection(
         raise HTTPException(403, detail=str(error)) from error
     except (ValueError, RuntimeError) as error:
         raise HTTPException(409, detail=str(error)) from error
-    return APIResponse(data=GatewayWorkspaceListDTO(active_workspace=registry.active_workspace_dto, items=await registry.list_dtos()), request_id=request_id)
+    return APIResponse(data=await registry.workspace_directory(), request_id=request_id)

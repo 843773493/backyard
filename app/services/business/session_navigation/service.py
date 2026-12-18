@@ -9,6 +9,11 @@ from app.core.identifier import create_prefixed_id
 from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_catalog_store.contracts import CatalogTransactionHook
 from app.core.session_subtree_delete import SubtreeDeleteResult
+from app.schemas.internal_v2.session_navigation.models import (
+    NavigationNodeUpdateDTO,
+    NavigationSessionInsertionDTO,
+    SessionCatalogVersionDTO,
+)
 from app.schemas.internal_v2.session_navigation.operations import (
     AutoSessionTitleCommand,
     NavigationEventsPageDTO,
@@ -291,10 +296,41 @@ class SessionCatalogService(SessionCatalogReadService):
         return snapshot
 
     async def navigation_changes(self):
+        previous = None
         async with aclosing(self.operations.changes()) as changes:
             async for snapshot in changes:
                 snapshot.projection_revision = compute_catalog_view_revision(snapshot.catalog_revision, CATALOG_PROJECTION_RULES_VERSION)
+                if previous is not None and snapshot.event_seq_watermark in (
+                    previous.event_seq_watermark, previous.event_seq_watermark + 1,
+                ):
+                    await self.add_navigation_delta(snapshot, previous.catalog_revision)
+                previous = snapshot
                 yield snapshot
+
+    async def add_navigation_delta(self, snapshot: NavigationSnapshotDTO | SessionCatalogVersionDTO, after_revision: int) -> None:
+        revision = snapshot.catalog_revision
+        if revision != after_revision + 1:
+            return
+        change = self._path_resolver.catalog_store.node_change_at(revision)
+        if change is None:
+            return
+        parent_ids = set()
+        if change.operation_id is not None:
+            parent_ids.update(parent for parent in (change.previous_parent_node_id, change.parent_node_id) if parent is not None)
+        catalog = await self.export_index(node_ids=[change.node_id, *sorted(parent_ids)], minimum_catalog_revision=revision)
+        nodes = {item.node_id: item for item in catalog.items}
+        if catalog.catalog_revision != revision or nodes.keys() != parent_ids | {change.node_id}:
+            return
+        node = nodes.pop(change.node_id)
+        if change.operation_id is None:
+            snapshot.session_insertion = NavigationSessionInsertionDTO(node=node, index=change.index)
+        elif not (node.kind == "folder" and node.has_children and change.previous_parent_node_id != change.parent_node_id):
+            # 非空文件夹换父可能改变后代会话的最近祖先投影，沿原快照整体验证。
+            snapshot.node_update = NavigationNodeUpdateDTO(
+                node=node, index=change.index, operation_id=change.operation_id,
+                previous_parent_node_id=change.previous_parent_node_id, replace_existing=change.replace_existing,
+                parents=list(nodes.values()),
+            )
 
     def navigation_events(
         self,

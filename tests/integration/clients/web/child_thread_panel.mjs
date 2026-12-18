@@ -1070,7 +1070,7 @@ async function run() {
     && response.request().postDataJSON().direction === "tail"
     && response.request().postDataJSON().include.includes("final_response")
     && !response.request().postDataJSON().turn_ids?.length);
-  await conversation.getByRole("button", { name: "最新对话", exact: true }).click();
+  await conversation.getByRole("button", { name: "返回对话", exact: true }).click();
   const latestResponse = await latestRead, latestPage = await latestResponse.json();
   assert.equal(latestResponse.status(), 200);
   assert.equal(latestPage.request_id, latestResponse.headers()["x-request-id"]);

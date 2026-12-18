@@ -16,7 +16,6 @@ from uuid import uuid4
 
 import httpx
 
-from configs.runtime import read_jsonc_object
 from tests.support.gateway_config import (
     prepare_test_home,
     write_source_launcher_manifest,
@@ -78,9 +77,7 @@ async def main() -> None:
     ports = TestFilePorts(Path(__file__).resolve(), output / "artifacts/port-leases")
     gateway_port, backend_port = ports.port("gateway"), ports.port("backend")
     base_url = f"http://127.0.0.1:{gateway_port}"
-    inline = read_jsonc_object(root / "configs/workspace_inline.jsonc")
-    builtin_ids = list(inline["settings"]["workspace"]["llm"]["providers"])
-    provider_ids = builtin_ids + [f"latency-{index:02d}" for index in range(20 - len(builtin_ids))]
+    provider_ids = [f"latency-{index:02d}" for index in range(20)]
     model_ids = ["default", *(f"model-{index:02d}" for index in range(1, 10))]
     shared = workspace / ".boxteam/latency_shared.jsonc"
     write_json(shared, {"config_version": 7, "settings": {}, "profiles": {
@@ -97,7 +94,10 @@ async def main() -> None:
         } for model_index, model_id in enumerate(model_ids)}} for index, provider_id in enumerate(provider_ids)}
     source = workspace / ".boxteam/workspace.jsonc"
     write_json(source, {"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
-        "llm": {"providers": providers, "model_plans": {"default": {"fallbacks": []}}},
+        "llm": {"providers": providers, "model_plans": {"default": {
+            "name": "性能测试方案", "primary": {"provider_id": provider_ids[0], "model_id": model_ids[0]},
+        }}},
+        "agents": {"default": {"model_plan_id": "default"}},
         "runtime": {"gateway": {"connection": {"url": base_url}}},
     }}})
     for index in range(5):

@@ -100,7 +100,7 @@ function session(sessionId: string): Session {
   };
   const next = withFreshGatewayWorkspaceList(
     staleSlice,
-    [workspace("fresh", true)],
+    { active_workspace: null, items: [workspace("fresh", true)] },
   );
   if (next.gatewayWorkspacesStale !== false) {
     throw new Error("写入新工作区列表后未清除失效标记");

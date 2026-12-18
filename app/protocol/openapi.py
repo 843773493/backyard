@@ -294,6 +294,7 @@ SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
     )},
     "GatewayDiagnosticLogDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticLogDTO"],
     "GatewayManagementDirectoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayManagementDirectoryDTO"],
+    "GatewayWorkspaceListDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayWorkspaceListDTO"],
     "GatewayConfigEventDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayConfigEventDTO"],
 }
 

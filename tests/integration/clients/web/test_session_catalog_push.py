@@ -85,6 +85,7 @@ async def test_catalog_push_idle_and_updates(
         receipt = json.loads(result_path.read_text())
         assert receipt["idleNavigationGets"] == []
         assert receipt["onlineUpdateVisible"] is True
+        assert receipt["createdSessionVisible"] is True
         assert receipt["pageErrors"] == []
         assert receipt["retiredUserRequests"] == []
         assert receipt["nativeImage"]["loadedWidth"] == 2

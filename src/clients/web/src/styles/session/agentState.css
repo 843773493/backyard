@@ -59,29 +59,7 @@
 }
 
 /* 非法 JSONL 行的可见诊断：原文快照是排查 checkpoint 的唯一依据，不能被静默丢弃。 */
-.agent-state-invalid-lines {
-  flex: 0 0 auto;
-  margin: 0 12px 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  font-size: var(--bt-font-size);
-  line-height: 1.45;
-}
-
-.agent-state-invalid-lines summary {
-  width: max-content;
-  margin-top: 4px;
-  cursor: pointer;
-}
-
-.agent-state-invalid-lines code {
-  display: block;
-  max-height: 90px;
-  margin-top: 4px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
+.agent-state-panel > .diagnostic-details { flex: none; margin: 0 12px 8px; }
 
 .agent-state-summary {
   margin: 0 12px 8px;
@@ -148,8 +126,8 @@
   top: 0;
   cursor: pointer;
   padding: 8px 10px;
-  color: var(--bt-text-muted);
-  background: var(--bt-input-background);
+  color: var(--bt-reading-foreground);
+  background: var(--bt-sticky-background);
   font-size: var(--bt-font-size-small);
 }
 

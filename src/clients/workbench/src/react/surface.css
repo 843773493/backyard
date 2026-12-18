@@ -21,3 +21,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .failure-summary { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty-state.failure-summary, .error-message.failure-summary, .node-debug-source-state.failure-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .app-fatal-error-card > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+
+.panel-scroll-body { min-height: 0; overflow: auto; }
+.picker-footer { flex: none; color: var(--bt-text-muted); text-align: center; }
+
+.diagnostic-details { padding: 6px 10px; min-width: 0; overflow-wrap: anywhere; }
+.diagnostic-details summary { cursor: pointer; margin-top: 4px; }
+.diagnostic-details details > pre { max-height: min(28dvh, 240px); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diagnostic-details button { margin-inline-end: 6px; }

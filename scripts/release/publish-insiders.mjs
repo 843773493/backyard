@@ -27,9 +27,9 @@ if (values.help) {
   console.log(`用法：bun run release:insiders --windows <桌面产物> --linux <后台产物>
   --destination <本地镜像来源目录> --signing-key <测试私钥>
   --sequence <递增序号> --expires-at <UTC ISO 时间>
-  [--from <允许在线升级的旧提交 SHA>] [--publish-npm] [--project-root <release checkout>]
+  [--from <允许 Linux npm 在线升级的旧提交 SHA>] [--publish-npm] [--project-root <release checkout>]
 
-可重复指定 --from。省略时该版本只接受完整包升级。
+可重复指定 --from。省略时 Linux npm 仅支持显式安装此版本。
 私钥可通过 BOXTEAM_COMPONENT_SIGNING_KEY_FILE 指定。默认只准备本地签名产物。`);
   process.exit(0);
 }
@@ -68,8 +68,8 @@ const checksum = await readFile(installer + ".sha256", "utf8");
 if (release.installers?.length !== 1 || release.installers[0].sha256 !== digest || checksum.trim() !== `${digest}  ${name}`) {
   throw new Error("Windows 完整包与构建记录的摘要不匹配");
 }
-const channelArgs = ["--channel", edition.id, "--sequence", values.sequence, "--expires-at", values["expires-at"],
-  "--isolated-channel", ...(values.from ?? [commit]).flatMap(from => ["--from", from])];
+const channelArgs = ["--channel", edition.id, "--sequence", values.sequence, "--expires-at", values["expires-at"], "--isolated-channel"];
+const linuxSources = (values.from ?? [commit]).flatMap(from => ["--from", from]);
 const componentScript = fileURLToPath(new URL("./publish-components.mjs", import.meta.url));
 function publishComponent(source, ...args) {
   const result = spawnSync(process.execPath, [componentScript, "--project-root", root, "--component-output", source,
@@ -84,7 +84,8 @@ await placeFixed(path.join(destination, name), digest, async (temporary) => {
 });
 await placeFixed(path.join(destination, name + ".sha256"), sha256(checksum),
   temporary => writeFile(temporary, checksum, { flag: "wx" }));
-const publications = [publishComponent(sources[0], "--npm", ...channelArgs), publishComponent(sources[1], "--npm")];
+const publications = [publishComponent(sources[0], "--npm", ...channelArgs, ...linuxSources),
+  publishComponent(sources[1], "--npm")];
 if (values["publish-npm"]) {
   await publishNpmRelease({ launcher: path.join(linux, "tarballs", `${edition.npmPackage}-${version}.tgz`),
     records: publications, edition: edition.id, version });

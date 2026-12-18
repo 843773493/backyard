@@ -74,7 +74,7 @@ test.each(["GitHub", "本地签名目录", "Insiders"])("内网镜像从 %s 发�
     manifest.executor = { id: "windows-executor", archive, archive_sha256: sha256(version), archive_bytes: version.length };
     await writeFile(path.join(source, "manifest.unsigned.json"), JSON.stringify(manifest));
     return publishComponentRelease({ source, destination: origin, privateKey,
-      channel: { name: edition.id, sequence, expiresAt: new Date(Date.now() + 60_000).toISOString(), sources: [commit] } });
+      channel: { name: edition.id, sequence, expiresAt: new Date(Date.now() + 60_000).toISOString() } });
   }
   const serve = () => serveUpdateMirror({
     root: cache, publicKey, host: "127.0.0.1", port: 0, upstream: github.url,
@@ -91,7 +91,9 @@ test.each(["GitHub", "本地签名目录", "Insiders"])("内网镜像从 %s 发�
     const channel = componentChannelObject("windows-x64", edition.id);
     const bytes = await fetchReleaseDocument(mirror.url, channel);
     expect(bytes).toEqual(await readFile(path.join(origin, channel)));
-    expect(readComponentChannel(bytes, { target: "windows-x64", publicKey, channel: edition.id }).version).toBe(version);
+    const index = readComponentChannel(bytes, { target: "windows-x64", publicKey, channel: edition.id });
+    expect(index.version).toBe(version);
+    expect(index).not.toHaveProperty("sources");
     expect((await fetch(new URL("channels/linux-x64/stable.json", mirror.url))).status).toBe(404);
     const response = await fetch(new URL("installers/latest.exe", mirror.url));
     expect(await response.text()).toBe(version);
@@ -341,7 +343,7 @@ test.each([
   await writeFile(path.join(root, runtimeEntry), rebuiltContents);
   const rebuildOutput = path.join(workspace, "rebuild");
   const rebuilt = await buildComponentRelease({
-    root, output: rebuildOutput, target, version: "0.0.59", commit: "c".repeat(40), reuseFrom: output,
+    root, output: rebuildOutput, target, version: "0.0.60", commit: "c".repeat(40), reuseFrom: output,
   });
   expect(rebuilt.runtime_assets).toEqual({ node: { version: "22.17.0", abi: "127" }, chromium: { revision: "1273" } });
   for (const component of rebuilt.components) {
@@ -363,7 +365,7 @@ test.each([
   const source = path.join(workspace, "signed");
   const published = await publishComponentRelease({
     source: rebuildOutput, destination: source, privateKey: privateKey.export({ format: "pem", type: "pkcs8" }),
-    channel: { name: "test", sequence: 2, expiresAt: new Date(Date.now() + 60_000).toISOString(), sources: [newer.commit] },
+    channel: { name: "test", sequence: 2, expiresAt: new Date(Date.now() + 60_000).toISOString() },
   });
   const signed = await readFile(path.join(source, published.object));
   expect(readSignedObject(signed, published.publicKey, published.digest).document.runtime_assets).toEqual(rebuilt.runtime_assets);
@@ -401,22 +403,28 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
   try {
     const trustFile = path.join(root, "runtime/.boxteam-update-trust.json");
     const record = path.join(root, "runtime/.boxteam-components.ini");
-    await writeFile(record, [
+    const installation = [
       "[installation]", "target=windows-x64", "protocol=1", `version=${newer.version}`, `commit=${newer.commit}`,
       `generation={${randomUUID()}}`, "[sha256-v1]",
       ...newer.components.map(component => `${component.id}=${component.content_sha256}`),
-    ].join("\n"));
+    ].join("\n");
+    await writeFile(record, installation.replace("protocol=1", "protocol=2"));
     async function trust(public_key) {
       await writeFile(trustFile, JSON.stringify({
         protocol: 1, base_url: server.url.href, channel: "test", public_key,
       }));
     }
+    await trust(published.publicKey);
+    await expect(checkWindowsUpdate(root)).resolves.toEqual({ status: "offline-required" });
+    expect(requests).toEqual([]);
+    await writeFile(record, installation);
     const wrong = generateKeyPairSync("ed25519").publicKey.export({ format: "pem", type: "spki" });
     await trust(wrong);
     await expect(checkWindowsUpdate(root)).rejects.toThrow("发行签名无效");
     expect(requests).toEqual(["channels/test.json"]);
     await trust(published.publicKey);
     const plan = await checkWindowsUpdate(root);
+    expect(plan).toMatchObject({ status: "available", installed: { version: newer.version }, manifest: { version: rebuilt.version } });
     expect(plan.required.map(({ id }) => id)).toEqual([updatedRuntime]);
     if (updatedRuntime === "desktop-app") {
       const splitRecord = await readFile(record, "utf8");

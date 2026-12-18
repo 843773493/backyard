@@ -176,8 +176,8 @@ export function readComponentChannel(bytes, { target, publicKey, channel, accept
       document.product !== componentTargets[target].product || document.channel !== channel ||
       !Number.isSafeInteger(document.sequence) || document.sequence <= 0 ||
       !Number.isFinite(Date.parse(document.expires_at)) || Date.parse(document.expires_at) <= now ||
-      !Array.isArray(document.sources) || document.sources.length === 0 ||
-      document.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))) {
+      (target === "linux-x64" && (!Array.isArray(document.sources) || document.sources.length === 0 ||
+        document.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))))) {
     throw new Error(`组件更新渠道不适用或已过期: ${target}/${channel}`);
   }
   if (accepted && (document.sequence < accepted.sequence ||

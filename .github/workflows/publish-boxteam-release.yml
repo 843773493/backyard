@@ -11,10 +11,6 @@ on:
         description: "已验收的 main 历史中的完整候选提交 SHA"
         type: string
         required: true
-      online-source:
-        description: "允许在线升级的已验收 Windows 来源提交 SHA，可用空格分隔。首个离线版本留空。"
-        type: string
-        required: false
       sequence:
         description: "Windows 渠道发布序号"
         type: string
@@ -132,7 +128,6 @@ jobs:
           PREVIOUS_COMPONENT_STORAGE: ${{ vars.BOXTEAM_COMPONENT_STORAGE }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
-          ONLINE_SOURCES: ${{ inputs.online-source }}
           CHANNEL_SEQUENCE: ${{ inputs.sequence }}
           CHANNEL_EXPIRES_AT: ${{ inputs.expires-at }}
           LINUX_ONLINE_SOURCES: ${{ inputs.linux-online-source }}
@@ -146,30 +141,26 @@ jobs:
           [[ "$release_commit" == "$RELEASE_COMMIT" ]]
           git merge-base --is-ancestor "$release_commit" origin/main
           [[ "$(git ls-remote origin "refs/heads/release/$RELEASE_TAG" | cut -f1)" == "$release_commit" ]]
-          channel_arguments() {
-            local -n arguments="$1"
-            local sources="$2" sequence="$3" expiry="$4"
-            local -a commits
-            local commit
-            read -r -a commits <<< "$sources"
+          validate_channel() {
+            local sequence="$1" expiry="$2"
             [[ "$sequence" =~ ^[1-9][0-9]*$ && -n "$expiry" ]]
             node --input-type=module -e 'const [sequence, expiry] = process.argv.slice(1); if (!Number.isSafeInteger(Number(sequence)) || !(Date.parse(expiry) > Date.now())) process.exit(1)' "$sequence" "$expiry"
-            arguments=(--channel stable --sequence "$sequence" --expires-at "$expiry")
-            if [[ "${#commits[@]}" -eq 0 ]]; then
-              arguments+=(--from "$release_commit")
-              return
-            fi
-            for commit in "${commits[@]}"; do
+          }
+          validate_channel "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
+          validate_channel "$LINUX_CHANNEL_SEQUENCE" "$LINUX_CHANNEL_EXPIRES_AT"
+          windows_channel=(--channel stable --sequence "$CHANNEL_SEQUENCE" --expires-at "$CHANNEL_EXPIRES_AT")
+          linux_channel=(--channel stable --sequence "$LINUX_CHANNEL_SEQUENCE" --expires-at "$LINUX_CHANNEL_EXPIRES_AT")
+          read -r -a linux_commits <<< "$LINUX_ONLINE_SOURCES"
+          if [[ "${#linux_commits[@]}" -eq 0 ]]; then
+            linux_channel+=(--from "$release_commit")
+          else
+            for commit in "${linux_commits[@]}"; do
               [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
               bun run --silent release:policy compare "$commit" "$release_commit" |
                 jq -e '.source_in_release_window and all(.contracts[]; .status == "unchanged")' >/dev/null
-              arguments+=(--from "$commit")
+              linux_channel+=(--from "$commit")
             done
-          }
-          windows_channel=()
-          linux_channel=()
-          channel_arguments windows_channel "$ONLINE_SOURCES" "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
-          channel_arguments linux_channel "$LINUX_ONLINE_SOURCES" "$LINUX_CHANNEL_SEQUENCE" "$LINUX_CHANNEL_EXPIRES_AT"
+          fi
           staging="$(mktemp -d "${RUNNER_TEMP}/boxteam-components.XXXXXX")"
           trap 'rm -rf "$staging"' EXIT
           key="$staging/signing-key"

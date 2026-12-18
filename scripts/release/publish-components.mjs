@@ -48,7 +48,11 @@ if (values.channel && (values.channel === "insiders") !== (edition.id === "insid
 if (values["isolated-channel"] && values.channel === "stable") {
   throw new Error("隔离签名渠道不能使用 stable 名称");
 }
-if (values.channel) {
+const linuxChannel = values.channel && manifest.target === "linux-x64";
+if (!linuxChannel && (values.from || values["compatibility-evidence"])) {
+  throw new Error("--from 和 --compatibility-evidence 仅适用于 Linux npm 更新渠道");
+}
+if (linuxChannel) {
   const context = repositoryContext(root);
   const evidencePath = values["compatibility-evidence"];
   const reviews = evidencePath ? JSON.parse(await readFile(path.resolve(evidencePath), "utf8")) : [];
@@ -91,7 +95,7 @@ const signed = await publishComponentRelease({
     name: values.channel,
     sequence: Number(values.sequence),
     expiresAt: values["expires-at"],
-    sources: values.from ?? [],
+    ...(linuxChannel && { sources: values.from ?? [] }),
   },
 });
 if (values.npm) {

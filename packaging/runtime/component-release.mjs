@@ -167,11 +167,15 @@ export async function publishComponentRelease({ source, destination, privateKey,
   const publicKey = createPublicKey(key).export({ type: "spki", format: "pem" });
   if (channel) {
     const channelPath = path.join(destination, componentChannelObject(manifest.target, channel.name));
-    if (!(Date.parse(channel.expiresAt) > Date.now()) || !channel.sources.length ||
-        channel.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))) throw new Error("组件渠道发布参数无效");
+    if (!(Date.parse(channel.expiresAt) > Date.now())) throw new Error("组件渠道发布有效期无效");
+    const linuxChannel = manifest.target === "linux-x64";
+    if (linuxChannel && (!channel.sources?.length || channel.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit)))) {
+      throw new Error("Linux 组件渠道需要有效的来源提交");
+    }
     const index = signedObject({
       protocol: COMPONENT_PROTOCOL, product: manifest.product, target: manifest.target, channel: channel.name,
-      sequence: channel.sequence, expires_at: channel.expiresAt, sources: channel.sources,
+      sequence: channel.sequence, expires_at: channel.expiresAt,
+      ...(linuxChannel && { sources: channel.sources }),
       version: manifest.version, manifest_sha256: digest,
     }, key);
     await mkdir(path.dirname(channelPath), { recursive: true });

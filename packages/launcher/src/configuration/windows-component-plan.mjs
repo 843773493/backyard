@@ -63,7 +63,6 @@ export async function validateWindowsUpdate(installation, indexBytes, manifestBy
     if (manifest.commit !== installed.commit) throw new Error("渠道与本机同版本指向不同候选，需离线维护");
     return { status: "current", installed, index };
   }
-  if (!index.sources.includes(installed.commit)) throw new Error(`候选 ${installed.commit} 需先用完整离线包维护`);
   if (!manifest.executor) throw new Error("目标未发布与当前安装协议匹配的增量执行器");
   const selected = new Map(installed.digests);
   for (const component of manifest.components) {

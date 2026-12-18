@@ -9,15 +9,16 @@ on:
         required: true
       channel-public-key:
         type: string
-  push:
-    tags:
-      - "v*"
 
 jobs:
   package:
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
+      - name: 启用 Git 长路径支持
+        shell: pwsh
+        run: git config --global core.longpaths true
+
       - uses: actions/checkout@v4
         with:
           submodules: true

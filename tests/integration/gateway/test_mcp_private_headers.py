@@ -63,8 +63,6 @@ class PrivateHeaderCase:
 async def private_header_case(request: pytest.FixtureRequest, http_schema_endpoint_factory) -> AsyncIterator[PrivateHeaderCase]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspaces: dict[str, Path] = {}
-    inline = commentjson.loads((Path.cwd() / "configs/workspace_inline.jsonc").read_text(encoding="utf-8"))
-    inline_agents = inline["settings"]["workspace"]["agents"]
     for label in ("A1", "A2"):
         workspace = prepare_test_workspace(workspace_root=context.workspace_root / label,
             template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", template_items=())
@@ -81,9 +79,9 @@ async def private_header_case(request: pytest.FixtureRequest, http_schema_endpoi
             "model_options": {"endpoint": MODEL_ENDPOINT, "api_key": "", "custom_llm_provider": "openai",
                 "api_mode": api_mode},
         }}
-        for agent_id in set(inline_agents) | set(workspace_settings["agents"]):
-            workspace_settings["agents"].setdefault(agent_id, {})["model"] = {
-                "primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+        workspace_settings["llm"]["model_plans"] = {"default": {
+            "name": "MCP 私有请求头回放", "primary": {"provider_id": "primary", "model_id": "default"},
+        }}
         workspace_settings["agents"]["default"]["tools"]["custom"] = []
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         workspaces[label] = workspace
@@ -168,7 +166,6 @@ async def test_private_headers_survive_backend_restart_and_reject_cross_workspac
             "base_layer_revision": document["layer_revision"], "base_layer_digest": document["layer_digest"],
             "expected_active_revision": document["active_revision"], "expected_active_digest": document["active_digest"],
             "idempotency_key": key}
-        await exchange("POST", path + "/preflight", edit)
         return path, edit
 
     async def invoke(label: str, workspace_id: str, gateway_id: str, session: str, thread: str, phase: str) -> None:
@@ -235,9 +232,10 @@ async def test_private_headers_survive_backend_restart_and_reject_cross_workspac
             "workspace_id": workspace_id, "server_id": "secure", "header_name": HEADER, "endpoint": case.endpoint}
         references[label] = reference
         path, edit = await source_edit(base, reference, case.endpoint, label + "-configure")
+        await exchange("POST", path + "/preflight", edit)
         saved = (await exchange("PUT", path, edit))["data"]
         assert saved["edit"]["state"] == "active" and saved["edit"]["source_saved"] and saved["edit"]["layer_imported"]
-        assert json.loads(saved["jsonc"])["mcp"]["servers"]["secure"]["headers"][HEADER] == reference
+        assert json.loads(saved["jsonc"])["settings"]["workspace"]["mcp"]["servers"]["secure"]["headers"][HEADER] == reference
         server, = (await exchange("GET", base + "/mcp/servers"))["data"]
         assert server["server_id"] == "secure" and server["status"] == "ready"
         healths[label] = await exchange("GET", base + "/health", envelope=False)
@@ -248,31 +246,33 @@ async def test_private_headers_survive_backend_restart_and_reject_cross_workspac
             thread_response.raise_for_status()
             sessions[label] = session, thread_response.json()["data"]["thread_id"]
         await invoke(label, workspace_id, target["gateway_id"], *sessions[label], "before")
-    assert healths["A1"]["process_id"] != healths["A2"]["process_id"]
+    assert healths["A1"]["process_id"] == healths["A2"]["process_id"]
     assert references["A1"]["version"] != references["A2"]["version"]
 
+    listing = (await exchange("GET", "/api/gateway/workspaces"))["data"]
+    item, = [item for item in listing["items"] if item["workspace_id"] == first_id]
+    assert set(item["affected_workspace_ids"]) == set(identities.values())
+    restarted = (await exchange("POST", f"/api/gateway/workspaces/{first_id}/runtime/restart-safe", {
+        "expected_backend_generation": item["backend_generation"], "expected_workspace_ids": item["affected_workspace_ids"],
+    }))["data"]
+    assert restarted["status"] == "restarted"
+    assert set(restarted["affected_workspace_ids"]) == set(identities.values())
     for label, workspace_id in identities.items():
-        listing = (await exchange("GET", "/api/gateway/workspaces"))["data"]
-        item, = [item for item in listing["items"] if item["workspace_id"] == workspace_id]
-        assert item["affected_workspace_ids"] == [workspace_id]
-        restarted = (await exchange("POST", f"/api/gateway/workspaces/{workspace_id}/runtime/restart-safe", {
-            "expected_backend_generation": item["backend_generation"], "expected_workspace_ids": item["affected_workspace_ids"],
-        }))["data"]
-        assert restarted["status"] == "restarted" and restarted["affected_workspace_ids"] == [workspace_id]
         health = await exchange("GET", f"/api/v1/workspaces/{workspace_id}/health", envelope=False)
         assert health["status"] == "ok" and health["process_id"] != healths[label]["process_id"]
         assert health["backend_id"] == healths[label]["backend_id"]
-    for label, workspace_id in identities.items():
+        assert health["backend_generation"] == restarted["backend_generation"]
         base = f"/api/v1/workspaces/{workspace_id}"
         restored = (await exchange("GET", base + "/config/sources/" + SOURCE))["data"]
-        assert json.loads(restored["jsonc"])["mcp"]["servers"]["secure"]["headers"][HEADER] == references[label]
+        assert json.loads(restored["jsonc"])["settings"]["workspace"]["mcp"]["servers"]["secure"]["headers"][HEADER] == references[label]
         await invoke(label, workspace_id, targets[label]["gateway_id"], *sessions[label], "after")
     assert len(case.calls) == 4 and case.requests and all(len(row["credential_labels"]) == 1 for row in case.requests)
 
     # 先完成冷恢复，再分别破坏两工作区候选，避免失败源文件互相干扰。
     for label, reference, url in (("A1", references["A1"], case.changed_endpoint), ("A2", references["A1"], case.endpoint)):
         path, edit = await source_edit(f"/api/v1/workspaces/{identities[label]}", reference, url, label + "-reject")
-        failed = await exchange("PUT", path, edit, status=422)
-        assert "不属于当前工作区、Server、header 或精确 endpoint" in json.dumps(failed, ensure_ascii=False)
+        for method, endpoint in (("POST", path + "/preflight"), ("PUT", path)):
+            failed = await exchange(method, endpoint, edit, status=422)
+            assert "不属于当前工作区、Server、header 或精确 endpoint" in json.dumps(failed, ensure_ascii=False)
     assert case.changed_requests == []
     assert len(case.calls) == 4

@@ -204,7 +204,7 @@ async def test_source_edit_rejects_stale_or_misbound_input_without_writing(sourc
 
 
 @pytest.mark.parametrize("masked", [False, True])
-async def test_source_noop_refreshes_baseline_without_execution_revision_or_events(source_edit_case, masked) -> None:
+async def test_source_noop_refreshes_baseline_and_only_notifies_source_changes(source_edit_case, masked) -> None:
     case, client = source_edit_case
     if masked:
         from app.schemas.internal_v2.config import ConfigUpdateRequest
@@ -242,9 +242,14 @@ async def test_source_noop_refreshes_baseline_without_execution_revision_or_even
     }
     assert saved_document["file_presence"] == "present"
     assert saved_document["file_digest"] == saved_document["layer_digest"] == receipt["file_digest"]
-    assert case.service.list_config_events() == events
+    refreshed_events = case.service.list_config_events()
+    assert refreshed_events[:-1] == events
+    notice = refreshed_events[-1]
+    assert (notice.source, notice.result) == ("config-sources", "unchanged")
+    assert notice.active_revision == active.active_revision and notice.commit_revision is None
     assert (await client.put(_SOURCE_URL, json=request)).status_code == 200
-    assert case.store.get_active_config_snapshot("workspace") == updated and case.service.list_config_events() == events
+    assert case.store.get_active_config_snapshot("workspace") == updated
+    assert case.service.list_config_events() == refreshed_events
 
 
 async def test_source_saved_pending_is_observable_and_not_replayed(source_edit_case) -> None:

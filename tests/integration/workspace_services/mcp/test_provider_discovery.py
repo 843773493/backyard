@@ -98,7 +98,9 @@ async def provider_case(
     workspace_settings = config["settings"]["workspace"]
     provider = workspace_settings["llm"]["providers"]["backup_3"]
     workspace_settings["llm"]["providers"] = {"backup_3": provider}
-    workspace_settings["llm"]["model_plans"]["default"].update({"primary": {"provider_id": "backup_3", "model_id": "default"}, "fallbacks": []})
+    workspace_settings["llm"]["model_plans"] = {
+        "default": workspace_settings["llm"]["model_plans"]["backup-3"],
+    }
     # 保留既有 Provider 请求设置；测试不增加采样、reasoning 或输出限制。
     workspace_settings["agents"]["default"]["tools"]["custom"] = [{"tool_id": "connections.manage"}]
     workspace_settings["agents"]["default"]["tools"]["confirmation_required"] = []

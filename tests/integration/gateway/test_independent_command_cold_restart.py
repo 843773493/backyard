@@ -150,10 +150,7 @@ def test_independent_full_launcher(
             "api_key": "${BOXTEAM_LIFECYCLE_TEST_MODEL_KEY}",
         }
     )
-    settings["llm"]["model_plans"]["default"] = {
-        "primary": {"provider_id": "primary", "model_id": "default"},
-        "fallbacks": [],
-    }
+    settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault(
         "connection", {}
     )["url"] = gateway_url

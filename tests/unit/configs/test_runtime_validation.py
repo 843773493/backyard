@@ -59,6 +59,7 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
     providers = scope.settings["workspace"]["llm"]["providers"]
     if profile == "default":
         assert providers == {}
+        assert scope.settings["workspace"]["llm"]["model_plans"] == {}
         return
     for provider_id, provider in providers.items():
         workspace_graph.resolve_provider(provider_id)
@@ -66,7 +67,19 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
             options = workspace_graph.resolve_model(provider_id, model_id).settings
             assert options["model_options"]["api_mode"]["streaming"] is True
     assert "newapi_deepseek" not in providers
-    assert set(providers["backup_3"]["models"]) == {"default", "deepseek-v4.1-flash-1017"}
+    assert {provider_id: provider["name"] for provider_id, provider in providers.items()} == {
+        "primary": "OpenCode Zen",
+        "backup_1": "Kilo Gateway",
+        "backup_2": "OpenRouter",
+        "backup_3": "New API",
+        "backup_4": "Codex（ChatGPT 登录）",
+        "DeepSeek-V4.1-Flash": "DeepSeek（内网）",
+    }
+    new_api = providers["backup_3"]
+    assert {model_id: node["model"] for model_id, node in new_api["models"].items()} == {
+        "default": "gpt-6-luna",
+        "deepseek-v4.1-flash-1017": "deepseek-v4.1-flash-1017",
+    }
     luna = workspace_graph.resolve_model("backup_3", "default").settings["model_options"]
     deepseek = workspace_graph.resolve_model("backup_3", "deepseek-v4.1-flash-1017").settings["model_options"]
     assert luna["endpoint"] == deepseek["endpoint"]

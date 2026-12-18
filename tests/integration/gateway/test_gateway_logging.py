@@ -55,7 +55,7 @@ def logging_case(
     provider = workspace_settings["llm"]["providers"]["primary"]
     provider["models"]["default"]["model"] = "e2e-stub-model"
     config["profiles"]["provider.primary"]["settings"]["model_options"]["api_key"] = ""
-    workspace_settings["llm"]["model_plans"]["default"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+    workspace_settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{port}"
     workspace_settings.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [
         {"package_id": "boxteam.developer-tools", "package_version": prepared_developer_tools_package.name, "plugin_id": plugin_id, "enabled": True}

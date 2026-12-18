@@ -84,6 +84,7 @@
         },
         "providers": {
           "primary": {
+            "name": "OpenCode Zen",
             "models": {
               "default": {
                 "model": "big-pickle",
@@ -93,6 +94,7 @@
             "config_ref": "#/profiles/provider.primary"
           },
           "backup_1": {
+            "name": "Kilo Gateway",
             "models": {
               "default": {
                 "model": "openrouter/free",
@@ -102,6 +104,7 @@
             "config_ref": "#/profiles/provider.backup_1"
           },
           "backup_2": {
+            "name": "OpenRouter",
             "models": {
               "default": {
                 "model": "openrouter/free",
@@ -125,6 +128,7 @@
             "config_ref": "#/profiles/provider.backup_3"
           },
           "backup_4": {
+            "name": "Codex（ChatGPT 登录）",
             "models": {
               "default": {
                 "model": "gpt-6-luna",
@@ -134,6 +138,7 @@
             "config_ref": "#/profiles/provider.backup_4"
           },
           "DeepSeek-V4.1-Flash": {
+            "name": "DeepSeek（内网）",
             "models": {
               "default": {
                 "model": "DeepSeek-V4.1-Flash",

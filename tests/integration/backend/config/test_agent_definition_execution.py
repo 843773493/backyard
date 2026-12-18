@@ -47,8 +47,10 @@ async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_sessio
             "models": {"default": {"model": "freeze-test", "config_ref": "context:provider/freeze-test"}},
         }
         llm.setdefault("model_plans", {})["default"] = {
-            "primary": {"provider_id": "freeze-test", "model_id": "default"}, "fallbacks": [],
+            "name": "Frozen agent test",
+            "primary": {"provider_id": "freeze-test", "model_id": "default"},
         }
+        workspace.setdefault("agents", {})["default"] = {"model_plan_id": "default"}
         payload.setdefault("profiles", {})["freeze-test"] = {
             "extends": "context:workspace", "settings": {"model_options": {
                 "endpoint": "https://freeze-test.invalid/v1", "api_key": "",
@@ -101,7 +103,10 @@ async def test_removed_agent_keeps_running_snapshot_and_requires_explicit_sessio
             session = created.json()["data"]
             session_url = base + f'/sessions/{session["session_id"]}'
             selection_url = session_url + f'/threads/{session["thread_id"]}/selection'
-            initial = session["initial_thread_selection"]
+            selection = await client.get(selection_url)
+            assert selection.status_code == 200, selection.text
+            initial = selection.json()["data"]
+            assert (initial["agent_id"], initial["model_plan_id"]) == ("source_agent", "default")
             frozen = container.config_service.get_snapshot()
             planned.append(_plan_model_call(replay, container, session["session_id"], session["thread_id"]))
             accepted = await client.post(session_url + "/messages", json=with_message_run_operation_id({

@@ -78,9 +78,9 @@ def provider_compaction_config(e2e_workspace_config_path: str) -> None:
     # KILO 实际模型目录声明的输入容量；只用于本地预算，不增加请求输出上限。
     options = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
     options["api_mode"]["model_info"]["max_input_tokens"] = 1048576
-    settings["llm"]["model_plans"]["default"] = {
+    settings["llm"]["model_plans"]["default"].update({
         "primary": {"provider_id": "backup_1", "model_id": "default"}, "fallbacks": [],
-    }
+    })
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

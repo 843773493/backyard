@@ -71,8 +71,9 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
         }
         default = workspace_settings.setdefault("agents", {}).setdefault("default", {})
         workspace_settings["llm"]["model_plans"] = {"default": {
-            "primary": {"provider_id": "control-replay", "model_id": "default"}, "fallbacks": [],
+            "name": "默认方案", "primary": {"provider_id": "control-replay", "model_id": "default"}, "fallbacks": [],
         }}
+        default["model_plan_id"] = "default"
         default.setdefault("tools", {})["custom"] = [{"tool_id": "connections.manage"}]
         if tool_restrictions is not None:
             default["tools"].setdefault("policy", {})["restrictions"] = tool_restrictions

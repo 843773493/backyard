@@ -106,7 +106,7 @@ def history_target(
     provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     provider["models"]["default"]["model"] = "e2e-stub-model"
     config["profiles"]["provider.primary"]["settings"]["model_options"]["api_key"] = ""
-    config["settings"]["workspace"]["llm"]["model_plans"]["default"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = []
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     with model_stream_replay(
         context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),

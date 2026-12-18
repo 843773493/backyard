@@ -73,10 +73,7 @@ async def test_persisted_failed_session_retries_after_model_configuration_reload
         "api_key": "", "custom_llm_provider": "openai",
     })
     primary_provider["models"]["default"]["model"] = "e2e-stub-model"
-    workspace["llm"]["model_plans"]["default"] = {
-        "primary": {"provider_id": "primary", "model_id": "default"},
-        "fallbacks": [],
-    }
+    workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
     config_path.write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",

@@ -176,10 +176,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             "custom_llm_provider": "openai",
         }
     )
-    workspace_settings["llm"]["model_plans"]["default"] = {
-        "primary": {"provider_id": "primary", "model_id": "default"},
-        "fallbacks": [],
-    }
+    workspace_settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     workspace_config_path.write_text(
         json.dumps(workspace_config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",

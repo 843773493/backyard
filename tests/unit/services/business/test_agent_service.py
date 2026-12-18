@@ -6,7 +6,6 @@ from threading import Event, Thread
 
 import pytest
 
-from app.agents.policy import DEFAULT_AGENT_TOOL_NAMES
 from app.runtime import provider_model
 from app.runtime.agent_runtime import prepare_agent_model
 from app.services.business.agent_service import AgentService
@@ -38,10 +37,10 @@ async def test_generated_agents_display_same_effective_tools_as_policy(
         assert set(agent.tools) == set(
             agent_config_service.resolve_agent_tool_policy(agent_id).enabled_names
         )
-    assert "edit_file" not in agents["coder"].tools
+    assert "edit_file" in agents["coder"].tools
     assert "send_message_to_thread" in agents["coder"].tools
-    assert set(DEFAULT_AGENT_TOOL_NAMES) <= set(agents["reviewer"].tools)
-    assert set(DEFAULT_AGENT_TOOL_NAMES) <= set(agents["researcher"].tools)
+    assert set(agents["reviewer"].tools) == {"read_file", "glob", "grep", "search_tools"}
+    assert set(agents["researcher"].tools) == {"read_file", "glob", "grep", "search_tools", "web_search", "fetch_webpage"}
 
 
 @pytest.mark.asyncio

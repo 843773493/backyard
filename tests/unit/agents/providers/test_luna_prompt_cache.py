@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from langchain_core.messages import (
 from app.runtime.provider_model import build_model_from_provider
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config_service import ConfigService
+from configs.installer import install_user_configuration
 
 CONVERSATION_ROUNDS = 3
 
@@ -139,8 +141,17 @@ def _assert_cache_hit(label: str, statistics: list[tuple[int, int]]) -> None:
 
 
 @pytest.fixture
-def config_service() -> ConfigService:
-    return ConfigService()
+async def config_service(tmp_path: Path) -> AsyncIterator[ConfigService]:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config_root = tmp_path / "home" / "config"
+    install_user_configuration(config_root=config_root, workspace_root=workspace, profile="development")
+    service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc",
+                            workspace_root=workspace)
+    try:
+        yield service
+    finally:
+        await service.close()
 
 
 @pytest.mark.skipif(

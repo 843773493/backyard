@@ -1494,30 +1494,36 @@ def nonagent_tool_probe_service(native_http_server, native_dispatch_workspace, m
         config_path=Path.cwd() / "configs/tests/workspace/default.jsonc",
         schema_path=Path.cwd() / "configs/workspace_schema.jsonc")
     config = read_jsonc_object(config_path)
-    workspace_settings = config["settings"]["workspace"]
-    providers = workspace_settings["llm"]["providers"]
-    providers["nonagent-probe"] = {
+    llm = config["settings"]["workspace"]["llm"]
+    llm["providers"] = {"nonagent-probe": {
         "config_ref": "#/profiles/provider.nonagent-probe",
         "models": {"default": {"model": "openai/gpt-4.1", "config_ref": "context:provider/nonagent-probe"}},
-    }
-    config["profiles"]["provider.nonagent-probe"] = {
-        "extends": "context:workspace", "settings": {"model_options": {
-        "endpoint": endpoint,
-        "api_key": "${BOXTEAM_TEST_NONAGENT_MODEL_KEY}",
-        "custom_llm_provider": "openai",
-        "api_mode": {
-            "protocol": "responses",
-            "model_info": {"supports_function_calling": True},
-            "supports_reasoning": {},
+    }}
+    config["profiles"] = {
+        "provider.nonagent-probe": {
+            "extends": "context:workspace",
+            "settings": {"model_options": {
+                "endpoint": endpoint,
+                "api_key": "${BOXTEAM_TEST_NONAGENT_MODEL_KEY}",
+                "custom_llm_provider": "openai",
+                "api_mode": {
+                    "protocol": "responses",
+                    "model_info": {"supports_function_calling": True},
+                    "supports_reasoning": {},
+                },
+            }},
         },
-    }}}
-    workspace_settings["llm"]["model_plans"]["default"] = {
-        "primary": {"provider_id": "nonagent-probe", "model_id": "default"}, "fallbacks": [],
     }
+    llm["model_plans"] = {"default": {
+        "name": "非 Agent 本机探针", "primary": {"provider_id": "nonagent-probe", "model_id": "default"},
+    }}
     config_path.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("BOXTEAM_TEST_NONAGENT_MODEL_KEY", state.api_key)
     config_service = ConfigService(config_dir=Path.cwd() / "configs", workspace_root=workspace)
     config_service.validate_workspace_config()
+    assert [(model["provider_id"], model["endpoint"]) for model in config_service.list_llm_models()] == [
+        ("nonagent-probe", endpoint),
+    ]
 
     class ProbeCase:
         case_id = "nonagent-default-builder"

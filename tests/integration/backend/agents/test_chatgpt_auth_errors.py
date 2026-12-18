@@ -15,7 +15,7 @@ from fastapi import FastAPI
 
 from app.api.agents import model_plans_router, router
 from app.api.deps import get_agent_service, get_config_service, verify_local_token
-from app.core.filesystem import restrict_private_path_access
+from app.core.filesystem import _atomic, restrict_private_path_access
 from app.core.trace_middleware import TraceMiddleware
 from app.runtime import chatgpt_auth
 from app.runtime.agent_runtime import prepare_agent_model
@@ -139,6 +139,12 @@ async def test_auth_failure_keeps_agent_visible_and_recovers_same_entry(
     def publish(*args, **kwargs):
         raise io_failure
 
+    async def prepare_model():
+        binding = config_service.get_agent_runtime_config("default")
+        credentials = await config_service.prepare_llm_credentials(binding["models"])
+        with config_service.use_llm_credentials(credentials):
+            return prepare_agent_model("default", config_service).model
+
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
         initial = await client.get("/api/v1/agents/default")
         assert initial.status_code == 200, initial.text
@@ -148,7 +154,7 @@ async def test_auth_failure_keeps_agent_visible_and_recovers_same_entry(
         [plan] = catalog.json()["data"]["plans"]
         assert plan["model_plan_id"] == "oauth"
         assert plan["primary"]["model_ref"] == {"provider_id": "codex", "model_id": "main"}
-        await prepare_agent_model("default", config_service).model.aclose()
+        await (await prepare_model()).aclose()
         if failure == "access_token":
             target.write_bytes(b"{}\n")
         elif failure == "tokens":
@@ -165,8 +171,10 @@ async def test_auth_failure_keeps_agent_visible_and_recovers_same_entry(
                 patch.setattr(chatgpt_auth, "open_private_file", open_private_file)
             elif failure.startswith("read_"):
                 patch.setattr(Path, "read_text", read_text)
-            elif failure.startswith("publish_"):
-                patch.setattr(os, "link" if failure == "publish_migration" else "replace", publish)
+            elif failure == "publish_migration":
+                patch.setattr(_atomic, "rename_entry_exclusive", publish)
+            elif failure == "publish_refresh":
+                patch.setattr(os, "replace", publish)
             for endpoint in ("/api/v1/agents", "/api/v1/agents/default"):
                 response = await client.get(endpoint, headers={"X-Request-ID": "auth-diagnostics-contract"})
                 assert response.status_code == 200, response.text
@@ -182,7 +190,7 @@ async def test_auth_failure_keeps_agent_visible_and_recovers_same_entry(
             assert active_catalog.status_code == 200, active_catalog.text
             assert active_catalog.json()["data"] == catalog.json()["data"]
             with pytest.raises(RuntimeError) as caught:
-                prepare_agent_model("default", config_service)
+                await prepare_model()
             assert "provider_id=codex, model_id=main" in str(caught.value)
             assert f"artifact={artifact}: stage=" in str(caught.value)
             assert str(path) not in str(caught.value)
@@ -204,7 +212,7 @@ async def test_auth_failure_keeps_agent_visible_and_recovers_same_entry(
         if failure.startswith(("read_", "publish_")):
             assert f"{type(io_failure).__name__}: {io_failure}" in caplog.text
             assert all(r.exc_info is None for r in caplog.records if "OAuth 凭据访问失败" in r.getMessage())
-        assert list(target.parent.glob(".auth.*.tmp")) == []
+        assert list(target.parent.glob(".auth.json.*")) == []
         if not failure.startswith("publish_"):
             target.write_text(json.dumps(record), encoding="utf-8")
             restrict_private_path_access(target)
@@ -213,7 +221,7 @@ async def test_auth_failure_keeps_agent_visible_and_recovers_same_entry(
         recovered = await client.get("/api/v1/agents/default")
         assert recovered.status_code == 200, recovered.text
         assert recovered.json()["data"] == initial.json()["data"]
-        await prepare_agent_model("default", config_service).model.aclose()
+        await (await prepare_model()).aclose()
         assert json.loads(target.read_bytes()) == record
         context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
         mode = "log-failed" if auth_log_failure is not None else "log-ok"

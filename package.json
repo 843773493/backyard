@@ -51,6 +51,7 @@
     "@bufbuild/protoc-gen-es": "^2.14.0",
     "@electron-internal/extract-zip": "1.0.8",
     "@electron/get": "^5.1.0",
+    "@electron/asar": "4.3.1",
     "@electron/packager": "^20.3.0",
     "@lickle/lock": "0.0.1",
     "@novnc/novnc": "1.7.0",

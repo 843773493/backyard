@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { t as listTar } from "tar";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { extractComponent, fetchReleaseDocument, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
+import { extractComponent, fetchReleaseDocument, inspectComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { componentAssetUrl, componentChannelObject, componentObject, DEFAULT_COMPONENT_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256, windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { acceptNpmUpdate, cleanRuntimeInstallations, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
 import { scheduleComponentUpdate } from "../../packages/launcher/src/configuration/component-update-schedule.mjs";
@@ -54,7 +54,7 @@ test.each(["GitHub", "本地签名目录"])("内网镜像从 %s 发布原签名�
     const root = path.join(workspace, "build", version);
     const runtime = path.join(root, "runtime");
     for (const item of ["node/node.exe", "python/python.exe", "python/Lib/site-packages/package.py",
-      "chromium/chromium-1273/chrome", "web/index.html", "desktop/boxteam.exe"]) {
+      "chromium/chromium-1273/chrome", "web/index.html", "desktop/boxteam.exe", "desktop/resources/app.asar"]) {
       const file = path.join(runtime, item);
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, item);
@@ -274,6 +274,8 @@ test("npm registry 安装精确组件，Linux 更新只取得变更的组件", a
 test.each([
   ["node", "runtime/node/node.exe", "Node"],
   ["chromium", "runtime/chromium/chromium-1273/chrome-win64/chrome.exe", "Chromium"],
+  ["desktop-app", "runtime/desktop/resources/app.asar", "BoxTeam app"],
+  ["electron-runtime", "runtime/desktop/boxteam.exe", "Electron"],
 ])("Windows 增量渠道只传输变更的 %s 组件及执行器", async (updatedRuntime, runtimeEntry, previousContents) => {
   const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
   const root = path.join(workspace, "staging");
@@ -289,6 +291,8 @@ test.each([
     ["runtime/runtime-manifest.json", JSON.stringify({ chromium_executable: "chromium\\chromium-1273\\chrome-win64\\chrome.exe" })],
     ["runtime/THIRD_PARTY_LICENSES.json", JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } })],
     ["runtime/web/index.html", "old UI"], ["runtime/desktop/boxteam.exe", "Electron"],
+    ["runtime/desktop/resources/app.asar", "BoxTeam app"],
+    ["runtime/desktop/resources/runtime.pak", "Electron resource"],
   ]) {
     const file = path.join(root, entry);
     await mkdir(path.dirname(file), { recursive: true });
@@ -407,6 +411,16 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await trust(published.publicKey);
     const plan = await checkWindowsUpdate(root);
     expect(plan.required.map(({ id }) => id)).toEqual([updatedRuntime]);
+    if (updatedRuntime === "desktop-app") {
+      const splitRecord = await readFile(record, "utf8");
+      const { digest } = await inspectComponent(root, ["runtime/desktop"], "windows-x64");
+      const legacyRecord = splitRecord.split("\n")
+        .filter(line => !line.startsWith("desktop-app=") && !line.startsWith("electron-runtime="));
+      await writeFile(record, [...legacyRecord, `desktop=${digest}`].join("\n"));
+      const firstSplit = await checkWindowsUpdate(root);
+      expect(firstSplit.required.map(({ id }) => id).sort()).toEqual(["desktop-app", "electron-runtime"]);
+      await writeFile(record, splitRecord);
+    }
     const changed = plan.required[0];
     const archive = path.join(source, changed.archive);
     const original = await readFile(archive);

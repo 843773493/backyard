@@ -75,6 +75,7 @@ export function readLauncherLock(boxteamHome) {
       `读取 Launcher 锁失败: ${lockPath}: ${
         error instanceof Error ? error.message : String(error)
       }`,
+      { cause: error },
     );
   }
 }

@@ -116,6 +116,29 @@ describe("Launcher 停止", () => {
     expect(state.lock).toEqual(activeLock());
   });
 
+  test.each([true, false])("Windows 等待锁删除须重新核实进程与锁，删除完成=%s", async (deleted) => {
+    const { state, options } = stoppingFixture();
+    const failure = new Error("读取锁失败", { cause: Object.assign(new Error("delete pending"), { code: "EPERM" }) });
+    options.platform = "win32";
+    options.timeoutMs = 1_000;
+    options.requestStopImpl = async () => { state.lock = null; };
+    options.readLockImpl = () => {
+      if (state.lock || (deleted && state.monotonicMs >= 10)) return state.lock;
+      throw failure;
+    };
+    const advance = options.sleepImpl;
+    options.sleepImpl = async (milliseconds) => { await advance(milliseconds); state.alive = state.monotonicMs < 20; };
+    if (deleted) {
+      expect(await stopLauncher(options)).toEqual({ status: "stopped", pid: 1234 });
+      expect(state.monotonicMs).toBe(20);
+    } else {
+      await expect(stopLauncher(options)).rejects.toBe(failure);
+      expect(state.monotonicMs).toBe(250);
+    }
+    expect(state.signals).toEqual([]);
+    expect(state.removed).toEqual([]);
+  });
+
   test("Gateway 正常退出不等于 Launcher 已退出，耗尽原期限才进入强制阶段", async () => {
     const { state, options } = stoppingFixture();
     options.platform = "win32";

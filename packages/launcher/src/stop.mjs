@@ -11,6 +11,7 @@ import { GATEWAY_SHUTDOWN_TIMEOUT_MS } from "./gateway/supervisor.mjs";
 export const DEFAULT_STOP_TIMEOUT_MS = GATEWAY_SHUTDOWN_TIMEOUT_MS + 10_000;
 export const DEFAULT_FORCE_STOP_TIMEOUT_MS = 5_000;
 const STOP_POLL_INTERVAL_MS = 100;
+const WINDOWS_LOCK_DELETE_SETTLE_MS = 250;
 
 export class LauncherStopRejected extends Error {}
 
@@ -53,10 +54,24 @@ async function waitForLauncherStop({
   sleepImpl,
   nowImpl,
   pollIntervalMs = STOP_POLL_INTERVAL_MS,
+  waitForWindowsLockDelete = false,
 }) {
   const deadlineMonotonicMs = nowImpl() + timeoutMs;
+  let lockReadDeadline;
   while (true) {
-    const currentLock = readLockImpl(boxteamHome);
+    let currentLock;
+    try {
+      currentLock = readLockImpl(boxteamHome);
+      lockReadDeadline = undefined;
+    } catch (error) {
+      // Windows 在锁文件等待删除时可能返回 EPERM。只在已发出停止请求后短暂复读。
+      if (!waitForWindowsLockDelete || error?.cause?.code !== "EPERM") throw error;
+      const now = nowImpl();
+      lockReadDeadline ??= Math.min(deadlineMonotonicMs, now + WINDOWS_LOCK_DELETE_SETTLE_MS);
+      if (now >= lockReadDeadline) throw error;
+      await sleepImpl(Math.min(pollIntervalMs, lockReadDeadline - now));
+      continue;
+    }
     if (!isAliveImpl(pid)) {
       if (lockHasTargetToken(currentLock, targetLock)) {
         removeLockImpl(boxteamHome, targetLock.value.token);
@@ -148,6 +163,7 @@ export async function stopLauncher({
     nowImpl,
     // Windows 的控制回执已等完 Gateway；短周期只用于最后的 Launcher 退出核实。
     pollIntervalMs: platform === "win32" ? 10 : STOP_POLL_INTERVAL_MS,
+    waitForWindowsLockDelete: platform === "win32",
   });
   if (stoppedGracefully) {
     return Object.freeze({ status: "stopped", pid });

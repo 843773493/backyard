@@ -59,6 +59,9 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
     ["app/nested/compiled.pyc", Buffer.from("ignored app bytecode")],
     ["app/nested/__pycache__/cached.pyc", Buffer.from("ignored app cache")],
     ["configs/工作区 config.jsonc", Buffer.from('{"enabled": true}\n')],
+    ["configs/workspace_inline.jsonc", Buffer.from('{"settings":{"workspace":{"llm":{"providers":{}}}}}\n')],
+    ["configs/workspace_dev.jsonc", Buffer.from("开发模型配置")],
+    ["configs/tests/workspace/default.jsonc", Buffer.from("测试模型配置")],
     ["configs/__pycache__/cached.pyc", Buffer.from("ignored config cache")],
     ["resources/模板目录/资源 文件.json", Buffer.from("资源 bytes")],
     ["resources/cache.pyc", Buffer.from("ignored resource bytecode")],
@@ -110,7 +113,8 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
   const expected = files
     .filter(([relative]) =>
       !relative.split("/").includes("__pycache__") && !relative.endsWith(".pyc") &&
-      !relative.startsWith("plugins/") && !relative.endsWith(".test.js"),
+      !relative.startsWith("plugins/") && !relative.endsWith(".test.js") &&
+      relative !== "configs/workspace_dev.jsonc" && !relative.startsWith("configs/tests/"),
     )
     .map(([relative, contents]) => ({
       path: relative === "packages/process-runtime/bindings/python/boxteam_process_runtime.py"

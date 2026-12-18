@@ -121,7 +121,7 @@ Windows 完整桌面安装器提供自带后台的托盘入口。Electron 通过
 
 Windows 安装器从 64 位系统安装记录读取原目录和版本：新版替换原目录，同版本允许修复，较旧版本拒绝覆盖；首次安装不会覆盖未登记的同名程序资产。交互升级在确认后解包新资产，通过交互桌面请求旧客户端保存退出，再调用原 Launcher 停止当前 Home 的后台。退出失败时可在安装器重试或取消。替换前由 Restart Manager 核对文件占用；其它安装（含 npm）占用同一 Home，或其它 Home 仍占用该安装的文件时，保留旧程序并报告原因。
 
-程序替换只处理固定程序资产，先改名备份到 `.boxteam-previous`，再从 `.boxteam-incoming` 安装。跨版本升级按安装组件摘要复用仍在原目录的 Python 解释器和独立依赖、Node、Chromium 等组件。相同组件跳过解包，停旧后通过目录内重命名进入新版。无组件摘要的旧安装和同版本修复完整解包。安装包仍各自包含完整程序资产，可离线首次安装。
+程序替换只处理固定程序资产，先改名备份到 `.boxteam-previous`，再从 `.boxteam-incoming` 安装。跨版本升级按安装组件摘要复用仍在原目录的 Python 解释器和独立依赖、Node、Browser Manager 的 Chromium 及 Electron 运行时。桌面应用的 `resources/app.asar` 独立计算摘要，普通应用更新可复用未变的 Electron 及其内嵌 Chromium。相同组件跳过解包，停旧后通过目录内重命名进入新版。无组件摘要的旧安装和同版本修复完整解包。安装包包含完整程序资产，可离线首次安装。
 
 普通安装失败将复用组件归还后恢复旧资产，成功清除旧文件。断电等进程外中断留下的目录保留并明确报错，不猜测恢复方向。配置、密钥、会话及工作区数据不参与程序替换；`BOXTEAM_HOME` 位于 `runtime/` 或 `launcher/` 内时拒绝升级或卸载。持久化格式转换继续由各数据 owner 执行，安装器不增加数据迁移。
 
@@ -248,9 +248,11 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。公开 CI 核对标签位于 `main` 历史，先准备完整安装包、固定组件、清单和签名索引，再将 Draft 标为 Latest。签名继续使用 `boxteam-release` 环境中的原公私钥。允许在线升级的其它来源须经明确验收且无需转换持久数据。隔离验收仍可通过 `--isolated-channel` 使用独立测试渠道及公钥。
 
-已安装的 Windows 桌面从「设置 → 界面与编辑器 → 更新」修改或恢复下载地址。本机 Home 只保存地址，应用同一安装的公钥、稳定渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
+已安装的 Windows 桌面从「设置 → 软件更新」修改或恢复本机下载地址。本机 Home 只保存地址，应用同一安装的公钥、稳定渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
 在固定 release 的 `out/update-mirror/.env` 设置 `BOXTEAM_UPDATE_MIRROR_PORT` 和原 `BOXTEAM_COMPONENT_PUBLIC_KEY`（PEM），从 release 根目录运行 `bun --env-file=out/update-mirror/.env run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
+
+本地签发从固定 release 目录运行 `bun run release:components`。可用 Bun 的 `--env-file` 加载签发端放在 `out/` 下的独立配置，通过 `BOXTEAM_COMPONENT_SIGNING_KEY_FILE` 指定 Ed25519 私钥文件。显式提供的 `--signing-key` 优先。相对路径以命令运行目录为准。
 
 将 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 指向 `release:components` 的签名输出目录。先把对应版本的完整安装包及其 `.sha256` 放入该目录，再签发渠道索引。镜像使用同一公钥和渠道序号校验产物。镜像隔离验收产物时，在同一配置文件用 `BOXTEAM_UPDATE_MIRROR_CHANNEL` 指定已签发的测试渠道。
 

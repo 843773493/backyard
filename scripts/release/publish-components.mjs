@@ -21,9 +21,11 @@ const { values } = parseArgs({ options: {
   "isolated-channel": { type: "boolean" },
   "development": { type: "boolean" },
 } });
-for (const option of ["component-output", "destination", "signing-key"]) {
+for (const option of ["component-output", "destination"]) {
   if (!values[option]) throw new Error(`必须显式提供 --${option}`);
 }
+const signingKeyFile = values["signing-key"] ?? process.env.BOXTEAM_COMPONENT_SIGNING_KEY_FILE?.trim();
+if (!signingKeyFile) throw new Error("请提供 --signing-key 或在签发端设置 BOXTEAM_COMPONENT_SIGNING_KEY_FILE");
 const root = path.resolve(values["project-root"] ?? process.cwd());
 const source = path.resolve(values["component-output"]);
 const destination = path.resolve(values.destination);
@@ -79,7 +81,7 @@ if (values.channel) {
 }
 const signed = await publishComponentRelease({
   source, destination,
-  privateKey: await readFile(path.resolve(values["signing-key"])),
+  privateKey: await readFile(path.resolve(signingKeyFile)),
   channel: values.channel && {
     name: values.channel,
     sequence: Number(values.sequence),

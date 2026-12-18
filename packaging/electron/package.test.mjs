@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { extractFile } from '@electron/asar';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -41,6 +42,9 @@ function fixture(scenario, platform = process.platform, installerFailure = false
   writeFileSync(driver, `import { mock } from 'bun:test';
 mock.module('@electron/packager', () => ({ packager: async (options) => {
   if (options.icon !== ${JSON.stringify(icon)}) throw new Error('没有使用本平台品牌图标');
+  if (${JSON.stringify(platform)} === 'win32' && (options.asar || options.appVersion !== options.electronVersion)) {
+    throw new Error('Windows 的 Electron 可执行文件必须独立于桌面应用版本和 ASAR 摘要');
+  }
   return [${JSON.stringify(bundle)}];
 } }));
 Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
@@ -128,7 +132,7 @@ test('bundle 缺失时归档失败，不能生成摘要或成功清单', () => {
 test.skipIf(!nsis)('Windows 安装器直接使用源 runtime 目录，构建失败则不发布成功清单', () => {
   for (const failure of [false, true]) {
     const probe = fixture(`windows-installer-${failure}`, 'win32', failure);
-    mkdirSync(probe.bundle, { recursive: true });
+    mkdirSync(path.join(probe.bundle, 'resources/app'), { recursive: true });
     writeFileSync(path.join(probe.bundle, 'boxteam.exe'), 'MZ application fixture');
     if (failure) writeFileSync(path.join(probe.output, 'release.json'), '{"version":"stale"}');
     const runtimePackage = path.join(probe.standaloneStage, 'boxteam-runtime-windows-x64-1.2.3');
@@ -154,6 +158,9 @@ test.skipIf(!nsis)('Windows 安装器直接使用源 runtime 目录，构建失�
     expect(sha256).toBe(createHash('sha256').update(readFileSync(installer)).digest('hex'));
     expect(readFileSync(`${installer}.sha256`, 'utf8')).toBe(`${sha256}  ${path.basename(installer)}\n`);
     expect(readFileSync(path.join(runtimePackage, 'runtime/desktop/boxteam.exe'), 'utf8')).toBe('MZ application fixture');
+    const asar = path.join(runtimePackage, 'runtime/desktop/resources/app.asar');
+    expect(JSON.parse(extractFile(asar, 'package.json').toString()).version).toBe('1.2.3');
+    expect(() => statSync(path.join(runtimePackage, 'runtime/desktop/resources/app'))).toThrow();
   }
 });
 

@@ -39,7 +39,14 @@ export function copyApplicationSources(projectRoot, applicationRoot, { nativeBro
   cpSync(
     path.join(projectRoot, "configs"),
     path.join(applicationRoot, "configs"),
-    copyOptions,
+    {
+      ...copyOptions,
+      filter(source) {
+        return copyOptions.filter(source)
+          && source !== path.join(projectRoot, "configs", "workspace_dev.jsonc")
+          && source !== path.join(projectRoot, "configs", "tests");
+      },
+    },
   );
   cpSync(
     path.join(projectRoot, "resources"),

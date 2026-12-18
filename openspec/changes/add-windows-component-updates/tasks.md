@@ -7,6 +7,9 @@
   - 打包入口的 SPKI 校验、真实归档与签名、回环静态源验签、错钥拒绝、损坏归档拒绝及修复后重试均通过（`windows-signed-source-current.log`，11 通过）。错误候选在校验或暂存阶段被拒绝。经原生工作台菜单调用实际 Windows 停机与安装仍由 5.8 验收。
 - [x] 1.5 从现有构建锁定值把 Node.js 版本、ABI 和 Chromium 修订号写入签名组件清单。核对相同来源版本但重新构建后内容变化时，目标清单会引用新的完整归档。
   - `component-release.test.mjs` 使用实际归档、签名和 HTTP 下载链核对清单元数据、同 Node 版本与 ABI 的新归档，以及未变化 Chromium 归档的复用。
+- [x] 1.6 独立打包 Windows 桌面应用与 Electron 运行时。核对桌面应用更新复用两份 Chromium，并验证旧合并组件首次升级的下载计划。
+  - 在本地签名渠道分别只变更桌面应用或 Electron 运行时，确认只下载变化组件和执行器。旧 `desktop` 记录首次进入拆分版时选择两份桌面组件。真实 NSIS 在隔离 Wine 事务中核对原 Electron 文件复用、拒绝、回滚和提交。定向测试 14 项通过（`electron-component-split/artifacts/final-regression.log`）。
+  - 用同一官方 Windows x64 Electron 45.1.0 打包两个测试应用版本。逐文件核对 Electron 运行时摘要完全一致，桌面 ASAR 摘要随应用变化。两版可执行文件均在隔离 Wine 启动并由 `app.getVersion()` 返回各自版本（`electron-component-split/artifacts/real-electron-digests.json` 和 `wine-app-version-*.txt`）。
 
 ## 2. 在线计划和安装事务
 

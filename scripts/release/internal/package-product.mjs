@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createPublicKey } from "node:crypto";
 import { assertReleaseSource } from "../source-policy.mjs";
-import { COMPONENT_PROTOCOL, componentOrigin, DEFAULT_COMPONENT_ORIGIN } from "../../../packages/launcher/src/configuration/component-manifest.mjs";
+import { COMPONENT_PROTOCOL, DEFAULT_COMPONENT_ORIGIN } from "../../../packages/launcher/src/configuration/component-manifest.mjs";
 
 export function packageProduct(product, args = process.argv.slice(2)) {
   const { values } = parseArgs({ args, options: {
@@ -14,7 +14,6 @@ export function packageProduct(product, args = process.argv.slice(2)) {
     "output-root": { type: "string" },
     "reuse-components-from": { type: "string" },
     development: { type: "boolean" },
-    "windows-channel-url": { type: "string" },
     "windows-channel-name": { type: "string" },
     "windows-channel-public-key": { type: "string" },
   } });
@@ -33,7 +32,7 @@ ${description}
   --project-root <目录> 源码 checkout 根目录，默认 BOXTEAM_PROJECT_ROOT 或当前目录
   --output-root <目录>  全部构建与验收产物根；默认 out/packaging/${product === "runtime" ? "<目标>" : "electron"}
   --development        根/实验 checkout 定向验证；产物不能作为正式发布物
-${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面：复用可信的上次构建 component-release 目录\n" : ""}  --windows-channel-url <目录 URL>   Windows 桌面更新默认使用 GitHub，可显式指定隔离源
+${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面：复用可信的上次构建 component-release 目录\n" : ""}  Windows 桌面更新默认使用 GitHub，镜像地址可在安装后通过设置指定。
   --windows-channel-name <名称>      Windows 桌面更新渠道名称，默认 stable
   --windows-channel-public-key <文件> Windows 桌面更新渠道 Ed25519 公钥
   -h, --help           只显示帮助，不检查 Git 或创建产物
@@ -55,13 +54,11 @@ ${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面�
   const reuseFrom = reuse ? path.resolve(reuse) : null;
   if (reuseFrom) accessSync(path.join(reuseFrom, "manifest.unsigned.json"));
   let windowsTrust = "";
-  const origin = values["windows-channel-url"];
   const channel = values["windows-channel-name"] ?? "stable";
   const keyFile = values["windows-channel-public-key"];
-  if (origin !== undefined || values["windows-channel-name"] !== undefined || keyFile !== undefined) {
-    if (product !== "desktop" || target !== "windows-x64" || !keyFile || !/^[a-z][a-z0-9-]*$/.test(channel) ||
-        (channel !== "stable" && !origin)) {
-      throw new Error("Windows 桌面更新需要 Ed25519 公钥，隔离渠道还需要显式 URL");
+  if (values["windows-channel-name"] !== undefined || keyFile !== undefined) {
+    if (product !== "desktop" || target !== "windows-x64" || !keyFile || !/^[a-z][a-z0-9-]*$/.test(channel)) {
+      throw new Error("Windows 桌面更新需要有效的渠道名称及 Ed25519 公钥");
     }
     const keyBytes = readFileSync(path.resolve(keyFile));
     const pem = /^-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END PUBLIC KEY-----$/.exec(keyBytes.toString("ascii").trim());
@@ -75,7 +72,7 @@ ${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面�
       throw new Error("Windows 更新渠道需要 Ed25519 SPKI 公钥", { cause: error });
     }
     if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("Windows 更新渠道需要 Ed25519 SPKI 公钥");
-    windowsTrust = JSON.stringify({ protocol: COMPONENT_PROTOCOL, channel, base_url: componentOrigin(origin ?? DEFAULT_COMPONENT_ORIGIN).href,
+    windowsTrust = JSON.stringify({ protocol: COMPONENT_PROTOCOL, channel, base_url: DEFAULT_COMPONENT_ORIGIN,
       public_key: publicKey.export({ type: "spki", format: "pem" }) });
   }
   console.log(`[release-source] ${JSON.stringify(source)}`);

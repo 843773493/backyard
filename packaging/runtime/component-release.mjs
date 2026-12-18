@@ -19,9 +19,11 @@ export async function componentLayout(root, target) {
   const windows = target === "windows-x64";
   const prefix = windows ? "runtime/" : "";
   const candidates = new Map();
-  for (const [id, ...locations] of [...runtimeGroups, ...(windows ? [["desktop", "desktop"]] : [])]) {
+  for (const [id, ...locations] of runtimeGroups) {
     for (const location of locations) candidates.set(prefix + location, id);
   }
+  const desktop = "runtime/desktop/";
+  if (windows) candidates.set(desktop + "resources/app.asar", "desktop-app");
   const groups = new Map();
   async function partition(relative) {
     for (const name of (await readdir(path.join(root, relative))).sort()) {
@@ -32,8 +34,8 @@ export async function componentLayout(root, target) {
         await partition(entry);
         continue;
       }
-      const isPython = entry.startsWith(prefix + "python/");
-      const id = group ?? (isPython ? "python" : "application");
+      const id = group ?? (entry.startsWith(prefix + "python/") ? "python"
+        : windows && entry.startsWith(desktop) ? "electron-runtime" : "application");
       if (!groups.has(id)) groups.set(id, []);
       groups.get(id).push(entry);
     }
@@ -86,7 +88,7 @@ export async function buildComponentRelease({ root, output, target, version, com
   await mkdir(output, { recursive: true });
   const layout = await componentLayout(root, target);
   for (const id of ["application", "python", "python-dependencies", "node", "chromium", "workbench",
-    ...(target === "windows-x64" ? ["desktop"] : [])]) {
+    ...(target === "windows-x64" ? ["electron-runtime", "desktop-app"] : [])]) {
     if (!layout.has(id)) throw new Error(`组装结果缺少组件: ${target}/${id}`);
   }
   for (const [id, paths] of layout) {

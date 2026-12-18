@@ -138,7 +138,7 @@ test("Windows 桌面打包仅接受 Ed25519 SPKI，私钥在构建前拒绝", ()
   const pem = publicKey.export({ type: "spki", format: "pem" });
   const keyPath = path.join(probe.workspace, "key.pem");
   const options = { product: "desktop", platform: "win32", args: [
-    "--development", "--windows-channel-url", "http://127.0.0.1:13449/", "--windows-channel-name", "test",
+    "--development", "--windows-channel-name", "test",
     "--windows-channel-public-key", keyPath,
   ] };
   writeFileSync(keyPath, privateKey.export({ type: "pkcs8", format: "pem" }));
@@ -151,7 +151,8 @@ test("Windows 桌面打包仅接受 Ed25519 SPKI，私钥在构建前拒绝", ()
   const build = runEntry(accepted, options);
   expect(build.result.status).toBe(0);
   expect(JSON.parse(build.calls.at(-1).windowsTrust)).toEqual({
-    protocol: 1, channel: "test", base_url: "http://127.0.0.1:13449/", public_key: pem,
+    protocol: 1, channel: "test", public_key: pem,
+    base_url: "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/",
   });
   const stable = runEntry(fixture("desktop-update-trust-stable"), { ...options,
     args: ["--development", "--windows-channel-public-key", keyPath] });

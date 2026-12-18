@@ -226,17 +226,18 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
 `);
     function build(version, mode = 'offline') {
       const payload = path.join(workspace, 'payload-' + version);
-      const sourceVersion = mode === 'node-only' ? '1.2.5' : version;
+      const sourceVersion = mode === 'node-and-desktop-app' ? '1.2.5' : version;
       const files = { 'runtime/version.txt': sourceVersion, 'launcher/version.txt': sourceVersion, 'runtime/runtime-manifest.json': '{}',
         'runtime/application/resources/branding/icon.ico': readFileSync('resources/branding/icon.ico'),
         'launcher/windows-apply-update.mjs': '// 在线 worker 进程边界由 Windows fixture 接管。',
         'BoxTeam.exe': readFileSync(binary), 'BoxTeamDoctor.exe': readFileSync(binary),
         'runtime/desktop/boxteam.exe': readFileSync(binary), 'runtime/node/node.exe': readFileSync(binary),
+        'runtime/desktop/resources/app.asar': version, 'runtime/desktop/resources/runtime.pak': '同一 Electron 资源',
         'runtime/python/python.exe': '同一解释器', 'runtime/python/Lib/site-packages/dependency/source.py': '同一依赖',
         'runtime/application/boxteam_plugin_sdk/source.py': sourceVersion,
         'runtime/chromium/Bin/chrome.exe': '同一浏览器' };
       if (version === '1.2.3') files['runtime/obsolete.txt'] = '旧版已删除的程序文件';
-      if (mode === 'node-only') {
+      if (mode === 'node-and-desktop-app') {
         files['runtime/node/node.exe'] = Buffer.concat([Buffer.from(files['runtime/node/node.exe']), Buffer.from(version)]);
       } else if (mode === 'online') {
         // 这一案例更换所有组件，停旧后的数据判断由上面的 worker 替身提供。
@@ -364,7 +365,8 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
       writeFileSync(release, 'release');
       if (locker.exitCode === null && locker.signalCode === null) await new Promise(resolve => locker.once('exit', resolve));
     }
-    const reused = ['runtime/node/node.exe', 'runtime/python/python.exe', 'runtime/python/Lib/site-packages/dependency/source.py'];
+    const reused = ['runtime/node/node.exe', 'runtime/python/python.exe', 'runtime/python/Lib/site-packages/dependency/source.py',
+      'runtime/desktop/boxteam.exe', 'runtime/desktop/resources/runtime.pak'];
     const fileId = file => statSync(path.join(installed, file), { bigint: true }).ino;
     const previousIds = reused.map(fileId);
     expect(run(wine, [third, '/S'], { ...environment, BOXTEAM_TEST_INSTALL_WRITE_FAILURE: '1' }).status).not.toBe(0);
@@ -415,28 +417,33 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
       return { id, attempt };
     }
     const sparseVersion = '1.2.7';
-    const sparse = build(sparseVersion, 'node-only');
-    const sparseAttempt = prepareOnline(sparseVersion, ['runtime/node']);
-    const unchanged = ['BoxTeam.exe', 'runtime/runtime-manifest.json', 'runtime/chromium/Bin/chrome.exe', ...reused];
-    const originalIds = unchanged.map(fileId);
+    const sparse = build(sparseVersion, 'node-and-desktop-app');
+    const desktopApp = 'runtime/desktop/resources/app.asar';
+    const entries = ['runtime/node', desktopApp];
+    const sparseAttempt = prepareOnline(sparseVersion, entries);
+    const beforeUpdate = ['BoxTeam.exe', 'runtime/runtime-manifest.json', 'runtime/chromium/Bin/chrome.exe', desktopApp, ...reused];
+    const originalIds = new Map(beforeUpdate.map(file => [file, fileId(file)]));
     expect(run(wine, [sparse, '/S', '/BOXTEAM_UPDATE=' + sparseAttempt.id], environment, 60_000).status).not.toBe(0);
     expect(existsSync(path.join(sparseAttempt.attempt, 'finished'))).toBe(true);
-    expect(unchanged.map(fileId)).toEqual(originalIds);
+    expect(beforeUpdate.map(fileId)).toEqual([...originalIds.values()]);
     expect(existsSync(backup)).toBe(false);
 
-    const deferred = prepareOnline(sparseVersion, ['runtime/node'], true);
+    const deferred = prepareOnline(sparseVersion, entries, true);
     expect(run(wine, [sparse, '/S', '/BOXTEAM_UPDATE=' + deferred.id],
       { ...environment, BOXTEAM_TEST_UPDATE_BUSY: '1' }, 60_000).status).not.toBe(0);
     expect(existsSync(path.join(deferred.attempt, 'finished'))).toBe(true);
-    expect(unchanged.map(fileId)).toEqual(originalIds);
+    expect(beforeUpdate.map(fileId)).toEqual([...originalIds.values()]);
 
-    const successful = prepareOnline(sparseVersion, ['runtime/node'], true);
+    const successful = prepareOnline(sparseVersion, entries, true);
     const successfulLog = path.join(artifacts, `${sequence}.install.log`);
     expect(run(wine, [sparse, '/S', '/BOXTEAM_UPDATE=' + successful.id],
       { ...environment, BOXTEAM_TEST_UPDATE_READY: '1' }, 60_000).status).toBe(0);
-    const unchangedWithoutNode = unchanged.filter(file => file !== 'runtime/node/node.exe');
-    expect(unchangedWithoutNode.map(fileId)).toEqual(unchangedWithoutNode.map(file => originalIds[unchanged.indexOf(file)]));
-    expect(fileId('runtime/node/node.exe')).not.toBe(originalIds[unchanged.indexOf('runtime/node/node.exe')]);
+    const changed = new Set(['runtime/node/node.exe', desktopApp]);
+    for (const [file, id] of originalIds) {
+      if (changed.has(file)) expect(fileId(file)).not.toBe(id);
+      else expect(fileId(file)).toBe(id);
+    }
+    expect(readFileSync(path.join(installed, desktopApp), 'utf8')).toBe(sparseVersion);
     expect(readFileSync(path.join(installed, 'runtime/node/node.exe')).subarray(-sparseVersion.length).toString()).toBe(sparseVersion);
     expect(version()).toBe(sparseVersion);
     expect(existsSync(path.join(successful.attempt, 'committed'))).toBe(true);

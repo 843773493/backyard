@@ -24,6 +24,7 @@ import {
   writeRuntimeSizeReport,
 } from "./runtime-release-assets.mjs";
 import { buildComponentRelease } from "./component-release.mjs";
+import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { packLocalRuntimeNpmPackages } from "./component-npm.mjs";
 import { installWindowsPythonDependencies } from "./windows-python-dependencies.mjs";
 import { finalizePythonStaging } from "./python-staging.mjs";
@@ -42,6 +43,7 @@ import {
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
+const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
   "output-root": { type: "string" }, "standalone-stage": { type: "string" }, cross: { type: "boolean" },
 } });
@@ -219,6 +221,7 @@ function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
   const manifest = {
     schema_version: 1,
     distribution: "npm",
+    ...(edition.id === "insiders" && { edition: edition.id }),
     version: BOXTEAM_VERSION,
     // npm pack 会排除包内符号链接，因此必须指向实际解释器文件。
     python_executable: "python/python.exe",
@@ -360,7 +363,7 @@ async function main() {
   );
   writeRuntimeMetadata({ chromiumExecutable, bundledPlugins });
   finalizePythonStaging(path.join(runtimePackageRoot, "python"), "windows-x64");
-  stageLauncherPackage(projectRoot, launcherPackageRoot);
+  stageLauncherPackage(projectRoot, launcherPackageRoot, edition);
   const launcherTarball = npmPack(launcherPackageRoot, tarballRoot);
   const release = await buildComponentRelease({
     root: runtimePackageRoot, output: releaseAssetRoot, target: "windows-npm-x64",
@@ -371,7 +374,7 @@ async function main() {
   });
   const npmTarballs = [launcherTarball, platformTarball, ...componentTarballs];
   const { standaloneArchive, installerArchive } = await buildWindowsDistribution({
-    projectRoot, runtimePackageRoot, launcherPackageRoot, stageRoot, standaloneRoot, installerRoot, run,
+    projectRoot, runtimePackageRoot, launcherPackageRoot, stageRoot, standaloneRoot, installerRoot, run, edition,
     standaloneStage: values["standalone-stage"],
   });
   const releaseAssets = release.components.map(entry => ({
@@ -403,6 +406,7 @@ async function main() {
     buildResultPath: path.join(outputRoot, "build-result.json"),
     startingSourceFingerprint,
     metadata: {
+      ...(edition.id === "insiders" && { edition: edition.id }),
       platform: "windows-x64",
       version: BOXTEAM_VERSION,
       install_tarballs: {

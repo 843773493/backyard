@@ -43,7 +43,7 @@ export async function readWindowsComponentInstallation(root) {
   const trust = JSON.parse(trusted);
   if (trust.protocol !== COMPONENT_PROTOCOL || !/^[a-z][a-z0-9-]*$/.test(trust.channel) ||
       typeof trust.public_key !== "string") throw new Error("系统安装内的 Windows 更新信任记录无效");
-  const base = componentOrigin(trust.base_url);
+  const base = componentOrigin(trust.base_url, { allowHttp: trust.edition === "insiders" });
   const accepted = await optionalFile(path.join(root, ".boxteam-updates", "accepted.json"));
   return { root, installed, base, trust, accepted: accepted && JSON.parse(accepted) };
 }
@@ -58,7 +58,7 @@ export async function validateWindowsUpdate(installation, indexBytes, manifestBy
   const comparison = compareReleaseVersions(index.version, installed.version);
   if (comparison < 0) throw new Error(`拒绝从 ${installed.version} 降级到 ${index.version}`);
   const { document } = readSignedObject(manifestBytes, trust.public_key, index.manifest_sha256);
-  const manifest = readComponentManifest(document, installed.target, index.version);
+  const manifest = readComponentManifest(document, installed.target, index.version, trust.edition ?? "stable");
   if (comparison === 0) {
     if (manifest.commit !== installed.commit) throw new Error("渠道与本机同版本指向不同候选，需离线维护");
     return { status: "current", installed, index };

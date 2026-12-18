@@ -18,6 +18,7 @@ import { buildComponentRelease, publishComponentRelease } from "./component-rele
 import { npmRegistry } from "../../packages/launcher/src/configuration/npm-registry.mjs";
 import { npmComponentPackages, npmRuntimePackage } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
 import { serveUpdateMirror } from "../../scripts/release/serve-update-mirror.mjs";
+import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 
 test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => {
   const latest = new URL(DEFAULT_COMPONENT_ORIGIN);
@@ -30,7 +31,8 @@ test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => 
     .toBe(`/843773493/vscode-graph-agent-opencode/releases/download/v0.0.81/components--${"b".repeat(64)}.tar.gz`);
 });
 
-test.each(["GitHub", "本地签名目录"])("内网镜像从 %s 发布原签名和完整包", async (input) => {
+test.each(["GitHub", "本地签名目录", "Insiders"])("内网镜像从 %s 发布原签名和完整包", async (input) => {
+  const edition = productEdition(input === "Insiders" ? "insiders" : "stable");
   const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
   const origin = path.join(workspace, "origin");
   const cache = path.join(workspace, "mirror");
@@ -46,7 +48,7 @@ test.each(["GitHub", "本地签名目录"])("内网镜像从 %s 发布原签名�
   let mirror;
   async function publish(version, sequence) {
     const commit = String(sequence).repeat(40);
-    const installer = `boxteam-desktop-windows-x64-${version}-setup.exe`;
+    const installer = desktopInstallerFilename(version, edition);
     await mkdir(origin, { recursive: true });
     await writeFile(path.join(origin, installer), version);
     await writeFile(path.join(origin, installer + ".sha256"), `${sha256(version)}  ${installer}\n`);
@@ -60,7 +62,9 @@ test.each(["GitHub", "本地签名目录"])("内网镜像从 %s 发布原签名�
       await writeFile(file, item);
     }
     await writeFile(path.join(runtime, "THIRD_PARTY_LICENSES.json"), JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
-    await writeFile(path.join(runtime, "runtime-manifest.json"), JSON.stringify({ chromium_executable: "chromium/chromium-1273/chrome" }));
+    await writeFile(path.join(runtime, "runtime-manifest.json"), JSON.stringify({
+      chromium_executable: "chromium/chromium-1273/chrome", ...(edition.id === "insiders" && { edition: edition.id }),
+    }));
     await writeFile(path.join(runtime, "version.txt"), version);
     const source = path.join(workspace, "unsigned", version);
     const manifest = await buildComponentRelease({ root, output: source, target, version, commit });
@@ -70,11 +74,11 @@ test.each(["GitHub", "本地签名目录"])("内网镜像从 %s 发布原签名�
     manifest.executor = { id: "windows-executor", archive, archive_sha256: sha256(version), archive_bytes: version.length };
     await writeFile(path.join(source, "manifest.unsigned.json"), JSON.stringify(manifest));
     return publishComponentRelease({ source, destination: origin, privateKey,
-      channel: { name: "stable", sequence, expiresAt: new Date(Date.now() + 60_000).toISOString(), sources: [commit] } });
+      channel: { name: edition.id, sequence, expiresAt: new Date(Date.now() + 60_000).toISOString(), sources: [commit] } });
   }
   const serve = () => serveUpdateMirror({
     root: cache, publicKey, host: "127.0.0.1", port: 0, upstream: github.url,
-    localRelease: input === "本地签名目录" ? origin : undefined,
+    channel: edition.id, localRelease: input === "GitHub" ? undefined : origin,
   });
   try {
     const oldVersion = "0.0.81", version = "0.0.82";
@@ -84,20 +88,20 @@ test.each(["GitHub", "本地签名目录"])("内网镜像从 %s 发布原签名�
     await mirror.stop();
     await publish(version, 2);
     mirror = await serve();
-    const channel = componentChannelObject("windows-x64", "stable");
+    const channel = componentChannelObject("windows-x64", edition.id);
     const bytes = await fetchReleaseDocument(mirror.url, channel);
     expect(bytes).toEqual(await readFile(path.join(origin, channel)));
-    expect(readComponentChannel(bytes, { target: "windows-x64", publicKey, channel: "stable" }).version).toBe(version);
+    expect(readComponentChannel(bytes, { target: "windows-x64", publicKey, channel: edition.id }).version).toBe(version);
     expect((await fetch(new URL("channels/linux-x64/stable.json", mirror.url))).status).toBe(404);
     const response = await fetch(new URL("installers/latest.exe", mirror.url));
     expect(await response.text()).toBe(version);
-    expect(response.headers.get("content-disposition")).toContain(version);
+    expect(response.headers.get("content-disposition")).toContain(desktopInstallerFilename(version, edition));
     await expect(access(path.join(cache, "releases", oldVersion))).rejects.toHaveProperty("code", "ENOENT");
     expect(await fetchReleaseDocument(mirror.url, older.object)).toEqual(await readFile(path.join(origin, older.object)));
     expect((await fetch(new URL("current", mirror.url))).status).toBe(404);
     await mirror.stop();
     unavailable = true;
-    if (input === "本地签名目录") await rm(path.join(origin, channel));
+    if (input !== "GitHub") await rm(path.join(origin, channel));
     mirror = await serve();
     expect((await fetchReleaseDocument(mirror.url, "installers/latest.exe")).toString()).toBe(version);
   } finally {
@@ -142,13 +146,14 @@ test("后台更新首次等五分钟，结算后每小时检查，取消在途�
   expect(timers.size).toBe(0);
 });
 
-test("npm registry 安装精确组件，Linux 更新只取得变更的组件", async () => {
+test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux 更新只取得变更的组件", async editionId => {
+  const edition = productEdition(editionId);
   const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
   const root = path.join(workspace, "staging");
   const storage = path.join(workspace, "signed");
   const target = "linux-x64";
   const first = "0.0.57", second = "0.0.58";
-  const channel = { name: "test", sequence: 1, expiresAt: new Date(Date.now() + 120_000).toISOString(), sources: ["a".repeat(40)] };
+  const channel = { name: edition.id, sequence: 1, expiresAt: new Date(Date.now() + 120_000).toISOString(), sources: ["a".repeat(40)] };
   const { privateKey } = generateKeyPairSync("ed25519");
   const key = privateKey.export({ format: "pem", type: "pkcs8" });
   for (const item of ["python/bin/python3.12", "python/lib/python3.12/site-packages/package.py",
@@ -157,7 +162,9 @@ test("npm registry 安装精确组件，Linux 更新只取得变更的组件", a
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, item);
   }
-  await writeFile(path.join(root, "runtime-manifest.json"), JSON.stringify({ chromium_executable: "chromium/chromium-1273/chrome" }));
+  await writeFile(path.join(root, "runtime-manifest.json"), JSON.stringify({
+    chromium_executable: "chromium/chromium-1273/chrome", ...(edition.id === "insiders" && { edition: edition.id }),
+  }));
   await writeFile(path.join(root, "THIRD_PARTY_LICENSES.json"), JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } }));
   const tarballs = path.join(workspace, "tarballs");
   async function build(version, commit, sequence) {
@@ -184,7 +191,7 @@ test("npm registry 安装精确组件，Linux 更新只取得变更的组件", a
     }
     const versions = records.get(object);
     if (!versions) return new Response(JSON.stringify({ error: "missing" }), { status: 404 });
-    const version = object === "boxteam" ? latest : Object.keys(versions).at(-1);
+    const version = object === edition.npmPackage ? latest : Object.keys(versions).at(-1);
     return Response.json({ name: object, "dist-tags": { latest: version }, versions });
   } });
   try {
@@ -204,7 +211,7 @@ test("npm registry 安装精确组件，Linux 更新只取得变更的组件", a
       } };
     }
     // 为隔离 registry 提供主包选择和第三方依赖元数据；安装准备调用仓库中的真实验签和解包实现。
-    records.set("boxteam", Object.fromEntries([first, second].map(version => [version, { name: "boxteam", version }])));
+    records.set(edition.npmPackage, Object.fromEntries([first, second].map(version => [version, { name: edition.npmPackage, version }])));
     for (const [name, version] of [["@lickle/lock", "0.0.1"], ["tar", "7.5.22"]]) {
       const directory = path.join(workspace, name);
       await mkdir(directory, { recursive: true });
@@ -225,9 +232,9 @@ test("npm registry 安装精确组件，Linux 更新只取得变更的组件", a
       npm_config_fetch_retries: "0", NO_PROXY: "127.0.0.1" };
     const install = path.join(workspace, "installed");
     await promisify(execFile)(npm, ["install", "--prefix", install, "--ignore-scripts", "--no-audit", "--no-fund",
-      `${npmRuntimePackage(target)}@${first}`], { cwd: workspace, env: environment, timeout: 30_000 });
+      `${npmRuntimePackage(target, edition.id)}@${first}`], { cwd: workspace, env: environment, timeout: 30_000 });
     expect(requests.filter(object => original.componentTarballs.some(file => object.endsWith("/" + path.basename(file))))).toHaveLength(6);
-    const directory = path.join(install, "node_modules", npmRuntimePackage(target));
+    const directory = path.join(install, "node_modules", npmRuntimePackage(target, edition.id));
     const release = { ...JSON.parse(await readFile(path.join(directory, "component-release.json"), "utf8")), directory };
     expect(release).toMatchObject({ target, channel: channel.name, version: first, manifest_sha256: original.signed.digest });
     expect(release).not.toHaveProperty("base_url");
@@ -248,10 +255,10 @@ test("npm registry 安装精确组件，Linux 更新只取得变更的组件", a
     await expect(acceptNpmUpdate({ ...parameters, candidate: release,
       indexBytes: await readFile(path.join(release.directory, "channel.signed.json")) })).rejects.toThrow("渠道序号已被替代");
     const newer = await prepareRuntimeGeneration({
-      boxteamHome, release: candidate.release, readArchive: component => registry.component(target, component),
+      boxteamHome, release: candidate.release, readArchive: component => registry.component(target, component, edition.id),
     });
     const workbench = next.signed.manifest.components.find(component => component.id === "workbench");
-    const [{ name, version }] = npmComponentPackages(target, workbench);
+    const [{ name, version }] = npmComponentPackages(target, workbench, edition.id);
     expect(requests).toEqual([
       "packages/" + path.basename(next.platformTarball),
       `packages/${name.slice(1).replace("/", "-")}-${version}.tgz`,

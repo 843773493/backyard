@@ -11,6 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
+import { npmRuntimePackage } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
 
 import {
   BOXTEAM_VERSION,
@@ -18,16 +20,19 @@ import {
 
 const NODE_MODULES_DIRECTORY_PATH = `${path.sep}node_modules${path.sep}`;
 
-export function stampReleasePackageManifest(packageRoot, { launcher = false } = {}) {
+export function stampReleasePackageManifest(packageRoot, { launcher = false, edition = productEdition() } = {}) {
   const packageJsonPath = path.join(packageRoot, "package.json");
   const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"));
   packageJson.version = BOXTEAM_VERSION;
   if (launcher) {
     delete packageJson.scripts?.test;
-    packageJson.optionalDependencies = {
-      "@boxteam/runtime-linux-x64": BOXTEAM_VERSION,
-      "@boxteam/runtime-windows-x64": BOXTEAM_VERSION,
-    };
+    if (edition.id === "insiders") {
+      packageJson.name = edition.npmPackage;
+      packageJson.bin = { [edition.npmPackage]: "./bin/boxteam.mjs" };
+      packageJson.boxteamEdition = edition.id;
+    }
+    packageJson.optionalDependencies = Object.fromEntries(["linux-x64", "windows-x64"]
+      .map(target => [npmRuntimePackage(target, edition.id), BOXTEAM_VERSION]));
   }
   writeFileSync(
     packageJsonPath,
@@ -35,7 +40,7 @@ export function stampReleasePackageManifest(packageRoot, { launcher = false } = 
   );
 }
 
-export function stageLauncherPackage(projectRoot, launcherPackageRoot) {
+export function stageLauncherPackage(projectRoot, launcherPackageRoot, edition) {
   cpSync(path.join(projectRoot, "packages", "launcher"), launcherPackageRoot, {
     recursive: true,
     filter(source) {
@@ -48,7 +53,7 @@ export function stageLauncherPackage(projectRoot, launcherPackageRoot) {
     },
   });
   cpSync(path.join(projectRoot, "LICENSE"), path.join(launcherPackageRoot, "LICENSE"));
-  stampReleasePackageManifest(launcherPackageRoot, { launcher: true });
+  stampReleasePackageManifest(launcherPackageRoot, { launcher: true, edition });
 }
 
 export async function sha256File(filePath) {

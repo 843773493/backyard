@@ -16,6 +16,7 @@
     "node"
   ],
   "properties": {
+    "edition": { "enum": ["stable", "insiders"] },
     "bundled_plugins": {
       "type": "array",
       "items": {

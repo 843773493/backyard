@@ -58,7 +58,19 @@ Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存�
 
 ### Requirement: 公开发布使用对应渠道与独立授权
 
-公开发布 SHALL 使用明确授权的任务，核对固定候选 SHA、版本、摘要及对应原生验收。同一 GitHub Release SHALL 提供Windows 桌面完整安装包、SHA-256、正式签名索引、固定清单、执行器和组件归档。正式标签 SHALL 属于 `main` 历史。只有全部附件就绪后才设为 Latest。npm 组件包、平台包及主包 SHALL 使用 npm registry 的发布身份，组件和平台包齐备后再公布主包。隔离候选 MUST NOT 推进公开 Release、npm 版本或稳定更新渠道。
+正式公开发布 SHALL 由操作者从 `main` 手动触发。工作流 MUST 核对固定候选 SHA、版本、摘要及对应原生验收，为该提交创建 `release/v<版本>`。两个原生构建、发布分支和正式 Git 标签 MUST 绑定同一提交。同一 GitHub Release SHALL 提供 Windows 桌面完整安装包、SHA-256、正式签名索引、固定清单、执行器和组件归档。只有附件和 npm 发行就绪后才设为 Latest。npm 组件包、平台包及主包 SHALL 使用 npm registry 的发布身份，组件和平台包齐备后再公布主包。隔离候选 MUST NOT 推进正式 GitHub Release、正式 npm 包或稳定更新渠道。
+
+本地受管 release checkout SHALL 能构建与发布独立 BoxTeam Insiders。其 Windows 程序目录、安装登记、快捷方式、默认 Home、默认运行端口和更新信任 MUST 与正式版隔离。Windows 组件从明确指定的 Insiders 测试源取得，npm 组件从 registry 的 `boxteam-insiders` 和 `@boxteam/insiders-runtime-*` 取得。
+
+#### Scenario: 重试固定候选
+
+- **WHEN** 操作者对同一版本再次触发正式发布
+- **THEN** 已存在的发布分支或标签只有仍指向相同候选 SHA 才可复用，冲突时停止发布
+
+#### Scenario: 安装并更新 Insiders
+
+- **WHEN** 已安装正式版的用户安装 Insiders，随后检查组件更新
+- **THEN** 两版各用自己的默认安装与运行范围，Insiders 只接受其固定信任的测试渠道，卸载其中任一版不删除另一版的安装登记或快捷方式
 
 #### Scenario: 下载期间 Latest 前移
 
@@ -103,7 +115,7 @@ Linux x64 GNU 的 npm 运行时 SHALL 提供与对应平台及 Playwright 兼容
 
 ### Requirement: 平台包选择
 
-每个版本 SHALL 只发布一个 `boxteam` 主包，并在本版本承诺目标的匹配平台包均可获得后公布。首批公开发行 SHALL 只声明 Linux x64 GNU 和 Windows x64。主包 SHALL 通过 npm 平台元数据从同版本依赖中选择对应平台包。两平台的 npm 包 SHALL 依照本规范的组件准备合同提供后台运行时。Launcher MUST 核对实际 OS、CPU 和适用的 ABI，对不支持目标、匹配平台包缺失和运行时准备失败给出可区分的错误。
+每个正式版本 SHALL 只发布一个 `boxteam` 主包。Insiders 使用独立的 `boxteam-insiders` 主包。两者均在匹配的平台包可获得后公布，首批公开发行 SHALL 只声明 Linux x64 GNU 和 Windows x64。主包 SHALL 通过 npm 平台元数据从同版本、同发行类别的依赖中选择对应平台包。两平台的 npm 包 SHALL 依照本规范的组件准备合同提供后台运行时。Launcher MUST 核对实际 OS、CPU 和适用的 ABI，对不支持目标、匹配平台包缺失和运行时准备失败给出可区分的错误。
 
 #### Scenario: 安装已发布的平台包
 

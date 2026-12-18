@@ -63,15 +63,17 @@ export async function updateNpmRuntime({ boxteamHome, entry, release, current, e
     if (!update) return { status: "current", target: release.target, running: running.version };
     const root = await prepareRuntimeGeneration({
       boxteamHome, release: candidate.release, pin: true, onComponent,
-      readArchive: (component) => registry.component(release.target, component),
+      readArchive: (component) => registry.component(release.target, component, release.edition),
     });
     const targetEnvironment = { ...environment, BOXTEAM_NPM_ENTRY: entry, BOXTEAM_RUNTIME_MANIFEST: path.join(root, "runtime-manifest.json") };
     const runtime = discoverRuntime({ environment: targetEnvironment });
-    if (runtime.version !== candidate.release.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与渠道目标不一致");
+    if (runtime.version !== candidate.release.version || runtime.distribution !== "npm" || runtime.edition !== (release.edition ?? "stable")) {
+      throw new Error("发布的运行时代与渠道目标不一致");
+    }
     const url = await switchNpmRuntime(runtime, boxteamHome, targetEnvironment, {
       expectedToken: running.token,
       async assertCandidate() {
-        if (discoverNpmComponentRelease(release.version).manifest_sha256 !== release.manifest_sha256) {
+        if (discoverNpmComponentRelease(release.version, release.edition).manifest_sha256 !== release.manifest_sha256) {
           throw new Error("准备渠道候选期间 npm 安装已变化，请重新检查");
         }
         await update.assertCurrent();

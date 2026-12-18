@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "已验收的固定发布标签"
+        description: "发布标签，例如 v0.1.0，须匹配候选 package.json"
+        type: string
+        required: true
+      candidate:
+        description: "已验收的 main 历史中的完整候选提交 SHA"
         type: string
         required: true
       online-source:
@@ -36,19 +40,55 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.freeze.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: 创建固定发布分支
+        id: freeze
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "请从 main 触发正式发布" >&2; exit 1; }
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main
+          [[ "$(git cat-file -t "$RELEASE_COMMIT")" == commit ]]
+          [[ "$RELEASE_TAG" == "v$(git show "$RELEASE_COMMIT:package.json" | jq -er .version)" ]]
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$RELEASE_COMMIT" ]]
+          fi
+          branch="refs/heads/release/$RELEASE_TAG"
+          existing="$(git ls-remote origin "$branch" | cut -f1)"
+          if [[ -z "$existing" ]]; then
+            git push --force-with-lease="$branch:" origin "$RELEASE_COMMIT:$branch"
+          else
+            [[ "$existing" == "$RELEASE_COMMIT" ]]
+          fi
+          printf 'commit=%s\n' "$RELEASE_COMMIT" >> "$GITHUB_OUTPUT"
+
   package-linux:
+    needs: prepare
     uses: ./.github/workflows/package-linux-x64.yml
     with:
-      ref: ${{ inputs.tag }}
+      ref: ${{ needs.prepare.outputs.commit }}
 
   package-windows:
+    needs: prepare
     uses: ./.github/workflows/package-windows-x64.yml
     with:
-      ref: ${{ inputs.tag }}
+      ref: ${{ needs.prepare.outputs.commit }}
       channel-public-key: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
 
   publish:
-    needs: [package-linux, package-windows]
+    needs: [prepare, package-linux, package-windows]
     runs-on: [self-hosted, linux, boxteam-release]
     environment: boxteam-release
     concurrency:
@@ -57,7 +97,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ needs.prepare.outputs.commit }}
           fetch-depth: 0
           submodules: true
 
@@ -91,6 +131,7 @@ jobs:
           PUBLIC_KEY: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
           PREVIOUS_COMPONENT_STORAGE: ${{ vars.BOXTEAM_COMPONENT_STORAGE }}
           RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
           ONLINE_SOURCES: ${{ inputs.online-source }}
           CHANNEL_SEQUENCE: ${{ inputs.sequence }}
           CHANNEL_EXPIRES_AT: ${{ inputs.expires-at }}
@@ -101,8 +142,10 @@ jobs:
           set -euo pipefail
           : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}"
           [[ "$RELEASE_TAG" == "v$(jq -r .version package.json)" ]]
-          git merge-base --is-ancestor "$RELEASE_TAG^{commit}" origin/main
-          release_commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
+          release_commit="$(git rev-parse HEAD)"
+          [[ "$release_commit" == "$RELEASE_COMMIT" ]]
+          git merge-base --is-ancestor "$release_commit" origin/main
+          [[ "$(git ls-remote origin "refs/heads/release/$RELEASE_TAG" | cut -f1)" == "$release_commit" ]]
           channel_arguments() {
             local -n arguments="$1"
             local sources="$2" sequence="$3" expiry="$4"
@@ -118,7 +161,7 @@ jobs:
             fi
             for commit in "${commits[@]}"; do
               [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-              bun run --silent release:policy compare "$commit" "$RELEASE_TAG" |
+              bun run --silent release:policy compare "$commit" "$release_commit" |
                 jq -e '.source_in_release_window and all(.contracts[]; .status == "unchanged")' >/dev/null
               arguments+=(--from "$commit")
             done
@@ -168,6 +211,22 @@ jobs:
 
           windows=artifacts/boxteam-windows-x64-unsigned
           linux=artifacts/boxteam-linux-x64-unsigned
+          default_source="$(bun -e 'import { DEFAULT_COMPONENT_ORIGIN } from "./packages/launcher/src/configuration/component-manifest.mjs"; console.log(DEFAULT_COMPONENT_ORIGIN)')"
+          jq -e --arg commit "$release_commit" --arg version "${RELEASE_TAG#v}" --arg source "$default_source" '
+            .version == $version and .commit == $commit and .edition == "stable" and
+            .platform == "win32" and .arch == "x64" and
+            .updateTrust.channel == "stable" and .updateTrust.base_url == $source and (.installers | length == 1)
+          ' "$windows/release.json" >/dev/null
+          cmp <(jq -er '.updateTrust.public_key' "$windows/release.json" | openssl pkey -pubin -outform DER) \
+              <(printf '%s\n' "$PUBLIC_KEY" | openssl pkey -pubin -outform DER)
+          installer="boxteam-desktop-windows-x64-${RELEASE_TAG#v}-setup.exe"
+          [[ "$(sha256sum "$windows/releases/$installer" | cut -d ' ' -f1)" == "$(jq -er '.installers[0].sha256' "$windows/release.json")" ]]
+          (cd "$windows/releases" && sha256sum --check --strict "$installer.sha256")
+          jq -es --arg commit "$release_commit" '
+            length == 3 and all(.[]; .commit == $commit and (.edition // "stable") == "stable")
+          ' \
+            "$linux/component-release/manifest.unsigned.json" "$windows/runtime/component-release/manifest.unsigned.json" \
+            "$windows/component-release/manifest.unsigned.json" >/dev/null
           publish_component "$linux/component-release" --npm "${linux_channel[@]}" > "$linux/component-release/publication.json"
           publish_component "$windows/runtime/component-release" --npm > "$windows/runtime/component-release/publication.json"
           publish_component "$windows/component-release" "${windows_channel[@]}" > "$windows/component-release/publication.json"
@@ -178,6 +237,13 @@ jobs:
           mapfile -t assets < <(find "$windows" -type f \( -name '*.exe.sha256' -o -name '*-setup.exe' -o -path '*/standalone/*.zip' \) | sort)
           [[ "${#assets[@]}" == 3 ]]
           assets+=("$attachments"/*)
+          tag="refs/tags/$RELEASE_TAG"
+          git fetch origin --tags
+          if git show-ref --verify --quiet "$tag"; then
+            [[ "$(git rev-parse "$tag^{commit}")" == "$release_commit" ]]
+          else
+            git push --force-with-lease="$tag:" origin "$release_commit:$tag"
+          fi
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "BoxTeam $RELEASE_TAG" --generate-notes
           fi
@@ -192,40 +258,8 @@ jobs:
               gh release upload "$RELEASE_TAG" "$asset"
             fi
           done
+          bun scripts/release/internal/publish-npm.mjs --edition stable --version "${RELEASE_TAG#v}" \
+            --launcher "$linux/tarballs/boxteam-${RELEASE_TAG#v}.tgz" \
+            --publication "$windows/runtime/component-release/publication.json" \
+            --publication "$linux/component-release/publication.json"
           gh release edit "$RELEASE_TAG" --verify-tag --draft=false --latest
-
-          npm_pack() {
-            local archive="$1" tag="$2" spec expected current output
-            spec="$(tar -xOf "$archive" package/package.json | jq -r '.name + "@" + .version')"
-            expected="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
-            output="$(mktemp "${RUNNER_TEMP}/boxteam-npm-view.XXXXXX")"
-            if current="$(npm view "$spec" dist.integrity 2>"$output")"; then
-              if [[ -z "$current" ]]; then
-                npm publish "$archive" --access public --tag "$tag"
-              else
-                [[ "$current" == "$expected" ]]
-              fi
-            elif grep -q 'E404' "$output"; then
-              npm publish "$archive" --access public --tag "$tag"
-            else
-              cat "$output" >&2
-              rm -f "$output"
-              return 1
-            fi
-            rm -f "$output"
-            for delay in 0 1 2 4 8; do
-              sleep "$delay"
-              current="$(npm view "$spec" dist.integrity)" && [[ "$current" == "$expected" ]] && return
-            done
-            return 1
-          }
-
-          for publication in "$windows/runtime/component-release/publication.json" "$linux/component-release/publication.json"; do
-            mapfile -t components < <(jq -er '.component_tarballs[]' "$publication")
-            [[ "${#components[@]}" -gt 0 ]]
-            for archive in "${components[@]}"; do
-              npm_pack "$archive" runtime
-            done
-            npm_pack "$(jq -er '.platform_tarball' "$publication")" latest
-          done
-          npm_pack "$linux/tarballs/boxteam-${RELEASE_TAG#v}.tgz" latest

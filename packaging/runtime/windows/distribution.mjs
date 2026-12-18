@@ -3,26 +3,27 @@ import path from "node:path";
 import { BOXTEAM_VERSION } from "../versions.mjs";
 import { createZipArchive } from "../../archives/zip.mjs";
 import { compileWindowsInstaller } from "../../installers/windows-package.mjs";
+import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
 
 export async function buildWindowsDistribution(options) {
-  const { standaloneRoot, standaloneStage, projectRoot } = options;
+  const { standaloneRoot, standaloneStage, projectRoot, edition = productEdition() } = options;
   // NSIS 无法读取超过 Windows MAX_PATH 的递归输入。
   const stage = standaloneStage ?? mkdtempSync(path.join(path.parse(realpathSync.native(projectRoot)).root, "bt-"));
-  const directory = `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`;
+  const directory = `${edition.npmPackage}-runtime-windows-x64-${BOXTEAM_VERSION}`;
   const packageRoot = path.join(stage, directory);
   const standaloneArchive = path.join(standaloneRoot, directory + ".zip");
   try {
-    stageStandalonePackage({ ...options, packageRoot });
+    stageStandalonePackage({ ...options, packageRoot, edition });
     mkdirSync(standaloneRoot, { recursive: true });
     await createZipArchive(packageRoot, standaloneArchive);
-    const installerArchive = await buildWindowsInstaller({ ...options, packageRoot });
+    const installerArchive = await buildWindowsInstaller({ ...options, packageRoot, edition, directory });
     return { standaloneArchive, installerArchive };
   } finally {
     if (!standaloneStage) rmSync(stage, { recursive: true, force: true });
   }
 }
 
-function writeStandaloneLauncherScripts(packageRoot) {
+function writeStandaloneLauncherScripts(packageRoot, edition) {
   writeFileSync(
     path.join(packageRoot, "boxteam.cmd"),
     [
@@ -48,20 +49,20 @@ function writeStandaloneLauncherScripts(packageRoot) {
   writeFileSync(
     path.join(packageRoot, "README.txt"),
     [
-      "BoxTeam Windows x64 便携版",
+      `${edition.name} Windows x64 便携版`,
       "",
       "运行：双击 BoxTeam.exe；也可以在 PowerShell 中执行 .\\boxteam.cmd。",
       "诊断：双击 BoxTeamDoctor.exe，或执行 .\\boxteam-doctor.cmd --json。",
       "",
       "本目录已经包含 Node、Python、Web UI 和 Chromium，无需安装 npm、Node、Python 或 Bun。",
-      "安装版默认安装到 C:\\Program Files\\BoxTeam，可在安装器中选择其他目录。",
-      "请保持目录结构完整；配置和运行日志默认写入当前用户的 .boxteams 目录。",
+      `安装版默认安装到 %LOCALAPPDATA%\\Programs\\${edition.name}，可在安装器中选择其他目录。`,
+      `请保持目录结构完整；配置和运行日志默认写入当前用户的 ${edition.homeDirectory} 目录。`,
       "",
     ].join("\r\n"),
   );
 }
 
-function stageStandalonePackage({ projectRoot, runtimePackageRoot, launcherPackageRoot, packageRoot, stageRoot, run }) {
+function stageStandalonePackage({ projectRoot, runtimePackageRoot, launcherPackageRoot, packageRoot, stageRoot, run, edition }) {
   const runtimeRoot = path.join(packageRoot, "runtime");
   const launcherRoot = path.join(packageRoot, "launcher");
   cpSync(runtimePackageRoot, runtimeRoot, { recursive: true });
@@ -81,13 +82,13 @@ function stageStandalonePackage({ projectRoot, runtimePackageRoot, launcherPacka
   // Windows 从原生扩展所在目录查找其 MSVC 依赖，沿用固定 Python 发行包内的 x64 DLL。
   cpSync(path.join(runtimeRoot, "python", "vcruntime140.dll"),
     path.join(launcherRoot, "node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"));
-  const windowsLauncher = buildWindowsLauncher({ projectRoot, stageRoot, run });
+  const windowsLauncher = buildWindowsLauncher({ projectRoot, stageRoot, run, edition });
   cpSync(windowsLauncher, path.join(packageRoot, "BoxTeam.exe"));
   cpSync(windowsLauncher, path.join(packageRoot, "BoxTeamDoctor.exe"));
-  writeStandaloneLauncherScripts(packageRoot);
+  writeStandaloneLauncherScripts(packageRoot, edition);
 }
 
-function buildWindowsLauncher({ projectRoot, stageRoot, run }) {
+function buildWindowsLauncher({ projectRoot, stageRoot, run, edition }) {
   const compiler =
     process.env.BOXTEAM_WINDOWS_CC ??
     "gcc";
@@ -113,6 +114,7 @@ function buildWindowsLauncher({ projectRoot, stageRoot, run }) {
     "-mconsole",
     "-O2",
     "-s",
+    `-DBOXTEAM_PRODUCT_NAME=L${JSON.stringify(edition.name)}`,
     path.join(projectRoot, "packaging", "runtime", "windows", "launcher.c"),
     iconResource,
     "-o",
@@ -125,13 +127,12 @@ function buildWindowsLauncher({ projectRoot, stageRoot, run }) {
   return launcherOutput;
 }
 
-async function buildWindowsInstaller({ projectRoot, installerRoot, packageRoot }) {
-  const standaloneDirectoryName = `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`;
+async function buildWindowsInstaller({ projectRoot, installerRoot, packageRoot, edition, directory }) {
   const installerArchive = path.join(
     installerRoot,
-    `${standaloneDirectoryName}-setup.exe`,
+    `${directory}-setup.exe`,
   );
   mkdirSync(installerRoot, { recursive: true });
-  await compileWindowsInstaller({ projectRoot, packageRoot, version: BOXTEAM_VERSION, output: installerArchive });
+  await compileWindowsInstaller({ projectRoot, packageRoot, version: BOXTEAM_VERSION, output: installerArchive, edition });
   return installerArchive;
 }

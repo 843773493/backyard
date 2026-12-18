@@ -3,7 +3,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   renameSync,
   mkdtempSync,
   statSync,
@@ -14,6 +13,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 
 import { BOXTEAM_VERSION } from "../versions.mjs";
+import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
+import { npmRuntimePackage } from "../../../packages/launcher/src/configuration/npm-component-packages.mjs";
 import { generationLocation } from "../../../packages/launcher/src/configuration/component-installation.mjs";
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
 import { verifyBrowserResource } from "./browser-product.mjs";
@@ -27,13 +28,15 @@ const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-r
 const target = `${process.platform === "darwin" ? "macos" : process.platform}-${process.arch}`;
 const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", target));
 const tarballRoot = path.join(outputRoot, "tarballs");
+const build = JSON.parse(readFileSync(path.join(outputRoot, "build-result.json"), "utf8"));
+const edition = productEdition(build.edition);
 mkdirSync(path.join(outputRoot, "verification"), { recursive: true });
 const verificationRoot = mkdtempSync(path.join(outputRoot, "verification", "runtime-"));
 const installRoot = path.join(verificationRoot, "installed");
 const relocatedRoot = path.join(verificationRoot, "relocated");
 const boxteamHome = path.join(verificationRoot, "home");
 const emptyPath = path.join(verificationRoot, "empty-path");
-const gatewayPort = 8014;
+const gatewayPort = edition.gatewayPort;
 const gatewayUrl = `http://127.0.0.1:${gatewayPort}`;
 const headers = {};
 
@@ -52,16 +55,6 @@ function run(command, args, options = {}) {
     );
   }
   return result.stdout?.trim() ?? "";
-}
-
-function requiredTarball(prefix) {
-  const result = readdirSync(tarballRoot)
-    .filter((name) => name.startsWith(prefix) && name.endsWith(".tgz"))
-    .map((name) => path.join(tarballRoot, name));
-  if (result.length !== 1) {
-    throw new Error(`期望一个 ${prefix} tarball，实际: ${result.join(", ")}`);
-  }
-  return result[0];
 }
 
 async function requestJson(pathname, options = {}) {
@@ -193,11 +186,10 @@ async function verifyRunningProduct(child, readLauncherOutput, pluginArchive, ex
 }
 
 async function main() {
-  const mainTarball = requiredTarball(`boxteam-${BOXTEAM_VERSION}`);
+  const mainTarball = path.join(tarballRoot, build.install_tarballs.launcher.filename);
+  const runtimeTarball = path.join(tarballRoot, build.install_tarballs.runtime.filename);
   mkdirSync(installRoot, { recursive: true });
   mkdirSync(emptyPath, { recursive: true });
-  const build = JSON.parse(readFileSync(path.join(outputRoot, "build-result.json"), "utf8"));
-  const runtimeTarball = requiredTarball(`boxteam-runtime-${target}-${BOXTEAM_VERSION}`);
   run(
     "npm",
     [
@@ -217,7 +209,7 @@ async function main() {
   const launcherEntry = path.join(
     relocatedRoot,
     "node_modules",
-    "boxteam",
+    edition.npmPackage,
     "bin",
     "boxteam.mjs",
   );
@@ -226,7 +218,7 @@ async function main() {
   }
   const nodeExecutable = Bun.which("node");
   if (!nodeExecutable) throw new Error("原生 npm 验证需要 Node 22.17 或以上");
-  // 安装版本固定使用 8014；需要在独立网络中验收，不能连接用户现有实例。
+  // 使用发行类别的实际端口；验收不能连接用户现有实例。
   const portProbe = createPortProbe().listen(gatewayPort, "127.0.0.1");
   try {
     await once(portProbe, "listening");
@@ -248,8 +240,8 @@ async function main() {
   if (doctorPayload.npm?.selected !== BOXTEAM_VERSION || doctorPayload.npm.prepared !== null) {
     throw new Error(`doctor 未显示准确的未准备状态: ${doctor}`);
   }
-  const descriptor = JSON.parse(readFileSync(path.join(relocatedRoot, "node_modules", "@boxteam",
-    `runtime-${target}`, "component-release.json"), "utf8"));
+  const descriptor = JSON.parse(readFileSync(path.join(relocatedRoot, "node_modules",
+    npmRuntimePackage(target, edition.id), "component-release.json"), "utf8"));
   const installedRuntimeRoot = generationLocation(boxteamHome, descriptor);
 
   const child = spawn(nodeExecutable, [launcherEntry, "--no-open"], {

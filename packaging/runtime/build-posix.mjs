@@ -27,6 +27,7 @@ import { buildProcessRuntime } from "../../scripts/build-process-runtime.mjs";
 import { stageBundledPlugins } from "./bundled-plugins.mjs";
 import { packLocalRuntimeNpmPackages } from "./component-npm.mjs";
 import { buildComponentRelease } from "./component-release.mjs";
+import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { finalizePythonStaging } from "./python-staging.mjs";
 import {
   beginRuntimeBuild,
@@ -36,6 +37,7 @@ import {
 const projectRoot = path.resolve(
   process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(),
 );
+const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
 const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
 const isMac = process.platform === "darwin";
 const targetPlatform = `${isMac ? "macos" : process.platform}-${process.arch}`;
@@ -152,6 +154,7 @@ function writeRuntimeMetadata({ chromiumExecutable, bundledPlugins }) {
   const manifest = {
     schema_version: 1,
     distribution: "npm",
+    ...(edition.id === "insiders" && { edition: edition.id }),
     version: BOXTEAM_VERSION,
     python_executable: "python/bin/python3.12",
     application_root: "application",
@@ -305,7 +308,7 @@ async function main() {
     run("codesign", ["--force", "--deep", "--sign", "-", chromiumBundle]);
     run("codesign", ["--verify", "--deep", "--strict", chromiumBundle]);
   }
-  stageLauncherPackage(projectRoot, launcherPackageRoot);
+  stageLauncherPackage(projectRoot, launcherPackageRoot, edition);
   const installedLauncher = path.join(runtimePackageRoot, "launcher");
   cpSync(launcherPackageRoot, installedLauncher, { recursive: true });
   const installedPackage = path.join(installedLauncher, "package.json");
@@ -336,6 +339,7 @@ async function main() {
     buildResultPath: path.join(outputRoot, "build-result.json"),
     startingSourceFingerprint,
     metadata: {
+      ...(edition.id === "insiders" && { edition: edition.id }),
       platform: targetPlatform,
       version: BOXTEAM_VERSION,
       install_tarballs: {

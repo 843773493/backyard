@@ -279,7 +279,7 @@ async function assembleRuntimeGeneration(installationRoot, root, release, readAr
   try {
     const bytes = await readFile(path.join(release.directory, npmSignedManifest));
     const { document, digest } = readSignedObject(bytes, release.public_key, release.manifest_sha256);
-    const manifest = readComponentManifest(document, release.target, release.version);
+    const manifest = readComponentManifest(document, release.target, release.version, release.edition ?? "stable");
     temporary = await mkdtemp(path.join(installationRoot, ".preparing-"));
     const stage = path.join(temporary, "generation");
     await mkdir(stage, { mode: 0o700 });

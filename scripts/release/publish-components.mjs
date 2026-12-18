@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { componentChannelObject, githubReleaseAssetName } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { publishComponentRelease } from "../../packaging/runtime/component-release.mjs";
 import { packRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
 import { assertReleaseSource, migrationComparison } from "./source-policy.mjs";
@@ -40,6 +41,10 @@ if (!values.channel && (values.sequence || values["expires-at"] || values.from |
   throw new Error("发布序号、有效期及允许来源需要显式指定 --channel");
 }
 if (values.npm && manifest.product !== "runtime") throw new Error("--npm 只接受后台运行时组件");
+const edition = productEdition(manifest.edition);
+if (values.channel && (values.channel === "insiders") !== (edition.id === "insiders")) {
+  throw new Error("Insiders 产物只能发布到 insiders 渠道，该渠道仅接受 Insiders 产物");
+}
 if (values["isolated-channel"] && values.channel === "stable") {
   throw new Error("隔离签名渠道不能使用 stable 名称");
 }

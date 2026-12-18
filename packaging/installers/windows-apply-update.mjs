@@ -10,6 +10,7 @@ import {
 } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { extractComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { readWindowsInstalledHome } from "../../packages/launcher/src/configuration/windows-trial.mjs";
+import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { previewWindowsStartupUpgrade } from "./windows-lifecycle.mjs";
 
@@ -26,12 +27,13 @@ function runWindowsPowerShell(script) {
   `], { encoding: 'utf8', windowsHide: true, timeout: 15_000 }).trim();
 }
 
-function readInstallationRegistration(scope) {
+function readInstallationRegistration(scope, installedEdition) {
   const hive = scope === 'machine' ? 'LocalMachine' : 'CurrentUser';
+  const product = productEdition(installedEdition);
   const registration = JSON.parse(runWindowsPowerShell(String.raw`
     $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('${hive}', 'Registry64')
-    $key = $hive.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\BoxTeam')
-    if (!$key) { throw '找不到 BoxTeam 安装登记' }
+    $key = $hive.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\${product.name}')
+    if (!$key) { throw '找不到 ${product.name} 安装登记' }
     @{ location = $key.GetValue('InstallLocation'); version = $key.GetValue('DisplayVersion') } | ConvertTo-Json -Compress
   `));
   if (typeof registration.location !== 'string' || !registration.location ||
@@ -69,14 +71,15 @@ function iniSection(name, pairs) {
 async function prepareWindowsUpdate(descriptorPath, scope, whenIdle) {
   if (!['machine', 'user'].includes(scope) || (scope === 'machine' && whenIdle)) throw new Error("无效的安装更新范围");
   const root = await realpath(path.resolve(process.execPath, "../../.."));
-  const registration = readInstallationRegistration(scope);
+  const installation = await readWindowsComponentInstallation(root);
+  if (!installation) throw new Error("Windows 安装来源不支持在线更新，请使用完整离线包");
+  const registration = readInstallationRegistration(scope, installation.trust.edition);
   const registered = await realpath(registration.location);
   if (registered.toLowerCase() !== root.toLowerCase()) throw new Error("更新引导程序与 Windows 已登记安装不同");
-  const protectedArea = await createProtectedArea(root);
-  const installation = await readWindowsComponentInstallation(root);
-  if (!installation || registration.version !== installation.installed.version) {
+  if (registration.version !== installation.installed.version) {
     throw new Error("Windows 安装来源不支持在线更新，请使用完整离线包");
   }
+  const protectedArea = await createProtectedArea(root);
   const descriptor = path.resolve(descriptorPath);
   const cache = path.dirname(descriptor);
   const boxteamHome = path.resolve(cache, "../../../");

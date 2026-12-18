@@ -10,6 +10,7 @@ import { compileWindowsInstaller } from '../installers/windows-package.mjs';
 import { buildComponentRelease } from '../runtime/component-release.mjs';
 import { windowsExecutorObject } from '../../packages/launcher/src/configuration/component-manifest.mjs';
 import { build } from 'esbuild';
+import { desktopInstallerFilename, productEdition } from '../../packages/launcher/src/configuration/product-edition.mjs';
 
 const { values } = parseArgs({ options: {
   'project-root': { type: 'string' }, 'output-root': { type: 'string' }, 'standalone-stage': { type: 'string' },
@@ -28,6 +29,7 @@ const output = resolve(values['output-root'] ?? join(projectRoot, 'out/packaging
 await rm(join(output, 'release.json'), { force: true });
 const appRoot = join(output, 'app');
 const product = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
+const edition = productEdition(product.boxteamEdition);
 const host = JSON.parse(await readFile(join(projectRoot, 'src/clients/electron/package.json'), 'utf8'));
 const electronVersion = host.devDependencies.electron;
 if (!/^\d+\.\d+\.\d+$/.test(electronVersion)) throw new Error('Electron 发行版本必须固定到精确版本');
@@ -36,7 +38,7 @@ await mkdir(join(output, 'tmp'), { recursive: true });
 const icon = join(appRoot, 'renderer/out/branding', windows ? 'icon.ico' : process.platform === 'darwin' ? 'icon.icns' : 'icon.png');
 await access(icon);
 const bundles = await packager({
-  dir: appRoot, out: join(output, 'bundles'), name: 'BoxTeam',
+  dir: appRoot, out: join(output, 'bundles'), name: edition.name,
   appVersion: windows ? electronVersion : product.version, electronVersion,
   icon,
   win32metadata: { CompanyName: product.productName },
@@ -68,16 +70,18 @@ for (const bundle of bundles) {
     await createPackageFromFiles(appRoot, join(resources, 'app.asar'), files);
     await rm(join(resources, 'app'), { recursive: true });
   }
-  const archive = join(output, 'releases', `boxteam-desktop-${targetPlatform}-${process.arch}-${product.version}.tar.gz`);
+  const archive = join(output, 'releases', `${edition.npmPackage}-desktop-${targetPlatform}-${process.arch}-${product.version}.tar.gz`);
   await createTar({ gzip: true, file: archive, cwd: resolve(bundle, '..'), strict: true }, [basename(bundle)]);
   const sha256 = await writeChecksum(archive);
   archives.push({ archive, sha256, bundle });
   if (windows) {
-    const installer = join(output, 'releases', `boxteam-desktop-windows-${process.arch}-${product.version}-setup.exe`);
-    const packageRoot = join(standaloneStage, `boxteam-runtime-windows-x64-${product.version}`);
+    const installer = join(output, 'releases', desktopInstallerFilename(product.version, edition));
+    const packageRoot = join(standaloneStage, `${edition.npmPackage}-runtime-windows-x64-${product.version}`);
     const manifestPath = join(packageRoot, 'runtime/runtime-manifest.json');
     const runtimeManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-    if (runtimeManifest.version !== product.version) throw new Error('Electron 与本机运行时版本不一致');
+    if (runtimeManifest.version !== product.version || productEdition(runtimeManifest.edition) !== edition) {
+      throw new Error('Electron 与本机运行时的版本或发行类别不一致');
+    }
     await cp(bundle, join(packageRoot, 'runtime/desktop'), { recursive: true });
     runtimeManifest.desktop_executable = 'desktop/boxteam.exe';
     await writeFile(manifestPath, JSON.stringify(runtimeManifest, null, 2) + '\n');
@@ -94,10 +98,10 @@ for (const bundle of bundles) {
         reuseFrom,
       });
       componentRelease = join(componentOutput, 'manifest.unsigned.json');
-      await compileWindowsInstaller({ projectRoot, packageRoot, version: product.version, output: installer, release: components });
+      await compileWindowsInstaller({ projectRoot, packageRoot, version: product.version, output: installer, release: components, edition });
       const transaction = join(componentOutput, 'install-online.exe');
       await compileWindowsInstaller({
-        projectRoot, packageRoot, version: product.version, output: transaction, release: components, online: true,
+        projectRoot, packageRoot, version: product.version, output: transaction, release: components, online: true, edition,
       });
       const archiveSha = await writeChecksum(transaction);
       const archive = windowsExecutorObject(archiveSha);
@@ -108,13 +112,15 @@ for (const bundle of bundles) {
       components.executor = { id: 'windows-executor', archive, archive_sha256: archiveSha, archive_bytes: size };
       await writeFile(componentRelease, JSON.stringify(components, null, 2) + '\n');
     } else {
-      await compileWindowsInstaller({ projectRoot, packageRoot, version: product.version, output: installer });
+      await compileWindowsInstaller({ projectRoot, packageRoot, version: product.version, output: installer, edition });
     }
     installers.push({ installer, sha256: await writeChecksum(installer) });
   }
 }
 const manifest = { ...JSON.parse(await readFile(join(appRoot, 'build.json'), 'utf8')),
   electronVersion, platform: process.platform, arch: process.arch, archives,
+  edition: edition.id, ...(commit && { commit }),
+  ...(process.env.BOXTEAM_WINDOWS_UPDATE_TRUST && { updateTrust: JSON.parse(process.env.BOXTEAM_WINDOWS_UPDATE_TRUST) }),
   ...(installers.length ? { installers } : {}), ...(componentRelease ? { componentRelease } : {}) };
 await writeFile(join(output, 'release.json'), JSON.stringify(manifest, null, 2) + '\n');
 console.log(JSON.stringify(manifest, null, 2));

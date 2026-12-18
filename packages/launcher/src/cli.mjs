@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { productEdition } from "./configuration/product-edition.mjs";
 
 const SUPPORTED_COMMANDS = new Set([
   "start",
@@ -14,11 +15,16 @@ const SUPPORTED_COMMANDS = new Set([
   "installations",
 ]);
 
-function resolvePackageVersion() {
-  const launcherPackageMetadata = JSON.parse(
+let launcherPackageMetadata;
+
+function packageMetadata() {
+  return launcherPackageMetadata ??= JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   );
-  const packageVersion = launcherPackageMetadata.version?.trim();
+}
+
+function resolvePackageVersion() {
+  const packageVersion = packageMetadata().version?.trim();
   if (packageVersion) return packageVersion;
   const projectRoot = path.resolve(
     process.env.BOXTEAM_PROJECT_ROOT?.trim() || process.cwd(),
@@ -78,13 +84,14 @@ export async function main(args, { onReady } = {}) {
   const { discoverRuntime, discoverNpmComponentRelease } = await import("./configuration/runtime-discovery.mjs");
   const explicitRuntime = explicitManifest ? discoverRuntime({ environment }) : null;
   const installedNpm = !explicitManifest;
+  const edition = explicitRuntime?.edition ?? productEdition(packageMetadata().boxteamEdition).id;
   let installedHome = null;
   if (process.platform === "win32" && explicitRuntime?.distribution === "standalone") {
     const { readWindowsInstalledHome } = await import("./configuration/windows-trial.mjs");
     installedHome = readWindowsInstalledHome(path.dirname(explicitRuntime.runtimeRoot));
   }
   const boxteamHome = path.resolve(
-    installedHome || environment.BOXTEAM_HOME?.trim() || defaultBoxteamHome(explicitRuntime?.distribution ?? "npm"),
+    installedHome || environment.BOXTEAM_HOME?.trim() || defaultBoxteamHome(explicitRuntime?.distribution ?? "npm", undefined, edition),
   );
   environment.BOXTEAM_HOME = boxteamHome;
   if (command === "installations") {
@@ -117,7 +124,7 @@ export async function main(args, { onReady } = {}) {
   let npmSelection;
   if (command === "update" && !installedNpm) throw new Error("boxteam update 仅适用于 Linux npm 渠道安装");
   if (installedNpm) {
-    const release = discoverNpmComponentRelease(packageVersion());
+    const release = discoverNpmComponentRelease(packageVersion(), edition);
     const { enabledNpmRelease, preparedGeneration, prepareRuntimeGeneration } =
       await import("./configuration/component-installation.mjs");
     const entry = fileURLToPath(new URL("../package.json", import.meta.url));
@@ -155,7 +162,9 @@ export async function main(args, { onReady } = {}) {
     environment.BOXTEAM_RUNTIME_MANIFEST = path.join(selected, "runtime-manifest.json");
     environment.BOXTEAM_NPM_ENTRY = entry;
     const runtime = discoverRuntime({ environment });
-    if (runtime.version !== selectedRelease.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与 npm 选择不一致");
+    if (runtime.version !== selectedRelease.version || runtime.distribution !== "npm" || runtime.edition !== edition) {
+      throw new Error("发布的运行时代与 npm 选择不一致");
+    }
     if (command === "restart" && process.platform !== "win32") {
       const { switchNpmRuntime } = await import("./npm-switch.mjs");
       const url = await switchNpmRuntime(runtime, boxteamHome, environment);

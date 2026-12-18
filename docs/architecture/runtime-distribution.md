@@ -246,7 +246,7 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 安装资源位于 `${BOXTEAM_HOME}/installations/`。卸载前先执行 `boxteam stop`，再执行 `boxteam installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/boxteam.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
-Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。公开 CI 核对标签位于 `main` 历史，先准备完整安装包、固定组件、清单和签名索引，再将 Draft 标为 Latest。签名继续使用 `boxteam-release` 环境中的原公私钥。允许在线升级的其它来源须经明确验收且无需转换持久数据。隔离验收仍可通过 `--isolated-channel` 使用独立测试渠道及公钥。
+正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-boxteam-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建。受保护的 `boxteam-release` 环境沿用正式签名密钥，核对产物后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。允许在线升级的其它来源须经明确验收且无需转换持久数据。
 
 已安装的 Windows 桌面从「设置 → 软件更新」修改或恢复本机下载地址。本机 Home 只保存地址，应用同一安装的公钥、稳定渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
@@ -255,6 +255,14 @@ Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验�
 本地签发从固定 release 目录运行 `bun run release:components`。可用 Bun 的 `--env-file` 加载签发端放在 `out/` 下的独立配置，通过 `BOXTEAM_COMPONENT_SIGNING_KEY_FILE` 指定 Ed25519 私钥文件。显式提供的 `--signing-key` 优先。相对路径以命令运行目录为准。
 
 将 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 指向 `release:components` 的签名输出目录。先把对应版本的完整安装包及其 `.sha256` 放入该目录，再签发渠道索引。镜像使用同一公钥和渠道序号校验产物。镜像隔离验收产物时，在同一配置文件用 `BOXTEAM_UPDATE_MIRROR_CHANNEL` 指定已签发的测试渠道。
+
+### 本地 Insiders 发行
+
+在固定 release checkout 对同一提交做原生构建。Insiders 使用独立的 `boxteam-insiders` CLI 和 `@boxteam/insiders-runtime-*` 平台包及组件，Windows 默认安装在 `%LOCALAPPDATA%\Programs\BoxTeam Insiders`。Home 默认是 `~/.boxteams-insiders/`，Gateway 和默认 Backend 端口分别为 8114 和 8110。版本仍取根 `package.json`，两版可独立安装和运行。
+
+- Linux 执行 `bun run package:runtime --insiders`。Windows 执行 `bun run package:desktop --insiders --insiders-update-source <镜像目录 URL> --windows-channel-public-key <测试公钥 PEM>`。默认输出分别为 `out/packaging/linux-x64-insiders/` 和 `out/packaging/electron-insiders/`，原生验证仍使用各自产物。
+- 收齐两个目标的产物后运行 `bun run release:insiders --windows <桌面产物目录> --linux <后台产物目录> --destination <签名产物目录> --signing-key <测试私钥> --sequence <序号> --expires-at <UTC ISO 时间>`。可用重复的 `--from <旧提交 SHA>` 指定已核对兼容的在线升级来源，省略时通过完整包升级。需要发布测试 npm 包时显式加 `--publish-npm`，安装入口为 `npm install -g boxteam-insiders`。
+- 将 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 指向签名产物目录，把 `BOXTEAM_UPDATE_MIRROR_CHANNEL` 设为 `insiders`，在镜像的 `.env` 中指定固定端口和匹配的测试公钥。运行 `bun --env-file=out/update-mirror-insiders/.env run release:mirror`。镜像使用单独缓存，Windows 安装版默认从打包时声明的 URL 检查更新。
 
 首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。首次发布可留空在线来源，填写序号与有效期，签名索引仅允许本候选。后续在线发布填写已验收来源，发布前先核对其持久化格式与目标版本兼容。
 

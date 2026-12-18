@@ -15,6 +15,8 @@ import { extractZipArchive } from "../../archives/zip.mjs";
 
 import { generationLocation } from "../../../packages/launcher/src/configuration/component-installation.mjs";
 import { BOXTEAM_VERSION } from "../versions.mjs";
+import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
+import { npmRuntimePackage } from "../../../packages/launcher/src/configuration/npm-component-packages.mjs";
 import { waitForInstalledGateway } from "./verification-readiness.mjs";
 import { verifyBrowserResource } from "./browser-product.mjs";
 import { verifyDebugProduct } from "./debug-product.mjs";
@@ -27,6 +29,8 @@ const projectRoot = path.resolve(
 const { values } = parseArgs({ args: process.argv.slice(2), options: { "output-root": { type: "string" } } });
 const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out", "packaging", "windows-x64"));
 const tarballRoot = path.join(outputRoot, "tarballs");
+const build = JSON.parse(readFileSync(path.join(outputRoot, "build-result.json"), "utf8"));
+const edition = productEdition(build.edition);
 const verificationRoot = path.join(outputRoot, "verification");
 const installRoot = path.join(verificationRoot, "installed");
 const relocatedRoot = path.join(verificationRoot, "relocated");
@@ -34,7 +38,7 @@ const standaloneExtractRoot = path.join(verificationRoot, "standalone");
 const boxteamHome = path.join(verificationRoot, "home");
 const standaloneBoxteamHome = path.join(verificationRoot, "standalone-home");
 const emptyPath = path.join(verificationRoot, "empty-path");
-const gatewayUrl = "http://127.0.0.1:8014";
+const gatewayUrl = `http://127.0.0.1:${edition.gatewayPort}`;
 // TODO: Windows 打包 Python 首次导入依赖较慢，验证等待窗口需覆盖 Launcher 的冷启动上限。
 const gatewayReadyTimeoutMs = 180_000;
 const headers = {};
@@ -57,19 +61,9 @@ function run(command, args, options = {}) {
   return result.stdout?.trim() ?? "";
 }
 
-function requiredTarball(prefix) {
-  const result = readdirSync(tarballRoot)
-    .filter((name) => name.startsWith(prefix) && name.endsWith(".tgz"))
-    .map((name) => path.join(tarballRoot, name));
-  if (result.length !== 1) {
-    throw new Error(`期望一个 ${prefix} tarball，实际: ${result.join(", ")}`);
-  }
-  return result[0];
-}
-
 function requiredStandaloneArchive() {
   const result = readdirSync(path.join(outputRoot, "standalone"))
-    .filter((name) => name.startsWith("boxteam-runtime-windows-x64-") && name.endsWith(".zip"))
+    .filter((name) => name.startsWith(`${edition.npmPackage}-runtime-windows-x64-`) && name.endsWith(".zip"))
     .map((name) => path.join(outputRoot, "standalone", name));
   if (result.length !== 1) {
     throw new Error(`期望一个 Windows 便携版 ZIP，实际: ${result.join(", ")}`);
@@ -297,11 +291,8 @@ async function main() {
   // 安装验收只连接本机 Gateway，保留系统代理用于安装依赖。
   process.env.NO_PROXY = [process.env.NO_PROXY ?? process.env.no_proxy, "127.0.0.1", "localhost"]
     .filter(Boolean).join(",");
-  const mainTarball = requiredTarball(`boxteam-${BOXTEAM_VERSION}`);
-  const runtimeTarball = requiredTarball(
-    `boxteam-runtime-windows-x64-${BOXTEAM_VERSION}`,
-  );
-  const build = JSON.parse(readFileSync(path.join(outputRoot, "build-result.json"), "utf8"));
+  const mainTarball = path.join(tarballRoot, build.install_tarballs.launcher.filename);
+  const runtimeTarball = path.join(tarballRoot, build.install_tarballs.runtime.filename);
   const standaloneArchivePath = requiredStandaloneArchive();
 
   rmSync(verificationRoot, { recursive: true, force: true });
@@ -326,7 +317,7 @@ async function main() {
   const launcherEntry = path.join(
     relocatedRoot,
     "node_modules",
-    "boxteam",
+    edition.npmPackage,
     "bin",
     "boxteam.mjs",
   );
@@ -334,7 +325,7 @@ async function main() {
     throw new Error(`relocation 后缺少 Launcher: ${launcherEntry}`);
   }
   const descriptor = JSON.parse(readFileSync(path.join(relocatedRoot, "node_modules",
-    "@boxteam", "runtime-windows-x64", "component-release.json"), "utf8"));
+    npmRuntimePackage("windows-x64", edition.id), "component-release.json"), "utf8"));
   const installedRuntimeRoot = generationLocation(boxteamHome, descriptor);
   // npm 入口由执行安装的 Node 运行；服务资源使用目标签名代。
   const nodeExecutable = run("node", ["-p", "process.execPath"], { capture: true });

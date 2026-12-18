@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
+import { productEdition } from '../../packages/launcher/src/configuration/product-edition.mjs';
 
 const { values } = parseArgs({ options: { 'project-root': { type: 'string' }, 'output-root': { type: 'string' } } });
 const projectRoot = resolve(values['project-root'] || process.env.BOXTEAM_PROJECT_ROOT || process.cwd());
@@ -11,6 +12,7 @@ const output = resolve(values['output-root'] ?? join(projectRoot, 'out/packaging
 const appRoot = join(output, 'app');
 const renderer = join(appRoot, 'renderer');
 const project = JSON.parse(await readFile(join(projectRoot, 'package.json'), 'utf8'));
+const edition = productEdition(process.env.BOXTEAM_PACKAGE_EDITION);
 await rm(appRoot, { recursive: true, force: true });
 await mkdir(appRoot, { recursive: true });
 const result = spawnSync('bun', [join(projectRoot, 'src/clients/workbench/scripts/build.mjs'),
@@ -31,7 +33,8 @@ await build({
   outfile: join(appRoot, 'window-controls.cjs'), platform: 'node', format: 'cjs', target: 'node22',
   bundle: true, external: ['electron'],
 });
-await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'boxteam-desktop', productName: 'BoxTeam',
+await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: `${edition.npmPackage}-desktop`, productName: edition.name,
+  boxteamEdition: edition.id,
   version: project.version, license: project.license, type: 'module', main: 'main.mjs', private: true }, null, 2) + '\n');
 await cp(join(projectRoot, 'LICENSE'), join(appRoot, 'LICENSE'));
 await cp(join(renderer, 'LICENSE.txt'), join(appRoot, 'LICENSE.txt'));

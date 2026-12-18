@@ -117,9 +117,11 @@ int wmain(int argc, wchar_t **argv) {
     return GetEnvironmentVariableW(L"BOXTEAM_TEST_DESKTOP",desktop,MAX_PATH) && DeleteFileW(desktop) ? 0 : 9;
   }
   if (argc == 3 && wcscmp(argv[1],L"--shortcut-arguments") == 0) return shortcut_arguments(argv[2]);
-  if (argc == 2 && wcscmp(argv[1],L"--version-from-registry") == 0) {
+  if ((argc == 2 || argc == 3) && wcscmp(argv[1],L"--version-from-registry") == 0) {
     wchar_t value[128]=L""; DWORD size=sizeof(value);
-    LSTATUS result=RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BoxTeam",L"DisplayVersion",RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,NULL,value,&size);
+    wchar_t key[256];
+    swprintf(key,256,L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%ls",argc == 3 ? argv[2] : L"BoxTeam");
+    LSTATUS result=RegGetValueW(HKEY_CURRENT_USER,key,L"DisplayVersion",RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,NULL,value,&size);
     if(result == ERROR_SUCCESS) wprintf(L"%ls",value); return 0;
   }
   if (argc == 5 && wcscmp(argv[1],L"--lock") == 0) {
@@ -206,10 +208,10 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
       '  ' + writeUninstaller,
       '  ${EndIf}',
     ].join('\n')).replace(
-      'MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\\r$\\n安装日志：$TEMP\\BoxTeam-install.log"\n',
+      'MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\\r$\\n安装日志：$TEMP\\${PRODUCT_NAME}-install.log"\n',
       match => match.trimEnd() + ' /SD IDOK\n',
     ).replace(
-      'MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\\r$\\n安装日志：$TEMP\\BoxTeam-install.log"',
+      'MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\\r$\\n安装日志：$TEMP\\${PRODUCT_NAME}-install.log"',
       '$& /SD IDOK', // 仅关闭 Wine 静默验收的错误弹窗。
     ).replace(
       successDialog,
@@ -221,10 +223,11 @@ test.skipIf(process.platform !== 'linux' || !wine || !compiler32 || !nsis)(
       .replaceAll('rstrtmgr::', windowsPath(path.join(workspace, 'rstrtmgr.dll')) + '::'));
     const builder = path.join(artifacts, 'compile.mjs');
     writeFileSync(builder, `import { compileWindowsInstaller } from ${JSON.stringify(new URL('./windows-package.mjs', import.meta.url).href)};
-const [packageRoot, output, version, mode] = process.argv.slice(2);
-await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output, version, online: mode === 'online' });
+import { productEdition } from ${JSON.stringify(new URL('../../packages/launcher/src/configuration/product-edition.mjs', import.meta.url).href)};
+const [packageRoot, output, version, mode, edition] = process.argv.slice(2);
+await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output, version, online: mode === 'online', edition: productEdition(edition) });
 `);
-    function build(version, mode = 'offline') {
+    function build(version, mode = 'offline', edition = 'stable') {
       const payload = path.join(workspace, 'payload-' + version);
       const sourceVersion = mode === 'node-and-desktop-app' ? '1.2.5' : version;
       const files = { 'runtime/version.txt': sourceVersion, 'launcher/version.txt': sourceVersion, 'runtime/runtime-manifest.json': '{}',
@@ -250,7 +253,7 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
         const file = path.join(payload, name); mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, body);
       }
       const setup = path.join(workspace, `setup-${version}.exe`);
-      const result = run(process.execPath, [builder, payload, setup, version, ...(mode === 'offline' ? [] : ['online'])],
+      const result = run(process.execPath, [builder, payload, setup, version, mode === 'offline' ? 'offline' : 'online', edition],
         { ...environment, BOXTEAM_NSIS_BIN: nsis });
       if (result.status !== 0) throw new Error(result.stderr);
       return setup;
@@ -259,13 +262,13 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     const second = build('1.2.4');
     const third = build('1.2.5');
     try {
-    const version = () => run(wine, [binary, '--version-from-registry']).stdout.trim();
-    async function uninstall(directory) {
+    const version = (name = 'BoxTeam') => run(wine, [binary, '--version-from-registry', name]).stdout.trim();
+    async function uninstall(directory, name) {
       expect(run(wine, [path.join(directory, 'Uninstall.exe'), '/S']).status).toBe(0);
       const deadline = performance.now() + 10_000;
       // NSIS 从临时副本异步卸载；等待实际卸载提交。
-      while (version() !== '' && performance.now() < deadline) await Bun.sleep(50);
-      expect(version()).toBe('');
+      while (version(name) !== '' && performance.now() < deadline) await Bun.sleep(50);
+      expect(version(name)).toBe('');
       expect(existsSync(path.join(directory, 'runtime'))).toBe(false);
       expect(existsSync(path.join(directory, 'launcher'))).toBe(false);
     }
@@ -278,6 +281,17 @@ await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, output,
     expect(run(wine, [first, '/S'], environment, 90_000).status).toBe(0);
     expect(readFileSync(path.join(defaultInstallation, 'runtime/.boxteam-install-home'), 'utf16le'))
       .toBe(`${userProfile}\\.boxteams`);
+    const insiders = build('1.2.6', 'offline', 'insiders');
+    const insidersInstallation = path.join(profileRoot, 'AppData/Local/Programs/BoxTeam Insiders');
+    expect(run(wine, [insiders, '/S'], environment, 90_000).status).toBe(0);
+    expect(readFileSync(path.join(insidersInstallation, 'runtime/.boxteam-install-home'), 'utf16le'))
+      .toBe(`${userProfile}\\.boxteams-insiders`);
+    expect(version('BoxTeam Insiders')).toBe('1.2.6');
+    expect(version()).toBe('1.2.3');
+    expect(readdirSync(profileRoot, { recursive: true })).toContain(path.join('Desktop', 'BoxTeam Insiders.lnk'));
+    await uninstall(insidersInstallation, 'BoxTeam Insiders');
+    expect(version()).toBe('1.2.3');
+    expect(existsSync(path.join(profileRoot, 'Desktop', 'BoxTeam.lnk'))).toBe(true);
     await uninstall(defaultInstallation);
     const unregistered = path.join(fixture, 'unknown-installation');
     mkdirSync(path.join(unregistered, 'runtime'), { recursive: true });

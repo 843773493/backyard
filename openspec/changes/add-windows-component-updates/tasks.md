@@ -92,3 +92,10 @@
 
 - [x] 7.5 两个平台的 npm 组件经 registry 分发。Linux 由内置 npm CLI 检查 `latest`，验证签名和序号并复用未变组件。使用隔离 registry 和真实 npm CLI 验证精确安装及准备，切换新版只取得变更组件。
 - [ ] 7.6 从正式 Windows 原生候选复验 npm registry 首装和 `npm update` 后重启。
+
+## 8. Insiders 与手动正式发布
+
+- [x] 8.1 在同一打包入口生成独立 Insiders 安装身份、默认 Home、运行端口、npm 包和 Windows 更新信任。
+- [x] 8.2 复用组件签名、npm 发布和镜像入口，核对同一候选的原生产物后准备 Insiders 源，显式选择时发布测试 npm 包。
+- [x] 8.3 正式 GitHub 工作流从 `main` 按人工指定的 SHA 创建固定发布分支，两个原生构建和标签使用同一提交，沿受保护环境签发并发布。
+- [ ] 8.4 使用实际 Windows Insiders 安装版、npm 测试包和内网镜像走完跨版本更新；从 GitHub 对已验收候选实际执行正式发布。

@@ -9,6 +9,12 @@
 !ifndef OUTPUT
   !error "OUTPUT is required"
 !endif
+!ifndef PRODUCT_NAME
+  !define PRODUCT_NAME "BoxTeam"
+!endif
+!ifndef PRODUCT_HOME
+  !define PRODUCT_HOME ".boxteams"
+!endif
 
 !define MUI_ICON "${INPUTDIR}\runtime\application\resources\branding\icon.ico"
 !define MUI_UNICON "${INPUTDIR}\runtime\application\resources\branding\icon.ico"
@@ -22,9 +28,9 @@
 !endif
 !include "${COMPONENT_PAYLOAD}"
 
-Name "BoxTeam"
+Name "${PRODUCT_NAME}"
 OutFile "${OUTPUT}"
-InstallDir "$LOCALAPPDATA\Programs\BoxTeam"
+InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
 RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
@@ -46,7 +52,7 @@ Var MachineInstall
 Var InstallHome
 Var HomeLabel
 Var HomeInput
-!define INSTALL_RECORD "Software\Microsoft\Windows\CurrentVersion\Uninstall\BoxTeam"
+!define INSTALL_RECORD "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 !ifdef ONLINE_UPDATE
 Var UpdateRoot
 Var UpdateId
@@ -77,7 +83,7 @@ Function ${PREFIX}LogMessage
   Exch $0
   Push $1
   DetailPrint "$0"
-  FileOpen $1 "$TEMP\BoxTeam-install.log" a
+  FileOpen $1 "$TEMP\${PRODUCT_NAME}-install.log" a
   FileSeek $1 0 END
   FileWriteUTF16LE $1 "$0$\r$\n"
   FileClose $1
@@ -97,13 +103,13 @@ FunctionEnd
       ${AndIf} $RollingBack != 1
         StrCpy $UpdateFailure "${MESSAGE}"
       ${Else}
-        MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log"
+        MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log"
       ${EndIf}
     !else
-      MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log" /SD IDOK
+      MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log" /SD IDOK
     !endif
   !else
-    MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log" /SD IDOK
   !endif
   Abort
 !macroend
@@ -124,7 +130,7 @@ FunctionEnd
 
 !ifndef ONLINE_UPDATE
 Function PreviewInstalledUpgrade
-  nsExec::ExecToStack /TIMEOUT=130000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --preview-upgrade "$TEMP\BoxTeam-install.log"'
+  nsExec::ExecToStack /TIMEOUT=130000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --preview-upgrade "$TEMP\${PRODUCT_NAME}-install.log"'
   Pop $4
   Pop $1
   ${If} $4 != 0
@@ -243,7 +249,7 @@ Function .onInit
   ${EndIf}
   ${If} $MachineInstall != 1
     ${If} $PreviousInstall == ""
-      StrCpy $InstallHome "$PROFILE\.boxteams"
+      StrCpy $InstallHome "$PROFILE\${PRODUCT_HOME}"
       ${GetParameters} $0
       ClearErrors
       ${GetOptions} $0 "/BOXTEAM_HOME=" $1
@@ -323,7 +329,7 @@ Function ReleaseUpdateStaging
   ClearErrors
 FunctionEnd
 !macro StopOwnedLauncher
-  nsExec::ExecToStack /TIMEOUT=180000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR" --stop "$TEMP\BoxTeam-install.log"'
+  nsExec::ExecToStack /TIMEOUT=180000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR" --stop "$TEMP\${PRODUCT_NAME}-install.log"'
   Pop $0
   Pop $1
   Push "$1"
@@ -623,17 +629,17 @@ FunctionEnd
 !macroend
 
 !macro SaveLaunchShortcut DIRECTORY BACKUP
-  ${If} ${FileExists} "${DIRECTORY}\BoxTeam.lnk"
+  ${If} ${FileExists} "${DIRECTORY}\${PRODUCT_NAME}.lnk"
     CreateDirectory "$PLUGINSDIR\${BACKUP}"
-    CopyFiles /SILENT "${DIRECTORY}\BoxTeam.lnk" "$PLUGINSDIR\${BACKUP}"
+    CopyFiles /SILENT "${DIRECTORY}\${PRODUCT_NAME}.lnk" "$PLUGINSDIR\${BACKUP}"
   ${EndIf}
 !macroend
 
 !macro RestoreLaunchShortcut DIRECTORY BACKUP
-  ${If} ${FileExists} "$PLUGINSDIR\${BACKUP}\BoxTeam.lnk"
-    CopyFiles /SILENT "$PLUGINSDIR\${BACKUP}\BoxTeam.lnk" "${DIRECTORY}"
+  ${If} ${FileExists} "$PLUGINSDIR\${BACKUP}\${PRODUCT_NAME}.lnk"
+    CopyFiles /SILENT "$PLUGINSDIR\${BACKUP}\${PRODUCT_NAME}.lnk" "${DIRECTORY}"
   ${Else}
-    Delete "${DIRECTORY}\BoxTeam.lnk"
+    Delete "${DIRECTORY}\${PRODUCT_NAME}.lnk"
   ${EndIf}
 !macroend
 
@@ -682,7 +688,7 @@ Function RollbackInstallation
     ${If} $PreviousInstall != ""
       ${If} $ShortcutsChanged == 1
         ClearErrors
-        !insertmacro RestoreLaunchShortcut "$SMPROGRAMS\BoxTeam" "start-menu"
+        !insertmacro RestoreLaunchShortcut "$SMPROGRAMS\${PRODUCT_NAME}" "start-menu"
         !insertmacro RestoreLaunchShortcut "$DESKTOP" "desktop"
         ${If} ${Errors}
           MessageBox MB_ICONSTOP|MB_OK "未能完整恢复旧版快捷方式。请从安装目录启动原程序。" /SD IDOK
@@ -692,10 +698,10 @@ Function RollbackInstallation
       WriteRegStr SHCTX "${INSTALL_RECORD}" "InstallLocation" "$PreviousInstall"
     ${Else}
       DeleteRegKey SHCTX "${INSTALL_RECORD}"
-      Delete "$DESKTOP\BoxTeam.lnk"
-      Delete "$SMPROGRAMS\BoxTeam\BoxTeam.lnk"
-      Delete "$SMPROGRAMS\BoxTeam\BoxTeam Doctor.lnk"
-      RMDir "$SMPROGRAMS\BoxTeam"
+      Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk"
+      RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
     ${EndIf}
   ${EndIf}
   ${If} $Incoming != ""
@@ -720,7 +726,7 @@ Function .onInstFailed
   Call RollbackInstallation
   !ifdef ONLINE_UPDATE
     ${If} $UpdateFailure != ""
-      MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\r$\n安装日志：$TEMP\BoxTeam-install.log"
+      MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log"
     ${EndIf}
   !endif
 FunctionEnd
@@ -737,9 +743,9 @@ Function StartApplication
 FunctionEnd
 
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "BoxTeam"
+VIAddVersionKey "ProductName" "${PRODUCT_NAME}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "FileDescription" "BoxTeam Windows Installer"
+VIAddVersionKey "FileDescription" "${PRODUCT_NAME} Windows Installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "BoxTeam"
 
@@ -754,11 +760,11 @@ Page custom ShowHomeOptions ApplyHomeOptions
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION StartApplication
-!define MUI_FINISHPAGE_RUN_TEXT "启动 BoxTeam"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 ${PRODUCT_NAME}"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-Section "BoxTeam" MainSection
+Section "${PRODUCT_NAME}" MainSection
   Call ValidateInstallationDirectory
   Call ValidateUserDirectories
   ${If} $PreviousInstall == ""
@@ -827,7 +833,7 @@ Section "BoxTeam" MainSection
     !ifdef ONLINE_UPDATE
       Call CloseUpdateDesktop
       ${If} $UpdateWhenIdle == 1
-        nsExec::ExecToStack /TIMEOUT=210000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --stop-when-idle "$TEMP\BoxTeam-install.log"'
+        nsExec::ExecToStack /TIMEOUT=210000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --stop-when-idle "$TEMP\${PRODUCT_NAME}-install.log"'
         Pop $0
         Pop $1
         Push "$1"
@@ -893,18 +899,18 @@ Section "BoxTeam" MainSection
   !endif
   ClearErrors
   ${If} $PreviousInstall != ""
-    !insertmacro SaveLaunchShortcut "$SMPROGRAMS\BoxTeam" "start-menu"
+    !insertmacro SaveLaunchShortcut "$SMPROGRAMS\${PRODUCT_NAME}" "start-menu"
     !insertmacro SaveLaunchShortcut "$DESKTOP" "desktop"
     ${If} ${Errors}
       !insertmacro Fail "" "无法备份快捷方式，恢复原程序。"
     ${EndIf}
     StrCpy $ShortcutsChanged 1
   ${EndIf}
-  CreateDirectory "$SMPROGRAMS\BoxTeam"
-  CreateShortCut "$SMPROGRAMS\BoxTeam\BoxTeam.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
-  CreateShortCut "$SMPROGRAMS\BoxTeam\BoxTeam Doctor.lnk" "$INSTDIR\BoxTeamDoctor.exe" "--json" "$INSTDIR\BoxTeamDoctor.exe" 0
-  CreateShortCut "$DESKTOP\BoxTeam.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
-  WriteRegStr SHCTX "${INSTALL_RECORD}" "DisplayName" "BoxTeam"
+  CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
+  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
+  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk" "$INSTDIR\BoxTeamDoctor.exe" "--json" "$INSTDIR\BoxTeamDoctor.exe" 0
+  CreateShortCut "$DESKTOP\${PRODUCT_NAME}.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
+  WriteRegStr SHCTX "${INSTALL_RECORD}" "DisplayName" "${PRODUCT_NAME}"
   WriteRegStr SHCTX "${INSTALL_RECORD}" "DisplayIcon" '"$INSTDIR\BoxTeam.exe",0'
   WriteRegStr SHCTX "${INSTALL_RECORD}" "DisplayVersion" "${VERSION}"
   WriteRegStr SHCTX "${INSTALL_RECORD}" "InstallLocation" "$INSTDIR"
@@ -967,10 +973,10 @@ Section "Uninstall"
   ${If} $RemovalFailed == 1
     !insertmacro Fail "un." "部分程序文件仍被占用；用户数据与安装记录已保留，请关闭程序后重试。"
   ${EndIf}
-  Delete "$DESKTOP\BoxTeam.lnk"
-  Delete "$SMPROGRAMS\BoxTeam\BoxTeam.lnk"
-  Delete "$SMPROGRAMS\BoxTeam\BoxTeam Doctor.lnk"
-  RMDir "$SMPROGRAMS\BoxTeam"
+  Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk"
+  RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
   DeleteRegKey SHCTX "${INSTALL_RECORD}"
   RMDir "$INSTDIR"
 SectionEnd

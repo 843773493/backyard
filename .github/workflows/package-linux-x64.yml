@@ -7,9 +7,6 @@ on:
       ref:
         type: string
         required: true
-  push:
-    tags:
-      - "v*"
 
 jobs:
   package:

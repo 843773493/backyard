@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, Menu, session, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { access, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, resolve, join, relative } from 'node:path';
@@ -11,7 +11,9 @@ import { installedUpdates } from './installed-updates.mjs';
 import { clearCommittedWindowsDownload, readWindowsInstalledHome, readWindowsTrial } from '../../../../packages/launcher/src/configuration/windows-trial.mjs';
 import { verifyInstalledWorkspace } from '../../../../packages/launcher/src/gateway/product-readiness.mjs';
 import { reportWindowsDesktopQuit, stopInstalledWindowsLauncher } from '../../../../packaging/installers/windows-lifecycle.mjs';
+import { productEdition } from '../../../../packages/launcher/src/configuration/product-edition.mjs';
 
+const edition = productEdition(JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')).boxteamEdition);
 const runtimeRoot = resolve(dirname(process.execPath), '..');
 const installRoot = resolve(runtimeRoot, '..');
 const trialToken = app.commandLine.getSwitchValue('update-trial');
@@ -20,7 +22,7 @@ const quitToken = trayMode ? app.commandLine.getSwitchValue('update-quit') : '';
 const update = trayMode ? readWindowsTrial(installRoot, quitToken || trialToken) : null;
 const trial = quitToken ? null : update;
 const installedHome = trayMode ? readWindowsInstalledHome(installRoot) : null;
-const boxteamHome = resolve(update?.boxteamHome || installedHome || process.env.BOXTEAM_HOME?.trim() || join(homedir(), '.boxteams'));
+const boxteamHome = resolve(update?.boxteamHome || installedHome || process.env.BOXTEAM_HOME?.trim() || join(homedir(), edition.homeDirectory));
 const profile = join(boxteamHome, 'clients/electron');
 const gatewayValue = app.commandLine.getSwitchValue('gateway');
 const trayOnly = trayMode && !gatewayValue;
@@ -60,7 +62,7 @@ async function failStartup(cause) {
 mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
-app.setName('BoxTeam');
+app.setName(edition.name);
 
 const primaryInstance = app.requestSingleInstanceLock({ trayOnly, showOnLaunch, quitToken });
 if (primaryInstance && quitToken && update?.desktopQuitReceipt) {

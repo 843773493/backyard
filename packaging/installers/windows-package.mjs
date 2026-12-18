@@ -4,6 +4,7 @@ import path from 'node:path';
 import { inspectComponent } from '../../packages/launcher/src/configuration/component-files.mjs';
 import { COMPONENT_PROTOCOL } from '../../packages/launcher/src/configuration/component-manifest.mjs';
 import { componentLayout } from '../runtime/component-release.mjs';
+import { productEdition } from '../../packages/launcher/src/configuration/product-edition.mjs';
 
 function windowsPath(relative) {
   return relative.replaceAll('/', '\\').replaceAll('$', () => '$$');
@@ -64,12 +65,13 @@ async function writePayload(packageRoot, directory, release, online) {
   return { payload, manifestPath };
 }
 
-export async function compileWindowsInstaller({ projectRoot, packageRoot, version, output, release = { version }, online = false }) {
+export async function compileWindowsInstaller({ projectRoot, packageRoot, version, output, release = { version }, online = false, edition = productEdition() }) {
   const stage = mkdtempSync(path.join(path.dirname(packageRoot), 'nsis-'));
   try {
     const { payload, manifestPath } = await writePayload(packageRoot, stage, release, online);
     const result = spawnSync(process.env.BOXTEAM_NSIS_BIN ?? 'makensis', [
       `-DVERSION=${version}`, `-DINPUTDIR=${packageRoot}`, `-DOUTPUT=${output}`,
+      `-DPRODUCT_NAME=${edition.name}`, `-DPRODUCT_HOME=${edition.homeDirectory}`,
       ...(online ? ['-DONLINE_UPDATE'] : []),
       `-DCOMPONENT_PAYLOAD=${payload}`, `-DCOMPONENT_MANIFEST=${manifestPath}`,
       path.join(projectRoot, 'packaging/installers/windows.nsi'),

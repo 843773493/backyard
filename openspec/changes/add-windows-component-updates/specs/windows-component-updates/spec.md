@@ -20,7 +20,7 @@
 
 ### Requirement: Windows 首次安装默认按用户并允许自定义目录
 
-Windows 桌面完整 EXE 首次安装 SHALL 以当前用户权限运行，程序目录默认 `%LOCALAPPDATA%\Programs\BoxTeam`，允许选择其他本机目录。折叠的高级设置 SHALL 提供独立 Home 选择，默认 `%USERPROFILE%\.boxteams`。安装器 MUST 用实际用户权限校验写入、重命名和删除，并拒绝需要提权的路径及程序目录和 Home 重叠。实际程序目录、Home、版本和归属 SHALL 记录到当前用户的安装登记，升级沿该记录在原位置进行。既有机器级安装继续沿机器级登记和授权原位升级。
+Windows 桌面完整 EXE 首次安装 SHALL 以当前用户权限运行，允许选择其他本机程序目录。正式版默认程序目录为 `%LOCALAPPDATA%\Programs\BoxTeam`，Insiders 为 `%LOCALAPPDATA%\Programs\BoxTeam Insiders`。折叠的高级设置 SHALL 提供独立 Home 选择，两版默认分别为 `%USERPROFILE%\.boxteams` 和 `%USERPROFILE%\.boxteams-insiders`。安装器 MUST 用实际用户权限校验写入、重命名和删除，并拒绝需要提权的路径及程序目录和 Home 重叠。实际程序目录、Home、版本和归属 SHALL 记录到当前用户对应该发行类别的安装登记，升级沿该记录在原位置进行。既有机器级安装继续沿机器级登记和授权原位升级。
 
 #### Scenario: 不提升权限完成默认首装
 
@@ -53,7 +53,7 @@ Windows 桌面完整 EXE 首次安装 SHALL 以当前用户权限运行，程序
 
 ### Requirement: 安装版仅携带渠道验签所需的公开信任
 
-支持在线更新的 Windows 安装包 SHALL 以 GitHub Latest Release 作为默认下载源。正式包 SHALL 携带原稳定渠道和 Ed25519 公钥。隔离验收包可以显式指定渠道及公钥，测试地址通过本机设置选择。签名私钥仅供发布步骤签署渠道索引和固定版本清单，MUST NOT 进入安装包、安装目录或静态源。安装执行器 MUST 在请求旧版停止前，使用当前安装中的可信公钥认证目标清单及归档。机器级安装的提权执行器继续使用受保护的安装记录及暂存。首次离线安装依赖离线包的受信交付，Windows 发布者身份按 Authenticode 验证。
+支持在线更新的 Windows 正式安装包 SHALL 以 GitHub Latest Release 作为默认下载源，并携带原稳定渠道和 Ed25519 公钥。Insiders SHALL 携带构建时明确指定的测试源、`insiders` 渠道与测试公钥。隔离验收包仍可显式指定渠道及公钥，测试地址通过本机设置选择。签名私钥仅供发布步骤签署渠道索引和固定版本清单，MUST NOT 进入安装包、安装目录或静态源。安装执行器 MUST 在请求旧版停止前，使用当前安装中的可信公钥认证目标清单及归档，核对签名清单与本机安装的发行类别，并查验对应的 Windows 安装登记。机器级安装的提权执行器继续使用受保护的安装记录及暂存。首次离线安装依赖离线包的受信交付，Windows 发布者身份按 Authenticode 验证。
 
 #### Scenario: 内网渠道验收
 

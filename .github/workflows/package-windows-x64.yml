@@ -9,9 +9,6 @@ on:
         required: true
       channel-public-key:
         type: string
-  push:
-    tags:
-      - "v*"
 
 jobs:
   package:

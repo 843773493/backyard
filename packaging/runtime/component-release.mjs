@@ -44,7 +44,7 @@ export async function componentLayout(root, target) {
   return groups;
 }
 
-async function placeFixed(destination, expected, stage) {
+export async function placeFixed(destination, expected, stage) {
   await mkdir(path.dirname(destination), { recursive: true });
   const temporary = `${destination}.${randomUUID()}.part`;
   try {
@@ -65,7 +65,7 @@ export async function buildComponentRelease({ root, output, target, version, com
   const { node_runtime: { version: nodeVersion, abi: nodeAbi } } = JSON.parse(
     await readFile(path.join(runtimeRoot, "THIRD_PARTY_LICENSES.json"), "utf8"),
   );
-  const { chromium_executable: chromiumExecutable } = JSON.parse(
+  const { chromium_executable: chromiumExecutable, edition } = JSON.parse(
     await readFile(path.join(runtimeRoot, "runtime-manifest.json"), "utf8"),
   );
   // 目录名由锁定 Playwright 为实际目标选择，已包含平台特定的修订覆盖。
@@ -73,6 +73,7 @@ export async function buildComponentRelease({ root, output, target, version, com
   if (!chromiumRevision) throw new Error(`打包的 Chromium 缺少 Playwright 修订号: ${chromiumExecutable}`);
   const manifest = {
     protocol: COMPONENT_PROTOCOL, target, ...componentTargets[target], version, commit,
+    ...(edition && { edition }),
     runtime_assets: {
       node: { version: nodeVersion, abi: nodeAbi },
       chromium: { revision: chromiumRevision },

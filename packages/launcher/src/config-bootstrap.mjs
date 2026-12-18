@@ -1,12 +1,13 @@
 import os from "node:os";
 import path from "node:path";
 import { resolveNodeExecutable } from "./configuration/runtime-manifest.mjs";
+import { productEdition } from "./configuration/product-edition.mjs";
 import { captureRuntimeCommand } from "./runtime-command.mjs";
 
-export function defaultBoxteamHome(distribution, homeDirectory = os.homedir()) {
+export function defaultBoxteamHome(distribution, homeDirectory = os.homedir(), edition) {
   return path.join(
     homeDirectory,
-    distribution === "source-development" ? ".boxteams-dev" : ".boxteams",
+    distribution === "source-development" ? ".boxteams-dev" : productEdition(edition).homeDirectory,
   );
 }
 
@@ -19,7 +20,7 @@ export async function initializeUserConfiguration({
 }) {
   const boxteamHome =
     environment.BOXTEAM_HOME?.trim() ||
-    defaultBoxteamHome(runtime.distribution);
+    defaultBoxteamHome(runtime.distribution, undefined, runtime.edition);
   const childEnvironment = {
     ...environment,
     BOXTEAM_HOME: boxteamHome,

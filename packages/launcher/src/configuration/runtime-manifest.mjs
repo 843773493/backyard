@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { productEdition } from "./product-edition.mjs";
 
 const SUPPORTED_SCHEMA_VERSION = 1;
 const DISTRIBUTIONS = new Set([
@@ -88,6 +89,7 @@ export function validateRuntimeManifest(value) {
   return Object.freeze({
     schemaVersion: manifest.schema_version,
     distribution: manifest.distribution,
+    edition: productEdition(manifest.edition).id,
     version: requireString(manifest.version, "runtime manifest.version"),
     pythonExecutable: requireString(
       manifest.python_executable,

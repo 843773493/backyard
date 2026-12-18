@@ -18,6 +18,10 @@
 // COM 的 IShellDispatch2 方法名不带 Win32 API 的 A/W 后缀。
 #undef ShellExecute
 
+#ifndef BOXTEAM_PRODUCT_NAME
+#define BOXTEAM_PRODUCT_NAME L"BoxTeam"
+#endif
+
 static BOOL append_text(
     wchar_t *buffer,
     size_t capacity,
@@ -194,7 +198,7 @@ static BOOL same_user_installation(const wchar_t *root) {
     wchar_t path[32768];
     DWORD bytes = sizeof(path);
     /* x64 启动器默认读取安装器登记的 64 位注册表视图。 */
-    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BoxTeam",
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" BOXTEAM_PRODUCT_NAME,
         L"InstallLocation", RRF_RT_REG_SZ, NULL, path, &bytes) == ERROR_SUCCESS &&
         !_wcsicmp(root, path);
 }
@@ -272,7 +276,7 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
         if (FAILED(SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, 0, NULL, &program_files))) {
             return show_update_error(L"无法定位受保护的 Windows 程序目录。");
         }
-        const BOOL located = join_path(expected, _countof(expected), program_files, L"BoxTeam");
+        const BOOL located = join_path(expected, _countof(expected), program_files, BOXTEAM_PRODUCT_NAME);
         CoTaskMemFree(program_files);
         if (!located || _wcsicmp(root, expected) || !protected_program_directory(expected)) {
             return show_update_error(L"系统级在线更新需要安装在受保护的系统目录中。");

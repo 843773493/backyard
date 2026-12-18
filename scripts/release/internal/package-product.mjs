@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { accessSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createPublicKey } from "node:crypto";
 import { assertReleaseSource } from "../source-policy.mjs";
-import { COMPONENT_PROTOCOL, DEFAULT_COMPONENT_ORIGIN } from "../../../packages/launcher/src/configuration/component-manifest.mjs";
+import { COMPONENT_PROTOCOL, DEFAULT_COMPONENT_ORIGIN, componentOrigin } from "../../../packages/launcher/src/configuration/component-manifest.mjs";
+import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
 
 export function packageProduct(product, args = process.argv.slice(2)) {
   const { values } = parseArgs({ args, options: {
@@ -14,6 +15,8 @@ export function packageProduct(product, args = process.argv.slice(2)) {
     "output-root": { type: "string" },
     "reuse-components-from": { type: "string" },
     development: { type: "boolean" },
+    insiders: { type: "boolean" },
+    "insiders-update-source": { type: "string" },
     "windows-channel-name": { type: "string" },
     "windows-channel-public-key": { type: "string" },
   } });
@@ -32,8 +35,9 @@ ${description}
   --project-root <目录> 源码 checkout 根目录，默认 BOXTEAM_PROJECT_ROOT 或当前目录
   --output-root <目录>  全部构建与验收产物根；默认 out/packaging/${product === "runtime" ? "<目标>" : "electron"}
   --development        根/实验 checkout 定向验证；产物不能作为正式发布物
-${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面：复用可信的上次构建 component-release 目录\n" : ""}  Windows 桌面更新默认使用 GitHub，镜像地址可在安装后通过设置指定。
-  --windows-channel-name <名称>      Windows 桌面更新渠道名称，默认 stable
+  --insiders           构建 BoxTeam Insiders；使用独立安装身份与 npm 包
+${product === "desktop" ? "  --insiders-update-source <地址>  Windows Insiders 的目录型 HTTP/HTTPS 测试源\n" : ""}  --windows-channel-name <名称>      Windows 桌面更新渠道名称，默认 stable
+${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面：复用可信的上次构建 component-release 目录\n" : ""}  Windows 正式桌面更新默认使用 GitHub，镜像地址可在安装后通过设置指定。
   --windows-channel-public-key <文件> Windows 桌面更新渠道 Ed25519 公钥
   -h, --help           只显示帮助，不检查 Git 或创建产物
 
@@ -49,13 +53,23 @@ ${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面�
     throw new Error("--reuse-components-from 仅用于 Windows 桌面打包，必须指定以前构建的组件目录");
   }
   const projectRoot = path.resolve(values["project-root"] ?? process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd());
-  const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out/packaging", product === "runtime" ? target : "electron"));
+  const edition = productEdition(values.insiders ? "insiders" : "stable");
+  const defaultOutput = product === "runtime" ? target : "electron";
+  const outputRoot = path.resolve(values["output-root"] ?? path.join(projectRoot, "out/packaging",
+    edition.id === "insiders" ? `${defaultOutput}-insiders` : defaultOutput));
   const source = assertReleaseSource(projectRoot, { development: values.development === true });
   const reuseFrom = reuse ? path.resolve(reuse) : null;
   if (reuseFrom) accessSync(path.join(reuseFrom, "manifest.unsigned.json"));
   let windowsTrust = "";
-  const channel = values["windows-channel-name"] ?? "stable";
+  const channel = values["windows-channel-name"] ?? edition.id;
   const keyFile = values["windows-channel-public-key"];
+  const updateSource = values["insiders-update-source"];
+  const insidersWindows = edition.id === "insiders" && product === "desktop" && target === "windows-x64";
+  if (updateSource !== undefined && !insidersWindows) throw new Error("--insiders-update-source 仅用于 Windows Insiders 桌面");
+  if (insidersWindows && (!updateSource || channel !== "insiders" || !keyFile)) {
+    throw new Error("Windows Insiders 桌面需要 insiders 渠道、测试源和公钥");
+  }
+  if (edition.id === "stable" && channel === "insiders") throw new Error("insiders 渠道只能用于 --insiders 构建");
   if (values["windows-channel-name"] !== undefined || keyFile !== undefined) {
     if (product !== "desktop" || target !== "windows-x64" || !keyFile || !/^[a-z][a-z0-9-]*$/.test(channel)) {
       throw new Error("Windows 桌面更新需要有效的渠道名称及 Ed25519 公钥");
@@ -72,7 +86,10 @@ ${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面�
       throw new Error("Windows 更新渠道需要 Ed25519 SPKI 公钥", { cause: error });
     }
     if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("Windows 更新渠道需要 Ed25519 SPKI 公钥");
-    windowsTrust = JSON.stringify({ protocol: COMPONENT_PROTOCOL, channel, base_url: DEFAULT_COMPONENT_ORIGIN,
+    const base = updateSource ? componentOrigin(updateSource, { allowHttp: true }).href : DEFAULT_COMPONENT_ORIGIN;
+    if (insidersWindows && base === DEFAULT_COMPONENT_ORIGIN) throw new Error("Insiders 必须使用独立的测试源");
+    windowsTrust = JSON.stringify({ protocol: COMPONENT_PROTOCOL, channel, base_url: base,
+      ...(insidersWindows && { edition: edition.id }),
       public_key: publicKey.export({ type: "spki", format: "pem" }) });
   }
   console.log(`[release-source] ${JSON.stringify(source)}`);
@@ -83,7 +100,7 @@ ${product === "desktop" ? "  --reuse-components-from <目录>    Windows 桌面�
       cwd: projectRoot,
       env: { ...process.env, BOXTEAM_PROJECT_ROOT: projectRoot, BOXTEAM_RELEASE_COMMIT: source.commit,
         BOXTEAM_RELEASE_DATE: source.date,
-        BOXTEAM_WINDOWS_UPDATE_TRUST: windowsTrust },
+        BOXTEAM_WINDOWS_UPDATE_TRUST: windowsTrust, BOXTEAM_PACKAGE_EDITION: edition.id },
       stdio: "inherit",
     });
     if (result.error) throw result.error;

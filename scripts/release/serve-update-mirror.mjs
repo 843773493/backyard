@@ -11,8 +11,8 @@ import {
   fetchComponent, fetchReleaseDocument, readReleaseResponse, sha256File, verifyComponentArchive,
 } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { assertReleaseSource } from "./source-policy.mjs";
+import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 
-const installerName = version => `boxteam-desktop-windows-x64-${version}-setup.exe`;
 const versionPath = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const immutableObject = /^(?:components\/[a-f\d]{64}\.tar\.gz|executors\/[a-f\d]{64}\.exe|manifests\/windows-x64\/[\d.]+\/[a-f\d]{64}\.json)$/;
 
@@ -53,6 +53,8 @@ export async function serveUpdateMirror({
   root, publicKey, host, port, channel = "stable", localRelease, upstream = componentOrigin(DEFAULT_COMPONENT_ORIGIN),
 }) {
   const target = "windows-x64";
+  const edition = productEdition(channel === "insiders" ? channel : "stable");
+  const installerName = version => desktopInstallerFilename(version, edition);
   const windows = componentChannelObject(target, channel);
   const readIndex = (bytes, accepted, now) => readComponentChannel(bytes, { target, publicKey, channel, accepted, now });
   const readDocument = (base, object) => localRelease
@@ -89,7 +91,7 @@ export async function serveUpdateMirror({
     const directory = path.join(snapshots, win.version);
     const bytes = await readDocument(base, win.manifest);
     const { document } = readSignedObject(bytes, publicKey, win.manifest_sha256);
-    const manifest = readComponentManifest(document, win.target, win.version);
+    const manifest = readComponentManifest(document, win.target, win.version, edition.id);
     if (!manifest.executor) throw new Error("Windows 镜像清单缺少更新执行器");
     for (const component of [...manifest.components, manifest.executor]) {
       const file = path.join(root, component.archive);
@@ -182,10 +184,12 @@ if (import.meta.main) {
   const publicKey = process.env.BOXTEAM_COMPONENT_PUBLIC_KEY;
   if (!publicKey) throw new Error("请在镜像的 out/update-mirror/.env 中设置原发行公钥 BOXTEAM_COMPONENT_PUBLIC_KEY");
   const localRelease = process.env.BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE;
+  const channel = process.env.BOXTEAM_UPDATE_MIRROR_CHANNEL?.trim() || "stable";
+  if (channel !== "stable" && !localRelease) throw new Error("测试渠道需要设置 BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE");
   const mirror = await serveUpdateMirror({
-    root: path.join(project, "out", "update-mirror"), publicKey, host: "0.0.0.0", port,
+    root: path.join(project, "out", channel === "insiders" ? "update-mirror-insiders" : "update-mirror"),
+    publicKey, host: "0.0.0.0", port, channel,
     localRelease: localRelease ? path.resolve(project, localRelease) : undefined,
-    channel: localRelease ? process.env.BOXTEAM_UPDATE_MIRROR_CHANNEL?.trim() || undefined : undefined,
   });
   console.log(`内网更新源 ${mirror.url}，Windows 完整安装包 ${new URL("installers/latest.exe", mirror.url)}`);
 }

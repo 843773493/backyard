@@ -42,6 +42,7 @@ childProcess.spawnSync = (command, args, options) => {
     const standalone = args.indexOf('--standalone-stage');
     calls.push({ script, command, args, cwd: options.cwd, root: options.env.BOXTEAM_PROJECT_ROOT,
       commit: options.env.BOXTEAM_RELEASE_COMMIT, date: options.env.BOXTEAM_RELEASE_DATE,
+      edition: options.env.BOXTEAM_PACKAGE_EDITION,
       windowsTrust: options.env.BOXTEAM_WINDOWS_UPDATE_TRUST,
       standaloneStagePresent: standalone !== -1 && existsSync(args[standalone + 1]),
       staleRelease: existsSync(path.join(${JSON.stringify(output)}, 'release.json')),
@@ -161,6 +162,18 @@ test("Windows 桌面打包仅接受 Ed25519 SPKI，私钥在构建前拒绝", ()
     protocol: 1, channel: "stable", public_key: pem,
     base_url: "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/",
   });
+  const insidersArgs = ["--development", "--insiders", "--windows-channel-public-key", keyPath];
+  const insiders = runEntry(fixture("desktop-update-trust-insiders"), { ...options,
+    args: [...insidersArgs, "--insiders-update-source", "http://127.0.0.1:18314/"] });
+  expect(insiders.result.status).toBe(0);
+  expect(insiders.calls.map(call => call.edition)).toEqual(["insiders", "insiders", "insiders"]);
+  expect(JSON.parse(insiders.calls.at(-1).windowsTrust)).toEqual({
+    protocol: 1, channel: "insiders", edition: "insiders", public_key: pem,
+    base_url: "http://127.0.0.1:18314/",
+  });
+  const missingSource = runEntry(fixture("desktop-update-trust-insiders-no-source"), { ...options, args: insidersArgs });
+  expect(missingSource.result.status).not.toBe(0);
+  expect(missingSource.calls).toEqual([]);
 });
 
 for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git来源、不创建产物`, () => {

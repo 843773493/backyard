@@ -14,7 +14,8 @@ Linux 的 npm 平台包目前也下载并解压整个运行时归档，运行时
 - 在线更新与离线安装共用 Windows 安装执行器、实例停止和替换回滚流程。安装失败明确报告阶段，用户配置、凭据和工作区数据仍由原有模块管理。
 - Windows 完整 EXE 首次默认按用户安装到 `%LOCALAPPDATA%\Programs\BoxTeam`，允许选可写的本机目录；折叠的高级设置可选独立 Home。按用户安装在正常退出后用原位事务免 UAC 安装已准备的新版。既有机器级安装沿原目录与授权流程升级，仍支持离线首装、覆盖安装和同版本修复。
 - Windows 与 Linux npm 通过 registry 取得精确版本和摘要寻址组件。Linux npm 包提供渠道信任，Launcher 使用 npm registry 发现新版。常驻 Launcher 准备并在可安全停止时自动切换运行时代，验证就绪后记录当前启用版本供下次启动使用。显式版本和重启仍可用，npm 全局入口继续由 npm 管理。Windows npm 后台版通过 npm 更新、显式重启启用。
-- 正式构建按目标平台原生执行，本地与 CI 共用打包入口。Windows 和 Linux 各自构建其产品及内置 MCP stdio 插件。后续公开发布由 GitHub Actions 并行构建同一候选，在 GitHub Release 提供直接下载，在 npm registry 提供主包和平台包。
+- 正式构建按目标平台原生执行，本地与 CI 共用打包入口。操作者从 `main` 手动触发 GitHub Actions，指定已验收提交。工作流冻结 `release/v<版本>`，Windows 和 Linux 原生构建并发布同一候选。
+- 固定本地 release 可生成 BoxTeam Insiders，用独立 Windows 安装登记、Home、端口、测试信任和 npm 包名分发。Windows 从临时测试源获取组件，npm 版通过同一 registry 机制读取独立包。
 - macOS arm64 / x64 的原生打包、npm 发布及验收延后，首批公开候选只声明 Windows x64 和 Linux x64 GNU。Linux 独立桌面安装器作为后续直接下载项，待建立实际安装和卸载入口后发布。现有桌面归档按其实际交付方式标注。
 
 ## Capabilities

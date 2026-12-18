@@ -10,17 +10,16 @@ import {
 import { createGatewayPublicListener } from "./public-listener.mjs";
 import { closeServer, listenServer } from "./server-lifetime.mjs";
 import { spawnRuntimeProcess } from "../runtime-command.mjs";
+import { productEdition } from "../configuration/product-edition.mjs";
 
 const GATEWAY_HOST = "127.0.0.1";
-const GATEWAY_PORT = 8014;
-const RELEASE_DEFAULT_BACKEND_PORT = 8010;
 const GATEWAY_CONNECTION_DRAIN_TIMEOUT_SECONDS = 2;
 // 管理停机总期限120秒，另给普通HTTP连接drain及常见收尾留余量。
 export const GATEWAY_SHUTDOWN_TIMEOUT_MS = 150_000;
 
 function resolveDevelopmentGatewayPort(environment) {
   const rawValue = environment?.BOXTEAM_GATEWAY_PORT?.trim() ?? "";
-  if (rawValue === "") return GATEWAY_PORT;
+  if (rawValue === "") return productEdition().gatewayPort;
   const port = Number(rawValue);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new Error(
@@ -36,11 +35,11 @@ function forwardedSignals(platform) {
     : ["SIGINT", "SIGTERM", "SIGHUP"];
 }
 
-export function gatewayEndpoint(distribution, environment = process.env) {
+export function gatewayEndpoint(distribution, environment = process.env, edition) {
   const port =
     distribution === "source-development"
       ? resolveDevelopmentGatewayPort(environment)
-      : GATEWAY_PORT;
+      : productEdition(edition).gatewayPort;
   return Object.freeze({
     host: GATEWAY_HOST,
     port,
@@ -112,12 +111,12 @@ export async function waitForGateway({
 }
 
 export function gatewayEnvironment(runtime, baseEnvironment) {
-  const endpoint = gatewayEndpoint(runtime.distribution, baseEnvironment);
+  const endpoint = gatewayEndpoint(runtime.distribution, baseEnvironment, runtime.edition);
   const startup = gatewayStartupContract(baseEnvironment);
   const defaultBackendPort =
     runtime.distribution === "source-development"
       ? baseEnvironment.BOXTEAM_DEFAULT_BACKEND_PORT?.trim()
-      : String(RELEASE_DEFAULT_BACKEND_PORT);
+      : String(productEdition(runtime.edition).backendPort);
   const environment = { ...baseEnvironment };
   // Gateway 输出经 Launcher 的管道转存，不继承 Launcher 文件描述符的证明。
   delete environment.BOXTEAM_RUNTIME_LOG_SINK;
@@ -210,7 +209,7 @@ export function spawnGateway({
   spawnProcess = spawnRuntimeProcess,
   platform = process.platform,
 }) {
-  const endpoint = gatewayEndpoint(runtime.distribution, environment);
+  const endpoint = gatewayEndpoint(runtime.distribution, environment, runtime.edition);
   const listenPort = port ?? endpoint.port;
   const env = gatewayEnvironment(runtime, environment);
   const allowWindowsBreakaway = platform === "win32";
@@ -381,7 +380,7 @@ export async function superviseGateway({
   launcherInstance,
   processObject = process,
 }) {
-  const endpoint = gatewayEndpoint(runtime.distribution, environment);
+  const endpoint = gatewayEndpoint(runtime.distribution, environment, runtime.edition);
   // 只有源码开发需要用稳定代理完成 generation handoff；发行版让 Gateway
   // 直接占用公开端口，避免 Launcher 退出后留下不可访问的孤儿 Gateway。
   const gatewayOwnsPublicPort = runtime.distribution !== "source-development";

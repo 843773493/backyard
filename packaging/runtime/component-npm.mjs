@@ -16,12 +16,13 @@ async function stageComponentNpmPackage({ projectRoot, directory, storage, signe
   const descriptor = {
     target: manifest.target, version: manifest.version,
     manifest_sha256: digest, public_key: publicKey, ...(channel && { channel }),
+    ...(manifest.edition && { edition: manifest.edition }),
   };
   const platform = { os: [manifest.os], cpu: [manifest.arch], ...(manifest.os === "linux" && { libc: ["glibc"] }) };
   const componentRoots = [];
   const dependencies = { "@lickle/lock": "0.0.1", tar: "7.5.22" };
   for (const component of manifest.components) {
-    const parts = npmComponentPackages(manifest.target, component);
+    const parts = npmComponentPackages(manifest.target, component, manifest.edition);
     for (const [index, { name, version }] of parts.entries()) {
       const root = path.join(directory, name.split("/")[1]);
       await mkdir(root, { recursive: true });
@@ -46,13 +47,13 @@ async function stageComponentNpmPackage({ projectRoot, directory, storage, signe
   const root = path.join(directory, manifest.target);
   await mkdir(root, { recursive: true });
   const packageJson = {
-    name: npmRuntimePackage(manifest.target),
+    name: npmRuntimePackage(manifest.target, manifest.edition),
     description: `BoxTeam runtime for ${manifest.target}`,
     version: manifest.version, type: "module", license: "MIT",
     ...platform, dependencies,
     exports: { "./component-release.json": "./component-release.json" },
     scripts: { postinstall: "node prepare-npm-runtime.mjs" },
-    files: ["component-release.json", "component-*.mjs", "npm-component-packages.mjs", "prepare-npm-runtime.mjs",
+    files: ["component-release.json", "component-*.mjs", "npm-component-packages.mjs", "product-edition.mjs", "prepare-npm-runtime.mjs",
       npmSignedManifest, ...(channel ? [npmSignedChannel] : [])],
   };
   await Promise.all([
@@ -65,6 +66,7 @@ async function stageComponentNpmPackage({ projectRoot, directory, storage, signe
       copyFile(path.join(source, `component-${file}.mjs`), path.join(root, `component-${file}.mjs`))),
     copyFile(path.join(projectRoot, "scripts/install/prepare-npm-runtime.mjs"), path.join(root, "prepare-npm-runtime.mjs")),
     copyFile(path.join(source, "npm-component-packages.mjs"), path.join(root, "npm-component-packages.mjs")),
+    copyFile(path.join(source, "product-edition.mjs"), path.join(root, "product-edition.mjs")),
   ]);
   return { root, componentRoots };
 }

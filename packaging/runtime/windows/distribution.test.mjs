@@ -7,6 +7,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { createZipArchive, extractZipArchive } from "../../archives/zip.mjs";
 import * as versions from "../versions.mjs";
+import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
 
 const outputRoot = path.resolve("out/tests/packaging/runtime/windows/distribution");
 
@@ -42,7 +43,7 @@ test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async 
   const packageStageRoot = path.join(workspace, "short-stage");
   mkdirSync(packageStageRoot);
   const context = vm.createContext({
-    ...fs, ...versions, path, createZipArchive, extractZipArchive,
+    ...fs, ...versions, path, createZipArchive, extractZipArchive, productEdition,
     projectRoot: workspace,
     runtimePackageRoot, launcherPackageRoot,
     standaloneStageRoot: path.join(workspace, "stage"), standaloneRoot: path.join(workspace, "releases"),

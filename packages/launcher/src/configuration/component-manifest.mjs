@@ -95,7 +95,7 @@ export function compareReleaseVersions(left, right) {
   return 0;
 }
 
-export function readComponentManifest(manifest, target, version) {
+export function readComponentManifest(manifest, target, version, edition) {
   const platform = Object.hasOwn(componentTargets, target) && componentTargets[target];
   if (!platform || manifest?.protocol !== COMPONENT_PROTOCOL ||
       manifest.target !== target || manifest.product !== platform.product ||
@@ -104,6 +104,9 @@ export function readComponentManifest(manifest, target, version) {
       !/^[a-f0-9]{40}$/.test(manifest.commit) ||
       !Array.isArray(manifest.components) || !manifest.components.length) {
     throw new Error(`组件清单不适用: ${target}@${version}`);
+  }
+  if (edition !== undefined && (manifest.edition ?? "stable") !== edition) {
+    throw new Error(`组件清单的发行类别与本机安装不一致: ${target}@${version}`);
   }
   const assets = manifest.runtime_assets;
   if (assets !== undefined && (

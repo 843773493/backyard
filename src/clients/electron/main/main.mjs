@@ -176,7 +176,7 @@ async function start() {
   /** @type {BrowserWindow | null} */
   let mainWindow = null;
   const tray = trayMode ? new Tray(join(rendererRoot, 'out/branding/icon.ico')) : null;
-  const updates = tray && trayOnly ? installedUpdates({ installRoot, boxteamHome, tray, dialog }) : undefined;
+  const updates = tray && trayOnly ? installedUpdates({ installRoot, boxteamHome, userInstall: Boolean(installedHome), tray, dialog }) : undefined;
   const stopUpdateChecks = !trial ? updates?.startAutomaticChecks() : undefined;
   tray?.setToolTip('BoxTeam');
   if (tray) tray.setContextMenu(Menu.buildFromTemplate([

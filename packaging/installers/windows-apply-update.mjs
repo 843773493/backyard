@@ -3,7 +3,6 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import {
   readWindowsComponentInstallation, validateWindowsUpdate,
@@ -27,12 +26,11 @@ function runWindowsPowerShell(script) {
   `], { encoding: 'utf8', windowsHide: true, timeout: 15_000 }).trim();
 }
 
-function readInstallationRegistration(scope, installedEdition) {
-  const hive = scope === 'machine' ? 'LocalMachine' : 'CurrentUser';
+function readInstallationRegistration(installedEdition) {
   const product = productEdition(installedEdition);
   const registryPath = `SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${product.name}`;
   const registration = JSON.parse(runWindowsPowerShell(`
-    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('${hive}', 'Registry64')
+    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
     $key = $hive.OpenSubKey('${registryPath}')
     if (!$key) { throw '找不到 ${product.name} 安装登记' }
     @{ location = $key.GetValue('InstallLocation'); version = $key.GetValue('DisplayVersion') } | ConvertTo-Json -Compress
@@ -69,12 +67,11 @@ function iniSection(name, pairs) {
   return [`[${name}]`, ...Object.entries(pairs).map(([key, value]) => `${key}=${value}`), ""].join("\r\n");
 }
 
-async function prepareWindowsUpdate(descriptorPath, scope, whenIdle) {
-  if (!['machine', 'user'].includes(scope) || (scope === 'machine' && whenIdle)) throw new Error("无效的安装更新范围");
+async function prepareWindowsUpdate(descriptorPath, whenIdle) {
   const root = await realpath(path.resolve(process.execPath, "../../.."));
   const installation = await readWindowsComponentInstallation(root);
   if (!installation) throw new Error("Windows 安装来源不支持在线更新，请使用完整离线包");
-  const registration = readInstallationRegistration(scope, installation.trust.edition);
+  const registration = readInstallationRegistration(installation.trust.edition);
   const registered = await realpath(registration.location);
   if (registered.toLowerCase() !== root.toLowerCase()) throw new Error("更新引导程序与 Windows 已登记安装不同");
   if (registration.version !== installation.installed.version) {
@@ -84,10 +81,8 @@ async function prepareWindowsUpdate(descriptorPath, scope, whenIdle) {
   const descriptor = path.resolve(descriptorPath);
   const cache = path.dirname(descriptor);
   const boxteamHome = path.resolve(cache, "../../../");
-  const registeredHome = scope === 'user' ? readWindowsInstalledHome(root) : null;
-  const relativeHome = scope === 'machine' ? path.relative(await realpath(homedir()), boxteamHome) : null;
-  if ((scope === 'user' ? !registeredHome || path.relative(registeredHome, boxteamHome) !== '' :
-      relativeHome === "" || relativeHome.startsWith("..") || path.isAbsolute(relativeHome)) ||
+  const registeredHome = readWindowsInstalledHome(root);
+  if (!registeredHome || path.relative(registeredHome, boxteamHome) !== '' ||
       path.dirname(cache) !== path.join(boxteamHome, "installations", "windows-update") ||
       !/^[a-f\d]{64}$/.test(path.basename(cache)) || !/^plan-[a-f\d-]{36}\.part$/.test(path.basename(descriptor))) {
     throw new Error("更新缓存与当前安装的 Home 不一致");
@@ -228,7 +223,7 @@ if (process.argv[2] === "--worker") {
   await worker(...process.argv.slice(3));
 } else {
   try {
-    await prepareWindowsUpdate(process.argv[2], process.argv[3], process.argv[4] === '--when-idle');
+    await prepareWindowsUpdate(process.argv[2], process.argv[3] === '--when-idle');
   } catch (error) {
     const launcher = path.resolve(process.execPath, "../../../BoxTeam.exe");
     const detail = error instanceof Error ? error.message : String(error);

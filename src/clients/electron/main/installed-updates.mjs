@@ -20,8 +20,8 @@ const execute = promisify(execFile);
 
 const size = new Intl.NumberFormat();
 
-/** @param {{ installRoot: string, boxteamHome: string, tray: import('electron').Tray, dialog: import('electron').Dialog }} options */
-export function installedUpdates({ installRoot, boxteamHome, tray, dialog }) {
+/** @param {{ installRoot: string, boxteamHome: string, userInstall: boolean, tray: import('electron').Tray, dialog: import('electron').Dialog }} options */
+export function installedUpdates({ installRoot, boxteamHome, userInstall, tray, dialog }) {
   const changes = new EventEmitter();
   /** @type {InstalledUpdateState} */
   let state = { phase: "idle" };
@@ -71,6 +71,10 @@ export function installedUpdates({ installRoot, boxteamHome, tray, dialog }) {
     const previous = state;
     if (changingSource || (previous.phase !== "idle" &&
         !(automatic && (previous.phase === "available" || previous.phase === "ready")))) return;
+    if (!userInstall) {
+      publish({ phase: "idle", error: "在线更新仅支持当前用户的安装，请使用按用户安装的完整安装包。" });
+      return;
+    }
     const controller = new AbortController();
     operation = controller;
     publish({ phase: "checking" });
@@ -170,8 +174,7 @@ export function installedUpdates({ installRoot, boxteamHome, tray, dialog }) {
       if (!whenIdle) publish({ phase: "ready", release });
       return true;
     } catch (error) {
-      const cancelled = /** @type {{ code?: number }} */ (error).code === 1223;
-      publish({ phase: "ready", release, error: cancelled ? "已取消管理员授权，可以重试安装。" : String(error) });
+      publish({ phase: "ready", release, error: String(error) });
       if (whenIdle) throw error;
       return false;
     }

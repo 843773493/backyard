@@ -90,13 +90,14 @@ from app.services.orchestration.owner_thread_creation_factory import (
 from app.services.orchestration.persistent_tasks.goal import sample_goal_progress
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
+from configs.runtime import read_jsonc_object
 from tests.harness.python.run_context import TestRunContext
 from tests.support.node_debug_dependencies import (
     node_debug_binding_snapshot,
     node_debug_file_paths,
 )
 from tests.support.rollout.fixture_output import commit_fixture_output
-from tests.support.workspaces import prepare_test_workspace
+from tests.support.workspaces import install_test_workspace_config, prepare_test_workspace
 from tests.unit.core.catalog_workspace_helper import (
     CatalogWorkspaceContext,
     build_catalog_workspace,
@@ -210,7 +211,12 @@ async def harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
     )
     workspace = build_catalog_workspace(run_context.output_root)
     bind_workspace_id(workspace.workspace_root, workspace.workspace_id)
-    config = ConfigService()
+    config_path = install_test_workspace_config(
+        workspace_root=workspace.workspace_root,
+        config_path=Path("configs/tests/workspace/default.jsonc"),
+        schema_path=Path("configs/workspace_schema.jsonc"),
+    )
+    config = ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path, workspace_root=workspace.workspace_root)
     session_service = SessionService(
         config_service=config,
         trace_event_store=TraceEventStore(sessions_dir=workspace.sessions_root),
@@ -291,6 +297,7 @@ async def harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
                 compactor=compactor,
             )
         finally:
+            await config.close()
             task_state.close()
             workspace.close()
 
@@ -299,33 +306,14 @@ async def harness(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
 async def readonly_compaction(
     harness: _Harness, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[ConfigService, RolloutCheckpointSaver, BackgroundTaskRegistry]]:
-    document = {
-        "config_version": 7,
-        "extends": "builtin:workspace",
-        "settings": {"workspace": {
-            "llm": {
-                "providers": {
-                    "primary": {"config_ref": "#/profiles/selected"},
-                    "backup_1": {"config_ref": "#/profiles/unavailable"},
-                },
-                "model_plans": {"default": {
-                    "fallbacks": [{"provider_id": "backup_1", "model_id": "default"}],
-                }},
-            },
-        }},
-        "profiles": {
-            "selected": {"extends": "builtin:workspace#/profiles/provider.primary", "settings": {
-                "model_options": {
-                    "api_key": "secret:sec_11111111111111111111111111111111",
-                    "api_mode": {"model_info": {"max_input_tokens": 1000}},
-                },
-            }},
-            "unavailable": {"extends": "builtin:workspace#/profiles/provider.backup_1", "settings": {
-                "model_options": {"api_key": "${BOXTEAM_TEST_COMPACTION_UNRESOLVED_KEY}"},
-            }},
-        },
-    }
     source = harness.workspace.workspace_root / ".boxteam/workspace.jsonc"
+    document = read_jsonc_object(source)
+    plan = document["settings"]["workspace"]["llm"]["model_plans"]["default"]
+    plan["fallbacks"] = [{"provider_id": "backup_1", "model_id": "default"}]
+    primary = document["profiles"]["provider.primary"]["settings"]["model_options"]
+    primary["api_key"] = "secret:sec_11111111111111111111111111111111"
+    primary["api_mode"]["model_info"]["max_input_tokens"] = 1000
+    document["profiles"]["provider.backup_1"]["settings"]["model_options"]["api_key"] = "${BOXTEAM_TEST_COMPACTION_UNRESOLVED_KEY}"
     source.write_text(json.dumps(document), encoding="utf-8")
     monkeypatch.delenv("BOXTEAM_TEST_COMPACTION_UNRESOLVED_KEY", raising=False)
 

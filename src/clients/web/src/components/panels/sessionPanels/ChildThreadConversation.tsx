@@ -141,7 +141,7 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
         <button type="button" onClick={conversation.close} aria-label={t("child.closeAria")}>{t("child.close")}</button>
       </div>
       <div className="child-thread-conversation-actions">
-        <button type="button" onClick={() => void conversation.refresh()} disabled={snapshot.loading}><span className={`codicon codicon-refresh${snapshot.loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />{t(snapshot.view === "report" ? "child.backToHistory" : "child.refresh")}</button>
+        <button type="button" onClick={() => void conversation.refresh()} disabled={snapshot.loading}><span className={`codicon codicon-refresh${snapshot.loading ? " codicon-modifier-spin" : ""}`} aria-hidden="true" />{t(snapshot.view === "report" ? "child.backToHistory" : "child.refreshConversation")}</button>
         {secondary.map(action => <button key={action.id} className={showMenu ? "child-thread-secondary" : undefined}
           type="button" disabled={snapshot.loading || !action.enabled} onClick={action.run}>{action.label}</button>)}
         {showMenu && <TooltipButton type="button" className="child-thread-more" aria-haspopup="menu" disabled={snapshot.loading}

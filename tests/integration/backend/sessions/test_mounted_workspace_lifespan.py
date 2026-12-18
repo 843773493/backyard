@@ -39,6 +39,7 @@ from tests.support.resource_owners.workspace_lifespan import (
     assert_closed,
 )
 from tests.support.resource_owners.workspace_lifespan import (
+    maintenance_case as maintenance_case,  # noqa: PLC0414 - pytest fixture
     mounted_case as mounted_case,  # noqa: PLC0414 - pytest fixture
 )
 from tests.support.rollout.execution import (
@@ -71,6 +72,7 @@ async def test_cold_mount_reports_invalid_business_directory(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("maintenance_case")
 async def test_real_double_mount_requests_compilation_and_reverse_cleanup(
     mounted_case: MountedCase, inprocess_model_replay,
 ):
@@ -333,6 +335,7 @@ async def test_registry_failure_closes_configured_transport(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("maintenance_case")
 @pytest.mark.parametrize(
     ("terminal_status", "user_status", "expected_status"),
     [
@@ -354,9 +357,8 @@ async def test_shutdown_waits_for_real_goal_terminal_state_before_catalog_close(
     # 本用例只规划一次失败请求；使用真实配置关闭候选模型切换，保持原次数和期限断言。
     for root in mounted_case.roots.values():
         config_path = root / ".boxteam/workspace.jsonc"
-        payload = {"config_version": 7, "extends": "builtin:workspace", "settings": {"workspace": {
-            "llm": {"model_plans": {"default": {"fallbacks": []}}},
-        }}}
+        payload = json.loads(config_path.read_text(encoding="utf-8"))
+        payload["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = []
         config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     lifespan_ready = asyncio.Event()
     model_entered, model_release = asyncio.Event(), asyncio.Event()
@@ -469,6 +471,7 @@ async def _wait_for_lifespan_phase(task: asyncio.Task[None], ready: asyncio.Even
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("maintenance_case")
 @pytest.mark.parametrize("writer_failure", [False, True])
 async def test_shutdown_waits_for_pre_body_cancel_finalization_writer(
     mounted_case: MountedCase,

@@ -211,7 +211,7 @@ async function renderExplorer(options: {
 function viewDiagnostic(tree: ReactTestRenderer, index = 0): void {
   const toggle = tree.root.findAllByProps({ className: "navigation-problems" })[0];
   if (toggle) act(() => toggle.findByType("button").props.onClick());
-  const buttons = tree.root.findAllByType("button").filter(button => button.children.includes("查看日志"));
+  const buttons = tree.root.findAllByType("button").filter(button => button.children.includes("查看诊断详情") || button.props["aria-label"] === "查看诊断详情");
   act(() => buttons[index].props.onClick());
 }
 

@@ -1,3 +1,4 @@
+import { definitionObject, definitionValue } from '../../../../src/clients/web/src/components/settings/configurationDefinition.js';
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
 import { workspaceLabels } from '../../../../src/clients/web/src/components/workspace/workspaceOptions.js';
 import { agentSharedGroups, clientSettingsSections, isAppearanceSection, isLocalSettingsCategory, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections } from '../../../../src/clients/workbench/src/settings/categories.js';
@@ -162,8 +163,6 @@ const { SettingsContextHeader } = evaluate(await source('src/settings/header.ts'
   ReactSurface: class { constructor() { settingsHeaderSurfaces.push(this); } render(tree) { this.tree = tree; } dispose() {} },
   document: { createElement: () => new HeaderElement() }, clearNode: element => { element.textContent = ''; },
 });
-const { definitionObject, definitionValue } = evaluate(await source('../web/src/components/settings/configurationDefinition.ts'),
-  ['definitionObject', 'definitionValue'], {});
 const { sourcePlanOptions } = evaluate(await source('src/settings/models/modelPlans.tsx', true),
   ['modelPlansPath', 'string', 'sourcePlanChoices', 'sourceModelChoices', 'referenceOf', 'identity', 'planOptions', 'sourcePlanOptions'],
   { definitionObject, definitionValue, modelReferenceKey: ref => JSON.stringify([ref.provider_id, ref.model_id]) });

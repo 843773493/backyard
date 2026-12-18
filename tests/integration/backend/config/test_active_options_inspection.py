@@ -21,7 +21,7 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
-from tests.support.workspaces import prepare_test_workspace
+from tests.support.workspaces import install_test_workspace_config, prepare_test_workspace
 
 GATEWAY = "gateway_" + "b" * 32
 
@@ -40,6 +40,11 @@ async def inspection_case(request: pytest.FixtureRequest) -> AsyncIterator[Inspe
         template_items=(".boxteam/workspace-identity.json",))
     config_root = scope.boxteam_home_for_node(request.node.nodeid) / "config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    install_test_workspace_config(
+        workspace_root=workspace,
+        config_path=Path("configs/tests/workspace/default.jsonc"),
+        schema_path=Path("configs/workspace_schema.jsonc"),
+    )
     with WorkspaceStateStore(workspace_root=workspace) as store:
         service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc",
             workspace_root=workspace, workspace_state_store=store)

@@ -1502,11 +1502,7 @@ def test_model_catalog_warm_reads_do_not_read_sources_or_copy_workspace(
             "model_options": config["profiles"]["primary"]["settings"]["model_options"],
         }} for provider_id in provider_ids
     }
-    inline = config_source_layers_module.read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
-    inline["settings"]["workspace"]["llm"]["providers"] = {}
-    inline_path = tmp_path / "workspace_inline.jsonc"
-    inline_path.write_text(json.dumps(inline), encoding="utf-8")
-    service = ConfigService(config_dir=Path.cwd() / "configs", inline_config_path=inline_path,
+    service = ConfigService(config_dir=Path.cwd() / "configs",
                             config_path=_write_workspace_config(tmp_path, config))
     initial = service.list_llm_models()
     assert len(initial) == 200

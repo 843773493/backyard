@@ -255,24 +255,14 @@
   cursor: default;
 }
 
-.session-resource-error-card {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 4px;
-  margin: 3px 8px 6px 30px;
-  padding: 8px;
-  border-radius: 6px;
-  font-size: var(--bt-font-size);
-  line-height: var(--bt-line-height);
+.session-resource-issue {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--bt-error-foreground);
 }
-
-.session-resource-error-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 2px;
-}
+.session-resource-issue .resource-icon-button { width: 20px; height: 20px; color: inherit; }
+.session-resource-issue .codicon-warning { color: var(--bt-status-warning); }
 
 .session-resource-load-more {
   width: calc(100% - 24px);

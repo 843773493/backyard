@@ -21,13 +21,14 @@ from app.runtime import chatgpt_auth
 from app.runtime.agent_runtime import prepare_agent_model
 from app.services.business.agent_service import AgentService
 from app.services.infrastructure.config_service import ConfigService
+from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.installer import install_user_configuration
 from tests.harness.python.run_context import TestRunContext
 
 
 @pytest.fixture
-def auth_service(tmp_path, monkeypatch):
+async def auth_service(tmp_path, monkeypatch):
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     home = tmp_path / "private-home"
     monkeypatch.setenv("HOME", str(home))
@@ -49,7 +50,9 @@ def auth_service(tmp_path, monkeypatch):
     target.write_text(json.dumps(record), encoding="utf-8")
     restrict_private_path_access(target)
     config_dir = tmp_path / "config"
-    install_user_configuration(config_root=config_dir, profile="default")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    install_user_configuration(config_root=config_dir, profile="default", workspace_root=workspace)
     config = config_dir / "workspace.jsonc"
     config.write_text(json.dumps({
         "config_version": WORKSPACE_CONFIG_VERSION, "extends": "builtin:workspace",
@@ -67,16 +70,23 @@ def auth_service(tmp_path, monkeypatch):
             "api_mode": {"protocol": "responses"}, "auth": {"type": "oauth", "method": "chatgpt"},
         }}}},
     }), encoding="utf-8")
-    config_service = ConfigService(config_dir=config_dir, config_path=config)
-    service = AgentService(config_service=config_service)
-    app = FastAPI()
-    app.add_middleware(TraceMiddleware)
-    app.include_router(router, prefix="/api/v1")
-    app.include_router(model_plans_router, prefix="/api/v1")
-    app.dependency_overrides[get_agent_service] = lambda: service
-    app.dependency_overrides[get_config_service] = lambda: config_service
-    app.dependency_overrides[verify_local_token] = lambda: "local"
-    return app, config_service, target, source, record
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        config_service = ConfigService(
+            config_dir=config_dir, config_path=config, workspace_root=workspace, workspace_state_store=store,
+        )
+        service = AgentService(config_service=config_service)
+        app = FastAPI()
+        app.add_middleware(TraceMiddleware)
+        app.include_router(router, prefix="/api/v1")
+        app.include_router(model_plans_router, prefix="/api/v1")
+        app.dependency_overrides[get_agent_service] = lambda: service
+        app.dependency_overrides[get_config_service] = lambda: config_service
+        app.dependency_overrides[verify_local_token] = lambda: "local"
+        try:
+            config_service.validate_workspace_config()
+            yield app, config_service, target, source, record
+        finally:
+            await config_service.close()
 
 
 @pytest.fixture(params=[False, True], ids=["log-ok", "log-failed"])

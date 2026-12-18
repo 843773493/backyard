@@ -6,7 +6,8 @@
 .native-session-navigation .session-resource-explorer { flex: 1; }
 .native-session-navigation .session-resource-list.navigation-root { flex: 1; min-height: 64px; outline-offset: -1px; }
 .native-session-navigation .sessions-search-box { padding: 4px 8px; }
-.native-navigation-diagnostic { margin: 0; padding: 12px 16px; }
+.navigation-diagnostic-dialog .dialog-scroll-body { margin: 0; padding: 12px 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.navigation-diagnostic-dialog h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .archive-session-list { display: flex; flex-direction: column; box-sizing: border-box; height: 100%; padding: 4px 0; }
 .archive-session-list > .archive-search { margin-inline: 8px; }

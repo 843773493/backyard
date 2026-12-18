@@ -866,7 +866,7 @@
   "child.idleDeadline": " · 空闲释放时间 {0}",
   "teams.inProgress": "进行中",
   "child.lastActivity": " · 最近活动 {0}",
-  "child.refresh": "刷新对话",
+  "child.refreshConversation": "刷新对话",
   "child.backToHistory": "返回对话",
   "child.moreActions": "更多子线程操作",
   "child.loadFailed": "会话线程加载失败：{0}",

@@ -48,7 +48,7 @@ async function verifyNavigationDiagnostic(thread) {
     await page.locator('.pane-header').filter({ has: page.locator('h3.title').filter({ hasText: /^会话$/ }) }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: '刷新资源树', exact: true }).click();
     await page.locator(".navigation-problems .panel-feedback-toggle").click();
-    await page.locator(".panel-feedback-details").getByRole("button", { name: "查看日志", exact: true }).click();
+    await page.locator(".panel-feedback-details").getByRole("button", { name: "查看诊断详情", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "无法加载工作区列表", exact: true }).filter({ has: page.locator("pre") });
     await expect(dialog).toBeVisible();
     await expect(dialog.locator("pre")).toContainText(detail);

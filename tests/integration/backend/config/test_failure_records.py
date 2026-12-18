@@ -57,7 +57,8 @@ async def config_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     payload: dict[str, object] = {
         "config_version": 7, "extends": "builtin:workspace",
         "settings": {"workspace": {
-            "llm": {"model_plans": {"default": {"fallbacks": []}}, "providers": {"primary": {"config_ref": "#/profiles/primary",
+            "llm": {"model_plans": {"default": {"name": "Test", "primary": {"provider_id": "primary", "model_id": "default"}}},
+                "providers": {"primary": {"config_ref": "#/profiles/primary",
                 "models": {"default": {"model": "model-a", "config_ref": "context:provider/primary"}}}}},
             "default_agent": "default",
             "agents": {"default": {

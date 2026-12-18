@@ -13,7 +13,7 @@ import { createPortal } from 'react-dom';
 import AgentSessionsPanel, { type SessionNavigationActions } from '../../../../web/src/components/panels/sessionPanels/AgentSessionsPanel.js';
 import WarmConfirmProvider, { useWarmConfirm } from '../../../../web/src/components/shell/WarmConfirmProvider.js';
 import SessionNameDialog from '../../../../web/src/components/overlays/SessionNameDialog.js';
-import ModalDialog from '../../../../web/src/components/overlays/ModalDialog.js';
+import NavigationDiagnosticDialog from './NavigationDiagnosticDialog.js';
 import SessionContextForkDialog from '../../../../web/src/components/overlays/SessionContextForkDialog.js';
 import ChannelBindingDialog from '../../../../web/src/components/workspace/gateway/channels/ChannelBindingDialog.js';
 import SessionCopyDialog from '../../../../web/src/components/workspace/SessionCopyDialog.js';
@@ -386,15 +386,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       suggest={actions.nameDialog?.suggest} onCancel={actions.closeNameDialog} onSubmit={actions.submitNameDialog} />
     <SessionContextForkDialog state={actions.forkDialog} workspaces={state.gatewayWorkspaces} showWorkspaceMenu={showForkWorkspaceMenu} onCancel={actions.closeForkDialog} onSubmit={actions.submitForkDialog} onSelectionChange={actions.updateForkDialogSelection} />
     {channelTarget ? <ChannelBindingDialog key={JSON.stringify(channelTarget)} target={channelTarget} onClose={() => setChannelTarget(null)} /> : null}
-    {diagnostic ? <ModalDialog className="workspace-dialog" aria-label={diagnostic.title}
-      initialFocus="button" onClose={() => setDiagnostic(null)}>
-      <header className="workspace-dialog-header">
-        <h2>{diagnostic.title}</h2>
-        <button type="button" className="workspace-dialog-icon-button" aria-label={t('navigation.diagnostic.close')}
-          onClick={() => setDiagnostic(null)}><span className="codicon codicon-close" aria-hidden="true" /></button>
-      </header>
-      <pre className="native-navigation-diagnostic">{diagnostic.detail}</pre>
-    </ModalDialog> : null}
+    {diagnostic && <NavigationDiagnosticDialog {...diagnostic} onClose={() => setDiagnostic(null)} />}
   </div>;
 }
 

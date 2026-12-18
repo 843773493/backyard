@@ -54,7 +54,10 @@ def _write_config(path: Path, *, model_name: str) -> None:
                 "config_version": 7,
                 "extends": "builtin:workspace",
                 "settings": {"workspace": {"llm": {
-                    "model_plans": {"default": {"fallbacks": []}},
+                    "model_plans": {"default": {
+                        "name": "Source owner test",
+                        "primary": {"provider_id": "primary", "model_id": "default"},
+                    }},
                     "providers": {
                         "primary": {"config_ref": "#/profiles/primary", "models": {
                             "default": {"model": model_name, "config_ref": "context:provider/primary"},

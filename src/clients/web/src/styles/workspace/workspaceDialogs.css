@@ -417,7 +417,15 @@ fieldset.workspace-dialog-grid {
 }
 
 .workspace-details-dialog { height: min(680px, calc(100dvh - 48px)); }
-.workspace-details-dialog, .browser-activity-dialog {
+.workspace-rename-target {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bt-text-muted);
+}
+.workspace-rename-dialog form { max-height: inherit; }
+.workspace-details-dialog, .browser-activity-dialog, .navigation-diagnostic-dialog, .workspace-rename-dialog form {
   display: flex;
   flex-direction: column;
   overflow: hidden;

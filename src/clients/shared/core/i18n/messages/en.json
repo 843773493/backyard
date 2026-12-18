@@ -866,7 +866,7 @@
   "child.idleDeadline": " · Idle release at {0}",
   "teams.inProgress": "In progress",
   "child.lastActivity": " · Last activity {0}",
-  "child.refresh": "Refresh conversation",
+  "child.refreshConversation": "Refresh conversation",
   "child.backToHistory": "Back to conversation",
   "child.moreActions": "More child thread actions",
   "child.loadFailed": "Failed to load session Threads: {0}",

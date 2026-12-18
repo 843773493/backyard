@@ -1,5 +1,4 @@
 import PanelFeedback from '../feedback/PanelFeedback.js';
-import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { formatNumber, t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { resolveCatalogSearchTarget } from "../../api/gateway/catalogSearch";
@@ -486,19 +485,11 @@ export default function SessionResourceExplorer({
     );
   };
 
-  const renderCatalogBranch = (
-    workspaceId: string,
-    parentNode: CatalogProjectedNode | null,
-    depth: number,
-    showContents = true,
-  ): ReactNode => {
-    const parentNodeId = parentNode?.node_id ?? null;
+  const renderCatalogStatus = (workspaceId: string, parentNodeId: string | null, expanded = true) => {
     const branch = catalogBranch(workspaceId, parentNodeId);
     const workspaceActionError = parentNodeId === null && actionError?.workspaceId === workspaceId
       ? actionError : null;
-    if (!branch && !workspaceActionError) {
-      return null;
-    }
+
     const workspace = workspacesById.get(workspaceId);
     const disconnected = workspace?.status === "offline" && workspace.runtime_action === "reconnect_remote_gateway";
     const backendOffline = workspace?.status === "offline" && workspace.managed && !disconnected;
@@ -537,7 +528,7 @@ export default function SessionResourceExplorer({
       }
     };
     const recovering = recoveringWorkspaceIds.has(workspaceId);
-    const branchError = !branch?.loading
+    const branchError = !expanded ? undefined : !branch?.loading
       && workspace?.status === "offline"
       && workspace.connection_error
       ? workspace.connection_error
@@ -546,41 +537,54 @@ export default function SessionResourceExplorer({
       ? workspaceFailurePresentation(workspace)
       : null;
     const failureTitle = workspaceActionError?.title ?? branchFailure?.title;
+    const warning = expanded && branch?.consistency_warning;
+    if (!failureTitle && !warning) return expanded ? renderCatalogFreshness(workspaceId, parentNodeId) : null;
+    const title = failureTitle ?? t('navigation.catalog.physicalTreeInvalid');
+    const detail = [
+      workspaceActionError && workspaceActionError.title + ": " + errorDiagnostic(workspaceActionError.error),
+      branchFailure && branchFailure.message + "\n" + errorDiagnostic(branchError),
+      warning && t("navigation.catalog.physicalTreeExplanation") + "\n" + warning,
+    ].filter(Boolean).join("\n\n");
+    const label = t(failureTitle ? recoveryLabel : 'navigation.catalog.revalidate');
+    const busy = recovering || !!branch?.loading;
+    const progress = t(backendOffline ? 'navigation.workspace.manageBackend'
+      : reconnect ? 'navigation.workspace.reconnecting' : 'navigation.catalog.reloading');
+    return <span className="session-resource-issue">
+      <span className="feedback-announcement" role={failureTitle ? "alert" : "status"}>{title}</span>
+      <TooltipButton type="button" className="resource-icon-button" aria-label={t("navigation.diagnostic.details")}
+        aria-description={title} tooltip={title + "\n" + t("navigation.diagnostic.details")}
+        onClick={() => openDiagnostic(title, detail, workspaceId)}>
+        <span className={failureTitle ? "codicon codicon-error" : "codicon codicon-warning"} aria-hidden="true" />
+      </TooltipButton>
+      <TooltipButton type="button" className="resource-icon-button" aria-label={label} aria-busy={busy}
+        disabled={busy} tooltip={busy ? progress : label}
+        onClick={failureTitle ? recoverWorkspace : refreshResourceTreeInBackground}>
+        <span className={busy ? "codicon codicon-loading codicon-modifier-spin" :
+          backendOffline ? "codicon codicon-server" : disconnected ? "codicon codicon-plug" : "codicon codicon-refresh"} aria-hidden="true" />
+      </TooltipButton>
+      {reconnect && <TooltipButton type="button" className="resource-icon-button"
+        aria-label={t('navigation.workspace.connections')} tooltip={t('navigation.workspace.connections')} onClick={onOpenConnectionManager}>
+        <span className="codicon codicon-remote" aria-hidden="true" />
+      </TooltipButton>}
+      {workspaceActionError && <TooltipButton type="button" className="resource-icon-button"
+        aria-label={t('navigation.close')} tooltip={t('navigation.close')} onClick={() => setActionError(null)}>
+        <span className="codicon codicon-close" aria-hidden="true" />
+      </TooltipButton>}
+    </span>;
+  };
+
+  const renderCatalogBranch = (
+    workspaceId: string,
+    parentNode: CatalogProjectedNode | null,
+    depth: number,
+  ): ReactNode => {
+    const parentNodeId = parentNode?.node_id ?? null;
+    const branch = catalogBranch(workspaceId, parentNodeId);
+    if (!branch) return null;
     return (
-      <ul className="session-resource-list" role="group" aria-busy={branch?.loading || undefined}>
-        {showContents && branch?.items.map((node) => renderCatalogNode(workspaceId, node, depth))}
-        {showContents && branch?.consistency_warning ? (
-          <li className="session-resource-error-card bt-error-notice" role="status">
-            <strong>{t('navigation.catalog.physicalTreeInvalid')}</strong>
-            <span>{t('navigation.catalog.physicalTreeExplanation')}</span>
-            <div className="session-resource-error-actions">
-              <button type="button" className="button-with-icon bt-error-action" onClick={refreshResourceTreeInBackground}>
-                {t('navigation.catalog.revalidate')}
-              </button>
-              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(t('navigation.catalog.physicalTreeInvalid'), branch.consistency_warning!, workspaceId)}>{t('navigation.diagnostic.viewLogs')}</button>
-            </div>
-          </li>
-        ) : null}
-        {failureTitle ? (
-          <li className="session-resource-error-card bt-error-notice" role="alert">
-            <strong className="failure-summary">{failureSummary(failureTitle)}</strong>
-            <span className="failure-summary">{failureSummary(branchFailure?.message ?? t('navigation.workspace.checkConnection'))}</span>
-            <div className="session-resource-error-actions">
-              <button type="button" className="button-with-icon bt-error-action" disabled={recovering} onClick={() => void recoverWorkspace()}>
-                {t(recovering ? 'navigation.workspace.recovering' : recoveryLabel)}
-              </button>
-              {reconnect ? (
-                <button type="button" className="button-with-icon bt-error-action" onClick={onOpenConnectionManager}>{t('navigation.workspace.connections')}</button>
-              ) : null}
-              <button type="button" className="button-with-icon bt-error-action" onClick={() => openDiagnostic(failureTitle, [
-                ...(workspaceActionError ? [`${workspaceActionError.title}: ${errorDiagnostic(workspaceActionError.error)}`] : []),
-                ...(branchFailure ? [errorDiagnostic(branchError)] : []),
-              ].join("\n\n"), workspaceId)}>{t('navigation.diagnostic.viewLogs')}</button>
-              {workspaceActionError ? <button type="button" className="button-with-icon bt-error-action" onClick={() => setActionError(null)}>{t('navigation.close')}</button> : null}
-            </div>
-          </li>
-        ) : null}
-        {showContents && branch?.cursor ? (
+      <ul className="session-resource-list" role="group" aria-busy={branch.loading || undefined}>
+        {branch.items.map(node => renderCatalogNode(workspaceId, node, depth))}
+        {branch.cursor ? (
           <li>
             <button
               type="button"
@@ -760,7 +764,7 @@ export default function SessionResourceExplorer({
               </span>
             ) : null}
           </TooltipButton>
-          {canExpand && expanded ? renderCatalogFreshness(workspaceId, node.node_id) : null}
+          {canExpand && expanded ? renderCatalogStatus(workspaceId, node.node_id) : null}
           {badge ? <SessionStatusBadges {...badge} /> : null}
           {isFolder && canExpand && node.folder_id && sessionCreationReady(workspaceId)
             ? renderNewSessionButton(() => onCreateCatalogSession(workspaceId, node.name, node.node_id)) : null}
@@ -875,7 +879,7 @@ export default function SessionResourceExplorer({
               <span className="session-resource-workspace-meta" aria-hidden="true">{metaLabel}</span>
             ) : null}
           </TooltipButton>
-          {!removing && expanded ? renderCatalogFreshness(workspaceId, null) : null}
+          {!removing ? renderCatalogStatus(workspaceId, null, expanded) : null}
           {badge ? <SessionStatusBadges {...badge} /> : null}
           {ready ? renderNewSessionButton(() => onCreateCatalogSession(workspaceId, node.name)) : null}
         </div>
@@ -884,8 +888,7 @@ export default function SessionResourceExplorer({
             {childWorkspaces.map((child) => renderWorkspace(child, depth + 1))}
           </ul>
         ) : null}
-        {expanded || actionError?.workspaceId === workspaceId
-          ? renderCatalogBranch(workspaceId, null, depth + 1, expanded) : null}
+        {expanded ? renderCatalogBranch(workspaceId, null, depth + 1) : null}
       </li>
     );
   };
@@ -1005,7 +1008,7 @@ export default function SessionResourceExplorer({
       retry={!search && explorer.navigationError ? () => void explorer.refreshNavigation().catch(() => undefined) : undefined}
       actions={<>{problems.map((item, index) => <button key={index} type="button"
         onClick={() => openDiagnostic(item.title, item.detail, "workspace" in item ? item.workspace : undefined)}>
-        {problems.length > 1 ? item.title + " · " : ""}{t('navigation.diagnostic.viewLogs')}</button>)}
+        {problems.length > 1 ? item.title + " · " : ""}{t('navigation.diagnostic.details')}</button>)}
         {actionError && !actionError.workspaceId && <button type="button" onClick={() => setActionError(null)}>{t('child.dismiss')}</button>}</>} />
   </div>;
 

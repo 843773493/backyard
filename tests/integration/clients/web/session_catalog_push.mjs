@@ -200,7 +200,7 @@ try {
   }
   result.mutationReads = { initiator: initiatorReads.slice(mutationStart[0]), observer: observerReads.slice(mutationStart[1]) };
   expect(result.mutationReads).toEqual({ initiator: [], observer: [] });
-  await expect(page.locator('.session-resource-list > .session-resource-error-card')).toHaveCount(0);
+  await expect(page.locator('.session-resource-issue')).toHaveCount(0);
   result.phase = 'archive-observation';
   const archiveReads = [];
   observer.on('request', request => {

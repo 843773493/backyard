@@ -1078,7 +1078,12 @@ async function run() {
   await expect(history).toContainText(childFinalText);
   const reopenedReport = page.waitForResponse(response => isChildHistory(response)
     && response.request().postDataJSON().turn_ids?.join(",") === childState.report_turn_id);
-  await conversation.getByRole("button", { name: "查看报告", exact: true }).click();
+  const reportButton = conversation.getByRole("button", { name: "查看报告", exact: true });
+  if (await reportButton.isVisible()) await reportButton.click();
+  else {
+    await conversation.getByRole("button", { name: "更多子线程操作" }).click();
+    await page.getByRole("menuitem", { name: "查看报告", exact: true }).click();
+  }
   assert.equal((await reopenedReport).status(), 200);
   await expect(history).toContainText(childFinalText);
   await checkThreadListContrast(undefined, undefined, conversation);

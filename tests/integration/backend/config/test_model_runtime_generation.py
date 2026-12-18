@@ -60,12 +60,22 @@ async def runtime_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "network": {"proxy": {"mode": "explicit", "url": "http://127.0.0.1:1", "auth": {
             "username": "owner", "password": "secret:" + PROXY_SECRET,
         }}},
-        "workspace": {"llm": {"model_plans": {"default": {"fallbacks": [
-            {"provider_id": "backup_1", "model_id": "default"},
-        ]}}, "providers": {
-            "primary": {"config_ref": "#/profiles/primary"},
-            "backup_1": {"config_ref": "#/profiles/fallback"},
-        }}},
+        "workspace": {
+            "agents": {"default": {"model_plan_id": "default"}},
+            "llm": {
+                "model_plans": {"default": {
+                    "name": "Runtime generation",
+                    "primary": {"provider_id": "primary", "model_id": "default"},
+                    "fallbacks": [{"provider_id": "backup_1", "model_id": "default"}],
+                }},
+                "providers": {
+                    provider: {"config_ref": f"#/profiles/{profile}", "models": {
+                        "default": {"model": f"{profile}-test-model", "config_ref": f"context:provider/{provider}"},
+                    }}
+                    for provider, profile in (("primary", "primary"), ("backup_1", "fallback"))
+                },
+            },
+        },
     }, "profiles": {name: {"extends": "context:workspace", "settings": {"model_options": {
         "endpoint": "http://model.invalid/v1", "custom_llm_provider": "openai",
         "api_key": "secret:" + secret, "api_mode": {"protocol": "chat_completions", "streaming": False,

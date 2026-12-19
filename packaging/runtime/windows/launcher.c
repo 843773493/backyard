@@ -305,40 +305,6 @@ static int watch_desktop_exit(const wchar_t *root) {
     return result;
 }
 
-static int watch_desktop_exit(const wchar_t *root) {
-    typedef NTSTATUS (NTAPI *query_process_t)(HANDLE, PROCESSINFOCLASS, PVOID, ULONG, PULONG);
-    query_process_t query_process = (query_process_t)GetProcAddress(
-        GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
-    PROCESS_BASIC_INFORMATION identity;
-    if (!query_process ||
-        query_process(GetCurrentProcess(), ProcessBasicInformation, &identity, sizeof(identity), NULL) < 0) return 1;
-
-    HANDLE desktop = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
-        FALSE, (DWORD)identity.InheritedFromUniqueProcessId);
-    if (!desktop) return GetLastError() == ERROR_INVALID_PARAMETER ? 0 : 1;
-
-    wchar_t expected[32768], actual[32768];
-    DWORD actual_length = _countof(actual);
-    FILETIME desktop_start, watcher_start, exited, kernel, user;
-    int result = 1;
-    // 只接受启动本进程的本安装桌面。通过创建时间排除父 PID 已被重用。
-    if (GetProcessTimes(desktop, &desktop_start, &exited, &kernel, &user) &&
-        GetProcessTimes(GetCurrentProcess(), &watcher_start, &exited, &kernel, &user) &&
-        CompareFileTime(&desktop_start, &watcher_start) < 0 &&
-        join_path(expected, _countof(expected), root, L"runtime\\desktop\\boxteam.exe") &&
-        QueryFullProcessImageNameW(desktop, 0, actual, &actual_length) && !_wcsicmp(actual, expected)) {
-        DWORD stopped = WaitForSingleObject(desktop, 15000);
-        if (stopped == WAIT_TIMEOUT) {
-            // Electron 已完成应用退出，只有 Chromium 的原生清理仍可能阻塞。
-            TerminateProcess(desktop, ERROR_TIMEOUT);
-            stopped = WaitForSingleObject(desktop, 5000);
-        }
-        result = stopped == WAIT_OBJECT_0 ? 0 : 1;
-    }
-    CloseHandle(desktop);
-    return result;
-}
-
 int wmain(int argument_count, wchar_t **arguments) {
     wchar_t module_path[32768];
     DWORD module_length = GetModuleFileNameW(NULL, module_path, _countof(module_path));

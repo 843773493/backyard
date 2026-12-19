@@ -7,7 +7,7 @@ import json
 import shutil
 import sqlite3
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing
 from copy import deepcopy
 from os import stat_result
@@ -93,28 +93,52 @@ def _digest(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
-def _directory_digest(path: Path) -> str | None:
-    root = native_io_path(path)
+def _migration_directory_entries(root: Path) -> Iterator[tuple[Path, bool]]:
     try:
         root_info = root.lstat()
     except FileNotFoundError:
-        return None
-    digest = hashlib.sha256()
+        return
 
-    def visit(entry: Path, info: stat_result) -> None:
-        relative = entry.relative_to(root).as_posix()
+    def visit(entry: Path, info: stat_result) -> Iterator[tuple[Path, bool]]:
         reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
         if not reparse and stat.S_ISDIR(info.st_mode):
-            digest.update(_json_bytes([relative, "directory"]))
+            yield entry, True
             for child in sorted(entry.iterdir()):
-                visit(child, child.lstat())
+                yield from visit(child, child.lstat())
         elif not reparse and stat.S_ISREG(info.st_mode) and entry != root:
-            with entry.open("rb") as stream:
-                digest.update(_json_bytes([relative, hashlib.file_digest(stream, "sha256").hexdigest()]))
+            yield entry, False
         else:
             raise ValueError(f"迁移目录含非普通目录或文件，保留原件: {entry}")
 
-    visit(root, root_info)
+    yield from visit(root, root_info)
+
+
+def require_migration_directory_readable(path: Path) -> None:
+    """用当前用户打开升级原件，在停旧前探测访问权限，无须读取正文或计算摘要。"""
+    try:
+        for entry, is_directory in _migration_directory_entries(native_io_path(path)):
+            if not is_directory:
+                with entry.open("rb"):
+                    pass
+    except PermissionError as error:
+        raise PermissionError(
+            error.errno, "当前用户无法读取升级原件，请检查文件权限", error.filename or str(path),
+        ) from error
+
+
+def _directory_digest(path: Path) -> str | None:
+    root = native_io_path(path)
+    entries = _migration_directory_entries(root)
+    if next(entries, None) is None:
+        return None
+    digest = hashlib.sha256(_json_bytes([".", "directory"]))
+    for entry, is_directory in entries:
+        relative = entry.relative_to(root).as_posix()
+        if is_directory:
+            digest.update(_json_bytes([relative, "directory"]))
+        else:
+            with entry.open("rb") as stream:
+                digest.update(_json_bytes([relative, hashlib.file_digest(stream, "sha256").hexdigest()]))
     return digest.hexdigest()
 
 

@@ -257,7 +257,7 @@ def prepare_startup_migrations(
                 and preview_thread_deletion(root) is not None
             )
             notice_plan, storage_plan = (
-                preview_rollout_schema_upgrades(root)
+                preview_rollout_schema_upgrades(root, check_detail_access=preview)
                 if not archive_upgrade and not copy_upgrade
                 and all(value in {None, "completed"} for value in index_states.values())
                 else (None, None)

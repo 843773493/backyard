@@ -214,6 +214,7 @@ from configs.maintenance.runtime_logging_commit import (
     _json_bytes,
     _lock_databases,
     _publish,
+    require_migration_directory_readable,
 )
 
 _SESSION_HISTORY_SOURCE = "bf0f2e1d9d037efcb0210c458fa157fb4d54a27a"
@@ -491,7 +492,7 @@ def preview_session_naming(workspace: Path) -> SessionHistoryPlan | None:
 
 
 def preview_rollout_schema_upgrades(
-    workspace: Path,
+    workspace: Path, *, check_detail_access: bool = False,
 ) -> tuple[SessionHistoryPlan | None, SessionHistoryPlan | None]:
     notices = []
     storage = []
@@ -503,6 +504,8 @@ def preview_rollout_schema_upgrades(
         if version == 41:
             notices.append((path, partial(upgrade_rollout_v41, jsonl=jsonl)))
         elif version in ROLLOUT_STORAGE_UPGRADES:
+            if check_detail_access:
+                require_migration_directory_readable(path.with_name("context-plan-details"))
             _, upgrade = ROLLOUT_STORAGE_UPGRADES[version]
             storage.append((path, partial(upgrade, jsonl=jsonl)))
             oldest_storage_version = min(oldest_storage_version, version)
@@ -1084,7 +1087,7 @@ if __name__ == "__main__":
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
         if args.rollout_storage:
-            plan = preview_rollout_storage(workspace)
+            _, plan = preview_rollout_schema_upgrades(workspace, check_detail_access=True)
         elif args.thread_notices:
             plan = preview_thread_notices(workspace)
         elif args.pending_delete_control:

@@ -1,5 +1,6 @@
 """验证已登记 Thread 的上下文清单迁移保留封存请求和修订事实。"""
 
+import errno
 import json
 import sqlite3
 from contextlib import closing
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -111,9 +113,25 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, monkey
         "boxteam_home": home, "gateway_root": home / "state/gateway", "project_root": Path.cwd(),
         "workspaces": (workspace,),
     }
+    journal_path = workspace / ".boxteam" / ROLLOUT_STORAGE_JOURNAL
+    if source_version == 82:
+        open_file = Path.open
+
+        def open_without_detail_access(path, *args, **kwargs):
+            if path == native_io_path(old_detail_path):
+                raise PermissionError(errno.EACCES, "Access denied", str(path))
+            return open_file(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", open_without_detail_access)
+            with pytest.raises(PermissionError, match="当前用户无法读取升级原件") as denied:
+                prepare_startup_migrations(**startup, preview=True)
+        assert Path(denied.value.filename) == native_io_path(old_detail_path)
+        assert index.read_bytes() == original
+        assert not (workspace / ".boxteam/session-history-migrations").exists()
+        assert not journal_path.exists()
     preview = prepare_startup_migrations(**startup, preview=True)["rollout_storage"]
     assert preview["state"] == "migration_required"
-    journal_path = workspace / ".boxteam" / ROLLOUT_STORAGE_JOURNAL
     assert not journal_path.exists()
     assert old_detail_path.read_bytes() == detail_bytes
     if source_version == 43:

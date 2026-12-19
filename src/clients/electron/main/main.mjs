@@ -177,7 +177,7 @@ async function start() {
   let mainWindow = null;
   const tray = trayMode ? new Tray(join(rendererRoot, 'out/branding/icon.ico')) : null;
   const updates = tray && trayOnly ? installedUpdates({
-    installRoot, boxteamHome, userInstall: installedHome !== null, tray, dialog,
+    installRoot, boxteamHome, userInstall: Boolean(installedHome), tray, dialog,
     getWindow: () => BrowserWindow.getFocusedWindow() ?? (mainWindow?.isVisible() ? mainWindow : null),
   }) : undefined;
   const stopUpdateChecks = !trial ? updates?.startAutomaticChecks() : undefined;

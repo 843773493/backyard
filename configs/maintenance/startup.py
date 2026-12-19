@@ -51,6 +51,7 @@ from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
     LEGACY_PENDING_DELETE_CONTROL_JOURNAL,
     LEGACY_ROLLOUT_MANIFESTS_JOURNAL,
+    LEGACY_ROLLOUT_STORAGE_JOURNAL,
     LEGACY_THREAD_DELETION_JOURNAL,
     PENDING_DELETE_CONTROL_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
@@ -204,6 +205,7 @@ def prepare_startup_migrations(
         "session_naming": SESSION_NAMING_JOURNAL,
         "thread_notices": THREAD_NOTICES_JOURNAL,
         "legacy_rollout_manifests": LEGACY_ROLLOUT_MANIFESTS_JOURNAL,
+        "legacy_rollout_storage": LEGACY_ROLLOUT_STORAGE_JOURNAL,
         "rollout_storage": ROLLOUT_STORAGE_JOURNAL,
         "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
         "legacy_thread_deletion": LEGACY_THREAD_DELETION_JOURNAL,
@@ -337,7 +339,8 @@ def prepare_startup_migrations(
     index_reports: dict[str, list[dict[str, object]]] = {key: [] for key in history_journals}
     for key, roots_to_recover in index_recoveries.items():
         for root in roots_to_recover:
-            report = migrate_session_history(root, **{key: True})
+            migration = "rollout_storage" if key == "legacy_rollout_storage" else key
+            report = migrate_session_history(root, **{migration: True})
             if report is not None:
                 if report["state"] == "restored":
                     raise RuntimeError("Rollout 索引维护已完成原回退，本次不启动新版本")

@@ -45,6 +45,7 @@ def require_settled_migration_journal(journal_path: Path) -> None:
                 ".session-replay-header-index-migration.json": " --replay-header-index",
                 ".session-turnless-execution-index-migration.json": " --turnless-execution-index",
                 ".rollout-storage-migration.json": " --rollout-storage",
+                ".rollout-storage-v84-migration.json": " --rollout-storage",
             }.get(journal_path.name, "")
             raise RuntimeError(
                 "控制面迁移尚未完成，禁止读取部分迁移状态；停止相关服务后执行 "

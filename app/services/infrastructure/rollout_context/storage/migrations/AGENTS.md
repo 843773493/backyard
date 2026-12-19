@@ -16,7 +16,7 @@ migrations/
 ├── v29_sqlite_to_v30_sqlite.py  已授权 v29 消息活动轮廓补算
 ├── v41_sqlite_to_v42_sqlite.py  停写、备份后增加 Thread 提示确认表
 ├── v42_sqlite_to_v43_sqlite.py  合并相同上下文清单并移除 draft ref 投影
-├── v42_sqlite_to_v84_sqlite.py  v42／v43 到当前结构的有序转换入口
+├── v42_sqlite_to_v84_sqlite.py  v42／v43／v82 到当前结构的有序转换入口
 ├── v65_sqlite_to_v66_sqlite.{py,sql}  已派发调用的上下文标记投影
 ├── v66_sqlite_to_v67_sqlite.{py,sql}  共享冻结 Turn 坐标选集
 ├── v67_sqlite_to_v68_sqlite.{py,sql}  复用原文范围的行坐标

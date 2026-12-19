@@ -238,7 +238,8 @@ _SESSION_NAMING_SOURCE = "3626846bf8caa858521ef31a11377c2ac6985169"
 _THREAD_NOTICES_SOURCE = "8736e8ac971c08435132fe277ed5b8fd553a00f3"
 THREAD_NOTICES_JOURNAL = ".thread-notices-history-migration.json"
 LEGACY_ROLLOUT_MANIFESTS_JOURNAL = ".rollout-manifests-history-migration.json"
-ROLLOUT_STORAGE_JOURNAL = ".rollout-storage-migration.json"
+LEGACY_ROLLOUT_STORAGE_JOURNAL = ".rollout-storage-migration.json"
+ROLLOUT_STORAGE_JOURNAL = ".rollout-storage-v84-migration.json"
 SESSION_NAMING_JOURNAL = ".session-naming-history-migration.json"
 _THREAD_REASONING_EFFORT_SOURCE = "9f4d0f0d3a2b4c5d6e7f8091a2b3c4d5e6f70819"
 THREAD_REASONING_EFFORT_JOURNAL = ".session-thread-reasoning-effort-migration.json"
@@ -1013,6 +1014,15 @@ def migrate_session_history(
     with ExitStack() as stack:
         # 与真实 Workspace 启动共用同一进程 ownership；未停写时不创建备份或候选。
         _lock_databases([workspace / ".boxteam/state/workspace.sqlite"], stack)
+        if rollout_storage:
+            previous_journal = journal_path.with_name(LEGACY_ROLLOUT_STORAGE_JOURNAL)
+            if previous_journal.exists():
+                previous_state = json.loads(previous_journal.read_bytes())["state"]
+                if previous_state != "completed" and journal_path.exists():
+                    raise ValueError(f"请先结算原 rollout 升级: {previous_journal}")
+                if previous_state != "completed" or (restore and not journal_path.exists()):
+                    journal_path = previous_journal
+                    resume_legacy_history = True
         journal = cast(SessionHistoryJournal | None, json.loads(journal_path.read_bytes()) if journal_path.exists() else None)
         if legacy_history_journal is not None and not resume_legacy_history:
             legacy_journal = workspace / ".boxteam" / legacy_history_journal
@@ -1069,7 +1079,7 @@ if __name__ == "__main__":
                         help=f"预检或恢复子 Thread 删除的控制库 v29／v30→v{SessionControlStore.SCHEMA_VERSION} 升级")
     source.add_argument("--pending-delete-control", action="store_true", help="预检或恢复待收尾删除的旧会话控制库升级")
     source.add_argument("--thread-notices", action="store_true", help="预检或恢复 rollout v41→v42 提示确认升级")
-    source.add_argument("--rollout-storage", action="store_true", help=f"预检或恢复 rollout v42／v43→v{ROLLOUT_SCHEMA_VERSION} 存储升级")
+    source.add_argument("--rollout-storage", action="store_true", help=f"预检或恢复 rollout v42／v43／v82→v{ROLLOUT_SCHEMA_VERSION} 存储升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)

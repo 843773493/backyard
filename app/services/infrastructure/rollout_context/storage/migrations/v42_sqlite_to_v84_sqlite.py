@@ -137,6 +137,7 @@ from app.services.infrastructure.rollout_context.storage.schema import (
 
 _ROLLOUT_STORAGE_V42_SOURCE = "1fc779962ab5c42223cb4572e068a35924602632"
 _ROLLOUT_STORAGE_V43_SOURCE = "730cf86886a9650ab0ab281a244dc0fb2d036fd8"
+_ROLLOUT_STORAGE_V82_SOURCE = "507c371a5d23640a00614d070fbc587c62909bbc"
 
 
 # boxteam.migrations:rollout.schema:42:84
@@ -191,10 +192,17 @@ def upgrade_rollout_v43_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -
         upgrade_rollout_v79,
         upgrade_rollout_v80,
         upgrade_rollout_v81,
-        upgrade_rollout_v82,
-        upgrade_rollout_v83,
     ):
         upgrade(connection, jsonl=jsonl)
+    upgrade_rollout_v82_to_v84(connection, jsonl=jsonl)
+
+
+# boxteam.migrations:rollout.schema:82:84
+# boxteam.plan:rollout-storage
+# boxteam.source:_ROLLOUT_STORAGE_V82_SOURCE
+def upgrade_rollout_v82_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
+    upgrade_rollout_v82(connection, jsonl=jsonl)
+    upgrade_rollout_v83(connection, jsonl=jsonl)
 
     # 工作区升级与冻结 Fork 都在私有候选中执行。清理和页大小切换只做一次。
     if connection.execute("PRAGMA journal_mode = DELETE").fetchone()[0] != "delete":
@@ -214,4 +222,5 @@ def upgrade_rollout_v43_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -
 ROLLOUT_STORAGE_UPGRADES = {
     42: (_ROLLOUT_STORAGE_V42_SOURCE, upgrade_rollout_v42_to_v84),
     43: (_ROLLOUT_STORAGE_V43_SOURCE, upgrade_rollout_v43_to_v84),
+    82: (_ROLLOUT_STORAGE_V82_SOURCE, upgrade_rollout_v82_to_v84),
 }

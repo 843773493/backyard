@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from app.services.infrastructure.rollout_context.storage.schema import (
 )
 from configs.maintenance import runtime_logging_commit
 from configs.maintenance.session_history import (
+    LEGACY_ROLLOUT_STORAGE_JOURNAL,
     ROLLOUT_STORAGE_JOURNAL,
     UnsupportedHistorySchemaError,
     migrate_session_history,
@@ -37,7 +39,7 @@ from tests.support.rollout.context_registry import (
 )
 
 
-@pytest.mark.parametrize("source_version", [42, 43])
+@pytest.mark.parametrize("source_version", [42, 43, 82])
 def test_upgrade_compacts_in_one_publication(registry_db, source_version, monkeypatch):
     saver, session, connection, accepted = registry_db
     storage = saver._storage.storage
@@ -75,15 +77,30 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, monkey
         "SELECT * FROM context_view_turns ORDER BY view_id,logical_turn_ordinal",
     ).fetchall()
     prior_epoch, = connection.execute("SELECT projection_epoch FROM checkpoint_namespace_state").fetchone()
+    old_details = index.with_name("context-plan-details")
+    detail_relative = Path(detail_ref.assembly_id, detail_ref.detail_id)
+    old_detail_path = old_details / detail_relative
+    previous_journal = workspace / ".boxteam" / LEGACY_ROLLOUT_STORAGE_JOURNAL
+    previous_receipt = b'{"format_version":1,"state":"completed"}'
     with connection:
-        restore_rollout_v42(connection)
+        if source_version == 82:
+            payload, = connection.execute("SELECT payload FROM context_plan_details").fetchone()
+            old_detail_path.parent.mkdir(parents=True)
+            old_detail_path.write_bytes(payload)
+            connection.execute("ALTER TABLE context_plan_details DROP COLUMN payload")
+            connection.execute("DROP TABLE item_tool_output_refs")
+            connection.execute("UPDATE database_meta SET schema_version=82")
+            connection.execute(
+                "UPDATE schema_migrations SET to_version=82,migration_name='rollout_sqlite_v82',migration_checksum=?",
+                (sha256(b"rollout_sqlite_v82").hexdigest(),),
+            )
+            previous_journal.write_bytes(previous_receipt)
+        else:
+            restore_rollout_v42(connection)
     if source_version == 43:
         upgrade_rollout_v42(connection, jsonl=jsonl)
     original_jsonl = jsonl.read_bytes()
     original = index.read_bytes()
-    old_details = index.with_name("context-plan-details")
-    detail_relative = Path(detail_ref.assembly_id, detail_ref.detail_id)
-    old_detail_path = old_details / detail_relative
     detail_bytes = old_detail_path.read_bytes()
     plan = preview_rollout_storage(workspace)
     assert plan is not None and [path for path, _ in plan.databases] == [index]
@@ -168,6 +185,8 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, monkey
     assert jsonl.read_bytes() == original_jsonl
     assert preview_rollout_storage(workspace) is None
     assert "rollout_storage" not in prepare_startup_migrations(**startup)
+    if source_version == 82:
+        assert previous_journal.read_bytes() == previous_receipt
     if source_version == 43:
         # 显式回退只接受尚未开放业务写入的冻结 SQLite。
         restored = migrate_session_history(workspace, rollout_storage=True, restore=True)

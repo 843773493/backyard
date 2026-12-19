@@ -48,7 +48,10 @@ from app.services.business.session_navigation.thread_search import (
 from app.services.business.session_turn_history.workspace_search import (
     WorkspaceMessageSearchCursorError,
 )
-from app.services.infrastructure.llm_request_log_reader import LLMRequestLogError
+from app.services.infrastructure.llm_request_log_reader import (
+    LLMRequestLogError,
+    LLMRequestLogUnavailable,
+)
 from app.services.infrastructure.resource_platform.navigation_contract import (
     ResourceFileOperationError,
 )
@@ -111,6 +114,8 @@ async def search_workspace(
     except WorkspaceMessageSearchCursorError as error:
         raise HTTPException(status_code=400 if error.code == "invalid_turn_cursor" else 409,
                             detail=error.detail()) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except LLMRequestLogError as error:
         raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
                             detail={**error.detail(), "requery": error.cursor_rejected}) from error

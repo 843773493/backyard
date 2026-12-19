@@ -379,6 +379,13 @@ async def source_case(
         model_protocol=options.get("model_protocol", "chat_completions"),
         fallback_protocol=options.get("fallback_protocol"),
     )
+    if options.get("automatic_naming"):
+        config_path = workspace / ".boxteam/workspace.jsonc"
+        config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+        config["settings"]["workspace"]["llm"]["tasks"] = {"session_naming": {
+            "mode": "automatic", "model_plan_id": "default",
+        }}
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if options.get("responses_prefix_features"):
         config_path = workspace / ".boxteam/workspace.jsonc"
         config = commentjson.loads(config_path.read_text())
@@ -946,6 +953,31 @@ def _team_tool_reply(name: str, arguments: dict[str, object], call_id: str) -> d
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "automatic_naming": True}], indirect=True)
+async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    automatic, chat = await case.plan(session, [{"content": "安排版本检查"}, {"content": "已记录。"}])
+    await _composer_job(case, await _send(case, session, "请记录版本检查安排。"))
+    catalog = case.container.session_catalog_service
+    await _wait_until(lambda: catalog.operations.node_revision(session) > 1)
+    named = (await case.client.get(f"/api/v1/sessions/{session}")).raise_for_status().json()["data"]
+    assert named["title"] == "安排版本检查"
+
+    by_call = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
+    assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 200
+    suggestion, = await case.plan(session, [{"content": "版本检查记录"}])
+    proposed = (await case.client.post(f"/api/v1/sessions/{session}/name-suggestion", json={
+        "operation_id": f"op_{uuid4().hex}", "expected_revision": catalog.operations.node_revision(session),
+    })).raise_for_status().json()["data"]
+    assert proposed["title"] == "版本检查记录"
+    assert (await case.client.get(f"{by_call}/{suggestion}")).status_code == 200
+    assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 404
+    assert (await case.client.get(f"{by_call}/{chat}")).status_code == 200
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_bundled_memory_agent_uses_skill_and_confirms_manual_write(source_case: RuntimeSourceCase) -> None:
     case = source_case
@@ -1184,6 +1216,13 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         assert store.read_view(workspace_id) == view
 
         session_path = f"/api/v1/sessions/{session}"
+        logs_path = session_path + "/llm-request-logs"
+        main_requests = f"{session_path}/threads/{thread}/llm-request-logs/by-model-call"
+        assert (await case.client.get(f"{main_requests}/{derived}")).status_code == 404
+        memory_match = (await case.client.get(f"{main_requests}/{next_derived}")).raise_for_status().json()["data"]
+        memory_name = memory_match["reference"]["file_name"]
+        memory_log = (await case.client.get(f"{logs_path}/{memory_name}")).raise_for_status().json()["data"]
+        assert memory_log["request"]["task_type"] == "memory_extraction"
         point = (await case.client.get(
             session_path + "/fork-source-point", params={"mode": "full_rollout_copy"},
         )).raise_for_status().json()["data"]
@@ -1199,7 +1238,7 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         child_path = f"{session_path}/threads/{child}"
         child_source = MemorySource(case.gateway_id, workspace_id, session, child)
         child_preference = "子 Thread 的工作约定"
-        child_extract, _, _ = await case.plan(session, [
+        child_extract, child_derived, _ = await case.plan(session, [
             _tool_reply("invoke_extension_tool", {"tool_name": "extract_thread_memory", "arguments": {}}, "child-memory"),
             {"content": json.dumps([{"key": "child", "text": child_preference, "evidence": ["user_1"]}])},
             {"content": "已登记子 Thread 约定"},
@@ -1209,6 +1248,13 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         }))
         await _composer_job(case, accepted.raise_for_status().json()["data"])
         assert case.tool_result(child_extract + ":tool-call:child-memory")["candidate_count"] == 1
+        child_match = (await case.client.get(
+            f"{child_path}/llm-request-logs/by-model-call/{child_derived}",
+        )).raise_for_status().json()["data"]
+        child_name = child_match["reference"]["file_name"]
+        child_log = (await case.client.get(f"{logs_path}/{child_name}")).raise_for_status().json()["data"]
+        assert child_log["request"]["thread_id"] == child
+        assert child_log["request"]["task_type"] == "memory_extraction"
         assert {entry.text for entry in store.read_view(workspace_id).entries} == {preference, child_preference}
         manual = store.create("独立用户记忆", workspace_id=workspace_id)
 
@@ -1245,6 +1291,8 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
                     break
                 await asyncio.sleep(0.05)
         assert deleted_child["state"] == "completed", deleted_child
+        assert (await case.client.get(f"{logs_path}/{child_name}")).status_code == 404
+        assert (await case.client.get(f"{logs_path}/{memory_name}")).status_code == 200
         assert {entry.text for entry in store.read_view(workspace_id).entries} == {preference, manual.text}
         child_receipt = store.extraction_receipt(child_source)
         assert (child_receipt.revision, child_receipt.input_id) == (2, None)

@@ -4812,6 +4812,11 @@ export interface LLMRequestLogSummaryDTO {
   size_bytes: number;
 }
 
+export interface LLMRequestLogSummaryPageDTO {
+  items: LLMRequestLogSummaryDTO[];
+  next_cursor?: string | undefined;
+}
+
 /** 卡片操作只在用户接受后读取；execution_output 精确绑定完整执行的最终结果。 */
 export interface ContextContentReferenceDTO {
   /** item、sealed_contribution 或 execution_output；引用分支由运行时业务模型校验。 */
@@ -35652,6 +35657,42 @@ export const LLMRequestLogSummaryDTO: MessageFns<LLMRequestLogSummaryDTO> = {
     message.file_name = object.file_name ?? "";
     message.recorded_at = object.recorded_at ?? 0;
     message.size_bytes = object.size_bytes ?? 0;
+    return message;
+  },
+};
+
+function createBaseLLMRequestLogSummaryPageDTO(): LLMRequestLogSummaryPageDTO {
+  return { items: [], next_cursor: undefined };
+}
+
+export const LLMRequestLogSummaryPageDTO: MessageFns<LLMRequestLogSummaryPageDTO> = {
+  fromJSON(object: any): LLMRequestLogSummaryPageDTO {
+    return {
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => LLMRequestLogSummaryDTO.fromJSON(e))
+        : [],
+      next_cursor: isSet(object.next_cursor) ? globalThis.String(object.next_cursor) : undefined,
+    };
+  },
+
+  toJSON(message: LLMRequestLogSummaryPageDTO): unknown {
+    const obj: any = {};
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => LLMRequestLogSummaryDTO.toJSON(e));
+    }
+    if (message.next_cursor !== undefined) {
+      obj.next_cursor = message.next_cursor;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<LLMRequestLogSummaryPageDTO>, I>>(base?: I): LLMRequestLogSummaryPageDTO {
+    return LLMRequestLogSummaryPageDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<LLMRequestLogSummaryPageDTO>, I>>(object: I): LLMRequestLogSummaryPageDTO {
+    const message = createBaseLLMRequestLogSummaryPageDTO();
+    message.items = object.items?.map((e) => LLMRequestLogSummaryDTO.fromPartial(e)) || [];
+    message.next_cursor = object.next_cursor ?? undefined;
     return message;
   },
 };

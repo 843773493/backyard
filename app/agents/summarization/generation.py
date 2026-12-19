@@ -16,6 +16,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
 from app.abstractions.trace_event_sink import TraceEventSinkProtocol
+from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecution
 from app.agents.model_call_graph import run_derived_agent
 from app.agents.model_capability_routing import (
@@ -133,6 +134,7 @@ class CompactionGenerator:
         activation: ResourceActivationCoordinator,
         initial_sources: Sequence[ContextContribution] = (), initial_tool_set: ToolSetSnapshot | None = None,
         trace_sink: TraceEventSinkProtocol | None = None,
+        model_logs: LLMLoggingMiddleware | None = None,
         target_constraint: Mapping[str, object] | None = None,
         output_policies: Mapping[str, ResolvedPolicySnapshot] | None = None,
         observe_output: Callable[[OutputObservation], None] | None = None,
@@ -144,6 +146,7 @@ class CompactionGenerator:
         self._candidates = tuple(candidates)
         self._activation = activation
         self._trace_sink = trace_sink
+        self._model_logs = model_logs
         self._target_constraint = target_constraint
         self._initial_sources, self._initial_tool_set = tuple(initial_sources), initial_tool_set
         self._output_policies = dict(output_policies or {})
@@ -253,7 +256,8 @@ class CompactionGenerator:
             start = end
         if start != len(items) or not units:
             raise ValueError("compaction-source-unavailable: 冻结范围没有完整闭合的摘要边界")
-        owner = ModelCallExecution(checkpointer=self._saver, session_id=frozen.session_id, thread_id=frozen.thread_id)
+        owner = ModelCallExecution(checkpointer=self._saver, session_id=frozen.session_id, thread_id=frozen.thread_id,
+                                       model_logs=self._model_logs)
         chunks = await run_sync_shielded(self._pack, frozen, owner, units, stage="chunk", level=0)
         # 至少还需要一次完整合并；超预算时整项拒绝，不能先发送前32块。
         pending = await run_sync_shielded(candidates.remaining_calls, frozen, [request.reference.plan_id for request in chunks])

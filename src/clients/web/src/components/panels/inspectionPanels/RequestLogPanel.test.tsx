@@ -6,9 +6,7 @@ import {
   buildRequestLogKeyFlowFromOrderedLogs,
 } from "../../../state/requestLogDisplay";
 import { requestLogRecordFixture } from "../../../state/requestLogDisplay/requestLogRecordFixture";
-import RequestLogPanel, {
-  INITIAL_VISIBLE_REQUEST_LOG_COUNT,
-} from "./RequestLogPanel";
+import RequestLogPanel from "./RequestLogPanel";
 
 describe("RequestLogPanel", () => {
   test("有序日志的关键流转复用顺序且保留时间语义", () => {
@@ -27,13 +25,13 @@ describe("RequestLogPanel", () => {
     expect(orderedFlow.finalText).toBe("最新回复");
   });
 
-  test("默认按时间正序渲染最新一批请求", () => {
-    const logCount = INITIAL_VISIBLE_REQUEST_LOG_COUNT + 2;
+  test("按 API 顺序渲染当前页并提供加载更早请求入口", () => {
+    const logCount = 12;
     const html = renderToStaticMarkup(
       <RequestLogPanel
         apiPort={8011} workspaceId="workspace-test"
         logs={Array.from({ length: logCount }, (_, index) => {
-          const timestamp = index + 1;
+          const timestamp = logCount - index;
           return { session_id: "ses_requests", recorded_at: timestamp, size_bytes: timestamp * 1024,
             file_name: `${timestamp}.json` };
         })}
@@ -44,15 +42,13 @@ describe("RequestLogPanel", () => {
         scopeKey="gw_demo:ses_requests"
         active
         onRetryRequestLogs={() => {}}
+        onLoadOlderRequestLogs={() => {}}
       />,
     );
 
-    expect(html).toContain("向上滚动加载更早请求");
-    expect(html).not.toContain("第 1 次");
-    expect(html).not.toContain("第 2 次");
-    expect(html.indexOf("第 3 次")).toBeLessThan(html.indexOf("第 12 次"));
+    expect(html).toContain("加载更早的请求");
+    expect(html.indexOf("12.0 KiB")).toBeLessThan(html.indexOf("1.0 KiB"));
     expect(html).toContain("展开读取正文");
-    expect(html).toContain("已显示 10");
   });
 
   test("加载失败时给出可见错误与重试入口，而不是只留一句失败文案", () => {

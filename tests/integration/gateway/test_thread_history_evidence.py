@@ -439,6 +439,13 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     assert "本地周报的原始答案" in _wire_text(local_wire)
     assert "远端周报的原始答案" not in _wire_text(local_wire)
     assert not local_request.get("tools")
+    judge_thread = case.planned_calls[local_call]["thread_id"]
+    logs = f"/api/v1/sessions/{judge}/llm-request-logs"
+    by_call = f"/api/v1/sessions/{judge}/threads/{judge_thread}/llm-request-logs/by-model-call"
+    match = (await entrance.client.get(f"{by_call}/{local_call}")).raise_for_status().json()["data"]
+    log = (await entrance.client.get(f"{logs}/{match['reference']['file_name']}")).raise_for_status().json()["data"]
+    assert log["request"]["task_type"] == "persistent_task_history_batch"
+    assert (await entrance.client.get(f"{by_call}/{remote_call}")).status_code == 404
     for wire in (remote_wire, local_wire):
         body, = [message["content"] for message in wire if "<history_evidence" in message["content"]]
         reminder = ElementTree.fromstring(body)

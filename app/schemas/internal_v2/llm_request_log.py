@@ -16,6 +16,11 @@ class LLMRequestLogSummaryDTO(BaseModel):
     size_bytes: int = Field(ge=0)
 
 
+class LLMRequestLogSummaryPageDTO(BaseModel):
+    items: list[LLMRequestLogSummaryDTO]
+    next_cursor: str | None = None
+
+
 class LLMRequestLogRecordDTO(BaseModel):
     session_id: str
     job_id: str | None = None

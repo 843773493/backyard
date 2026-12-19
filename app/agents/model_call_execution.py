@@ -325,6 +325,7 @@ class DerivedModelRequest:
     output_reservation: Callable[[BaseChatModel], int | None] | None = None
     observe_output: Callable[[BaseChatModel, AIMessage, str, bool], None] | None = None
     observe_dispatch: Callable[[BaseChatModel], None] | None = None
+    log_task_type: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.reference, DerivedExecutionReference) or not isinstance(self.admission, ExecutionAdmission):
@@ -436,11 +437,13 @@ class ModelCallExecution:
         prepare_debug_context: Callable[[ExecutionAdmission], Awaitable[None]] | None = None,
         agent_id: str | None = None,
         notify_inputs_changed: Callable[[], None] | None = None,
+        model_logs: LLMLoggingMiddleware | None = None,
     ) -> None:
         if not session_id or not thread_id:
             raise ValueError("model-call execution 需要显式 SessionThread owner")
         # 合成 inspection 图也可装配；真正执行时先校验 Saver 端口及资源准入。
         self._checkpointer = cast("RolloutCheckpointSaver", checkpointer)
+        self._model_logs = model_logs
         self._session_id = session_id
         self._thread_id = thread_id
         self._context_source_manager = context_source_manager
@@ -1554,9 +1557,10 @@ class ModelCallExecution:
             if (task := asyncio.current_task()) is not None and task.cancelling():
                 raise asyncio.CancelledError()
             log_request = ModelCallLogRequest(
-                request.admission, request.model, messages, purpose=request.model.invocation_purpose, derived_reference=request.reference,
+                request.admission, request.model, messages, tools=tools,
+                purpose=request.model.invocation_purpose, derived_reference=request.reference,
+                task_type=request.log_task_type, model_call_id=call_id,
             )
-            logs = LLMLoggingMiddleware(sessions_dir=self._checkpointer._storage.storage.sessions_dir)
             if request.observe_dispatch is not None:
                 try:
                     request.observe_dispatch(request.model)
@@ -1566,10 +1570,13 @@ class ModelCallExecution:
                 prepared["dispatch_ref"], prepared["snapshot"], resource_refs=prepared["resource_refs"],
                 provider_params=prepared["provider_params"],
             ):
-                response = await logs.alog_call(log_request, lambda: self._ainvoke(
-                    prepared, messages, tools, response_decoder=self._derived_response,
-                    config={"callbacks": [], "tags": [], "metadata": {}},
-                ))
+                async def invoke() -> ModelResponse[Any]:
+                    return await self._ainvoke(
+                        prepared, messages, tools, response_decoder=self._derived_response,
+                        config={"callbacks": [], "tags": [], "metadata": {}},
+                    )
+
+                response = await self._model_logs.alog_call(log_request, invoke) if self._model_logs is not None else await invoke()
             if not isinstance(response, ModelResponse) or len(response.result) != 1 or not isinstance(response.result[0], AIMessage):
                 raise ValueError("派生模型必须返回唯一 assistant 消息")
             output = response.result[0]

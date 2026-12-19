@@ -56,6 +56,11 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
     scope = workspace_graph.resolve_scope()
     assert len(scope.chain) == 4
     assert scope.settings["model_options"]["api_mode"]["streaming"] is True
+    log_limits = scope.settings["workspace"]["logging"]["llm_requests"]["retention"]
+    if profile == "development":
+        assert log_limits == {"max_records": 128, "max_bytes": 64 * 1024**2}
+    else:
+        assert log_limits == {"max_records": 1, "max_bytes": 1024**2}
     providers = scope.settings["workspace"]["llm"]["providers"]
     if profile == "default":
         assert providers == {}

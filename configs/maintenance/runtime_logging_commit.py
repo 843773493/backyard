@@ -45,6 +45,7 @@ from configs.maintenance.runtime_logging_storage import (
     migrate_database,
     migrated_active_payload,
     migrated_payload,
+    prepare_dev_request_log_snapshot,
     prepare_workspace_v7_snapshot,
     replace_configuration_rows,
 )
@@ -233,6 +234,11 @@ def validate_runtime_logging_plan(
                 continue
             if item.domain == "workspace" and item.config_version == 6:
                 prepare_workspace_v7_snapshot(
+                    plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
+                )
+                continue
+            if item.upgrades_dev_request_logs:
+                prepare_dev_request_log_snapshot(
                     plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
                 )
                 continue

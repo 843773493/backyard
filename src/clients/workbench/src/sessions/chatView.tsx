@@ -293,6 +293,9 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
         traceNavigation={traceLocation && { ...traceLocation, recordOnly: navigation?.kind === 'trace' && navigation.recordOnly }} onCloseTraceNavigation={onCloseNavigation}
         requestLogNavigation={requestNavigation && { ...requestNavigation, recordOnly: navigation?.kind === 'request' && navigation.recordOnly }} onCloseRequestLogNavigation={onCloseNavigation}
         onRetryRequestLogs={() => { void content.refreshLLMRequestLogs(owner.sessionId); }}
+        onLoadOlderRequestLogs={state.llmRequestLogsNextCursor ? () => {
+          void content.refreshLLMRequestLogs(owner.sessionId, state.llmRequestLogsNextCursor!);
+        } : undefined}
         conversations={runtime.transcriptConversations} activeTurnTimeline={timeline}
         initialDisclosures={initialDisclosures}
         onLoadAroundTurn={history.loadAroundTurn} onLoadNewerMessages={history.loadNewerTurns} onLoadLatestMessages={history.loadLatestTurns} onLoadOlderMessages={history.loadOlderTurns}

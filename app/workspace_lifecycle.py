@@ -16,10 +16,14 @@ import httpx
 from boxteam_plugin_sdk.lifecycle import LifetimeScope
 from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 
+from app.core.exceptions import NotFoundError
 from app.core.failures import report_failure
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import workspace_context
-from app.core.session_lifecycle_gate import NavigationTopologyGate
+from app.core.session_lifecycle_gate import (
+    NavigationTopologyGate,
+    SessionDeletionPendingError,
+)
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.event import Event
 from app.schemas.gateway.service_plugin import WorkspacePluginConfigurationDTO
@@ -87,6 +91,35 @@ async def _prune_html_snapshots(container: AppContainer) -> None:
     removed = await container.html_snapshot_store.prune_html_snapshots()
     if removed:
         logger.info("清理 Workspace HTML 快照: removed=%s", removed)
+
+
+def _request_log_recovery(container: AppContainer) -> Callable[[], Awaitable[None]]:
+    resolver = container.session_service.path_resolver
+    after = ""
+
+    async def recover() -> None:
+        nonlocal after
+        nodes = await run_sync_shielded(resolver.maintenance_node_range, after=after, limit=64)
+        failures: list[Exception] = []
+        for session_id, active in nodes:
+            after = session_id
+            if not active:
+                continue
+            try:
+                async with asyncio.timeout(0.1):
+                    async with container.session_service.session_read_admission(session_id):
+                        await run_sync_shielded(container.llm_request_log_reader.recover_session, session_id)
+            except (TimeoutError, SessionDeletionPendingError, NotFoundError, KeyError):
+                # 仍由原操作持有准入，下轮目录遍历重试。
+                continue
+            except Exception as error:  # noqa: BLE001 — 保留故障并继续其它 Session。
+                failures.append(error)
+        if len(nodes) < 64:
+            after = ""
+        if failures:
+            raise ExceptionGroup("请求日志恢复存在失败", failures)
+
+    return recover
 
 
 async def _expire_draft_attachments(container: AppContainer) -> None:
@@ -523,6 +556,7 @@ class WorkspaceLifespan:
                         "workspace-config-events-prune", interval_ms, False,
                         partial(_prune_workspace_config_events, container),
                     ),
+                    MaintenanceTask("workspace-request-log-recovery", 60_000, True, _request_log_recovery(container)),
                     MaintenanceTask(
                         "workspace-html-snapshot-prune", interval_ms, False,
                         partial(_prune_html_snapshots, container),

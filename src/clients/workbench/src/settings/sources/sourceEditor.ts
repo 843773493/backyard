@@ -407,7 +407,12 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       const refresh = new RunOnceScheduler(() => {
         if (reading) { again = true; return; }
         reading = true;
-        void edit.owner.read(edit.sourceKey, undefined, abort.signal).then(document => {
+        const read = () => edit.owner.read(edit.sourceKey, undefined, abort.signal);
+        void read().catch(error => {
+          // 已收到更新事件，补读遇到 Gateway 上游连接中断时重试一次。
+          if (!abort.signal.aborted && error instanceof HttpRequestError && error.status === 502) return read();
+          throw error;
+        }).then(document => {
           if (abort.signal.aborted) return;
           const changed = edit.document?.file_digest !== document.file_digest;
           this.update(resource, edit, document);

@@ -75,7 +75,7 @@ from app.schemas.internal_v2.llm_request_log import (
     LLMRequestLogMatchDTO,
     LLMRequestLogRecordDTO,
     LLMRequestLogReferenceDTO,
-    LLMRequestLogSummaryDTO,
+    LLMRequestLogSummaryPageDTO,
 )
 from app.schemas.internal_v2.session import (
     ChildThreadListDTO,
@@ -163,6 +163,7 @@ from app.services.infrastructure.file_tree_shortcut_store import (
 from app.services.infrastructure.llm_request_log_reader import (
     LLMRequestLogError,
     LLMRequestLogReader,
+    LLMRequestLogUnavailable,
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
@@ -1015,7 +1016,7 @@ async def locate_session_trace(
 
 @router.get(
     "/{session_id}/llm-request-logs",
-    response_model=APIResponse[list[LLMRequestLogSummaryDTO]],
+    response_model=APIResponse[LLMRequestLogSummaryPageDTO],
     summary="获取会话 LLM 请求响应日志目录摘要",
 )
 async def list_session_llm_request_logs(
@@ -1024,10 +1025,20 @@ async def list_session_llm_request_logs(
     request_id: Annotated[str, Depends(get_request_id)],
     llm_request_log_reader: Annotated[LLMRequestLogReader, Depends(get_llm_request_log_reader)],
     sessions: Annotated[SessionService, Depends(get_session_service)],
+    cursor: Annotated[str | None, Query(max_length=4096)] = None,
+    limit: Annotated[int, Query(ge=1, le=128)] = 128,
 ):
     try:
         async with sessions.session_read_admission(session_id):
-            result = await run_sync_shielded(llm_request_log_reader.list_session_log_summaries, session_id)
+            result = await run_sync_shielded(
+                llm_request_log_reader.list_session_log_summaries, session_id, cursor=cursor, limit=limit,
+                gateway_id=require_current_gateway_id("请求日志摘要"), workspace_id=sessions.workspace_id,
+            )
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -1047,6 +1058,11 @@ async def read_session_llm_request_log(
     try:
         async with sessions.session_read_admission(session_id):
             result = await run_sync_shielded(logs.read_session_log, session_id, file_name)
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -1074,6 +1090,11 @@ async def find_thread_model_request_log(
                 logs.find_item_request, session_id, model_call_id=model_call_id, message_id=None, job_id=None,
                 thread_id=thread_id,
             )
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -1096,6 +1117,9 @@ async def locate_session_llm_request_log(
         async with sessions.session_read_admission(session_id):
             result = await run_sync_shielded(logs.locate, reference)
     except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
         raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error

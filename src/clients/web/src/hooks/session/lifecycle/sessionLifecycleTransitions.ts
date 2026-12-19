@@ -39,6 +39,7 @@ export function applySessionSelectionTransition(
   next.threadSelection = null;
   next.llmRequestLogs = [];
   next.llmRequestLogsLoadedAt = null;
+  next.llmRequestLogsNextCursor = null;
   next.llmRequestLogsLoading = previous.contentView === "requests";
   next.llmRequestLogsError = null;
   next.sessionResources = [];

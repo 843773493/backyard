@@ -65,6 +65,7 @@ if TYPE_CHECKING:
 
     from app.agents.graph_binding import GraphBinding
     from app.agents.instruction_producers import InstructionProducerSpec
+    from app.agents.llm_logging_middleware import LLMLoggingMiddleware
     from app.agents.model_capability_routing import (
         CapabilityRoutingMiddleware,
         ProviderModelCandidate,
@@ -324,6 +325,7 @@ def assemble_agent(
     skill_catalog: PublishedSkillCatalog | None = None,
     graph_binding: GraphBinding,
     workspace_root: Path,
+    model_logs: LLMLoggingMiddleware | None = None,
 ) -> AgentEventSource:
     """注入真实执行依赖，按本次执行的 selector 解析图工厂。"""
     from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY
@@ -369,6 +371,7 @@ def assemble_agent(
     builder = cast("Callable[..., AgentEventSource]", GRAPH_FACTORY_REGISTRY.resolve(graph_binding))
     return builder(
         model=override_model,
+        model_logs=model_logs,
         model_plan=model_plan,
         model_routing_enabled=model_routing_enabled,
         response_format=None,

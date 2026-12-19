@@ -92,6 +92,7 @@ export function useContentViewLoader({
             contentView: "requests",
             llmRequestLogs: [],
             llmRequestLogsLoadedAt: new Date().toISOString(),
+            llmRequestLogsNextCursor: null,
             llmRequestLogsLoading: false,
             llmRequestLogsError: t("content.noRequests"),
             status: t("content.noRequestsStatus"),

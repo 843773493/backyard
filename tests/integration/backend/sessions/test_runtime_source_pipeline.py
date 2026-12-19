@@ -377,6 +377,8 @@ async def source_case(
         context, port, delegated_report=options.get("delegated_report", False),
         workspace_template=options.get("workspace_template", "default_test_workspace"),
         model_protocol=options.get("model_protocol", "chat_completions"),
+        fallback_protocol=options.get("fallback_protocol"),
+    )
     if options.get("automatic_naming"):
         config_path = workspace / ".boxteam/workspace.jsonc"
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -384,8 +386,6 @@ async def source_case(
             "mode": "automatic", "model_plan_id": "default",
         }}
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        fallback_protocol=options.get("fallback_protocol"),
-    )
     if options.get("responses_prefix_features"):
         config_path = workspace / ".boxteam/workspace.jsonc"
         config = commentjson.loads(config_path.read_text())
@@ -950,6 +950,8 @@ def _tool_reply(name: str, arguments: dict[str, object], call_id: str) -> dict[s
 
 def _team_tool_reply(name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
     return _tool_reply("invoke_extension_tool", {"tool_name": name, "arguments": arguments}, call_id)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True, "automatic_naming": True}], indirect=True)
 async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: RuntimeSourceCase) -> None:
@@ -973,8 +975,6 @@ async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: Ru
     assert (await case.client.get(f"{by_call}/{suggestion}")).status_code == 200
     assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 404
     assert (await case.client.get(f"{by_call}/{chat}")).status_code == 200
-
-
 
 
 @pytest.mark.asyncio
@@ -1214,6 +1214,8 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         assert set(evidence.values()) == {"以后请用中文写代码注释", "已记录", "这轮只是临时检查"}
         assert store.extraction_receipt(source).input_id != previous.input_id
         assert store.read_view(workspace_id) == view
+
+        session_path = f"/api/v1/sessions/{session}"
         logs_path = session_path + "/llm-request-logs"
         main_requests = f"{session_path}/threads/{thread}/llm-request-logs/by-model-call"
         assert (await case.client.get(f"{main_requests}/{derived}")).status_code == 404
@@ -1221,8 +1223,6 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         memory_name = memory_match["reference"]["file_name"]
         memory_log = (await case.client.get(f"{logs_path}/{memory_name}")).raise_for_status().json()["data"]
         assert memory_log["request"]["task_type"] == "memory_extraction"
-
-        session_path = f"/api/v1/sessions/{session}"
         point = (await case.client.get(
             session_path + "/fork-source-point", params={"mode": "full_rollout_copy"},
         )).raise_for_status().json()["data"]
@@ -1246,6 +1246,8 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         accepted = await case.client.post(child_path + "/messages", json=with_message_run_operation_id({
             "message": {"content": child_preference}, "run": {},
         }))
+        await _composer_job(case, accepted.raise_for_status().json()["data"])
+        assert case.tool_result(child_extract + ":tool-call:child-memory")["candidate_count"] == 1
         child_match = (await case.client.get(
             f"{child_path}/llm-request-logs/by-model-call/{child_derived}",
         )).raise_for_status().json()["data"]
@@ -1253,8 +1255,6 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         child_log = (await case.client.get(f"{logs_path}/{child_name}")).raise_for_status().json()["data"]
         assert child_log["request"]["thread_id"] == child
         assert child_log["request"]["task_type"] == "memory_extraction"
-        await _composer_job(case, accepted.raise_for_status().json()["data"])
-        assert case.tool_result(child_extract + ":tool-call:child-memory")["candidate_count"] == 1
         assert {entry.text for entry in store.read_view(workspace_id).entries} == {preference, child_preference}
         manual = store.create("独立用户记忆", workspace_id=workspace_id)
 
@@ -1289,10 +1289,10 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
                 deleted_child = response.raise_for_status().json()["data"]
                 if deleted_child["state"] != "deleting":
                     break
-        assert (await case.client.get(f"{logs_path}/{child_name}")).status_code == 404
-        assert (await case.client.get(f"{logs_path}/{memory_name}")).status_code == 200
                 await asyncio.sleep(0.05)
         assert deleted_child["state"] == "completed", deleted_child
+        assert (await case.client.get(f"{logs_path}/{child_name}")).status_code == 404
+        assert (await case.client.get(f"{logs_path}/{memory_name}")).status_code == 200
         assert {entry.text for entry in store.read_view(workspace_id).entries} == {preference, manual.text}
         child_receipt = store.extraction_receipt(child_source)
         assert (child_receipt.revision, child_receipt.input_id) == (2, None)

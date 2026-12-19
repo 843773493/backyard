@@ -899,12 +899,6 @@ async def test_thread_delete_closes_observers_and_waits_for_finite_read(deletion
     target_stream = await store.open(session_id=session, thread_id=child, turn_id=turn)
     sibling_writer = await store.open(session_id=session, thread_id=sibling, turn_id=sibling_turn)
     base = f"/api/v1/sessions/{session}"
-    stream = f"{base}/turns/{turn}/message-stream"
-    target = {"thread_id": child}
-    sibling_stream = f"{base}/turns/{sibling_turn}/message-stream/snapshot"
-    operation = create_prefixed_id("op")
-    deletion = {"operation_id": operation, "expected_session_node_revision": selection.session_node_revision,
-                "expected_thread_catalog_revision": selection.thread_catalog_revision}
     log_route = f"{base}/llm-request-logs"
     log_owner = container.llm_request_log_reader
     records = {}
@@ -916,6 +910,12 @@ async def test_thread_delete_closes_observers_and_waits_for_finite_read(deletion
         lookup = f"{base}/threads/{thread_id}/llm-request-logs/by-model-call/deletion-check"
         match = (await client.get(lookup)).raise_for_status().json()["data"]
         records[thread_id] = match["reference"]["file_name"]
+    stream = f"{base}/turns/{turn}/message-stream"
+    target = {"thread_id": child}
+    sibling_stream = f"{base}/turns/{sibling_turn}/message-stream/snapshot"
+    operation = create_prefixed_id("op")
+    deletion = {"operation_id": operation, "expected_session_node_revision": selection.session_node_revision,
+                "expected_thread_catalog_revision": selection.thread_catalog_revision}
     deletion_url = f"{base}/threads/{child}/deletion"
     finite_started = asyncio.Event()
     finish_finite = asyncio.Event()
@@ -957,15 +957,15 @@ async def test_thread_delete_closes_observers_and_waits_for_finite_read(deletion
                     break
                 await asyncio.sleep(0.02)
         assert not child_path.exists()
+        assert (await client.get(f"{log_route}/{records[child]}")).status_code == 404
+        assert (await client.get(f"{log_route}/{records[sibling]}")).raise_for_status().json()["data"]["request"]["thread"] == sibling
+        summaries = (await client.get(log_route)).raise_for_status().json()["data"]
+        assert [row["file_name"] for row in summaries["items"]] == [records[sibling]]
         assert (await client.get(sibling_stream, params={"thread_id": sibling})).raise_for_status().json()["data"]["thread_id"] == sibling
         assert not sibling_observation.done() and store._subscriptions.get(sibling_writer.turn_stream_id)
     finally:
         requests = (finite, transcript, observation, sibling_observation)
         for pending in requests:
             if not pending.done():
-        assert (await client.get(f"{log_route}/{records[child]}")).status_code == 404
-        assert (await client.get(f"{log_route}/{records[sibling]}")).raise_for_status().json()["data"]["request"]["thread"] == sibling
-        summaries = (await client.get(log_route)).raise_for_status().json()["data"]
-        assert [row["file_name"] for row in summaries["items"]] == [records[sibling]]
                 pending.cancel()
         await asyncio.gather(*requests, return_exceptions=True)

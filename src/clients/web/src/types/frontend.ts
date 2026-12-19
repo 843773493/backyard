@@ -218,13 +218,13 @@ export interface AppState {
   messageStreamsByTurnStream?: Map<string, MessageStreamState>;
   llmRequestLogs: LLMRequestLogSummaryDTO[];
   llmRequestLogsLoadedAt: string | null;
+  llmRequestLogsNextCursor: string | null;
   llmRequestLogsLoading: boolean;
   llmRequestLogsError: string | null;
   sessionResources: SessionResource[];
   sessionResourcesLoadedAt: string | null;
   sessionResourcesLoading: boolean;
   sessionResourcesError: string | null;
-  llmRequestLogsNextCursor: string | null;
   eventQueuesByThreadScope: Map<string, FrontendReceivedEvent[]>;
   sessionTraceHistoryByThreadScope: Map<string, SessionTraceHistoryState>;
   pendingConversations: Map<string, ConversationView[]>;

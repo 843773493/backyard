@@ -1384,8 +1384,8 @@ def _build_app_container(
         await message_stream_store.drain_thread_reads(session_id, thread_id)
         async with session_service.message_stream_retirement_holder.lock_for(session_id):
             await message_stream_store.delete_thread(session_id, thread_id)
-        await checkpointer.delete_thread_history(session_id, thread_id)
         await run_sync_shielded(llm_request_log_reader.delete_thread, session_id, thread_id)
+        await checkpointer.delete_thread_history(session_id, thread_id)
 
     thread_deletion = ThreadDeletionService(
         session_service.path_resolver, thread_creation_factory.open_session_control, drain_thread_resources,

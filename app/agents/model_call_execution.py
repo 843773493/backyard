@@ -324,8 +324,8 @@ class DerivedModelRequest:
     model_call_attempt: int = 1
     output_reservation: Callable[[BaseChatModel], int | None] | None = None
     observe_output: Callable[[BaseChatModel, AIMessage, str, bool], None] | None = None
-    log_task_type: str | None = None
     observe_dispatch: Callable[[BaseChatModel], None] | None = None
+    log_task_type: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.reference, DerivedExecutionReference) or not isinstance(self.admission, ExecutionAdmission):
@@ -435,15 +435,15 @@ class ModelCallExecution:
         compaction_runtime: AgentSummarizationCompactor | None = None,
         prepare_task_context: Callable[[ExecutionAdmission], Awaitable[bool]] | None = None,
         prepare_debug_context: Callable[[ExecutionAdmission], Awaitable[None]] | None = None,
-        model_logs: LLMLoggingMiddleware | None = None,
         agent_id: str | None = None,
         notify_inputs_changed: Callable[[], None] | None = None,
+        model_logs: LLMLoggingMiddleware | None = None,
     ) -> None:
         if not session_id or not thread_id:
             raise ValueError("model-call execution 需要显式 SessionThread owner")
-        self._model_logs = model_logs
         # 合成 inspection 图也可装配；真正执行时先校验 Saver 端口及资源准入。
         self._checkpointer = cast("RolloutCheckpointSaver", checkpointer)
+        self._model_logs = model_logs
         self._session_id = session_id
         self._thread_id = thread_id
         self._context_source_manager = context_source_manager
